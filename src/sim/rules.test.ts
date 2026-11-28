@@ -139,9 +139,11 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
   });
   it("A6", "idle with no session while an Item waits only for a slot", () => {
     assert.match(fires("A6", obs({ action: tick, tick: report({ idle: "Nothing to do." }), items: [item("A-1", SLOT)] })) ?? "", /waits only for a slot/);
-    // An owed hand-over needs no slot: the next tick makes it (#282).
+    // A hand-over this tick's settle left owed needs no slot: the next tick makes it (#282). One owed since before the tick does not wait.
     const owed = item("A-1", SLOT, { job: job("A-1", { at: { kind: "hand-over", step: "implement" } as JobAt }) });
-    assert.equal(fires("A6", obs({ action: tick, tick: report({ idle: "Nothing to do." }), items: [owed] })), null);
+    const idle = obs({ action: tick, tick: report({ idle: "Nothing to do." }), items: [owed] });
+    assert.equal(fires("A6", obs({ items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { job: job("A-1", { at: atStep("implement") }) })] }), idle), null);
+    assert.match(fires("A6", obs({ items: [owed] }), idle) ?? "", /waits only for a slot/);
   });
   it("B1", "an accepted answer missing from the next session's prompt", () => {
     const answers: RecordedAnswer[] = [{ subject: { host: "metaBranch", kind: "work", id: "A-1" }, answer: "metres", by: "Ada", at: AT }];
@@ -181,6 +183,10 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const picked = obs({ ledger: reviewed, items: [item("A-1", SLOT, { job: job("A-1", { at: atStep("review"), pick: { by: "Ada", to: "in-review" as const } }) })] });
     assert.equal(fires("B7", obs({ started: [started("A-1", "review")] }), picked, obs({ ledger: reviewed, started: [started("A-1", "review")] })), null);
     assert.match(fires("B7", obs({ started: [started("A-1", "review")] }), obs({ ledger: reviewed, started: [started("A-1", "review")] })) ?? "", /same input/);
+    // The job was dropped since (out of date for a person's restart its unwritten session line left in force, decision 140) and rebuilt in
+    // the same tick: the step starts anew (#282).
+    const dropped = obs({ step: 2, ledger: done, events: [event(key("A-1"), "orchestrator", "orchestrator.job_dropped")] });
+    assert.equal(fires("B7", obs({ started: [started("A-1", "triage")] }), dropped, obs({ step: 3, ledger: done, started: [started("A-1", "triage")] })), null);
     assert.match(fires("B7", obs({ ledger: ledger({ asksInFair: new Map([[key("A-1"), 4]]) }) })) ?? "", /asked 4 times/);
     const shown = (text: string, body: string, questions: number): string | null => {
       const rewrite = { original: body.trim(), text, questions: Array.from({ length: questions }, () => ({ question: "?", options: [], recommendation: "" })), round: 1 };

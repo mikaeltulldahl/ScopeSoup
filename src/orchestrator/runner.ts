@@ -322,7 +322,7 @@ export function createRunner(deps: RunnerDeps): Runner {
   }
 
   /** Puts the item's worktree, or the project's repository in its clone, on its branch, and returns the path. */
-  async function prepareWorkspace(config: ProjectConfig, subject: Ref, workspace: string, branch: string, onNote?: (note: string) => void): Promise<string> {
+  async function prepareWorkspace(config: ProjectConfig, subject: Ref, workspace: string, branch: string, fresh: boolean, onNote?: (note: string) => void): Promise<string> {
     // A merge of another machine's pushed work is Scope Soup's commit (#271).
     const gitEnv = identityEnv(scopeSoupIdentity(subject.id, config.machineName));
     const strict = deps.sharedWork?.() === true;
@@ -333,14 +333,14 @@ export function createRunner(deps: RunnerDeps): Runner {
       }, iso(now()));
     };
     if (config.workspaces.kind === "pool") {
-      const cwd = await prepareClone(poolDeps(config), { item: subject, workspace, branch, mainBranch: config.mainBranch, remote: config.remote, onFetchFailed, gitEnv, strict, ...(onNote ? { onNote } : {}) });
+      const cwd = await prepareClone(poolDeps(config), { item: subject, workspace, branch, mainBranch: config.mainBranch, remote: config.remote, onFetchFailed, gitEnv, strict, fresh, ...(onNote ? { onNote } : {}) });
       // Checked again on what is on disk now: the subfolder must not have become a link elsewhere.
       const holding = loadHoldings(store)[workspace];
       if (!holding || poolRepoPath(config, holding.clone) !== cwd) throw new PathRefused(`${cwd} is no longer the project's repository in the item's clone.`);
       return cwd;
     }
     // A worktree reused across Items, put on this Item's branch.
-    const cwd = await prepareSlot({ store, config, git, at: iso(now()) }, { item: subject, workspace, branch, mainBranch: config.mainBranch, remote: config.remote, onFetchFailed, gitEnv, strict, ...(onNote ? { onNote } : {}) });
+    const cwd = await prepareSlot({ store, config, git, at: iso(now()) }, { item: subject, workspace, branch, mainBranch: config.mainBranch, remote: config.remote, onFetchFailed, gitEnv, strict, fresh, ...(onNote ? { onNote } : {}) });
     return cwd;
   }
 
@@ -428,7 +428,8 @@ export function createRunner(deps: RunnerDeps): Runner {
       hasSchema = spec.schema !== undefined;
       schema = spec.schema;
       const notes: string[] = [];
-      cwd = await prepareWorkspace(config, request.subject, request.workspace, request.branch, (note) => notes.push(note));
+      // A resumed session or a chat turn goes on in the checkout as it left it (a merge it was resolving, say): only a fresh one is brought up.
+      cwd = await prepareWorkspace(config, request.subject, request.workspace, request.branch, !request.resume && !request.chat, (note) => notes.push(note));
       const base = await freshBase(config, cwd, request.subject);
       // A fresh worktree gets back the edits the item's last session left uncommitted; the session is told.
       const restored = config.workspaces.kind === "worktree" ? await restoreWip(git, cwd, wipPatchPath(config.streamsDir, request.workspace)) : null;

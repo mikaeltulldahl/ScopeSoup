@@ -395,19 +395,25 @@ export const MULTI_RULES: MultiRule[] = [
     why: "No work lost across machines (#271): an implement or review session that starts on any machine starts on a branch that holds the newest commit an agent made on the Item's branch on any machine, unless main holds it already, or a person abandoned the Item after it (closing ends what it owns, decision 5).",
     check(o, memo) {
       const done = (memo.started ??= {}) as Record<string, number>;
-      // The newest work on each Item branch when a person abandoned the Item, as any machine read it: its job dropped that work.
+      // The newest work on each Item branch while the meta remote reads the Item abandoned (a person's close; a session the close stops
+      // may still commit before the tick ends it): the job that held it dropped that work. Only the remote's state counts, not a store
+      // that has not read a reopen yet; and only work never pushed is excused (`unpushedDrop`): the remote's branch keeps the rest.
       const dropped = (memo.dropped ??= {}) as Record<string, string>;
       for (const [branch, sha] of o.newestWork) {
-        const id = branch.replace(/^scopesoup\//, "");
-        if (o.machines.some((m) => m.items.some((item) => item.ref.id === id && item.state === "abandoned"))) dropped[branch] = sha;
+        const files = o.remote.get(branch.replace(/^scopesoup\//, ""));
+        if (files && /^state: abandoned\s*$/m.test(files.itemMd.split("\n---\n")[0] ?? "")) dropped[branch] = sha;
       }
+      const unpushedDrop = (m: MachineObs, branch: string, sha: string): boolean => {
+        const pushed = o.remoteBranches?.get(branch);
+        return dropped[branch] === sha && (pushed === undefined || m.contains(sha, pushed) !== true);
+      };
       for (const m of o.machines) {
         const from = done[m.name] ?? 0;
         done[m.name] = m.started.length;
         for (const s of m.started.slice(from)) {
           if (s.request.role === "triage" || wrapUp(s.request)) continue;
           const sha = o.newestWork.get(s.request.branch);
-          if (!sha || m.contains(sha, m.main) === true || dropped[s.request.branch] === sha) continue;
+          if (!sha || m.contains(sha, m.main) === true || unpushedDrop(m, s.request.branch, sha)) continue;
           const head = m.branches.get(s.request.branch);
           if (head !== undefined && m.contains(sha, head) === true) continue;
           // The machine that made it lost its claim unrenewed (offline, as M3 allows), with its work under way: this one took the Item
@@ -472,7 +478,7 @@ export const MULTI_RULES: MultiRule[] = [
   },
   {
     id: "M12",
-    why: "A move goes to the machine that holds the Item (#281): a board carries out a person's move or pick on an Item's work (a move, or Abandoned) itself only while no other machine's agent holds a live claim on it as that board's store read it before; otherwise it asks that machine, even when a job of its own on the Item is left (a stale one: the claim decides who goes on).",
+    why: "A move goes to the machine that holds the Item (#281): a board carries out a person's move, pick or Start over on an Item's work (a move, Abandoned, Start over) itself only while no other machine's agent holds a live claim on it as that board's store read it before; otherwise it asks that machine, even when a job of its own on the Item is left (a stale one: the claim decides who goes on).",
     check(o, memo) {
       const read = (memo.requests ??= {}) as Record<string, number>;
       // Each board's store before this step: the Items another machine's agent held, and until when.
@@ -484,9 +490,9 @@ export const MULTI_RULES: MultiRule[] = [
         read[m.name] = m.ledger.requests.length;
         for (const r of m.ledger.requests.slice(from)) {
           if (r.status !== 200 || !r.item || found) continue;
-          const moves = r.path === "/api/item/move" || (r.path === "/api/item/pick" && /"kind":"move"|"state":"abandoned"/.test(JSON.stringify(r.body.steps ?? [])));
+          const moves = r.path === "/api/item/move" || r.path === "/api/start-over" || (r.path === "/api/item/pick" && /"kind":"move"|"state":"abandoned"/.test(JSON.stringify(r.body.steps ?? [])));
           const held = before[r.item];
-          if (moves && held && held.until > m.now) found = `${r.item}: a person's ${r.path === "/api/item/move" ? `move to ${String(r.body.to)}` : "pick"} on ${m.name}'s board at step ${r.step} was carried out there, while ${held.machine}'s agent held a live claim on it as ${m.name}'s store read it: it goes to ${held.machine} as a pick request`;
+          if (moves && held && held.until > m.now) found = `${r.item}: a person's ${r.path === "/api/item/move" ? `move to ${String(r.body.to)}` : r.path === "/api/start-over" ? "Start over" : "pick"} on ${m.name}'s board at step ${r.step} was carried out there, while ${held.machine}'s agent held a live claim on it as ${m.name}'s store read it: it goes to ${held.machine} as a pick request`;
         }
         holders[m.name] = {};
         for (const item of m.items) {

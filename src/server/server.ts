@@ -1194,6 +1194,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (!item) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const parked = loadJobs(store)[refKey(item.ref)];
     if (!parked || !resumesStep(parked)) return sendError(response, 409, "NOT_PARKED", `${ref} is not parked on a question or escalation of an implement step.`);
+    // Another machine's agent holds the Item: that machine went on with it, and the job here is stale (decision 139), so it is not
+    // started over here; a To do picked on the Item page asks that machine (#281, #282).
+    const elsewhere = workElsewhere(item);
+    if (elsewhere) return sendError(response, 409, "ELSEWHERE", `${item.ref.id}'s work runs on ${elsewhere} now: pick To do on the Item page, which asks that machine to start it over.`);
     // The question the job is parked on is answered in the log first, as a move does: a Start over the log does not take is not made,
     // so no question stays open there for a job that is gone (#230, #253).
     const answered = await answerByMove(item, "Start over from triage");

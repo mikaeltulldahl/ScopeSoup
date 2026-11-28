@@ -133,12 +133,21 @@ describe("M10: no work lost across machines (#271)", () => {
   it("holds for a held implementor's wrap-up, and for work a person's Abandoned dropped (#282)", () => {
     const wrap = { step: 5, request: { ...implement(5).request, resume: "agent-1", message: WRAP_UP } };
     assert.equal(rule.check(at([m("laptop-a", "a1"), machine("laptop-b", { started: [wrap], contains, main: "main", branches: new Map([["scopesoup/A-1", "b1"]]) })], "a1"), {}), null);
-    // laptop-a's work a1 was dropped with the Item's job when a person abandoned it; after a reopen laptop-b starts fresh.
+    // laptop-a's work a1, never pushed, was dropped with the Item's job when a person abandoned it (as the meta remote reads); after a
+    // reopen laptop-b starts fresh.
+    const withState = (o: MultiObs, state: string, pushed?: string): MultiObs => ({ ...o, remote: new Map([["A-1", { itemMd: `---\nid: A-1\ntitle: Item 1\nstate: ${state}\n---\n`, log: "" }]]), ...(pushed ? { remoteBranches: new Map([["scopesoup/A-1", pushed]]) } : {}) });
     const memo = {};
-    const abandoned = machine("laptop-a", { items: [{ ...item, state: "abandoned" }], contains, main: "main" });
-    assert.equal(rule.check(at([abandoned, m("laptop-b", undefined)], "a1"), memo), null);
-    assert.equal(rule.check(at([m("laptop-a", undefined), m("laptop-b", "b1", [implement(5)])], "a1"), memo), null);
-    assert.match(rule.check(at([m("laptop-a", undefined), m("laptop-b", "b1", [implement(5)])], "a1"), {}) ?? "", /does not hold a1/);
+    assert.equal(rule.check(withState(at([m("laptop-a", undefined), m("laptop-b", undefined)], "a1"), "abandoned"), memo), null);
+    assert.equal(rule.check(withState(at([m("laptop-a", undefined), m("laptop-b", "b1", [implement(5)])], "a1"), "todo"), memo), null);
+    assert.match(rule.check(at([m("laptop-a", undefined), m("laptop-b", "b1", [implement(5)])], "a1"), {}) ?? "", /does not hold a1/, "never abandoned");
+    // Pushed before the abandon: the remote's branch has it, so the next session must start on it.
+    const pushedMemo = {};
+    rule.check(withState(at([m("laptop-a", undefined), m("laptop-b", undefined)], "a1"), "abandoned", "a1"), pushedMemo);
+    assert.match(rule.check(withState(at([m("laptop-a", undefined), m("laptop-b", "b1", [implement(5)])], "a1"), "todo", "a1"), pushedMemo) ?? "", /does not hold a1/);
+    // A machine that still reads the Item abandoned after the remote's reopen changes nothing: only the remote's state counts.
+    const lagging = {};
+    rule.check(withState(at([machine("laptop-a", { items: [{ ...item, state: "abandoned" }] }), m("laptop-b", undefined)], "a1"), "todo"), lagging);
+    assert.match(rule.check(withState(at([m("laptop-a", undefined), m("laptop-b", "b1", [implement(5)])], "a1"), "todo"), lagging) ?? "", /does not hold a1/);
   });
 });
 

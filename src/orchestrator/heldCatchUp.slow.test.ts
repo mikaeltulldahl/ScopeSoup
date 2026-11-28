@@ -1,0 +1,150 @@
+// A worktree held on the Item's branch from before (a retry, the next step), against a synthetic remote (#282): a fresh session is
+// brought up to the work another machine pushed meanwhile; a resumed one goes on in the checkout as it left it, a merge it was
+// resolving included; one with uncommitted changes is not merged into, and the session is told.
+
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, test } from "node:test";
+import type { ProjectConfig } from "../config/types.ts";
+import { validateConfig } from "../config/validate.ts";
+import type { Ref, Session } from "../model/types.ts";
+import { openStore } from "../store/store.ts";
+import type { SessionRequest } from "./ports.ts";
+import { createRunner } from "./runner.ts";
+import type { Runner } from "./runner.ts";
+import { isolateGitConfig } from "./fixtures/git-env.ts";
+import { execFileSyncRetrying } from "../hosts/spawnRetry.ts";
+
+const FAKE = join(import.meta.dirname, "providers", "claude", "fake-claude.ts");
+const T0 = Date.parse("2026-11-21T10:00:00Z");
+const ITEM: Ref = { host: "fake", kind: "work", id: "1" };
+const BRANCH = "scopesoup/1";
+
+const restoreGitConfig = isolateGitConfig();
+const dirs: string[] = [];
+const cleanups: (() => void)[] = [];
+after(() => {
+  for (const cleanup of cleanups) cleanup();
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  restoreGitConfig();
+});
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSyncRetrying("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", ...args], { cwd, stdio: "pipe", encoding: "utf8" }).trim();
+}
+
+function gitCode(cwd: string, ...args: string[]): number {
+  try {
+    git(cwd, ...args);
+    return 0;
+  } catch {
+    return 1;
+  }
+}
+
+interface World {
+  dir: string;
+  remote: string;
+  config: ProjectConfig;
+  runner(commit?: string): Runner;
+  /** Another machine's clone that pushes its own commit of `file` on the Item's branch, from main. */
+  pushTheirs(file: string, content: string): string;
+}
+
+function world(): World {
+  const dir = mkdtempSync(join(tmpdir(), "scopesoup-held-"));
+  dirs.push(dir);
+  const seed = join(dir, "seed");
+  mkdirSync(seed);
+  git(seed, "init", "-q", "-b", "main");
+  writeFileSync(join(seed, "README.md"), "synthetic project\n");
+  git(seed, "add", ".");
+  git(seed, "commit", "-q", "-m", "first");
+  const remote = join(dir, "remote.git");
+  git(dir, "clone", "-q", "--bare", seed, remote);
+  git(dir, "clone", "-q", remote, join(dir, "repo"));
+  const result = validateConfig({
+    project: "synthetic", machineName: "laptop-a", repoPath: "repo", level: 2,
+    claude: { path: process.execPath, prefixArgs: ["--disable-warning=ExperimentalWarning", FAKE] },
+  }, dir);
+  if (!result.ok) assert.fail(result.errors.join("\n"));
+  const config = result.config;
+  const store = openStore(":memory:");
+  return {
+    dir, remote, config,
+    runner(commit = "") {
+      const runner = createRunner({
+        store, config: () => config, now: () => T0,
+        env: { ...process.env, FAKE_CLAUDE_MODE: "ok", FAKE_CLAUDE_OUTPUT: JSON.stringify({ done: true, summary: "Did it." }), FAKE_CLAUDE_COMMIT: commit },
+      });
+      cleanups.push(() => runner.stopAll("test over"));
+      return runner;
+    },
+    pushTheirs(file, content) {
+      const other = join(dir, `other-${file}`);
+      git(dir, "clone", "-q", remote, other);
+      git(other, "checkout", "-q", "-b", BRANCH);
+      writeFileSync(join(other, file), content);
+      git(other, "add", ".");
+      git(other, "commit", "-q", "-m", `theirs: ${file}`);
+      git(other, "push", "-q", "origin", BRANCH);
+      return git(other, "rev-parse", "HEAD");
+    },
+  };
+}
+
+const request = (over: Partial<SessionRequest> = {}): SessionRequest => ({
+  role: "implement", subject: ITEM, attempt: 1, workspace: "fake_work_1", branch: BRANCH,
+  vars: { project: "synthetic", mainBranch: "main", branch: BRANCH, attempt: "1", itemId: "1", itemTitle: "Item 1", itemBody: "A body.", verification: "none", effects: "- none", summary: "", findings: "", allowedCommands: "- `git ...`", finish: "Commit and stop." },
+  ...over,
+});
+
+async function run(runner: Runner, req: SessionRequest): Promise<Session> {
+  return runner.finished((await runner.start(req)).ref.id);
+}
+
+/** The prompt the fake agent was given. */
+function promptOf(session: Session): string {
+  const lines = readFileSync(session.streamPath ?? "", "utf8").split("\n").filter((line) => line !== "").map((line) => JSON.parse(line) as Record<string, unknown>);
+  return String(lines.find((event) => event.subtype === "fake")?.prompt ?? "");
+}
+
+describe("a worktree held on the Item's branch (#282)", { concurrency: 3 }, () => {
+  test("a fresh session is brought up to the work another machine pushed meanwhile", async () => {
+    const w = world();
+    const first = await run(w.runner("work.txt"), request());
+    assert.equal(first.status, "succeeded");
+    const theirs = w.pushTheirs("theirs.txt", "theirs\n");
+    const again = await run(w.runner(), request({ attempt: 2 }));
+    assert.equal(again.status, "succeeded");
+    assert.equal(again.cwd, first.cwd, "the same worktree, held between the attempts");
+    assert.equal(gitCode(again.cwd!, "merge-base", "--is-ancestor", theirs, BRANCH), 0);
+  });
+
+  test("a resumed session goes on with the merge it was resolving, which is not aborted", async () => {
+    const w = world();
+    const first = await run(w.runner("work.txt"), request());
+    const cwd = first.cwd!;
+    w.pushTheirs("work.txt", "theirs, in conflict\n");
+    git(cwd, "fetch", "-q", "origin", `+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}`);
+    assert.notEqual(gitCode(cwd, "merge", "-q", `origin/${BRANCH}`), 0, "the merge conflicts");
+    const resumed = await run(w.runner(), request({ resume: first.agentSessionId ?? "agent-1", message: "The answer: go on." }));
+    assert.equal(resumed.status, "succeeded");
+    assert.equal(gitCode(cwd, "rev-parse", "--quiet", "--verify", "MERGE_HEAD"), 0, "the merge is still in progress");
+  });
+
+  test("a fresh session with uncommitted changes in the worktree starts, is not merged into, and is told", async () => {
+    const w = world();
+    const first = await run(w.runner("work.txt"), request());
+    const cwd = first.cwd!;
+    const theirs = w.pushTheirs("theirs.txt", "theirs\n");
+    writeFileSync(join(cwd, "mine.txt"), "not committed\n");
+    const again = await run(w.runner(), request({ attempt: 2 }));
+    assert.equal(again.status, "succeeded");
+    assert.notEqual(gitCode(cwd, "merge-base", "--is-ancestor", theirs, BRANCH), 0, "nothing merged under the edits");
+    assert.match(promptOf(again), /uncommitted changes, so it was not merged in/);
+    assert.equal(readFileSync(join(cwd, "mine.txt"), "utf8"), "not committed\n");
+  });
+});

@@ -1466,6 +1466,9 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     const answer = asReview(record.output);
     if (!answer) return failed(ctx, job, "The reviewer's answer does not have the expected shape, or has tool-call markup inside a string.");
     job.review = answer;
+    // The head the reviewer saw: one a fresh session's catch-up moved (work another machine pushed, merged in before the review, #282)
+    // is a revision of its own, and the one reviewed.
+    await writeRevision(ctx, job);
     if (job.head !== undefined) job.reviewedHead = job.head;
     else delete job.reviewedHead;
     await writeReview(ctx, job, answer);

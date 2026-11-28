@@ -411,6 +411,28 @@ describe("a pick for an Item whose work runs on another machine (decision 104)",
     assert.equal((await pageA()).remote?.request?.state, "done");
   });
 
+  test("with a stale job of the board's own machine: the pick still goes to the machine that holds the Item, and Start over is refused (#281)", async () => {
+    saveJobs(storeB, { [key]: job({ at: atStep("implement", { is: "running", session: "s1" }) }) });
+    const stale = job({ at: { kind: "parked", step: "implement", parked: { as: "escalated", reason: "git commit was refused", at: T0, byStep: true } } });
+    saveJobs(storeA, { [key]: stale });
+    const before = await pageA();
+    assert.equal(before.remote?.machine, "laptop-b");
+    const count = lines.length;
+    const asked = await pickA({ ref: key, seen: before.item.updatedAt, steps: [{ kind: "move", to: "todo" }] });
+    assert.equal(asked.status, 202);
+    assert.equal((JSON.parse(lines[count]!) as { for: string }).for, "laptop-b");
+    assert.deepEqual(loadJobs(storeA)[key], stale, "the stale job here is left as it was");
+    const moved = await fetch(`${baseA}/api/item/move`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "mira" }, body: JSON.stringify({ ref: key, to: "todo" }) });
+    assert.equal(moved.status, 409);
+    const over = await fetch(`${baseA}/api/start-over`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "mira" }, body: JSON.stringify({ ref: key }) });
+    assert.equal(over.status, 409);
+    assert.match(await over.text(), /"code":"ELSEWHERE".*runs on laptop-b now/);
+    assert.deepEqual(loadJobs(storeA)[key], stale);
+    assert.equal(await serverB.carryOutRequests(), 1);
+    assert.equal(pickedFor(loadJobs(storeB)[key], "todo"), "mira");
+    saveJobs(storeA, {});
+  });
+
   test("Backlog is one request, the work dropped then the lane, and nothing changes here (decision 121)", async () => {
     saveJobs(storeB, { [key]: job({ at: atStep("implement", { is: "running", session: "s1" }) }) });
     const before = await pageA();

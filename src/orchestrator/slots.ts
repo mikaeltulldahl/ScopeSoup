@@ -17,7 +17,7 @@ import type { Store } from "../store/store.ts";
 import { PathRefused, workspacePath } from "./paths.ts";
 import type { Git } from "./process.ts";
 import { saveWip } from "./wip.ts";
-import { baseRef, catchUpBranch, removeWorktree, startOf } from "./worktree.ts";
+import { baseRef, catchUpBranch, catchUpHeld, removeWorktree, startOf } from "./worktree.ts";
 
 export const SLOTS_KEY = "orchestrator.worktree_slots";
 const ACTOR = "orchestrator";
@@ -127,6 +127,8 @@ export interface SlotSpec {
   onNote?: (note: string) => void;
   /** Another machine may have pushed the Item's work (claims are shared): a remote that cannot be read is not taken for none (#271). */
   strict?: boolean;
+  /** A fresh session (no resume, no chat turn): one on the branch already is brought up to the remote's first (`catchUpHeld`, #282). */
+  fresh?: boolean;
 }
 
 async function currentBranch(git: Git, repo: string): Promise<string | null> {
@@ -201,8 +203,14 @@ export async function prepareSlot(deps: SlotDeps, spec: SlotSpec): Promise<strin
 }
 
 async function checkoutBranch(git: Git, path: string, spec: SlotSpec, fetched = false): Promise<string> {
-  // On the branch already (held between steps, a retry): brought up to work another machine pushed meanwhile all the same (#282).
-  if ((await currentBranch(git, path)) === spec.branch) return caughtUp(git, path, spec);
+  // On the branch already (held between steps, a retry): a fresh session starts on the work another machine pushed meanwhile (#282).
+  if ((await currentBranch(git, path)) === spec.branch) {
+    if (spec.fresh) {
+      const note = await catchUpHeld(git, path, spec.remote, spec.branch, spec.gitEnv, spec.strict === true);
+      if (note) spec.onNote?.(note);
+    }
+    return path;
+  }
   let args: string[];
   const had = await hasBranch(git, path, spec.branch);
   if (had) args = ["checkout", "--quiet", spec.branch];
@@ -213,13 +221,10 @@ async function checkoutBranch(git: Git, path: string, spec: SlotSpec, fetched = 
   }
   const result = await git(args, path);
   if (result.code !== 0) throw new Error(`git ${args.join(" ")} failed in ${path}: ${result.stderr.trim()}`);
-  return had ? caughtUp(git, path, spec) : path;
-}
-
-/** The checkout at `path` brought up to the remote's branch of its name (`catchUpBranch`); a conflict is said in a note. */
-async function caughtUp(git: Git, path: string, spec: SlotSpec): Promise<string> {
-  const note = await catchUpBranch(git, path, spec.remote, spec.branch, spec.gitEnv, spec.strict === true);
-  if (note) spec.onNote?.(note);
+  if (had) {
+    const note = await catchUpBranch(git, path, spec.remote, spec.branch, spec.gitEnv, spec.strict === true);
+    if (note) spec.onNote?.(note);
+  }
   return path;
 }
 

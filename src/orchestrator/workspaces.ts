@@ -22,7 +22,7 @@ import { slotPathFor } from "./slots.ts";
 import { discardLeftovers, listLeftovers, recordLeftovers, TooLargeToRecord } from "./leftovers.ts";
 import type { Discarded, Leftovers, Recorded } from "./leftovers.ts";
 import type { Git, ProcessControl } from "./process.ts";
-import { baseRef, catchUpBranch, startOf } from "./worktree.ts";
+import { baseRef, catchUpBranch, catchUpHeld, operationInProgress, startOf } from "./worktree.ts";
 
 export const HOLDINGS_KEY = "orchestrator.workspaces";
 const ACTOR = "orchestrator";
@@ -178,24 +178,6 @@ export async function uncommitted(git: Git, repo: string, keep: string[] = []): 
 
 function keepOf(config: ProjectConfig): string[] {
   return config.workspaces.kind === "pool" ? config.workspaces.keep ?? [] : [];
-}
-
-/** Operations a person may have paused in the repository; the file or folder each leaves under the git directory. */
-const OPERATIONS: [file: string, what: string][] = [
-  ["rebase-merge", "a rebase"], ["rebase-apply", "a rebase or a mailbox apply"], ["MERGE_HEAD", "a merge"],
-  ["CHERRY_PICK_HEAD", "a cherry-pick"], ["REVERT_HEAD", "a revert"], ["BISECT_LOG", "a bisect"],
-];
-
-/** Null, or the operation a person has under way in the repository (its tree may well be clean: a paused rebase). */
-async function operationInProgress(git: Git, repo: string): Promise<string | null> {
-  const found = await git(["rev-parse", ...OPERATIONS.flatMap(([file]) => ["--git-path", file])], repo);
-  if (found.code !== 0) throw new Error(`git rev-parse --git-path failed in ${repo}: ${found.stderr.trim()}`);
-  const paths = found.stdout.split("\n").map((line) => line.trim()).filter((line) => line !== "");
-  for (const [index, [file, what]] of OPERATIONS.entries()) {
-    const path = paths[index];
-    if (path !== undefined && existsSync(resolve(repo, path))) return `${what} is in progress (${file})`;
-  }
-  return null;
 }
 
 /** Null when Scope Soup may switch the repository to an item's branch, else why not: it is on something that looks like a person's own work. */
@@ -389,6 +371,8 @@ export interface PrepareSpec {
   onNote?: (note: string) => void;
   /** Another machine may have pushed the Item's work (claims are shared): a remote that cannot be read is not taken for none (#271). */
   strict?: boolean;
+  /** A fresh session (no resume, no chat turn): one on the branch already is brought up to the remote's first (`catchUpHeld`, #282). */
+  fresh?: boolean;
 }
 
 /**
@@ -410,10 +394,12 @@ export async function prepareClone(deps: PoolDeps, spec: PrepareSpec): Promise<s
   const shape = await notOwnRepository(git, repo, projectSubdir);
   if (shape) throw new PathRefused(`The clone ${holding.clone} is refused: ${shape}.`);
   const current = await currentBranch(git, repo);
-  // On the branch already (held between steps, a retry): brought up to work another machine pushed meanwhile all the same (#282).
+  // On the branch already (held between steps, a retry): a fresh session starts on the work another machine pushed meanwhile (#282).
   if (current === spec.branch) {
-    const note = await catchUpBranch(git, repo, spec.remote, spec.branch, spec.gitEnv, spec.strict === true);
-    if (note) spec.onNote?.(note);
+    if (spec.fresh) {
+      const note = await catchUpHeld(git, repo, spec.remote, spec.branch, spec.gitEnv, spec.strict === true);
+      if (note) spec.onNote?.(note);
+    }
     return repo;
   }
   const operation = await operationInProgress(git, repo);

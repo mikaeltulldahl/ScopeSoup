@@ -442,6 +442,23 @@ test("level 4 (Autopilot): triage, implement and review start, and the reviewed 
   assert.equal(w.runner.main, MAIN_START, "the session did not merge: Scope Soup merges at level 4");
 });
 
+test("a review that started on a branch its catch-up moved (another machine's pushed work merged in) approves the head it saw (#282)", async () => {
+  const queue = fakeQueue();
+  const w = world(config({ level: 4, ...MERGES }), [item("1")]);
+  w.queue = queue;
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  await step(w, "1", "succeeded", IMPLEMENT_OK);
+  assert.equal(w.job("1")?.head, HEAD);
+  // The review's start merged in work pushed elsewhere: the branch is at a new head when it ends.
+  const merged = "4".repeat(40);
+  w.runner.headSha = merged;
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.equal(w.job("1")?.head, merged);
+  assert.equal(w.job("1")?.reviewedHead, merged);
+});
+
 test("a level change is an event, and a change built after the level went below 3 goes to the session-merge check without review", async () => {
   let state: ReturnType<ConfigSource["load"]> = { config: config({ level: 3 }), changed: true };
   const w = world({ load: () => state }, [item("1")]);

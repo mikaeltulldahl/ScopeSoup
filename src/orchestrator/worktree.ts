@@ -1,7 +1,8 @@
 // Git worktrees for sessions. Scope Soup makes and removes them itself; the agent never does.
 
 import { existsSync, mkdirSync, realpathSync, rmSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { PathRefused } from "./paths.ts";
 import type { Git } from "./process.ts";
 
 export interface WorktreeSpec {
@@ -98,6 +99,41 @@ export async function remoteBranch(git: Git, repoPath: string, remote: string, b
  * `env` names, never forced, nothing discarded). A merge that conflicts is aborted and the session is told to merge it first: the note
  * it returns. Null otherwise.
  */
+/** Operations a person may have paused in the repository; the file or folder each leaves under the git directory. */
+const OPERATIONS: [file: string, what: string][] = [
+  ["rebase-merge", "a rebase"], ["rebase-apply", "a rebase or a mailbox apply"], ["MERGE_HEAD", "a merge"],
+  ["CHERRY_PICK_HEAD", "a cherry-pick"], ["REVERT_HEAD", "a revert"], ["BISECT_LOG", "a bisect"],
+];
+
+/** Null, or the operation a person has under way in the repository (its tree may well be clean: a paused rebase). */
+export async function operationInProgress(git: Git, repo: string): Promise<string | null> {
+  const found = await git(["rev-parse", ...OPERATIONS.flatMap(([file]) => ["--git-path", file])], repo);
+  if (found.code !== 0) throw new Error(`git rev-parse --git-path failed in ${repo}: ${found.stderr.trim()}`);
+  const paths = found.stdout.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+  for (const [index, [file, what]] of OPERATIONS.entries()) {
+    const path = paths[index];
+    if (path !== undefined && existsSync(resolve(repo, path))) return `${what} is in progress (${file})`;
+  }
+  return null;
+}
+
+/**
+ * A checkout already on the Item's branch, held from before (a retry, the next step), before a fresh session: brought up to the remote's
+ * branch as `catchUpBranch` does (#282). With an operation under way in it (a merge, a rebase) it is refused as it is, never aborted.
+ * With uncommitted changes nothing is merged: the note it returns tells the session to commit and merge the remote's work itself. Null
+ * when it is up to date or was brought up.
+ */
+export async function catchUpHeld(git: Git, path: string, remote: string, branch: string, env?: Record<string, string>, strict = true): Promise<string | null> {
+  const operation = await operationInProgress(git, path);
+  if (operation) throw new PathRefused(`${path} is refused: ${operation}, so the work another machine pushed on ${branch} is not merged in. It is left as it is.`);
+  const theirs = await remoteBranch(git, path, remote, branch, strict);
+  if (!theirs || (await git(["merge-base", "--is-ancestor", theirs, `refs/heads/${branch}`], path)).code === 0) return null;
+  const status = await git(["status", "--porcelain"], path);
+  if (status.code !== 0) throw new Error(`git status failed in ${path}: ${status.stderr.trim()}`);
+  if (status.stdout.trim() !== "") return `${remote}'s ${branch} has work another machine pushed that this branch lacks, and this checkout has uncommitted changes, so it was not merged in. Commit your changes, then merge ${remote}/${branch} (git merge ${remote}/${branch}), resolve any conflicts and commit, then go on.`;
+  return catchUpBranch(git, path, remote, branch, env, strict);
+}
+
 /**
  * Aborts a merge left in progress in the checkout at `path` (a crash between a conflicting merge and its abort leaves `MERGE_HEAD` and the
  * conflict markers): nothing commits or pushes those markers. A partial resolution goes with it; the merge can be made again, and the
