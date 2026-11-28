@@ -24,7 +24,7 @@ test("the demo data covers every lane, one batch being bisected, the triages' qu
   const store = openStore(":memory:");
   const now = new Date(T0);
   seedDemo(store, now);
-  const board = buildBoard(loadSnapshot(store), now, undefined, { person: "mira", machine: "demo" });
+  const board = buildBoard(loadSnapshot(store, new Date().toISOString()), now, undefined, { person: "mira", machine: "demo" });
   for (const lane of board.lanes) assert.ok(lane.cards.length > 0, lane.lane);
   assert.equal(board.lanes.length, LANES.length);
   // The queue engine works on one batch at a time, so the demo must not show two.
@@ -37,7 +37,7 @@ test("the demo data covers every lane, one batch being bisected, the triages' qu
   assert.deepEqual(board.yourTurn.map((card) => card.label).sort(), ["#41", "#46", "#48", "#52", "#53"]);
   assert.deepEqual(board.lanes.flatMap((lane) => lane.cards).find((card) => card.label === "#49")?.person, { name: "jonas", mine: false });
   // A person is not tied to a machine: picked on the demo's board, Jonas has his laptop-b hold in his list.
-  const jonas = buildBoard(loadSnapshot(store), now, undefined, { person: "jonas", machine: "demo" });
+  const jonas = buildBoard(loadSnapshot(store, new Date().toISOString()), now, undefined, { person: "jonas", machine: "demo" });
   assert.deepEqual(jonas.yourTurn.map((card) => card.label).sort(), ["#41", "#46", "#49", "#52", "#53"]);
   assert.deepEqual(jonas.lanes.flatMap((lane) => lane.cards).find((card) => card.label === "#49")?.person, { name: "jonas", mine: true });
   assert.ok(board.lanes.flatMap((lane) => lane.cards).some((card) => card.session?.live && card.session.model === "opus"));
@@ -53,7 +53,7 @@ test("the demo's usage on the 30-day span has several 5-hour resets, a weekly re
   const store = openStore(":memory:");
   const now = new Date(T0);
   seedDemo(store, now);
-  const view = buildUsageView(store, loadSnapshot(store), { span: "30d", ms: 30 * 24 * 3600_000 }, now);
+  const view = buildUsageView(store, loadSnapshot(store, new Date().toISOString()), { span: "30d", ms: 30 * 24 * 3600_000 }, now);
   const five = view.windows[0]!;
   const week = view.windows[1]!;
   assert.ok(five.resets >= 10, `${five.resets} 5-hour resets`);
@@ -69,9 +69,9 @@ test("the demo's allowance section adds up the month's premium requests of the t
   const now = new Date(T0);
   seedDemo(store, now);
   const span = { span: "7d", ms: 7 * 24 * 3600_000 };
-  assert.equal(buildUsageView(store, loadSnapshot(store), span, now).allowances, undefined);
+  assert.equal(buildUsageView(store, loadSnapshot(store, new Date().toISOString()), span, now).allowances, undefined);
   const plan = { provider: "copilot", label: "Copilot", unit: "premium requests", setting: "copilot.monthlyRequests", allowance: 150, resetDay: 15, reserve: 0.1 };
-  const views = buildUsageView(store, loadSnapshot(store), span, now, undefined, [plan]).allowances!;
+  const views = buildUsageView(store, loadSnapshot(store, new Date().toISOString()), span, now, undefined, [plan]).allowances!;
   assert.equal(views.length, 1);
   const copilot = views[0]!;
   assert.equal(copilot.allowance, 150);
@@ -85,7 +85,7 @@ test("the demo's item 68, put back in the queue from a failed batch, lists that 
   const store = openStore(":memory:");
   const now = new Date(T0);
   seedDemo(store, now);
-  const page = buildItemPage(loadSnapshot(store), ref("work", 68), now)!;
+  const page = buildItemPage(loadSnapshot(store, new Date().toISOString()), ref("work", 68), now)!;
   assert.ok(page, "item 68 exists");
   assert.deepEqual(page.batches.map((each) => [each.batch.name, each.memberState]), [["batch 3", "requeued"]]);
   assert.deepEqual(page.runs.map((run) => run.status).sort(), ["failed", "failed", "passed"]);
@@ -101,7 +101,7 @@ test("the demo shows today's Scope Soup: triage questions and a rewrite, session
     const shared = metaSettings();
     const file = await writeDemoConfig(dir, shared);
     const chat = createDemoChat(store, file, dir, 10, shared);
-    const snapshot = loadSnapshot(store);
+    const snapshot = loadSnapshot(store, new Date().toISOString());
     const board = buildBoard({ ...snapshot, level: 4 }, now);
     const items = snapshot.works.map((each: WorkItem) => each.ref);
     const pages = items.map((each) => buildItemPage(snapshot, each, now)!);
@@ -163,9 +163,9 @@ test("the demo's item 63 has two decisions its implementor took itself, open on 
   const store = openStore(":memory:");
   const now = new Date(T0);
   seedDemo(store, now);
-  const board = buildBoard(loadSnapshot(store), now);
+  const board = buildBoard(loadSnapshot(store, new Date().toISOString()), now);
   assert.deepEqual(board.lanes.flatMap((lane) => lane.cards).filter((card) => card.openDecisions).map((card) => [card.label, card.openDecisions]), [["#63", 2]]);
-  const page = buildItemPage(loadSnapshot(store), refKey(ref("work", 63)), now);
+  const page = buildItemPage(loadSnapshot(store, new Date().toISOString()), refKey(ref("work", 63)), now);
   // The page lists them oldest first: the one answered earlier, then the two open ones (the same time, so by id).
   assert.deepEqual(page?.assumptions.map((each) => !!each.settled), [true, false, false]);
   const host = demoAssumptionHost(store);

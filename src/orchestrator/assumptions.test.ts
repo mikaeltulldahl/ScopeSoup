@@ -156,11 +156,11 @@ test("the board shows how many decisions an Item has open, and none is your turn
   const item = (id: string, assumptions: Assumption[]): WorkItem => ({ ref: { host: "fake", kind: "work", id }, title: `Item ${id}`, state: "doing", hostState: "open", labels: [], blockedBy: [], openChildren: 0, updatedAt: "2026-11-22T10:00:00Z", assumptions });
   store.put(item("1", [decision("a", "2026-11-22T09:00:00Z"), decision("old", "2026-11-01T09:00:00Z", { verdict: "accepted", at: "2026-11-02T09:00:00Z", by: "robin" })]), "sync", now.toISOString());
   store.put(item("2", [decision("b", "2026-11-22T11:00:00Z"), decision("c", "2026-11-21T09:00:00Z", { verdict: "accepted", at: "2026-11-21T10:00:00Z", by: "robin" })]), "sync", now.toISOString());
-  const board = buildBoard(loadSnapshot(store), now);
+  const board = buildBoard(loadSnapshot(store, new Date().toISOString()), now);
   // The cards count the open ones only; none is your turn.
   assert.deepEqual(board.lanes.flatMap((lane) => lane.cards).map((card) => [card.label, card.openDecisions]).sort(), [["#1", 1], ["#2", 1]]);
   assert.deepEqual(board.yourTurn, []);
-  assert.deepEqual(buildItemPage(loadSnapshot(store), "fake:work:2", now)?.assumptions.map((each) => each.id), ["c", "b"]);
+  assert.deepEqual(buildItemPage(loadSnapshot(store, new Date().toISOString()), "fake:work:2", now)?.assumptions.map((each) => each.id), ["c", "b"]);
 
   // A third Item with three open decisions, sent together; its change is under way, so an overturn goes into the work.
   store.put(item("3", [decision("d", "2026-11-22T09:00:00Z"), decision("e", "2026-11-22T09:01:00Z"), decision("f", "2026-11-22T09:02:00Z")]), "sync", now.toISOString());

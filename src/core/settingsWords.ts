@@ -17,6 +17,7 @@ const NUMBERS: Record<string, [string, string]> = {
   sessionTimeoutMinutes: ["Session timeout", "min"],
   persistence: ["Persistence", ""],
   retryBackoffCapSeconds: ["Longest wait between retries", "s"],
+  questionHoldMinutes: ["Hold for a quick answer", "min"],
   checkTimeoutMinutes: ["Check timeout", "min"],
   queueMinBatch: ["Smallest merge queue batch", ""],
   queueMaxBatch: ["Largest merge queue batch", ""],

@@ -55,7 +55,7 @@ before(async () => {
   server = createServer({
     store,
     port: 0,
-    history: (limit) => projectHistory({ ...deps, works: () => loadSnapshot(store).works }, limit),
+    history: (limit) => projectHistory({ ...deps, works: () => loadSnapshot(store, new Date().toISOString()).works }, limit),
     commit: (sha) => commitView(deps, sha),
   });
   base = (await server.start()).url;

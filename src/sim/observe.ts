@@ -9,6 +9,7 @@ import type { Job } from "../orchestrator/jobs.ts";
 import type { SessionRequest } from "../orchestrator/ports.ts";
 import type { TickReport } from "../orchestrator/tick.ts";
 import { loadSnapshot } from "../server/snapshot.ts";
+import { readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { knownAnswers } from "../store/answers.ts";
 import { loadOwnBlockers } from "../store/blockers.ts";
 import { switchState } from "../store/control.ts";
@@ -20,7 +21,7 @@ import { waitsFor as productWaitsFor } from "../core/waits.ts";
 import { itemTextHash } from "../core/answerReuse.ts";
 import { phaseOf, pickOf } from "../orchestrator/phase.ts";
 import type { Action, Ledger, PageJson, SimWorld } from "./world.ts";
-import { parkedOf, sessionIdOf } from "../orchestrator/jobs.ts";
+import { keepsOf, parkedOf, sessionIdOf } from "../orchestrator/jobs.ts";
 
 export interface ItemObs {
   key: string;
@@ -115,7 +116,9 @@ export interface Observation {
   /** The multiplayer profile: the requests people made on the other machines' boards (a pick there is carried out here, J1). */
   requestsElsewhere?: Ledger["requests"];
   /** `retries`: swaps refused because another push got in first, since the start (5 in a row and a write gives up: "the remote kept moving"). */
-  remote: { refusedRewrites: number; down: boolean; items: number; retries: number };
+  remote: { refusedRewrites: number; down: boolean; items: number; retries: number; refusing?: string[] };
+  /** The pushes this machine owes for jobs that went (`orchestrator.owed_pushes`). */
+  owed?: { branch: string; since: string; error?: string }[];
   /** The host's Items as read at a version of the remote, so an unchanged remote is not read again; the last read while it is down. */
   hostRead?: { version: number; items: Map<string, WorkItem> };
   /** The board's lanes, in order (the Backlog and To do rules of #221 turn on when a To do lane is there). */
@@ -134,7 +137,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   const store = world.store;
   const at = world.now();
   // As the server's board: the project's level with the snapshot.
-  const snapshot = { ...loadSnapshot(store), level: world.configNow.level };
+  const snapshot = { ...loadSnapshot(store, world.now()), level: world.configNow.level };
   const board = buildBoard(snapshot, new Date(world.ms));
   const cards = new Map<string, CardView>();
   for (const lane of board.lanes) for (const card of lane.cards) cards.set(card.key, card);
@@ -175,7 +178,9 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const key = refKey(item.ref);
     const job = jobs[key];
     const mine = live.filter((each) => refKey(each.session.subject) === key).map((each) => ({ id: each.session.ref.id, role: each.session.role as Role }));
-    const ended = sessionIdOf(job);
+    // A held implementor's wrap-up (#5) is the job's session too while the tick has not read its end.
+    const keeps = keepsOf(job);
+    const ended = sessionIdOf(job) ?? (keeps?.is === "wrapping" ? keeps.session : undefined);
     const settlingRole = ended && mine.length === 0 ? (world.store.get<Session>({ host: "scopesoup", kind: "session", id: ended })?.role as Role | undefined) : undefined;
     const w = waitsFor({
       item, job, live: mine.map((each) => each.role), settling: !!ended && mine.length === 0, ...(settlingRole ? { settlingRole } : {}), open, ownBlockers: (own[key] ?? []).map(refKey), switches, level: world.configNow.level, usageReserve, now: at,
@@ -226,7 +231,8 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     },
     ledger: world.ledger,
     requests: world.ledger.requests.slice(requestsBefore).filter((r) => r.step === world.step),
-    remote: { refusedRewrites: world.remote.refusedRewrites.length, down: world.remote.down > 0 || world.wasDown, items: world.remote.files.size, retries: world.remote.retries },
+    remote: { refusedRewrites: world.remote.refusedRewrites.length, down: world.remote.down > 0 || world.wasDown, items: world.remote.files.size, retries: world.remote.retries, refusing: world.refusingNow() },
+    owed: readOwedPushes(store).map(({ branch, since, error }) => ({ branch, since, error })),
     // While the host does not answer, the last read stands: Items are never removed from it, so what it had still exists (I1).
     ...(hostItems ? { hostRead: { version: world.remote.version, items: hostItems } } : previous?.hostRead ? { hostRead: previous.hostRead } : {}),
     lanes: board.lanes.map((lane) => lane.lane),

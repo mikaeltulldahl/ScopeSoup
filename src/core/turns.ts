@@ -17,6 +17,20 @@ import { parkedForAnswer, waitingRun } from "./phase.ts";
 import { STEP_LEVEL, WRITING_WAIT_MS } from "./waits.ts";
 import { earlierPark } from "./questions.ts";
 
+/** How a failure of Scope Soup's own commit of what was left starts (`pushWork`): the board advises on the files or the hook then. */
+export const COMMIT_REFUSED = "The commit was refused:";
+/** How a push fails when what another machine pushed cannot be merged in, and when the branch is checked out elsewhere (`pushWork`). */
+export const MERGE_CONFLICTS = "Merging what another machine pushed conflicts:";
+export const CHECKED_OUT = "The branch is checked out in another worktree:";
+
+/** What a person does about a push that fails (#271), by how it failed (`pushWork`'s words), for `branch`. */
+export function pushAdvice(error: string, branch: string): string {
+  if (error.startsWith(COMMIT_REFUSED)) return "Fix the files or the hook; Scope Soup tries again on its own";
+  if (error.startsWith(MERGE_CONFLICTS)) return `Merge the remote's ${branch} into it by hand, then Scope Soup pushes`;
+  if (error.startsWith(CHECKED_OUT)) return error.includes("your project checkout") ? `Check out another branch in your project checkout, then Scope Soup pushes ${branch}` : "Free that worktree (the error names it), then Scope Soup pushes";
+  return "Make the remote accept the push, or push the branch by hand; Scope Soup tries again on its own";
+}
+
 /** How a card is coloured: is it moving, waiting its turn, stuck, or a person's? */
 export type Tone = "moving" | "waiting" | "blocked" | "yours" | "done";
 
@@ -390,7 +404,20 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
   if (item.state === "waiting" && (lane === "todo" || lane === "blocked") && !(session && isLive(session))) return { actor: "nobody", tone: "blocked", reason: `waiting on the host (status "${item.hostState}")` };
   if (item.holder && !item.holder.actor.bot) return heldTurn(item, ctx);
   if (session && isLive(session)) return lane === "in-progress" ? progressTurn(situation, ctx) : sessionTurn(session, ctx);
+  // Its work could not be pushed for a while (#271): anyone who can fix the remote, or push by hand. What it waits for besides (its
+  // questions) stays on the Item page as it is.
+  const push = ctx.index.jobByWork.get(key)?.push;
   const parked = ctx.index.parkedByWork.get(key);
+  if (push) {
+    // Scope Soup's own commit of what was left was refused (a hook): the files or the hook, not the remote.
+    const commit = push.error.startsWith(COMMIT_REFUSED);
+    const advice = pushAdvice(push.error, ITEM_BRANCH_PREFIX + item.ref.id);
+    // Its questions still open: of several, those without an answer; one question asked otherwise.
+    const asked = parked?.as === "needs-decision" ? parked.questions ?? [] : [];
+    const open = parked?.as !== "needs-decision" ? 0 : asked.length > 0 ? asked.filter((question) => question.answer === undefined).length : 1;
+    const also = open > 0 ? ` It also waits for ${open} question${open === 1 ? "" : "s"}.` : "";
+    return { actor: "anyone", tone: "yours", since: push.since, waits: "a push that fails", reason: `Its work could not be ${commit ? "committed" : "pushed"} since ${push.since}: ${push.error} ${advice}, and goes on once it is through.${also}` };
+  }
   // An item split into sub-items is an umbrella: a "too large, split it" verdict is spent.
   if (parked?.as === "not-ready" && (lane === "todo" || lane === "backlog") && item.state === "todo") {
     if (item.openChildren > 0) return umbrellaTurn(item);

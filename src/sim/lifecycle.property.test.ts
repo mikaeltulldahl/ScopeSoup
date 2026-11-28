@@ -30,6 +30,8 @@ it("random runs keep the lifecycle rules, apart from the known failures, and rea
   const failed = new Set<string>();
   const totals = { steps: 0, merges: 0, answers: 0, restarts: 0, accepted: 0, rejected: 0, closed: 0, retriagedInShare: 0, retriagedBeforeStart: 0 };
   const waits = new Set<string>();
+  // What the holds for a quick answer reached (#5).
+  const holds = new Map<string, number>();
   // A person's picks and rewrite accepts while the Item's work is busy (#268): how often, and on how many seeds.
   const BUSY = ["queue-pick-over-session", "queue-pick-over-review", "pick-over-session", "pick-over-parked", "pick-over-hand-over", "accept-over-session", "accept-over-parked", "accept-over-hand-over"] as const;
   const busy = new Map<string, { times: number; seeds: number }>(BUSY.map((each) => [each, { times: 0, seeds: 0 }]));
@@ -49,6 +51,7 @@ it("random runs keep the lifecycle rules, apart from the known failures, and rea
     totals.rejected += result.seen.get("rewrite-reject") ?? 0;
     totals.closed += (result.seen.get("close-done") ?? 0) + (result.seen.get("close-abandoned") ?? 0);
     for (const w of result.waits) waits.add(w);
+    for (const what of ["hold-timeout", "wrap-up-fallback", "restart-mid-hold", "push-failed", "answer-in-hold", "answer-in-wrap-up", "drop-in-hold"]) holds.set(what, (holds.get(what) ?? 0) + (result.seen.get(what) ?? 0));
     // Triages Scope Soup took again on its own (#217): within the share while the Item waits in To do, or just before it starts.
     totals.retriagedInShare += result.seen.get("retriage-share") ?? 0;
     totals.retriagedBeforeStart += result.seen.get("retriage-before-start") ?? 0;
@@ -97,6 +100,9 @@ it("random runs keep the lifecycle rules, apart from the known failures, and rea
     for (const w of wanted) {
       assert.ok(waits.has(w), `no Item ever waited as ${w}`);
     }
+    // A hold that ran out and wrapped up; in the long run also a wrap-up that could not be had, and a restart while one held (#5).
+    // Push failures only where claims are shared (the multiplayer runs): one machine here pushes nothing.
+    for (const what of ["hold-timeout", ...(LONG ? ["wrap-up-fallback", "restart-mid-hold", "answer-in-hold", "answer-in-wrap-up", "drop-in-hold"] : [])]) assert.ok((holds.get(what) ?? 0) > 0, `no ${what} in the runs`);
   }
 });
 

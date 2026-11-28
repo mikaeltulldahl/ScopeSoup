@@ -427,6 +427,32 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const raced = { refusedRewrites: 0, down: false, items: 0, retries: 5 };
     assert.equal(fires("H5", obs({ items: [item("A-1", SLOT)] }), obs({ action: tick, tick: report(), remote: raced, items: [item("A-1", SLOT)] })), null);
   });
+  it("H6", "a hold for a quick answer outlives its end, or its wrap-up, with nothing running (#5)", () => {
+    const ask: W = { kind: "person", why: "answer", n: 1 };
+    const held = (hold: { until: string; wrapUp?: string }) => job("A-1", { at: { kind: "parked", step: "implement", parked: { as: "needs-decision", reason: "Metres?", at: AT, byStep: true, keeps: hold.wrapUp ? { is: "wrapping", session: hold.wrapUp } : { is: "holding", until: hold.until } } } });
+    const until = "2026-11-18T10:04:00.000Z";
+    const before = obs({ items: [item("A-1", ask, { job: held({ until }) })] });
+    const late = obs({ action: tick, at: "2026-11-18T10:05:00.000Z", items: [item("A-1", ask, { job: held({ until }) })] });
+    assert.match(fires("H6", before, late) ?? "", /still holds for a quick answer after its hold ended/);
+    assert.equal(fires("H6", before, obs({ action: tick, at: "2026-11-18T10:03:00.000Z", items: [item("A-1", ask, { job: held({ until }) })] })), null, "within its hold");
+    // A restart cuts the hold off: the first tick wraps up.
+    const restart = obs({ action: { kind: "restart" }, items: [item("A-1", ask, { job: held({ until }) })] });
+    assert.match(fires("H6", before, restart, obs({ action: tick, at: "2026-11-18T10:01:00.000Z", items: [item("A-1", ask, { job: held({ until }) })] })) ?? "", /cut off by a restart/);
+    // Its wrap-up is over and the hold stays.
+    const wrapping = obs({ items: [item("A-1", ask, { job: held({ until, wrapUp: "s9" }) })] });
+    assert.match(fires("H6", wrapping, obs({ action: tick, at: "2026-11-18T10:06:00.000Z", items: [item("A-1", ask, { job: held({ until, wrapUp: "s9" }) })] })) ?? "", /wrap-up s9 was over before the tick/);
+    const live = [{ id: "s9", role: "implement" as const }];
+    assert.equal(fires("H6", obs({ items: [item("A-1", ask, { job: held({ until, wrapUp: "s9" }), live })] }), obs({ action: tick, items: [item("A-1", ask, { job: held({ until, wrapUp: "s9" }), live })] })), null, "it runs");
+    // Work only here that could be pushed (the remote up, no hook refusing it), tick after tick once a try was due for sure (10 minutes):
+    // it fails; with the remote down, or the hook refusing the push, it is fine; so is a while within the 10 minutes.
+    const unpushed = job("A-1", { unpushed: { since: AT, lastError: "refused" }, at: { kind: "parked", step: "implement", parked: { as: "needs-decision", reason: "Metres?", at: AT, byStep: true } } });
+    const later = new Date(Date.parse(AT) + 11 * 60_000).toISOString();
+    const ticks = (at: string, remote: { down?: boolean; refusing?: string[] } = {}) => [AT, at, at, at, at].map((when) => obs({ action: tick, at: when, remote: { refusedRewrites: 0, down: remote.down ?? false, items: 0, retries: 0, refusing: remote.refusing ?? [] }, items: [item("A-1", ask, { job: unpushed })] }));
+    assert.match(fires("H6", ...ticks(later)) ?? "", /could be pushed since .* still not/);
+    assert.equal(fires("H6", ...ticks(later, { down: true })), null);
+    assert.equal(fires("H6", ...ticks(later, { refusing: ["scopesoup/A-1"] })), null);
+    assert.equal(fires("H6", ...ticks(AT)), null, "within the 10 minutes a try may not be due yet");
+  });
   it("I1", "a branch of Scope Soup's belongs to no Item", () => {
     const g = new FakeGit();
     g.ensureWorktree("w-A-9", "scopesoup/A-9", key("A-9"));

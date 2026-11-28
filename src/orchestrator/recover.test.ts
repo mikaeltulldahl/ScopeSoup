@@ -180,7 +180,7 @@ test("a pending question and its later answer both survive the deleted local sto
   const second = start(host);
   await second.run();
   assert.equal(second.requests.length, 0);
-  const parked = loadSnapshot(second.store).parked?.find((each) => refKey(each.subject) === key);
+  const parked = loadSnapshot(second.store, new Date().toISOString()).parked?.find((each) => refKey(each.subject) === key);
   assert.equal(parked?.as, "needs-decision");
   assert.deepEqual(parked?.decision, { question: "Letters or digits in ids?", options: ["letters", "digits"], recommendation: "letters" });
   const asked = second.store.get<WorkItem>(item)?.openQuestions?.[0];
@@ -284,7 +284,7 @@ test("three open triage questions all wait again after a deleted store; the firs
   const job = loadJobs(second.store)[key];
   assert.equal(parkedOf(job)?.as, "needs-decision");
   assert.deepEqual(jobQuestions(job!).map((each) => each.question), decisions.map((each) => each.question));
-  const parked = loadSnapshot(second.store).parked?.find((each) => refKey(each.subject) === key);
+  const parked = loadSnapshot(second.store, new Date().toISOString()).parked?.find((each) => refKey(each.subject) === key);
   assert.deepEqual(parked?.questions?.map((each) => each.question), decisions.map((each) => each.question));
   assert.equal(parked?.at, parkedOf(job)?.at);
 
@@ -356,7 +356,7 @@ test("a person's To do or Triage move since the last session is read back: the i
     line("revision", { sha: SHA1, branch: "scopesoup/A-9" }, "2026-11-18T09:10:00.000Z"),
     line("session", { role: "implement", outcome: "succeeded", summary: "Added it.", next: "review" }, "2026-11-18T09:10:00.000Z"),
   ];
-  const restart = (to: string, after: string, at = "2026-11-18T09:20:00.000Z", machine = "laptop-b"): LogRecord => ({ at, by: { who: "robin", machine, agent: false }, kind: "edited", fields: { changed: ["work under way"], restart: to, after, via: "board" } });
+  const restart = (to: string, after: string, at = "2026-11-18T09:20:00.000Z", machine = "laptop-b"): LogRecord => ({ at, by: { who: "robin", machine, agent: false }, kind: "edited", fields: { changed: ["work"], restart: to, after, via: "board" } });
   const last = "laptop-a 2026-11-18T09:10:00.000Z";
   assert.equal(stepAt(jobFromLog(workItem(ran))!), "review");
   // Put back in To do on another machine: the step the last session named does not start again.

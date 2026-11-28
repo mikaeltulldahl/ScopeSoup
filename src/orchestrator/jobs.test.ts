@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LogRecord, OpenQuestion } from "../model/types.ts";
 import type { Job, JobAt, JobParked } from "./jobs.ts";
-import { asImplement, askedInLog, nextPark, parkSet, asReview, asTriage, changedRewrite, hasMarkup, recoverFields, sameText, withoutVerification, dropUnreadable, loadJobs, saveJobs, parkedOf, writingOf, atStep, awaitText, endSession, handOverTaken, markMerged, nextStep, owesHandOver, parkJob, release, startSession, toReview, wait, editParked, toTriage, oweHandOver, oweClose } from "./jobs.ts";
+import { answeredInLog, asImplement, askedInLog, nextPark, parkSet, asReview, asTriage, changedRewrite, hasMarkup, recoverFields, sameText, withoutVerification, dropUnreadable, loadJobs, saveJobs, parkedOf, writingOf, atStep, awaitText, endSession, handOverTaken, markMerged, nextStep, owesHandOver, parkJob, release, startSession, toReview, wait, editParked, toTriage, oweHandOver, oweClose } from "./jobs.ts";
 import { openStore } from "../store/store.ts";
 
 /** The sha of the job's change on main, once it merged. */
@@ -292,4 +292,17 @@ test("the wait for a written description outlasts a session, a parked state and 
     start.leave(job);
     assert.deepEqual(job.at, { kind: "implement", run: { is: "waiting", writing } }, start.at.kind);
   }
+});
+
+test("a park is answered in the log only once every question of its set is: one answered of two still waits (#271)", () => {
+  const set = `2@${ASKED_AT}`;
+  const [first, second] = decisions.map((each) => question(each.question, set));
+  const toFirst = answer("yes", { to: ASKED_AT, toBy: B, toQuestion: decisions[0]!.question, toSet: set });
+  const toSecond = answer("no", { to: ASKED_AT, toBy: B, toQuestion: decisions[1]!.question, toSet: set });
+  assert.equal(answeredInLog(parkedJob(true), { log: [first!, second!, toFirst], openQuestions: [open(second!)] }), false);
+  assert.equal(answeredInLog(parkedJob(true), { log: [first!, second!, toFirst, toSecond], openQuestions: [] }), true);
+  // Its questions not read back yet: answers naming the set, one per question, or one for the whole set.
+  assert.equal(answeredInLog(parkedJob(true), { log: [toFirst], openQuestions: [] }), false);
+  assert.equal(answeredInLog(parkedJob(true), { log: [toFirst, toSecond], openQuestions: [] }), true);
+  assert.equal(answeredInLog(parkedJob(true), { log: [answer("go on", { toSet: set })], openQuestions: [] }), true);
 });
