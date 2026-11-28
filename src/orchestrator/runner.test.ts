@@ -828,7 +828,7 @@ test("a push behind another machine's: PushBehind, then merged in a scratch work
   await behind("scopesoup/1", "a.txt", "b.txt");
   await assert.rejects(pushBranch(realGit, repo, "origin", "scopesoup/1"), PushBehind);
   // Checked out in the project's own checkout (worktree mode, the person's): never merged into there.
-  await assert.rejects(w.runner.pushBranch!("scopesoup/1"), CheckedOutElsewhere);
+  await assert.rejects(w.runner.pushBranch!("scopesoup/1"), (error: unknown) => error instanceof CheckedOutElsewhere && /checked out in your project checkout/.test(error.message));
   // Not checked out: merged in a scratch worktree, and pushed.
   g(repo, "checkout", "-q", "main");
   await w.runner.pushBranch!("scopesoup/1");

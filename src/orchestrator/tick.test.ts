@@ -5959,7 +5959,7 @@ test("a wait rebuilt from the log over work only this clone has is pushed before
   assert.deepEqual(w.runner.saved.slice(-1), ["push scopesoup/1"]);
 });
 
-test("a closed Item keeps no job, claim or worktree: a failed push at close is owed on a list and pushed by the pass over closed branches (#271)", async () => {
+test("a closed Item keeps no job, claim or worktree: a failed push at close is owed on a list and pushed by retryOwedPushes (#271)", async () => {
   for (const state of ["done", "abandoned"] as const) {
     const w = world(config(), [item("1", { state, holder: { actor: { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true }, until: new Date(T0 + 100 * 60_000).toISOString() } })]);
     w.claims = true;
@@ -5985,9 +5985,9 @@ test("a closed Item keeps no job, claim or worktree: a failed push at close is o
     assert.deepEqual(readOwedPushes(w.store).map((each) => [each.item, each.branch]), [[refKey(ref("1")), "scopesoup/1"]]);
     assert.match(w.reasons("orchestrator.push_owed")[0] ?? "", /could not be pushed: The commit was refused: the pre-commit hook failed/);
     assert.deepEqual(w.runner.deleted, []);
-    // The pass over closed branches tried it again at once (this run's first): still failing, the board shows it.
+    // retryOwedPushes tried it again at once (this run's first try): still failing, the board shows it.
     assert.match(buildBoard(loadSnapshot(w.store, new Date(w.clock.ms).toISOString()), new Date(w.clock.ms)).owedPushes?.[0]?.branch ?? "", /scopesoup\/1/);
-    // The pass over closed branches, every 30 minutes, pushes it, and the entry goes.
+    // retryOwedPushes, every 30 minutes, pushes it, and the entry goes.
     w.runner.saveFails = false;
     w.clock.ms += 31 * 60_000;
     await w.run();
@@ -6124,7 +6124,7 @@ test("owed pushes: one a tick, each every 30 minutes; gone when nothing is only 
     pushed.push(branch);
   };
   // Nothing of 1 is only here any more: it goes without a push.
-  w.runner.unpushed = async (branch) => branch !== "scopesoup/1";
+  w.runner.unpushed = async (branch) => branch !== "scopesoup/1" && !pushed.includes(branch);
   await w.run();
   assert.deepEqual(readOwedPushes(w.store).map((each) => each.branch), ["scopesoup/2", "scopesoup/3"]);
   assert.match(w.reasons("orchestrator.pushed").at(-1) ?? "", /not owed any more/);
@@ -6141,4 +6141,15 @@ test("owed pushes: one a tick, each every 30 minutes; gone when nothing is only 
   await w.run();
   assert.deepEqual(readOwedPushes(w.store), []);
   assert.match(w.reasons("orchestrator.push_dropped")[0] ?? "", /^3 was set abandoned/);
+});
+
+test("the board shows an owed push as a notice, not while a job here owns its branch (#271)", () => {
+  const store = openStore(":memory:");
+  const at = new Date(T0).toISOString();
+  store.put(item("1", { state: "done" }), "sync", at);
+  writeOwedPushes(store, [{ item: refKey(ref("1")), branch: "scopesoup/1", error: "the remote did not answer", since: at }]);
+  saveJobs(store, { [refKey(ref("1"))]: pickedReview("1", { head: HEAD, at: atStep("implement") }) });
+  assert.equal(loadSnapshot(store, at).owedPushes, undefined, "the job here pushes it");
+  saveJobs(store, {});
+  assert.deepEqual(loadSnapshot(store, at).owedPushes, [{ id: "1", branch: "scopesoup/1", error: "the remote did not answer", since: at }]);
 });

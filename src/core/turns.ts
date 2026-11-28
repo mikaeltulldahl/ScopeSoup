@@ -27,7 +27,7 @@ export const CHECKED_OUT = "The branch is checked out in another worktree:";
 export function pushAdvice(error: string, branch: string): string {
   if (error.startsWith(COMMIT_REFUSED)) return "Fix the files or the hook; Scope Soup tries again on its own";
   if (error.startsWith(MERGE_CONFLICTS)) return `Merge the remote's ${branch} into it by hand, then Scope Soup pushes`;
-  if (error.startsWith(CHECKED_OUT)) return "Free that worktree (the error names it), then Scope Soup pushes";
+  if (error.startsWith(CHECKED_OUT)) return error.includes("your project checkout") ? `Check out another branch in your project checkout, then Scope Soup pushes ${branch}` : "Free that worktree (the error names it), then Scope Soup pushes";
   return "Make the remote accept the push, or push the branch by hand; Scope Soup tries again on its own";
 }
 

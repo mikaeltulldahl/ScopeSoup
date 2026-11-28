@@ -8,6 +8,7 @@
 import type { ItemObs, Observation } from "./observe.ts";
 import type { W } from "./waits.ts";
 import { implementBegun, isBusy, newWork, personHolds, stageLane, wText } from "./waits.ts";
+import { CHECKED_OUT, MERGE_CONFLICTS } from "../core/turns.ts";
 import { answeredInLog, askOf, keepsOf, pushFailing, parkedOf, pickedFor, sessionIdOf, stepAt, STEP_PICK, waitingOf, writingOf } from "../orchestrator/jobs.ts";
 import type { Job, JobStep } from "../orchestrator/jobs.ts";
 
@@ -1095,7 +1096,8 @@ export const RULES: Rule[] = [
         // No push is tried while a person holds the Item.
         const personHolds = !!i.item.holder && !i.item.holder.actor.bot;
         // A merge with another machine's push that conflicts waits for a person (the board shows it), not for the remote.
-        const conflicts = /conflicts/.test(pushFailing(i.job)?.lastError ?? "");
+        const failed = pushFailing(i.job)?.lastError ?? "";
+        const conflicts = failed.startsWith(MERGE_CONFLICTS) || failed.startsWith(CHECKED_OUT);
         if (!unpushed || personHolds || conflicts || o.remote.down || (o.remote.refusing ?? []).includes(i.job!.branch)) delete could[i.key];
         else {
           could[i.key] ??= { since: o.at, ticks: 0 };
@@ -1113,7 +1115,7 @@ export const RULES: Rule[] = [
       for (const branch of Object.keys(owedFrom)) if (!owedNow.some((each) => each.branch === branch)) delete owedFrom[branch];
       for (const each of owedNow) {
         const owned = o.items.some((i) => !!i.job && i.job.branch === each.branch);
-        if (owned || o.remote.down || (o.remote.refusing ?? []).includes(each.branch) || /conflicts|checked out/.test(each.error ?? "")) delete owedFrom[each.branch];
+        if (owned || o.remote.down || (o.remote.refusing ?? []).includes(each.branch) || (each.error ?? "").startsWith(MERGE_CONFLICTS) || (each.error ?? "").startsWith(CHECKED_OUT)) delete owedFrom[each.branch];
         else {
           owedFrom[each.branch] ??= { since: o.at, ticks: 0 };
           if (isTick(o) && Date.parse(o.at) >= Date.parse(owedFrom[each.branch]!.since) + 31 * 60_000) owedFrom[each.branch]!.ticks++;

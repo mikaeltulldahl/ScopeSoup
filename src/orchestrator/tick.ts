@@ -998,7 +998,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     if (!sessionIdOf(job) && over) {
       // A closed Item keeps no job, claim or worktree. Where claims are shared, a branch that is kept, or a close as done that Scope Soup
       // did not merge, tries once to push what is only here (#271); if that fails the job closes all the same, its branch stays here and
-      // owes the push (`orchestrator.owed_pushes`), which the pass over closed Items' branches tries again (`clearClosedBranches`).
+      // owes the push (`orchestrator.owed_pushes`), which `retryOwedPushes` tries again.
       const keepsBranch = !item || stepAt(job) === "triage";
       const doneByHand = item?.state === "done" && !finished;
       const failed = ctx.deps.actions.claims && (keepsBranch || doneByHand) && (job.unpushed || (await hasLocalWork(ctx, job))) ? await pushWork(ctx, job, `Work on ${job.item.id} so far, kept when it was closed`) : null;

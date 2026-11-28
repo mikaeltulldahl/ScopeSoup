@@ -295,7 +295,8 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): boolean {
  * The job here is dropped without acting, for another machine goes on with the Item (#271); its log is read again once it is free. Work
  * only here is pushed first, once (a push behind the other machine's merges it in, never forced). The job goes whatever that push did,
  * so it never starts a step that machine took over, and its claim goes with it (`releaseClaimsHeldForNothing`): a push that failed is
- * owed on this machine's list (`owePush`, tried again on its own), and one that cannot be merged keeps the branch here (`branch_kept`).
+ * owed on this machine's list (`owePush`, tried again on its own); one that cannot be merged is owed as well, with its branch kept here
+ * (`branch_kept`), so the board tells a person to merge by hand.
  */
 export async function dropForOther(ctx: Context, job: Job, why: string, data: Record<string, unknown> = {}): Promise<boolean> {
   const { store, runner } = ctx.deps;
@@ -2118,6 +2119,8 @@ export async function retryOwedPushes(ctx: Context, items: readonly WorkItem[]):
   try {
     if (runner.unpushed && !(await runner.unpushed(due.branch))) return drop(due, "orchestrator.pushed", `Nothing of ${id(due)} on ${due.branch} is only here any more (it was pushed, or the branch is gone): the push it owed since ${due.since} is not owed any more.`);
     await runner.pushBranch(due.branch);
+    // Pushed from one clone; another (a pool's) may still hold commits only there: the entry stays for those.
+    if (runner.unpushed && (await runner.unpushed(due.branch))) return;
     drop(due, "orchestrator.pushed", `The work of ${id(due)} on ${due.branch}, owed since ${due.since}, is pushed.`);
   } catch (error) {
     const text = error instanceof MergeConflict ? `${MERGE_CONFLICTS} ${errorText(error)}` : error instanceof CheckedOutElsewhere ? `${CHECKED_OUT} ${errorText(error)}` : errorText(error);

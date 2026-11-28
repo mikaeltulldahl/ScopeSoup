@@ -156,7 +156,15 @@ export async function catchUpDetached(git: Git, repoPath: string, remote: string
   // Checked out in a worktree Scope Soup does not hold for it: moving the branch under that checkout would leave it behind. Refused.
   await git(["worktree", "prune"], repoPath);
   const trees = await git(["worktree", "list", "--porcelain"], repoPath);
-  if (trees.stdout.split("\n").some((line) => line.trim() === `branch ${local}`)) throw new CheckedOutElsewhere(`${branch} is checked out in another worktree of ${repoPath}, so it is not moved to merge ${remote}'s ${branch}.`);
+  // Each block names a worktree, then its branch; the first is the repository's own checkout (the project's, a person's).
+  const blocks = trees.stdout.split(/\n\s*\n/).map((block) => block.split("\n").map((line) => line.trim()));
+  const holding = blocks.findIndex((lines) => lines.includes(`branch ${local}`));
+  if (holding >= 0) {
+    const path = blocks[holding]!.find((line) => line.startsWith("worktree "))?.slice("worktree ".length) ?? repoPath;
+    throw new CheckedOutElsewhere(holding === 0
+      ? `${branch} is checked out in your project checkout ${path}, so it is not moved to merge ${remote}'s ${branch}.`
+      : `${branch} is checked out in another worktree, ${path}, so it is not moved to merge ${remote}'s ${branch}.`);
+  }
   // What a crash left at the scratch path goes first: a worktree there, or git's record of one.
   await git(["worktree", "remove", "--force", scratch], repoPath);
   await git(["worktree", "prune"], repoPath);
