@@ -374,8 +374,11 @@ export interface PrepareSpec {
   onNote?: (note: string, behind: boolean) => void;
   /** Another machine may have pushed the Item's work (claims are shared): a remote that cannot be read is not taken for none (#271). */
   strict?: boolean;
-  /** A fresh session (no resume, no chat turn): one on the branch already is brought up to the remote's first (`catchUpHeld`, #282). */
-  fresh?: boolean;
+  /**
+   * A session on the branch already is brought up to the remote's first (`catchUpHeld`): a fresh one (#282), or a resumed one, which keeps
+   * an operation it has under way (#284). A chat turn is not (none).
+   */
+  catchUp?: "fresh" | "resumed";
 }
 
 /**
@@ -397,10 +400,10 @@ export async function prepareClone(deps: PoolDeps, spec: PrepareSpec): Promise<s
   const shape = await notOwnRepository(git, repo, projectSubdir);
   if (shape) throw new PathRefused(`The clone ${holding.clone} is refused: ${shape}.`);
   const current = await currentBranch(git, repo);
-  // On the branch already (held between steps, a retry): a fresh session starts on the work another machine pushed meanwhile (#282).
+  // On the branch already (held between steps, a retry, a resume): a session starts on the work another machine pushed meanwhile (#282).
   if (current === spec.branch) {
-    if (spec.fresh) {
-      const told = await catchUpHeld(git, repo, spec.remote, spec.branch, spec.gitEnv, spec.strict === true);
+    if (spec.catchUp) {
+      const told = await catchUpHeld(git, repo, spec.remote, spec.branch, spec.gitEnv, spec.strict === true, spec.catchUp === "resumed");
       if (told) spec.onNote?.(told.note, told.behind);
     }
     return repo;

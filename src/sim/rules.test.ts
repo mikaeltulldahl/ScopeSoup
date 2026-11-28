@@ -130,6 +130,20 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const host = workItem("A-1", { openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true }, question: "Close it?", options: [] }] });
     assert.match(fires("A3", obs({ items: [item("A-1", { kind: "not-started" }, { host })] })) ?? "", /open question/);
   });
+  it("A3", "a park answered on another board, and the next park of the same instant answered there too: not read yet, it is excused (#284)", () => {
+    // laptop-b parked, a person answered there, it went on and parked again, all in one second; this machine rebuilt the second park and
+    // has read the first answer only (multiplayer seed 78). The host's answer to the second set is new, though its time and text match.
+    const b = { who: "scopesoup", agent: true, machine: "laptop-b" };
+    const person = { who: "Ada", agent: false, machine: "laptop-b" };
+    const asked = (set: string) => ({ at: AT, by: b, kind: "question", fields: { question: `Q${set}`, set: `${set}@${AT}` } });
+    const answer = (set: string) => ({ at: AT, by: person, kind: "answer", fields: { answer: "Go on with it.", to: AT, toSet: `${set}@${AT}` } });
+    const parked = job("A-1", { parks: 2, at: { kind: "parked", step: "implement", parked: { as: "needs-decision", reason: "", at: AT, byStep: true } } });
+    const read = workItem("A-1", { log: [asked("1"), answer("1"), asked("2")], openQuestions: [{ at: AT, by: b, question: "Q2", options: [], set: `2@${AT}` }] });
+    const view = (host: WorkItem, action: Action) => obs({ machine: "laptop-a", action, items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { item: read, host, job: parked })] });
+    assert.equal(fires("A3", view(read, { kind: "sync" }), view(workItem("A-1", { log: [asked("1"), answer("1"), asked("2"), answer("2")] }), tick)), null);
+    // With no answer to the second set on the host, the question that closed is not this park's.
+    assert.match(fires("A3", view(read, { kind: "sync" }), view(workItem("A-1", { log: read.log! }), tick)) ?? "", /none of them open on the host/);
+  });
   it("A4", "a step started while W waited for a switch", () => {
     const before = obs({ items: [item("A-1", { kind: "start", role: "implement", cause: "switch" })] });
     assert.match(fires("A4", before, obs({ action: tick, started: [started("A-1", "implement")] })) ?? "", /while W was start\(implement, switch\)/);
@@ -163,6 +177,15 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const host = workItem("A-1", { openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true }, question: "Close A-2 as a duplicate of A-1?", options: [] }] });
     const o = obs({ items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { host }), item("A-2", NOTHING, { item: workItem("A-2", { state: "abandoned" }) })] });
     assert.match(fires("B4", o) ?? "", /about A-2, which is closed/);
+  });
+  it("B4", "with several machines: a close first read in the tick that asked waits for the next tick; another machine's question is its own (#284)", () => {
+    const asks = (machine: string) => workItem("A-1", { openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true, machine }, question: "Close A-2 as a duplicate of A-1?", options: [] }] });
+    const at = (action: Action, host: WorkItem, closed: boolean) => obs({ machine: "laptop-a", action, items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { host }), item("A-2", NOTHING, { item: workItem("A-2", closed ? { state: "done" } : {}) })] });
+    // Open before; the tick that asked read the close (another machine's person): excused. Still open after this machine's next tick: not.
+    assert.equal(fires("B4", at({ kind: "sync" }, workItem("A-1"), false), at(tick, asks("laptop-a"), true)), null);
+    assert.match(fires("B4", at({ kind: "sync" }, workItem("A-1"), false), at(tick, asks("laptop-a"), true), at(tick, asks("laptop-a"), true)) ?? "", /about A-2, which is closed/);
+    // laptop-b's question is laptop-b's to withdraw; its own check judges it.
+    assert.equal(fires("B4", at(tick, asks("laptop-b"), true), at(tick, asks("laptop-b"), true)), null);
   });
   it("B5", "a close accepted inside a tick is undone by it", () => {
     const o = obs({ action: { kind: "inside-tick", inner: { kind: "close", item: "A-1", state: "done" } }, requests: [{ step: 1, path: "/api/item/edit", body: { state: "done" }, status: 200, response: {}, item: "A-1" }], items: [item("A-1", SLOT)] });

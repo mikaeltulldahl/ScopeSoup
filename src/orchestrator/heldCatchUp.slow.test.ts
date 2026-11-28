@@ -1,6 +1,6 @@
 // A worktree held on the Item's branch from before (a retry, the next step), against a synthetic remote (#282): a fresh session is
-// brought up to the work another machine pushed meanwhile; a resumed one goes on in the checkout as it left it, a merge it was
-// resolving included; one with uncommitted changes is not merged into, and the session is told.
+// brought up to the work another machine pushed meanwhile, and so is a resumed one, unless a merge or another operation is under way
+// there (it goes on with it, told, #284); one with uncommitted changes is not merged into, and the session is told.
 
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -135,6 +135,19 @@ describe("a worktree held on the Item's branch (#282)", { concurrency: 3 }, () =
     const resumed = await run(w.runner(), request({ resume: first.agentSessionId ?? "agent-1", message: "The answer: go on." }));
     assert.equal(resumed.status, "succeeded");
     assert.equal(gitCode(cwd, "rev-parse", "--quiet", "--verify", "MERGE_HEAD"), 0, "the merge is still in progress");
+    assert.match(promptOf(resumed), /has work another machine pushed that this branch lacks, and a merge is in progress.*First finish it/s);
+  });
+
+  // A session cut off (a limit, a stop) and resumed later, while another machine whose claim had run out pushed its work (#284,
+  // multiplayer seed 84): with nothing under way in the checkout it is brought up, and told.
+  test("a resumed session in a clean checkout is brought up to the work another machine pushed meanwhile, and told", async () => {
+    const w = world();
+    const first = await run(w.runner("work.txt"), request());
+    const theirs = w.pushTheirs("theirs.txt", "theirs\n");
+    const resumed = await run(w.runner(), request({ resume: first.agentSessionId ?? "agent-1", message: "Go on." }));
+    assert.equal(resumed.status, "succeeded");
+    assert.equal(gitCode(first.cwd!, "merge-base", "--is-ancestor", theirs, BRANCH), 0, "the pushed work is merged in");
+    assert.match(promptOf(resumed), /Work another machine pushed on origin's scopesoup\/1 was merged into this branch since you last worked here/);
   });
 
   test("a fresh session with uncommitted changes in the worktree starts, is not merged into, and is told", async () => {

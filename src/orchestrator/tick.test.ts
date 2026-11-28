@@ -3099,6 +3099,23 @@ test("claims across machines: a job waiting at a step while another machine's qu
   assert.equal(w.calls.filter((call) => call.startsWith("claim")).length, 0, "nothing is claimed for it");
 });
 
+// A question that could not be posted (the remote down) never reached the log, so another machine took the Item once the claim here ran
+// out, went on and asked a person itself; posting this one now would act a second time on the same input (#284, multiplayer seed 107).
+test("claims across machines: a park whose question is still to be posted is out of date once another machine's questions are open (#284)", async () => {
+  const w = world(config(), [item("1")]);
+  w.claimant = "scopesoup@laptop-a";
+  w.claims = true;
+  const at = new Date(T0).toISOString();
+  const parked = { as: "escalated" as const, reason: "metaBranch could not be written.", at, byStep: true as const, retry: "post" as const, postingAs: "needs-decision" as const, posting: "Nothing to change?" };
+  saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, head: undefined, triage: { ready: true, size: "small", paths: [], hidesDecision: false }, at: { kind: "parked", step: "implement", parked } }) });
+  const asked = { at, by: { who: "scopesoup", machine: "laptop-b", agent: true }, question: "Nothing to change?", options: [], set: `1@${at}` };
+  w.store.put(item("1", { openQuestions: [asked], needsDecision: true }), "sync", at);
+  await w.run();
+  assert.equal(w.job("1"), undefined);
+  assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /^1 is out of date here: another machine's Scope Soup went on with it and asks a person about it now/);
+  assert.equal(w.lines.filter((line) => line.startsWith("1 question")).length, 0, "nothing is posted");
+});
+
 test("claims across machines: a claim lost on an owed hand-over is only reported, as for a change queued or handed over", async () => {
   const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
   const w = world(config({ level: 4, ...MERGES }), [item("1")]);
@@ -3924,6 +3941,36 @@ test("a blockedBy link writes Scope Soup's own blocker; the job closes and the I
   w.store.put(item("2", { state: "done" }), "sync", new Date(w.clock.ms).toISOString());
   await tick(deps);
   assert.deepEqual(roles(w), ["triage", "triage"]);
+});
+
+// A person's Triage pick over work an implementor began, and the triage after it finds the Item blocked: the job goes with its claim and
+// worktree, so the work only here is pushed first, and a push that fails is owed on this machine's list (#284, multiplayer seed 63).
+test("a triage that finds the Item blocked pushes the work only here before the job goes, or owes the push (#284)", async () => {
+  const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+  for (const fails of [false, true]) {
+    const w = world(config(), [item("1"), item("2", { title: "Harbour list", holder: { actor: { id: "p", name: "Pat" } } })]);
+    w.store.addUsageSample(usage(0.1, 0.1));
+    w.claimant = mine.id;
+    w.claims = true;
+    w.runner.aheadOfRemote = true;
+    await w.run();
+    w.store.put(item("1", { holder: { actor: mine, until: new Date(w.clock.ms + 100 * 60_000).toISOString() } }), "sync", new Date(w.clock.ms).toISOString());
+    const deps = w.depsFor();
+    deps.actions.addBlockers = async () => undefined;
+    w.runner.saveFails = fails;
+    w.runner.end("1", "succeeded", { ...TRIAGE, links: [{ type: "blockedBy", item: "#2", reason: "Needs the harbour list." }] });
+    await tick(deps);
+    w.clock.ms += 60_000;
+    await tick(deps);
+    assert.equal(w.job("1"), undefined);
+    assert.match(w.reasons("orchestrator.blocked")[0] ?? "", /1 is blocked by 2/);
+    if (!fails) {
+      assert.deepEqual(w.runner.saved, [`commit ${workspaceKey(ref("1"))}`, "push scopesoup/1"]);
+      assert.deepEqual(readOwedPushes(w.store), []);
+      continue;
+    }
+    assert.deepEqual(readOwedPushes(w.store).map((each) => [each.item, each.branch]), [[refKey(ref("1")), "scopesoup/1"]]);
+  }
 });
 
 test("a triage's blockedBy link to an Item that already waits on this one is not kept: no ring of waits (decision 106, #268)", async () => {
@@ -6338,7 +6385,7 @@ test("a push into another machine's branch that conflicts keeps the branch here 
       throw new MergeConflict("merging origin's scopesoup/1 conflicts");
     };
     await w.run();
-    assert.match(w.reasons("orchestrator.branch_kept")[0] ?? "", /cannot be merged with what that machine pushed .*conflicts.*: it is kept here/);
+    assert.match(w.reasons("orchestrator.branch_kept")[0] ?? "", /cannot be merged with what was pushed .*conflicts.*: it is kept here/);
     assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /^1 is out of date here: another machine.s Scope Soup went on with it/);
     assert.deepEqual(w.runner.deleted, [], "the branch stays here");
     // Owed too, so the board's notice tells a person to merge by hand.

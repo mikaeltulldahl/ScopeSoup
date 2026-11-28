@@ -115,9 +115,11 @@ function answersElsewhere(item: ItemObs["item"], machine: string | undefined, jo
   const set = newest?.fields.set;
   if (set === undefined) return [];
   const ofSet = questions.filter((line) => line.fields.set === set && line.by.machine === newest!.by.machine);
+  // An answer that names its set is that set's only: two parks of one instant (a park, its answer and the next park in one second, #284)
+  // have questions at the same time, as the product reads it (`askedInLog`).
   return log.filter((line) => line.kind === "answer" && !line.by.agent && !!line.by.machine && line.by.machine !== machine
-    && (line.fields.toSet === set || (typeof line.fields.to === "string" && ofSet.some((q) => Date.parse(q.at) === Date.parse(line.fields.to as string)))))
-    .map((line) => `${line.at} ${String(line.fields.answer)}`);
+    && (typeof line.fields.toSet === "string" ? line.fields.toSet === set : typeof line.fields.to === "string" && ofSet.some((q) => Date.parse(q.at) === Date.parse(line.fields.to as string))))
+    .map((line) => `${line.at} ${String(line.fields.toSet ?? line.fields.to)} ${String(line.fields.answer)}`);
 }
 
 /**
@@ -354,13 +356,25 @@ export const RULES: Rule[] = [
   },
   {
     id: "B4",
-    why: "Nothing stale is shown: no open question names a closed Item, and no closed Item has an open question (#199, #209, #198, #196).",
-    check(o) {
-      const closed = o.items.filter(isClosed).map((i) => i.id);
+    why: "Nothing stale is shown: no open question names a closed Item, and no closed Item has an open question (#199, #209, #198, #196). With several machines each judges its own questions, and a close from another machine that it first read in the tick that asked is withdrawn by its next tick (#284).",
+    check(o, _prev, memo) {
+      // Per closed Item, how many ticks this machine had run when it first read it closed; a reopen forgets it.
+      const ticks = ((memo.ticks as number | undefined) ?? 0) + (isTick(o) ? 1 : 0);
+      memo.ticks = ticks;
+      const readAt = (memo.readAt ??= {}) as Record<string, number>;
+      for (const i of o.items) {
+        if (!isClosed(i)) delete readAt[i.id];
+        else readAt[i.id] ??= ticks;
+      }
+      // Multiplayer only: read closed in this very tick, which composed its questions from the store before that read.
+      const justRead = (id: string): boolean => !!o.machine && isTick(o) && readAt[id] === ticks;
+      const closed = o.items.filter((i) => isClosed(i) && !justRead(i.id)).map((i) => i.id);
       return first(o.items, (i) => {
         if (!i.host) return null;
         // A question another Item's agent asked names that Item as the asker, not as its subject.
-        for (const q of (i.host.openQuestions ?? []).filter((each) => !/^Asked by /.test(each.question))) {
+        // Another machine's question is that machine's to withdraw, and its own check of this rule judges it (multiplayer).
+        const elsewhere = (q: { by: { agent?: boolean; machine?: string } }): boolean => !!o.machine && !!q.by.agent && !!q.by.machine && q.by.machine !== o.machine;
+        for (const q of (i.host.openQuestions ?? []).filter((each) => !/^Asked by /.test(each.question) && !elsewhere(each))) {
           const named = closed.find((id) => new RegExp(`\\b${id}\\b`).test(q.question));
           if (named && i.id !== named) return `${i.id} still asks "${q.question.slice(0, 60)}", about ${named}, which is closed`;
         }

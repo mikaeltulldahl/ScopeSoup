@@ -340,23 +340,44 @@ export async function dropOutOfDate(ctx: Context, job: Job, stale: string): Prom
 }
 
 /**
- * Why the job, waiting here at a step or owing its hand-over, is out of date, if it is: questions another machine's Scope Soup posted
- * on the Item are open (meta branch, where a question names its machine), so that machine went on with the Item since this job last
- * waited and now waits for a person's answers itself (#271); or, past triage, a person started the Item again on a board since its
- * last session (To do, Triage, Start over; `restartedSince`), so it starts again from there (#277).
+ * Why the job, waiting here at a step, owing its hand-over, or parked with its questions still to be posted, is out of date, if it is:
+ * questions another machine's Scope Soup posted on the Item are open (meta branch, where a question names its machine), so that machine
+ * went on with the Item since this job last waited and now waits for a person's answers itself (#271); or, past triage, a person started
+ * the Item again on a board since its last session (To do, Triage, Start over; `restartedSince`), so it starts again from there (#277).
  */
 export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | undefined {
   const claimant = ctx.deps.actions.claimant;
   const at = job.at.kind;
-  const here = at === "hand-over" || ((at === "triage" || at === "implement" || at === "review") && !sessionIdOf(job));
+  // A park whose questions are still to be posted (`retry: "post"`) never reached the log: to every other machine the job still waits at
+  // its step, so another may have taken the Item and gone on meanwhile (#284).
+  const posting = at === "parked" && parkedOf(job)?.retry === "post";
+  const here = posting || at === "hand-over" || ((at === "triage" || at === "implement" || at === "review") && !sessionIdOf(job));
   if (!here) return undefined;
   if (claimant && (item.openQuestions ?? []).some((question) => question.by.agent && question.by.who === SCOPESOUP_WHO && question.by.machine !== undefined && `${question.by.who}@${question.by.machine}` !== claimant)) return "another machine's Scope Soup went on with it and asks a person about it now";
   // Read from the store's copy, which has the session line this tick just wrote (read back after it): a session line written since the
   // restart ends it. A line this machine wrote but could not read back yet (`line.unread`, cleared by the tick once the store has it)
   // counts as written.
   const read = ctx.deps.store.get<WorkItem>(job.item) ?? item;
-  if (at !== "triage" && !(job.line && "unread" in job.line) && restartedSince(read)) return RESTARTED;
+  if (stepAt(job) !== "triage" && !(job.line && "unread" in job.line) && restartedSince(read)) return RESTARTED;
   return undefined;
+}
+
+/**
+ * The job goes now, with its claim and worktree, whatever happens to its work: what is only here is pushed first, once (`saveWork`; a
+ * push behind another machine's merges it in, never forced). A push that failed is owed on this machine's list (`owePush`, tried again
+ * on its own); one that cannot be merged is owed as well, with its branch kept here (`branch_kept`), so the board tells a person to merge
+ * by hand. `why` says why the job goes.
+ */
+async function pushBeforeGoing(ctx: Context, job: Job, why: string, data: Record<string, unknown> = {}): Promise<void> {
+  const key = refKey(job.item);
+  if (job.unpushed || (await hasLocalWork(ctx, job))) {
+    job.unpushed ??= { owed: true };
+    const failed = await saveWork(ctx, job, `Work on ${job.item.id} so far, kept as its job here went: ${why}`, `${why}: the job here goes, and the push is owed.`);
+    if (failed?.final) ctx.commit("orchestrator.branch_kept", `${why}, and ${job.branch} here cannot be merged with what was pushed (${failed.text}): it is kept here.`, key, { branch: job.branch, ...data });
+    // Owed either way, so the board's notice tells a person what to do (for a conflict: merge by hand).
+    if (failed) owePush(ctx, job, failed.text, `${why}, and its work on ${job.branch} could not be pushed`);
+  }
+  forgetPush(ctx, key);
 }
 
 /**
@@ -369,14 +390,7 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | unde
 export async function dropForOther(ctx: Context, job: Job, why: string, data: Record<string, unknown> = {}): Promise<boolean> {
   const { store, runner } = ctx.deps;
   const key = refKey(job.item);
-  if (job.unpushed || (await hasLocalWork(ctx, job))) {
-    job.unpushed ??= { owed: true };
-    const failed = await saveWork(ctx, job, `Work on ${job.item.id} so far, kept as its job here was dropped: ${why}`, `${why}: the job here goes, and the push is owed.`);
-    if (failed?.final) ctx.commit("orchestrator.branch_kept", `${why}, and ${job.branch} here cannot be merged with what that machine pushed (${failed.text}): it is kept here.`, key, { branch: job.branch, ...data });
-    // Owed either way, so the board's notice tells a person what to do (for a conflict: merge by hand).
-    if (failed) owePush(ctx, job, failed.text, `${why}, and its work on ${job.branch} could not be pushed`);
-  }
-  forgetPush(ctx, key);
+  await pushBeforeGoing(ctx, job, why, data);
   store.tx(() => {
     delete ctx.jobs[key];
     readAgain(store, key);
@@ -1779,10 +1793,14 @@ async function writeBlocksLinks(ctx: Context, subject: Ref, links: readonly Item
   }
 }
 
-/** The Item is blocked (its blockers written): the claim and the worktree go, the job closes, and it waits in Blocked. */
+/**
+ * The Item is blocked (its blockers written): the claim and the worktree go, the job closes, and it waits in Blocked. Work only here (a
+ * person's Triage pick over work begun earlier) is pushed first, or its push owed (#284).
+ */
 async function waitBlocked(ctx: Context, job: Job, blockers: readonly Ref[], said: string): Promise<void> {
   const { actions, runner } = ctx.deps;
   const key = refKey(job.item);
+  await pushBeforeGoing(ctx, job, `${job.item.id} is blocked by ${blockers.map((each) => each.id).join(", ")}`);
   if (actions.claims) await ctx.act("release the claim", key, () => actions.release(job.item, `blocked by ${blockers.map((each) => each.id).join(", ")}`));
   await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
   delete ctx.jobs[key];
@@ -1903,25 +1921,36 @@ function rewriteReason(rewrite: Rewrite): string {
 
 /**
  * Duplicate questions parked on this Item about a pair a person settled since (on the other Item: "Keep both", or a close that took
- * effect, `duplicatePairSettled`) are withdrawn, each with an event: answering them could only contradict that answer, and the
- * recommended one may close the one Item left (decision 119). Their comments on the host are withdrawn and what is left is asked
- * again; with nothing left (no other question, a rewrite that changes nothing, no labels), the Item goes on from triage's other
- * verdicts as if the question were answered "Keep both". True when the job is no longer parked as it was. The wait holds no claim, so
+ * effect, `duplicatePairSettled`), and duplicate or conflict questions about an Item a person closed since (#284), are withdrawn, each
+ * with an event: answering them could only contradict that answer or that close, and the recommended one may close the one Item left
+ * (decision 119). Their comments on the host are withdrawn and what is left is asked again; with nothing left (no other question, a
+ * rewrite that changes nothing, no labels), the Item goes on from triage's other verdicts as if the question were answered "Keep both".
+ * True when the job is no longer parked as it was. The wait holds no claim, so
  * this machine claims the Item first (`holdFor`, #271).
  */
 export async function withdrawSettledDuplicates(ctx: Context, job: Job): Promise<boolean> {
   const rewrite = parkedRewrite(job);
-  if (!rewrite || rewrite.askedBy || !rewrite.questions.some((question) => question.duplicateOf)) return false;
+  if (!rewrite || rewrite.askedBy || !rewrite.questions.some((question) => question.duplicateOf || question.holdFor)) return false;
   const { store } = ctx.deps;
   const answers = knownAnswers(store);
   const key = refKey(job.item);
+  // A duplicate or conflict question about an Item a person closed since (on another machine, read after the question was asked, #284):
+  // the pair is settled too, and the question names a closed Item.
+  const closed = (ref: Ref | undefined): WorkItem | undefined => {
+    const other = ref ? store.get<WorkItem>(ref) : undefined;
+    return other && !isOpenItem(other) ? other : undefined;
+  };
   const pairs = rewrite.questions.flatMap((question) => {
     const answer = question.duplicateOf && duplicatePairSettled(store, job.item, question.duplicateOf, answers);
-    return answer ? [{ question, answer }] : [];
+    if (answer) return [{ question, why: `a person answered which of ${job.item.id} and ${question.duplicateOf!.id} closes at ${answer.at} ("${clipText(answer.answer.trim(), 300)}")` }];
+    const gone = closed(question.duplicateOf ?? question.holdFor);
+    return gone ? [{ question, why: `${gone.ref.id} was closed (${gone.state}) since it was asked` }] : [];
   });
   if (pairs.length === 0 || !(await holdFor(ctx, job))) return false;
-  for (const { question, answer } of pairs) {
-    ctx.commit("orchestrator.question_withdrawn", `A person answered which of ${job.item.id} and ${question.duplicateOf!.id} closes at ${answer.at} ("${clipText(answer.answer.trim(), 300)}"): the duplicate question on ${job.item.id} is withdrawn.`, key, { duplicateOf: refKey(question.duplicateOf!) });
+  for (const { question, why } of pairs) {
+    const other = (question.duplicateOf ?? question.holdFor)!;
+    const what = question.duplicateOf ? "duplicate" : "conflict";
+    ctx.commit("orchestrator.question_withdrawn", `${why.charAt(0).toUpperCase()}${why.slice(1)}: the ${what} question on ${job.item.id} is withdrawn.`, key, question.duplicateOf ? { duplicateOf: refKey(other) } : { conflictsWith: refKey(other) });
   }
   const withdrawn = pairs.map((each) => each.question);
   rewrite.questions = rewrite.questions.filter((question) => !withdrawn.includes(question));
@@ -1932,7 +1961,7 @@ export async function withdrawSettledDuplicates(ctx: Context, job: Job): Promise
   }
   release(job);
   job.failures = 0;
-  const settled = " The duplicate question was withdrawn, and nothing else waits for an answer.";
+  const settled = ` The ${pairs.some((each) => each.question.duplicateOf) ? "duplicate" : "conflict"} question was withdrawn, and nothing else waits for an answer.`;
   if (job.triage) await afterTriage(ctx, job, job.triage, settled);
   else next(ctx, job, "implement", `${settled.trim()} Next: implement.`);
   return true;
@@ -2176,6 +2205,15 @@ export async function writeAboutOthers(ctx: Context): Promise<void> {
       }
       if (!claimed.won) {
         ctx.say("orchestrator.about_other_wait", `Questions from ${[...new Set(entries.map((each) => each.askedBy))].join(" and ")} wait for ${item.ref.id}: ${claimed.why}.`, key);
+        continue;
+      }
+      // The claim read the Item from the host: another machine's person may have closed it since this tick's read (#243, #284). Nothing
+      // is written on it; the claim goes back, and the next tick drops the questions as for any closed Item.
+      const read = store.get<WorkItem>(item.ref);
+      if (!read || !isOpenItem(read)) {
+        const why = `${item.ref.id} is ${read ? read.state : "no longer in the store"} (closed on another machine)`;
+        ctx.say("orchestrator.about_other_wait", `Questions from ${[...new Set(entries.map((each) => each.askedBy))].join(" and ")} are not written: ${why}.`, key);
+        await ctx.act("release the claim", key, () => actions.release(item.ref, why));
         continue;
       }
     }
