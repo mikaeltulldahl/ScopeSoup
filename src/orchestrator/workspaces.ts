@@ -22,7 +22,7 @@ import { slotPathFor } from "./slots.ts";
 import { discardLeftovers, listLeftovers, recordLeftovers, TooLargeToRecord } from "./leftovers.ts";
 import type { Discarded, Leftovers, Recorded } from "./leftovers.ts";
 import type { Git, ProcessControl } from "./process.ts";
-import { baseRef } from "./worktree.ts";
+import { baseRef, catchUpBranch, startOf } from "./worktree.ts";
 
 export const HOLDINGS_KEY = "orchestrator.workspaces";
 const ACTOR = "orchestrator";
@@ -417,14 +417,17 @@ export async function prepareClone(deps: PoolDeps, spec: PrepareSpec): Promise<s
   const person = await personsWork(git, repo, spec.mainBranch);
   if (person) throw new PathRefused(`The clone ${holding.clone} is refused: in ${projectSubdir} ${person}. It is left as it is.`);
   let args: string[];
-  if (await hasBranch(git, repo, spec.branch)) args = ["checkout", "--quiet", spec.branch];
+  const had = await hasBranch(git, repo, spec.branch);
+  if (had) args = ["checkout", "--quiet", spec.branch];
   else {
     const fetch = await git(["fetch", "--quiet", spec.remote, `+refs/heads/${spec.mainBranch}:refs/remotes/${spec.remote}/${spec.mainBranch}`], repo);
     if (fetch.code !== 0) spec.onFetchFailed?.(fetch.stderr.trim() || `git fetch exited with code ${fetch.code}`);
-    args = ["checkout", "--quiet", "-b", spec.branch, await baseRef(git, repo, spec.mainBranch, spec.remote)];
+    // Work another machine pushed while the Item waited for a person goes on from there (#271).
+    args = ["checkout", "--quiet", "-b", spec.branch, await startOf(git, repo, spec.mainBranch, spec.remote, spec.branch)];
   }
   const result = await git(args, repo);
   if (result.code !== 0) throw new Error(`git ${args.join(" ")} failed in ${repo}: ${result.stderr.trim()}`);
+  if (had) await catchUpBranch(git, repo, spec.remote, spec.branch);
   return repo;
 }
 

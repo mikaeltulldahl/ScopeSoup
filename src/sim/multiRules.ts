@@ -260,7 +260,8 @@ export const MULTI_RULES: MultiRule[] = [
         for (const [key, job] of Object.entries(m.jobs)) {
           const id = `${m.name}|${key}`;
           const parked = parkedOf(job);
-          const waits = !!parked && parked.as !== "queued" && parked.as !== "handed-over" && parked.retry !== "post";
+          // Holding for a quick answer, or with work not pushed yet, it keeps the claim (#5): it has what no other machine can reach.
+          const waits = !!parked && parked.as !== "queued" && parked.as !== "handed-over" && parked.retry !== "post" && !parked.hold && !parked.unpushed;
           const files = o.remote.get(idOf(key));
           const holder = files ? foldLog(parseLog(files.log)).holder : undefined;
           const holds = !!holder && holder.by.agent === true && holder.by.machine === m.name && !!holder.until && Date.parse(holder.until) > m.now;
@@ -323,7 +324,9 @@ export const MULTI_RULES: MultiRule[] = [
       for (const act of acts) {
         const since = inputs[act.key] ?? 0;
         const before = goesOn[act.key];
-        // The end of a session the machine started before the other took the Item over (its claim ran out while it ran, as M3 allows).
+        // The end of a session the machine started before the input (a held implementor's wrap-up that an answer came during, #5), or
+        // before the other took the Item over (its claim ran out while it ran, as M3 allows): it writes up earlier work, not this input's.
+        if (act.began !== undefined && act.began < since) continue;
         if (before && before.since === since && before.machine !== act.machine && act.began !== undefined && act.began < before.from) continue;
         if (before && before.since === since && before.machine !== act.machine) {
           const theirs = lastClaim(act.key, before.machine);

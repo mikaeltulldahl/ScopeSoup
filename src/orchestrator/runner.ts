@@ -3,6 +3,7 @@
 // It writes the raw stream to a file, keeps the Session object in the store current, kills
 // whole process trees on stall, timeout and stop, and leaves no orphan behind a restart.
 
+import { randomUUID } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
 import { createWriteStream, mkdirSync } from "node:fs";
 import type { WriteStream } from "node:fs";
@@ -24,10 +25,10 @@ import type { AgentProvider, EventReader, Launch } from "./agent.ts";
 import { providerFor } from "./providers/index.ts";
 import { loadRole, renderTemplate } from "./roles.ts";
 import { restoreWip, wipPatchPath } from "./wip.ts";
-import { baseRef, changedPaths, changeStat, commitsAhead, commitsTouching, deleteBranch, fetchMain, followRemoteMain, isAncestor, squashedOnMain } from "./worktree.ts";
+import { baseRef, changedPaths, changeStat, commitAll, commitsAhead, commitsTouching, deleteBranch, deleteRemoteBranch, fetchMain, followRemoteMain, isAncestor, pushBranch, squashedOnMain } from "./worktree.ts";
 import type { RunCheck } from "./checkRunner.ts";
 import { createSetupRunner, ensureSetup, setupPromptLine } from "./setup.ts";
-import { prepareSlot, releaseSlot } from "./slots.ts";
+import { prepareSlot, releaseSlot, slotPathFor } from "./slots.ts";
 import { gitRefs, sweepLeftovers } from "./strayRefs.ts";
 import { cloneRepoForBranch, deleteBranchInPool, loadHoldings, NoFreeClone, poolRepoPath, prepareClone, releaseClone, takeClone } from "./workspaces.ts";
 import type { PoolDeps } from "./workspaces.ts";
@@ -596,9 +597,29 @@ export function createRunner(deps: RunnerDeps): Runner {
       if (branch === config.mainBranch || !branch.startsWith(BRANCH_PREFIX) || branch.length === BRANCH_PREFIX.length) {
         throw new Error(`Refusing to delete ${branch}: only item branches (${BRANCH_PREFIX}...) are deleted, never the main branch.`);
       }
+      const repo = config.workspaces.kind === "pool" ? cloneRepoForBranch(store, config, branch) : config.repoPath;
       if (config.workspaces.kind === "pool") await deleteBranchInPool(poolDeps(config), branch);
       else await deleteBranch(git, config.repoPath, branch);
+      // The work branch pushed while the Item waited for a person (#271) goes with it.
+      await deleteRemoteBranch(git, repo, config.remote, branch);
     },
+
+    async commitWork(workspace, branch, message) {
+      const config = deps.config();
+      const holding = config.workspaces.kind === "pool" ? loadHoldings(store)[workspace] : undefined;
+      const path = config.workspaces.kind === "pool" ? (holding?.held ? poolRepoPath(config, holding.clone) : null) : slotPathFor(store, config, workspace);
+      // Holding no worktree or clone (freed when it was parked): what it had uncommitted is in its patch, not here.
+      if (!path) return null;
+      return commitAll(git, path, branch, message);
+    },
+
+    async pushBranch(branch) {
+      const config = deps.config();
+      const repo = config.workspaces.kind === "pool" ? cloneRepoForBranch(store, config, branch) : config.repoPath;
+      await pushBranch(git, repo, config.remote, branch);
+    },
+
+    instance: randomUUID(),
 
     async changedPaths(branch) {
       const config = deps.config();

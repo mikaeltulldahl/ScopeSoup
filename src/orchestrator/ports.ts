@@ -86,8 +86,25 @@ export interface AgentRunner {
    * reports the rest (`strayRefs.ts`). `live` is the work under way here, whose refs are left alone. Absent where there is no clone.
    */
   sweepLeftovers?(live: readonly LiveWork[]): Promise<void>;
-  /** Deletes an item's local branch (and any worktree still holding it). A branch that is not there is no error; the main branch and branches outside the item prefix are refused. */
+  /**
+   * Deletes an item's local branch (and any worktree still holding it), and the remote's branch of that name when there is one (a
+   * work branch pushed while it waited for a person, #271). A branch that is not there is no error; the main branch and branches outside
+   * the item prefix are refused.
+   */
   deleteBranch(branch: string): Promise<void>;
+  /**
+   * Commits what the workspace has not committed on its branch (tracked changes and untracked files git does not ignore), with
+   * `message`, running the repository's hooks. Returns the new head, or null when there was nothing to commit (or the workspace holds
+   * no worktree or clone now). Throws when the commit fails. Absent where work is never left uncommitted (fakes that do not need it).
+   */
+  commitWork?(workspace: string, branch: string, message: string): Promise<string | null>;
+  /**
+   * Pushes the item's branch to the remote under the same name, so another machine can go on with the work (#271). Never forced:
+   * a remote branch that is not an ancestor of it is refused. Throws when the push fails. Absent where nothing is pushed.
+   */
+  pushBranch?(branch: string): Promise<void>;
+  /** Names this runner, new at each start of Scope Soup: a hold kept by another one was cut off by a restart (#5). */
+  instance?: string;
   /** Paths the branch changes against the main branch. */
   changedPaths(branch: string): Promise<string[]>;
   /** Each path the branch changes against the main branch with its changed lines, for the fence. Without it the fence compares only the paths. */

@@ -20,6 +20,7 @@ export function defaultSettings(): Settings {
     retriageShare: { value: 0.05, reason: "A twentieth of what Scope Soup uses keeps To do's triages fresh, however long the list (#217)." },
     persistence: { value: 3, reason: "The middle position: 3 attempts and 2 review rounds, as before the slider existed." },
     retryBackoffCapSeconds: { value: 300, reason: GUESS },
+    questionHoldMinutes: { value: 4, reason: "Under Claude's 5-minute prompt cache, so the wrap-up resume is still cheap." },
     checkTimeoutMinutes: { value: 60, reason: "The check is expected to take about 10 minutes; the limit is well above that." },
     queueMinBatch: { value: 2, reason: "Two changes are the smallest batch worth building into one chain." },
     queueMaxBatch: { value: 12, reason: "Keeps chains short to build, the wait to merge reasonable and conflicts rare (docs/BATCH_SIZE.md)." },

@@ -263,10 +263,19 @@ export function foldLog(log: ParsedLog): LogPicture {
   // Only that machine's: its own lines keep their file order, so its question after its close was written after it; another machine's
   // question may fold after the close only because its clock is ahead, or the reopen before it because its clock is behind.
   let closedBy: LogActor | undefined;
+  // That machine's questions that folded while the Item was closed, ended at the end of their instant if it is still closed then: a
+  // reopen from another machine in the same instant folds by the machine's name, not when it was written, so it may fold after them.
+  const whileClosed: QuestionLine[] = [];
   const answerNewest = (before: number): void => {
     while (newestAnswers.length > 0 && newestAnswers[0]! < before) {
       newestAnswers.shift();
       markAnswered(picture.openQuestions.pop());
+    }
+    while (whileClosed.length > 0 && Date.parse(whileClosed[0]!.at) < before) {
+      const question = whileClosed.shift()!;
+      if (!closedBy || !picture.openQuestions.includes(question)) continue;
+      markAnswered(question);
+      picture.openQuestions = picture.openQuestions.filter((open) => open !== question);
     }
     while (closes.length > 0 && closes[0]!.at < before) {
       const close = closes.shift()!;
@@ -391,11 +400,9 @@ export function foldLog(log: ParsedLog): LogPicture {
           break;
         }
         // Written by the closing machine while the Item is closed (a park that read the Item before the close): it asks nothing, also
-        // after a reopen. Another machine's question is ended only by a close of its own instant (`closes`).
-        if (closedBy && sameWriter(by, closedBy)) {
-          markAnswered(line);
-          break;
-        }
+        // after a reopen, unless a reopen folds in its own instant (`whileClosed`). Another machine's question is ended only by a close of
+        // its own instant (`closes`).
+        if (closedBy && sameWriter(by, closedBy)) whileClosed.push(line);
         picture.openQuestions.push(line);
         break;
       }

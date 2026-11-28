@@ -153,11 +153,17 @@ export class FakeGit {
     return this.main;
   }
 
-  /** Makes the worktree, and the branch from main when it is not there. */
+  /**
+   * Makes the worktree, and the branch when it is not there: from the remote's branch of that name when another machine pushed one
+   * (#271), else from main. A local branch the remote's holds is brought up to it (a fast-forward).
+   */
   ensureWorktree(workspace: string, branch: string, item: string): Worktree {
+    const pushed = this.remoteBranches.get(branch);
     if (!this.branches.has(branch)) {
-      this.branches.set(branch, this.main);
+      this.branches.set(branch, pushed ?? this.main);
       this.owners.set(`refs/heads/${branch}`, { item, scopesoup: true });
+    } else if (pushed !== undefined && !this.worktrees.has(workspace) && this.contains(this.branches.get(branch)!, pushed) === true) {
+      this.branches.set(branch, pushed);
     }
     let tree = this.worktrees.get(workspace);
     if (!tree) {
@@ -226,6 +232,27 @@ export class FakeGit {
     this.branches.set(`person/try-${n}`, this.main);
     this.owners.set(`refs/heads/person/try-${n}`, { scopesoup: false });
     this.stash.push({ workspace: "/srv/clone", item: "", scopesoup: false, sha: this.commit([this.main], [], "WIP on main", "person"), branch: "main" });
+  }
+
+  /** Commits the worktree's uncommitted and untracked files on its branch, as an agent or Scope Soup does; null when there are none. */
+  commitWorktree(workspace: string, subject: string, by: string): string | null {
+    const tree = this.worktrees.get(workspace);
+    if (!tree || tree.detached || (tree.dirty.length === 0 && tree.untracked.length === 0)) return null;
+    const sha = this.commit([this.branches.get(tree.branch) ?? this.main], [...tree.dirty, ...tree.untracked], subject, by);
+    this.branches.set(tree.branch, sha);
+    this.origin.newest.set(tree.branch, sha);
+    tree.dirty = [];
+    tree.untracked = [];
+    return sha;
+  }
+
+  /** Pushes the branch to the remote; refused when the remote's branch is not an ancestor of it (no force). */
+  push(branch: string): void {
+    const head = this.branches.get(branch);
+    if (head === undefined) throw new Error(`no branch ${branch}`);
+    const there = this.remoteBranches.get(branch);
+    if (there !== undefined && this.contains(there, head) !== true) throw new Error(`the remote's ${branch} has commits this one lacks`);
+    this.remoteBranches.set(branch, head);
   }
 
   deleteBranch(branch: string): void {

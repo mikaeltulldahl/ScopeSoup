@@ -8,6 +8,7 @@ import { sessionResultKey } from "../orchestrator/runner.ts";
 import type { Store } from "../store/store.ts";
 import { sweepLeftovers } from "../orchestrator/strayRefs.ts";
 import type { FakeGit } from "./git.ts";
+import { WriteLater } from "../ports/host.ts";
 
 export interface LiveSession {
   session: Session;
@@ -38,6 +39,8 @@ export interface RunnerContext {
   step: () => number;
   /** Called inside a start, before it returns: the "request inside a tick's await" step uses it. */
   during?: () => Promise<void>;
+  /** A commit or push of work fails now (the host is down). */
+  failWrites?: () => boolean;
 }
 
 const LIVE: readonly string[] = ["starting", "running", "stalled"];
@@ -112,7 +115,17 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
       }
       for (const [workspace, tree] of git.worktrees) if (tree.branch === branch) git.removeWorktree(workspace);
       git.deleteBranch(branch);
+      git.remoteBranches.delete(branch);
     },
+    async commitWork(workspace, _branch, message) {
+      if (ctx.failWrites?.()) throw new WriteLater("the remote did not answer");
+      return git.commitWorktree(workspace, message, "agent");
+    },
+    async pushBranch(branch) {
+      if (ctx.failWrites?.()) throw new WriteLater("the remote did not answer");
+      git.push(branch);
+    },
+    instance: `runner-${firstId}`,
     async changedPaths(branch) {
       const head = git.branches.get(branch);
       if (!head) return [];

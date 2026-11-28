@@ -350,6 +350,17 @@ test("log: the closing machine's own question after its close is still ended, in
   assert.equal(fold(jsonl(close, { at: "2026-11-18T10:00:13Z", by: sam, kind: "question", question: "Other machine?" })).openQuestions.length, 1);
 });
 
+test("log: a reopen from another machine in the instant of the closing machine's next question keeps it open (#271)", () => {
+  const soup = { who: "scopesoup", machine: "laptop-a", agent: true };
+  const picture = fold(jsonl(
+    { at: "2026-11-18T10:34:04Z", by: robin, kind: "edited", changed: ["state"], state: "done" },
+    // laptop-a read the reopen and parked again in the reopen's second: by the machine's name its question folds before the reopen.
+    { at: "2026-11-18T10:34:08Z", by: sam, kind: "edited", changed: ["state"], state: "todo" },
+    { at: "2026-11-18T10:34:08Z", by: soup, kind: "question", question: "Should it do part 70?" },
+  ));
+  assert.deepEqual(picture.openQuestions.map((line) => line.question), ["Should it do part 70?"]);
+});
+
 test("log: lines without `machine` are each their own writer: a close ends that writer's later questions of its second (#270)", () => {
   const t = "2026-11-18T10:00:00Z";
   const kim = { who: "kim" };

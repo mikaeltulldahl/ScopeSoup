@@ -235,6 +235,15 @@ export interface JobParked {
   texts?: AskedText[];
   /** The host's time of the last question comment, so an older read of the item is not taken for a deletion. */
   askedAt?: string;
+  /**
+   * An implementor that stopped to ask holds the Item for a quick answer (#5, #271): this machine keeps its claim, worktree, slot and
+   * the agent's session until `until`, and an answer resumes that session. Then `wrapUp` names the session that resumes it once more to
+   * commit and sum up, after which the work is pushed and the hold ends. `instance`: the runner that holds it; after a restart another
+   * one finds it and wraps up at once.
+   */
+  hold?: { until: string; instance?: string; wrapUp?: string };
+  /** The work could not be pushed: this machine keeps the claim, and tries again each tick, until it is (#271). */
+  unpushed?: true;
 }
 
 /** The triage round's rewrite comment on the host (GitHub) and its question comments, which a person answers on the board. */
@@ -638,7 +647,7 @@ export function endSession(job: Job): void {
 }
 
 /** The waiting step starts no earlier than `notBefore`, and then resumes `resume` if given. */
-export function wait(job: Job, notBefore: string, resume?: string): void {
+export function wait(job: Job, notBefore: string | undefined, resume?: string): void {
   const at = waitingStep(job.at, "wait");
   job.at = stepCase(at.kind, waitingRun(at.run.writing, notBefore, resume), at);
 }
@@ -999,20 +1008,27 @@ export function releaseJob(store: Store, item: Ref, actor: string, at: string, r
 }
 
 /** `releaseJob` on a map of jobs the caller saves (the tick's). Returns the parked state it was released from, or null when there was none. */
+/** What a fresh implementor is told of the work a wrapped-up one left (#5, #271), before its summary. */
+export const WRAPPED_UP = "The implementor before you stopped to ask a person a question and wrapped up when no answer came in time; the answer is in your prompt. Where it stopped, in its own words:";
+
 export function releaseIn(jobs: Jobs, key: string, actor: string, startOver = false): JobParked | null {
   const job = jobs[key];
   const was = parkedOf(job);
   if (!job || !was) return null;
+  // The wrap-up runs: it finishes and the work is pushed first; the answer, in the log, then goes to whoever wins the claim (#271).
+  if (was.hold?.wrapUp) return null;
   if (was.retry === "hand-over") {
     // The work is done and reviewed: keep it, and let the next tick repeat only the hand-over.
     release(job, "hand-over");
     // A pick that waits (a drop) is not replaced: it comes first.
     if (!job.pick) pick(job, actor, "hand-over");
   } else if (!startOver && resumesStep(job)) {
-    // The step that asked runs again, as a new attempt of the same round.
+    // The step that asked runs again, as a new attempt of the same round. Answered within its hold, the agent's own session goes on
+    // with the answer (#5).
     release(job);
     job.failures = 0;
     job.answerArrived = was.at;
+    if (was.hold && job.agentSession) wait(job, undefined, job.agentSession);
   } else delete jobs[key];
   return was;
 }

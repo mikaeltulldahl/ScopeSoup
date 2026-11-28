@@ -13,7 +13,7 @@ import { createHostActions } from "../orchestrator/hostActions.ts";
 import { loadJobs, owesHandOver, parkedOf, sessionIdOf, stepAt } from "../orchestrator/jobs.ts";
 import type { QueueDriver, Notice, QueueSink } from "../orchestrator/queueDriver.ts";
 import type { TickReport } from "../orchestrator/tick.ts";
-import { tick } from "../orchestrator/tick.ts";
+import { tick, WRAP_UP } from "../orchestrator/tick.ts";
 import { initialState } from "../queue/state.ts";
 import type { PickRequestPort, ScopeSoupServer } from "../server/server.ts";
 import { createServer } from "../server/server.ts";
@@ -222,6 +222,8 @@ export class SimWorld {
   configNow: ProjectConfig;
   source: ConfigSource;
   fair = false;
+  /** Items whose implementor asked once under Fair. */
+  private fairAsked = new Set<string>();
   /** What the last tick reported, when the step was a tick. */
   lastTick: TickReport | null = null;
   readonly ageing: boolean;
@@ -284,6 +286,7 @@ export class SimWorld {
   private makeRunner(firstId: number): SimRunner {
     return simRunner({
       store: this.store, git: this.git, now: () => this.now(), limit: () => this.configNow.settings.maxParallelSessions.value, step: () => this.step,
+      failWrites: () => this.remote.down > 0,
       during: async () => {
         const inner = this.pendingInside;
         if (!inner) return;
@@ -404,10 +407,17 @@ export class SimWorld {
         this.wasDown = this.remote.down > 0;
         this.lastTick = null;
         this.tickError = null;
+        const seq = this.store.lastSeq();
         try {
           this.lastTick = await tick({ store: this.store, runner: this.runner, config: this.source, actions: this.actions, now: () => this.now(), queue: this.queue, queueWaitMs: 0 });
         } catch (error) {
           this.tickError = error instanceof Error ? error.message : String(error);
+        }
+        // What the holds for a quick answer reached (#5): a hold that ran out, a wrap-up that could not be had, work not pushed.
+        for (const e of this.store.eventsAfter(seq, 100_000)) {
+          if (e.kind === "orchestrator.wrap_up") this.count("hold-timeout");
+          if (e.kind === "orchestrator.hold_ended" && (e.data as { wrapped?: boolean }).wrapped === false) this.count("wrap-up-fallback");
+          if (e.kind === "orchestrator.push_failed") this.count("push-failed");
         }
         if (this.remote.down > 0) this.remote.down--;
         return;
@@ -611,6 +621,7 @@ export class SimWorld {
 
   /** Same store; a new runner with no live process, a new server, every switch paused (G1). */
   async restart(): Promise<void> {
+    if (Object.values(this.jobs()).some((job) => parkedOf(job)?.hold)) this.count("restart-mid-hold");
     this.restarts++;
     this.count("restart");
     // The old processes are gone: nothing they would have written arrives.
@@ -667,6 +678,11 @@ export class SimWorld {
       else this.count(`session-${status}`);
     } else if (role === "triage") {
       output = this.fair ? { ready: true, size: "small", paths: [r.pick(PATHS)!], questions: [] } : this.triageResult(id, r, others);
+    } else if (role === "implement" && live.request.message === WRAP_UP) {
+      // A held implementor's wrap-up (#5): it commits what it has and sums up, and asks its question again.
+      this.git.commitWorktree(live.request.workspace, `wrap up ${id}`, "agent");
+      output = { done: false, summary: `Where I am on ${id}: part done; left: the rest; asked: part 70.`, question: this.question(r, 70) };
+      this.count("wrapped-up");
     } else if (role === "implement") {
       const res = this.implementResult(id, live.request.vars.finish ?? "", live.request.branch, live.request.workspace, r);
       output = res.output;
@@ -723,7 +739,10 @@ export class SimWorld {
 
   private implementResult(id: string, finish: string, branch: string, workspace: string, r: Rng): { output: unknown; merged?: "told" | "untold" } {
     const told = /merge it to/.test(finish);
-    const roll = this.fair ? 0 : r.int(20);
+    // Under Fair each Item's first implementor asks once (#5): the fair round answers it, within its hold or after its wrap-up.
+    const askFair = this.fair && !this.fairAsked.has(id);
+    if (askFair) this.fairAsked.add(id);
+    const roll = askFair ? 11 : this.fair ? 0 : r.int(20);
     const commit = (): string => {
       const head = this.git.branches.get(branch) ?? this.git.main;
       // Mostly on the paths the triage named; now and then elsewhere.
@@ -755,7 +774,7 @@ export class SimWorld {
       if (kind === 4 && tree) tree.untracked.push(`notes-${id}.txt`);
       this.count("leftover");
     }
-    if (roll < 12) {
+    if (roll < 10) {
       const head = commit();
       if (stashed) stashed.same = head;
       let merged: "told" | "untold" | undefined;
@@ -765,7 +784,7 @@ export class SimWorld {
       }
       return { output: { done: true, summary: "Did it." }, ...(merged ? { merged } : {}) };
     }
-    if (roll < 14) return { output: { done: true, summary: "Nothing to change." } };
+    if (roll < 11) return { output: { done: true, summary: "Nothing to change." } };
     if (roll < 17) {
       this.count("implement-question");
       // Mostly it has worked before it asks: commits on the branch, and now and then edits not committed yet (#271: work a wait keeps).

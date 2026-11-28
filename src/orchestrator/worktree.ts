@@ -65,6 +65,62 @@ export async function followRemoteMain(git: Git, repoPath: string, mainBranch: s
 }
 
 /**
+ * The remote's branch of that name (an Item's work pushed while it waited for a person, #271), fetched now into
+ * `refs/remotes/<remote>/<branch>`. Null when the remote has none, or cannot be read.
+ */
+export async function remoteBranch(git: Git, repoPath: string, remote: string, branch: string): Promise<string | null> {
+  const fetch = await git(["fetch", "--quiet", remote, `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`], repoPath);
+  return fetch.code === 0 ? `refs/remotes/${remote}/${branch}` : null;
+}
+
+/**
+ * Brings the checked-out local branch up to the remote's branch of that name, when the remote has one that holds it (another machine
+ * went on with the work and pushed it, #271). Only a fast-forward: a local branch with commits the remote's lacks is left as it is.
+ */
+export async function catchUpBranch(git: Git, path: string, remote: string, branch: string): Promise<void> {
+  const theirs = await remoteBranch(git, path, remote, branch);
+  if (!theirs) return;
+  const behind = await git(["merge-base", "--is-ancestor", `refs/heads/${branch}`, theirs], path);
+  if (behind.code !== 0) return;
+  const merged = await git(["merge", "--ff-only", "--quiet", theirs], path);
+  if (merged.code !== 0) throw new Error(`git merge --ff-only ${theirs} failed in ${path}: ${merged.stderr.trim()}`);
+}
+
+/** Where a new Item branch starts: the remote's branch of that name when another machine pushed one (#271), else `baseRef`. */
+export async function startOf(git: Git, repoPath: string, mainBranch: string, remote: string, branch: string): Promise<string> {
+  return (await remoteBranch(git, repoPath, remote, branch)) ?? (await baseRef(git, repoPath, mainBranch, remote));
+}
+
+/**
+ * Commits what the checkout at `path` has not committed on `branch` (tracked changes and untracked files git does not ignore), with
+ * the repository's hooks. The new head, or null when there was nothing to commit. Throws when it is on another branch or the commit fails.
+ */
+export async function commitAll(git: Git, path: string, branch: string, message: string): Promise<string | null> {
+  const on = await git(["symbolic-ref", "--quiet", "--short", "HEAD"], path);
+  if (on.code !== 0 || on.stdout.trim() !== branch) throw new Error(`${path} is not on ${branch}, so its work is not committed there.`);
+  const added = await git(["add", "--all"], path);
+  if (added.code !== 0) throw new Error(`git add --all failed in ${path}: ${added.stderr.trim()}`);
+  if ((await git(["diff", "--cached", "--quiet"], path)).code === 0) return null;
+  const made = await git(["commit", "--quiet", "-m", message], path);
+  if (made.code !== 0) throw new Error(`git commit failed in ${path}: ${(made.stderr.trim() || made.stdout.trim()).slice(0, 400)}`);
+  return (await git(["rev-parse", "HEAD"], path)).stdout.trim();
+}
+
+/** Pushes `branch` to the remote under the same name, never forced and with the repository's hooks. Throws when the push fails. */
+export async function pushBranch(git: Git, repoPath: string, remote: string, branch: string): Promise<void> {
+  const pushed = await git(["push", "--quiet", remote, `refs/heads/${branch}:refs/heads/${branch}`], repoPath);
+  if (pushed.code !== 0) throw new Error(`git push ${remote} ${branch} failed: ${(pushed.stderr.trim() || pushed.stdout.trim()).slice(0, 400)}`);
+}
+
+/** Deletes the remote's branch of that name, when it has one. Throws when the delete fails. */
+export async function deleteRemoteBranch(git: Git, repoPath: string, remote: string, branch: string): Promise<void> {
+  const listed = await git(["ls-remote", "--exit-code", "--heads", remote, `refs/heads/${branch}`], repoPath);
+  if (listed.code !== 0) return;
+  const deleted = await git(["push", "--quiet", remote, "--delete", `refs/heads/${branch}`], repoPath);
+  if (deleted.code !== 0) throw new Error(`git push ${remote} --delete ${branch} failed: ${deleted.stderr.trim().slice(0, 400)}`);
+}
+
+/**
  * Makes the worktree if it is not there. A branch that does not exist yet is created from the
  * remote's newest main (fetched first), or from the local main when there is no such ref.
  */
@@ -79,11 +135,12 @@ export async function ensureWorktree(git: Git, spec: WorktreeSpec): Promise<void
     const fetch = await git(["fetch", "--quiet", spec.remote, `+refs/heads/${spec.mainBranch}:refs/remotes/${spec.remote}/${spec.mainBranch}`], spec.repoPath);
     if (fetch.code !== 0) spec.onFetchFailed?.(fetch.stderr.trim() || `git fetch exited with code ${fetch.code}`);
     else await followRemoteMain(git, spec.repoPath, spec.mainBranch, spec.remote);
-    const base = await baseRef(git, spec.repoPath, spec.mainBranch, spec.remote);
+    const base = await startOf(git, spec.repoPath, spec.mainBranch, spec.remote, spec.branch);
     args = ["worktree", "add", "-b", spec.branch, spec.path, base];
   }
   const result = await git(args, spec.repoPath);
   if (result.code !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr.trim()}`);
+  if (exists) await catchUpBranch(git, spec.path, spec.remote, spec.branch);
 }
 
 /** Removes the worktree and keeps the branch. Uncommitted work in it is lost. */

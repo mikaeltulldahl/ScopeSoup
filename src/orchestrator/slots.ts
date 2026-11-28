@@ -17,7 +17,7 @@ import type { Store } from "../store/store.ts";
 import { PathRefused, workspacePath } from "./paths.ts";
 import type { Git } from "./process.ts";
 import { saveWip } from "./wip.ts";
-import { baseRef, removeWorktree } from "./worktree.ts";
+import { baseRef, catchUpBranch, removeWorktree, startOf } from "./worktree.ts";
 
 export const SLOTS_KEY = "orchestrator.worktree_slots";
 const ACTOR = "orchestrator";
@@ -197,13 +197,16 @@ export async function prepareSlot(deps: SlotDeps, spec: SlotSpec): Promise<strin
 async function checkoutBranch(git: Git, path: string, spec: SlotSpec, fetched = false): Promise<string> {
   if ((await currentBranch(git, path)) === spec.branch) return path;
   let args: string[];
-  if (await hasBranch(git, path, spec.branch)) args = ["checkout", "--quiet", spec.branch];
+  const had = await hasBranch(git, path, spec.branch);
+  if (had) args = ["checkout", "--quiet", spec.branch];
   else {
     if (!fetched) await fetchMain(git, path, spec);
-    args = ["checkout", "--quiet", "-b", spec.branch, await baseRef(git, path, spec.mainBranch, spec.remote)];
+    // Work another machine pushed while the Item waited for a person goes on from there (#271).
+    args = ["checkout", "--quiet", "-b", spec.branch, await startOf(git, path, spec.mainBranch, spec.remote, spec.branch)];
   }
   const result = await git(args, path);
   if (result.code !== 0) throw new Error(`git ${args.join(" ")} failed in ${path}: ${result.stderr.trim()}`);
+  if (had) await catchUpBranch(git, path, spec.remote, spec.branch);
   return path;
 }
 

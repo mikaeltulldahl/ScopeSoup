@@ -45,6 +45,7 @@ const SETTING_RANGES: Record<SettingName, { min: number; max: number; whole: boo
   retriageShare: { min: 0, max: 0.5, whole: false },
   persistence: { min: 1, max: 5, whole: true },
   retryBackoffCapSeconds: { min: 10, max: 86400, whole: true },
+  questionHoldMinutes: { min: 0, max: 60, whole: false },
   checkTimeoutMinutes: { min: 1, max: 1440, whole: false },
   queueMinBatch: { min: 1, max: 100, whole: true },
   queueMaxBatch: { min: 1, max: 100, whole: true },

@@ -21,7 +21,7 @@ import { readPacing } from "./pacing.ts";
 import type { MergeQueue } from "./mergeQueue.ts";
 import { createLoop } from "./loop.ts";
 import { workspaceKey } from "./paths.ts";
-import { answerQuestion, asImplement, asTriage, loadJobs, jobQuestions, releaseJob, resumesStep, saveJobs, settleRewrite, WRITING_WAIT_MS, stepAt, mergeApproved, owesHandOver, parkedOf, sessionIdOf, shouldRoundOf, writingOf, atStep, endSession, release, nextStep, toReview as pickReview, pick, pickedFor, askOf, rewriteOf, settledOf, rewritePosted } from "./jobs.ts";
+import { WRAPPED_UP, answerQuestion, asImplement, asTriage, loadJobs, jobQuestions, releaseJob, resumesStep, saveJobs, settleRewrite, WRITING_WAIT_MS, stepAt, mergeApproved, owesHandOver, parkedOf, sessionIdOf, shouldRoundOf, writingOf, atStep, endSession, release, nextStep, toReview as pickReview, pick, pickedFor, askOf, rewriteOf, settledOf, rewritePosted } from "./jobs.ts";
 import { restructuringOf } from "./restructure.ts";
 import { readProposedRewrites } from "./aboutOthers.ts";
 import { loadOwnBlockers, setOwnBlockers } from "../store/blockers.ts";
@@ -32,7 +32,7 @@ import { dryActions } from "./ports.ts";
 import type { Actions, AgentRunner, ClaimResult, SessionRequest } from "./ports.ts";
 import type { Notice, QueueDriver, QueueSink } from "./queueDriver.ts";
 import { sessionResultKey } from "./runner.ts";
-import { tick } from "./tick.ts";
+import { tick, WRAP_UP } from "./tick.ts";
 import { overturnIntoWork, overturnsFor, takesOverturn } from "./overturns.ts";
 import { syncHost } from "../sync/syncHost.ts";
 import { createHostActions } from "./hostActions.ts";
@@ -92,6 +92,10 @@ function ref(id: string): Ref {
 interface FakeRunner extends AgentRunner {
   requests: SessionRequest[];
   released: string[];
+  /** Commits of uncommitted work and pushes of branches (#271), in order: "commit <workspace>", "push <branch>". */
+  saved: string[];
+  /** A commit or push of work fails now. */
+  saveFails?: boolean;
   deleted: string[];
   stops: string[];
   paths: string[];
@@ -150,7 +154,16 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
   let count = 0;
   const sessions = new Map<string, Session>();
   const runner: FakeRunner = {
-    requests: [], released: [], deleted: [], stops: [], paths: ["src/a.ts"], merges: true, main: MAIN_START,
+    requests: [], released: [], deleted: [], stops: [], paths: ["src/a.ts"], merges: true, main: MAIN_START, saved: [], instance: "run-1",
+    async commitWork(workspace) {
+      if (runner.saveFails) throw new Error("the pre-commit hook failed");
+      runner.saved.push(`commit ${workspace}`);
+      return null;
+    },
+    async pushBranch(branch) {
+      if (runner.saveFails) throw new Error("the remote did not answer");
+      runner.saved.push(`push ${branch}`);
+    },
     async start(request) {
       const session: Session = {
         ref: { host: "scopesoup", kind: "session", id: `s${++count}` }, role: request.role, subject: request.subject, status: "running",
@@ -2922,14 +2935,98 @@ test("an implementer that stops with a question and options puts them to a perso
   assert.equal(w.reasons("orchestrator.needs_decision")[0], "Keep the old format? Options: keep | migrate. Recommended: keep.");
   assert.deepEqual(w.calls, ["answerTurn 1 decision"]);
   // The question is in the item's log with its options, as triage's is.
-  assert.equal(w.lines.find((line) => line.includes(" question ")), '1 question {"question":"Keep the old format?","options":["keep","migrate"],"recommendation":"keep","parked":"needs-decision","set":"1@2026-11-18T10:00:01.000Z"}');
-  // Not retried; the answer releases it and the implement step that asked runs again.
+  assert.equal(w.lines.find((line) => line.includes(" question ")), '1 question {"question":"Keep the old format?","options":["keep","migrate"],"recommendation":"keep","parked":"needs-decision","set":"1@2026-11-18T10:00:01.000Z","step":"implement"}');
+  // Not retried; it holds the Item for a quick answer (#5), and the answer within the hold resumes the session that asked.
   w.clock.ms += 60_000;
   await w.run();
   assert.equal(w.runner.requests.length, 2);
+  assert.ok(parkedOf(w.job("1"))?.hold);
   assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "answered"));
   await w.run();
   assert.equal(w.runner.requests[2]?.role, "implement");
+  assert.equal(w.runner.requests[2]?.resume, "agent-s2");
+  assert.match(w.runner.requests[2]?.message ?? "", /^A person answered your question\./);
+});
+
+test("a hold for a quick answer (#5): an implementor that asked keeps claim, worktree and slot; then wraps up, its work is pushed and the claim goes", async () => {
+  const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+  const w = world(config({ settings: { maxParallelSessions: { value: 1, reason: "" } } }), [item("1"), item("2")]);
+  w.claimant = mine.id;
+  w.claims = true;
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  w.store.put(item("1", { holder: { actor: mine, until: new Date(w.clock.ms + 100 * 60_000).toISOString() } }), "sync", new Date(w.clock.ms).toISOString());
+  await step(w, "1", "succeeded", BLOCKED);
+  const hold = parkedOf(w.job("1"))?.hold;
+  assert.ok(hold, "it holds");
+  assert.equal(w.runner.released.includes(workspaceKey(ref("1"))), false, "its worktree stays");
+  assert.equal(w.calls.some((call) => call.startsWith("release 1")), false, "its claim stays");
+  // The slot stays too: the other Item waits.
+  assert.deepEqual(roles(w).filter((role, index) => w.runner.requests[index]!.subject.id === "2"), []);
+  // The hold runs out: the session that asked is resumed once more, to wrap up.
+  w.clock.ms = Date.parse(hold!.until) + 1000;
+  await w.run();
+  const wrap = w.runner.requests.at(-1)!;
+  assert.deepEqual([wrap.subject.id, wrap.role, wrap.resume, wrap.message], ["1", "implement", "agent-s2", WRAP_UP]);
+  assert.equal(parkedOf(w.job("1"))?.hold?.wrapUp, "s3");
+  // An answer while it wraps up waits for the wrap-up.
+  assert.equal(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "answered"), false);
+  w.runner.end("1", "succeeded", { done: false, summary: "Half the parser done; the old format is the question.", decision: ASKED });
+  await w.run();
+  assert.equal(parkedOf(w.job("1"))?.hold, undefined);
+  assert.deepEqual(w.runner.saved, ["commit metaBranch_work_1-1b3c9c3c", "push scopesoup/1"].map((each) => each.replace("metaBranch_work_1-1b3c9c3c", workspaceKey(ref("1")))));
+  assert.ok(w.runner.released.includes(workspaceKey(ref("1"))));
+  assert.ok(w.calls.some((call) => call.startsWith("release 1")), "the claim goes once the work is pushed");
+  assert.match(w.reasons("orchestrator.hold_ended")[0] ?? "", /wrapped up \(Half the parser done/);
+  assert.ok(w.lines.some((line) => line.startsWith("1 session") && line.includes('"wrapUp":true') && line.includes("Half the parser done")));
+  // The freed slot went to the other Item; once that is over, the answer goes on.
+  assert.equal(w.runner.requests.at(-1)?.subject.id, "2");
+  w.runner.end("2", "failed");
+  // After the answer whoever wins the claim starts a fresh implementor on the branch, told where it stopped.
+  assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "answered"));
+  w.clock.ms += 1000;
+  await w.run();
+  const fresh = w.runner.requests.at(-1)!;
+  assert.deepEqual([fresh.subject.id, fresh.role, fresh.resume], ["1", "implement", undefined]);
+  assert.match(fresh.message ?? "", /^Earlier work on this Item is on the branch already\.\nThe implementor before you stopped to ask[\s\S]*Half the parser done/);
+});
+
+test("a hold's end without a wrap-up (#5): no session to resume, or a restart, keeps the work as it is; a failed push keeps the claim", async () => {
+  for (const how of ["no session", "restart", "push fails"] as const) {
+    const w = world(config(), [item("1")]);
+    w.claimant = "scopesoup@laptop-a";
+    w.claims = true;
+    const at = new Date(T0).toISOString();
+    const parked = { as: "needs-decision" as const, reason: "Metres?", at, byStep: true as const, hold: { until: new Date(T0 + 4 * 60_000).toISOString(), instance: how === "restart" ? "run-0" : "run-1" } };
+    saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, head: undefined, implement: { done: false, summary: "Asked about metres." }, ...(how === "no session" ? {} : { agentSession: "agent-s1" }), triage: { ready: true, size: "small", paths: [], hidesDecision: false }, at: { kind: "parked", step: "implement", parked } }) });
+    if (how === "push fails") {
+      w.runner.saveFails = true;
+      w.clock.ms = T0 + 5 * 60_000;
+      await w.run();
+      // Its wrap-up runs first; it is cut off by a limit.
+      w.runner.end("1", "limit", undefined, { resumeAt: new Date(w.clock.ms + 3600_000).toISOString() });
+      await w.run();
+      assert.equal(parkedOf(w.job("1"))?.unpushed, true, how);
+      assert.equal(w.calls.some((call) => call.startsWith("release 1")), false, "the claim stays while the work is only here");
+      assert.match(w.reasons("orchestrator.push_failed")[0] ?? "", /could not be kept where another machine can go on/);
+      w.runner.saveFails = false;
+      await w.run();
+      assert.equal(parkedOf(w.job("1"))?.unpushed, undefined);
+      continue;
+    }
+    w.clock.ms = T0 + (how === "restart" ? 60_000 : 5 * 60_000);
+    await w.run();
+    if (how === "restart") {
+      // Another run of Scope Soup holds it: it wraps up at once, whatever time the hold has left.
+      assert.equal(w.runner.requests.at(-1)?.message, WRAP_UP, how);
+      continue;
+    }
+    assert.equal(w.runner.requests.length, 0, how);
+    assert.equal(parkedOf(w.job("1"))?.hold, undefined, how);
+    assert.match(w.reasons("orchestrator.hold_ended")[0] ?? "", /could not wrap up/);
+    assert.equal(w.job("1")?.resumeWith, `${WRAPPED_UP} Asked about metres.`);
+    assert.deepEqual(w.runner.saved, [`commit ${workspaceKey(ref("1"))}`, "push scopesoup/1"]);
+  }
 });
 
 test("an answer to an escalation in a review round resumes the implementor in the same round with the answer, not triage; start over goes to triage", async () => {

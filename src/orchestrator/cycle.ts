@@ -15,7 +15,7 @@ import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import type { Ask, AskedText, Decision, ItemLinkAnswer, Job, JobParked, Rewrite, JobStep, ParkedAs, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
-import { ASK_PERSON, answerIn, askedInLog, jobQuestions, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, askOf, answeredOf, takeSettled, rewritePosted, notePosted, sessionIdOf } from "./jobs.ts";
+import { ASK_PERSON, answerIn, askedInLog, jobQuestions, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, askOf, answeredOf, takeSettled, rewritePosted, notePosted, sessionIdOf, WRAPPED_UP } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
@@ -72,9 +72,13 @@ export function backoffMs(failures: number, capMs: number): number {
  * Ends the cycle for now. `ask` puts the item on everyone's list (or the person's whose hand-back it is); `marks.asks` is what a park on
  * a decision asks (none: its reason is the question).
  */
-export async function park(ctx: Context, job: Job, as: ParkedAs, reason: string, ask?: Parameters<Actions["answerTurn"]>[1], retry?: "hand-over", marks: { byStep?: true; verdict?: true; asks?: Ask } = {}): Promise<void> {
+export async function park(ctx: Context, job: Job, as: ParkedAs, reason: string, ask?: Parameters<Actions["answerTurn"]>[1], retry?: "hand-over", marks: { byStep?: true; verdict?: true; asks?: Ask; hold?: true } = {}): Promise<void> {
   const key = refKey(job.item);
-  parkJob(job, { as, reason, at: ctx.at, ...(retry ? { retry } : {}), ...(marks.byStep ? { byStep: true } : {}), ...(marks.verdict ? { verdict: true } : {}) }, marks.asks);
+  // An implementor that stopped to ask holds the Item for a quick answer (#5): claim, worktree, slot and its session stay here.
+  const hold = marks.hold ? { until: new Date(Date.parse(ctx.at) + ctx.config.settings.questionHoldMinutes.value * 60_000).toISOString(), ...(ctx.deps.runner.instance ? { instance: ctx.deps.runner.instance } : {}) } : undefined;
+  // A wait with work past triage keeps the claim until that work is pushed (`saveWork` clears it), also across a restart before the push.
+  const unpushed = !hold && as !== "queued" && as !== "handed-over" && needsPush(ctx, job);
+  parkJob(job, { as, reason, at: ctx.at, ...(retry ? { retry } : {}), ...(marks.byStep ? { byStep: true } : {}), ...(marks.verdict ? { verdict: true } : {}), ...(hold ? { hold } : {}), ...(unpushed ? { unpushed: true as const } : {}) }, marks.asks);
   job.parks = nextPark(job, ctx.deps.store.get<WorkItem>(job.item)?.log);
   // A person's ask was for the step that ended here (decision 104). One whose session is still to be ended (a lost claim parks the job
   // while the pick waits for it) stays until that is over, so a session that does not go is still reported (`endingOver` drops it then).
@@ -82,9 +86,66 @@ export async function park(ctx: Context, job: Job, as: ParkedAs, reason: string,
   ctx.commit(PARK_EVENT[as], reason, key, { step: stepAt(job) });
   const { runner } = ctx.deps;
   if (ask) await tellPeople(ctx, job, as, reason, ask, retry);
-  // A wait for a person's answers holds no claim (#271): the tick lets it go once its questions are posted (`waitsForAnswer`), and
-  // whichever machine wins the claim after the answer goes on (`holdFor`). Work handed on (queued, with a person) keeps it.
+  if (hold) return;
+  // A wait for a person's answers holds no claim (#271): the tick lets it go once its questions are posted and its work is pushed
+  // (`waitsForAnswer`), and whichever machine wins the claim after the answer goes on (`holdFor`). Work handed on (queued, with a person)
+  // keeps it.
+  if (unpushed && !(await saveWork(ctx, job, `Work on ${job.item.id} so far, kept while it waits for a person`))) return;
   await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
+}
+
+/**
+ * A held implementor's hold is over (#5): its wrap-up ended with `summary` (`wrapped`), or none could be had (no session to resume, the
+ * wrap-up failed or was cut off, implementors are paused): `summary` is then what it said when it asked. The hold ends, the summary
+ * goes in the Item's log (a session line, which a machine that rebuilds the wait reads), and the work is pushed and the worktree freed
+ * (`saveWork`); from then on it is a plain wait, and whoever wins the claim after the answer starts a fresh implementor on the branch.
+ */
+export async function endHold(ctx: Context, job: Job, summary: string, wrapped: boolean): Promise<void> {
+  const key = refKey(job.item);
+  const { hold: _hold, ...rest } = parkedOf(job)!;
+  // `unpushed` until the push is through, so a restart before it does not let the claim go with the work only here.
+  editParked(job, { ...rest, ...(needsPush(ctx, job) ? { unpushed: true as const } : {}) });
+  const said = summary.trim() || "it said nothing";
+  job.resumeWith = `${WRAPPED_UP} ${said}`;
+  delete job.agentSession;
+  ctx.commit("orchestrator.hold_ended", wrapped
+    ? `Nobody answered ${job.item.id}'s question within its hold: its implementor committed its work and wrapped up (${clipText(said, 300)}).`
+    : `Nobody answered ${job.item.id}'s question within its hold, and its implementor could not wrap up: Scope Soup keeps its work as it is, with what it said when it asked.`, key, { wrapped });
+  await ctx.act("write the wrap-up to the item's log", key, () => ctx.deps.actions.appendLog(job.item, "session", { role: "implement", outcome: wrapped ? "succeeded" : "failed", summary: said, wrapUp: true }));
+  if (!(await saveWork(ctx, job, `Work on ${job.item.id} so far: its implementor waits for a person's answer`))) return;
+  await ctx.act("remove the worktree", key, () => ctx.deps.runner.releaseWorkspace(job.workspace));
+}
+
+/** Work another machine may need, where claims are shared (another machine may go on): anything past triage, or a revision. */
+export function needsPush(ctx: Context, job: Job): boolean {
+  return !!ctx.deps.actions.claims && !(stepAt(job) === "triage" && job.head === undefined);
+}
+
+/**
+ * The job's work goes where another machine can go on with it (#271): what its worktree has not committed is committed on its branch
+ * with `message` (the repository's hooks run), and the branch is pushed to the remote under the same name. Only where claims are
+ * shared (another machine may go on), and only for work past triage. False when that failed: the parked job keeps its worktree and
+ * this machine's claim (`unpushed`), and the tick tries again; nothing is released while the work is only here.
+ */
+export async function saveWork(ctx: Context, job: Job, message: string): Promise<boolean> {
+  if (!needsPush(ctx, job)) return true;
+  const { runner } = ctx.deps;
+  const key = refKey(job.item);
+  try {
+    await runner.commitWork?.(job.workspace, job.branch, message);
+    await runner.pushBranch?.(job.branch);
+  } catch (error) {
+    // Said, not committed: the parked job is `unpushed` already, so the same failure tick after tick is one line.
+    ctx.say("orchestrator.push_failed", `The work on ${job.branch} could not be kept where another machine can go on with it: ${errorText(error)} This machine keeps ${job.item.id} and its worktree, and tries again.`, key, thrownData(error));
+    return false;
+  }
+  const was = parkedOf(job);
+  if (was?.unpushed) {
+    const { unpushed: _unpushed, ...rest } = was;
+    editParked(job, rest);
+    ctx.commit("orchestrator.pushed", `The work on ${job.branch} is pushed: another machine can go on with ${job.item.id}.`, key);
+  }
+  return true;
 }
 
 /**
@@ -208,6 +269,11 @@ async function tellPeople(ctx: Context, job: Job, as: ParkedAs, reason: string, 
         : { question: reason };
     fields.parked = as;
     fields.set = set;
+    // The implement step asked (or stopped): a machine that rebuilds the wait from the log goes on at that step (#271).
+    if (parkedOf(job)?.byStep && stepAt(job) === "implement") {
+      fields.step = "implement";
+      for (const line of lines) line.step = "implement";
+    }
     if (rewriting) fields.rewrite = rewriting.round;
     if (retry) fields.retry = retry;
     if (questions.length === 0) lines.push(fields);
@@ -501,6 +567,8 @@ async function ask(ctx: Context, job: Job, who: string, decision: Decision | und
   const text = question
     ? `${question.question} Options: ${question.options.map(optionText).join(" | ") || "none given"}. Recommended: ${question.recommendation || "nothing"}.`
     : `The ${who} stopped: ${fallback || "no reason given"}`;
+  // The implementor's own question holds the Item for a quick answer (#5); one stopped without a question is a plain wait.
+  if (who === "implementer" && question) return park(ctx, job, "needs-decision", text, "decision", undefined, { byStep: true, asks: { is: "question", decision: question }, hold: true });
   return parkByStep(ctx, job, "needs-decision", text, "decision", question ? { is: "question", decision: question } : undefined);
 }
 

@@ -25,7 +25,7 @@ import type { Context, TickDeps } from "./context.ts";
 import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
-import { afterRewrite, backToImplement, dropForOther, emptyBranch, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
+import { afterRewrite, backToImplement, dropForOther, emptyBranch, endHold, saveWork, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
 import { loadOwnBlockers, withOwnBlockers } from "../store/blockers.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
@@ -33,7 +33,7 @@ import type { Store } from "../store/store.ts";
 import type { UsageCheckDecision } from "./usageCheck.ts";
 import type { Job, Jobs, PickTo, Recheck } from "./jobs.ts";
 import type { RetriageBudget } from "../core/retriage.ts";
-import { adoptStored, changedMeanwhile, dropUnreadable, loadJobs, NO_DECISIONS, takenText, WRITING_WAIT_MS, atStep, stepAt, sessionIdOf, parkedOf, mergeApproved, shouldRoundOf, writingOf, waitingOf, endSession, markMerged, awaitText, startSession, pickedFor, pickDone, endingOver, STEP_PICK, settledOf, rewritePosted, parkSet } from "./jobs.ts";
+import { adoptStored, changedMeanwhile, dropUnreadable, loadJobs, NO_DECISIONS, takenText, WRITING_WAIT_MS, atStep, stepAt, sessionIdOf, parkedOf, mergeApproved, shouldRoundOf, writingOf, waitingOf, endSession, markMerged, awaitText, startSession, pickedFor, pickDone, endingOver, STEP_PICK, settledOf, rewritePosted, parkSet, asImplement, editParked } from "./jobs.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 import { adoptHandbacks } from "./handback.ts";
 import { recoverFromLogs } from "./recover.ts";
@@ -273,6 +273,54 @@ async function mergedMeanwhile(ctx: Context, key: string): Promise<void> {
   await closeMerged(ctx, job, head);
 }
 
+/** What a held implementor is sent once its hold is over and nobody answered (#5): commit everything, sum up, change nothing else. */
+export const WRAP_UP = "Nobody has answered your question yet, and the work stops here for now; another implementor may go on with it later from what you leave. Commit all your work so far on this branch and change nothing else. Then answer as before, with done false, your question again, and in summary: where you are, what is left, and what your question was.";
+
+/**
+ * An implementor holding its Item for a quick answer (#5). Within the hold nothing changes ("holding"; an answer releases it and its
+ * session goes on). Once the hold is over, or at once when another run of Scope Soup holds it (a restart), its session is resumed once
+ * more to wrap up ("wrapping" while that runs); when that is over, or no wrap-up can run, the hold ends (`endHold`: "ended"). A person's
+ * change while the wrap-up started ends it, and the stored job is taken ("changed").
+ */
+async function keepHold(ctx: Context, key: string, job: Job, item: WorkItem): Promise<"holding" | "wrapping" | "ended" | "changed"> {
+  const { store, runner, config } = { ...ctx.deps, config: ctx.config };
+  const hold = parkedOf(job)!.hold!;
+  if (hold.wrapUp) {
+    const session = sessionNamed(store, hold.wrapUp);
+    if (session && !OVER.includes(session.status) && !session.finishedAt) return "wrapping";
+    const answer = session?.status === "succeeded" ? asImplement(readSessionResult(store, hold.wrapUp).output) : null;
+    await endHold(ctx, job, answer?.summary ?? job.implement?.summary ?? "", !!answer);
+    return "ended";
+  }
+  const restarted = hold.instance !== undefined && runner.instance !== undefined && hold.instance !== runner.instance;
+  if (!restarted && Date.parse(ctx.at) < Date.parse(hold.until)) return "holding";
+  // Resumed with the session that asked, so its prompt cache is still warm; not while implementors are paused or usage is at its stop.
+  let started: string | null = null;
+  if (job.agentSession && switchState(store, "implement") === "started" && usageDecision(store, config, "implement", ctx.at, 0).allow) {
+    try {
+      const answers = knownAnswers(store).filter((answer) => refKey(answer.subject) === key);
+      const session = await runner.start({ role: "implement", subject: job.item, attempt: job.failures + 1, workspace: job.workspace, branch: job.branch, vars: promptVars(config, item, job, answers), resume: job.agentSession, message: WRAP_UP });
+      if (!OVER.includes(session.status) && !session.finishedAt) started = session.ref.id;
+      // A person answered (or picked) while it started: the answer goes on with the session that asked, so the wrap-up is ended.
+      if (started && changedMeanwhile(store, ctx.jobs, key, job) !== "none") {
+        runner.stopFor?.(job.item, "Stopped: a person answered while its wrap-up started.", true);
+        adoptStored(store, ctx.jobs, key);
+        ctx.commit("orchestrator.stopped", `A person changed ${item.ref.id} while its implementor's wrap-up session ${started} started: the wrap-up is ended, and the person's change stands.`, key, { session: started });
+        return "changed";
+      }
+    } catch (error) {
+      ctx.say("orchestrator.wrap_up_failed", `${item.ref.id}'s implementor could not be resumed to wrap up: ${errorText(error)}`, key, thrownData(error));
+    }
+  }
+  if (started) {
+    editParked(job, { ...parkedOf(job)!, hold: { ...hold, wrapUp: started } });
+    ctx.commit("orchestrator.wrap_up", `${restarted ? `Scope Soup restarted while ${item.ref.id} held for a quick answer` : `Nobody answered ${item.ref.id}'s question within ${config.settings.questionHoldMinutes.value} minutes`}: its implementor's session ${started} is resumed to commit its work and sum up.`, key, { session: started });
+    return "wrapping";
+  }
+  await endHold(ctx, job, job.implement?.summary ?? "", false);
+  return "ended";
+}
+
 /** Removes, or reports, what agents of closed Items left in Scope Soup's clone; the work under way here is left alone. */
 async function sweep(ctx: Context, subject?: string): Promise<void> {
   const { runner } = ctx.deps;
@@ -373,6 +421,13 @@ async function dropAsked(ctx: Context, jobs: Jobs, key: string, job: Job, item: 
     ? `${by} put ${item?.ref.id ?? key} back in To do on the board: the work under way is dropped (the branch stays).`
     : `${item?.ref.id ?? key} is in Backlog (moved there on another machine): the work under way here is dropped (the branch stays), and nothing runs on it until a person moves it to To do.`;
   ctx.commit("orchestrator.job_dropped", reason, key, by !== undefined ? { by } : { backlog: true });
+  // The branch stays, and so does its work for whichever machine starts the Item again (#271).
+  if (actions.claims && stepAt(job) !== "triage") {
+    await ctx.act("keep the work where another machine can go on with it", key, async () => {
+      await runner.commitWork?.(job.workspace, job.branch, `Work on ${item?.ref.id ?? key} so far, kept when it was dropped`);
+      await runner.pushBranch?.(job.branch);
+    });
+  }
   if (actions.claims && actions.claimant && item?.holder?.actor.id === actions.claimant) await ctx.act("release the claim", key, () => actions.release(job.item, reason));
   await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
 }
@@ -471,6 +526,13 @@ async function overturnsMerged(ctx: Context, itemByKey: Map<string, WorkItem>): 
  * (and any answers a person gave since); without a known session a fresh one gets the message after its prompt.
  */
 export function implementorMessage(job: Job, decided: string): { resume?: string; message?: string } {
+  // Answered within its hold (#5): the session that asked goes on with the answer.
+  if (stepAt(job) === "implement" && job.answerArrived && waitingOf(job)?.resume) {
+    return { resume: waitingOf(job)!.resume!, message: `A person answered your question. Go on with the work and answer as before.${decided ? `
+
+${DECIDED}
+${decided}` : ""}` };
+  }
   if (stepAt(job) !== "implement" || job.resumeWith === undefined) return waitingOf(job)?.resume ? { resume: waitingOf(job)!.resume } : {};
   const resume = waitingOf(job)?.resume ?? job.agentSession;
   if (resume) return { resume, message: `${job.resumeWith} Answer as before.${decided ? `\n\n${DECIDED}\n${decided}` : ""}` };
@@ -732,6 +794,20 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
       continue;
     }
+    // An implementor holding the Item for a quick answer (#5): it keeps its slot while it holds; once the hold is over it wraps up, and
+    // the wrap-up's end pushes the work and ends the hold. Within the hold an answer releases it (its own session goes on).
+    if (parkedOf(job)?.hold && item && !over) {
+      const held = await keepHold(ctx, key, job, item);
+      if (held === "wrapping") {
+        running++;
+        continue;
+      }
+      if (held === "changed" || !jobs[key]) continue;
+    }
+    // Work that could not be pushed is pushed again before the claim may go (#271).
+    if (parkedOf(job)?.unpushed && !parkedOf(job)?.hold && item && !over && (await saveWork(ctx, job, `Work on ${item.ref.id} so far, kept while it waits for a person`))) {
+      await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
+    }
     const ownSession = sessionIdOf(job);
     if (ownSession) {
       const session = store.get<Session>({ host: "scopesoup", kind: "session", id: ownSession });
@@ -861,6 +937,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // nothing of the queue's is in flight for it (`settleQueueBelowLevel4`).
     if (item && queueLeft && phaseOf(job).at === "queued" && job.queued !== undefined) queueOffBelowLevel4(ctx, job);
   }
+
+  // An implementor holding its Item for a quick answer keeps its slot (#5); one wrapping up was counted with the running sessions.
+  running += Object.values(jobs).filter((job) => parkedOf(job)?.hold && !parkedOf(job)!.hold!.wrapUp).length;
 
   // Questions agents asked about other Items are written on each that is free now, before anything starts on it.
   await writeAboutOthers(ctx);
