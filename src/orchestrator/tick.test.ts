@@ -2859,14 +2859,14 @@ describe("a restart and this machine's own session line (#277)", () => {
     await step(w, "1", "succeeded", TRIAGE_OK);
     assert.match(w.reasons("orchestrator.action_failed").join(" "), /Could not read 1 back after its session line: the meta ref could not be read/);
     assert.equal(w.events("orchestrator.job_dropped").length, 0);
-    assert.equal(w.job("1")?.lineUnread, "s1");
+    assert.deepEqual(w.job("1")?.line, { unread: "s1" });
     assert.deepEqual(roles(w), ["triage", "implement"]);
     // The next sync reads the line: the mark goes.
     delete w.readBack;
     w.store.put(restarted([{ at: new Date(w.clock.ms).toISOString(), by: scopesoup, kind: "session", fields: { role: "triage", sessionId: "s1", next: "implement" } }]), "sync", new Date(w.clock.ms).toISOString());
     w.runner.end("1", "succeeded", IMPLEMENT_OK);
     await w.run();
-    assert.equal(w.job("1")?.lineUnread, undefined);
+    assert.equal(w.job("1")?.line, undefined);
   });
 
   test("its line refused for good: tried once, said, and the job parked for a person rather than dropped and triaged again", async () => {
@@ -2921,8 +2921,56 @@ describe("a restart and this machine's own session line (#277)", () => {
     // Again: not dropped and redone a second time, but parked with why.
     assert.equal(w.events("orchestrator.job_dropped").length, 1);
     assert.equal(parkedOf(w.job("1"))?.as, "escalated");
-    assert.match(parkedOf(w.job("1"))?.reason ?? "", /could not be written to 1's log twice running \(the last error: the remote did not answer\).*Check that this machine can push the meta branch/);
+    assert.match(parkedOf(w.job("1"))?.reason ?? "", /could not be written to 1's log twice under the same person's restart \(the last error: the remote did not answer\).*check that this machine can push the meta branch/);
     assert.deepEqual(roles(w), ["triage", "triage"]);
+  });
+
+  test("the bound is the restart's: a newer restart is redone once again; a format refusal parks with the advice to upgrade (#282)", async () => {
+    const w = world(config(), [restarted()]);
+    await w.run();
+    w.logFails = { kind: "session", error: new Error("the remote did not answer"), tries: 0 };
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    assert.equal(w.events("orchestrator.redo_counted").length, 1);
+    // Another person's restart since (after a work line another machine wrote): the next drop is the first under it.
+    w.store.put(restarted([
+      { at: new Date(w.clock.ms).toISOString(), by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "session", fields: { role: "triage", outcome: "succeeded", sessionId: "b1", next: "implement" } },
+      { at: new Date(w.clock.ms).toISOString(), by: { who: "mira", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: 2, via: "Put back in To do" } },
+    ]), "sync", new Date(w.clock.ms).toISOString());
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    assert.equal(w.events("orchestrator.redo_counted").length, 2);
+    assert.equal(parkedOf(w.job("1")), undefined);
+    assert.deepEqual(roles(w), ["triage", "triage", "triage"]);
+    // Under that same restart the meta branch's format refuses the line: parked, with the advice for a format.
+    const format = new Error("The meta branch is format 9 and this Scope Soup knows formats 0 to 3: upgrade. It is read only here; nothing was written.");
+    format.name = "RefusedWrite";
+    w.logFails = { kind: "session", error: format, tries: 0 };
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+    assert.match(parkedOf(w.job("1"))?.reason ?? "", /upgrade Scope Soup on this machine/);
+  });
+
+  test("a job owing its hand-over, out of date under a restart redone once already, is dropped as before: it cannot park (#282)", async () => {
+    const w = world(config({ level: 4, ...MERGES }), [restarted()]);
+    w.queue = fakeQueue();
+    w.store.addUsageSample(usage(0.1, 0.1));
+    // The lines are written but never read back here, so the restart does not drop the job on its way to review.
+    w.readBack = async () => {
+      throw new Error("the meta ref could not be read");
+    };
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    await step(w, "1", "succeeded", IMPLEMENT_OK);
+    assert.deepEqual(roles(w), ["triage", "implement", "review"]);
+    // The restart's job was dropped and redone once already, and the approving review's line is not written: the job, owing its hand-over,
+    // is out of date and dropped, never parked (a park of a hand-over throws).
+    const restart = restarted().log!.find((line) => line.kind === "edited")!;
+    w.store.setValue("orchestrator.restart_redos", JSON.stringify({ [refKey(ref("1"))]: `todo@${restart.at}` }));
+    w.logFails = { kind: "session", error: new Error("the remote did not answer"), tries: 0 };
+    // The merge queue is paused, so the approved change owes its hand-over when the tick looks at it.
+    w.store.setValue(KEYS.mergeQueue, "paused");
+    await step(w, "1", "succeeded", REVIEW_OK);
+    assert.equal(w.events("orchestrator.redo_stopped").length, 0);
+    assert.match(w.reasons("orchestrator.job_dropped").join(" "), /a person started it again on a board since its last session/);
   });
 
   test("its line refused once for a reason that can pass: tried again at once", async () => {

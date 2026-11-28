@@ -430,22 +430,22 @@ export function createRunner(deps: RunnerDeps): Runner {
       const notes: string[] = [];
       // A resumed session or a chat turn goes on in the checkout as it left it (a merge it was resolving, say): only a fresh one is brought up.
       cwd = await prepareWorkspace(config, request.subject, request.workspace, request.branch, !request.resume && !request.chat, (note) => notes.push(note));
+      // A reused worktree may not be the folder the session to resume ran in; the agent CLI keeps a session per folder, so it starts afresh
+      // with the prompt: a fresh session after all, brought up to the remote's branch as one before anything else is put there (#282).
+      if (request.resume && config.workspaces.kind === "worktree" && !request.chat) {
+        const ran = store.list<Session>("session", SESSION_HOST).find((each) => each.agentSessionId === request.resume && each.cwd !== undefined);
+        if (ran?.cwd && ran.cwd !== cwd) {
+          const { resume: _elsewhere, ...fresh } = request;
+          request = fresh;
+          cwd = await prepareWorkspace(config, request.subject, request.workspace, request.branch, true, (note) => notes.push(note));
+        }
+      }
       const base = await freshBase(config, cwd, request.subject);
       // A fresh worktree gets back the edits the item's last session left uncommitted; the session is told.
       const restored = config.workspaces.kind === "worktree" ? await restoreWip(git, cwd, wipPatchPath(config.streamsDir, request.workspace)) : null;
       const unset = await setUp(config, request, cwd);
       if (unset) return unset;
       deps.media?.prepare(cwd);
-      // A reused worktree may not be the folder the session to resume ran in; the agent CLI keeps a session per folder, so it starts afresh with the prompt.
-      if (request.resume && config.workspaces.kind === "worktree" && !request.chat) {
-        const ran = store.list<Session>("session", SESSION_HOST).find((each) => each.agentSessionId === request.resume && each.cwd !== undefined);
-        if (ran?.cwd && ran.cwd !== cwd) {
-          const { resume: _elsewhere, ...fresh } = request;
-          request = fresh;
-          // A fresh session after all: brought up to the remote's branch as one (#282).
-          cwd = await prepareWorkspace(config, request.subject, request.workspace, request.branch, true, (note) => notes.push(note));
-        }
-      }
       // A resumed session with a message (findings, a failed merging) is sent only the message: it has the prompt already.
       const rendered = request.resume && request.message ? request.message : renderTemplate(spec.template, { setup: setupPromptLine(config), decisions: NO_DECISIONS, recheck: "", history: "", linked: "", media: mediaPromptText(mediaShared(config)), ...request.vars, base });
       const told = request.message && rendered !== request.message ? `${rendered}\n\n${request.message}` : rendered;

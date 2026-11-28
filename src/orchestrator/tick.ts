@@ -825,7 +825,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   for (const [key, job] of Object.entries(jobs)) {
     const item = itemByKey.get(key) ?? null;
     // A session line this machine wrote and could not read back (#277): once the store has it, the mark goes.
-    if (job.lineUnread && (item?.log ?? []).some((line) => line.kind === "session" && line.fields.sessionId === job.lineUnread)) delete job.lineUnread;
+    const unread = job.line && "unread" in job.line ? job.line.unread : undefined;
+    if (unread && (item?.log ?? []).some((line) => line.kind === "session" && line.fields.sessionId === unread)) delete job.line;
     // The parked state as this tick found it: one the tick parks below is not in the item it read.
     const parkedBefore = parkedOf(job);
     // A post that failed in an earlier tick; one that fails in this tick is tried again by the next.

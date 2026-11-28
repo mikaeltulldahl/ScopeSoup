@@ -113,23 +113,34 @@ export async function operationInProgress(git: Git, repo: string): Promise<strin
 
 /**
  * A checkout already on the Item's branch, held from before (a retry, the next step), before a fresh session: brought up to the remote's
- * branch as `catchUpBranch` does (#282). Only when the remote's branch has work this one lacks does what is left in the checkout
- * matter: a merge an ended session left unfinished is aborted (its partial resolution is dropped and made again, as `catchUpBranch`
- * and a commit of all work do); another operation (a rebase, a cherry-pick) refuses the start, with what to do; with uncommitted changes
- * nothing is merged, and the note it returns tells the session so. Null when it is up to date, or was brought up with no conflict.
+ * branch as `catchUpBranch` does (#282). A merge an ended session left unfinished is aborted first, whatever else (its partial
+ * resolution is dropped and made again, as `catchUpBranch` and a commit of all work do), and the session is told. Only when the remote's
+ * branch has work this one lacks does the rest of the checkout matter: another operation (a rebase, a cherry-pick) refuses the start,
+ * with what to do; with uncommitted changes nothing is merged, and the note it returns says so. A checkout git cannot clean up or read
+ * here refuses the start too. Null when there is nothing to say.
  */
 export async function catchUpHeld(git: Git, path: string, remote: string, branch: string, env?: Record<string, string>, strict = true): Promise<string | null> {
+  let aborted: boolean;
+  try {
+    aborted = await abortMerge(git, path);
+  } catch (error) {
+    throw new PathRefused(`${path}: a merge an earlier session left unfinished there could not be aborted (${error instanceof Error ? error.message : String(error)}). Abort it there (git merge --abort), then answer.`);
+  }
+  const notes: string[] = aborted ? ["A merge an earlier session left unfinished in this checkout was aborted: its partial resolution is dropped; make it again if it is still needed."] : [];
+  const said = (): string | null => (notes.length > 0 ? notes.join(" ") : null);
   const theirs = await remoteBranch(git, path, remote, branch, strict);
-  if (!theirs || (await git(["merge-base", "--is-ancestor", theirs, `refs/heads/${branch}`], path)).code === 0) return null;
-  const aborted = await abortMerge(git, path);
+  if (!theirs || (await git(["merge-base", "--is-ancestor", theirs, `refs/heads/${branch}`], path)).code === 0) return said();
   const operation = await operationInProgress(git, path);
   if (operation) throw new PathRefused(`${path}: ${operation}, and ${remote}'s ${branch} has work another machine pushed that is not merged here. Finish or abort ${operation.replace(/ is in progress.*$/, "")} in ${path}, then answer.`);
-  const status = await git(["status", "--porcelain"], path);
-  if (status.code !== 0) throw new Error(`git status failed in ${path}: ${status.stderr.trim()}`);
-  if (status.stdout.trim() !== "") return `${remote}'s ${branch} has work another machine pushed that this branch lacks, and this checkout has uncommitted changes, so it was not merged in. Commit your changes, then merge ${remote}/${branch} (git merge ${remote}/${branch}), resolve any conflicts and commit, then go on.`;
-  const note = await catchUpBranch(git, path, remote, branch, env, strict);
-  const left = aborted ? `A merge an earlier session left unfinished in this checkout was aborted, to bring the branch up to ${remote}'s ${branch}.` : null;
-  return [left, note].filter((each) => each !== null).join(" ") || null;
+  const status = await git(["status", "--porcelain", "--untracked-files=no"], path);
+  if (status.code !== 0) throw new PathRefused(`${path}: git status failed there (${status.stderr.trim().slice(0, 300)}), so the work another machine pushed on ${remote}'s ${branch} is not merged in. Check the checkout there, then answer.`);
+  if (status.stdout.trim() !== "") {
+    notes.push(`${remote}'s ${branch} has work another machine pushed that this branch lacks, and this checkout has uncommitted changes, so it was not merged in. Commit your changes, then merge ${remote}/${branch} (git merge ${remote}/${branch}), resolve any conflicts and commit, then go on.`);
+    return said();
+  }
+  const conflict = await catchUpBranch(git, path, remote, branch, env, strict);
+  if (conflict) notes.push(conflict);
+  return said();
 }
 
 /**
