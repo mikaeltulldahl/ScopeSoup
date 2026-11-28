@@ -12,6 +12,7 @@ import type { ItemFields } from "./item.ts";
 import { parseItem } from "./item.ts";
 import { MAX_APPEND_LOG_BYTES, MAX_FILE_BYTES } from "./limits.ts";
 import type { Files, PathChange, TreeEntry } from "./merge.ts";
+import { parseLog } from "./log.ts";
 import { addedLines, appendLines, appendOnlyProblem, isLogFile, itemPath, logLines, lostLines, mergeTrees, moveItemPaths, renameInHeader } from "./merge.ts";
 import type { SettingChange } from "./settings.ts";
 import { isSettingsPath, SETTINGS_FILE, SETTINGS_LOG } from "./settings.ts";
@@ -157,6 +158,8 @@ export interface LineWrite {
   kind: string;
   by: LineBy;
   fields?: Record<string, unknown>;
+  /** Fields worked out from the item's log at the moment of the write, inside the writer's queue, merged over `fields`. */
+  fieldsFrom?: (log: readonly { kind: string; by: { who: string; agent: boolean }; fields: Record<string, unknown> }[]) => Record<string, unknown>;
 }
 
 export type ItemEdit = ItemFields | ((current: ItemFields) => ItemFields);
@@ -1244,11 +1247,15 @@ export function createWriter(config: WriterConfig): Writer {
         const each = Array.isArray(line) ? (line as readonly LineWrite[]) : [line as LineWrite];
         if (each.length === 0) throw new RefusedWrite(`No line to append to the log of ${id}.`);
         const at = now();
-        const texts = each.map((one) => serializeLogLine({ at, by: { who: one.by.who, machine, agent: one.by.agent }, kind: one.kind, ...(one.fields ? { fields: one.fields } : {}) }));
         return write(async (state) => {
           if (!exists(state.tree, id)) throw new RefusedWrite(`There is no item ${id}.`);
           const path = `items/${id}/log.jsonl`;
           const old = (await state.text(path)) ?? "";
+          const read = each.some((one) => one.fieldsFrom) ? parseLog(old).entries.map((entry) => ({ kind: entry.kind, by: entry.by, fields: entry.data })) : [];
+          const texts = each.map((one) => {
+            const fields = one.fieldsFrom ? { ...one.fields, ...one.fieldsFrom(read) } : one.fields;
+            return serializeLogLine({ at, by: { who: one.by.who, machine, agent: one.by.agent }, kind: one.kind, ...(fields ? { fields } : {}) });
+          });
           // The same line twice is one line: it is not written again.
           const had = logLines(old);
           const fresh = texts.filter((text, index) => !had.includes(text) && texts.indexOf(text) === index);

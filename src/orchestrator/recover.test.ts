@@ -381,6 +381,24 @@ test("a person's To do or Triage move since the last work is read back: the item
   assert.equal(jobFromLog(workItem([...reviewed, restart("todo", 3)])), null);
 });
 
+test("of several restart lines any that holds counts, not only the one that folds last; the newest that holds says where (#277)", () => {
+  const session = (at: string): LogRecord => line("session", { role: "triage", outcome: "succeeded", summary: "Ready.", next: "implement" }, at);
+  const restart = (to: string, after: number, at: string): LogRecord => ({ at, by: { who: "robin", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: to, after, via: "board" } });
+  // Skew: a board whose clock is ahead put it back in To do after the first session (after 1); a second session ran; then a board whose
+  // clock is behind put it back in To do again (after 2). That one folds before the first, which no longer holds; it still does.
+  const skew = [session("2026-11-18T09:00:00.000Z"), session("2026-11-18T09:10:00.000Z"), restart("todo", 2, "2026-11-18T09:20:00.000Z"), restart("todo", 1, "2026-11-18T09:30:00.000Z")];
+  assert.equal(restartedSince(workItem(skew))?.to, "todo");
+  assert.equal(jobFromLog(workItem(skew)), null);
+  // A stale board: a To do after both sessions (after 2), then a Triage from a board that had read only the first (after 1), folding later.
+  const stale = [session("2026-11-18T09:00:00.000Z"), session("2026-11-18T09:10:00.000Z"), restart("todo", 2, "2026-11-18T09:20:00.000Z"), restart("triage", 1, "2026-11-18T09:25:00.000Z")];
+  assert.equal(restartedSince(workItem(stale))?.to, "todo");
+  // Both hold: the newest in the fold says where.
+  const both = [session("2026-11-18T09:00:00.000Z"), restart("todo", 1, "2026-11-18T09:20:00.000Z"), restart("triage", 1, "2026-11-18T09:25:00.000Z")];
+  assert.equal(restartedSince(workItem(both))?.to, "triage");
+  // A session after all of them ends every one.
+  assert.equal(restartedSince(workItem([...both, session("2026-11-18T09:40:00.000Z")])), undefined);
+});
+
 test("a passing review whose revision line was lost (a host outage) still hands over the revision it names (#268)", () => {
   const job = jobFromLog(workItem([
     line("session", { role: "triage", outcome: "succeeded", summary: "Ready.", next: "implement" }),

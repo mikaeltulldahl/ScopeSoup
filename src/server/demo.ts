@@ -741,7 +741,8 @@ export function demoItemsHost(store: Store, now: () => Date = () => new Date()):
       const item = await reader.getWork(asked);
       if (!item) throw new Error(`There is no item ${asked.id}.`);
       const at = now().toISOString();
-      store.put(fold(item, line, at), line.by.who, at);
+      const fields = line.fieldsFrom ? { ...line.fields, ...line.fieldsFrom((item.log ?? []).map((each) => ({ kind: each.kind, by: each.by, fields: each.fields }))) } : line.fields;
+      store.put(fold(item, { kind: line.kind, by: line.by, ...(fields ? { fields } : {}) }, at), line.by.who, at);
       return outcome(item.ref);
     },
   };

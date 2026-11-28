@@ -294,6 +294,11 @@ export interface Job {
   fixRounds: number;
   /** How many times the job parked: each park's questions in the item's log carry it as their `set`, which replaces the set before (#230). */
   parks?: number;
+  /**
+   * The session whose `session` line this machine wrote but could not read back into the store (#277): until the store has the line, a
+   * person's restart before it does not make the job out of date. Cleared once the store reads the line.
+   */
+  lineUnread?: string;
   /** The implementor's own agent session id (to resume it), kept so findings go back to the session that wrote the change. */
   agentSession?: string;
   /**

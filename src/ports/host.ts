@@ -193,6 +193,18 @@ export interface LogLineInput {
   by: { who: string; agent: boolean };
   /** The kind's own fields (docs/DESIGN.md, "Items on a meta branch"). */
   fields?: Record<string, unknown>;
+  /**
+   * Fields worked out from the item's log as it is at the moment of the write, inside the host's write (after any other write of this
+   * machine before it), merged over `fields`. For a line that counts what the log holds (a restart's `after`, #277).
+   */
+  fieldsFrom?: (log: readonly LoggedLine[]) => Record<string, unknown>;
+}
+
+/** A line of an item's log as `fieldsFrom` reads it. */
+export interface LoggedLine {
+  kind: string;
+  by: { who: string; agent: boolean };
+  fields: Record<string, unknown>;
 }
 
 /** What became of a write to an item. */

@@ -489,8 +489,9 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       // A line not shared yet goes with the meta ref's next push; the sharing report says why it waits.
       await write.appendLog(item, { kind, by: SCOPESOUP, fields });
     },
+    // Meta branch only: a GitHub Item's record is read at the next sync, with no call of its own.
     async readBack(item) {
-      if (mine(item)) await reread(item);
+      if (mine(item) && write?.appendLog) await reread(item);
     },
   };
 }

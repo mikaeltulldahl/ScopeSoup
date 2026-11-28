@@ -511,17 +511,22 @@ async function dropAsked(ctx: Context, jobs: Jobs, key: string, job: Job, item: 
  * at, so two machines never build and merge the same Item. A parked job, and a reviewed change that owes its hand-over (no session runs
  * on it), are only reported.
  */
-async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Promise<void> {
-  const { actions, runner } = ctx.deps;
-  if (!actions.claims || !actions.claimant) return;
+async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Promise<number> {
+  const { actions, runner, store } = ctx.deps;
+  if (!actions.claims || !actions.claimant) return 0;
   const period = CLAIM_EXPIRY_MINUTES * 60_000;
+  // Sessions the tick counted as running that a lost claim stopped, and that are over now: their slots are free for this tick's starts.
+  let freed = 0;
   const lost = async (job: Job, item: WorkItem, key: string, why: string): Promise<void> => {
     const reason = `The claim on ${item.ref.id} was lost: ${why}.`;
     if (parkedOf(job) || job.at.kind === "hand-over") {
       ctx.say("orchestrator.claim_lost", reason, key);
       return;
     }
+    const id = sessionIdOf(job);
     const stopped = runner.stopFor?.(job.item, reason) ?? 0;
+    const after = id ? sessionNamed(store, id) : undefined;
+    if (after && (OVER.includes(after.status) || after.finishedAt)) freed++;
     ctx.say("orchestrator.claim_lost", `${reason} ${stopped > 0 ? "Its session here is stopped and the" : "The"} work here is parked for a person: another machine may be working on it.`, key);
     await park(ctx, job, "escalated", `${reason} Another machine may be working on it, so the work here stopped. Check which machine holds it before answering.`);
   };
@@ -547,6 +552,7 @@ async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Prom
       ctx.say("orchestrator.claim_lost", `The claim on ${item.ref.id} could not be renewed: ${errorText(error)}.`, key, thrownData(error));
     }
   }
+  return freed;
 }
 
 /**
@@ -817,6 +823,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   const merging = config.level >= 4 ? mergeQueueOn(store) : switchState(store, "implement") === "started";
   for (const [key, job] of Object.entries(jobs)) {
     const item = itemByKey.get(key) ?? null;
+    // A session line this machine wrote and could not read back (#277): once the store has it, the mark goes.
+    if (job.lineUnread && (item?.log ?? []).some((line) => line.kind === "session" && line.fields.sessionId === job.lineUnread)) delete job.lineUnread;
     // The parked state as this tick found it: one the tick parks below is not in the item it read.
     const parkedBefore = parkedOf(job);
     // A post that failed in an earlier tick; one that fails in this tick is tried again by the next.
@@ -1039,7 +1047,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // Overturns kept for work whose change merged before they were handed to it get a new Item, as an Overturn after merging does.
   await overturnsMerged(ctx, itemByKey);
 
-  await renewClaims(ctx, itemByKey);
+  // A session a lost claim stopped, and that is over, no longer takes a slot (the count above was made before the renewal).
+  running -= await renewClaims(ctx, itemByKey);
   // A renewal reads the Item from the host: one it found moved to Backlog on another machine is given up in this tick, as step 1b gives
   // up one the tick read so at its start (#243), so the next tick does not do it with nothing new read.
   for (const [key, job] of Object.entries(jobs)) {

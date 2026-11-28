@@ -293,20 +293,10 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | unde
   if (!here) return undefined;
   if (claimant && (item.openQuestions ?? []).some((question) => question.by.agent && question.by.who === SCOPESOUP_WHO && question.by.machine !== undefined && `${question.by.who}@${question.by.machine}` !== claimant)) return "another machine's Scope Soup went on with it and asks a person about it now";
   // The store's copy, which has the session line this tick just wrote (read back after it): a session since the restart is past it. So
-  // is this machine's own last session of the job when its line is not in the log as read here (its write failed, or the read-back did).
+  // is a session line this machine wrote and could not read back yet (`lineUnread`, cleared by the tick once the store has it).
   const read = ctx.deps.store.get<WorkItem>(job.item) ?? item;
-  if (at !== "triage" && restartedSince(read) && !ownSessionUnlogged(ctx, job, read)) return "a person started it again on a board since its last session";
+  if (at !== "triage" && !job.lineUnread && restartedSince(read)) return "a person started it again on a board since its last session";
   return undefined;
-}
-
-/** This machine's newest finished step session of the job has no `session` line in the Item's log as read here. */
-function ownSessionUnlogged(ctx: Context, job: Job, item: WorkItem): boolean {
-  const key = refKey(job.item);
-  const mine = ctx.deps.store.list<Session>("session").filter((each) => refKey(each.subject) === key && !each.chat && !!each.finishedAt && Date.parse(each.startedAt) >= Date.parse(job.startedAt));
-  const newest = mine.sort((a, b) => Date.parse(a.finishedAt!) - Date.parse(b.finishedAt!)).pop();
-  if (!newest) return false;
-  const machine = ctx.deps.actions.claimant?.split("@")[1];
-  return !(item.log ?? []).some((line) => line.kind === "session" && line.fields.sessionId === newest.ref.id && (!machine || line.by.machine === machine));
 }
 
 /**
@@ -1208,13 +1198,31 @@ async function writeSession(ctx: Context, job: Job, session: Session, record: Se
   if (links.length > 0) fields.links = links;
   if (after && stepOf(phaseOf(after)) !== null) fields.next = stepAt(after);
   if (output.size === "small" || output.size === "medium" || output.size === "large") fields.size = output.size;
-  // Tried once more at once if it fails: a person's restart before it holds until a session line follows it (#277).
+  // A person's restart before it holds until a session line follows it (#277): a failure that can pass is tried once more at once; one
+  // that always repeats (the log at its size cap, no such Item, a moved id) is not. A line not written is said, and nothing holds off a
+  // restart for it: the job is like any work the log does not show.
+  const key = refKey(job.item);
   const write = () => ctx.deps.actions.appendLog(job.item, "session", fields);
-  await ctx.act("write the session to the item's log", refKey(job.item), () => write().catch(write));
-  // Read back into the store at once, so the tick that wrote it reads past a restart before it.
+  let written = false;
+  await ctx.act("write the session to the item's log", key, async () => {
+    await write().catch((error: unknown) => (refusedForGood(error) ? Promise.reject(error) : write()));
+    written = true;
+  });
+  // Read back into the store at once, so the tick that wrote it reads past a restart before it. If that fails, the job is marked until
+  // the store reads the line (`lineUnread`), so it is not dropped for a restart the line ends.
   const readBack = ctx.deps.actions.readBack;
-  if (readBack) await ctx.act("read the item back after its session line", refKey(job.item), () => readBack(job.item));
+  if (!written || !readBack) return;
+  try {
+    await readBack(job.item);
+  } catch (error) {
+    const now = ctx.jobs[key];
+    if (now) now.lineUnread = session.ref.id;
+    ctx.commit("orchestrator.action_failed", `Could not read ${job.item.id} back after its session line: ${errorText(error)}. The line is written; the next sync reads it.`, key, thrownData(error));
+  }
 }
+
+/** A write the host refuses for a reason that does not pass by itself: trying it again at once gives the same answer. */
+const refusedForGood = (error: unknown): boolean => error instanceof Error && ["RefusedWrite", "WorkGone", "TooLarge", "NotScopeSoups"].includes(error.name);
 
 /** A triage's links as short lines: `blockedBy A-3: why`. Text from an agent: data. */
 function linkWords(links: readonly unknown[]): string[] {
