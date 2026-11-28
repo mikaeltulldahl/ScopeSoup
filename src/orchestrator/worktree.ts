@@ -113,13 +113,14 @@ export async function operationInProgress(git: Git, repo: string): Promise<strin
 
 /**
  * A checkout already on the Item's branch, held from before (a retry, the next step), before a fresh session: brought up to the remote's
- * branch as `catchUpBranch` does (#282). A merge an ended session left unfinished is aborted first, whatever else (its partial
- * resolution is dropped and made again, as `catchUpBranch` and a commit of all work do), and the session is told. Only when the remote's
- * branch has work this one lacks does the rest of the checkout matter: another operation (a rebase, a cherry-pick) refuses the start,
- * with what to do; with uncommitted changes nothing is merged, and the note it returns says so. A checkout git cannot clean up or read
- * here refuses the start too. Null when there is nothing to say.
+ * branch as `catchUpBranch` does (#282). A merge an ended session left unfinished on the Item's own branch is taken as Scope Soup's and
+ * aborted first, whatever else (its partial resolution is dropped and made again, as `catchUpBranch` and a commit of all work do), and the
+ * session is told. Only when the remote's branch has work this one lacks does the rest of the checkout matter: another operation (a
+ * rebase, a cherry-pick) refuses the start, with what to do; with uncommitted changes, or anything else in the way of the merge (an
+ * untracked file the remote's commits add, say), nothing is merged and the note says so. A checkout git cannot clean up or read refuses
+ * the start too. Null when there is nothing to say; `behind` when the branch here lacks the remote's work.
  */
-export async function catchUpHeld(git: Git, path: string, remote: string, branch: string, env?: Record<string, string>, strict = true): Promise<string | null> {
+export async function catchUpHeld(git: Git, path: string, remote: string, branch: string, env?: Record<string, string>, strict = true): Promise<{ note: string; behind: boolean } | null> {
   let aborted: boolean;
   try {
     aborted = await abortMerge(git, path);
@@ -127,20 +128,28 @@ export async function catchUpHeld(git: Git, path: string, remote: string, branch
     throw new PathRefused(`${path}: a merge an earlier session left unfinished there could not be aborted (${error instanceof Error ? error.message : String(error)}). Abort it there (git merge --abort), then answer.`);
   }
   const notes: string[] = aborted ? ["A merge an earlier session left unfinished in this checkout was aborted: its partial resolution is dropped; make it again if it is still needed."] : [];
-  const said = (): string | null => (notes.length > 0 ? notes.join(" ") : null);
+  const said = (behind: boolean): { note: string; behind: boolean } | null => (notes.length > 0 ? { note: notes.join(" "), behind } : null);
   const theirs = await remoteBranch(git, path, remote, branch, strict);
-  if (!theirs || (await git(["merge-base", "--is-ancestor", theirs, `refs/heads/${branch}`], path)).code === 0) return said();
+  if (!theirs || (await git(["merge-base", "--is-ancestor", theirs, `refs/heads/${branch}`], path)).code === 0) return said(false);
   const operation = await operationInProgress(git, path);
   if (operation) throw new PathRefused(`${path}: ${operation}, and ${remote}'s ${branch} has work another machine pushed that is not merged here. Finish or abort ${operation.replace(/ is in progress.*$/, "")} in ${path}, then answer.`);
   const status = await git(["status", "--porcelain", "--untracked-files=no"], path);
   if (status.code !== 0) throw new PathRefused(`${path}: git status failed there (${status.stderr.trim().slice(0, 300)}), so the work another machine pushed on ${remote}'s ${branch} is not merged in. Check the checkout there, then answer.`);
+  const lacks = `${remote}'s ${branch} has work another machine pushed that this branch lacks`;
+  const yourself = `then merge ${remote}/${branch} (git merge ${remote}/${branch}), resolve any conflicts and commit, then go on.`;
   if (status.stdout.trim() !== "") {
-    notes.push(`${remote}'s ${branch} has work another machine pushed that this branch lacks, and this checkout has uncommitted changes, so it was not merged in. Commit your changes, then merge ${remote}/${branch} (git merge ${remote}/${branch}), resolve any conflicts and commit, then go on.`);
-    return said();
+    notes.push(`${lacks}, and this checkout has uncommitted changes, so it was not merged in. Commit your changes, ${yourself}`);
+    return said(true);
   }
-  const conflict = await catchUpBranch(git, path, remote, branch, env, strict);
+  let conflict: string | null;
+  try {
+    conflict = await catchUpBranch(git, path, remote, branch, env, strict);
+  } catch (error) {
+    notes.push(`${lacks}, and it could not be merged in here (${(error instanceof Error ? error.message : String(error)).slice(0, 300)}): an untracked file in the way, say. Move or commit what is in the way, ${yourself}`);
+    return said(true);
+  }
   if (conflict) notes.push(conflict);
-  return said();
+  return said(conflict !== null);
 }
 
 /**

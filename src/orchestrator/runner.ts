@@ -322,7 +322,7 @@ export function createRunner(deps: RunnerDeps): Runner {
   }
 
   /** Puts the item's worktree, or the project's repository in its clone, on its branch, and returns the path. */
-  async function prepareWorkspace(config: ProjectConfig, subject: Ref, workspace: string, branch: string, fresh: boolean, onNote?: (note: string) => void): Promise<string> {
+  async function prepareWorkspace(config: ProjectConfig, subject: Ref, workspace: string, branch: string, fresh: boolean, onNote?: (note: string, behind: boolean) => void): Promise<string> {
     // A merge of another machine's pushed work is Scope Soup's commit (#271).
     const gitEnv = identityEnv(scopeSoupIdentity(subject.id, config.machineName));
     const strict = deps.sharedWork?.() === true;
@@ -427,9 +427,10 @@ export function createRunner(deps: RunnerDeps): Runner {
       const spec = request.chat ? { role: role.role, template: role.template } : role;
       hasSchema = spec.schema !== undefined;
       schema = spec.schema;
-      const notes: string[] = [];
+      const notes: { text: string; behind: boolean }[] = [];
+      const noted = (text: string, behind: boolean): void => void notes.push({ text, behind });
       // A resumed session or a chat turn goes on in the checkout as it left it (a merge it was resolving, say): only a fresh one is brought up.
-      cwd = await prepareWorkspace(config, request.subject, request.workspace, request.branch, !request.resume && !request.chat, (note) => notes.push(note));
+      cwd = await prepareWorkspace(config, request.subject, request.workspace, request.branch, !request.resume && !request.chat, noted);
       // A reused worktree may not be the folder the session to resume ran in; the agent CLI keeps a session per folder, so it starts afresh
       // with the prompt: a fresh session after all, brought up to the remote's branch as one before anything else is put there (#282).
       if (request.resume && config.workspaces.kind === "worktree" && !request.chat) {
@@ -437,7 +438,7 @@ export function createRunner(deps: RunnerDeps): Runner {
         if (ran?.cwd && ran.cwd !== cwd) {
           const { resume: _elsewhere, ...fresh } = request;
           request = fresh;
-          cwd = await prepareWorkspace(config, request.subject, request.workspace, request.branch, true, (note) => notes.push(note));
+          cwd = await prepareWorkspace(config, request.subject, request.workspace, request.branch, true, noted);
         }
       }
       const base = await freshBase(config, cwd, request.subject);
@@ -450,13 +451,19 @@ export function createRunner(deps: RunnerDeps): Runner {
       const rendered = request.resume && request.message ? request.message : renderTemplate(spec.template, { setup: setupPromptLine(config), decisions: NO_DECISIONS, recheck: "", history: "", linked: "", media: mediaPromptText(mediaShared(config)), ...request.vars, base });
       const told = request.message && rendered !== request.message ? `${rendered}\n\n${request.message}` : rendered;
       // What it must know about its branch first (another machine's work it could not be merged with, #271). Only an implementor may
-      // commit, so only it is told to merge; a reviewer is told not to approve the branch as it is here, but to send it back (#282).
+      // commit, so only it is told to merge; a reviewer of a branch that lacks that work here (`behind`: it could not be merged in) is told
+      // not to approve it as it is, but to send it back (#282). A left merge aborted alone is only said.
+      const said = notes.map((each) => each.text);
+      const behind = notes.some((each) => each.behind);
       if (notes.length > 0) {
-        store.appendEvent({ kind: "orchestrator.branch_behind", subject: refKey(request.subject), actor: ACTOR, data: { reason: `The ${request.role} session on ${request.subject.id} starts on ${request.branch} as it is here: ${notes.join(" ")}` } }, iso(now()));
+        const reason = behind
+          ? `The ${request.role} session on ${request.subject.id} starts on ${request.branch} as it is here, without work another machine pushed: ${said.join(" ")}`
+          : `The ${request.role} session on ${request.subject.id} starts on ${request.branch}, up to date: ${said.join(" ")}`;
+        store.appendEvent({ kind: "orchestrator.branch_behind", subject: refKey(request.subject), actor: ACTOR, data: { reason, behind } }, iso(now()));
       }
       const first = notes.length === 0 || request.chat ? undefined
-        : request.role === "implement" ? notes.join("\n")
-        : request.role === "review" ? `${notes.join("\n")} You review the branch as it is here: do not approve it; request changes, so the implementor merges that work first.`
+        : request.role === "implement" ? said.join("\n")
+        : request.role === "review" ? (behind ? `${said.join("\n")} You review the branch as it is here: do not approve it; request changes, so the implementor merges that work first.` : said.join("\n"))
         : undefined;
       const prompt = first ? `${first}\n\n${told}` : told;
       command = provider.launch({

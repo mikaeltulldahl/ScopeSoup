@@ -367,8 +367,11 @@ export interface PrepareSpec {
   onFetchFailed?: (reason: string) => void;
   /** Who a merge of another machine's pushed work is committed as (#271). */
   gitEnv?: Record<string, string>;
-  /** Told what the session must know about its branch (a merge with another machine's work that conflicts, #271). */
-  onNote?: (note: string) => void;
+  /**
+   * Told what the session must know about its branch (a merge with another machine's work that conflicts, #271); `behind` when the branch
+   * lacks that work here (not merged in), not only a left merge aborted (#282).
+   */
+  onNote?: (note: string, behind: boolean) => void;
   /** Another machine may have pushed the Item's work (claims are shared): a remote that cannot be read is not taken for none (#271). */
   strict?: boolean;
   /** A fresh session (no resume, no chat turn): one on the branch already is brought up to the remote's first (`catchUpHeld`, #282). */
@@ -397,8 +400,8 @@ export async function prepareClone(deps: PoolDeps, spec: PrepareSpec): Promise<s
   // On the branch already (held between steps, a retry): a fresh session starts on the work another machine pushed meanwhile (#282).
   if (current === spec.branch) {
     if (spec.fresh) {
-      const note = await catchUpHeld(git, repo, spec.remote, spec.branch, spec.gitEnv, spec.strict === true);
-      if (note) spec.onNote?.(note);
+      const told = await catchUpHeld(git, repo, spec.remote, spec.branch, spec.gitEnv, spec.strict === true);
+      if (told) spec.onNote?.(told.note, told.behind);
     }
     return repo;
   }
@@ -426,7 +429,7 @@ export async function prepareClone(deps: PoolDeps, spec: PrepareSpec): Promise<s
   if (result.code !== 0) throw new Error(`git ${args.join(" ")} failed in ${repo}: ${result.stderr.trim()}`);
   if (had) {
     const note = await catchUpBranch(git, repo, spec.remote, spec.branch, spec.gitEnv, spec.strict === true);
-    if (note) spec.onNote?.(note);
+    if (note) spec.onNote?.(note, true);
   }
   return repo;
 }

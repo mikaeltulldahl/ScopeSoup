@@ -192,6 +192,32 @@ describe("a worktree held on the Item's branch (#282)", { concurrency: 3 }, () =
     assert.match(promptOf(caught), /A merge an earlier session left unfinished in this checkout was aborted/);
   });
 
+  test("a reviewer told only of a left merge aborted (the branch up to date) is not told to refuse it", async () => {
+    const w = world();
+    const first = await run(w.runner("work.txt"), request());
+    leaveMerge(w, first.cwd!);
+    const review = await run(w.runner(), request({ role: "review" }));
+    assert.equal(review.status, "succeeded");
+    assert.match(promptOf(review), /A merge an earlier session left unfinished in this checkout was aborted/);
+    assert.doesNotMatch(promptOf(review), /do not approve/);
+    const said = w.store.eventsAfter(0, 10_000).filter((event) => event.kind === "orchestrator.branch_behind").map((event) => event.data as { reason: string; behind: boolean });
+    assert.deepEqual(said.map((each) => each.behind), [false]);
+    assert.match(said[0]!.reason, /up to date/);
+  });
+
+  test("an untracked file the remote's commits also add: nothing merged, the session starts and is told", async () => {
+    const w = world();
+    const first = await run(w.runner("work.txt"), request());
+    const cwd = first.cwd!;
+    const theirs = w.pushTheirs("theirs.txt", "theirs\n");
+    writeFileSync(join(cwd, "theirs.txt"), "mine, untracked\n");
+    const again = await run(w.runner(), request({ attempt: 2 }));
+    assert.equal(again.status, "succeeded");
+    assert.notEqual(gitCode(cwd, "merge-base", "--is-ancestor", theirs, BRANCH), 0);
+    assert.match(promptOf(again), /could not be merged in here .*Move or commit what is in the way/s);
+    assert.equal(readFileSync(join(cwd, "theirs.txt"), "utf8"), "mine, untracked\n");
+  });
+
   test("a rebase left in the checkout refuses a fresh start only when there is something to merge, and says what to do", async () => {
     const w = world();
     const first = await run(w.runner("work.txt"), request());

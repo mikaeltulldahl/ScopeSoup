@@ -2887,7 +2887,7 @@ describe("a restart and this machine's own session line (#277)", () => {
     assert.deepEqual(roles(w), ["triage"]);
   });
 
-  test("its line refused for the meta branch's format, or with no restart in force: said, and nothing parks", async () => {
+  test("a first refusal of its line for the meta branch's format, or one with no restart in force: said, and nothing parks", async () => {
     const format = new Error("The meta branch is format 9 and this Scope Soup knows formats 0 to 3: upgrade. It is read only here; nothing was written.");
     format.name = "RefusedWrite";
     const w = world(config(), [restarted()]);
