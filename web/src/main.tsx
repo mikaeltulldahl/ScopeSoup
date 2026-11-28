@@ -142,6 +142,12 @@ function App() {
       <BranchProtectionNote />
       <MachineSetupNote />
       {(error || failed) && <p class="notice notice-bad" role="alert">{failed ?? `Cannot reach the server: ${error}`}</p>}
+      {/* Closed Items' work this machine could not push yet (#271): it is pushed again every 30 minutes. */}
+      {(board?.owedPushes ?? []).map((owed) => (
+        <p class="notice notice-bad" role="status" key={owed.branch}>
+          Work of {owed.id} on {owed.branch} could not be pushed: {owed.error} Scope Soup retries every 30 minutes.
+        </p>
+      ))}
       <main>
         {board && route.view !== "settings" && route.view !== "stop" && route.view !== "activity" && route.view !== "commits" && route.view !== "usage" && route.view !== "items" && <StatusLine status={board.status} />}
         {!board && !error && route.view !== "settings" && route.view !== "stop" && route.view !== "activity" && route.view !== "commits" && route.view !== "usage" && route.view !== "items" && <p class="empty">Loading…</p>}

@@ -27,7 +27,8 @@ import { readProposedRewrites } from "./aboutOthers.ts";
 import { loadOwnBlockers, setOwnBlockers } from "../store/blockers.ts";
 import { buildItemPage } from "../core/item-page.ts";
 import { addAnswer } from "../store/answers.ts";
-import { RemoteUnread } from "./worktree.ts";
+import { CommitRefused, MergeConflict, RemoteUnread } from "./worktree.ts";
+import { readOwedPushes } from "./owedPushes.ts";
 import { asksAboutDuplicate, conflictPair, duplicateQuestion, heldUntil, itemTextHash, reusableAnswer, wentOnWithBoth } from "../core/answerReuse.ts";
 import { dryActions } from "./ports.ts";
 import type { Actions, AgentRunner, ClaimResult, SessionRequest } from "./ports.ts";
@@ -162,7 +163,7 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
     requests: [], released: [], deleted: [], stops: [], paths: ["src/a.ts"], merges: true, main: MAIN_START, saved: [], instance: "run-1",
     async commitWork(workspace) {
       runner.attempts = (runner.attempts ?? 0) + 1;
-      if (runner.saveFails) throw new Error("the pre-commit hook failed");
+      if (runner.saveFails) throw new CommitRefused("the pre-commit hook failed");
       runner.saved.push(`commit ${workspace}`);
       return null;
     },
@@ -5957,40 +5958,45 @@ test("a wait rebuilt from the log over work only this clone has is pushed before
   assert.deepEqual(w.runner.saved.slice(-1), ["push scopesoup/1"]);
 });
 
-test("a close as done pushes what is only here first (the job stays until then), and keeps a branch not shown on main; abandoned deletes it (#271)", async () => {
+test("a closed Item keeps no job, claim or worktree: a failed push at close is owed on a list and pushed by the pass over closed branches (#271)", async () => {
   for (const state of ["done", "abandoned"] as const) {
-    const w = world(config(), [item("1", { state })]);
+    const w = world(config(), [item("1", { state, holder: { actor: { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true }, until: new Date(T0 + 100 * 60_000).toISOString() } })]);
     w.claims = true;
     w.claimant = "scopesoup@laptop-a";
     saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { head: HEAD, at: atStep("review") }) });
     const judged: string[] = [];
     w.runner.clearBranches = async (closed) => {
       judged.push(...closed.map((each) => each.branch));
-      return { deleted: [], kept: ["scopesoup/1"] };
+      return { deleted: [], kept: closed.map((each) => each.branch) };
     };
     w.runner.saveFails = true;
     await w.run();
+    // The job, its claim and its worktree go at once, whatever the push did.
+    assert.equal(w.job("1"), undefined, state);
+    assert.ok(w.calls.some((call) => call.startsWith("release 1")), "the claim goes");
+    assert.ok(w.runner.released.some((each) => each.startsWith(workspaceKey(ref("1")))), "the worktree goes");
     if (state === "abandoned") {
-      assert.equal(w.job("1"), undefined);
       assert.deepEqual(w.runner.deleted, ["scopesoup/1"], "thrown away on purpose");
+      assert.deepEqual(readOwedPushes(w.store), []);
       continue;
     }
-    // Work only here and the push fails: the job stays, owing the push, with its claim; the branch is not judged yet.
-    assert.ok(pushFailing(w.job("1")));
-    assert.deepEqual(judged, []);
-    w.runner.saveFails = false;
-    w.clock.ms += 1000;
-    await w.run();
-    assert.equal(w.job("1"), undefined);
-    assert.ok(w.runner.saved.includes("push scopesoup/1"));
-    // Judged as closed branches are (here and pushed): not shown on main, so kept, with an event.
-    assert.deepEqual(judged, ["scopesoup/1"]);
-    assert.match(w.reasons("orchestrator.branch_kept")[0] ?? "", /^1 is done, and scopesoup\/1 is kept: it holds work that is not on main \(here or pushed\)\. It stays until the Item is set abandoned\.$/);
+    // Done, and the push failed: the branch stays here, owed on the list, which the board shows; it is not judged or cleared.
+    assert.deepEqual(readOwedPushes(w.store).map((each) => [each.id, each.branch]), [["1", "scopesoup/1"]]);
+    assert.match(w.reasons("orchestrator.push_owed")[0] ?? "", /could not be pushed: The commit was refused: the pre-commit hook failed/);
     assert.deepEqual(w.runner.deleted, []);
+    // The pass over closed branches tried it again at once (this run's first): still failing, the board shows it.
+    assert.match(buildBoard(loadSnapshot(w.store, new Date(w.clock.ms).toISOString()), new Date(w.clock.ms)).owedPushes?.[0]?.branch ?? "", /scopesoup\/1/);
+    // The pass over closed branches, every 30 minutes, pushes it, and the entry goes.
+    w.runner.saveFails = false;
+    w.clock.ms += 31 * 60_000;
+    await w.run();
+    assert.ok(w.runner.saved.includes("push scopesoup/1"));
+    assert.deepEqual(readOwedPushes(w.store), []);
+    assert.match(w.reasons("orchestrator.pushed").at(-1) ?? "", /owed since .* is pushed/);
   }
 });
 
-test("a push owed with nothing left to push (pushed by hand, the branch gone) is no longer owed; a rebuilt wait another machine holds keeps its branch here (#271)", async () => {
+test("a push owed with nothing left to push (pushed by hand, the branch gone) is no longer owed; a rebuilt wait another machine holds is merged in and pushed (#271)", async () => {
   const soup = { who: "scopesoup", machine: "laptop-a", agent: true };
   const asked = { at: new Date(T0).toISOString(), by: soup, kind: "question", fields: { question: "Metres?", parked: "needs-decision", set: `1@${new Date(T0).toISOString()}` } };
   const log = { log: [asked], openQuestions: [{ at: asked.at, by: soup, question: "Metres?", options: [] }] };
@@ -6020,15 +6026,16 @@ test("a push owed with nothing left to push (pushed by hand, the branch gone) is
     w.runner.saveFails = true;
     await w.run();
     assert.ok(pushFailing(w.job("1")));
-    // Another machine's Scope Soup claimed the Item meanwhile and goes on with it.
+    // Another machine's Scope Soup claimed the Item meanwhile and goes on with it: the work here is merged into its branch and pushed
+    // (never forced), then the job goes; this machine never holds the claim for that.
     w.store.put(item("1", { ...log, holder: { actor: other, until: new Date(w.clock.ms + 100 * 60_000).toISOString() } }), "sync", new Date(w.clock.ms).toISOString());
+    w.claim = { won: false, why: "held by scopesoup on laptop-b" };
     w.runner.saveFails = false;
-    const saved = w.runner.saved.length;
     w.clock.ms += 1000;
     await w.run();
-    assert.equal(w.job("1"), undefined, "the rebuilt job goes");
-    assert.match(w.reasons("orchestrator.branch_kept")[0] ?? "", /scopesoup on laptop-b holds the Item .* scopesoup\/1 is kept here/);
-    assert.equal(w.runner.saved.length, saved, "nothing pushed into the branch that machine works on");
+    assert.equal(w.job("1"), undefined, "the rebuilt job goes once pushed");
+    assert.ok(w.runner.saved.includes("push scopesoup/1"));
+    assert.equal(w.events("orchestrator.branch_kept").length, 0);
   }
 });
 
@@ -6048,4 +6055,49 @@ test("a job out of date because another machine went on pushes what is only here
   await w.run();
   assert.ok(w.runner.saved.includes("push scopesoup/1"));
   assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /went on with 1/);
+});
+
+test("a push into another machine's branch that conflicts keeps the branch here and the job goes; holdFor's out-of-date drop pushes first and lets the claim go only after (#271)", async () => {
+  const b = { who: "scopesoup", machine: "laptop-b", agent: true };
+  {
+    const w = world(config(), [item("1", { openQuestions: [{ at: new Date(T0).toISOString(), by: b, question: "Metres?", options: [] }] })]);
+    w.claims = true;
+    w.claimant = "scopesoup@laptop-a";
+    saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { head: HEAD, at: atStep("implement") }) });
+    w.runner.aheadOfRemote = true;
+    w.runner.pushBranch = async () => {
+      throw new MergeConflict("merging origin's scopesoup/1 conflicts");
+    };
+    await w.run();
+    assert.match(w.reasons("orchestrator.branch_kept")[0] ?? "", /cannot be merged with what that machine pushed .*conflicts.*: it is kept here/);
+    assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /went on with 1/);
+    assert.deepEqual(w.runner.deleted, [], "the branch stays here");
+  }
+  {
+    // A job waiting at its step, owing a push, wins the claim, and the read-back shows another machine's questions: out of date. Its work
+    // is pushed before the job goes, and no release is written before that push.
+    const w = world(config(), [item("1")]);
+    w.claims = true;
+    w.claimant = "scopesoup@laptop-a";
+    saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { head: HEAD, at: atStep("implement"), unpushed: { owed: true } }) });
+    w.runner.aheadOfRemote = true;
+    w.runner.saveFails = true;
+    const read = item("1", { openQuestions: [{ at: new Date(T0 + 1000).toISOString(), by: b, question: "Feet?", options: [] }] });
+    const deps = w.depsFor();
+    let claims = 0;
+    deps.actions.claim = async () => {
+      claims++;
+      w.store.put(read, "sync", new Date(w.clock.ms).toISOString());
+      return { won: true };
+    };
+    await tick(deps);
+    assert.ok(claims > 0, "it claimed first");
+    assert.ok(w.job("1"), "it stays, owing its push");
+    assert.equal(w.calls.some((call) => call.startsWith("release 1")), false, "no release before the push");
+    w.runner.saveFails = false;
+    w.clock.ms += 1000;
+    await tick(deps);
+    assert.ok(w.runner.saved.includes("push scopesoup/1"));
+    assert.match(w.reasons("orchestrator.job_dropped").at(-1) ?? "", /went on with 1/);
+  }
 });

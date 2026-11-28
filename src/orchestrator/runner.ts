@@ -25,7 +25,7 @@ import type { AgentProvider, EventReader, Launch } from "./agent.ts";
 import { providerFor } from "./providers/index.ts";
 import { loadRole, renderTemplate } from "./roles.ts";
 import { restoreWip, wipPatchPath } from "./wip.ts";
-import { baseRef, changedPaths, changeStat, commitAll, commitsAhead, commitsTouching, deleteBranch, deleteRemoteBranch, catchUpBranch, catchUpDetached, fetchMain, followRemoteMain, hasUncommitted, isAncestor, localBranches, pushBranch, PushBehind, pushedBranches, RemoteUnread, squashedOnMain, unpushedCommits } from "./worktree.ts";
+import { baseRef, changedPaths, changeStat, commitAll, commitsAhead, commitsTouching, deleteBranch, deleteRemoteBranch, catchUpBranch, catchUpDetached, fetchMain, followRemoteMain, hasUncommitted, isAncestor, localBranches, MergeConflict, pushBranch, PushBehind, pushedBranches, RemoteUnread, squashedOnMain, unpushedCommits } from "./worktree.ts";
 import type { RunCheck } from "./checkRunner.ts";
 import { createSetupRunner, ensureSetup, setupPromptLine } from "./setup.ts";
 import { prepareSlot, releaseSlot, slotPathFor } from "./slots.ts";
@@ -766,7 +766,7 @@ export function createRunner(deps: RunnerDeps): Runner {
         const note = checkout !== null
           ? await catchUpBranch(git, checkout, config.remote, branch, env, true)
           : await catchUpDetached(git, repo, config.remote, branch, join(config.streamsDir, `merge-${branch.replace(/[^A-Za-z0-9._-]/g, "-")}`), env);
-        if (note) throw new Error(`${error.message}. ${note}`);
+        if (note) throw new MergeConflict(`${error.message}. ${note}`);
       }
       await pushBranch(git, repo, config.remote, branch);
     },

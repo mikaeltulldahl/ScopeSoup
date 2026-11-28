@@ -4,6 +4,7 @@
 // of it that real git gives.
 
 import type { RefGit } from "../orchestrator/strayRefs.ts";
+import { MergeConflict } from "../orchestrator/worktree.ts";
 
 export interface Commit {
   sha: string;
@@ -290,6 +291,8 @@ export class FakeGit {
     const pushed = this.remoteBranches.get(branch);
     const local = this.branches.get(branch);
     if (pushed === undefined || local === undefined || this.contains(pushed, local) === true) return;
+    // On every third Item the two sides of a diverged branch conflict: nothing is merged (#271).
+    if (this.contains(local, pushed) !== true && Number(branch.split("-").pop()) % 3 === 0) throw new MergeConflict(`merging the remote's ${branch} into this one conflicts`);
     this.branches.set(branch, this.contains(local, pushed) === true ? pushed : this.commit([local, pushed], [], `merge pushed ${branch}`, "scopesoup"));
   }
 

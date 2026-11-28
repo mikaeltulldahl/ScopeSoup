@@ -12,6 +12,9 @@ import { closeAnswer, conflictQuestion, duplicatePair, duplicateQuestion, GO_ON_
 import { blockersOnHost, loadOwnBlockers, setOwnBlockers } from "../store/blockers.ts";
 import { answersText, knownAnswers } from "../store/answers.ts";
 import { COMMIT_REFUSED } from "../core/turns.ts";
+import { CheckedOutElsewhere, CommitRefused, MergeConflict } from "./worktree.ts";
+import { readOwedPushes, writeOwedPushes } from "./owedPushes.ts";
+import type { OwedPush } from "./owedPushes.ts";
 import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
@@ -93,7 +96,7 @@ export async function park(ctx: Context, job: Job, as: ParkedAs, reason: string,
   // A wait for a person's answers holds no claim (#271): the tick lets it go once its questions are posted and its work is pushed
   // (`waitsForAnswer`), and whichever machine wins the claim after the answer goes on (`holdFor`). Work handed on (queued, with a person)
   // keeps it.
-  if (job.unpushed && !(await saveWork(ctx, job, `Work on ${job.item.id} so far, kept while it waits for a person`))) return;
+  if (job.unpushed && (await saveWork(ctx, job, `Work on ${job.item.id} so far, kept while it waits for a person`))) return;
   await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
 }
 
@@ -116,7 +119,7 @@ export async function endHold(ctx: Context, job: Job, summary: string, wrapped: 
     ? `Nobody answered ${job.item.id}'s question within its hold: its implementor committed its work and wrapped up (${clipText(said, 300)}).`
     : `Nobody answered ${job.item.id}'s question within its hold, and its implementor could not wrap up: Scope Soup keeps its work as it is, with what it said when it asked.`, key, { wrapped });
   await ctx.act("write the wrap-up to the item's log", key, () => ctx.deps.actions.appendLog(job.item, "session", { role: "implement", outcome: wrapped ? "succeeded" : "failed", summary: said, wrapUp: true }));
-  if (job.unpushed && !(await saveWork(ctx, job, `Work on ${job.item.id} so far: its implementor waits for a person's answer`))) return;
+  if (job.unpushed && (await saveWork(ctx, job, `Work on ${job.item.id} so far: its implementor waits for a person's answer`))) return;
   await ctx.act("remove the worktree", key, () => ctx.deps.runner.releaseWorkspace(job.workspace));
 }
 
@@ -145,71 +148,85 @@ export async function hasLocalWork(ctx: Context, job: Job): Promise<boolean> {
   }
 }
 
+/** Why a push of a job's work did not go through: the words, and whether trying again cannot help (a merge with another machine's push
+ * that conflicts, or the branch checked out elsewhere: a person must look). */
+export interface PushFailure {
+  text: string;
+  final: boolean;
+}
+
 /**
  * Commits what the job's worktree has not (the repository's hooks run; files Scope Soup does not commit stay), and pushes its branch to
  * the remote under the same name. Null when that went through, else why not.
  */
-export async function pushWork(ctx: Context, job: Job, message: string): Promise<string | null> {
+export async function pushWork(ctx: Context, job: Job, message: string): Promise<PushFailure | null> {
   const { runner } = ctx.deps;
   try {
     await runner.commitWork?.(job.workspace, job.branch, message);
   } catch (error) {
-    return `${COMMIT_REFUSED} ${errorText(error)}`;
+    return { text: error instanceof CommitRefused ? `${COMMIT_REFUSED} ${errorText(error)}` : errorText(error), final: false };
   }
   try {
     await runner.pushBranch?.(job.branch, job.workspace);
     return null;
   } catch (error) {
-    return errorText(error);
+    return { text: errorText(error), final: error instanceof MergeConflict || error instanceof CheckedOutElsewhere };
   }
 }
 
-/** When each job's next push is tried, by store and Item (`pushDue`): kept in memory, so a restart tries at once. */
-const retries = new WeakMap<object, Map<string, number>>();
+/** Each job's push tries, by store and Item, kept in memory (`pushDue`): when the next is due, and the tick of the last one. */
+const retries = new WeakMap<object, Map<string, { next?: number; tried: string }>>();
 
 /**
- * Whether the job's push is due now: never failed, failing for less than `PUSH_EVERY_TICK_MS`, its next try's time has come, or that
- * time is further off than `PUSH_BACKOFF_MS` (the clock went back).
+ * Whether the job's push is due now: not tried in this tick already, and never failed, failing for less than `PUSH_EVERY_TICK_MS`, its
+ * next try's time has come, or that time is further off than `PUSH_BACKOFF_MS` (the clock went back). A restart tries at once.
  */
 export function pushDue(ctx: Context, job: Job): boolean {
-  const at = retries.get(ctx.deps.store)?.get(refKey(job.item));
+  const tries = retries.get(ctx.deps.store)?.get(refKey(job.item));
+  if (!tries) return true;
+  if (tries.tried === ctx.at) return false;
   const now = Date.parse(ctx.at);
-  return at === undefined || now >= at || at - now > PUSH_BACKOFF_MS;
+  return tries.next === undefined || now >= tries.next || tries.next - now > PUSH_BACKOFF_MS;
+}
+
+/** The job is gone: its push tries are forgotten. */
+export function forgetPush(ctx: Context, key: string): void {
+  retries.get(ctx.deps.store)?.delete(key);
 }
 
 /**
- * The job's work goes where another machine can go on with it (#271): `pushWork`. Through, or nothing of it is only here any more (a
- * person pushed it, or the branch went), it owes no push and its claim may go. Failed, it keeps its worktree and claim (`unpushed`), and
- * is tried again on its own (`pushDue`); a person is told on the board after `PUSH_PATIENCE_MS`, with one event when that starts and one
- * when it is over. An event is written for the first failure and when what fails changes, not for every try. `note` is added to what a
- * failure says.
+ * The job's work goes where another machine can go on with it (#271): `pushWork`, at most once a tick. Through, or nothing of it is only
+ * here any more (a person pushed it, or the branch went), it owes no push and its claim may go: null. Failed, it keeps its worktree
+ * (`unpushed`), and is tried again on its own (`pushDue`); a person is told on the board after `PUSH_PATIENCE_MS`, with one event when
+ * that starts and one when it is over. An event is written for the first failure and when what fails changes, not for every try. `note`
+ * is added to what a failure says.
  */
-export async function saveWork(ctx: Context, job: Job, message: string, note?: string): Promise<boolean> {
+export async function saveWork(ctx: Context, job: Job, message: string, note?: string): Promise<PushFailure | null> {
   const key = refKey(job.item);
-  const tries = retries.get(ctx.deps.store) ?? new Map<string, number>();
-  retries.set(ctx.deps.store, tries);
+  const all = retries.get(ctx.deps.store) ?? new Map<string, { next?: number; tried: string }>();
+  retries.set(ctx.deps.store, all);
   const was = pushFailing(job);
-  const over = (why: string): true => {
-    tries.delete(key);
-    if (!job.unpushed) return true;
+  const over = (why: string): null => {
+    all.delete(key);
+    if (!job.unpushed) return null;
     const told = pushNotice(job, ctx.at) !== undefined;
     delete job.unpushed;
     ctx.forget("orchestrator.push_stuck", key);
     ctx.commit("orchestrator.pushed", `${why}${told ? " The push failure the board showed is over." : ""}`, key);
-    return true;
+    return null;
   };
   if (was && !(await hasLocalWork(ctx, job))) return over(`Nothing of ${job.item.id} on ${job.branch} is only here any more (it was pushed, or the branch went): no push is owed.`);
   const failed = await pushWork(ctx, job, message);
   if (!failed) return over(`The work on ${job.branch} is pushed: another machine can go on with ${job.item.id}.`);
   const since = was?.since ?? ctx.at;
-  if (Date.parse(ctx.at) - Date.parse(since) >= PUSH_EVERY_TICK_MS) tries.set(key, Date.parse(ctx.at) + PUSH_BACKOFF_MS);
-  if (was?.lastError !== failed) {
+  all.set(key, { tried: ctx.at, ...(Date.parse(ctx.at) - Date.parse(since) >= PUSH_EVERY_TICK_MS ? { next: Date.parse(ctx.at) + PUSH_BACKOFF_MS } : {}) });
+  if (was?.lastError !== failed.text) {
     // A commit saves the jobs: the first failure, and what fails when it changes.
-    job.unpushed = { since, lastError: failed };
-    ctx.commit("orchestrator.push_failed", `The work on ${job.branch} could not be pushed where another machine can go on with it: ${failed} This machine keeps ${job.item.id} and its worktree, and tries again on its own.${note ? ` ${note}` : ""}`, key);
+    job.unpushed = { since, lastError: failed.text };
+    ctx.commit("orchestrator.push_failed", `The work on ${job.branch} could not be pushed where another machine can go on with it: ${failed.text} This machine keeps ${job.item.id} and its worktree, and tries again on its own.${note ? ` ${note}` : ""}`, key);
   }
   if (pushNotice(job, ctx.at)) ctx.say("orchestrator.push_stuck", `The work on ${job.branch} has not been pushed since ${since}, and the board shows it as a person's turn. Scope Soup tries again every few minutes and goes on once it is through.`, key);
-  return false;
+  return failed;
 }
 
 /**
@@ -239,9 +256,8 @@ export async function holdFor(ctx: Context, job: Job): Promise<boolean> {
     // The claim read the Item from the host: another machine went on with it and waits for a person's answers itself.
     const read = store.get<WorkItem>(job.item);
     if (!read || !outOfDate(ctx, job, read)) return true;
-    const why = `Another machine's Scope Soup went on with ${job.item.id} and asks a person about it now`;
-    await ctx.act("release the claim", key, () => actions.release(job.item, `${why}: this machine's claim on it goes back.`));
-    await dropForOther(ctx, job, why);
+    // The claim goes once the job does (`releaseClaimsHeldForNothing`), after what is only here is pushed.
+    await dropForOther(ctx, job, `Another machine's Scope Soup went on with ${job.item.id} and asks a person about it now`);
     return false;
   }
   ctx.say("orchestrator.claim_lost", `${job.item.id} waits: ${claimed.why}.`, key);
@@ -278,18 +294,17 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): boolean {
  * only here is pushed first (`push`), as a drop's is: the job stays, owing that push, until it is through (a push behind the other
  * machine's merges it in first); one that cannot be merged keeps the branch here (`branch_kept`) and the job goes. False while it stays.
  */
-export async function dropForOther(ctx: Context, job: Job, why: string, data: Record<string, unknown> = {}, push = true): Promise<boolean> {
+export async function dropForOther(ctx: Context, job: Job, why: string, data: Record<string, unknown> = {}): Promise<boolean> {
   const { store, runner } = ctx.deps;
   const key = refKey(job.item);
-  if (push && (job.unpushed || (await hasLocalWork(ctx, job)))) {
+  if (job.unpushed || (await hasLocalWork(ctx, job))) {
     job.unpushed ??= { owed: true };
     if (!pushDue(ctx, job)) return false;
-    if (!(await saveWork(ctx, job, `Work on ${job.item.id} so far, kept when another machine went on with it`, `${why}: the job here goes once it is pushed.`))) {
-      const failed = pushFailing(job)?.lastError ?? "";
-      if (!/conflicts|checked out in another worktree/.test(failed)) return false;
-      ctx.commit("orchestrator.branch_kept", `${why}, and ${job.branch} here cannot be merged with what that machine pushed (${failed}): it is kept here.`, key, { branch: job.branch, ...data });
-    }
+    const failed = await saveWork(ctx, job, `Work on ${job.item.id} so far, kept when another machine went on with it`, `${why}: the job here goes once it is pushed.`);
+    if (failed && !failed.final) return false;
+    if (failed) ctx.commit("orchestrator.branch_kept", `${why}, and ${job.branch} here cannot be merged with what that machine pushed (${failed.text}): it is kept here.`, key, { branch: job.branch, ...data });
   }
+  forgetPush(ctx, key);
   store.tx(() => {
     delete ctx.jobs[key];
     readAgain(store, key);
@@ -2052,4 +2067,43 @@ async function parkFresh(ctx: Context, job: Job, reason: string, asks: Ask): Pro
   job.parks = nextPark(job, ctx.deps.store.get<WorkItem>(job.item)?.log);
   ctx.commit(PARK_EVENT["needs-decision"], reason, refKey(job.item), { step: stepAt(job) });
   await tellPeople(ctx, job, "needs-decision", reason, "decision");
+}
+
+/** A closed job's push failed once at its close (#271): its branch stays here and owes the push, which `retryOwedPushes` tries again. */
+export function oweClosedPush(ctx: Context, job: Job, error: string): void {
+  const { store } = ctx.deps;
+  const owed = readOwedPushes(store).filter((each) => each.branch !== job.branch);
+  store.tx(() => {
+    writeOwedPushes(store, [...owed, { item: refKey(job.item), id: job.item.id, branch: job.branch, error, since: ctx.at }]);
+    ctx.commit("orchestrator.push_owed", `${job.item.id} is closed, and its work on ${job.branch} could not be pushed: ${error} The branch stays here, and the push is tried again every 30 minutes.`, refKey(job.item), { branch: job.branch });
+  });
+}
+
+/**
+ * The pushes closed Items owe on this machine (`oweClosedPush`), tried again: one through leaves the list (`pushed`); one that still
+ * fails keeps its place, with an event only when what fails changes. A branch that is gone owes nothing any more.
+ */
+export async function retryOwedPushes(ctx: Context): Promise<void> {
+  const { store, runner } = ctx.deps;
+  const owed = readOwedPushes(store);
+  if (owed.length === 0 || !runner.pushBranch) return;
+  const left: OwedPush[] = [];
+  for (const each of owed) {
+    try {
+      await runner.pushBranch(each.branch);
+      store.tx(() => {
+        writeOwedPushes(store, [...left, ...owed.slice(owed.indexOf(each) + 1)]);
+        ctx.commit("orchestrator.pushed", `The work of ${each.id} on ${each.branch}, owed since ${each.since}, is pushed.`, each.item, { branch: each.branch });
+      });
+    } catch (error) {
+      const text = errorText(error);
+      left.push(text === each.error ? each : { ...each, error: text });
+      if (text !== each.error) {
+        store.tx(() => {
+          writeOwedPushes(store, [...left, ...owed.slice(owed.indexOf(each) + 1)]);
+          ctx.commit("orchestrator.push_failed", `The work of ${each.id} on ${each.branch}, owed since ${each.since}, could not be pushed: ${text} It is tried again in 30 minutes.`, each.item, { branch: each.branch });
+        });
+      }
+    }
+  }
 }

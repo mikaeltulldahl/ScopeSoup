@@ -67,6 +67,15 @@ export async function followRemoteMain(git: Git, repoPath: string, mainBranch: s
 /** The remote could not be read, so it is not known whether another machine pushed the Item's work: the session waits (#271). */
 export class RemoteUnread extends Error {}
 
+/** Another machine's push of the branch cannot be merged with this one's: the merge conflicts (#271). */
+export class MergeConflict extends Error {}
+
+/** The branch is checked out in a worktree Scope Soup does not hold for it, so it is not moved (#271). */
+export class CheckedOutElsewhere extends Error {}
+
+/** Scope Soup's own commit of what was left was refused (`git commit` failed: a hook, say), not anything before it. */
+export class CommitRefused extends Error {}
+
 /**
  * The remote's branch of that name (an Item's work pushed while it waited for a person, #271), fetched now into
  * `refs/remotes/<remote>/<branch>`. Null when the remote has no such branch. Throws `RemoteUnread` when the remote cannot be read, which
@@ -147,7 +156,7 @@ export async function catchUpDetached(git: Git, repoPath: string, remote: string
   // Checked out in a worktree Scope Soup does not hold for it: moving the branch under that checkout would leave it behind. Refused.
   await git(["worktree", "prune"], repoPath);
   const trees = await git(["worktree", "list", "--porcelain"], repoPath);
-  if (trees.stdout.split("\n").some((line) => line.trim() === `branch ${local}`)) throw new Error(`${branch} is checked out in another worktree of ${repoPath}, so it is not moved to merge ${remote}'s ${branch}.`);
+  if (trees.stdout.split("\n").some((line) => line.trim() === `branch ${local}`)) throw new CheckedOutElsewhere(`${branch} is checked out in another worktree of ${repoPath}, so it is not moved to merge ${remote}'s ${branch}.`);
   // What a crash left at the scratch path goes first: a worktree there, or git's record of one.
   await git(["worktree", "remove", "--force", scratch], repoPath);
   await git(["worktree", "prune"], repoPath);
@@ -192,7 +201,7 @@ export async function commitAll(git: Git, path: string, branch: string, message:
   }
   if ((await git(["diff", "--cached", "--quiet"], path)).code === 0) return null;
   const made = await git(["commit", "--quiet", "-m", message], path, undefined, env);
-  if (made.code !== 0) throw new Error(`git commit failed in ${path}: ${(made.stderr.trim() || made.stdout.trim()).slice(0, 400)}`);
+  if (made.code !== 0) throw new CommitRefused(`git commit failed in ${path}: ${(made.stderr.trim() || made.stdout.trim()).slice(0, 400)}`);
   return (await git(["rev-parse", "HEAD"], path)).stdout.trim();
 }
 

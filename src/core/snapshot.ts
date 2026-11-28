@@ -85,6 +85,8 @@ export interface Snapshot {
   jobs?: JobStage[];
   /** The merge queue's health. Absent when no queue has run. */
   queue?: QueueHealth;
+  /** Closed Items' work this machine could not push yet (#271): the board shows each as a notice. Absent when none. */
+  owedPushes?: { id: string; branch: string; error: string; since: string }[];
   /** Rewrites of open Items' descriptions that another Item's triage gave with no question, for a person (decision 110). Absent when none. */
   proposedRewrites?: ProposedRewriteView[];
 }

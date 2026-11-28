@@ -329,6 +329,8 @@ export interface BoardView {
   withoutTriage?: number;
   /** Set by the server: which project this board belongs to. */
   project?: ProjectView;
+  /** Closed Items' work this machine could not push yet (#271), one notice each. Absent when none. */
+  owedPushes?: { id: string; branch: string; error: string; since: string }[];
 }
 
 /**

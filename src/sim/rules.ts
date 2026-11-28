@@ -1086,7 +1086,11 @@ export const RULES: Rule[] = [
       const answered = (memo.answered ??= {}) as Record<string, number>;
       for (const i of o.items) {
         const unpushed = i.job?.unpushed;
-        if (!unpushed || o.remote.down || (o.remote.refusing ?? []).includes(i.job!.branch)) delete could[i.key];
+        // No push is tried while a person holds the Item.
+        const personHolds = !!i.item.holder && !i.item.holder.actor.bot;
+        // A merge with another machine's push that conflicts waits for a person (the board shows it), not for the remote.
+        const conflicts = /conflicts/.test(pushFailing(i.job)?.lastError ?? "");
+        if (!unpushed || personHolds || conflicts || o.remote.down || (o.remote.refusing ?? []).includes(i.job!.branch)) delete could[i.key];
         else {
           could[i.key] ??= { since: o.at, ticks: 0 };
           if (isTick(o) && Date.parse(o.at) >= Date.parse(could[i.key]!.since) + 10 * 60_000) could[i.key]!.ticks++;
@@ -1096,17 +1100,33 @@ export const RULES: Rule[] = [
         if (!parkedOf(i.job) || !answeredInLog(i.job!, i.item)) delete answered[i.key];
         else if (i.key in answered && isTick(o)) answered[i.key]!++;
       }
+      // The pushes closed Items owe: tried at the pass over closed branches (every 30 minutes), so pushed once the remote takes them.
+      const owedTicks = (memo.owedTicks ??= {}) as Record<string, number>;
+      for (const branch of Object.keys(owedTicks)) if (!(o.owed ?? []).some((each) => each.branch === branch)) delete owedTicks[branch];
+      for (const each of o.owed ?? []) {
+        if (o.remote.down || (o.remote.refusing ?? []).includes(each.branch)) delete owedTicks[each.branch];
+        else if (isTick(o) && Date.parse(o.at) >= Date.parse(each.since) + 31 * 60_000) owedTicks[each.branch] = (owedTicks[each.branch] ?? 0) + 1;
+      }
       if (!isTick(o) || !prev) return null;
+      const stuckOwed = Object.entries(owedTicks).find(([, n]) => n > 2);
+      if (stuckOwed) return `${stuckOwed[0]} owes its push since its Item closed, and ${stuckOwed[1]} ticks after the remote would take it, it is still not pushed`;
       const cut = new Set(restarted);
       memo.restarted = [];
       return first(o.items, (i) => {
         if ((could[i.key]?.ticks ?? 0) > 2) return `${i.id}'s work could be pushed since ${could[i.key]!.since}, and ${could[i.key]!.ticks} ticks after its try was due it is still not`;
         if ((answered[i.key] ?? 0) > 3) return `${i.id}'s work was pushed, and every question it waits on is answered in the log, yet it has not gone on ${answered[i.key]} ticks later`;
+        // A closed Item keeps no job: what it owes is on the owed list.
+        if (isClosed(i) && i.job?.unpushed && isTick(o)) return `${i.id} is ${i.item.state}, but its job still owes a push`;
         const failing = pushFailing(i.job);
-        if (failing && !isClosed(i)) {
-          // The claim stays while the work is only here: this machine does not let it go (it lapses only offline, as M3 allows).
+        if (i.job?.unpushed && !isClosed(i) && o.machine && !o.remote.down) {
+          // The claim stays while the work is only here: this machine does not let it go, also not within the tick (it lapses only
+          // offline, as M3 allows). While another machine's Scope Soup holds the Item this one only pushes into its branch.
+          const me = `scopesoup@${o.machine}`;
           const was = prevOf(prev, i.key)?.host?.holder;
-          if (o.machine && !o.remote.down && was?.actor.id === `scopesoup@${o.machine}` && !i.host?.holder) return `${i.id}'s work is only here and not pushed, but this machine let its claim go`;
+          const released = (i.host?.log ?? []).some((line) => line.kind === "released" && line.by.agent && line.by.machine === o.machine && Date.parse(line.at) > Date.parse(prev.at));
+          if ((was?.actor.id === me && !i.host?.holder) || released) return `${i.id}'s work is only here and not pushed, but this machine let its claim go`;
+        }
+        if (failing && !isClosed(i)) {
           // Failing for 10 minutes: a person's turn on the board (unless a person holds it or a session runs, which come first).
           const late = Date.parse(o.at) - Date.parse(failing.since) >= 10 * 60_000;
           if (late && i.card && i.live.length === 0 && !(i.item.holder && !i.item.holder.actor.bot) && i.card.waits !== "a push that fails") return `${i.id}'s push has failed since ${failing.since}, but the card shows "${i.card.waits ?? i.card.reason}"`;

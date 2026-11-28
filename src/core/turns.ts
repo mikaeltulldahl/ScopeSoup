@@ -401,7 +401,9 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
     // Scope Soup's own commit of what was left was refused (a hook): the files or the hook, not the remote.
     const commit = push.error.startsWith(COMMIT_REFUSED);
     const advice = commit ? "Fix the files or the hook" : "Make the remote accept the push, or push the branch by hand";
-    const open = parked?.as === "needs-decision" ? (parked.questions ?? []).filter((question) => question.answer === undefined).length || 1 : 0;
+    // Its questions still open: of several, those without an answer; one question asked otherwise.
+    const asked = parked?.as === "needs-decision" ? parked.questions ?? [] : [];
+    const open = parked?.as !== "needs-decision" ? 0 : asked.length > 0 ? asked.filter((question) => question.answer === undefined).length : 1;
     const also = open > 0 ? ` It also waits for ${open} question${open === 1 ? "" : "s"}.` : "";
     return { actor: "anyone", tone: "yours", since: push.since, waits: "a push that fails", reason: `Its work could not be ${commit ? "committed" : "pushed"} since ${push.since}: ${push.error} ${advice}; Scope Soup tries again every few minutes and goes on once it is through.${also}` };
   }

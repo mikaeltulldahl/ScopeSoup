@@ -422,6 +422,9 @@ export class SimWorld {
           if (e.kind === "orchestrator.hold_ended" && (e.data as { wrapped?: boolean }).wrapped === false) this.count("wrap-up-fallback");
           if (e.kind === "orchestrator.push_failed") this.count("push-failed");
           if (e.kind === "orchestrator.push_stuck") this.count("push-shown");
+          if (e.kind === "orchestrator.push_owed") this.count("push-owed");
+          if (e.kind === "orchestrator.push_failed" && /conflicts/.test(String((e.data as { reason?: string }).reason))) this.count("push-conflicting");
+          if (e.kind === "orchestrator.branch_kept" && /cannot be merged/.test(String((e.data as { reason?: string }).reason))) this.count("push-conflict");
         }
         if (this.remote.down > 0) this.remote.down--;
         return;

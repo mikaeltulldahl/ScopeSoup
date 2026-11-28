@@ -6,6 +6,7 @@ import { refKey } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
 import { loadJobs, jobQuestions, resumesStep, parkedOf, stepAt, askOf, answeredOf, pushNotice } from "../orchestrator/jobs.ts";
 import { phaseOf, pickOf } from "../orchestrator/phase.ts";
+import { readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { busyItems, sameFilesWait } from "../orchestrator/candidates.ts";
 import { markedParts, partLinked } from "../orchestrator/restructure.ts";
 import { readQueueHealth } from "../orchestrator/queueHealth.ts";
@@ -36,6 +37,10 @@ export function loadSnapshot(store: Store, now: string): Snapshot {
   return {
     ...(proposedRewrites.length > 0 ? { proposedRewrites } : {}),
     ...(idle ? { idle } : {}),
+    ...(() => {
+      const owed = readOwedPushes(store).map(({ id, branch, error, since }) => ({ id, branch, error, since }));
+      return owed.length > 0 ? { owedPushes: owed } : {};
+    })(),
     ...(queue ? { queue } : {}),
     // Scope Soup's own blockers show as the host's do.
     works: withVotes(withOwnBlockers(store.list<WorkItem>("work"), loadOwnBlockers(store)), loadVotes(store)),

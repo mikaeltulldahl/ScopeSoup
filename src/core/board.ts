@@ -224,5 +224,6 @@ export function buildBoard(snapshot: Snapshot, now: Date, planned?: string[], se
     yourTurn: yourTurn(cards, self).map(strip),
     queue,
     status: buildStatusLine(index, queue, now),
+    ...(snapshot.owedPushes?.length ? { owedPushes: snapshot.owedPushes } : {}),
   };
 }
