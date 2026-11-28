@@ -50,6 +50,10 @@ export const PATHS = ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts", "docs/e.md
  */
 export class GitOrigin {
   commits = new Map<string, Commit>();
+  /** The remote's branches other than main (a work branch pushed while it waits for a person, #271): name to head. */
+  remoteBranches = new Map<string, string>();
+  /** The newest commit an agent made on each Item branch, on any machine: work that must not be lost (rule M10). */
+  newest = new Map<string, string>();
   main = "";
   mainMoves: { sha: string; how: string; item?: string }[] = [];
   count = 0;
@@ -59,7 +63,7 @@ export class FakeGit {
   origin: GitOrigin;
   commits: Map<string, Commit>;
   branches = new Map<string, string>();
-  remoteBranches = new Map<string, string>();
+  remoteBranches: Map<string, string>;
   tags = new Map<string, string>();
   stash: StashEntry[] = [];
   worktrees = new Map<string, Worktree>();
@@ -81,6 +85,7 @@ export class FakeGit {
   constructor(origin?: GitOrigin) {
     this.origin = origin ?? new GitOrigin();
     this.commits = this.origin.commits;
+    this.remoteBranches = this.origin.remoteBranches;
     this.mainMoves = this.origin.mainMoves;
     if (this.origin.main === "") this.main = this.commit([], ["README.md"], "start", "person");
     // Things Scope Soup did not make, which it must never touch (I6).

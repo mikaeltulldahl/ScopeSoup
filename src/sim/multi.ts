@@ -397,12 +397,16 @@ export class MultiWorld {
         now: m.world.ms,
         down: m.link.down > 0,
         jobs: m.world.jobs(),
+        branches: new Map(m.world.git.branches),
+        contains: (ancestor: string, descendant: string) => m.world.git.contains(ancestor, descendant),
+        main: m.world.git.main,
         onlineTicks: m.onlineTicks,
       })),
       remote: this.remote.files,
       requestLines: this.requestLines,
       picks: this.picks,
       filed: this.filed,
+      newestWork: this.origin.newest,
     };
   }
 }

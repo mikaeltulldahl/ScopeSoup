@@ -31,6 +31,12 @@ export interface MachineObs {
   jobs: Record<string, Job>;
   /** Ticks this machine ran with the meta remote up and no other machine's push due to get ahead of its swaps. */
   onlineTicks: number;
+  /** This machine's local branches: name to head. */
+  branches: ReadonlyMap<string, string>;
+  /** Whether `ancestor` is reachable from `descendant` in the project's commits (shared by every clone). */
+  contains(ancestor: string, descendant: string): boolean | null;
+  /** The remote's main. */
+  main: string;
 }
 
 export interface MultiObs {
@@ -44,6 +50,8 @@ export interface MultiObs {
   picks: { id: string; for: string; from: string; step: number; item: string }[];
   /** Items a person filed from another machine while one wrote. */
   filed: { key: string; step: number; title: string; body: string }[];
+  /** The newest commit an agent made on each Item branch, on any machine. */
+  newestWork: ReadonlyMap<string, string>;
 }
 
 export interface MultiRule {
@@ -331,6 +339,27 @@ export const MULTI_RULES: MultiRule[] = [
       return null;
     },
   },
+  {
+    id: "M10",
+    why: "No work lost across machines (#271): an implement or review session that starts on any machine starts on a branch that holds the newest commit an agent made on the Item's branch on any machine, unless main holds it already.",
+    check(o, memo) {
+      const done = (memo.started ??= {}) as Record<string, number>;
+      for (const m of o.machines) {
+        const from = done[m.name] ?? 0;
+        done[m.name] = m.started.length;
+        for (const s of m.started.slice(from)) {
+          if (s.request.role === "triage") continue;
+          const sha = o.newestWork.get(s.request.branch);
+          if (!sha || m.contains(sha, m.main) === true) continue;
+          const head = m.branches.get(s.request.branch);
+          if (head !== undefined && m.contains(sha, head) === true) continue;
+          return `${s.request.subject.id}: the ${s.request.role} session on ${m.name} at step ${s.step} starts on ${s.request.branch} at ${head?.slice(-7) ?? "nothing"}, which does not hold ${sha.slice(-7)}, the newest work an agent committed on it`;
+        }
+      }
+      return null;
+    },
+  },
+
 ];
 
 /**

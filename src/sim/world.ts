@@ -730,6 +730,7 @@ export class SimWorld {
       const named = this.jobs()[this.key(id)]?.triage?.paths ?? [];
       const sha = this.git.commit([head], [(r.chance(0.8) ? r.pick(named) : undefined) ?? r.pick(PATHS)!], `work on ${id}`, "agent");
       this.git.branches.set(branch, sha);
+      this.git.origin.newest.set(branch, sha);
       return sha;
     };
     // An agent's leftovers now and then (rule group I). A stash entry's changes are in the commit that follows, when one does.
@@ -767,6 +768,10 @@ export class SimWorld {
     if (roll < 14) return { output: { done: true, summary: "Nothing to change." } };
     if (roll < 17) {
       this.count("implement-question");
+      // Mostly it has worked before it asks: commits on the branch, and now and then edits not committed yet (#271: work a wait keeps).
+      if (this.fair || r.chance(0.7)) commit();
+      const tree = this.git.worktrees.get(workspace);
+      if (tree && !this.fair && r.chance(0.3)) tree.dirty.push(r.pick(PATHS)!);
       return { output: { done: false, summary: "Need to ask.", question: this.question(r, 70) } };
     }
     return { output: { done: false, summary: "Could not finish." } };
