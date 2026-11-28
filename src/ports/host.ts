@@ -200,11 +200,20 @@ export interface LogLineInput {
   fieldsFrom?: (log: readonly LoggedLine[]) => Record<string, unknown>;
 }
 
-/** A line of an item's log as `fieldsFrom` reads it. */
+/** A line of an item's log as `fieldsFrom` reads it: each line once (as the fold counts it), its own fields without `at`, `by` and `kind`. */
 export interface LoggedLine {
   kind: string;
   by: { who: string; agent: boolean };
   fields: Record<string, unknown>;
+}
+
+/** The lines of a meta branch log as `fieldsFrom` reads them (`LoggedLine`), from the parsed log. */
+export function loggedLines(entries: readonly { key: string; kind: string; by: { who: string; agent: boolean }; data: Record<string, unknown> }[]): LoggedLine[] {
+  const seen = new Set<string>();
+  return entries.filter((entry) => !seen.has(entry.key) && !!seen.add(entry.key)).map((entry) => {
+    const { at: _at, by: _by, kind: _kind, ...fields } = entry.data;
+    return { kind: entry.kind, by: entry.by, fields };
+  });
 }
 
 /** What became of a write to an item. */

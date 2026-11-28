@@ -4,6 +4,8 @@
 
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
+import type { LoggedLine } from "../../ports/host.ts";
+import { loggedLines } from "../../ports/host.ts";
 import type { RunGit } from "./git.ts";
 import type { MetaFormat } from "./format.ts";
 import { FORMAT_FILE, META_FORMAT, formatText, migrationChanges, readFormat, writeProblem } from "./format.ts";
@@ -159,7 +161,7 @@ export interface LineWrite {
   by: LineBy;
   fields?: Record<string, unknown>;
   /** Fields worked out from the item's log at the moment of the write, inside the writer's queue, merged over `fields`. */
-  fieldsFrom?: (log: readonly { kind: string; by: { who: string; agent: boolean }; fields: Record<string, unknown> }[]) => Record<string, unknown>;
+  fieldsFrom?: (log: readonly LoggedLine[]) => Record<string, unknown>;
 }
 
 export type ItemEdit = ItemFields | ((current: ItemFields) => ItemFields);
@@ -1251,7 +1253,9 @@ export function createWriter(config: WriterConfig): Writer {
           if (!exists(state.tree, id)) throw new RefusedWrite(`There is no item ${id}.`);
           const path = `items/${id}/log.jsonl`;
           const old = (await state.text(path)) ?? "";
-          const read = each.some((one) => one.fieldsFrom) ? parseLog(old).entries.map((entry) => ({ kind: entry.kind, by: entry.by, fields: entry.data })) : [];
+          // Worked out again on every try (a write retried after another writer moved the ref reads the log afresh). Lines of one batch
+          // each read the log from before the write, not each other.
+          const read = each.some((one) => one.fieldsFrom) ? loggedLines(parseLog(old).entries) : [];
           const texts = each.map((one) => {
             const fields = one.fieldsFrom ? { ...one.fields, ...one.fieldsFrom(read) } : one.fields;
             return serializeLogLine({ at, by: { who: one.by.who, machine, agent: one.by.agent }, kind: one.kind, ...(fields ? { fields } : {}) });

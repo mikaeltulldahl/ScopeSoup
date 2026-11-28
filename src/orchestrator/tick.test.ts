@@ -2852,7 +2852,7 @@ describe("a restart and this machine's own session line (#277)", () => {
     assert.equal(w.job("1")?.lineUnread, undefined);
   });
 
-  test("its line refused for good: tried once, said, and the job is like any work the log does not show", async () => {
+  test("its line refused for good: tried once, said, and the job parked for a person rather than dropped and triaged again", async () => {
     const w = world(config(), [restarted()]);
     const refused = new Error("The log of 1 would be over 1048576 bytes; nothing more is appended to it.");
     refused.name = "RefusedWrite";
@@ -2861,9 +2861,13 @@ describe("a restart and this machine's own session line (#277)", () => {
     await step(w, "1", "succeeded", TRIAGE_OK);
     assert.equal(w.logFails.tries, 1);
     assert.match(w.reasons("orchestrator.action_failed").join(" "), /Could not write the session to the item's log: The log of 1 would be over/);
-    // The restart still holds as the log reads: the job past triage is out of date and goes, and the Item starts again as new.
-    assert.match(w.reasons("orchestrator.job_dropped").join(" "), /1 is out of date here: a person started it again on a board since its last session/);
-    assert.equal(w.job("1")?.at.kind, "triage");
+    // The log at its size cap would refuse every triage's line in turn: the job waits for a person instead of a drop and a triage again.
+    assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+    assert.match(parkedOf(w.job("1"))?.reason ?? "", /^Scope Soup's session line could not be written to 1's log: The log of 1 would be over/);
+    assert.equal(w.events("orchestrator.job_dropped").length, 0);
+    w.clock.ms += 60_000;
+    await w.run();
+    assert.deepEqual(roles(w), ["triage"]);
   });
 
   test("its line refused once for a reason that can pass: tried again at once", async () => {

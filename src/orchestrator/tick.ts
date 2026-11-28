@@ -523,7 +523,8 @@ async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Prom
       ctx.say("orchestrator.claim_lost", reason, key);
       return;
     }
-    const id = sessionIdOf(job);
+    // A wrap-up's session (#5) takes a slot as a step's does.
+    const id = sessionIdOf(job) ?? wrapUpOf(job);
     const stopped = runner.stopFor?.(job.item, reason) ?? 0;
     const after = id ? sessionNamed(store, id) : undefined;
     if (after && (OVER.includes(after.status) || after.finishedAt)) freed++;

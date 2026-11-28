@@ -491,7 +491,11 @@ export function createHostActions(deps: HostActionsDeps): Actions {
     },
     // Meta branch only: a GitHub Item's record is read at the next sync, with no call of its own.
     async readBack(item) {
-      if (mine(item) && write?.appendLog) await reread(item);
+      if (!mine(item) || !write?.appendLog) return;
+      // An Item the host does not return is a read-back that failed: the store keeps the copy without the line.
+      const after = await host.work?.getWork(item);
+      if (!after) throw new Error(`${item.id} was not found when it was read back`);
+      deps.store.put(after, "sync", new Date().toISOString());
     },
   };
 }

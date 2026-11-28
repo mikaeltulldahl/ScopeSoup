@@ -132,7 +132,7 @@ The kinds and their own fields (all optional unless named):
 | `kind` | Fields | Folded into |
 |---|---|---|
 | `created` | | Nothing (the item page's log) |
-| `edited` | `changed` (the fields changed); for a person's To do or Triage move or Start over also `restart` (`todo` or `triage`), `after` (how many work lines the board had read: Scope Soup's `session` lines and a person's hand-back revisions) and `via` (the move's words) | A restart: while the log has no more work lines than `after`, the Item starts again as new or at triage (decision 140) |
+| `edited` | `changed` (the fields changed); for a person's To do or Triage move or Start over also `restart` (`todo` or `triage`), `after` (how many work lines the log had, counted in the host's write: Scope Soup's `session` lines and a person's hand-back revisions, each line once) and `via` (the move's words) | A restart holds while the log has exactly `after` work lines; any restart line that holds counts, and of those the newest in fold order says whether the Item starts again as new or at triage (decision 140) |
 | `claimed` | `until` (time, required) | The holder |
 | `released` | `reason`; `of` (the holder, `who@machine`, when someone else releases a person's hold) | The holder |
 | `session` | `role`, `model`, `outcome`, `summary`, `durationMs`; Scope Soup adds `next` (the step that comes next), `size`, `sessionId`, `costUsd`, and for a triage `ready` | Nothing (the Rounds table) |

@@ -10,7 +10,7 @@ import { mapItems } from "../hosts/metaBranch/map.ts";
 import { parseLog } from "../hosts/metaBranch/log.ts";
 import { canonicalItem, serializeItem, serializeLogLine } from "../hosts/metaBranch/serialize.ts";
 import type { Change, Ref, WorkItem } from "../model/types.ts";
-import { WriteLater } from "../ports/host.ts";
+import { WriteLater, loggedLines } from "../ports/host.ts";
 import type { Host, LogLineInput, NewWork, Page, WorkPatch, WriteOutcome, WritePort } from "../ports/host.ts";
 
 export interface MetaFiles {
@@ -82,7 +82,7 @@ export function metaHost(options: MetaHostOptions): Host {
   };
 
   const line = (input: LogLineInput, log = ""): string => {
-    const read = input.fieldsFrom ? parseLog(log).entries.map((entry) => ({ kind: entry.kind, by: entry.by, fields: entry.data })) : [];
+    const read = input.fieldsFrom ? loggedLines(parseLog(log).entries) : [];
     const fields = input.fieldsFrom ? { ...input.fields, ...input.fieldsFrom(read) } : input.fields;
     return serializeLogLine({ at: now(), by: { who: input.by.who, machine, agent: input.by.agent }, kind: input.kind, ...(fields ? { fields } : {}) });
   };
@@ -149,7 +149,7 @@ export function metaHost(options: MetaHostOptions): Host {
       return write(id, (files) => {
         const there = files.get(id);
         if (!there) throw new Error(`There is no item ${id}.`);
-        files.set(id, { itemMd: there.itemMd, log: `${there.log}${inputs.map((i) => `${line(i)}\n`).join("")}` });
+        files.set(id, { itemMd: there.itemMd, log: `${there.log}${inputs.map((i) => `${line(i, there.log)}\n`).join("")}` });
       });
     },
   };

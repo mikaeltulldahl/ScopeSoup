@@ -24,7 +24,7 @@ import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import type { QuestionWrite } from "../ports/host.ts";
-import { COMMENT_LIMIT, TooLarge, WriteLater } from "../ports/host.ts";
+import { COMMENT_LIMIT, NotScopeSoups, TooLarge, WorkGone, WriteLater } from "../ports/host.ts";
 import { mergeQueueOn } from "../store/control.ts";
 import { handOverToQueue } from "./queueMerge.ts";
 import { closeMerged } from "./mergedClose.ts";
@@ -292,8 +292,9 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | unde
   const here = at === "hand-over" || ((at === "triage" || at === "implement" || at === "review") && !sessionIdOf(job));
   if (!here) return undefined;
   if (claimant && (item.openQuestions ?? []).some((question) => question.by.agent && question.by.who === SCOPESOUP_WHO && question.by.machine !== undefined && `${question.by.who}@${question.by.machine}` !== claimant)) return "another machine's Scope Soup went on with it and asks a person about it now";
-  // The store's copy, which has the session line this tick just wrote (read back after it): a session since the restart is past it. So
-  // is a session line this machine wrote and could not read back yet (`lineUnread`, cleared by the tick once the store has it).
+  // Read from the store's copy, which has the session line this tick just wrote (read back after it): a session line written since the
+  // restart ends it. A line this machine wrote but could not read back yet (`lineUnread`, cleared by the tick once the store has it)
+  // counts as written.
   const read = ctx.deps.store.get<WorkItem>(job.item) ?? item;
   if (at !== "triage" && !job.lineUnread && restartedSince(read)) return "a person started it again on a board since its last session";
   return undefined;
@@ -1200,14 +1201,24 @@ async function writeSession(ctx: Context, job: Job, session: Session, record: Se
   if (output.size === "small" || output.size === "medium" || output.size === "large") fields.size = output.size;
   // A person's restart before it holds until a session line follows it (#277): a failure that can pass is tried once more at once; one
   // that always repeats (the log at its size cap, no such Item, a moved id) is not. A line not written is said, and nothing holds off a
-  // restart for it: the job is like any work the log does not show.
+  // restart for it: the job is like any work the log does not show. One refused for good parks the job for a person: otherwise each
+  // triage's line is refused in turn, a restart drops the job, and the Item is triaged again for ever.
   const key = refKey(job.item);
   const write = () => ctx.deps.actions.appendLog(job.item, "session", fields);
   let written = false;
+  let refused: unknown;
   await ctx.act("write the session to the item's log", key, async () => {
-    await write().catch((error: unknown) => (refusedForGood(error) ? Promise.reject(error) : write()));
+    await write().catch((error: unknown) => {
+      if (!refusedForGood(error)) return write();
+      refused = error;
+      throw error;
+    });
     written = true;
   });
+  const parkable = ctx.jobs[key];
+  if (refused !== undefined && parkable && (parkable.at.kind === "triage" || parkable.at.kind === "implement" || parkable.at.kind === "review") && !sessionIdOf(parkable)) {
+    await park(ctx, parkable, "escalated", `Scope Soup's session line could not be written to ${job.item.id}'s log: ${errorText(refused)} The work does not go on until a person looks at the log.`);
+  }
   // Read back into the store at once, so the tick that wrote it reads past a restart before it. If that fails, the job is marked until
   // the store reads the line (`lineUnread`), so it is not dropped for a restart the line ends.
   const readBack = ctx.deps.actions.readBack;
@@ -1222,7 +1233,7 @@ async function writeSession(ctx: Context, job: Job, session: Session, record: Se
 }
 
 /** A write the host refuses for a reason that does not pass by itself: trying it again at once gives the same answer. */
-const refusedForGood = (error: unknown): boolean => error instanceof Error && ["RefusedWrite", "WorkGone", "TooLarge", "NotScopeSoups"].includes(error.name);
+const refusedForGood = (error: unknown): boolean => error instanceof WorkGone || error instanceof TooLarge || error instanceof NotScopeSoups || (error instanceof Error && error.name === "RefusedWrite");
 
 /** A triage's links as short lines: `blockedBy A-3: why`. Text from an agent: data. */
 function linkWords(links: readonly unknown[]): string[] {
