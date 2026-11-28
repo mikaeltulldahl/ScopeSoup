@@ -130,6 +130,18 @@ test("the tick takes a hand-back on: a job with the branch and head, and the rev
   assert.equal(w.events("orchestrator.handback").length, 1);
 });
 
+test("a hand-back after a person's To do, with no session since, is reviewed: it ends the restart (#277)", async () => {
+  const scopesoup = { who: "scopesoup", machine: "laptop-b", agent: true };
+  const session = line("session", { role: "implement", outcome: "succeeded", summary: "Did some.", sessionId: "s0", next: "review" }, scopesoup, "2026-11-20T08:00:00Z");
+  const restart = line("edited", { changed: ["work"], restart: "todo", after: 1, via: "Put back in To do" }, undefined, "2026-11-20T08:30:00Z");
+  const w = world([item("A-1", { log: [line("created", {}), session, restart, HANDBACK, line("released", { reason: "handed back" })] })]);
+  await w.run();
+  assert.equal(stepAt(w.job("A-1")!), "review");
+  await w.run("2026-11-20T10:00:02.000Z");
+  assert.deepEqual(w.started, ["review A-1"]);
+  assert.equal(w.events("orchestrator.job_dropped").length, 0);
+});
+
 test("an old file that still lists a checklist goes straight to review: the checklist stage is gone", async () => {
   const w = world([item("A-1", { log: [HANDBACK] })], [], config({ review: { checklist: ["Tests are added."] } }));
   await w.run();

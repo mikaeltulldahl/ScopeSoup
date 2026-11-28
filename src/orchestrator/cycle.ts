@@ -24,7 +24,7 @@ import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import type { QuestionWrite } from "../ports/host.ts";
-import { COMMENT_LIMIT, TooLarge, WriteLater } from "../ports/host.ts";
+import { COMMENT_LIMIT, NotScopeSoups, TooLarge, WorkGone, WriteLater } from "../ports/host.ts";
 import { mergeQueueOn } from "../store/control.ts";
 import { handOverToQueue } from "./queueMerge.ts";
 import { closeMerged } from "./mergedClose.ts";
@@ -46,7 +46,7 @@ import { workBranch, workspaceKey } from "./paths.ts";
 import { plural } from "../model/plural.ts";
 import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
-import { readAgain } from "./recover.ts";
+import { readAgain, restartedSince } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 
 const SCOPESOUP_WHO = SCOPESOUP.who;
@@ -257,9 +257,10 @@ export async function holdFor(ctx: Context, job: Job): Promise<boolean> {
   if (claimed.won) {
     // The claim read the Item from the host: another machine went on with it and waits for a person's answers itself.
     const read = store.get<WorkItem>(job.item);
-    if (!read || !outOfDate(ctx, job, read)) return true;
+    const stale = read ? outOfDate(ctx, job, read) : undefined;
+    if (!stale) return true;
     // The claim goes once the job does (`releaseClaimsHeldForNothing`), after what is only here is pushed.
-    await dropForOther(ctx, job, `Another machine's Scope Soup went on with ${job.item.id} and asks a person about it now`);
+    await dropForOther(ctx, job, `${job.item.id} is out of date here: ${stale}`);
     return false;
   }
   ctx.say("orchestrator.claim_lost", `${job.item.id} waits: ${claimed.why}.`, key);
@@ -280,15 +281,23 @@ export async function goesOnElsewhere(ctx: Context, job: Job): Promise<boolean> 
 }
 
 /**
- * The job waits here at a step, or owes its hand-over, while questions another machine's Scope Soup posted on the Item are open (meta
- * branch, where a question names its machine): that machine went on with the Item since this job last waited, and now waits for a
- * person's answers itself, so this job is out of date (#271).
+ * Why the job, waiting here at a step or owing its hand-over, is out of date, if it is: questions another machine's Scope Soup posted
+ * on the Item are open (meta branch, where a question names its machine), so that machine went on with the Item since this job last
+ * waited and now waits for a person's answers itself (#271); or, past triage, a person started the Item again on a board since its
+ * last session (To do, Triage, Start over; `restartedSince`), so it starts again from there (#277).
  */
-export function outOfDate(ctx: Context, job: Job, item: WorkItem): boolean {
+export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | undefined {
   const claimant = ctx.deps.actions.claimant;
   const at = job.at.kind;
   const here = at === "hand-over" || ((at === "triage" || at === "implement" || at === "review") && !sessionIdOf(job));
-  return here && !!claimant && (item.openQuestions ?? []).some((question) => question.by.agent && question.by.who === SCOPESOUP_WHO && question.by.machine !== undefined && `${question.by.who}@${question.by.machine}` !== claimant);
+  if (!here) return undefined;
+  if (claimant && (item.openQuestions ?? []).some((question) => question.by.agent && question.by.who === SCOPESOUP_WHO && question.by.machine !== undefined && `${question.by.who}@${question.by.machine}` !== claimant)) return "another machine's Scope Soup went on with it and asks a person about it now";
+  // Read from the store's copy, which has the session line this tick just wrote (read back after it): a session line written since the
+  // restart ends it. A line this machine wrote but could not read back yet (`lineUnread`, cleared by the tick once the store has it)
+  // counts as written.
+  const read = ctx.deps.store.get<WorkItem>(job.item) ?? item;
+  if (at !== "triage" && !job.lineUnread && restartedSince(read)) return "a person started it again on a board since its last session";
+  return undefined;
 }
 
 /**
@@ -303,7 +312,7 @@ export async function dropForOther(ctx: Context, job: Job, why: string, data: Re
   const key = refKey(job.item);
   if (job.unpushed || (await hasLocalWork(ctx, job))) {
     job.unpushed ??= { owed: true };
-    const failed = await saveWork(ctx, job, `Work on ${job.item.id} so far, kept when another machine went on with it`, `${why}: the job here goes, and the push is owed.`);
+    const failed = await saveWork(ctx, job, `Work on ${job.item.id} so far, kept as its job here was dropped: ${why}`, `${why}: the job here goes, and the push is owed.`);
     if (failed?.final) ctx.commit("orchestrator.branch_kept", `${why}, and ${job.branch} here cannot be merged with what that machine pushed (${failed.text}): it is kept here.`, key, { branch: job.branch, ...data });
     // Owed either way, so the board's notice tells a person what to do (for a conflict: merge by hand).
     if (failed) owePush(ctx, job, failed.text, `${why}, and its work on ${job.branch} could not be pushed`);
@@ -1190,8 +1199,51 @@ async function writeSession(ctx: Context, job: Job, session: Session, record: Se
   if (links.length > 0) fields.links = links;
   if (after && stepOf(phaseOf(after)) !== null) fields.next = stepAt(after);
   if (output.size === "small" || output.size === "medium" || output.size === "large") fields.size = output.size;
-  await ctx.act("write the session to the item's log", refKey(job.item), () => ctx.deps.actions.appendLog(job.item, "session", fields));
+  // A person's restart before it holds until a session line follows it (#277): a failure that can pass is tried once more at once; one
+  // that always repeats (the log at its size cap, no such Item, a moved id) is not. A line not written is said, and nothing holds off a
+  // restart for it: the job is like any work the log does not show. One refused for good while a person's restart is in force parks the
+  // job for a person: otherwise each triage's line is refused in turn, the restart drops the job, and the Item is triaged again for ever.
+  // Not a refusal for the meta branch's format (newer here, or waiting for its migration): that passes with an upgrade, and parking every
+  // Item at work during a rolling upgrade would be worse than going on.
+  const key = refKey(job.item);
+  const write = () => ctx.deps.actions.appendLog(job.item, "session", fields);
+  let written = false;
+  let refused: unknown;
+  await ctx.act("write the session to the item's log", key, async () => {
+    await write().catch((error: unknown) => {
+      if (!refusedForGood(error)) return write();
+      refused = error;
+      throw error;
+    });
+    written = true;
+  });
+  const parkable = ctx.jobs[key];
+  const read = ctx.deps.store.get<WorkItem>(job.item);
+  if (refused !== undefined && !formatRefusal(refused) && read && restartedSince(read) && parkable && (parkable.at.kind === "triage" || parkable.at.kind === "implement" || parkable.at.kind === "review") && !sessionIdOf(parkable)) {
+    const reason = logFull(refused)
+      ? "The Item's log is full (size cap): Scope Soup can't record more work on it. Close it (or move the work to a new Item)."
+      : `Scope Soup's session line could not be written to ${job.item.id}'s log: ${errorText(refused)} The work does not go on until a person looks at the log.`;
+    await park(ctx, parkable, "escalated", reason);
+  }
+  // Read back into the store at once, so the tick that wrote it reads past a restart before it. If that fails, the job is marked until
+  // the store reads the line (`lineUnread`), so it is not dropped for a restart the line ends.
+  const readBack = ctx.deps.actions.readBack;
+  if (!written || !readBack) return;
+  try {
+    await readBack(job.item);
+  } catch (error) {
+    const now = ctx.jobs[key];
+    if (now) now.lineUnread = session.ref.id;
+    ctx.commit("orchestrator.action_failed", `Could not read ${job.item.id} back after its session line: ${errorText(error)}. The line is written; the next sync reads it.`, key, thrownData(error));
+  }
 }
+
+/** A write the host refuses for a reason that does not pass by itself: trying it again at once gives the same answer. */
+/** The meta branch's format refuses the write (newer than this Scope Soup's, or waiting for its migration): an upgrade passes it. */
+const formatRefusal = (error: unknown): boolean => error instanceof Error && error.name === "RefusedWrite" && /^The meta branch(?:'s| is format)/.test(error.message);
+/** The Item's log is at its size cap, or the line is over the host's limit. */
+const logFull = (error: unknown): boolean => error instanceof TooLarge || (error instanceof Error && error.name === "RefusedWrite" && /would be over \d+ bytes/.test(error.message));
+const refusedForGood = (error: unknown): boolean => error instanceof WorkGone || error instanceof TooLarge || error instanceof NotScopeSoups || (error instanceof Error && error.name === "RefusedWrite");
 
 /** A triage's links as short lines: `blockedBy A-3: why`. Text from an agent: data. */
 function linkWords(links: readonly unknown[]): string[] {

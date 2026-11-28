@@ -8,7 +8,7 @@ import type { ConfigSource } from "../config/loader.ts";
 import { fixedConfig } from "../config/loader.ts";
 import type { ProjectConfig } from "../config/types.ts";
 import { validateConfig } from "../config/validate.ts";
-import type { Change, ScopeSoupEvent, Ref, Session, SessionStatus, UsageSample, WorkItem } from "../model/types.ts";
+import type { Change, LogRecord, ScopeSoupEvent, Ref, Session, SessionStatus, UsageSample, WorkItem } from "../model/types.ts";
 import { optionText, refKey } from "../model/types.ts";
 import { buildBoard } from "../core/board.ts";
 import { loadSnapshot } from "../server/snapshot.ts";
@@ -139,6 +139,10 @@ interface World {
   queue?: QueueDriver;
   /** The fake `closeMerged`: what it answers (or "throw"), and the closes it was asked for. */
   closeResult: "closed" | "by-hand" | "not-needed" | "throw";
+  /** Reading an Item back into the store after its session line (meta branch, #277); absent: the host has no read-back. */
+  readBack?: (target: Ref) => Promise<void>;
+  /** A failure of the host for a log line of this kind, thrown on every try. */
+  logFails?: { kind: string; error: Error; tries: number };
   /** The fake host closes nothing itself on a merge (meta branch): Scope Soup does. */
   closesItself?: boolean;
   closes: string[];
@@ -271,11 +275,16 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
       return out.closeResult;
     },
     async appendLog(target, kind, fields) {
+      if (out.logFails?.kind === kind) {
+        out.logFails.tries++;
+        throw out.logFails.error;
+      }
       hostWrites.push(`appendLog ${target.id} ${kind} ${JSON.stringify(fields)}`);
       // The progress lines are kept apart, so the tests of the other actions read as before.
       if (kind === "session" || kind === "question" || kind === "assumption") lines.push(`${target.id} ${kind} ${JSON.stringify(fields)}`);
       else calls.push(`appendLog ${target.id} ${kind} ${JSON.stringify(fields)}`);
     },
+    readBack: (target) => (out.readBack ? out.readBack(target) : Promise.resolve()),
   };
   const source = "load" in cfg ? cfg : fixedConfig(cfg);
   const events = (prefix = "orchestrator.") => store.eventsAfter(0, 10_000).filter((event) => event.kind.startsWith(prefix));
@@ -2812,6 +2821,100 @@ test("claims across machines: a held item is renewed once less than half the tim
   assert.equal(claims().length, 2);
 });
 
+// #277: a person's restart in the log holds until a work line follows it; the tick's own session line ends it.
+describe("a restart and this machine's own session line (#277)", () => {
+  const scopesoup = { who: "scopesoup", machine: "laptop-a", agent: true };
+  const at = new Date(T0 - 3600_000).toISOString();
+  // A triage ran before; then a person put the Item back in To do on a board that had read that one session line.
+  const restarted = (extra: LogRecord[] = []): WorkItem => item("1", { log: [
+    { at, by: scopesoup, kind: "session", fields: { role: "triage", outcome: "succeeded", summary: "Ready.", sessionId: "s0", next: "implement" } },
+    { at, by: { who: "robin", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: 1, via: "Put back in To do" } },
+    ...extra,
+  ] });
+
+  test("its line written but not read back: the job is not dropped, and the mark goes once the store has the line", async () => {
+    const w = world(config(), [restarted()]);
+    w.readBack = async () => {
+      throw new Error("the meta ref could not be read");
+    };
+    await w.run();
+    assert.deepEqual(roles(w), ["triage"]);
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    assert.match(w.reasons("orchestrator.action_failed").join(" "), /Could not read 1 back after its session line: the meta ref could not be read/);
+    assert.equal(w.events("orchestrator.job_dropped").length, 0);
+    assert.equal(w.job("1")?.lineUnread, "s1");
+    assert.deepEqual(roles(w), ["triage", "implement"]);
+    // The next sync reads the line: the mark goes.
+    delete w.readBack;
+    w.store.put(restarted([{ at: new Date(w.clock.ms).toISOString(), by: scopesoup, kind: "session", fields: { role: "triage", sessionId: "s1", next: "implement" } }]), "sync", new Date(w.clock.ms).toISOString());
+    w.runner.end("1", "succeeded", IMPLEMENT_OK);
+    await w.run();
+    assert.equal(w.job("1")?.lineUnread, undefined);
+  });
+
+  test("its line refused for good: tried once, said, and the job parked for a person rather than dropped and triaged again", async () => {
+    const w = world(config(), [restarted()]);
+    const refused = new Error("The log of 1 would be over 1048576 bytes; nothing more is appended to it.");
+    refused.name = "RefusedWrite";
+    await w.run();
+    w.logFails = { kind: "session", error: refused, tries: 0 };
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    assert.equal(w.logFails.tries, 1);
+    assert.match(w.reasons("orchestrator.action_failed").join(" "), /Could not write the session to the item's log: The log of 1 would be over/);
+    // The log at its size cap would refuse every triage's line in turn: the job waits for a person instead of a drop and a triage again.
+    assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+    assert.equal(parkedOf(w.job("1"))?.reason, "The Item's log is full (size cap): Scope Soup can't record more work on it. Close it (or move the work to a new Item).");
+    assert.equal(w.events("orchestrator.job_dropped").length, 0);
+    w.clock.ms += 60_000;
+    await w.run();
+    assert.deepEqual(roles(w), ["triage"]);
+  });
+
+  test("its line refused for the meta branch's format, or with no restart in force: said, and nothing parks", async () => {
+    const format = new Error("The meta branch is format 9 and this Scope Soup knows formats 0 to 3: upgrade. It is read only here; nothing was written.");
+    format.name = "RefusedWrite";
+    const w = world(config(), [restarted()]);
+    await w.run();
+    w.logFails = { kind: "session", error: format, tries: 0 };
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    assert.equal(w.logFails.tries, 1);
+    assert.match(w.reasons("orchestrator.action_failed").join(" "), /Could not write the session to the item's log: The meta branch is format 9/);
+    assert.equal(parkedOf(w.job("1")), undefined);
+    // No restart in force: the log at its size cap is said and the work goes on to the step the triage named.
+    const full = new Error("The log of 1 would be over 1048576 bytes; nothing more is appended to it.");
+    full.name = "RefusedWrite";
+    const plain = world(config(), [item("1")]);
+    await plain.run();
+    plain.logFails = { kind: "session", error: full, tries: 0 };
+    await step(plain, "1", "succeeded", TRIAGE_OK);
+    assert.equal(parkedOf(plain.job("1")), undefined);
+    assert.deepEqual(roles(plain), ["triage", "implement"]);
+  });
+
+  test("its line refused once for a reason that can pass: tried again at once", async () => {
+    const w = world(config(), [restarted()]);
+    await w.run();
+    w.logFails = { kind: "session", error: new Error("the meta ref moved"), tries: 0 };
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    assert.equal(w.logFails.tries, 2);
+  });
+});
+
+test("claims across machines: a slot freed by a lost claim's stopped session is used in the same tick (#277)", async () => {
+  const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+  const w = world(config({ settings: { maxParallelSessions: { value: 1, reason: "test" } } }), [item("1"), item("2")]);
+  w.claimant = mine.id;
+  w.claims = true;
+  await w.run();
+  assert.deepEqual(roles(w), ["triage"]);
+  // Another machine's live claim on 1 while its triage runs here: the session is stopped, and 2 takes the freed slot at once rather
+  // than the tick saying the slot is in use.
+  w.store.put(item("1", { holder: { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until: new Date(w.clock.ms + 60 * 60_000).toISOString() } }), "sync", new Date(w.clock.ms).toISOString());
+  await w.run();
+  assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+  assert.deepEqual(w.runner.requests.map((request) => `${request.role} ${request.subject.id}`), ["triage 1", "triage 2"]);
+});
+
 test("claims across machines: a claim lost at renewal stops the Item's session and parks it, and so does another machine's live claim while work runs here", async () => {
   const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
   for (const how of ["renewal", "holder"] as const) {
@@ -2910,7 +3013,7 @@ test("claims across machines: a job waiting at a step while another machine's qu
   await w.run();
   assert.deepEqual(roles(w), []);
   assert.equal(w.job("1"), undefined);
-  assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /^Another machine's Scope Soup went on with 1 and asks a person about it now/);
+  assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /^1 is out of date here: another machine's Scope Soup went on with it and asks a person about it now/);
   assert.equal(w.calls.filter((call) => call.startsWith("claim")).length, 0, "nothing is claimed for it");
 });
 
@@ -6053,7 +6156,7 @@ test("a job out of date because another machine went on pushes once and goes; a 
   w.runner.aheadOfRemote = true;
   w.runner.saveFails = true;
   await w.run();
-  assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /went on with 1/);
+  assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /^1 is out of date here: another machine.s Scope Soup went on with it/);
   assert.deepEqual(readOwedPushes(w.store).map((each) => each.branch), ["scopesoup/1"]);
   assert.ok(w.calls.some((call) => call.startsWith("release 1")), "the claim goes with the job");
   // B's question is answered; nothing of A's old job starts (a new job, if any, starts at triage from the log, not the old step).
@@ -6077,7 +6180,7 @@ test("a push into another machine's branch that conflicts keeps the branch here 
     };
     await w.run();
     assert.match(w.reasons("orchestrator.branch_kept")[0] ?? "", /cannot be merged with what that machine pushed .*conflicts.*: it is kept here/);
-    assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /went on with 1/);
+    assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /^1 is out of date here: another machine.s Scope Soup went on with it/);
     assert.deepEqual(w.runner.deleted, [], "the branch stays here");
     // Owed too, so the board's notice tells a person to merge by hand.
     assert.deepEqual(readOwedPushes(w.store).map((each) => each.branch), ["scopesoup/1"]);
@@ -6103,7 +6206,7 @@ test("a push into another machine's branch that conflicts keeps the branch here 
     await tick(deps);
     assert.ok(claims > 0, "it claimed first");
     assert.equal(w.job("1")?.at.kind === "implement" && w.job("1")?.head === HEAD, false, "the old job is gone");
-    assert.match(w.reasons("orchestrator.job_dropped").at(-1) ?? "", /went on with 1/);
+    assert.match(w.reasons("orchestrator.job_dropped").at(-1) ?? "", /^1 is out of date here: another machine.s Scope Soup went on with it/);
     assert.deepEqual(readOwedPushes(w.store).map((each) => each.branch), ["scopesoup/1"]);
   }
 });

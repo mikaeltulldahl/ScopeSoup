@@ -7,9 +7,10 @@ import { patched } from "../hosts/metaBranch/adapter.ts";
 import { parseItem } from "../hosts/metaBranch/item.ts";
 import type { ItemFields } from "../hosts/metaBranch/item.ts";
 import { mapItems } from "../hosts/metaBranch/map.ts";
+import { parseLog } from "../hosts/metaBranch/log.ts";
 import { canonicalItem, serializeItem, serializeLogLine } from "../hosts/metaBranch/serialize.ts";
 import type { Change, Ref, WorkItem } from "../model/types.ts";
-import { WriteLater } from "../ports/host.ts";
+import { WriteLater, loggedLines } from "../ports/host.ts";
 import type { Host, LogLineInput, NewWork, Page, WorkPatch, WriteOutcome, WritePort } from "../ports/host.ts";
 
 export interface MetaFiles {
@@ -80,8 +81,11 @@ export function metaHost(options: MetaHostOptions): Host {
     return ref.id;
   };
 
-  const line = (input: LogLineInput): string =>
-    serializeLogLine({ at: now(), by: { who: input.by.who, machine, agent: input.by.agent }, kind: input.kind, ...(input.fields ? { fields: input.fields } : {}) });
+  const line = (input: LogLineInput, log = ""): string => {
+    const read = input.fieldsFrom ? loggedLines(parseLog(log).entries) : [];
+    const fields = input.fieldsFrom ? { ...input.fields, ...input.fieldsFrom(read) } : input.fields;
+    return serializeLogLine({ at: now(), by: { who: input.by.who, machine, agent: input.by.agent }, kind: input.kind, ...(fields ? { fields } : {}) });
+  };
 
   /** Reads, changes and swaps, again on a lost race, at most 5 times. */
   function write(id: string | null, change: (files: Map<string, MetaFiles>, id: string) => void): WriteOutcome {
@@ -121,7 +125,7 @@ export function metaHost(options: MetaHostOptions): Host {
         ...(input.lane !== "todo" && (input.state ?? "todo") === "todo" ? { lane: "backlog" as const } : {}),
       });
       return write(null, (files, id) => {
-        const lines = (input.log ?? []).map(line);
+        const lines = (input.log ?? []).map((each) => line(each));
         files.set(id, { itemMd: serializeItem(id, fields), log: lines.map((l) => `${l}\n`).join("") });
       });
     },
@@ -137,7 +141,7 @@ export function metaHost(options: MetaHostOptions): Host {
       return write(id, (files) => {
         const there = files.get(id);
         if (!there) throw new Error(`There is no item ${id}.`);
-        files.set(id, { itemMd: there.itemMd, log: `${there.log}${line(input)}\n` });
+        files.set(id, { itemMd: there.itemMd, log: `${there.log}${line(input, there.log)}\n` });
       });
     },
     async appendLogs(target: Ref, inputs: LogLineInput[]) {
@@ -145,7 +149,7 @@ export function metaHost(options: MetaHostOptions): Host {
       return write(id, (files) => {
         const there = files.get(id);
         if (!there) throw new Error(`There is no item ${id}.`);
-        files.set(id, { itemMd: there.itemMd, log: `${there.log}${inputs.map((i) => `${line(i)}\n`).join("")}` });
+        files.set(id, { itemMd: there.itemMd, log: `${there.log}${inputs.map((i) => `${line(i, there.log)}\n`).join("")}` });
       });
     },
   };

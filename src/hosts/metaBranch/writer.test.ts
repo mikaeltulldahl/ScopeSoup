@@ -141,3 +141,43 @@ describe("the git processes of one write", { concurrency: 2 }, () => {
     assert.equal((await writer.share()).state, "shared");
   });
 });
+
+// #277: a line whose fields count the log (a restart's `after`) counts it inside the write, from the log as it is before the write, and
+// again when the write is done again after another writer moved the ref.
+describe("a line with fields worked out from the log", { concurrency: 2 }, () => {
+  const scopesoup = { who: "scopesoup", agent: true };
+  const sessions = (log: readonly { kind: string; by: { who: string; agent: boolean } }[]): number => log.filter((line) => line.kind === "session" && line.by.who === "scopesoup" && line.by.agent).length;
+  const logOf = async (git: RunGit, id: string): Promise<Record<string, unknown>[]> =>
+    (await git(["show", `${REF}:items/${id}/log.jsonl`])).stdout.toString("utf8").split("\n").filter((text) => text.trim() !== "").map((text) => JSON.parse(text) as Record<string, unknown>);
+
+  test("counts the log from before the write, and again when the write is done again after another writer moved the ref", async () => {
+    const repo = createTestRepo();
+    cleanups.push(() => repo.cleanup());
+    const git = gitIn(repo.dir);
+    let second = 0;
+    const make = (machine: string, idPrefix: string): Writer => createWriter({ git, network: git, repoDir: repo.dir, ref: REF, remote: null, person, machine, idPrefix, now: () => `2026-01-01T00:00:0${second++ % 10}.000Z` });
+    const one = make("m1", "A");
+    const two = make("m2", "B");
+    const { id } = await one.createItem({ title: "One", body: "x" });
+    await one.appendLog(id, { kind: "session", by: scopesoup, fields: { role: "triage", sessionId: "s1" } });
+    const seen: number[] = [];
+    const count = (log: readonly { kind: string; by: { who: string; agent: boolean } }[]) => {
+      seen.push(sessions(log));
+      return { after: sessions(log) };
+    };
+    await one.appendLog(id, { kind: "edited", by, fields: { restart: "todo" }, fieldsFrom: count });
+    assert.equal((await logOf(git, id)).at(-1)?.after, 1, "the one session line before the write");
+    // Another writer adds a session line: `one` holds a tip that is not the tip any more, so its next write is done again from a fresh read.
+    await two.appendLog(id, { kind: "session", by: scopesoup, fields: { role: "implement", sessionId: "s2" } });
+    seen.length = 0;
+    await one.appendLog(id, { kind: "edited", by, fields: { restart: "triage" }, fieldsFrom: count });
+    const written = (await logOf(git, id)).at(-1)!;
+    assert.deepEqual([written.restart, written.after], ["triage", 2]);
+    // The first try read the tip `one` made (one session line); the swap failed, and the try again read both.
+    assert.deepEqual(seen, [1, 2]);
+    // Its own fields are passed without `at`, `by` and `kind`, each line once.
+    let shape: unknown;
+    await one.appendLog(id, { kind: "edited", by, fields: { restart: "todo" }, fieldsFrom: (log) => ((shape = log.find((line) => line.kind === "session")), { after: sessions(log) }) });
+    assert.deepEqual(shape, { kind: "session", by: { who: "scopesoup", machine: "m1", agent: true }, fields: { role: "triage", sessionId: "s1" } });
+  });
+});

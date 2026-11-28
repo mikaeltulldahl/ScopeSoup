@@ -36,6 +36,7 @@ import { setVote, voteInStore } from "../store/votes.ts";
 import { isSha } from "../orchestrator/history.ts";
 import { readMergeQueueNote } from "../orchestrator/mergeQueueLease.ts";
 import { parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, settleRewrite, parkedOf, sessionIdOf, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
+import { workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { applyMove, isMove, MOVES, moveWhys, ROLE_WORDS, runningRole } from "./moves.ts";
 import { voteToPlace } from "./place.ts";
@@ -914,8 +915,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const problem = await answerByMove(work, MOVE_ANSWERS[to]);
       if (problem) return sendError(response, 502, "WRITE_REFUSED", `${work.ref.id} is not moved: its open question could not be answered in its log (${problem}). Try again.`);
     }
+    // To do and Triage start the Item again: the log says so, so a machine that rebuilds the job from it starts there too (#271, #277).
     if (to === "todo" || to === "triage") {
-      const problem = await logRestart(work);
+      const problem = await logRestart(work, to, MOVE_ANSWERS[to]);
       if (problem) return sendError(response, 502, "WRITE_REFUSED", `${work.ref.id} is not moved: the restart could not be written to its log (${problem}). Try again.`);
     }
     const done = store.tx(() => {
@@ -937,18 +939,22 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /**
-   * A person's move starts the Item's work again from triage (To do, Triage, start over): a line in its log says so, so a machine that
-   * reads the log again (another one went on with the Item, #271) starts it at triage, not at the step its last session named. Only on
-   * an Item Scope Soup has worked on. Returns why the write failed, if it did.
+   * A person's To do or Triage move, or Start over, in the Item's log (meta branch): the work so far is dropped and the Item starts
+   * again as new (`todo`) or at triage, so a machine that reads the log again (a lost store, or another machine went on with the Item,
+   * #271) starts it there, not at the step its last session named (#277). It carries how many work lines the log has (`workLines`),
+   * counted in the host's write, so a work line written after it ends it. Only on an Item Scope Soup has worked on. Returns why the write
+   * failed, if it did.
    */
-  async function logRestart(work: WorkItem): Promise<string | undefined> {
+  async function logRestart(work: WorkItem, restart: "todo" | "triage", via: string): Promise<string | undefined> {
     const write = items?.write;
-    if (!write?.appendLog || work.ref.host !== items!.host || !(work.log ?? []).some((line) => line.by.agent)) return undefined;
+    if (!write?.appendLog || work.ref.host !== items!.host || (options.questions && work.ref.host === options.questions.host) || !(work.log ?? []).some((line) => line.by.agent)) return undefined;
     try {
-      await write.appendLog(work.ref, { kind: "edited", by: by(), fields: { changed: ["work"], restart: true } });
+      // Counted inside the host's write, after any line this machine wrote before it (its tick's session line too).
+      await write.appendLog(work.ref, { kind: "edited", by: by(), fields: { changed: ["work"], restart, via }, fieldsFrom: (log) => ({ after: workLines(log) }) });
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }
+    await options.syncNow?.();
     return undefined;
   }
 
@@ -1191,7 +1197,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     // so no question stays open there for a job that is gone (#230, #253).
     const answered = await answerByMove(item, "Start over from triage");
     if (answered) return sendError(response, 502, "WRITE_REFUSED", `${item.ref.id} is not started over: its open question could not be answered in its log (${answered}). Try again.`);
-    const restarted = await logRestart(item);
+    const restarted = await logRestart(item, "todo", "Start over from triage");
     if (restarted) return sendError(response, 502, "WRITE_REFUSED", `${item.ref.id} is not started over: the restart could not be written to its log (${restarted}). Try again.`);
     const at = now().toISOString();
     const started = store.tx(() => {

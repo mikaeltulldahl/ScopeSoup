@@ -294,6 +294,11 @@ export interface Job {
   fixRounds: number;
   /** How many times the job parked: each park's questions in the item's log carry it as their `set`, which replaces the set before (#230). */
   parks?: number;
+  /**
+   * The session whose `session` line this machine wrote but could not read back into the store (#277): until the store has the line, a
+   * person's restart before it does not make the job out of date. Cleared once the store reads the line.
+   */
+  lineUnread?: string;
   /** The implementor's own agent session id (to resume it), kept so findings go back to the session that wrote the change. */
   agentSession?: string;
   /**
@@ -1301,14 +1306,15 @@ export function parkSet(job: Job): string {
 }
 
 /**
- * The number of the job's next park: one past both its own count and every park number in the Item's log. A job made again on the Item
- * (an answer released the one before, a person's move) counts on from the parks before it, so a park in the same instant as an earlier
- * job's never gets that job's set, and its answers are not taken for this one's.
+ * The number of the job's next park: one past both its own count and every park number in the Item's log, its questions' sets and the
+ * sets answers name. A job made again on the Item (an answer released the one before, a person's move) counts on from the parks before
+ * it, so a park in the same instant as an earlier job's never gets that job's set, and its answers are not taken for this one's; nor
+ * those of a park whose questions never reached the log, which a board answered by its set (#278).
  */
 export function nextPark(job: Job, log: readonly LogRecord[] | undefined): number {
   let most = job.parks ?? 0;
   for (const line of log ?? []) {
-    const set = line.kind === "question" ? line.fields.set : undefined;
+    const set = line.kind === "question" ? line.fields.set : line.kind === "answer" ? line.fields.toSet : undefined;
     const n = typeof set === "string" ? Number(set.split("@")[0]) : Number.NaN;
     if (Number.isInteger(n) && n > most) most = n;
   }

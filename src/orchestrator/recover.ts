@@ -42,10 +42,6 @@ export function jobFromLog(item: WorkItem): Job | null {
   if (log.length === 0 || item.state === "done" || item.state === "abandoned") return null;
   const { job, of, sessions, newest, review } = fromLines(item, log, log[0]!.at);
 
-  // A person's move started the work again from triage since the last work Scope Soup logged (To do, Triage, start over): it starts as
-  // new (#271).
-  if (restartedSince(item.log ?? [])) return null;
-
   // 1. Waits for the answer.
   const open = (item.openQuestions ?? []).filter(isScopeSoup);
   const asked = open[open.length - 1];
@@ -68,17 +64,34 @@ export function jobFromLog(item: WorkItem): Job | null {
     parkJob(job, { as, reason: asked.question, at: fromSet(job, asked), ...(line?.fields.retry === "hand-over" ? { retry: "hand-over" as const } : {}), ...(byStep ? { byStep: true as const } : {}) }, as === "needs-decision" ? askedOne(job, asked) : undefined);
     return job;
   }
+  // A person started it again since the last session (To do, Triage, Start over; #271, #277): from there, not from what that session named.
+  const restart = restartedSince(item);
+  if (restart?.to === "todo") return null;
+  // As the Triage move makes it (`applyMove`): the work before is dropped, the branch stays, and the job starts at the move.
+  if (restart?.to === "triage") return { item: job.item, workspace: job.workspace, branch: job.branch, at: atStep("triage"), failures: 0, fixRounds: 0, startedAt: restart.at };
   return resumeFromLines(job, log, sessions, newest, review);
 }
 
-/** Whether a person's restart (`edited` with `restart`) is the newest of it and Scope Soup's work lines in the log. */
-function restartedSince(lines: readonly LogRecord[]): boolean {
-  for (let index = lines.length - 1; index >= 0; index--) {
-    const line = lines[index]!;
-    if (line.kind === "edited" && line.fields.restart === true) return true;
-    if (isScopeSoup(line) && ["session", "revision", "review", "question", "merged"].includes(line.kind)) return false;
-  }
-  return false;
+/**
+ * A person's To do or Triage move, or Start over, in the Item's log (#271, #277): the work so far is dropped and the Item starts again as
+ * new (`todo`) or at triage. Each restart line carries in `after` how many work lines (`workLines`) the log had when it was written, and
+ * holds while the log has no more: lines are only ever added (a merge of two machines' logs too), so a work line written after it ends
+ * it wherever the clocks put it in the fold. Every restart line is read, not only the one that folds last: a board that had read fewer
+ * lines, or whose clock is ahead, writes one that folds later without ending one that still holds. Of those that hold, the newest in the
+ * fold says where. Undefined when work came since every one, or there was none. Pure.
+ */
+export function restartedSince(item: WorkItem): { to: "todo" | "triage"; at: string } | undefined {
+  const count = workLines(item.log ?? []);
+  const restart = [...(item.log ?? [])].reverse().find((line) => line.kind === "edited" && !line.by.agent && (line.fields.restart === "todo" || line.fields.restart === "triage") && line.fields.after === count);
+  return restart ? { to: restart.fields.restart as "todo" | "triage", at: restart.at } : undefined;
+}
+
+/**
+ * How many lines of an Item's log are work that a restart gives way to: Scope Soup's `session` lines, and a person's hand-back (a
+ * `revision` with `handback`), which starts work again on its own. Part of the log's format: a restart's `after` counts these.
+ */
+export function workLines(log: readonly { kind: string; by: { who: string; agent: boolean }; fields: Record<string, unknown> }[]): number {
+  return log.filter((line) => (line.kind === "session" && isScopeSoup(line)) || (line.kind === "revision" && !line.by.agent && line.fields.handback === true)).length;
 }
 
 /**

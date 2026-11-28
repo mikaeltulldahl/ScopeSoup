@@ -42,7 +42,11 @@ const started = (step: number) => ({ step, request: { role: "triage" as const, s
 
 /** Runs M9 over the observations in order with one memo, and returns the first thing it says is wrong. */
 function fires(...steps: MultiObs[]): string | null {
-  const rule = MULTI_RULES.find((each) => each.id === "M9")!;
+  return firesOf("M9", ...steps);
+}
+
+function firesOf(id: string, ...steps: MultiObs[]): string | null {
+  const rule = MULTI_RULES.find((each) => each.id === id)!;
   const memo = {};
   for (const o of steps) {
     const found = rule.check(o, memo);
@@ -123,5 +127,37 @@ describe("M10: no work lost across machines (#271)", () => {
   it("holds when the branch has that work, or main does", () => {
     assert.equal(rule.check(at([m("laptop-a", "a1"), m("laptop-b", "a2", [implement(5)])], "a1"), {}), null);
     assert.equal(rule.check(at([m("laptop-b", "b1", [implement(5)])], "main"), {}), null);
+  });
+});
+
+describe("M11: a To do or Triage move starts the Item again from triage on every machine (#271, #277)", () => {
+  const start = (step: number, role: "triage" | "implement" | "review") => ({ step, request: { role, subject: ref, attempt: 1, workspace: "w", branch: "scopesoup/A-1", vars: {} } });
+  const moved = (step: number, to = "todo", status = 200) => ledger({ requests: [{ step, path: "/api/item/move", body: { ref: KEY, to }, status, response: {}, item: "A-1" }] });
+
+  it("fires when another machine starts the step the last session named after a person's To do move", () => {
+    // laptop-a's person put A-1 back in To do; laptop-b, reading the Item's log again, starts the implement step it last named.
+    const before = obs([machine("laptop-a", { ledger: moved(2) }), machine("laptop-b")], [], 2);
+    const after = obs([machine("laptop-a", { ledger: moved(2) }), machine("laptop-b", { started: [start(4, "implement")] })], [], 4);
+    assert.match(firesOf("M11", before, after) ?? "", /A-1 was put back in To do or Triage \(or started over\) by a person at step 2, and laptop-b started a implement session on it at step 4 with no triage since/);
+  });
+
+  it("fires for a Triage move too", () => {
+    const toTriage = obs([machine("laptop-a", { ledger: moved(2, "triage") }), machine("laptop-b", { started: [start(4, "implement")] })], [], 4);
+    assert.match(firesOf("M11", obs([machine("laptop-a", { ledger: moved(2, "triage") }), machine("laptop-b")], [], 2), toTriage) ?? "", /laptop-b started a implement session on it at step 4 with no triage since/);
+  });
+
+  it("holds after a triage since, a person's later input or hand-back, or a To do made while another machine's agent held the Item", () => {
+    const a = (over: Partial<MachineObs> = {}) => machine("laptop-a", { ledger: moved(2), ...over });
+    const first = obs([a(), machine("laptop-b")], [], 2);
+    const triaged = obs([a(), machine("laptop-b", { started: [start(3, "triage"), start(4, "implement")] })], [], 4);
+    assert.equal(firesOf("M11", first, triaged), null, "a triage ran since");
+    const answered = obs([a({ ledger: ledger({ ...moved(2), answers: [{ step: 3, item: KEY, text: "Go on." }] }) }), machine("laptop-b", { started: [start(4, "implement")] })], [], 4);
+    assert.equal(firesOf("M11", first, answered), null, "a person answered since");
+    const handedBack = ledger({ requests: [...moved(2).requests, { step: 3, path: "/api/item/handback", body: { id: "A-1" }, status: 200, response: {}, item: "A-1" }] });
+    const reviewed = obs([a({ ledger: handedBack }), machine("laptop-b", { started: [start(4, "review")] })], [], 4);
+    assert.equal(firesOf("M11", obs([a({ ledger: handedBack }), machine("laptop-b")], [], 2), reviewed), null, "a person handed it back since");
+    const held = [claimed(0, "laptop-b")];
+    const stale = obs([a(), machine("laptop-b")], held, 2);
+    assert.equal(firesOf("M11", stale, obs([a(), machine("laptop-b", { started: [start(4, "review")] })], held, 4)), null, "laptop-a's board acted on a stale job while laptop-b held the Item");
   });
 });

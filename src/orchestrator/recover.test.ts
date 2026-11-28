@@ -26,7 +26,7 @@ import { askOf, jobQuestions, loadJobs, owesHandOver, parkedOf, stepAt } from ".
 import type { Job } from "./jobs.ts";
 import { restructuringOf } from "./restructure.ts";
 import type { AgentRunner, SessionRequest } from "./ports.ts";
-import { jobFromLog } from "./recover.ts";
+import { jobFromLog, restartedSince } from "./recover.ts";
 import { sessionResultKey } from "./runner.ts";
 import { tick } from "./tick.ts";
 
@@ -348,6 +348,55 @@ test("an approval the work was dropped after is not handed over again: a triage 
   assert.equal(owesHandOver(jobFromLog(workItem(reviewed))), true);
   // A person put it back in To do; its triage ran again and found it blocked (no step next).
   assert.equal(jobFromLog(workItem([...reviewed, line("session", { role: "triage", outcome: "succeeded", summary: "Blocked by A-1." })])), null);
+});
+
+test("a person's To do or Triage move since the last work is read back: the item starts as new, or at triage (#277)", () => {
+  const ran = [
+    line("session", { role: "triage", outcome: "succeeded", summary: "Ready.", next: "implement" }, "2026-11-18T09:00:00.000Z"),
+    line("revision", { sha: SHA1, branch: "scopesoup/A-9" }, "2026-11-18T09:10:00.000Z"),
+    line("session", { role: "implement", outcome: "succeeded", summary: "Added it.", next: "review" }, "2026-11-18T09:10:00.000Z"),
+  ];
+  // The board had read the two session lines.
+  const restart = (to: string, after = 2, at = "2026-11-18T09:20:00.000Z"): LogRecord => ({ at, by: { who: "robin", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: to, after, via: "board" } });
+  assert.equal(stepAt(jobFromLog(workItem(ran))!), "review");
+  // Put back in To do on another machine: the step the last session named does not start again.
+  assert.equal(jobFromLog(workItem([...ran, restart("todo")])), null);
+  const triage = jobFromLog(workItem([...ran, restart("triage")]));
+  assert.deepEqual([stepAt(triage!), triage?.head, triage?.implement, triage?.startedAt], ["triage", undefined, undefined, "2026-11-18T09:20:00.000Z"]);
+  // A session after it ends it: what that session named starts.
+  const after = line("session", { role: "triage", outcome: "succeeded", summary: "Ready.", next: "implement" }, "2026-11-18T09:30:00.000Z");
+  assert.equal(stepAt(jobFromLog(workItem([...ran, restart("todo"), after]))!), "implement");
+  // So too a session written after it on a machine whose clock is behind, which folds before it: the log has one more session line.
+  const behind = line("session", { role: "triage", outcome: "succeeded", summary: "Ready.", next: "implement" }, "2026-11-18T09:15:00.000Z");
+  assert.equal(stepAt(jobFromLog(workItem([...ran, behind, restart("todo")]))!), "implement");
+  // And a session line in the same instant as the one the board had read, by the same machine.
+  assert.equal(stepAt(jobFromLog(workItem([...ran, restart("todo"), line("session", { role: "triage", outcome: "succeeded", summary: "Ready.", next: "implement" }, "2026-11-18T09:10:00.000Z")]))!), "implement");
+  // A person's hand-back ends it too.
+  const handback: LogRecord = { at: "2026-11-18T09:40:00.000Z", by: { who: "robin", machine: "laptop-b", agent: false }, kind: "revision", fields: { sha: SHA1, branch: "scopesoup/A-9", handback: true } };
+  assert.equal(restartedSince(workItem([...ran, restart("todo")]))?.to, "todo");
+  assert.equal(restartedSince(workItem([...ran, restart("todo"), handback])), undefined);
+  // A reviewed change that had not merged is not handed over after a To do.
+  const reviewed = [...ran, line("review", { sha: SHA1, verdict: "pass", findings: [] }, "2026-11-18T09:15:00.000Z"), line("session", { role: "review", outcome: "succeeded", summary: "approve" }, "2026-11-18T09:15:00.000Z")];
+  assert.equal(owesHandOver(jobFromLog(workItem(reviewed))), true);
+  assert.equal(jobFromLog(workItem([...reviewed, restart("todo", 3)])), null);
+});
+
+test("of several restart lines any that holds counts, not only the one that folds last; the newest that holds says where (#277)", () => {
+  const session = (at: string): LogRecord => line("session", { role: "triage", outcome: "succeeded", summary: "Ready.", next: "implement" }, at);
+  const restart = (to: string, after: number, at: string): LogRecord => ({ at, by: { who: "robin", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: to, after, via: "board" } });
+  // Skew: a board whose clock is ahead put it back in To do after the first session (after 1); a second session ran; then a board whose
+  // clock is behind put it back in To do again (after 2). That one folds before the first, which no longer holds; it still does.
+  const skew = [session("2026-11-18T09:00:00.000Z"), session("2026-11-18T09:10:00.000Z"), restart("todo", 2, "2026-11-18T09:20:00.000Z"), restart("todo", 1, "2026-11-18T09:30:00.000Z")];
+  assert.equal(restartedSince(workItem(skew))?.to, "todo");
+  assert.equal(jobFromLog(workItem(skew)), null);
+  // A stale board: a To do after both sessions (after 2), then a Triage from a board that had read only the first (after 1), folding later.
+  const stale = [session("2026-11-18T09:00:00.000Z"), session("2026-11-18T09:10:00.000Z"), restart("todo", 2, "2026-11-18T09:20:00.000Z"), restart("triage", 1, "2026-11-18T09:25:00.000Z")];
+  assert.equal(restartedSince(workItem(stale))?.to, "todo");
+  // Both hold: the newest in the fold says where.
+  const both = [session("2026-11-18T09:00:00.000Z"), restart("todo", 1, "2026-11-18T09:20:00.000Z"), restart("triage", 1, "2026-11-18T09:25:00.000Z")];
+  assert.equal(restartedSince(workItem(both))?.to, "triage");
+  // A session after all of them ends every one.
+  assert.equal(restartedSince(workItem([...both, session("2026-11-18T09:40:00.000Z")])), undefined);
 });
 
 test("a passing review whose revision line was lost (a host outage) still hands over the revision it names (#268)", () => {

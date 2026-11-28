@@ -25,6 +25,7 @@ let readOnlyBase: string;
 let agentsBase: string;
 let agents: ScopeSoupServer;
 let tick = 0;
+let refresh: () => Promise<unknown>;
 const clock = (): string => new Date(Date.parse("2026-11-18T09:00:00Z") + 60_000 * tick++).toISOString();
 
 before(async () => {
@@ -33,6 +34,7 @@ before(async () => {
   host = createMetaBranchHost({ repoDir: repo.dir, allowWrites: true, remote: null, person: { name: "Test Person", email: "test.person@example.invalid" }, machine: "laptop-a", idPrefix: "A", now: clock });
   store = openStore(":memory:");
   const sync = createSync({ store, hosts: [host], intervalMs: 60_000, useWatch: false });
+  refresh = () => sync.refreshNow();
   server = createServer({ store, port: 0, items: { host: "metaBranch", write: host.write! }, syncNow: () => sync.refreshNow() });
   readOnly = createServer({ store, port: 0 });
   // The same Items on a server that runs agents (a configuration, level 3): the moves of the State menu.
@@ -157,6 +159,23 @@ test("Abandoned picked over a running session marks its job for the tick to end 
   assert.equal(picked.status, 200, JSON.stringify(picked.body));
   assert.deepEqual([loadJobs(store)[ref]?.pick?.by, loadJobs(store)[ref]?.pick?.to, typeof loadJobs(store)[ref]?.pick?.ending], ["Ada", "abandoned", "string"]);
   assert.match(String((store.eventsOfKinds(["person.moved"], 5)[0]?.data as { reason?: string }).reason), /the implementor's session is ended now/);
+});
+
+test("a To do move writes its restart to the Item's log, counting the work lines in the write (#277)", async () => {
+  const made = await post("/api/items", { title: "Tide table", todo: true });
+  const ref = made.body.ref as string;
+  const id = ref.split(":")[2]!;
+  const scopesoup = { who: "scopesoup", agent: true };
+  await host.write!.appendLog!({ host: "metaBranch", kind: "work", id }, { kind: "session", by: scopesoup, fields: { role: "triage", sessionId: "s1", next: "implement" } });
+  await host.write!.appendLog!({ host: "metaBranch", kind: "work", id }, { kind: "session", by: scopesoup, fields: { role: "implement", sessionId: "s2", next: "review" } });
+  await refresh();
+  const page = await getJson<ItemPage>(`/api/item?ref=${ref}`);
+  saveJobs(store, { ...loadJobs(store), [ref]: { item: page.item.ref, workspace: "w3", branch: `scopesoup/${id}`, failures: 0, fixRounds: 0, startedAt: "2026-11-18T09:00:00Z", at: atStep("review") } });
+  const moved = await post("/api/item/move", { ref, to: "todo" }, undefined, agentsBase);
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  const lines = repo.git(["cat-file", "-p", `refs/scopesoup/meta:items/${id}/log.jsonl`]).trim().split(/\r?\n/).map((text) => JSON.parse(text) as Record<string, unknown>);
+  const restart = lines.at(-1)!;
+  assert.deepEqual([restart.kind, restart.restart, restart.after, restart.via, (restart.by as { who: string }).who], ["edited", "todo", 2, "Put back in To do", "Ada"]);
 });
 
 test("Backlog and To do (decision 121): a new Item is in Backlog, Create in To do is not; Backlog drops the work; Implement anyway moves it to To do", async () => {
