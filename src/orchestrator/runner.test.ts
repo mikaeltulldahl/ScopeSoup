@@ -764,3 +764,33 @@ test("closed Items' branches: a pushed head never fetched here is fetched before
   assert.equal(g(remote, "branch", "--list", "scopesoup/7"), "");
   assert.notEqual(g(remote, "branch", "--list", "scopesoup/8"), "");
 });
+
+test("in a pool, work only in a clone that no holding names (the store was lost) is still found (#271)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "scopesoup-pool-"));
+  dirs.push(dir);
+  const g = (cwd: string, ...args: string[]) => execFileSyncRetrying("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", ...args], { cwd, stdio: "pipe", encoding: "utf8" }).toString().trim();
+  const seed = join(dir, "seed");
+  mkdirSync(seed);
+  g(seed, "init", "-q", "-b", "main");
+  writeFileSync(join(seed, "README.md"), "synthetic\n");
+  g(seed, "add", ".");
+  g(seed, "commit", "-q", "-m", "first");
+  const remote = join(dir, "remote.git");
+  g(dir, "clone", "-q", "--bare", seed, remote);
+  const one = join(dir, "pool", "one");
+  const two = join(dir, "pool", "two");
+  mkdirSync(join(dir, "pool"));
+  g(dir, "clone", "-q", remote, one);
+  g(dir, "clone", "-q", remote, two);
+  const w = world("success", { raw: { workspaces: { kind: "pool", paths: [one, two] } } });
+  const branch = workBranch(ITEM);
+  assert.equal(await w.runner.unpushed!(branch), false, "no clone has it");
+  // Clone two has the branch with a commit that is nowhere else; no holding in the store names it.
+  g(two, "checkout", "-q", "-b", branch);
+  writeFileSync(join(two, "work.txt"), "work\n");
+  g(two, "add", ".");
+  g(two, "commit", "-q", "-m", "work");
+  assert.equal(await w.runner.unpushed!(branch), true);
+  g(two, "push", "-q", "origin", branch);
+  assert.equal(await w.runner.unpushed!(branch), false, "pushed: nothing only here");
+});

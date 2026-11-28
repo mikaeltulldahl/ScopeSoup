@@ -201,16 +201,29 @@ export const pushSet = (stuck: string): string => `push@${stuck}`;
 export async function escalatePush(ctx: Context, job: Job, failed: string, since: string): Promise<void> {
   const key = refKey(job.item);
   const reason = `The work on ${job.branch} could not be pushed where another machine can go on with ${job.item.id}, since ${since}: ${failed} This machine keeps ${job.item.id} and its worktree, and pushes nothing more on its own. To go on: make the remote take the push (check the network and this machine's access to the remote; if the remote's ${job.branch} has commits this one lacks, merge them into it in Scope Soup's clone, or push the branch by hand), then answer this: Scope Soup pushes again.`;
+  const { actions } = ctx.deps;
   job.unpushed = { since, stuck: ctx.at };
+  // Where questions are comments (GitHub, which shares claims too), an escalation comment as other escalations are; else a line in the
+  // Item's log. Either way its own answer is what tries again.
+  if (actions.askQuestions) {
+    try {
+      const asked = await actions.askQuestions(job.item, [{ question: reason, options: [], parked: "escalated", step: stepAt(job) }]);
+      if (asked?.ids[0]) job.unpushed.asked = asked.ids[0];
+    } catch (error) {
+      ctx.commit("orchestrator.action_failed", `Could not ask about the push on ${job.item.host}: ${errorText(error)}`, key);
+    }
+  } else await ctx.act("ask about the push in the item's log", key, () => actions.appendLog(job.item, "question", { question: reason, parked: "escalated", set: pushSet(ctx.at) }));
   ctx.commit("orchestrator.push_stuck", reason, key);
-  await ctx.act("ask about the push in the item's log", key, () => ctx.deps.actions.appendLog(job.item, "question", { question: reason, parked: "escalated", set: pushSet(ctx.at) }));
-  await ctx.act("put the item on a person's list", key, () => ctx.deps.actions.answerTurn(job.item, "escalation", reason));
+  // The comment tells a person itself, as other question comments do.
+  if (!job.unpushed.asked) await ctx.act("put the item on a person's list", key, () => actions.answerTurn(job.item, "escalation", reason));
 }
 
-/** Whether a person answered the line that asks about the job's stuck push (`escalatePush`), in the Item's log. */
-export function pushAnswered(job: Job, item: Pick<WorkItem, "log"> | null | undefined): boolean {
+/** Whether a person answered what asks about the job's stuck push (`escalatePush`): its comment on the host, or its line in the log. */
+export function pushAnswered(job: Job, item: Pick<WorkItem, "log" | "answers"> | null | undefined): boolean {
   const stuck = job.unpushed?.stuck;
   if (!stuck) return false;
+  const comment = job.unpushed?.asked;
+  if (comment !== undefined) return (item?.answers ?? []).some((answer) => answer.to === comment);
   const set = pushSet(stuck);
   return (item?.log ?? []).some((line) => line.kind === "answer" && !line.by.agent && (line.fields.toSet === set || (typeof line.fields.to === "string" && Date.parse(line.fields.to) === Date.parse(stuck) && line.fields.toSet === undefined)));
 }

@@ -5921,3 +5921,41 @@ test("the waiting caps: new triage stops while 2 things wait for a person, new w
   await step(under, "1", "succeeded", REVIEW_CHANGES);
   assert.deepEqual(under.runner.requests.map((request) => request.role), ["triage", "implement", "review", "implement"]);
 });
+
+test("on GitHub a stuck push asks in an escalation comment of its own, and only an answer to that comment tries again (#271)", async () => {
+  const { w, fake, deps, sync } = await questionWorld();
+  w.claims = true;
+  w.claimant = "scopesoup@laptop-a";
+  w.runner.saveFails = true;
+  w.runner.end("1", "succeeded", { ...TRIAGE_OK, hidesDecision: true, decision: { question: "Round up or down?", options: ["up", "down"], recommendation: "down" } });
+  await tick(deps);
+  const job = loadJobs(w.store)[ghKey("1")]!;
+  const real = parkedOf(job)?.questions ?? [];
+  assert.equal(real.length, 1);
+  assert.ok(job.unpushed?.since, "the work waits to be pushed");
+  w.clock.ms += 11 * 60_000;
+  await sync();
+  await tick(deps);
+  const stuck = loadJobs(w.store)[ghKey("1")]!;
+  const asked = stuck.unpushed?.asked;
+  assert.ok(asked, "asked in a comment");
+  // A comment of its own, beside the real question, which stays what the job is parked on.
+  assert.deepEqual(fake.comments.get("1")!.map((comment) => String(comment.id)), [...real, asked]);
+  assert.match(fake.comments.get("1")![1]!.body!, /could not be pushed/);
+  assert.deepEqual(parkedOf(stuck)?.questions, real);
+  assert.deepEqual(w.calls.filter((call) => call.startsWith("answerTurn")), [], "the comment tells a person");
+  // An answer to the real question is not one to the push comment: no try, and the job is not released while its work is only here.
+  fake.reply(1, "robin", "OWNER", "A1: down");
+  await sync();
+  w.clock.ms += 1000;
+  await tick(deps);
+  assert.equal(w.events("orchestrator.push_stuck").length, 1);
+  assert.ok(loadJobs(w.store)[ghKey("1")]?.unpushed?.stuck);
+  // An answer to the push comment tries at once, and it goes through.
+  w.runner.saveFails = false;
+  fake.reply(1, "robin", "OWNER", "A2: fixed the remote");
+  await sync();
+  w.clock.ms += 1000;
+  await tick(deps);
+  assert.equal(w.reasons("orchestrator.pushed").length, 1);
+});

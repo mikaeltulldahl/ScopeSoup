@@ -257,6 +257,8 @@ export type Keeps =
 export interface Unpushed {
   since?: string;
   stuck?: string;
+  /** Where questions are comments (GitHub): the comment that asks about the stuck push, whose answer tries again. */
+  asked?: string;
 }
 
 /** What the parked job keeps here, if anything. */
