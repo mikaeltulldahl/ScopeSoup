@@ -295,10 +295,13 @@ export interface Job {
   /** How many times the job parked: each park's questions in the item's log carry it as their `set`, which replaces the set before (#230). */
   parks?: number;
   /**
-   * The session whose `session` line this machine wrote but could not read back into the store (#277): until the store has the line, a
-   * person's restart before it does not make the job out of date. Cleared once the store reads the line.
+   * This job's last `session` line, when it is not in the store's copy of the Item's log. `unread`: the session whose line this machine
+   * wrote but could not read back (#277): until the store has the line, a person's restart before it does not make the job out of date;
+   * cleared once the store reads it. `unwritten` (a failure that can pass, with its error) or `formatRefused` (the meta branch's format
+   * refused it): not written, so a person's restart before it is still the log's newest word, and the job is dropped and its step redone
+   * once for that restart, then parked for a person (`dropOutOfDate`, #282).
    */
-  lineUnread?: string;
+  line?: { unread: string } | { unwritten: string } | { formatRefused: string };
   /** The implementor's own agent session id (to resume it), kept so findings go back to the session that wrote the change. */
   agentSession?: string;
   /**

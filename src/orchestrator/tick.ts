@@ -25,7 +25,7 @@ import type { Context, TickDeps } from "./context.ts";
 import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
-import { afterRewrite, backToImplement, dropForOther, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
+import { afterRewrite, backToImplement, dropForOther, dropOutOfDate, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
 import { loadOwnBlockers, withOwnBlockers } from "../store/blockers.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
@@ -825,7 +825,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   for (const [key, job] of Object.entries(jobs)) {
     const item = itemByKey.get(key) ?? null;
     // A session line this machine wrote and could not read back (#277): once the store has it, the mark goes.
-    if (job.lineUnread && (item?.log ?? []).some((line) => line.kind === "session" && line.fields.sessionId === job.lineUnread)) delete job.lineUnread;
+    const unread = job.line && "unread" in job.line ? job.line.unread : undefined;
+    if (unread && (item?.log ?? []).some((line) => line.kind === "session" && line.fields.sessionId === unread)) delete job.line;
     // The parked state as this tick found it: one the tick parks below is not in the item it read.
     const parkedBefore = parkedOf(job);
     // A post that failed in an earlier tick; one that fails in this tick is tried again by the next.
@@ -915,7 +916,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // job here is out of date and goes, without acting.
     const stale = item && !over ? outOfDate(ctx, job, item) : undefined;
     if (item && stale) {
-      await dropForOther(ctx, job, `${item.ref.id} is out of date here: ${stale}`);
+      await dropOutOfDate(ctx, job, stale);
       continue;
     }
     // A person settled the triage's rewrite: triage's other verdicts follow, without a session.
@@ -1051,13 +1052,20 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // A session a lost claim stopped, and that is over, no longer takes a slot (the count above was made before the renewal).
   running -= await renewClaims(ctx, itemByKey);
   // A renewal reads the Item from the host: one it found moved to Backlog on another machine is given up in this tick, as step 1b gives
-  // up one the tick read so at its start (#243), so the next tick does not do it with nothing new read.
+  // up one the tick read so at its start (#243), so the next tick does not do it with nothing new read. So is one another machine went
+  // on with while this machine's claim had run out (#282: it claimed, asked a person and let go, and the renewal won the claim back):
+  // the job here is out of date, as step 1b finds.
   for (const [key, job] of Object.entries(jobs)) {
     const before = itemByKey.get(key);
     const read = store.get<WorkItem>(job.item);
     // As in step 1b: not while a session or a person's chat turn runs on it.
-    if (!before || before.backlog || !read?.backlog || sessionIdOf(job) || wrapUpOf(job) || runner.busy?.(job.item) || read.state === "done" || read.state === "abandoned") continue;
-    if (readInBacklog(job, read)) await dropAsked(ctx, jobs, key, job, read);
+    if (!before || !read || sessionIdOf(job) || wrapUpOf(job) || runner.busy?.(job.item) || read.state === "done" || read.state === "abandoned") continue;
+    if (!before.backlog && read.backlog && readInBacklog(job, read)) {
+      await dropAsked(ctx, jobs, key, job, read);
+      continue;
+    }
+    const stale = outOfDate(ctx, job, read);
+    if (stale) await dropOutOfDate(ctx, job, stale);
   }
 
   // Level 4 merges through the merge queue: the queue is driven now that finished sessions are settled.
@@ -1462,7 +1470,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
           if (!entry.job) {
             await ctx.act("release the claim", key, () => deps.actions.release(job.item, reason));
             await ctx.act("free the workspace of an item that does not start", key, () => runner.releaseWorkspace(job.workspace, reason));
-          } else if (stale) await dropForOther(ctx, job, `${entry.item.ref.id} is out of date here: ${stale}`);
+          } else if (stale) await dropOutOfDate(ctx, job, stale);
           continue;
         }
       }

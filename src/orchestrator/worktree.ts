@@ -1,7 +1,8 @@
 // Git worktrees for sessions. Scope Soup makes and removes them itself; the agent never does.
 
 import { existsSync, mkdirSync, realpathSync, rmSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { PathRefused } from "./paths.ts";
 import type { Git } from "./process.ts";
 
 export interface WorktreeSpec {
@@ -92,12 +93,65 @@ export async function remoteBranch(git: Git, repoPath: string, remote: string, b
   return `refs/remotes/${remote}/${branch}`;
 }
 
+/** Operations a person may have paused in the repository; the file or folder each leaves under the git directory. */
+const OPERATIONS: [file: string, what: string][] = [
+  ["rebase-merge", "a rebase"], ["rebase-apply", "a rebase or a mailbox apply"], ["MERGE_HEAD", "a merge"],
+  ["CHERRY_PICK_HEAD", "a cherry-pick"], ["REVERT_HEAD", "a revert"], ["BISECT_LOG", "a bisect"],
+];
+
+/** Null, or the operation a person has under way in the repository (its tree may well be clean: a paused rebase). */
+export async function operationInProgress(git: Git, repo: string): Promise<string | null> {
+  const found = await git(["rev-parse", ...OPERATIONS.flatMap(([file]) => ["--git-path", file])], repo);
+  if (found.code !== 0) throw new Error(`git rev-parse --git-path failed in ${repo}: ${found.stderr.trim()}`);
+  const paths = found.stdout.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+  for (const [index, [file, what]] of OPERATIONS.entries()) {
+    const path = paths[index];
+    if (path !== undefined && existsSync(resolve(repo, path))) return `${what} is in progress (${file})`;
+  }
+  return null;
+}
+
 /**
- * Brings the checked-out local branch up to the remote's branch of that name (another machine went on with the work and pushed it,
- * #271): a fast-forward when the local one is behind; when the two have diverged, a merge of the remote's into it (a merge commit as
- * `env` names, never forced, nothing discarded). A merge that conflicts is aborted and the session is told to merge it first: the note
- * it returns. Null otherwise.
+ * A checkout already on the Item's branch, held from before (a retry, the next step), before a fresh session: brought up to the remote's
+ * branch as `catchUpBranch` does (#282). A merge an ended session left unfinished on the Item's own branch is taken as Scope Soup's and
+ * aborted first, whatever else (its partial resolution is dropped and made again, as `catchUpBranch` and a commit of all work do), and the
+ * session is told. Only when the remote's branch has work this one lacks does the rest of the checkout matter: another operation (a
+ * rebase, a cherry-pick) refuses the start, with what to do; with uncommitted changes, or anything else in the way of the merge (an
+ * untracked file the remote's commits add, say), nothing is merged and the note says so. A checkout git cannot clean up or read refuses
+ * the start too. Null when there is nothing to say; `behind` when the branch here lacks the remote's work.
  */
+export async function catchUpHeld(git: Git, path: string, remote: string, branch: string, env?: Record<string, string>, strict = true): Promise<{ note: string; behind: boolean } | null> {
+  let aborted: boolean;
+  try {
+    aborted = await abortMerge(git, path);
+  } catch (error) {
+    throw new PathRefused(`${path}: a merge an earlier session left unfinished there could not be aborted (${error instanceof Error ? error.message : String(error)}). Abort it there (git merge --abort), then answer.`);
+  }
+  const notes: string[] = aborted ? ["A merge an earlier session left unfinished in this checkout was aborted: its partial resolution is dropped; make it again if it is still needed."] : [];
+  const said = (behind: boolean): { note: string; behind: boolean } | null => (notes.length > 0 ? { note: notes.join(" "), behind } : null);
+  const theirs = await remoteBranch(git, path, remote, branch, strict);
+  if (!theirs || (await git(["merge-base", "--is-ancestor", theirs, `refs/heads/${branch}`], path)).code === 0) return said(false);
+  const operation = await operationInProgress(git, path);
+  if (operation) throw new PathRefused(`${path}: ${operation}, and ${remote}'s ${branch} has work another machine pushed that is not merged here. Finish or abort ${operation.replace(/ is in progress.*$/, "")} in ${path}, then answer.`);
+  const status = await git(["status", "--porcelain", "--untracked-files=no"], path);
+  if (status.code !== 0) throw new PathRefused(`${path}: git status failed there (${status.stderr.trim().slice(0, 300)}), so the work another machine pushed on ${remote}'s ${branch} is not merged in. Check the checkout there, then answer.`);
+  const lacks = `${remote}'s ${branch} has work another machine pushed that this branch lacks`;
+  const yourself = `then merge ${remote}/${branch} (git merge ${remote}/${branch}), resolve any conflicts and commit, then go on.`;
+  if (status.stdout.trim() !== "") {
+    notes.push(`${lacks}, and this checkout has uncommitted changes, so it was not merged in. Commit your changes, ${yourself}`);
+    return said(true);
+  }
+  let conflict: string | null;
+  try {
+    conflict = await catchUpBranch(git, path, remote, branch, env, strict);
+  } catch (error) {
+    notes.push(`${lacks}, and it could not be merged in here (${(error instanceof Error ? error.message : String(error)).slice(0, 300)}): an untracked file in the way, say. Move or commit what is in the way, ${yourself}`);
+    return said(true);
+  }
+  if (conflict) notes.push(conflict);
+  return said(conflict !== null);
+}
+
 /**
  * Aborts a merge left in progress in the checkout at `path` (a crash between a conflicting merge and its abort leaves `MERGE_HEAD` and the
  * conflict markers): nothing commits or pushes those markers. A partial resolution goes with it; the merge can be made again, and the
@@ -110,6 +164,12 @@ export async function abortMerge(git: Git, path: string): Promise<boolean> {
   return true;
 }
 
+/**
+ * Brings the checked-out local branch up to the remote's branch of that name (another machine went on with the work and pushed it,
+ * #271): a fast-forward when the local one is behind; when the two have diverged, a merge of the remote's into it (a merge commit as
+ * `env` names, never forced, nothing discarded). A merge that conflicts is aborted and the session is told to merge it first: the note
+ * it returns. Null otherwise.
+ */
 export async function catchUpBranch(git: Git, path: string, remote: string, branch: string, env?: Record<string, string>, strict = true): Promise<string | null> {
   await abortMerge(git, path);
   const theirs = await remoteBranch(git, path, remote, branch, strict);

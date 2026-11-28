@@ -322,7 +322,7 @@ export function createRunner(deps: RunnerDeps): Runner {
   }
 
   /** Puts the item's worktree, or the project's repository in its clone, on its branch, and returns the path. */
-  async function prepareWorkspace(config: ProjectConfig, subject: Ref, workspace: string, branch: string, onNote?: (note: string) => void): Promise<string> {
+  async function prepareWorkspace(config: ProjectConfig, subject: Ref, workspace: string, branch: string, fresh: boolean, onNote?: (note: string, behind: boolean) => void): Promise<string> {
     // A merge of another machine's pushed work is Scope Soup's commit (#271).
     const gitEnv = identityEnv(scopeSoupIdentity(subject.id, config.machineName));
     const strict = deps.sharedWork?.() === true;
@@ -333,14 +333,14 @@ export function createRunner(deps: RunnerDeps): Runner {
       }, iso(now()));
     };
     if (config.workspaces.kind === "pool") {
-      const cwd = await prepareClone(poolDeps(config), { item: subject, workspace, branch, mainBranch: config.mainBranch, remote: config.remote, onFetchFailed, gitEnv, strict, ...(onNote ? { onNote } : {}) });
+      const cwd = await prepareClone(poolDeps(config), { item: subject, workspace, branch, mainBranch: config.mainBranch, remote: config.remote, onFetchFailed, gitEnv, strict, fresh, ...(onNote ? { onNote } : {}) });
       // Checked again on what is on disk now: the subfolder must not have become a link elsewhere.
       const holding = loadHoldings(store)[workspace];
       if (!holding || poolRepoPath(config, holding.clone) !== cwd) throw new PathRefused(`${cwd} is no longer the project's repository in the item's clone.`);
       return cwd;
     }
     // A worktree reused across Items, put on this Item's branch.
-    const cwd = await prepareSlot({ store, config, git, at: iso(now()) }, { item: subject, workspace, branch, mainBranch: config.mainBranch, remote: config.remote, onFetchFailed, gitEnv, strict, ...(onNote ? { onNote } : {}) });
+    const cwd = await prepareSlot({ store, config, git, at: iso(now()) }, { item: subject, workspace, branch, mainBranch: config.mainBranch, remote: config.remote, onFetchFailed, gitEnv, strict, fresh, ...(onNote ? { onNote } : {}) });
     return cwd;
   }
 
@@ -427,28 +427,45 @@ export function createRunner(deps: RunnerDeps): Runner {
       const spec = request.chat ? { role: role.role, template: role.template } : role;
       hasSchema = spec.schema !== undefined;
       schema = spec.schema;
-      const notes: string[] = [];
-      cwd = await prepareWorkspace(config, request.subject, request.workspace, request.branch, (note) => notes.push(note));
+      const notes: { text: string; behind: boolean }[] = [];
+      const noted = (text: string, behind: boolean): void => void notes.push({ text, behind });
+      // A resumed session or a chat turn goes on in the checkout as it left it (a merge it was resolving, say): only a fresh one is brought up.
+      cwd = await prepareWorkspace(config, request.subject, request.workspace, request.branch, !request.resume && !request.chat, noted);
+      // A reused worktree may not be the folder the session to resume ran in; the agent CLI keeps a session per folder, so it starts afresh
+      // with the prompt: a fresh session after all, brought up to the remote's branch as one before anything else is put there (#282).
+      if (request.resume && config.workspaces.kind === "worktree" && !request.chat) {
+        const ran = store.list<Session>("session", SESSION_HOST).find((each) => each.agentSessionId === request.resume && each.cwd !== undefined);
+        if (ran?.cwd && ran.cwd !== cwd) {
+          const { resume: _elsewhere, ...fresh } = request;
+          request = fresh;
+          cwd = await prepareWorkspace(config, request.subject, request.workspace, request.branch, true, noted);
+        }
+      }
       const base = await freshBase(config, cwd, request.subject);
       // A fresh worktree gets back the edits the item's last session left uncommitted; the session is told.
       const restored = config.workspaces.kind === "worktree" ? await restoreWip(git, cwd, wipPatchPath(config.streamsDir, request.workspace)) : null;
       const unset = await setUp(config, request, cwd);
       if (unset) return unset;
       deps.media?.prepare(cwd);
-      // A reused worktree may not be the folder the session to resume ran in; the agent CLI keeps a session per folder, so it starts afresh with the prompt.
-      if (request.resume && config.workspaces.kind === "worktree" && !request.chat) {
-        const ran = store.list<Session>("session", SESSION_HOST).find((each) => each.agentSessionId === request.resume && each.cwd !== undefined);
-        if (ran?.cwd && ran.cwd !== cwd) {
-          const { resume: _elsewhere, ...fresh } = request;
-          request = fresh;
-        }
-      }
       // A resumed session with a message (findings, a failed merging) is sent only the message: it has the prompt already.
       const rendered = request.resume && request.message ? request.message : renderTemplate(spec.template, { setup: setupPromptLine(config), decisions: NO_DECISIONS, recheck: "", history: "", linked: "", media: mediaPromptText(mediaShared(config)), ...request.vars, base });
       const told = request.message && rendered !== request.message ? `${rendered}\n\n${request.message}` : rendered;
-      // What it must know about its branch first (another machine's work it could not be merged with, #271).
-      // Only an implementor may commit, so only it is told to merge; another role reads the branch as it is here.
-      const prompt = notes.length > 0 && request.role === "implement" && !request.chat ? `${notes.join("\n")}\n\n${told}` : told;
+      // What it must know about its branch first (another machine's work it could not be merged with, #271). Only an implementor may
+      // commit, so only it is told to merge; a reviewer of a branch that lacks that work here (`behind`: it could not be merged in) is told
+      // not to approve it as it is, but to send it back (#282). A left merge aborted alone is only said.
+      const said = notes.map((each) => each.text);
+      const behind = notes.some((each) => each.behind);
+      if (notes.length > 0) {
+        const reason = behind
+          ? `The ${request.role} session on ${request.subject.id} starts on ${request.branch} as it is here, without work another machine pushed: ${said.join(" ")}`
+          : `The ${request.role} session on ${request.subject.id} starts on ${request.branch}, up to date: ${said.join(" ")}`;
+        store.appendEvent({ kind: "orchestrator.branch_behind", subject: refKey(request.subject), actor: ACTOR, data: { reason, behind } }, iso(now()));
+      }
+      const first = notes.length === 0 || request.chat ? undefined
+        : request.role === "implement" ? said.join("\n")
+        : request.role === "review" ? (behind ? `${said.join("\n")} You review the branch as it is here: do not approve it; request changes, so the implementor merges that work first.` : said.join("\n"))
+        : undefined;
+      const prompt = first ? `${first}\n\n${told}` : told;
       command = provider.launch({
         config, role: spec.role, prompt: restored ? `${prompt}\n\n${restored}\n` : prompt, partial: request.chat === true, env: { ...(deps.env ?? process.env) }, streamPath, nodePath: process.execPath,
         ...(spec.schema ? { schema: spec.schema } : {}), ...(request.resume ? { resume: request.resume } : {}),

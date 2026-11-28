@@ -168,7 +168,12 @@ export const RULES: Rule[] = [
         // server asks for a sync then, which the simulator plays as a step of its own): until that read the card shows the lane of an Item
         // that waits for an answer, its stage's.
         const behind = !!answered[i.key] && i.item.needsDecision === true && !!i.host && i.host.needsDecision !== true && lane === stageLane(i.item, i.job);
-        if (i.w.kind === "blocker" && lane !== "blocked" && !behind) return `${i.id} waits for ${i.w.on.join(", ")} but is in ${lane}, not Blocked`;
+        // No job here, and another machine's Scope Soup asks a person about it (the multiplayer profile): a wait for answers belongs to no
+        // machine (decision 139) and comes before a blocker (decision 3), so the board keeps it in its stage's lane. The checker's W reads
+        // only this machine's job, and has the blocker (#282).
+        const askedElsewhere = !i.job && !!o.machine && i.item.needsDecision === true && lane === stageLane(i.item, undefined)
+          && (i.item.openQuestions ?? []).some((q) => q.by.agent && !!q.by.machine && q.by.machine !== o.machine);
+        if (i.w.kind === "blocker" && lane !== "blocked" && !behind && !askedElsewhere) return `${i.id} waits for ${i.w.on.join(", ")} but is in ${lane}, not Blocked`;
         if (i.w.kind === "person" && i.w.why !== "holds" && i.w.why !== "merge" && lane !== stageLane(i.item, i.job)) return `${i.id}: W is ${wText(i.w)}, so its lane is ${stageLane(i.item, i.job)} (decision 2), but the card is in ${lane}`;
         if (i.w.kind === "nothing" && i.item.state === "done" && lane !== "done") return `${i.id} is done but in ${lane}`;
         // The words of the cause (decision 3): the two timed waits have their own. Read after a tick: between ticks the card is the
@@ -289,12 +294,15 @@ export const RULES: Rule[] = [
   {
     id: "A6",
     why: "The status line says why nothing runs: idle with no session means no Item waits only for a slot.",
-    check(o) {
+    check(o, prev) {
       if (!o.tick || o.tick.started.length > 0 || o.liveCount > 0 || !o.tick.idle || o.remote.down) return null;
       // An implementor holding its Item for a quick answer keeps its slot (#5).
       if (heldSlots(o) >= o.slots) return null;
       // An Item whose claim did not take is said by name in the idle line: the status line says why (#243).
-      const slot = o.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !o.tick!.idle!.includes(`${i.id} is not started here`));
+      // An owed hand-over needs no session and so no slot (the product's W says start(hand-over, next)): one this tick's own settle left
+      // owed (an answer read from another board's line, say; it owed none before the tick) is made by the next tick (#282).
+      const leftOwed = (i: ItemObs): boolean => i.job?.at.kind === "hand-over" && prevOf(prev, i.key)?.job?.at.kind !== "hand-over";
+      const slot = o.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !leftOwed(i) && !o.tick!.idle!.includes(`${i.id} is not started here`));
       return slot ? `the tick says "${o.tick.idle.slice(0, 80)}", yet ${slot.id} waits only for a slot` : null;
     },
   },
@@ -390,6 +398,11 @@ export const RULES: Rule[] = [
     check(o, prev, memo) {
       // The session that last started on each input, and the step it started at: session ids start again with a new store.
       const seen = (memo.inputs ??= {}) as Record<string, { session: string; step: number }>;
+      // The step each Item's job was last dropped at (a person's move, or out of date here: decision 140 drops a job whose session line
+      // could not be written while a person's restart is the log's newest word), read from the events: the tick that drops it may
+      // rebuild it from the log at once, so the step before never shows it gone (#282). Each drop excuses one repeat only.
+      const drops = (memo.drops ??= {}) as Record<string, number>;
+      for (const e of o.events) if (e.kind === "orchestrator.job_dropped" && e.subject) drops[e.subject] = o.step;
       for (const s of o.started) {
         const input = JSON.stringify([s.request.vars.itemTitle, s.request.vars.itemBody, s.request.message ?? "", s.request.vars.recheck ?? "", s.request.vars.history ?? "", s.request.resume ?? "", o.git.branches.get(s.request.branch) ?? "", o.git.main]);
         const key = `${s.item}|${s.role}|${input}`;
@@ -399,7 +412,9 @@ export const RULES: Rule[] = [
         const last = o.ledger.ended.filter((e) => e.item === s.item && e.role === s.role).at(-1);
         const beforeSettled = before !== undefined && o.ledger.ended.some((e) => e.session === before.session && e.item === s.item && e.step >= before.step && e.settled);
         // An Item with no job on this machine, or one a person's move drops, starts anew (as does one whose claim went to another machine), and a job with a failure counted is retried: an implementor's "done" with no commit is settled in the ledger but a failure to the tick.
-        const dropped = prev !== undefined && prev.items.some((i) => i.key === s.item && (i.job === undefined || pickedFor(i.job, "todo") !== undefined || i.job.failures > 0));
+        const droppedSince = before !== undefined && (drops[s.item] ?? -1) > before.step;
+        const dropped = (prev !== undefined && prev.items.some((i) => i.key === s.item && (i.job === undefined || pickedFor(i.job, "todo") !== undefined || i.job.failures > 0))) || droppedSince;
+        if (droppedSince) delete drops[s.item];
         // A person who picks the step again (Review on a change reviewed before, decision 104) gives it new input: their ask (#268).
         const asked = prev?.items.find((i) => i.key === s.item)?.job;
         const picked = stepPicked(asked, s.role);

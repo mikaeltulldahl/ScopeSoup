@@ -9,6 +9,7 @@ import { refKey } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
 import { answeredInLog, parkedOf } from "../orchestrator/jobs.ts";
 import type { SessionRequest } from "../orchestrator/ports.ts";
+import { WRAP_UP } from "../orchestrator/tick.ts";
 import type { MetaFiles } from "./metaHost.ts";
 import type { Ledger } from "./world.ts";
 
@@ -100,6 +101,13 @@ function lapsedFor(o: MultiObs, m: MachineObs, id: string, holder: string, taker
   const pushed = o.remoteBranches?.get(branch);
   return pushed === undefined || m.contains(sha, pushed) !== true;
 }
+
+/**
+ * A held implementor's wrap-up (#5): its own session resumed in its own worktree to commit what it did and sum up, told to change
+ * nothing else. It goes on with no answer and no other machine's work: the fresh implementor after it is told the answers and starts on
+ * the branch as pushed (M6, M10 check that one).
+ */
+const wrapUp = (request: SessionRequest): boolean => request.resume !== undefined && request.message === WRAP_UP;
 
 export const MULTI_RULES: MultiRule[] = [
   {
@@ -234,6 +242,7 @@ export const MULTI_RULES: MultiRule[] = [
         const from = done[m.name] ?? 0;
         done[m.name] = m.started.length;
         for (const s of m.started.slice(from)) {
+          if (wrapUp(s.request)) continue;
           const key = refKey(s.request.subject);
           const prompt = JSON.stringify(s.request.vars) + (s.request.message ?? "");
           for (const other of o.machines) {
@@ -383,16 +392,28 @@ export const MULTI_RULES: MultiRule[] = [
   },
   {
     id: "M10",
-    why: "No work lost across machines (#271): an implement or review session that starts on any machine starts on a branch that holds the newest commit an agent made on the Item's branch on any machine, unless main holds it already.",
+    why: "No work lost across machines (#271): an implement or review session that starts on any machine starts on a branch that holds the newest commit an agent made on the Item's branch on any machine, unless main holds it already, or a person abandoned the Item after it (closing ends what it owns, decision 5).",
     check(o, memo) {
       const done = (memo.started ??= {}) as Record<string, number>;
+      // The newest work on each Item branch while the meta remote reads the Item abandoned (a person's close; a session the close stops
+      // may still commit before the tick ends it): the job that held it dropped that work. Only the remote's state counts, not a store
+      // that has not read a reopen yet; and only work never pushed is excused (`unpushedDrop`): the remote's branch keeps the rest.
+      const dropped = (memo.dropped ??= {}) as Record<string, string>;
+      for (const [branch, sha] of o.newestWork) {
+        const files = o.remote.get(branch.replace(/^scopesoup\//, ""));
+        if (files && /^state: abandoned\s*$/m.test(files.itemMd.split("\n---\n")[0] ?? "")) dropped[branch] = sha;
+      }
+      const unpushedDrop = (m: MachineObs, branch: string, sha: string): boolean => {
+        const pushed = o.remoteBranches?.get(branch);
+        return dropped[branch] === sha && (pushed === undefined || m.contains(sha, pushed) !== true);
+      };
       for (const m of o.machines) {
         const from = done[m.name] ?? 0;
         done[m.name] = m.started.length;
         for (const s of m.started.slice(from)) {
-          if (s.request.role === "triage") continue;
+          if (s.request.role === "triage" || wrapUp(s.request)) continue;
           const sha = o.newestWork.get(s.request.branch);
-          if (!sha || m.contains(sha, m.main) === true) continue;
+          if (!sha || m.contains(sha, m.main) === true || unpushedDrop(m, s.request.branch, sha)) continue;
           const head = m.branches.get(s.request.branch);
           if (head !== undefined && m.contains(sha, head) === true) continue;
           // The machine that made it lost its claim unrenewed (offline, as M3 allows), with its work under way: this one took the Item
@@ -427,8 +448,9 @@ export const MULTI_RULES: MultiRule[] = [
           if (!r.item || (r.status !== 200 && r.status !== 202) || !/^\/api\/(item\/move|item\/pick|item\/handback|start-over|rewrite|proposed-rewrite|answers?)$/.test(r.path)) continue;
           const key = keyOf(m, r.item);
           if (!key) continue;
-          // Read at the step it was made (the rules run after every step): a board whose own job is stale while another machine's agent
-          // holds the Item acts on that stale job only, which is not this rule's case.
+          // Read at the step it was made (the rules run after every step): a move carried out while another machine's agent held the
+          // Item is not this rule's case (a board that read that claim asks that machine instead, M12; one that had not read it yet acts
+          // on its own copy only).
           const holder = foldLog(parseLog(o.remote.get(r.item)?.log ?? "")).holder;
           const heldElsewhere = !!holder && holder.by.agent === true && holder.by.machine !== m.name && !!holder.until && Date.parse(holder.until) > m.now;
           const restart = r.status === 200 && !heldElsewhere && (r.path === "/api/start-over" || (r.path === "/api/item/move" && (r.body.to === "todo" || r.body.to === "triage")) || (r.path === "/api/item/pick" && /"to":"(todo|triage)"/.test(JSON.stringify(r.body.steps ?? []))));
@@ -452,6 +474,34 @@ export const MULTI_RULES: MultiRule[] = [
         return `${idOf(s.key)} was put back in To do or Triage (or started over) by a person at step ${restart}, and ${s.machine} started a ${s.role} session on it at step ${s.step} with no triage since`;
       }
       return null;
+    },
+  },
+  {
+    id: "M12",
+    why: "A move goes to the machine that holds the Item (#281): a board carries out a person's move, pick or Start over on an Item's work (a move, Abandoned, Start over) itself only while no other machine's agent holds a live claim on it as that board's store read it before; otherwise it asks that machine, even when a job of its own on the Item is left (a stale one: the claim decides who goes on).",
+    check(o, memo) {
+      const read = (memo.requests ??= {}) as Record<string, number>;
+      // Each board's store before this step: the Items another machine's agent held, and until when.
+      const holders = (memo.holders ??= {}) as Record<string, Record<string, { machine: string; until: number }>>;
+      let found: string | null = null;
+      for (const m of o.machines) {
+        const before = holders[m.name] ?? {};
+        const from = read[m.name] ?? 0;
+        read[m.name] = m.ledger.requests.length;
+        for (const r of m.ledger.requests.slice(from)) {
+          if (r.status !== 200 || !r.item || found) continue;
+          const moves = r.path === "/api/item/move" || r.path === "/api/start-over" || (r.path === "/api/item/pick" && /"kind":"move"|"state":"abandoned"/.test(JSON.stringify(r.body.steps ?? [])));
+          const held = before[r.item];
+          if (moves && held && held.until > m.now) found = `${r.item}: a person's ${r.path === "/api/item/move" ? `move to ${String(r.body.to)}` : r.path === "/api/start-over" ? "Start over" : "pick"} on ${m.name}'s board at step ${r.step} was carried out there, while ${held.machine}'s agent held a live claim on it as ${m.name}'s store read it: it goes to ${held.machine} as a pick request`;
+        }
+        holders[m.name] = {};
+        for (const item of m.items) {
+          const holder = item.holder;
+          const machine = holder?.actor.bot ? /^scopesoup@(.+)$/.exec(holder.actor.id)?.[1] : undefined;
+          if (machine && machine !== m.name && holder!.until) holders[m.name]![item.ref.id] = { machine, until: Date.parse(holder!.until) };
+        }
+      }
+      return found;
     },
   },
 ];

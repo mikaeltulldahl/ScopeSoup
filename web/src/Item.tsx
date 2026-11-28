@@ -582,6 +582,7 @@ function QuestionsPanel({ page, questions, now, reload, primary, note }: { page:
           <button type="button" disabled={busy} onClick={() => send(() => postStartOver(page.item.key))}>
             Start over
           </button>
+          {error && !(canAnswer && open.length > 0) && <p class="error">{error}</p>}
         </div>
       )}
     </section>

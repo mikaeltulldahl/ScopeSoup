@@ -260,7 +260,7 @@ export async function holdFor(ctx: Context, job: Job): Promise<boolean> {
     const stale = read ? outOfDate(ctx, job, read) : undefined;
     if (!stale) return true;
     // The claim goes once the job does (`releaseClaimsHeldForNothing`), after what is only here is pushed.
-    await dropForOther(ctx, job, `${job.item.id} is out of date here: ${stale}`);
+    await dropOutOfDate(ctx, job, stale);
     return false;
   }
   ctx.say("orchestrator.claim_lost", `${job.item.id} waits: ${claimed.why}.`, key);
@@ -280,6 +280,65 @@ export async function goesOnElsewhere(ctx: Context, job: Job): Promise<boolean> 
   return dropForOther(ctx, job, `${holder.actor.name} holds ${job.item.id} and goes on with it`, { holder: holder.actor.id });
 }
 
+const RESTARTED = "a person started it again on a board since its last session";
+
+/**
+ * Per Item, the person's restart (`<to>@<at>`) whose job was dropped and redone once already because its own session line could not be
+ * written (`dropOutOfDate`). Items no longer open are pruned on each write.
+ */
+const REDOS_KEY = "orchestrator.restart_redos";
+const readRedos = (store: Context["deps"]["store"]): Record<string, string> => {
+  try {
+    const value: unknown = JSON.parse(store.getValue(REDOS_KEY) ?? "{}");
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+};
+
+/**
+ * A job `outOfDate` found out of date is dropped (`dropForOther`). One at a step (triage, implement, review) that is out of date only
+ * because its own last session line could not be written (`line`) while a person's restart is the log's newest word is dropped and its
+ * step redone once for that restart; dropped again under the same restart, it is parked for a person instead, as a line refused for good
+ * is: writes to the Item's log keep failing while reads work (#282). A newer restart is redone once again. A job owing its hand-over is
+ * dropped as before (it cannot park).
+ */
+export async function dropOutOfDate(ctx: Context, job: Job, stale: string): Promise<void> {
+  const { store } = ctx.deps;
+  const key = refKey(job.item);
+  const failed = job.line && !("unread" in job.line) ? job.line : undefined;
+  const read = store.get<WorkItem>(job.item);
+  const restart = read ? restartedSince(read) : undefined;
+  const atStep = job.at.kind === "triage" || job.at.kind === "implement" || job.at.kind === "review";
+  if (stale === RESTARTED && failed && restart && atStep) {
+    const id = `${restart.to}@${restart.at}`;
+    const redos = readRedos(store);
+    for (const each of Object.keys(redos)) {
+      const work = store.list<WorkItem>("work").find((candidate) => refKey(candidate.ref) === each);
+      if (!work || !isOpenItem(work)) delete redos[each];
+    }
+    const error = "unwritten" in failed ? failed.unwritten : failed.formatRefused;
+    if (redos[key] === id) {
+      store.tx(() => {
+        delete redos[key];
+        store.setValue(REDOS_KEY, JSON.stringify(redos));
+        ctx.commit("orchestrator.redo_stopped", `${job.item.id}'s session line could not be written again under the same restart: its work is not dropped and redone a second time.`, key, { restart: id });
+      });
+      const advice = "formatRefused" in failed
+        ? "The meta branch's format refuses this Scope Soup's writes: upgrade Scope Soup on this machine, then answer."
+        : "Writes to the log fail while reads work (a credential that may read but not push the meta branch, say): check that this machine can push the meta branch, then answer.";
+      await park(ctx, job, "escalated", `Scope Soup's session lines could not be written to ${job.item.id}'s log twice under the same person's restart (the last error: ${error}): the work was dropped and redone once already. ${advice}`);
+      return;
+    }
+    store.tx(() => {
+      redos[key] = id;
+      store.setValue(REDOS_KEY, JSON.stringify(redos));
+      ctx.commit("orchestrator.redo_counted", `${job.item.id} is dropped and its step redone: its session line could not be written (${error}), so a person's restart before it stands.`, key, { restart: id });
+    });
+  }
+  await dropForOther(ctx, job, `${job.item.id} is out of date here: ${stale}`);
+}
+
 /**
  * Why the job, waiting here at a step or owing its hand-over, is out of date, if it is: questions another machine's Scope Soup posted
  * on the Item are open (meta branch, where a question names its machine), so that machine went on with the Item since this job last
@@ -293,10 +352,10 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | unde
   if (!here) return undefined;
   if (claimant && (item.openQuestions ?? []).some((question) => question.by.agent && question.by.who === SCOPESOUP_WHO && question.by.machine !== undefined && `${question.by.who}@${question.by.machine}` !== claimant)) return "another machine's Scope Soup went on with it and asks a person about it now";
   // Read from the store's copy, which has the session line this tick just wrote (read back after it): a session line written since the
-  // restart ends it. A line this machine wrote but could not read back yet (`lineUnread`, cleared by the tick once the store has it)
+  // restart ends it. A line this machine wrote but could not read back yet (`line.unread`, cleared by the tick once the store has it)
   // counts as written.
   const read = ctx.deps.store.get<WorkItem>(job.item) ?? item;
-  if (at !== "triage" && !job.lineUnread && restartedSince(read)) return "a person started it again on a board since its last session";
+  if (at !== "triage" && !(job.line && "unread" in job.line) && restartedSince(read)) return RESTARTED;
   return undefined;
 }
 
@@ -1201,23 +1260,36 @@ async function writeSession(ctx: Context, job: Job, session: Session, record: Se
   if (output.size === "small" || output.size === "medium" || output.size === "large") fields.size = output.size;
   // A person's restart before it holds until a session line follows it (#277): a failure that can pass is tried once more at once; one
   // that always repeats (the log at its size cap, no such Item, a moved id) is not. A line not written is said, and nothing holds off a
-  // restart for it: the job is like any work the log does not show. One refused for good while a person's restart is in force parks the
-  // job for a person: otherwise each triage's line is refused in turn, the restart drops the job, and the Item is triaged again for ever.
-  // Not a refusal for the meta branch's format (newer here, or waiting for its migration): that passes with an upgrade, and parking every
-  // Item at work during a rolling upgrade would be worse than going on.
+  // restart for it: the job is like any work the log does not show, dropped and redone, but once per restart only (`dropOutOfDate`, #282).
+  // One refused for good while a person's restart is in force parks the job for a person at once: otherwise each triage's line is refused
+  // in turn, the restart drops the job, and the Item is triaged again for ever. A refusal for the meta branch's format (newer here, or
+  // waiting for its migration) passes with an upgrade, so it does not park at once: it counts as a line not written, redone once.
   const key = refKey(job.item);
   const write = () => ctx.deps.actions.appendLog(job.item, "session", fields);
   let written = false;
   let refused: unknown;
+  let lastWriteError: string | undefined;
   await ctx.act("write the session to the item's log", key, async () => {
     await write().catch((error: unknown) => {
-      if (!refusedForGood(error)) return write();
+      lastWriteError = errorText(error);
+      if (!refusedForGood(error)) return write().catch((again: unknown) => {
+        lastWriteError = errorText(again);
+        throw again;
+      });
       refused = error;
       throw error;
     });
     written = true;
   });
   const parkable = ctx.jobs[key];
+  // A line not written (for a reason that can pass, or the meta branch's format) is marked on the job, so a restart it leaves in force is
+  // redone at most once for that restart (`dropOutOfDate`); a line written clears the mark.
+  if (parkable && !written) {
+    const error = lastWriteError ?? "the write failed";
+    if (refused === undefined) parkable.line = { unwritten: error };
+    else if (formatRefusal(refused)) parkable.line = { formatRefused: error };
+  }
+  if (parkable && written) delete parkable.line;
   const read = ctx.deps.store.get<WorkItem>(job.item);
   if (refused !== undefined && !formatRefusal(refused) && read && restartedSince(read) && parkable && (parkable.at.kind === "triage" || parkable.at.kind === "implement" || parkable.at.kind === "review") && !sessionIdOf(parkable)) {
     const reason = logFull(refused)
@@ -1226,14 +1298,14 @@ async function writeSession(ctx: Context, job: Job, session: Session, record: Se
     await park(ctx, parkable, "escalated", reason);
   }
   // Read back into the store at once, so the tick that wrote it reads past a restart before it. If that fails, the job is marked until
-  // the store reads the line (`lineUnread`), so it is not dropped for a restart the line ends.
+  // the store reads the line (`line.unread`), so it is not dropped for a restart the line ends.
   const readBack = ctx.deps.actions.readBack;
   if (!written || !readBack) return;
   try {
     await readBack(job.item);
   } catch (error) {
     const now = ctx.jobs[key];
-    if (now) now.lineUnread = session.ref.id;
+    if (now) now.line = { unread: session.ref.id };
     ctx.commit("orchestrator.action_failed", `Could not read ${job.item.id} back after its session line: ${errorText(error)}. The line is written; the next sync reads it.`, key, thrownData(error));
   }
 }
@@ -1466,6 +1538,9 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     const answer = asReview(record.output);
     if (!answer) return failed(ctx, job, "The reviewer's answer does not have the expected shape, or has tool-call markup inside a string.");
     job.review = answer;
+    // The head the reviewer saw: one a fresh session's catch-up moved (work another machine pushed, merged in before the review, #282)
+    // is a revision of its own, and the one reviewed.
+    await writeRevision(ctx, job);
     if (job.head !== undefined) job.reviewedHead = job.head;
     else delete job.reviewedHead;
     await writeReview(ctx, job, answer);

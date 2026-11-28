@@ -392,6 +392,30 @@ test("a review in a pool clone compares with the fetched main branch, so commits
   assert.equal(git(repo, "rev-parse", "main"), git(r.project, "rev-parse", "main"), "the clone's local main branch follows the remote's, so `git log main` is not stale");
 });
 
+test("a clone held on the Item's branch is brought up to work another machine pushed meanwhile before the next session (#282)", async () => {
+  const r = repos();
+  const config = poolConfig(r);
+  const store = openStore(":memory:");
+  const runner = makeRunner(store, config, { ms: T0 });
+  // The first attempt commits work.txt on scopesoup/1 in clone a, which stays held on that branch.
+  assert.equal((await runner.finished((await runner.start(request("1"))).ref.id)).status, "succeeded");
+  const repo = r.repo(r.clones.a);
+  assert.equal(git(repo, "symbolic-ref", "--short", "HEAD"), "scopesoup/1");
+  // Meanwhile another machine pushes its own work on scopesoup/1.
+  const other = join(r.dir, "other");
+  git(r.dir, "clone", "-q", r.project, other);
+  git(other, "checkout", "-q", "-b", "scopesoup/1");
+  writeFileSync(join(other, "theirs.txt"), "theirs\n");
+  git(other, "add", ".");
+  git(other, "commit", "-q", "-m", "theirs");
+  git(other, "push", "-q", "origin", "scopesoup/1");
+  const theirs = git(other, "rev-parse", "HEAD");
+  // The next attempt in the same clone starts on a branch that holds it.
+  const again = makeRunner(store, config, { ms: T0 }, { FAKE_CLAUDE_COMMIT: "" });
+  assert.equal((await again.finished((await again.start({ ...request("1"), attempt: 2 })).ref.id)).status, "succeeded");
+  assert.equal(git(repo, "merge-base", "--is-ancestor", theirs, "scopesoup/1"), "");
+});
+
 test("the core rule on real paths applies to every clone of the pool", async () => {
   const r = repos();
   // In the configuration: a clone inside a real path is rejected.

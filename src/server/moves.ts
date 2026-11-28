@@ -39,7 +39,10 @@ export interface MoveInput {
   liveRole?: string;
   /** What Triage, In review and Implement anyway lack here, as a person reads it: the agents' program. */
   needs?: { triage?: string; review?: string; implement?: string };
-  /** The machine whose agent holds the Item's work, when it is another and a request can reach it: that machine decides the rest. */
+  /**
+   * The machine whose agent holds a live claim on the Item, when it is another and a request can reach it: that machine decides the rest.
+   * A job here then is stale (decision 139: the claim decides who goes on), and no move acts on it (#281).
+   */
   elsewhere?: string;
 }
 
@@ -82,8 +85,9 @@ export function moveWhys(input: MoveInput): MoveWhys {
     ? { implement: why(input.needs?.implement ?? off?.why ?? (pickedFor(job, "todo") ? "back to To do already" : undefined)) }
     : {};
 
-  // The work runs on another machine: that machine has the job, so it decides; here only what is known everywhere refuses.
-  if (input.elsewhere && !job) {
+  // The work runs on another machine: that machine has the job, so it decides; here only what is known everywhere refuses. A job here
+  // is stale then (its claim ran out and the other machine took the Item), so it decides nothing (#281).
+  if (input.elsewhere) {
     if (closed) return { triage: { why: "reopen it first" }, "in-review": { why: "reopen it first" }, ...(level >= 4 ? { "merge-queue": { why: "reopen it first" } } : {}) };
     return {
       triage: why(input.needs?.triage ?? off?.why),
@@ -168,7 +172,7 @@ export function applyMove(jobs: Jobs, key: string, move: Move, input: MoveInput,
     return { ok: true, reason: `${by} set ${id} to triage: its triage runs next${input.item.backlog ? "; it stays in Backlog, and nothing more starts until a person moves it to To do" : ""}.` };
   }
   const job = jobs[key];
-  if (!job) return { ok: false, why: `its work runs on ${input.elsewhere ?? "another machine"}; pick it on the Item page, which asks that machine` };
+  if (!job || input.elsewhere) return { ok: false, why: `its work runs on ${input.elsewhere ?? "another machine"}; pick it on the Item page, which asks that machine` };
   // The step that runs is replaced: the tick ends its session at once and does not settle it (`interrupted` in the tick).
   // A held implementor's wrap-up that runs (#5) is that job's session: it stays named on the job until the tick has ended it, so nothing
   // drops the job or starts work beside it while it runs.
