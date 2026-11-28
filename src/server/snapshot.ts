@@ -4,8 +4,9 @@ import type { JobStage, Snapshot, RunnerState, SyncState } from "../core/snapsho
 import type { Batch, Change, CreatedPart, ProposedPart, Ref, Parked, ParkedQuestion, Run, Session, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
-import { loadJobs, jobQuestions, resumesStep, parkedOf, stepAt, askOf, answeredOf } from "../orchestrator/jobs.ts";
+import { loadJobs, jobQuestions, resumesStep, parkedOf, stepAt, askOf, answeredOf, pushNotice } from "../orchestrator/jobs.ts";
 import { phaseOf, pickOf } from "../orchestrator/phase.ts";
+
 import { busyItems, sameFilesWait } from "../orchestrator/candidates.ts";
 import { markedParts, partLinked } from "../orchestrator/restructure.ts";
 import { readQueueHealth } from "../orchestrator/queueHealth.ts";
@@ -29,7 +30,7 @@ function parse<T>(text: string | null, fallback: T, ok: (value: unknown) => bool
   }
 }
 
-export function loadSnapshot(store: Store): Snapshot {
+export function loadSnapshot(store: Store, now: string = new Date().toISOString()): Snapshot {
   const queue = readQueueHealth(store);
   const idle = store.getValue(KEYS.idle);
   const proposedRewrites = openProposedRewrites(store);
@@ -73,7 +74,7 @@ export function loadSnapshot(store: Store): Snapshot {
     }),
     // Absent with no job at all (a board with no orchestrator): the lanes are read from the host alone.
     ...(() => {
-      const jobs = Object.values(loadJobs(store)).map(jobStage);
+      const jobs = Object.values(loadJobs(store)).map((job) => jobStage(job, now));
       return jobs.length > 0 ? { jobs } : {};
     })(),
     // The triage's typed links, for the Item page.
@@ -97,10 +98,11 @@ export function loadSnapshot(store: Store): Snapshot {
 }
 
 /** Where a job is, for the board (decision 2: a person's wait shows in the lane of the stage its work is at). */
-export function jobStage(job: Job): JobStage {
+export function jobStage(job: Job, now: string): JobStage {
   const phase = phaseOf(job);
   const stage: JobStage["stage"] = phase.at === "queued" ? "queue" : stepAt(job) === "review" || job.reviewedHead ? "review" : job.head || (stepAt(job) === "implement" && job.implement) ? "implement" : "start";
-  return { subject: job.item, stage, step: stepAt(job), phase, ...(pickOf(job)?.to === stepAt(job) ? { picked: true as const } : {}), ...(job.parks ? { parks: job.parks } : {}) };
+  const push = pushNotice(job, now);
+  return { subject: job.item, stage, step: stepAt(job), phase, ...(pickOf(job)?.to === stepAt(job) ? { picked: true as const } : {}), ...(job.parks ? { parks: job.parks } : {}), ...(push ? { push } : {}) };
 }
 
 /** The parts of an item's restructuring that exist on its host, found by their part lines; a child is `linked` when it is a sub-issue of the item. */

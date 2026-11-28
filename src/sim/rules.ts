@@ -1071,7 +1071,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "H6",
-    why: "What a wait keeps here ends (#5, #271): the tick after its hold is over, or the first tick after a restart, resumes the implementor to wrap up or ends the hold; the tick after its wrap-up is over ends it; and work not pushed is pushed within a few ticks with the remote up, or a person is told: no hold outlives its end with nothing running, and no claim stays on work only here unseen.",
+    why: "What a wait keeps here ends (#5, #271): the tick after its hold is over, or the first tick after a restart, resumes the implementor to wrap up or ends the hold; the tick after its wrap-up is over ends it; and work only here that a push could not take keeps its claim, shows on the board as a person's turn once it failed for 10 minutes, and is pushed by the second tick after the next try is due once the remote takes it: no hold outlives its end with nothing running, and no work only here is let go, hidden or left unpushed.",
     check(o, prev, memo) {
       // Items that held when Scope Soup restarted: the next tick wraps up, whatever time the hold has left.
       const restarted = (memo.restarted ??= []) as string[];
@@ -1079,17 +1079,31 @@ export const RULES: Rule[] = [
         memo.restarted = prev.items.filter((i) => keepsOf(i.job)?.is === "holding").map((i) => i.key);
         return null;
       }
-      // Ticks with the remote up while each Item's work was not pushed and no person was told.
-      const unpushed = (memo.unpushed ??= {}) as Record<string, number>;
+      // Since when each Item's work could be pushed (the remote up, its hook not refusing it), and the ticks since the next try was due.
+      const could = (memo.could ??= {}) as Record<string, { since: string; ticks: number }>;
       for (const i of o.items) {
-        if (!i.job?.unpushed || i.job.unpushed.stuck) delete unpushed[i.key];
-        else if (isTick(o) && !o.remote.down) unpushed[i.key] = (unpushed[i.key] ?? 0) + 1;
+        const unpushed = i.job?.unpushed;
+        if (!unpushed || o.remote.down || (o.remote.refusing ?? []).includes(i.job!.branch)) delete could[i.key];
+        else {
+          could[i.key] ??= { since: o.at, ticks: 0 };
+          const due = Math.max(Date.parse(could[i.key]!.since), Date.parse(unpushed.retryAt ?? could[i.key]!.since));
+          if (isTick(o) && Date.parse(o.at) >= due) could[i.key]!.ticks++;
+        }
       }
       if (!isTick(o) || !prev) return null;
       const cut = new Set(restarted);
       memo.restarted = [];
       return first(o.items, (i) => {
-        if ((unpushed[i.key] ?? 0) > 3) return `${i.id}'s work is not pushed after ${unpushed[i.key]} ticks with the remote up, and no person is told`;
+        if ((could[i.key]?.ticks ?? 0) > 2) return `${i.id}'s work could be pushed since ${could[i.key]!.since}, and ${could[i.key]!.ticks} ticks after its try was due it is still not`;
+        const unpushed = i.job?.unpushed;
+        if (unpushed?.since && !isClosed(i)) {
+          // The claim stays while the work is only here (it lapses only offline, as M3 allows).
+          const holder = i.host?.holder;
+          if (o.machine && holder && !o.remote.down && holder.actor.id !== `scopesoup@${o.machine}`) return `${i.id}'s work is only here and not pushed, but ${holder.actor.name} holds it`;
+          // Failing for 10 minutes: a person's turn on the board (unless a person holds it or a session runs, which come first).
+          const failing = Date.parse(o.at) - Date.parse(unpushed.since) >= 10 * 60_000;
+          if (failing && i.card && i.live.length === 0 && !(i.item.holder && !i.item.holder.actor.bot) && i.card.waits !== "a push that fails") return `${i.id}'s push has failed since ${unpushed.since}, but the card shows "${i.card.waits ?? i.card.reason}"`;
+        }
         const was = keepsOf(prevOf(prev, i.key)?.job);
         const now = keepsOf(i.job);
         if (!was || !now) return null;

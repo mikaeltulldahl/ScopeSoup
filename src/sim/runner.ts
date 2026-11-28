@@ -44,6 +44,8 @@ export interface RunnerContext {
   failWrites?: () => boolean;
   /** Another machine may have pushed the Item's work (claims are shared): a start reads the remote first, as the real runner does. */
   strict?: boolean;
+  /** A push of `branch` refused with the remote up (a hook that refuses it for a while), or not. */
+  refusePush?: (branch: string) => boolean;
 }
 
 const LIVE: readonly string[] = ["starting", "running", "stalled"];
@@ -129,6 +131,7 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
     },
     async pushBranch(branch, workspace) {
       if (ctx.failWrites?.()) throw new WriteLater("the remote did not answer");
+      if (ctx.refusePush?.(branch)) throw new Error("the remote's pre-receive hook refused the push");
       // Another machine pushed meanwhile: merged in first in the job's worktree (the simulator's merges never conflict), as the real one.
       void workspace;
       git.catchUp(branch);

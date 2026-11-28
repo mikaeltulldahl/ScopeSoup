@@ -3069,7 +3069,8 @@ test("work only here is pushed before its claim goes (#271): a triage after a pe
     assert.equal(w.job("1")?.unpushed !== undefined || w.runner.saved.length > 0, ahead > 0, `${ahead} commits over main`);
     assert.equal(w.calls.some((call) => call.startsWith("release 1")), ahead === 0 || w.runner.saved.length > 0);
   }
-  // A push that keeps failing: the claim stays, and after a while a person is asked in a line of its own, beside the job's real question.
+  // A push that keeps failing: tried at every tick at first, then every 10 minutes, without end; the claim and the real question stay as
+  // they are; after 10 minutes the board shows it as a person's turn, with one event; once the push goes through, the notice is gone.
   {
     const w = world(config(), [item("1")]);
     w.claimant = mine.id;
@@ -3081,47 +3082,52 @@ test("work only here is pushed before its claim goes (#271): a triage after a pe
     w.store.put(item("1", held), "sync", new Date(w.clock.ms).toISOString());
     await step(w, "1", "succeeded", triageQuestion);
     assert.ok(w.job("1")?.unpushed?.since);
+    assert.match(w.job("1")?.unpushed?.lastError ?? "", /pre-commit hook failed/);
     assert.equal(w.calls.some((call) => call.startsWith("release 1")), false);
     const realSet = parkSet(w.job("1")!);
-    w.clock.ms += 11 * 60_000;
+    const tries = () => w.events("orchestrator.push_failed").length;
+    // Every tick for the first minutes.
+    const first = tries();
+    w.clock.ms += 60_000;
     await w.run();
-    const stuck = w.job("1")?.unpushed?.stuck;
-    assert.ok(stuck, "stuck");
-    // The real park stays as it was: its question, its set; the push has a line of its own that says what to do.
+    assert.equal(tries(), first + 1);
+    // Then every 10 minutes: past 3 minutes the next try is put off.
+    w.clock.ms += 3 * 60_000;
+    await w.run();
+    const retryAt = w.job("1")?.unpushed?.retryAt;
+    assert.ok(retryAt);
+    const backedOff = tries();
+    w.clock.ms += 60_000;
+    await w.run();
+    assert.equal(tries(), backedOff, "not before its time");
+    // Past 10 minutes the board shows it, as a person's turn, with the error and what to do; the event says so once.
+    const snap = (): ReturnType<typeof loadSnapshot> => loadSnapshot(w.store, new Date(w.clock.ms).toISOString());
+    assert.equal(snap().jobs?.find((each) => each.subject.id === "1")?.push, undefined, "not before 10 minutes");
+    w.clock.ms = Date.parse(retryAt!) + 1000;
+    await w.run();
+    assert.match(snap().jobs?.find((each) => each.subject.id === "1")?.push?.error ?? "", /pre-commit hook failed/);
+    const board = buildBoard(snap(), new Date(w.clock.ms));
+    assert.deepEqual(board.yourTurn.map((card) => [card.key, card.waits]), [[refKey(ref("1")), "a push that fails"]]);
+    assert.match(board.yourTurn[0]?.reason ?? "", /Make the remote accept the push, or push the branch by hand/);
+    assert.equal(tries(), backedOff + 1);
+    assert.equal(w.events("orchestrator.push_stuck").length, 1);
+    assert.match(w.reasons("orchestrator.push_stuck")[0] ?? "", /Make the remote accept the push .* or push the branch by hand/);
+    // The real question is as it was: its park, its set; nothing more is asked or posted for the push.
     assert.equal(parkedOf(w.job("1"))?.as, "needs-decision");
     assert.equal(parkSet(w.job("1")!), realSet);
-    assert.match(w.reasons("orchestrator.push_stuck")[0] ?? "", /since .*: the pre-commit hook failed .*then answer this/);
-    const pushLine = w.lines.find((line) => line.startsWith("1 question") && line.includes(`"set":"push@${stuck}"`));
-    assert.ok(pushLine, w.lines.join("\n"));
-    // A person's answer to the real question meanwhile does not release the job: the work is only here.
+    assert.equal(w.lines.filter((line) => line.startsWith("1 question")).length, 1, w.lines.join("\n"));
+    // An answer to the real question meanwhile does not release the job: the work is only here.
     assert.equal(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "Ada answered: Yes"), false);
-    w.clock.ms += 30 * 60_000;
-    await w.run();
-    // A try now would fail and ask again: none is made until that line has an answer.
-    assert.equal(w.events("orchestrator.push_stuck").length, 1, "no more tries until that line has an answer");
-    // The log, as the store reads it back: the real question, and the push line with a person's answer to it.
-    const by = { who: "scopesoup", machine: "laptop-a", agent: true };
-    const ada = { who: "Ada", machine: "laptop-a", agent: false };
-    const question = { at: new Date(T0).toISOString(), by, kind: "question", fields: { question: "Metres?", parked: "needs-decision", set: realSet } };
-    const asked = (at: string) => ({ at, by, kind: "question", fields: { question: "push", parked: "escalated", set: `push@${at}` } });
-    const answer = (at: string, toSet: string, text: string) => ({ at: new Date(w.clock.ms).toISOString(), by: ada, kind: "answer", fields: { answer: text, to: at, toSet } });
-    w.store.put(item("1", { ...held, log: [question, asked(stuck), answer(stuck, `push@${stuck}`, "Fixed the remote.")], openQuestions: [{ at: question.at, by, question: "Metres?", options: [], set: realSet }] }), "sync", new Date(w.clock.ms).toISOString());
-    w.clock.ms += 1000;
-    await w.run();
-    // Tried at once, and failing again it asks again at once, in a new line.
-    const again = w.job("1")?.unpushed?.stuck;
-    assert.ok(again && again !== stuck);
-    assert.equal(w.events("orchestrator.push_stuck").length, 2);
+    // The remote takes it: pushed at the next try, the notice gone, the claim let go (it is a wait).
     w.runner.saveFails = false;
-    w.store.put(item("1", { ...held, log: [question, asked(stuck), answer(stuck, `push@${stuck}`, "Fixed the remote."), asked(again), answer(again, `push@${again}`, "Really fixed.")], openQuestions: [{ at: question.at, by, question: "Metres?", options: [], set: realSet }] }), "sync", new Date(w.clock.ms).toISOString());
-    w.clock.ms += 1000;
+    w.clock.ms = Date.parse(w.job("1")!.unpushed!.retryAt!) + 1000;
     await w.run();
-    assert.equal(w.job("1")?.unpushed, undefined, "pushed");
-    // The answers to the push lines answer nothing the job asked: it still waits for its real question.
-    assert.equal(parkedOf(w.job("1"))?.as, "needs-decision");
-    assert.equal(parkSet(w.job("1")!), realSet);
+    assert.equal(w.job("1")?.unpushed, undefined);
+    assert.match(w.reasons("orchestrator.pushed")[0] ?? "", /The push failure the board showed is over/);
+    assert.equal(snap().jobs?.find((each) => each.subject.id === "1")?.push, undefined);
+    assert.ok(w.calls.some((call) => call.startsWith("release 1")));
   }
-  // A person drops work whose push fails: the drop waits, with the job and its claim, until the push goes through.
+  // A person drops work whose push fails: the drop waits, with the job and its claim, until the push goes through on its own.
   {
     const w = world(config(), [item("1")]);
     w.claimant = mine.id;
@@ -3133,24 +3139,11 @@ test("work only here is pushed before its claim goes (#271): a triage after a pe
     assert.ok(w.job("1"), "the drop waits");
     assert.equal(w.calls.some((call) => call.startsWith("release 1")), false);
     assert.match(w.reasons("orchestrator.push_failed")[0] ?? "", /The drop waits/);
-    // Failing for 10 minutes: a person is asked in a line of its own (the job is not parked for it), and the drop waits for the answer.
     w.clock.ms += 11 * 60_000;
     await w.run();
-    assert.equal(w.events("orchestrator.push_stuck").length, 1);
-    assert.equal(parkedOf(w.job("1")), undefined);
-    const stuck = w.job("1")!.unpushed!.stuck!;
+    assert.equal(parkedOf(w.job("1")), undefined, "not parked for it");
     w.runner.saveFails = false;
-    w.clock.ms += 60_000;
-    await w.run();
-    assert.ok(w.job("1"), "no try before an answer");
-    // An answer elsewhere on the Item is not one to the push line.
-    addAnswer(w.store, { subject: ref("1"), answer: "Pushed it by hand.", by: "Ada", at: new Date(w.clock.ms).toISOString(), question: "push" });
-    w.clock.ms += 1000;
-    await w.run();
-    assert.ok(w.job("1"), "only an answer to its line asks for the try");
-    const ada = { who: "Ada", machine: "laptop-a", agent: false };
-    w.store.put(item("1", { holder: { actor: mine, until: new Date(w.clock.ms + 100 * 60_000).toISOString() }, log: [{ at: new Date(w.clock.ms).toISOString(), by: ada, kind: "answer", fields: { answer: "Pushed it by hand.", to: stuck, toSet: `push@${stuck}` } }] }), "sync", new Date(w.clock.ms).toISOString());
-    w.clock.ms += 1000;
+    w.clock.ms = Date.parse(w.job("1")!.unpushed!.retryAt!) + 1000;
     await w.run();
     assert.equal(w.job("1"), undefined);
     assert.deepEqual(w.runner.saved.slice(-2), [`commit ${workspaceKey(ref("1"))}`, "push scopesoup/1"]);
@@ -5922,40 +5915,58 @@ test("the waiting caps: new triage stops while 2 things wait for a person, new w
   assert.deepEqual(under.runner.requests.map((request) => request.role), ["triage", "implement", "review", "implement"]);
 });
 
-test("on GitHub a stuck push asks in an escalation comment of its own, and only an answer to that comment tries again (#271)", async () => {
-  const { w, fake, deps, sync } = await questionWorld();
+test("on GitHub a failing push posts no question: nothing to answer, the board shows it, and the push is tried again on its own (#271)", async () => {
+  const { w, fake, deps } = await questionWorld();
   w.claims = true;
   w.claimant = "scopesoup@laptop-a";
   w.runner.saveFails = true;
   w.runner.end("1", "succeeded", { ...TRIAGE_OK, hidesDecision: true, decision: { question: "Round up or down?", options: ["up", "down"], recommendation: "down" } });
   await tick(deps);
-  const job = loadJobs(w.store)[ghKey("1")]!;
-  const real = parkedOf(job)?.questions ?? [];
-  assert.equal(real.length, 1);
-  assert.ok(job.unpushed?.since, "the work waits to be pushed");
+  const comments = fake.comments.get("1")!.length;
   w.clock.ms += 11 * 60_000;
-  await sync();
   await tick(deps);
-  const stuck = loadJobs(w.store)[ghKey("1")]!;
-  const asked = stuck.unpushed?.asked;
-  assert.ok(asked, "asked in a comment");
-  // A comment of its own, beside the real question, which stays what the job is parked on.
-  assert.deepEqual(fake.comments.get("1")!.map((comment) => String(comment.id)), [...real, asked]);
-  assert.match(fake.comments.get("1")![1]!.body!, /could not be pushed/);
-  assert.deepEqual(parkedOf(stuck)?.questions, real);
-  assert.deepEqual(w.calls.filter((call) => call.startsWith("answerTurn")), [], "the comment tells a person");
-  // An answer to the real question is not one to the push comment: no try, and the job is not released while its work is only here.
-  fake.reply(1, "robin", "OWNER", "A1: down");
-  await sync();
-  w.clock.ms += 1000;
+  w.clock.ms = Date.parse(loadJobs(w.store)[ghKey("1")]!.unpushed!.retryAt ?? new Date(w.clock.ms).toISOString()) + 1000;
   await tick(deps);
+  assert.equal(fake.comments.get("1")!.length, comments, "no comment for the push");
   assert.equal(w.events("orchestrator.push_stuck").length, 1);
-  assert.ok(loadJobs(w.store)[ghKey("1")]?.unpushed?.stuck);
-  // An answer to the push comment tries at once, and it goes through.
   w.runner.saveFails = false;
-  fake.reply(1, "robin", "OWNER", "A2: fixed the remote");
-  await sync();
-  w.clock.ms += 1000;
+  w.clock.ms = Date.parse(loadJobs(w.store)[ghKey("1")]!.unpushed!.retryAt!) + 1000;
   await tick(deps);
-  assert.equal(w.reasons("orchestrator.pushed").length, 1);
+  assert.equal(loadJobs(w.store)[ghKey("1")]?.unpushed, undefined);
+});
+
+test("a wait rebuilt from the log over work only this clone has is pushed before its claim goes (#271)", async () => {
+  const soup = { who: "scopesoup", machine: "laptop-a", agent: true };
+  const asked = { at: new Date(T0).toISOString(), by: soup, kind: "question", fields: { question: "Metres?", parked: "needs-decision", set: `1@${new Date(T0).toISOString()}` } };
+  const w = world(config(), [item("1", { log: [asked], openQuestions: [{ at: asked.at, by: soup, question: "Metres?", options: [] }] })]);
+  w.claims = true;
+  w.claimant = "scopesoup@laptop-a";
+  w.runner.aheadOfRemote = true;
+  w.runner.saveFails = true;
+  await w.run();
+  assert.equal(parkedOf(w.job("1"))?.as, "needs-decision");
+  assert.match(w.reasons("orchestrator.push_owed")[0] ?? "", /found only here/);
+  assert.ok(w.job("1")?.unpushed?.since, "its push was tried, and is owed");
+  w.runner.saveFails = false;
+  w.clock.ms += 1000;
+  await w.run();
+  assert.equal(w.job("1")?.unpushed, undefined);
+  assert.deepEqual(w.runner.saved.slice(-1), ["push scopesoup/1"]);
+});
+
+test("a close as done keeps a branch whose work is not on main, pushed if it can be; a close as abandoned deletes it (#271)", async () => {
+  for (const state of ["done", "abandoned"] as const) {
+    const w = world(config(), [item("1", { state })]);
+    w.claims = true;
+    w.claimant = "scopesoup@laptop-a";
+    saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { head: HEAD, at: atStep("review") }) });
+    w.runner.commitsAhead = async () => 2;
+    await w.run();
+    assert.equal(w.job("1"), undefined, state);
+    if (state === "done") {
+      assert.match(w.reasons("orchestrator.branch_kept")[0] ?? "", /^1 is done, and scopesoup\/1 holds work that is not on main, and is pushed: it is kept\.$/);
+      assert.deepEqual(w.runner.deleted, []);
+      assert.ok(w.runner.saved.includes("push scopesoup/1"));
+    } else assert.deepEqual(w.runner.deleted, ["scopesoup/1"]);
+  }
 });

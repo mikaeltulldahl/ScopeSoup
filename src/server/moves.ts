@@ -185,6 +185,8 @@ export function applyMove(jobs: Jobs, key: string, move: Move, input: MoveInput,
     jobs[key] = {
       item: job.item, workspace: job.workspace, branch: job.branch, failures: 0, fixRounds: 0, startedAt: at,
       ...(job.triaged ? { triaged: job.triaged } : {}), pick: { by, to: "triage", ...(ending ? { ending } : {}) },
+      // Work only here that waits to be pushed stays owed (#271): the triage starts on the same branch.
+      ...(job.unpushed ? { unpushed: job.unpushed } : {}),
       at: { kind: "triage", run: session ? { is: "running", session } : { is: "waiting" }, ...(recheck ? { recheck } : {}) },
     };
     return { ok: true, reason: `${by} set ${id} to triage: its triage is taken again, next; the one before and the work since are dropped (the branch stays).${ends}` };

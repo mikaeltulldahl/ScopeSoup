@@ -25,7 +25,7 @@ import type { Context, TickDeps } from "./context.ts";
 import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
-import { afterRewrite, backToImplement, dropForOther, emptyBranch, endHold, hasLocalWork, saveWork, pushAnswered, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
+import { afterRewrite, backToImplement, dropForOther, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
 import { loadOwnBlockers, withOwnBlockers } from "../store/blockers.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
@@ -33,7 +33,7 @@ import type { Store } from "../store/store.ts";
 import type { UsageCheckDecision } from "./usageCheck.ts";
 import type { Job, Jobs, PickTo, Recheck } from "./jobs.ts";
 import type { RetriageBudget } from "../core/retriage.ts";
-import { adoptStored, changedMeanwhile, dropUnreadable, loadJobs, NO_DECISIONS, takenText, WRITING_WAIT_MS, atStep, stepAt, sessionIdOf, parkedOf, mergeApproved, shouldRoundOf, writingOf, waitingOf, endSession, markMerged, awaitText, startSession, pickedFor, pickDone, endingOver, STEP_PICK, settledOf, rewritePosted, parkSet, asImplement, editParked, keepsOf, answeredInLog } from "./jobs.ts";
+import { adoptStored, changedMeanwhile, dropUnreadable, loadJobs, NO_DECISIONS, takenText, WRITING_WAIT_MS, atStep, stepAt, sessionIdOf, parkedOf, mergeApproved, shouldRoundOf, writingOf, waitingOf, endSession, markMerged, awaitText, startSession, pickedFor, pickDone, endingOver, STEP_PICK, settledOf, rewritePosted, parkSet, asImplement, editParked, keepsOf, answeredInLog, pushDue } from "./jobs.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 import { RemoteUnread } from "./worktree.ts";
 import { adoptHandbacks } from "./handback.ts";
@@ -362,6 +362,26 @@ export async function clearClosedBranches(ctx: Context, items: readonly WorkItem
   }
 }
 
+/**
+ * An Item a person closed as done whose work is not on main, where claims are shared (#271): its branch is kept, here and pushed if the
+ * push goes through, as `clearClosedBranches` keeps such a branch; why, or null when nothing is to keep. One closed as abandoned is thrown
+ * away on purpose, and its branch goes.
+ */
+async function keptDone(ctx: Context, job: Job): Promise<string | null> {
+  if (!ctx.deps.actions.claims) return null;
+  let ahead: number | undefined;
+  try {
+    ahead = await ctx.deps.runner.commitsAhead?.(job.branch);
+  } catch {
+    return null;
+  }
+  if (!ahead && !(await hasLocalWork(ctx, job))) return null;
+  const failed = await pushWork(ctx, job, `Work on ${job.item.id} so far, kept when it was closed as done`);
+  const why = `it holds work that is not on main${failed ? `, and could not be pushed (${failed}): it is only here` : ", and is pushed"}`;
+  ctx.commit("orchestrator.branch_kept", `${job.item.id} is done, and ${job.branch} ${why.replace(/^it /, "")}: it is kept.`, refKey(job.item));
+  return why;
+}
+
 /** Removes, or reports, what agents of closed Items left in Scope Soup's clone; the work under way here is left alone. */
 async function sweep(ctx: Context, subject?: string): Promise<void> {
   const { runner } = ctx.deps;
@@ -462,11 +482,10 @@ async function dropAsked(ctx: Context, jobs: Jobs, key: string, job: Job, item: 
     : `${item?.ref.id ?? key} is in Backlog (moved there on another machine): the work under way here is dropped (the branch stays), and nothing runs on it until a person moves it to To do.`;
   // The branch stays, and so does its work for whichever machine starts the Item again (#271): work only here is pushed before the job
   // goes (`saveWork`, whatever case the job is in). A push that fails keeps the job and its worktree (and this machine's claim, when it
-  // holds one); a stuck one waits for a person's answer to its own line, and the try it asks for escalates again at once if it fails.
-  const stuck = job.unpushed?.stuck !== undefined;
-  if (stuck && !pushAnswered(job, item)) return;
+  // holds one), and is tried again on its own (`pushDue`).
+  if (!pushDue(job, ctx.at)) return;
   if (await hasLocalWork(ctx, job)) {
-    if (!(await saveWork(ctx, job, `Work on ${item?.ref.id ?? key} so far, kept when it was dropped`, { ...(stuck ? { now: true as const } : {}), note: `${reason} The drop waits until the push goes through.` }))) return;
+    if (!(await saveWork(ctx, job, `Work on ${item?.ref.id ?? key} so far, kept when it was dropped`, `${reason} The drop waits until the push goes through.`))) return;
   }
   delete jobs[key];
   ctx.commit("orchestrator.job_dropped", reason, key, by !== undefined ? { by } : { backlog: true });
@@ -767,7 +786,15 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   noteBlockersChanged(ctx, seq0);
   // A new store (data/ deleted): jobs and answers come back from the items' logs (meta branch). One whose change main holds already
   // merged while nothing here knew (the merge queue pushed it before its notice was taken, then the store was lost).
-  for (const key of recoverFromLogs(ctx, items)) await mergedMeanwhile(ctx, key);
+  for (const key of recoverFromLogs(ctx, items)) {
+    await mergedMeanwhile(ctx, key);
+    // A wait rebuilt here over work only this clone has (the store was lost before its push): pushed before its claim may go (#271).
+    const rebuilt = jobs[key];
+    if (rebuilt && parkedOf(rebuilt) && !rebuilt.unpushed && (await hasLocalWork(ctx, rebuilt))) {
+      rebuilt.unpushed = {};
+      ctx.commit("orchestrator.push_owed", `${rebuilt.item.id}, rebuilt from its log, has work on ${rebuilt.branch} found only here: it is pushed before the claim goes.`, key);
+    }
+  }
   // A person handed an item back with a branch: the cycle goes on from the review (docs/PEOPLE.md).
   const handbacksWaiting = await adoptHandbacks(ctx, items, store.list<Change>("change"));
 
@@ -846,11 +873,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       }
       if (held === "changed" || !jobs[key]) continue;
     }
-    // Work that could not be pushed is pushed again before the claim may go (#271), never beside a running session. Once a person was
-    // asked about it (`escalatePush`), it is tried when that line has an answer, and a try that fails asks again at once.
-    const unpushed = job.unpushed;
-    if (unpushed && item && !over && !sessionIdOf(job) && (!unpushed.stuck || pushAnswered(job, item))) {
-      if ((await saveWork(ctx, job, `Work on ${item.ref.id} so far, kept while it waits for a person`, unpushed.stuck ? { now: true } : {})) && parkedOf(job)) {
+    // Work that could not be pushed is pushed again on its own before the claim may go (#271), never beside a running session.
+    if (job.unpushed && item && !over && !sessionIdOf(job) && pushDue(job, ctx.at)) {
+      if ((await saveWork(ctx, job, `Work on ${item.ref.id} so far, kept while it waits for a person`)) && parkedOf(job)) {
         await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
       }
     }
@@ -962,7 +987,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // work (a recheck) was under way, whose commits are not Scope Soup's to throw away.
     if (!sessionIdOf(job) && over) {
       delete jobs[key];
-      const kept = !item || stepAt(job) === "triage" ? await keptBranch(ctx, job) : null;
+      const kept = (!item || stepAt(job) === "triage" ? await keptBranch(ctx, job) : null) ?? (item?.state === "done" && !finished ? await keptDone(ctx, job) : null);
       const why = `${item ? `The item is ${item.state}; its job is closed.` : "The item is no longer in the store; its job is closed."}${kept ? ` Its branch ${job.branch} is kept: ${kept}.` : ""}`;
       ctx.commit(finished ? "orchestrator.finished" : "orchestrator.job_closed", why, key);
       const { actions } = ctx.deps;

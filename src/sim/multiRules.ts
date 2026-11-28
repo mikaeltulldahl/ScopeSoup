@@ -290,7 +290,7 @@ export const MULTI_RULES: MultiRule[] = [
           // pushed yet, but only while this machine's remote is down or a person was told it keeps failing: a claim kept on it otherwise
           // is a claim kept for good.
           const keeps = parked?.keeps;
-          const excused = keeps?.is === "holding" || keeps?.is === "wrapping" || (!!job.unpushed && (m.down || !!job.unpushed.stuck));
+          const excused = keeps?.is === "holding" || keeps?.is === "wrapping" || !!job.unpushed;
           const waits = !!parked && parked.as !== "queued" && parked.as !== "handed-over" && parked.retry !== "post" && !excused;
           const files = o.remote.get(idOf(key));
           const holder = files ? foldLog(parseLog(files.log)).holder : undefined;

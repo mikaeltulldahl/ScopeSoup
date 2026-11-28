@@ -288,6 +288,7 @@ export class SimWorld {
     return simRunner({
       store: this.store, git: this.git, now: () => this.now(), limit: () => this.configNow.settings.maxParallelSessions.value, step: () => this.step,
       failWrites: () => this.remote.down > 0,
+      refusePush: (branch) => this.refusesPush(branch),
       strict: this.shared,
       during: async () => {
         const inner = this.pendingInside;
@@ -419,7 +420,8 @@ export class SimWorld {
         for (const e of this.store.eventsAfter(seq, 100_000)) {
           if (e.kind === "orchestrator.wrap_up") this.count("hold-timeout");
           if (e.kind === "orchestrator.hold_ended" && (e.data as { wrapped?: boolean }).wrapped === false) this.count("wrap-up-fallback");
-          if (e.kind === "orchestrator.push_failed" || e.kind === "orchestrator.push_stuck") this.count("push-failed");
+          if (e.kind === "orchestrator.push_failed") this.count("push-failed");
+          if (e.kind === "orchestrator.push_stuck") this.count("push-shown");
         }
         if (this.remote.down > 0) this.remote.down--;
         return;
@@ -623,6 +625,29 @@ export class SimWorld {
 
   private skip(): void {
     this.ledger.skipped++;
+  }
+
+  /** When the remote's hook first refused each Item's push (`refusesPush`). */
+  private refusedFrom = new Map<string, number>();
+
+  /**
+   * The remote's hook refuses the pushes of every fourth Item (2, 6, ...) for 45 minutes from the first one it refuses, with the remote up
+   * (#271): Scope Soup keeps the claim and tries again, the board shows it after the patience, and once the hook takes it, it is pushed.
+   */
+  refusesPush(branch: string): boolean {
+    const n = Number(branch.split("-").pop());
+    if (!Number.isInteger(n) || n % 4 !== 2) return false;
+    const from = this.refusedFrom.get(branch) ?? this.ms;
+    if (!this.refusedFrom.has(branch)) {
+      this.refusedFrom.set(branch, from);
+      this.count("push-refused");
+    }
+    return this.ms - from < 45 * 60_000;
+  }
+
+  /** The branches whose pushes the remote's hook refuses now (`refusesPush`), without starting a refusal. */
+  refusingNow(): string[] {
+    return [...this.refusedFrom].filter(([, from]) => this.ms - from < 45 * 60_000).map(([branch]) => branch);
   }
 
   /** Same store; a new runner with no live process, a new server, every switch paused (G1). */

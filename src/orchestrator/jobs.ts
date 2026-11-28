@@ -251,14 +251,12 @@ export type Keeps =
 
 /**
  * Work only this machine has, waiting to be pushed before the claim goes (#271): of a wait, or of a job a person dropped, whatever case
- * it is in. `since` the first push that failed; `stuck` when pushes kept failing and a person was asked, in a line of its own in the
- * Item's log (`escalatePush`), whose answer is what tries again.
+ * it is in. `since` the first push that failed, `lastError` what the last one said, `retryAt` when the next is tried (`pushDue`).
  */
 export interface Unpushed {
   since?: string;
-  stuck?: string;
-  /** Where questions are comments (GitHub): the comment that asks about the stuck push, whose answer tries again. */
-  asked?: string;
+  lastError?: string;
+  retryAt?: string;
 }
 
 /** What the parked job keeps here, if anything. */
@@ -1032,13 +1030,33 @@ export function releaseJob(store: Store, item: Ref, actor: string, at: string, r
 /** What a fresh implementor is told of the work a wrapped-up one left (#5, #271), before its summary. */
 export const WRAPPED_UP = "The implementor before you stopped to ask a person a question and wrapped up when no answer came in time; the answer is in your prompt. Where it stopped, in its own words:";
 
+/**
+ * Pushes that fail are tried again on their own (#271): at every tick for `PUSH_EVERY_TICK_MS`, then every `PUSH_BACKOFF_MS`, without
+ * end, while the claim and the worktree stay. After `PUSH_PATIENCE_MS` the board shows the failure as a person's turn (`pushNotice`).
+ */
+export const PUSH_PATIENCE_MS = 10 * 60_000;
+export const PUSH_EVERY_TICK_MS = 3 * 60_000;
+export const PUSH_BACKOFF_MS = 10 * 60_000;
+
+/** Whether the job's push is due now: never failed, failing for less than `PUSH_EVERY_TICK_MS`, or its next try's time has come. */
+export function pushDue(job: Job, at: string): boolean {
+  const retryAt = job.unpushed?.retryAt;
+  return retryAt === undefined || Date.parse(at) >= Date.parse(retryAt);
+}
+
+/** What the board shows while the job's push has failed for `PUSH_PATIENCE_MS`: since when, and the last error. Derived, not stored. */
+export function pushNotice(job: Job, at: string): { since: string; error: string } | undefined {
+  const unpushed = job.unpushed;
+  if (!unpushed?.since || Date.parse(at) - Date.parse(unpushed.since) < PUSH_PATIENCE_MS) return undefined;
+  return { since: unpushed.since, error: unpushed.lastError ?? "" };
+}
+
 /** `releaseJob` on a map of jobs the caller saves (the tick's). Returns the parked state it was released from, or null when there was none. */
 export function releaseIn(jobs: Jobs, key: string, actor: string, startOver = false): JobParked | null {
   const job = jobs[key];
   const was = parkedOf(job);
   if (!job || !was) return null;
-  // The wrap-up runs: it finishes and the work is pushed first; the answer, in the log, then goes to whoever wins the claim (#271).
-  // The work is only here: it is pushed first, and the answer, in the log, goes on then (#271).
+  // The wrap-up runs, or the work is only here: that finishes, or the work is pushed, first; the answer, in the log, goes on then (#271).
   if (was.keeps?.is === "wrapping" || job.unpushed) return null;
   if (was.retry === "hand-over") {
     // The work is done and reviewed: keep it, and let the next tick repeat only the hand-over.

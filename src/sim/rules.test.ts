@@ -443,12 +443,14 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("H6", wrapping, obs({ action: tick, at: "2026-11-18T10:06:00.000Z", items: [item("A-1", ask, { job: held({ until, wrapUp: "s9" }) })] })) ?? "", /wrap-up s9 was over before the tick/);
     const live = [{ id: "s9", role: "implement" as const }];
     assert.equal(fires("H6", obs({ items: [item("A-1", ask, { job: held({ until, wrapUp: "s9" }), live })] }), obs({ action: tick, items: [item("A-1", ask, { job: held({ until, wrapUp: "s9" }), live })] })), null, "it runs");
-    // Work not pushed with the remote up, tick after tick, and nobody told; a stuck one (a person told), or the remote down, is fine.
-    const unpushed = (stuck?: string) => job("A-1", { unpushed: { since: AT, ...(stuck ? { stuck } : {}) }, at: { kind: "parked", step: "implement", parked: { as: "needs-decision", reason: "Metres?", at: AT, byStep: true } } });
-    const ticks = (j: Job, down = false) => Array.from({ length: 5 }, () => obs({ action: tick, remote: { refusedRewrites: 0, down, items: 0, retries: 0 }, items: [item("A-1", ask, { job: j })] }));
-    assert.match(fires("H6", ...ticks(unpushed())) ?? "", /not pushed after 4 ticks with the remote up/);
-    assert.equal(fires("H6", ...ticks(unpushed(AT))), null);
-    assert.equal(fires("H6", ...ticks(unpushed(), true)), null);
+    // Work only here that could be pushed (the remote up, no hook refusing it), tick after tick past its try: it fails; with the remote
+    // down, or the hook refusing the push, it is fine; so is a try not due yet.
+    const unpushed = (retryAt?: string) => job("A-1", { unpushed: { since: AT, lastError: "refused", ...(retryAt ? { retryAt } : {}) }, at: { kind: "parked", step: "implement", parked: { as: "needs-decision", reason: "Metres?", at: AT, byStep: true } } });
+    const ticks = (j: Job, remote: { down?: boolean; refusing?: string[] } = {}) => Array.from({ length: 5 }, () => obs({ action: tick, at: AT, remote: { refusedRewrites: 0, down: remote.down ?? false, items: 0, retries: 0, refusing: remote.refusing ?? [] }, items: [item("A-1", ask, { job: j })] }));
+    assert.match(fires("H6", ...ticks(unpushed())) ?? "", /could be pushed since .* still not/);
+    assert.equal(fires("H6", ...ticks(unpushed(), { down: true })), null);
+    assert.equal(fires("H6", ...ticks(unpushed(), { refusing: ["scopesoup/A-1"] })), null);
+    assert.equal(fires("H6", ...ticks(unpushed("2026-11-18T11:00:00.000Z"))), null, "the next try is not due");
   });
   it("I1", "a branch of Scope Soup's belongs to no Item", () => {
     const g = new FakeGit();

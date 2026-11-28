@@ -198,7 +198,8 @@ export function fairRound(world: SimWorld, round: number): Action[] {
     if (round === 0) out.push({ kind: "lane", item: id, to: "todo" });
     if (world.liveFor(id)) out.push({ kind: "end", item: id, v: round * 31 + Number(id.slice(2)) });
     if (parkedOf(job)?.as === "handed-over") out.push({ kind: "person-merge", item: id });
-    else if (parkedOf(job) || (item.openQuestions ?? []).length > 0) out.push({ kind: "answer", item: id, v: round });
+    // An answer given already waits in the log while the work is pushed (#271): the person does not answer it again.
+    else if ((parkedOf(job) && !(job?.unpushed && (item.openQuestions ?? []).length === 0)) || (item.openQuestions ?? []).length > 0) out.push({ kind: "answer", item: id, v: round });
     if (world.queue.waiting.has(`metaBranch:work:${id}`)) out.push({ kind: "queue", item: id, merge: true });
   }
   out.push({ kind: "sync" }, { kind: "tick" }, { kind: "clock", ms: round % 3 === 2 ? 31 * 60_000 : 1000 }, { kind: "tick" });

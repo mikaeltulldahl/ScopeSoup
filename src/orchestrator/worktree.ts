@@ -1,6 +1,6 @@
 // Git worktrees for sessions. Scope Soup makes and removes them itself; the agent never does.
 
-import { existsSync, mkdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Git } from "./process.ts";
 
@@ -93,8 +93,16 @@ export async function remoteBranch(git: Git, repoPath: string, remote: string, b
  * Aborts a merge left in progress in the checkout at `path` (a crash between a conflicting merge and its abort leaves `MERGE_HEAD` and the
  * conflict markers): nothing commits or pushes those markers. True when there was one.
  */
-export async function abortMerge(git: Git, path: string): Promise<boolean> {
+export async function abortMerge(git: Git, path: string, patch?: string): Promise<boolean> {
   if ((await git(["rev-parse", "--quiet", "--verify", "MERGE_HEAD"], path)).code !== 0) return false;
+  // What was resolved so far, conflict markers and all, is kept in the worktree's patch first (`patch`), so the abort loses nothing.
+  if (patch !== undefined) {
+    const diff = await git(["diff", "HEAD"], path);
+    if (diff.code === 0 && diff.stdout.trim() !== "") {
+      mkdirSync(dirname(patch), { recursive: true });
+      writeFileSync(patch, diff.stdout);
+    }
+  }
   const aborted = await git(["merge", "--abort"], path);
   if (aborted.code !== 0) throw new Error(`git merge --abort failed in ${path}: ${aborted.stderr.trim()}`);
   return true;
@@ -144,6 +152,7 @@ export async function catchUpDetached(git: Git, repoPath: string, remote: string
     return null;
   }
   // Checked out in a worktree Scope Soup does not hold for it: moving the branch under that checkout would leave it behind. Refused.
+  await git(["worktree", "prune"], repoPath);
   const trees = await git(["worktree", "list", "--porcelain"], repoPath);
   if (trees.stdout.split("\n").some((line) => line.trim() === `branch ${local}`)) throw new Error(`${branch} is checked out in another worktree of ${repoPath}, so it is not moved to merge ${remote}'s ${branch}.`);
   // What a crash left at the scratch path goes first: a worktree there, or git's record of one.
@@ -177,10 +186,10 @@ export const COMMIT_FILE_MAX = 5 * 1024 * 1024;
  * untracked files git does not ignore unless they look like secrets or are larger than `COMMIT_FILE_MAX` (those stay in the worktree,
  * uncommitted). The new head, or null when there was nothing to commit. Throws when it is on another branch or the commit fails.
  */
-export async function commitAll(git: Git, path: string, branch: string, message: string, env?: Record<string, string>): Promise<string | null> {
+export async function commitAll(git: Git, path: string, branch: string, message: string, env?: Record<string, string>, patch?: string): Promise<string | null> {
   const on = await git(["symbolic-ref", "--quiet", "--short", "HEAD"], path);
   if (on.code !== 0 || on.stdout.trim() !== branch) throw new Error(`${path} is not on ${branch}, so its work is not committed there.`);
-  await abortMerge(git, path);
+  await abortMerge(git, path, patch);
   const tracked = await git(["add", "--update"], path);
   if (tracked.code !== 0) throw new Error(`git add --update failed in ${path}: ${tracked.stderr.trim()}`);
   const untracked = await committableUntracked(git, path);

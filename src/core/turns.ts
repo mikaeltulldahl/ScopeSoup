@@ -390,6 +390,10 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
   if (item.state === "waiting" && (lane === "todo" || lane === "blocked") && !(session && isLive(session))) return { actor: "nobody", tone: "blocked", reason: `waiting on the host (status "${item.hostState}")` };
   if (item.holder && !item.holder.actor.bot) return heldTurn(item, ctx);
   if (session && isLive(session)) return lane === "in-progress" ? progressTurn(situation, ctx) : sessionTurn(session, ctx);
+  // Its work could not be pushed for a while (#271): anyone who can fix the remote, or push by hand. What it waits for besides (its
+  // questions) stays on the Item page as it is.
+  const push = ctx.index.jobByWork.get(key)?.push;
+  if (push) return { actor: "anyone", tone: "yours", since: push.since, waits: "a push that fails", reason: `Its work could not be pushed since ${push.since}: ${push.error} Make the remote accept the push, or push the branch by hand; Scope Soup tries again every few minutes and goes on once it is through.` };
   const parked = ctx.index.parkedByWork.get(key);
   // An item split into sub-items is an umbrella: a "too large, split it" verdict is spent.
   if (parked?.as === "not-ready" && (lane === "todo" || lane === "backlog") && item.state === "todo") {

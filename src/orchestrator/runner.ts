@@ -652,7 +652,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       const path = config.workspaces.kind === "pool" ? (holding?.held ? poolRepoPath(config, holding.clone) : null) : slotPathFor(store, config, workspace);
       // Holding no worktree or clone (freed when it was parked): what it had uncommitted is in its patch, not here.
       if (!path) return null;
-      return commitAll(git, path, branch, message, identityEnv(scopeSoupIdentity(branch, config.machineName)));
+      return commitAll(git, path, branch, message, identityEnv(scopeSoupIdentity(branch, config.machineName)), wipPatchPath(config.streamsDir, workspace));
     },
 
     async unpushed(branch, workspace) {
@@ -693,9 +693,16 @@ export function createRunner(deps: RunnerDeps): Runner {
       // The closed Items' pushed branches are fetched where they are judged, in one fetch per clone: a head that was never fetched here
       // cannot be told apart from lost work. One that still is not known is kept.
       const wanted = closed.map((each) => each.branch).filter((branch) => pushed?.has(branch));
+      // In batches of 100 refspecs, each on its own: one that fails leaves its branches unknown (kept), not the others.
       for (const repo of repos) {
         const refspecs = wanted.filter((branch) => repo === repos[0] || local.find((each) => each.repo === repo)?.branches.has(branch)).map((branch) => `+refs/heads/${branch}:refs/remotes/${config.remote}/${branch}`);
-        if (refspecs.length > 0) await git(["fetch", "--quiet", config.remote, ...refspecs], repo);
+        for (let start = 0; start < refspecs.length; start += 100) {
+          try {
+            await git(["fetch", "--quiet", config.remote, ...refspecs.slice(start, start + 100)], repo);
+          } catch {
+            // Kept: their heads stay unknown here.
+          }
+        }
       }
       for (const { branch, done } of closed) {
         try {
@@ -735,16 +742,16 @@ export function createRunner(deps: RunnerDeps): Runner {
     async pushBranch(branch, workspace) {
       const config = deps.config();
       const repo = config.workspaces.kind === "pool" ? cloneRepoForBranch(store, config, branch) : config.repoPath;
-      const held = workspace === undefined ? null : config.workspaces.kind === "pool" ? (loadHoldings(store)[workspace]?.held ? repo : null) : slotPathFor(store, config, workspace);
-      // A pool clone may have it checked out while no Item holds the clone.
-      const path = held ?? ((await git(["symbolic-ref", "--quiet", "--short", "HEAD"], repo)).stdout.trim() === branch ? repo : null);
-      const checkout = path !== null && existsSync(path) ? path : null;
       try {
         await pushBranch(git, repo, config.remote, branch);
         return;
       } catch (error) {
         // Another machine pushed meanwhile: its work is merged in first, never forced over. Any other failure is what it is.
         if (!(error instanceof PushBehind)) throw error;
+        const held = workspace === undefined ? null : config.workspaces.kind === "pool" ? (loadHoldings(store)[workspace]?.held ? repo : null) : slotPathFor(store, config, workspace);
+        // A pool clone may have it checked out while no Item holds the clone.
+        const path = held ?? ((await git(["symbolic-ref", "--quiet", "--short", "HEAD"], repo)).stdout.trim() === branch ? repo : null);
+        const checkout = path !== null && existsSync(path) ? path : null;
         const env = identityEnv(scopeSoupIdentity(branch, config.machineName));
         // With no checkout of it (its worktree was freed), in a worktree of its own under Scope Soup's streams folder.
         const note = checkout !== null
