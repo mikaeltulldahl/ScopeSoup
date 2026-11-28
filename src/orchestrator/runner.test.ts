@@ -799,7 +799,7 @@ test("in a pool, work only in a clone that no holding names (the store was lost)
   assert.equal(await w.runner.unpushed!(branch), false, "pushed: nothing only here");
 });
 
-test("a push behind another machine's: PushBehind, then merged in (a checkout of it, or a scratch worktree) and pushed; a conflict is a MergeConflict; a checkout elsewhere is refused (#271)", async () => {
+test("a push behind another machine's: PushBehind, then merged in a scratch worktree and pushed, never in the person's checkout; a conflict is a MergeConflict; a checkout elsewhere is refused (#271)", async () => {
   const w = world("success");
   const repo = join(w.dir, "repo");
   const g = (cwd: string, ...args: string[]) => execFileSyncRetrying("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", ...args], { cwd, stdio: "pipe", encoding: "utf8" }).toString().trim();
@@ -827,7 +827,10 @@ test("a push behind another machine's: PushBehind, then merged in (a checkout of
   // A real refused push is a PushBehind.
   await behind("scopesoup/1", "a.txt", "b.txt");
   await assert.rejects(pushBranch(realGit, repo, "origin", "scopesoup/1"), PushBehind);
-  // With the branch checked out here: merged in that checkout, and pushed.
+  // Checked out in the project's own checkout (worktree mode, the person's): never merged into there.
+  await assert.rejects(w.runner.pushBranch!("scopesoup/1"), CheckedOutElsewhere);
+  // Not checked out: merged in a scratch worktree, and pushed.
+  g(repo, "checkout", "-q", "main");
   await w.runner.pushBranch!("scopesoup/1");
   assert.equal(g(remote, "rev-parse", "refs/heads/scopesoup/1"), g(repo, "rev-parse", "scopesoup/1"));
   assert.equal(g(repo, "rev-list", "--parents", "-n", "1", "scopesoup/1").split(" ").length, 3, "a merge commit");

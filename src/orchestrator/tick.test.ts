@@ -29,6 +29,7 @@ import { buildItemPage } from "../core/item-page.ts";
 import { addAnswer } from "../store/answers.ts";
 import { CommitRefused, MergeConflict, RemoteUnread } from "./worktree.ts";
 import { readOwedPushes, writeOwedPushes } from "./owedPushes.ts";
+import { pushAdvice } from "../core/turns.ts";
 import { asksAboutDuplicate, conflictPair, duplicateQuestion, heldUntil, itemTextHash, reusableAnswer, wentOnWithBoth } from "../core/answerReuse.ts";
 import { dryActions } from "./ports.ts";
 import type { Actions, AgentRunner, ClaimResult, SessionRequest } from "./ports.ts";
@@ -6078,6 +6079,9 @@ test("a push into another machine's branch that conflicts keeps the branch here 
     assert.match(w.reasons("orchestrator.branch_kept")[0] ?? "", /cannot be merged with what that machine pushed .*conflicts.*: it is kept here/);
     assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /went on with 1/);
     assert.deepEqual(w.runner.deleted, [], "the branch stays here");
+    // Owed too, so the board's notice tells a person to merge by hand.
+    assert.deepEqual(readOwedPushes(w.store).map((each) => each.branch), ["scopesoup/1"]);
+    assert.match(pushAdvice(readOwedPushes(w.store)[0]!.error, "scopesoup/1"), /^Merge the remote's scopesoup\/1 into it by hand/);
   }
   {
     // A job waiting at its step, owing a push, wins the claim, and the read-back shows another machine's questions: out of date. It pushes

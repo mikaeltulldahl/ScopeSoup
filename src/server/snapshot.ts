@@ -38,7 +38,9 @@ export function loadSnapshot(store: Store, now: string): Snapshot {
     ...(proposedRewrites.length > 0 ? { proposedRewrites } : {}),
     ...(idle ? { idle } : {}),
     ...(() => {
-      const owed = readOwedPushes(store).map(({ item, branch, error, since }) => ({ id: item.split(":").pop() ?? item, branch, error, since }));
+      // Not while a job here owns the branch: that job pushes it, and the entry waits.
+      const jobs = loadJobs(store);
+      const owed = readOwedPushes(store).filter((each) => !jobs[each.item]).map(({ item, branch, error, since }) => ({ id: item.split(":").pop() ?? item, branch, error, since }));
       return owed.length > 0 ? { owedPushes: owed } : {};
     })(),
     ...(queue ? { queue } : {}),

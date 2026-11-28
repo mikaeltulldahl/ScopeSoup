@@ -1106,16 +1106,22 @@ export const RULES: Rule[] = [
         if (!parkedOf(i.job) || !answeredInLog(i.job!, i.item)) delete answered[i.key];
         else if (i.key in answered && isTick(o)) answered[i.key]!++;
       }
-      // The pushes closed Items owe: tried at the pass over closed branches (every 30 minutes), so pushed once the remote takes them.
-      const owedTicks = (memo.owedTicks ??= {}) as Record<string, number>;
-      for (const branch of Object.keys(owedTicks)) if (!(o.owed ?? []).some((each) => each.branch === branch)) delete owedTicks[branch];
-      for (const each of o.owed ?? []) {
-        if (o.remote.down || (o.remote.refusing ?? []).includes(each.branch)) delete owedTicks[each.branch];
-        else if (isTick(o) && Date.parse(o.at) >= Date.parse(each.since) + 31 * 60_000) owedTicks[each.branch] = (owedTicks[each.branch] ?? 0) + 1;
+      // The pushes owed for jobs that went: one tried a tick, each every 30 minutes, so pushed once the remote takes them. Counted from
+      // when the remote last started taking the branch, and not while a job here owns the branch (it is skipped then), nor a conflict.
+      const owedFrom = (memo.owedFrom ??= {}) as Record<string, { since: string; ticks: number }>;
+      const owedNow = o.owed ?? [];
+      for (const branch of Object.keys(owedFrom)) if (!owedNow.some((each) => each.branch === branch)) delete owedFrom[branch];
+      for (const each of owedNow) {
+        const owned = o.items.some((i) => !!i.job && i.job.branch === each.branch);
+        if (owned || o.remote.down || (o.remote.refusing ?? []).includes(each.branch) || /conflicts|checked out/.test(each.error ?? "")) delete owedFrom[each.branch];
+        else {
+          owedFrom[each.branch] ??= { since: o.at, ticks: 0 };
+          if (isTick(o) && Date.parse(o.at) >= Date.parse(owedFrom[each.branch]!.since) + 31 * 60_000) owedFrom[each.branch]!.ticks++;
+        }
       }
       if (!isTick(o) || !prev) return null;
-      const stuckOwed = Object.entries(owedTicks).find(([, n]) => n > 2);
-      if (stuckOwed) return `${stuckOwed[0]} owes its push since its Item closed, and ${stuckOwed[1]} ticks after the remote would take it, it is still not pushed`;
+      const stuckOwed = Object.entries(owedFrom).find(([, n]) => n.ticks > 2 + owedNow.length);
+      if (stuckOwed) return `${stuckOwed[0]} owes its push, and ${stuckOwed[1].ticks} ticks after the remote would take it (since ${stuckOwed[1].since}) it is still not pushed`;
       const cut = new Set(restarted);
       memo.restarted = [];
       return first(o.items, (i) => {

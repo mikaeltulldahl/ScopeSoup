@@ -304,7 +304,8 @@ export async function dropForOther(ctx: Context, job: Job, why: string, data: Re
     job.unpushed ??= { owed: true };
     const failed = await saveWork(ctx, job, `Work on ${job.item.id} so far, kept when another machine went on with it`, `${why}: the job here goes, and the push is owed.`);
     if (failed?.final) ctx.commit("orchestrator.branch_kept", `${why}, and ${job.branch} here cannot be merged with what that machine pushed (${failed.text}): it is kept here.`, key, { branch: job.branch, ...data });
-    else if (failed) owePush(ctx, job, failed.text, `${why}, and its work on ${job.branch} could not be pushed`);
+    // Owed either way, so the board's notice tells a person what to do (for a conflict: merge by hand).
+    if (failed) owePush(ctx, job, failed.text, `${why}, and its work on ${job.branch} could not be pushed`);
   }
   forgetPush(ctx, key);
   store.tx(() => {

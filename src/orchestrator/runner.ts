@@ -665,9 +665,10 @@ export function createRunner(deps: RunnerDeps): Runner {
     async unpushed(branch, workspace) {
       const config = deps.config();
       const strict = deps.sharedWork?.() === true;
-      const repo = branchRepo(config, branch);
+      // With no job's workspace (an owed push), or no holding naming the branch (the store was lost, say), every clone of the pool that
+      // has it is looked at.
+      const repo = workspace === undefined && config.workspaces.kind === "pool" ? null : branchRepo(config, branch);
       if (repo === null) {
-        // No holding names the branch (the store was lost, say): any clone of the pool may still have it, with commits only there.
         for (const each of poolRepos(config)) {
           try {
             if ((await localBranches(git, each, branch)).has(branch) && (await unpushedCommits(git, each, config.mainBranch, config.remote, branch, strict))) return true;
@@ -758,8 +759,9 @@ export function createRunner(deps: RunnerDeps): Runner {
         // Another machine pushed meanwhile: its work is merged in first, never forced over. Any other failure is what it is.
         if (!(error instanceof PushBehind)) throw error;
         const held = workspace === undefined ? null : config.workspaces.kind === "pool" ? (loadHoldings(store)[workspace]?.held ? repo : null) : slotPathFor(store, config, workspace);
-        // A pool clone may have it checked out while no Item holds the clone.
-        const path = held ?? ((await git(["symbolic-ref", "--quiet", "--short", "HEAD"], repo)).stdout.trim() === branch ? repo : null);
+        // A pool clone may have it checked out while no Item holds the clone. The project's own checkout (worktree mode) is the person's:
+        // never merged into; a branch checked out there is refused (`catchUpDetached`).
+        const path = held ?? (config.workspaces.kind === "pool" && (await git(["symbolic-ref", "--quiet", "--short", "HEAD"], repo)).stdout.trim() === branch ? repo : null);
         const checkout = path !== null && existsSync(path) ? path : null;
         const env = identityEnv(scopeSoupIdentity(branch, config.machineName));
         // With no checkout of it (its worktree was freed), in a worktree of its own under Scope Soup's streams folder.

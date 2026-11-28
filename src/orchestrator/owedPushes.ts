@@ -1,6 +1,6 @@
-// Pushes a closed Item's branch still owes on this machine (#271): a close as done, or a branch kept at close, tried to push what was
-// only here once and failed. The job is gone (a closed Item keeps no job, claim or worktree); the branch stays here, on this list, until
-// the pass over closed Items' branches (`clearClosedBranches`) pushes it. The board shows each as a notice for the project.
+// Pushes a branch still owes on this machine (#271): a job went (its Item closed, or another machine went on with it) after one try to
+// push what was only here failed. The job is gone; the branch stays here, on this list, until `retryOwedPushes` pushes it, finds nothing
+// only here any more, or its Item is set abandoned. The board shows each as a notice for the project, except while a job here owns it.
 
 import type { Store } from "../store/store.ts";
 
