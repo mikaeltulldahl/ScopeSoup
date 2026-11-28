@@ -7,7 +7,7 @@ import { REQUEST_TTL_MS, readRequests } from "../hosts/metaBranch/requests.ts";
 import type { RecordedAnswer, ScopeSoupEvent, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
-import { parkedOf, parkSet } from "../orchestrator/jobs.ts";
+import { answeredInLog, parkedOf } from "../orchestrator/jobs.ts";
 import type { SessionRequest } from "../orchestrator/ports.ts";
 import type { MetaFiles } from "./metaHost.ts";
 import type { Ledger } from "./world.ts";
@@ -290,19 +290,22 @@ export const MULTI_RULES: MultiRule[] = [
           // pushed yet, but only while this machine's remote is down or a person was told it keeps failing: a claim kept on it otherwise
           // is a claim kept for good.
           const keeps = parked?.keeps;
-          const excused = keeps?.is === "holding" || keeps?.is === "wrapping" || (keeps?.is === "unpushed" && (m.down || !!keeps.stuck));
+          const excused = keeps?.is === "holding" || keeps?.is === "wrapping" || (!!job.unpushed && (m.down || !!job.unpushed.stuck));
           const waits = !!parked && parked.as !== "queued" && parked.as !== "handed-over" && parked.retry !== "post" && !excused;
           const files = o.remote.get(idOf(key));
-          const picture = files ? foldLog(parseLog(files.log)) : undefined;
-          const holder = picture?.holder;
+          const holder = files ? foldLog(parseLog(files.log)).holder : undefined;
           const holds = !!holder && holder.by.agent === true && holder.by.machine === m.name && !!holder.until && Date.parse(holder.until) > m.now;
-          // A person answered the park already (on this board, while its questions could not be posted): it goes on here once it reads
-          // the answer back, and keeps the claim till then.
-          const set = job ? parkSet(job) : "";
-          const asked = (picture?.lines ?? []).filter((line) => line.kind === "question" && line.data.set === set).map((line) => Date.parse(line.at));
-          const answered = !!parked && (picture?.lines ?? []).some((line) => line.kind === "answer" && !line.by.agent && (line.data.toSet === set || (typeof line.data.to === "string" && asked.includes(Date.parse(line.data.to)))));
-          if (!waits || !holds || answered || m.down || m.live.includes(key)) {
+          if (!waits || !holds || m.down || m.live.includes(key)) {
             delete seen[id];
+            delete seen[`${id}|answered`];
+            continue;
+          }
+          // Every question of its park answered in the log already (on this board, while its questions could not be posted): it keeps the
+          // claim to go on here, as `answeredInLog` says, but goes on (starts, or lets go) within a few ticks online.
+          const item = m.items.find((each) => refKey(each.ref) === key);
+          if (item && answeredInLog(job, item)) {
+            seen[`${id}|answered`] ??= m.onlineTicks;
+            if (m.onlineTicks > seen[`${id}|answered`]! + 3) return `${idOf(key)}'s park on ${m.name} has every answer in the log, and it still holds a claim on it without going on, ${m.onlineTicks - seen[`${id}|answered`]!} ticks later`;
             continue;
           }
           seen[id] ??= m.onlineTicks;

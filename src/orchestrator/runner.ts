@@ -25,7 +25,7 @@ import type { AgentProvider, EventReader, Launch } from "./agent.ts";
 import { providerFor } from "./providers/index.ts";
 import { loadRole, renderTemplate } from "./roles.ts";
 import { restoreWip, wipPatchPath } from "./wip.ts";
-import { baseRef, changedPaths, changeStat, commitAll, commitsAhead, commitsTouching, deleteBranch, deleteRemoteBranch, catchUpBranch, catchUpDetached, fetchMain, followRemoteMain, hasUncommitted, isAncestor, localBranches, pushBranch, pushedBranches, RemoteUnread, squashedOnMain, unpushedCommits } from "./worktree.ts";
+import { baseRef, changedPaths, changeStat, commitAll, commitsAhead, commitsTouching, deleteBranch, deleteRemoteBranch, catchUpBranch, catchUpDetached, fetchMain, followRemoteMain, hasUncommitted, isAncestor, localBranches, pushBranch, PushBehind, pushedBranches, RemoteUnread, squashedOnMain, unpushedCommits } from "./worktree.ts";
 import type { RunCheck } from "./checkRunner.ts";
 import { createSetupRunner, ensureSetup, setupPromptLine } from "./setup.ts";
 import { prepareSlot, releaseSlot, slotPathFor } from "./slots.ts";
@@ -449,12 +449,11 @@ export function createRunner(deps: RunnerDeps): Runner {
       mkdirSync(config.streamsDir, { recursive: true });
     } catch (error) {
       // Not known whether another machine pushed the work: nothing starts, and the tick tries again (#271).
-      // The session record shown since the claim goes (it never ran: no failure, no orphan for a later run to find), and so do the units
-      // the caller took for it.
+      // The session record shown since the claim goes (it never ran: no failure, no orphan for a later run to find); the caller, which
+      // took the units, gives them back.
       if (error instanceof RemoteUnread) {
         provisional.delete(refKey(request.subject));
         store.remove({ host: SESSION_HOST, kind: "session", id }, ACTOR, iso(now()));
-        void deps.resources?.give(refKey(request.subject));
         throw error;
       }
       const message = error instanceof Error ? error.message : String(error);
@@ -658,10 +657,20 @@ export function createRunner(deps: RunnerDeps): Runner {
 
     async unpushed(branch, workspace) {
       const config = deps.config();
+      const strict = deps.sharedWork?.() === true;
       const repo = branchRepo(config, branch);
-      // No clone of the pool has the branch: nothing of it is here.
-      if (repo === null) return false;
-      if (await unpushedCommits(git, repo, config.mainBranch, config.remote, branch, deps.sharedWork?.() === true)) return true;
+      if (repo === null) {
+        // No holding names the branch (the store was lost, say): any clone of the pool may still have it, with commits only there.
+        for (const each of poolRepos(config)) {
+          try {
+            if ((await localBranches(git, each, branch)).has(branch) && (await unpushedCommits(git, each, config.mainBranch, config.remote, branch, strict))) return true;
+          } catch {
+            return true;
+          }
+        }
+        return false;
+      }
+      if (await unpushedCommits(git, repo, config.mainBranch, config.remote, branch, strict)) return true;
       const path = workspace === undefined ? null : config.workspaces.kind === "pool" ? (loadHoldings(store)[workspace]?.held ? repo : null) : slotPathFor(store, config, workspace);
       return path !== null && existsSync(path) && (await hasUncommitted(git, path));
     },
@@ -681,33 +690,44 @@ export function createRunner(deps: RunnerDeps): Runner {
         unread = error instanceof Error ? error.message : String(error);
       }
       const local = await Promise.all(repos.map(async (repo) => ({ repo, branches: await localBranches(git, repo, BRANCH_PREFIX) })));
+      // The closed Items' pushed branches are fetched where they are judged, in one fetch per clone: a head that was never fetched here
+      // cannot be told apart from lost work. One that still is not known is kept.
+      const wanted = closed.map((each) => each.branch).filter((branch) => pushed?.has(branch));
+      for (const repo of repos) {
+        const refspecs = wanted.filter((branch) => repo === repos[0] || local.find((each) => each.repo === repo)?.branches.has(branch)).map((branch) => `+refs/heads/${branch}:refs/remotes/${config.remote}/${branch}`);
+        if (refspecs.length > 0) await git(["fetch", "--quiet", config.remote, ...refspecs], repo);
+      }
       for (const { branch, done } of closed) {
-        const here = local.filter((each) => each.branches.has(branch));
-        const there = pushed?.get(branch);
-        if (here.length === 0 && there === undefined) continue;
-        // Not known what the remote has: a local branch is left for a later look.
-        if (here.length > 0 && pushed === null) continue;
-        let loses = false;
-        for (const { repo, branches } of here) {
-          const head = branches.get(branch)!;
-          const main = await baseRef(git, repo, config.mainBranch, config.remote);
-          const safe = (await isAncestor(git, repo, head, main)) === true || (there !== undefined && (await isAncestor(git, repo, head, there)) === true);
-          if (!safe) loses = true;
-        }
-        // A done Item's pushed work not on main (a person closed it by hand): it stays where it can be found.
-        if (!loses && done && there !== undefined) {
-          const repo = here[0]?.repo ?? repos[0]!;
-          const main = await baseRef(git, repo, config.mainBranch, config.remote);
-          if ((await isAncestor(git, repo, there, main)) !== true) loses = true;
-        }
-        if (loses) {
+        try {
+          const here = local.filter((each) => each.branches.has(branch));
+          const there = pushed?.get(branch);
+          if (here.length === 0 && there === undefined) continue;
+          // Not known what the remote has: a local branch is left for a later look.
+          if (here.length > 0 && pushed === null) continue;
+          // Safe when known to be on main or on what is pushed; not known (an object never fetched) is not safe.
+          let safe = true;
+          for (const { repo, branches } of here) {
+            const head = branches.get(branch)!;
+            const main = await baseRef(git, repo, config.mainBranch, config.remote);
+            if ((await isAncestor(git, repo, head, main)) !== true && (there === undefined || (await isAncestor(git, repo, head, there)) !== true)) safe = false;
+          }
+          // A done Item's pushed work not on main (a person closed it by hand): it stays where it can be found.
+          if (safe && done && there !== undefined) {
+            const repo = here[0]?.repo ?? repos[0]!;
+            if ((await isAncestor(git, repo, there, await baseRef(git, repo, config.mainBranch, config.remote))) !== true) safe = false;
+          }
+          if (!safe) {
+            kept.push(branch);
+            continue;
+          }
+          if (config.workspaces.kind === "pool") await deleteBranchInPool(poolDeps(config), branch);
+          else if (here.length > 0) await deleteBranch(git, config.repoPath, branch);
+          // With a lease on the head that was judged: one another machine pushed since is not deleted.
+          if (there !== undefined) await deleteRemoteBranch(git, repos[0]!, config.remote, branch, true, there);
+          deleted.push(branch);
+        } catch {
           kept.push(branch);
-          continue;
         }
-        if (config.workspaces.kind === "pool") await deleteBranchInPool(poolDeps(config), branch);
-        else if (here.length > 0) await deleteBranch(git, config.repoPath, branch);
-        if (there !== undefined) await deleteRemoteBranch(git, repos[0]!, config.remote, branch, true);
-        deleted.push(branch);
       }
       return { deleted, kept, ...(unread ? { unread } : {}) };
     },
@@ -715,20 +735,22 @@ export function createRunner(deps: RunnerDeps): Runner {
     async pushBranch(branch, workspace) {
       const config = deps.config();
       const repo = config.workspaces.kind === "pool" ? cloneRepoForBranch(store, config, branch) : config.repoPath;
+      const held = workspace === undefined ? null : config.workspaces.kind === "pool" ? (loadHoldings(store)[workspace]?.held ? repo : null) : slotPathFor(store, config, workspace);
+      // A pool clone may have it checked out while no Item holds the clone.
+      const path = held ?? ((await git(["symbolic-ref", "--quiet", "--short", "HEAD"], repo)).stdout.trim() === branch ? repo : null);
+      const checkout = path !== null && existsSync(path) ? path : null;
       try {
         await pushBranch(git, repo, config.remote, branch);
         return;
       } catch (error) {
-        // Another machine pushed meanwhile: its work is merged in first, in the job's checkout, never forced over.
-        const held = workspace === undefined ? null : config.workspaces.kind === "pool" ? (loadHoldings(store)[workspace]?.held ? repo : null) : slotPathFor(store, config, workspace);
-        // A pool clone may have it checked out while no Item holds the clone.
-        const path = held ?? ((await git(["symbolic-ref", "--quiet", "--short", "HEAD"], repo)).stdout.trim() === branch ? repo : null);
+        // Another machine pushed meanwhile: its work is merged in first, never forced over. Any other failure is what it is.
+        if (!(error instanceof PushBehind)) throw error;
         const env = identityEnv(scopeSoupIdentity(branch, config.machineName));
         // With no checkout of it (its worktree was freed), in a worktree of its own under Scope Soup's streams folder.
-        const note = path !== null && existsSync(path)
-          ? await catchUpBranch(git, path, config.remote, branch, env, true)
+        const note = checkout !== null
+          ? await catchUpBranch(git, checkout, config.remote, branch, env, true)
           : await catchUpDetached(git, repo, config.remote, branch, join(config.streamsDir, `merge-${branch.replace(/[^A-Za-z0-9._-]/g, "-")}`), env);
-        if (note) throw new Error(`${error instanceof Error ? error.message : String(error)}. ${note}`);
+        if (note) throw new Error(`${error.message}. ${note}`);
       }
       await pushBranch(git, repo, config.remote, branch);
     },

@@ -162,3 +162,37 @@ test("a branch with no checkout catches up in a worktree of its own; Item branch
   git(b, "remote", "set-url", "origin", join(remote, "..", "gone.git"));
   await assert.rejects(pushedBranches(realGit, b, "origin", "scopesoup/"), RemoteUnread);
 });
+
+test("what a crash leaves does not stick: a scratch worktree is cleared first, a merge in progress is aborted before a commit; a delete holds a lease", async () => {
+  const { a, b, remote } = machines();
+  const branch = "scopesoup/7";
+  git(a, "checkout", "-q", "-b", branch);
+  writeFileSync(join(a, "one.txt"), "one\n");
+  await commitAll(realGit, a, branch, "one");
+  await pushBranch(realGit, a, "origin", branch);
+  git(b, "checkout", "-q", "-b", branch, await startOf(realGit, b, "main", "origin", branch));
+  writeFileSync(join(b, "one.txt"), "b's one\n");
+  await commitAll(realGit, b, branch, "b's one");
+  writeFileSync(join(a, "one.txt"), "a's one\n");
+  await commitAll(realGit, a, branch, "a's one");
+  await pushBranch(realGit, a, "origin", branch);
+  // A crash after a conflicting merge: MERGE_HEAD and the markers stay. The next commit aborts the merge, so no marker is committed.
+  git(b, "fetch", "-q", "origin");
+  assert.throws(() => git(b, "merge", "-q", `origin/${branch}`));
+  assert.match(git(b, "status", "--porcelain"), /^UU one\.txt/m);
+  assert.equal(await commitAll(realGit, b, branch, "after the crash"), null);
+  assert.equal(git(b, "show", `${branch}:one.txt`), "b's one");
+  // A scratch worktree a crash left at the fixed path: the next detached catch-up clears it first instead of failing for good.
+  git(b, "checkout", "-q", "main");
+  const scratch = join(remote, "..", "scratch-left");
+  git(b, "worktree", "add", "-q", "--detach", scratch, "main");
+  assert.match((await catchUpDetached(realGit, b, "origin", branch, scratch)) ?? "", /merging them conflicts/);
+  assert.equal(git(b, "worktree", "list").split("\n").length, 1);
+  // A delete with a lease on a head that is not the remote's any more (another machine pushed since it was checked) is refused.
+  const checked = git(remote, "rev-parse", `refs/heads/${branch}`);
+  writeFileSync(join(a, "two.txt"), "two\n");
+  await commitAll(realGit, a, branch, "two");
+  await pushBranch(realGit, a, "origin", branch);
+  await assert.rejects(deleteRemoteBranch(realGit, b, "origin", branch, true, checked), /--delete scopesoup\/7 failed/);
+  assert.notEqual(git(remote, "branch", "--list", branch), "");
+});

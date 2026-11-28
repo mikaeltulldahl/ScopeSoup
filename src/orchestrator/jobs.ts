@@ -240,16 +240,24 @@ export interface JobParked {
 }
 
 /**
- * What a parked job keeps on this machine, with its claim (#5, #271). `holding`: an implementor that stopped to ask holds the Item for
- * a quick answer, with its worktree, a session slot and the agent's session, until `until`; an answer resumes that session; `instance`
- * names the runner that holds it, and another one (after a restart) wraps up at once. `wrapping`: that session is resumed once more,
- * as `session`, to commit and sum up. `unpushed`: the work is only here until it is pushed; `since` the first push that failed, and
- * `stuck` once it kept failing and a person is told (no more tries until the answer).
+ * What a parked job keeps on this machine, with its claim (#5). `holding`: an implementor that stopped to ask holds the Item for a quick
+ * answer, with its worktree, a session slot and the agent's session, until `until`; an answer resumes that session; `instance` names the
+ * runner that holds it, and another one (after a restart) wraps up at once. `wrapping`: that session is resumed once more, as `session`,
+ * to commit and sum up.
  */
 export type Keeps =
   | { is: "holding"; until: string; instance?: string }
-  | { is: "wrapping"; session: string }
-  | { is: "unpushed"; since?: string; stuck?: string };
+  | { is: "wrapping"; session: string };
+
+/**
+ * Work only this machine has, waiting to be pushed before the claim goes (#271): of a wait, or of a job a person dropped, whatever case
+ * it is in. `since` the first push that failed; `stuck` when pushes kept failing and a person was asked, in a line of its own in the
+ * Item's log (`escalatePush`), whose answer is what tries again.
+ */
+export interface Unpushed {
+  since?: string;
+  stuck?: string;
+}
 
 /** What the parked job keeps here, if anything. */
 export function keepsOf(job: Job | null | undefined): Keeps | undefined {
@@ -324,6 +332,8 @@ export interface Job {
    * follows, or work a person put under way whose move to To do the store has not read yet) goes on as decision 121 says.
    */
   seenInTodo?: true;
+  /** Work only here that waits to be pushed (#271); none: nothing of the job is only here, or it was never looked at. */
+  unpushed?: Unpushed;
   /**
    * The job was made by questions other Items' agents asked about this Item (`writeAboutOthers`), not by a person's pick. In Backlog its
    * triage does not run again with the answers (decision 121): the tick closes it, and the answers wait for the triage after a move to To do.
@@ -1027,7 +1037,7 @@ export function releaseIn(jobs: Jobs, key: string, actor: string, startOver = fa
   if (!job || !was) return null;
   // The wrap-up runs: it finishes and the work is pushed first; the answer, in the log, then goes to whoever wins the claim (#271).
   // The work is only here: it is pushed first, and the answer, in the log, goes on then (#271).
-  if (was.keeps?.is === "wrapping" || was.keeps?.is === "unpushed") return null;
+  if (was.keeps?.is === "wrapping" || job.unpushed) return null;
   if (was.retry === "hand-over") {
     // The work is done and reviewed: keep it, and let the next tick repeat only the hand-over.
     release(job, "hand-over");
@@ -1190,9 +1200,15 @@ export function askedInLog(job: Job, item: Pick<WorkItem, "log" | "openQuestions
  */
 export function answeredInLog(job: Job, item: Pick<WorkItem, "log" | "openQuestions">): boolean {
   if (!parkedOf(job)) return false;
+  // Every question of the set, as `followLog` goes on only then: one answered of two is still a wait.
+  const asked = askedInLog(job, item);
+  if (asked && asked.length > 0) return asked.every((each) => !each.open);
+  // Its questions not read back yet: answers naming its set, one for the whole set or one for each of its questions.
   const set = parkSet(job);
-  if ((item.log ?? []).some((line) => line.kind === "answer" && !line.by.agent && line.fields.toSet === set)) return true;
-  return (askedInLog(job, item) ?? []).some((each) => each.answer);
+  const named = (item.log ?? []).filter((line) => line.kind === "answer" && !line.by.agent && line.fields.toSet === set);
+  if (named.some((line) => line.fields.toQuestion === undefined)) return true;
+  const questions = jobQuestions(job).map((each) => each.question);
+  return questions.length > 0 && questions.every((question) => named.some((line) => line.fields.toQuestion === question));
 }
 
 /** Why an answer to a rewrite is refused: no rewrite parked on the item (any more), the page read another parked state, or the answers do not fit its questions. */

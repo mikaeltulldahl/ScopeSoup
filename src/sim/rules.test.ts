@@ -444,7 +444,7 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const live = [{ id: "s9", role: "implement" as const }];
     assert.equal(fires("H6", obs({ items: [item("A-1", ask, { job: held({ until, wrapUp: "s9" }), live })] }), obs({ action: tick, items: [item("A-1", ask, { job: held({ until, wrapUp: "s9" }), live })] })), null, "it runs");
     // Work not pushed with the remote up, tick after tick, and nobody told; a stuck one (a person told), or the remote down, is fine.
-    const unpushed = (stuck?: string) => job("A-1", { at: { kind: "parked", step: "implement", parked: { as: "needs-decision", reason: "Metres?", at: AT, byStep: true, keeps: { is: "unpushed", since: AT, ...(stuck ? { stuck } : {}) } } } });
+    const unpushed = (stuck?: string) => job("A-1", { unpushed: { since: AT, ...(stuck ? { stuck } : {}) }, at: { kind: "parked", step: "implement", parked: { as: "needs-decision", reason: "Metres?", at: AT, byStep: true } } });
     const ticks = (j: Job, down = false) => Array.from({ length: 5 }, () => obs({ action: tick, remote: { refusedRewrites: 0, down, items: 0, retries: 0 }, items: [item("A-1", ask, { job: j })] }));
     assert.match(fires("H6", ...ticks(unpushed())) ?? "", /not pushed after 4 ticks with the remote up/);
     assert.equal(fires("H6", ...ticks(unpushed(AT))), null);

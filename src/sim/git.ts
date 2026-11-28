@@ -71,6 +71,8 @@ export class FakeGit {
   stash: StashEntry[] = [];
   worktrees = new Map<string, Worktree>();
   owners = new Map<string, Owned>();
+  /** Commits this clone has: made here, or fetched (every clone shares one commit map, `GitOrigin`, but not what it has fetched). */
+  had = new Set<string>();
   /** Refs deleted, with who asked: the footprint rules read it. */
   deleted: { ref: string; madeBy?: Owned; unmerged: boolean }[] = [];
   /** How each commit got onto main: "session told", "session untold", "queue", "person". */
@@ -107,6 +109,7 @@ export class FakeGit {
   commit(parents: string[], paths: string[], subject: string, by: string): string {
     const sha = this.sha();
     this.commits.set(sha, { sha, parents, paths, subject, by });
+    this.had.add(sha);
     return sha;
   }
 
@@ -162,6 +165,7 @@ export class FakeGit {
    * merge commit when the two have diverged (the simulator's merges never conflict).
    */
   ensureWorktree(workspace: string, branch: string, item: string): Worktree {
+    this.fetchBranch(branch);
     const pushed = this.remoteBranches.get(branch);
     const local = this.branches.get(branch);
     if (local === undefined) {
@@ -260,8 +264,29 @@ export class FakeGit {
     return this.between(this.main, head).some((c) => pushed === undefined || this.contains(c.sha, pushed) !== true);
   }
 
+  /** Fetches the remote's `branch`: this clone has its commits from then on. */
+  fetchBranch(branch: string): void {
+    this.fetchSha(branch === "main" ? this.main : (this.remoteBranches.get(branch) ?? ""));
+  }
+
+  private fetchSha(head: string): void {
+    const todo = [head];
+    while (todo.length > 0) {
+      const sha = todo.pop()!;
+      if (!sha || this.had.has(sha) || !this.commits.has(sha)) continue;
+      this.had.add(sha);
+      todo.push(...this.commits.get(sha)!.parents);
+    }
+  }
+
+  /** `contains` as this clone's git answers it: unknown (null) for a commit it never made or fetched, as `git merge-base` fails then. */
+  containsHere(ancestor: string, descendant: string): boolean | null {
+    return this.had.has(ancestor) && this.had.has(descendant) ? this.contains(ancestor, descendant) : null;
+  }
+
   /** Brings the local branch up to the remote's: a fast-forward when it is behind, a merge commit as Scope Soup when they diverged. */
   catchUp(branch: string): void {
+    this.fetchBranch(branch);
     const pushed = this.remoteBranches.get(branch);
     const local = this.branches.get(branch);
     if (pushed === undefined || local === undefined || this.contains(pushed, local) === true) return;

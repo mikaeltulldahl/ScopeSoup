@@ -730,3 +730,37 @@ test("deleteBranch removes an item branch and its worktree, tolerates a missing 
   assert.deepEqual(branches(), ["main"]);
 });
 });
+
+test("closed Items' branches: a pushed head never fetched here is fetched before it is judged; a done Item's work not on main is kept (#271)", async () => {
+  const w = world("success");
+  const repo = join(w.dir, "repo");
+  const g = (cwd: string, ...args: string[]) => execFileSyncRetrying("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", ...args], { cwd, stdio: "pipe", encoding: "utf8" }).toString().trim();
+  const remote = join(w.dir, "remote.git");
+  g(w.dir, "clone", "-q", "--bare", repo, remote);
+  g(repo, "remote", "add", "origin", remote);
+  g(repo, "fetch", "-q", "origin");
+  // Here: two Item branches with work, both pushed. Another machine then pushes more on each; this clone never fetched that.
+  for (const id of ["7", "8"]) {
+    g(repo, "checkout", "-q", "-b", `scopesoup/${id}`, "main");
+    writeFileSync(join(repo, `${id}.txt`), `${id}\n`);
+    g(repo, "add", ".");
+    g(repo, "commit", "-q", "-m", id);
+    g(repo, "push", "-q", "origin", `scopesoup/${id}`);
+  }
+  g(repo, "checkout", "-q", "main");
+  const other = join(w.dir, "other");
+  g(w.dir, "clone", "-q", remote, other);
+  for (const id of ["7", "8"]) {
+    g(other, "checkout", "-q", `scopesoup/${id}`);
+    writeFileSync(join(other, `${id}b.txt`), `${id}\n`);
+    g(other, "add", ".");
+    g(other, "commit", "-q", "-m", `${id} more`);
+    g(other, "push", "-q", "origin", `scopesoup/${id}`);
+  }
+  const result = await w.runner.clearBranches!([{ branch: "scopesoup/7", done: false }, { branch: "scopesoup/8", done: true }]);
+  // 7 (abandoned): everything here is on the pushed branch once it is fetched, so both go. 8 (done): its work is on no main, so it stays.
+  assert.deepEqual(result, { deleted: ["scopesoup/7"], kept: ["scopesoup/8"] });
+  assert.equal(g(repo, "branch", "--list", "scopesoup/7"), "");
+  assert.equal(g(remote, "branch", "--list", "scopesoup/7"), "");
+  assert.notEqual(g(remote, "branch", "--list", "scopesoup/8"), "");
+});

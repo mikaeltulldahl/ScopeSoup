@@ -611,7 +611,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     type Resolved = (typeof resolved)[number];
     const addOne = (each: Resolved): void => {
       const asking = each.target?.options ?? each.asked?.options ?? parked?.decision?.options;
-      addAnswer(store, { subject, answer: each.text, by: by().who, at, textHash: itemTextHash(item), ...(each.question ? { question: each.question } : {}), ...(asking && asking.length > 0 ? { options: optionTexts(asking) } : {}) });
+      addAnswer(store, { subject, answer: each.text, by: by().who, at, textHash: itemTextHash(item), ...(parkedOf(parkedJob) ? { set: parkSet(parkedJob!) } : {}), ...(each.question ? { question: each.question } : {}), ...(asking && asking.length > 0 ? { options: optionTexts(asking) } : {}) });
     };
     // Each answer is in the store already: sent again after it was recorded (the first reply was lost), it is not refused (#238).
     const already = (): boolean => {
@@ -637,8 +637,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const write = items?.write;
     // The same answers given again to the park they answered already (its questions not read back yet, so the job still waits): they
     // are recorded once. The log's fold would drop a second line identical to the first, and every machine must read the same answers.
-    const sincePark = parkedOf(parkedJob)?.at;
-    if (sincePark !== undefined && resolved.every((each) => loadAnswers(store).some((answer) => refKey(answer.subject) === ref && Date.parse(answer.at) >= Date.parse(sincePark) && answer.answer === each.text && (answer.question ?? "") === (each.question ?? "")))) {
+    const set = parkedOf(parkedJob) ? parkSet(parkedJob!) : undefined;
+    if (set !== undefined && resolved.every((each) => loadAnswers(store).some((answer) => refKey(answer.subject) === ref && answer.set === set && answer.answer === each.text && (answer.question ?? "") === (each.question ?? "")))) {
       options.onRefresh?.();
       return sendJson(response, 200, { recorded: true, released: false, already: true });
     }
@@ -705,7 +705,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
             left = done.open;
             continue;
           }
-          const picksUp = !released && !!parked && !!job && parkedForAnswer(phaseOf(job));
+          // An answer to the line about a stuck push (`escalatePush`) asks for the push only, not for the job to go on.
+          const aboutPush = each.asked?.set?.startsWith("push@") === true;
+          const picksUp = !released && !aboutPush && !!parked && !!job && parkedForAnswer(phaseOf(job));
           if (picksUp) released = releaseJob(store, subject, by().who, at, `${by().who} answered: ${each.text}`);
         }
         return { released, ...(left !== undefined ? { open: left } : {}) };

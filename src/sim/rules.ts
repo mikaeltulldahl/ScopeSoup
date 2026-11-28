@@ -68,9 +68,11 @@ function lapsedTo(i: ItemObs, machine: string | undefined): boolean {
   const me = machine ?? "laptop-a";
   const holder = i.host?.holder ?? i.item.holder;
   if (!holder?.actor.bot || holder.actor.id === `scopesoup@${me}`) return false;
+  // The holder's machine, by its claim lines: that machine's newest claim was written after this one's ran out.
+  const other = holder.actor.id.split("@").pop();
   const claims = (i.host?.log ?? []).filter((line) => line.kind === "claimed" && line.by.agent && typeof line.fields.until === "string");
   const mine = claims.filter((line) => (line.by.machine ?? "") === me).at(-1);
-  const theirs = claims.filter((line) => (line.by.machine ?? "") !== me).at(-1);
+  const theirs = claims.filter((line) => line.by.machine === other).at(-1);
   return !!mine && !!theirs && Date.parse(theirs.at) >= Date.parse(mine.fields.until as string);
 }
 
@@ -199,8 +201,7 @@ export const RULES: Rule[] = [
       // the tick after the one that ended it settles the answer, so whoever wins the claim then goes on. Ticks since then, by Item.
       const kept = (memo.kept ??= {}) as Record<string, number>;
       for (const i of o.items) {
-        const keeps = keepsOf(i.job)?.is;
-        if (keeps === "wrapping" || keeps === "unpushed") kept[i.key] = 0;
+        if (keepsOf(i.job)?.is === "wrapping" || i.job?.unpushed) kept[i.key] = 0;
         else if (!parkedOf(i.job)) delete kept[i.key];
         else if (i.key in kept && isTick(o)) kept[i.key]!++;
       }
@@ -1081,8 +1082,7 @@ export const RULES: Rule[] = [
       // Ticks with the remote up while each Item's work was not pushed and no person was told.
       const unpushed = (memo.unpushed ??= {}) as Record<string, number>;
       for (const i of o.items) {
-        const keeps = keepsOf(i.job);
-        if (keeps?.is !== "unpushed" || keeps.stuck) delete unpushed[i.key];
+        if (!i.job?.unpushed || i.job.unpushed.stuck) delete unpushed[i.key];
         else if (isTick(o) && !o.remote.down) unpushed[i.key] = (unpushed[i.key] ?? 0) + 1;
       }
       if (!isTick(o) || !prev) return null;

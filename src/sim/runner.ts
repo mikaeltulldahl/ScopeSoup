@@ -148,7 +148,12 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
         const there = down ? undefined : git.remoteBranches.get(branch);
         if (head === undefined && there === undefined) continue;
         if (head !== undefined && down) continue;
-        const loses = (head !== undefined && git.unpushed(branch)) || (done && there !== undefined && git.contains(there, git.main) !== true);
+        // Fetched first, as the real runner does: a head this clone never fetched cannot be told apart from lost work.
+        if (there !== undefined) git.fetchBranch(branch);
+        git.fetchBranch("main");
+        const known = (ancestor: string, descendant: string): boolean => git.containsHere(ancestor, descendant) === true;
+        const safeHere = head === undefined || known(head, git.main) || (there !== undefined && known(head, there));
+        const loses = !safeHere || (done && there !== undefined && !known(there, git.main));
         if (loses) {
           kept.push(branch);
           continue;

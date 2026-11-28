@@ -89,7 +89,19 @@ export async function remoteBranch(git: Git, repoPath: string, remote: string, b
  * `env` names, never forced, nothing discarded). A merge that conflicts is aborted and the session is told to merge it first: the note
  * it returns. Null otherwise.
  */
+/**
+ * Aborts a merge left in progress in the checkout at `path` (a crash between a conflicting merge and its abort leaves `MERGE_HEAD` and the
+ * conflict markers): nothing commits or pushes those markers. True when there was one.
+ */
+export async function abortMerge(git: Git, path: string): Promise<boolean> {
+  if ((await git(["rev-parse", "--quiet", "--verify", "MERGE_HEAD"], path)).code !== 0) return false;
+  const aborted = await git(["merge", "--abort"], path);
+  if (aborted.code !== 0) throw new Error(`git merge --abort failed in ${path}: ${aborted.stderr.trim()}`);
+  return true;
+}
+
 export async function catchUpBranch(git: Git, path: string, remote: string, branch: string, env?: Record<string, string>, strict = true): Promise<string | null> {
+  await abortMerge(git, path);
   const theirs = await remoteBranch(git, path, remote, branch, strict);
   if (!theirs) return null;
   const local = `refs/heads/${branch}`;
@@ -131,6 +143,12 @@ export async function catchUpDetached(git: Git, repoPath: string, remote: string
     if (moved.code !== 0) throw new Error(`git update-ref ${local} failed in ${repoPath}: ${moved.stderr.trim()}`);
     return null;
   }
+  // Checked out in a worktree Scope Soup does not hold for it: moving the branch under that checkout would leave it behind. Refused.
+  const trees = await git(["worktree", "list", "--porcelain"], repoPath);
+  if (trees.stdout.split("\n").some((line) => line.trim() === `branch ${local}`)) throw new Error(`${branch} is checked out in another worktree of ${repoPath}, so it is not moved to merge ${remote}'s ${branch}.`);
+  // What a crash left at the scratch path goes first: a worktree there, or git's record of one.
+  await git(["worktree", "remove", "--force", scratch], repoPath);
+  await git(["worktree", "prune"], repoPath);
   const added = await git(["worktree", "add", "--quiet", "--detach", scratch, was], repoPath);
   if (added.code !== 0) throw new Error(`git worktree add ${scratch} failed in ${repoPath}: ${added.stderr.trim()}`);
   try {
@@ -162,6 +180,7 @@ export const COMMIT_FILE_MAX = 5 * 1024 * 1024;
 export async function commitAll(git: Git, path: string, branch: string, message: string, env?: Record<string, string>): Promise<string | null> {
   const on = await git(["symbolic-ref", "--quiet", "--short", "HEAD"], path);
   if (on.code !== 0 || on.stdout.trim() !== branch) throw new Error(`${path} is not on ${branch}, so its work is not committed there.`);
+  await abortMerge(git, path);
   const tracked = await git(["add", "--update"], path);
   if (tracked.code !== 0) throw new Error(`git add --update failed in ${path}: ${tracked.stderr.trim()}`);
   const untracked = await committableUntracked(git, path);
@@ -214,10 +233,20 @@ export async function pushedBranches(git: Git, repoPath: string, remote: string,
   return found;
 }
 
-/** Pushes `branch` to the remote under the same name, never forced and with the repository's hooks. Throws when the push fails. */
+/** A push the remote refused because its branch has commits this one lacks, not for any other reason. */
+export class PushBehind extends Error {}
+
+/**
+ * Pushes `branch` to the remote under the same name, never forced and with the repository's hooks. Throws when the push fails: a
+ * `PushBehind` when the remote's branch has commits this one lacks.
+ */
 export async function pushBranch(git: Git, repoPath: string, remote: string, branch: string): Promise<void> {
-  const pushed = await git(["push", "--quiet", remote, `refs/heads/${branch}:refs/heads/${branch}`], repoPath);
-  if (pushed.code !== 0) throw new Error(`git push ${remote} ${branch} failed: ${(pushed.stderr.trim() || pushed.stdout.trim()).slice(0, 400)}`);
+  const pushed = await git(["push", "--porcelain", remote, `refs/heads/${branch}:refs/heads/${branch}`], repoPath);
+  if (pushed.code === 0) return;
+  const said = `git push ${remote} ${branch} failed: ${(pushed.stderr.trim() || pushed.stdout.trim()).slice(0, 400)}`;
+  // `--porcelain` names the reason per ref: "[rejected] ... (non-fast-forward)" or "(fetch first)" when the remote has commits this lacks.
+  if (/\[rejected\].*\((non-fast-forward|fetch first)\)/.test(pushed.stdout)) throw new PushBehind(said);
+  throw new Error(said);
 }
 
 /**
@@ -237,11 +266,16 @@ export async function unpushedCommits(git: Git, repoPath: string, mainBranch: st
  * Deletes the remote's branch of that name, when it has one. Throws when the delete fails, and, where another machine may have pushed it
  * (`strict`), when the remote cannot be read.
  */
-export async function deleteRemoteBranch(git: Git, repoPath: string, remote: string, branch: string, strict = true): Promise<void> {
-  const listed = await git(["ls-remote", "--exit-code", "--heads", remote, `refs/heads/${branch}`], repoPath);
-  if (listed.code === 2 || (listed.code !== 0 && !strict)) return;
-  if (listed.code !== 0) throw new Error(`${remote} could not be read, so its ${branch} (if any) is not deleted: ${listed.stderr.trim().slice(0, 300)}`);
-  const deleted = await git(["push", "--quiet", remote, "--delete", `refs/heads/${branch}`], repoPath);
+export async function deleteRemoteBranch(git: Git, repoPath: string, remote: string, branch: string, strict = true, checked?: string): Promise<void> {
+  let sha = checked;
+  if (sha === undefined) {
+    const listed = await git(["ls-remote", "--exit-code", "--heads", remote, `refs/heads/${branch}`], repoPath);
+    if (listed.code === 2 || (listed.code !== 0 && !strict)) return;
+    if (listed.code !== 0) throw new Error(`${remote} could not be read, so its ${branch} (if any) is not deleted: ${listed.stderr.trim().slice(0, 300)}`);
+    sha = listed.stdout.trim().split(/\s+/)[0] ?? "";
+  }
+  // A lease on the head that was checked: a branch another machine pushed meanwhile (a reopened Item's new work) is not deleted.
+  const deleted = await git(["push", "--quiet", `--force-with-lease=refs/heads/${branch}:${sha}`, remote, "--delete", `refs/heads/${branch}`], repoPath);
   if (deleted.code !== 0) throw new Error(`git push ${remote} --delete ${branch} failed: ${deleted.stderr.trim().slice(0, 400)}`);
 }
 
