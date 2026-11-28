@@ -61,17 +61,22 @@ function ticksSince(memo: Record<string, unknown>, key: string, holds: boolean, 
 }
 
 /**
- * The answers a person on another machine's board gave to the newest set of questions this machine's Scope Soup asked in the Item's
- * log, as this copy of the Item reads (an answer names its question by `to`, the line's time, or `toSet`, its set), each as its time
- * and text. None on a single machine.
+ * The answers a person on another machine's board gave to the set of questions this machine's job is parked on (the question line of
+ * its park's time, which may be another machine's: a wait is rebuilt from the log on any machine, #271), or else to the newest set
+ * this machine's Scope Soup asked, in the Item's log as this copy of the Item reads (an answer names its question by `to`, the line's
+ * time, or `toSet`, its set), each as its time and text. None on a single machine.
  */
-function answersElsewhere(item: ItemObs["item"], machine: string | undefined): string[] {
+function answersElsewhere(item: ItemObs["item"], machine: string | undefined, job?: Job): string[] {
   if (!machine) return [];
   const log = item.log ?? [];
-  const asked = log.filter((line) => line.kind === "question" && line.by.agent && line.by.machine === machine);
-  const set = asked[asked.length - 1]?.fields.set;
+  const questions = log.filter((line) => line.kind === "question" && line.by.agent);
+  const parkedAt = parkedOf(job)?.at;
+  const mine = questions.filter((line) => line.by.machine === machine);
+  const ofPark = parkedAt === undefined ? undefined : questions.find((line) => line.fields.set === `${job!.parks ?? 0}@${parkedAt}`) ?? questions.find((line) => Date.parse(line.at) === Date.parse(parkedAt));
+  const newest = ofPark ?? mine[mine.length - 1];
+  const set = newest?.fields.set;
   if (set === undefined) return [];
-  const ofSet = asked.filter((line) => line.fields.set === set);
+  const ofSet = questions.filter((line) => line.fields.set === set && line.by.machine === newest!.by.machine);
   return log.filter((line) => line.kind === "answer" && !line.by.agent && !!line.by.machine && line.by.machine !== machine
     && (line.fields.toSet === set || (typeof line.fields.to === "string" && ofSet.some((q) => Date.parse(q.at) === Date.parse(line.fields.to as string)))))
     .map((line) => `${line.at} ${String(line.fields.answer)}`);
@@ -103,6 +108,10 @@ export const RULES: Rule[] = [
     why: "Views follow W: the product's own W is the checker's, and the card's lane and actor are the ones W gives (#185, #198, #207, #194).",
     check(o, prev, memo) {
       const rebuild = toRebuild(o, prev, memo);
+      // Items a person answered on this board since this machine last synced: the store's copy may still hold the questions.
+      const answered = (memo.answered ??= {}) as Record<string, true>;
+      if (o.action.kind === "sync") for (const key of Object.keys(answered)) delete answered[key];
+      for (const r of o.requests) if (r.status === 200 && r.item && (r.path.startsWith("/api/answer") || r.path === "/api/rewrite")) answered[`metaBranch:work:${r.item}`] = true;
       return first(o.items, (i) => {
         // One W: the one the product's views and tick read agrees with the checker's.
         const differs = productDiffers(i);
@@ -117,7 +126,11 @@ export const RULES: Rule[] = [
           if (card.actor !== "agent") return `${i.id}: a ${i.w.role} session runs, but the card's actor is ${card.actor}`;
           if (lane !== roleLane(i.w.role, i.item)) return `${i.id}: a ${i.w.role} session runs, but the card is in ${lane}`;
         }
-        if (i.w.kind === "blocker" && lane !== "blocked") return `${i.id} waits for ${i.w.on.join(", ")} but is in ${lane}, not Blocked`;
+        // A person answered it on this board since the last sync, and the store's copy still has the question the host shows answered (the
+        // server asks for a sync then, which the simulator plays as a step of its own): until that read the card shows the lane of an Item
+        // that waits for an answer, its stage's.
+        const behind = !!answered[i.key] && i.item.needsDecision === true && !!i.host && i.host.needsDecision !== true && lane === stageLane(i.item, i.job);
+        if (i.w.kind === "blocker" && lane !== "blocked" && !behind) return `${i.id} waits for ${i.w.on.join(", ")} but is in ${lane}, not Blocked`;
         if (i.w.kind === "person" && i.w.why !== "holds" && i.w.why !== "merge" && lane !== stageLane(i.item, i.job)) return `${i.id}: W is ${wText(i.w)}, so its lane is ${stageLane(i.item, i.job)} (decision 2), but the card is in ${lane}`;
         if (i.w.kind === "nothing" && i.item.state === "done" && lane !== "done") return `${i.id} is done but in ${lane}`;
         // The words of the cause (decision 3): the two timed waits have their own. Read after a tick: between ticks the card is the
@@ -152,8 +165,12 @@ export const RULES: Rule[] = [
         if (rebuild[i.key] && !i.job) return null;
         // A person's hold comes first in W, but the questions the job is parked on still wait for an answer under it.
         if (i.w.kind === "person" && i.w.why === "holds" && parkedOf(i.job)) return null;
-        // Another machine's Scope Soup asked it: that machine's job waits for it, not this one's (the multiplayer profile).
-        const elsewhere = (q: { by: { agent?: boolean; machine?: string } }): boolean => !!q.by.agent && !!o.machine && !!q.by.machine && q.by.machine !== o.machine;
+        // Another machine's Scope Soup asked it: that machine's job waits for it, not this one's (the multiplayer profile), unless they
+        // are the set this machine's job is parked on: a wait rebuilt from the log, as any machine may (#271). Other sets stay apart, so
+        // two parks open at once still show.
+        const parked = parkedOf(i.job);
+        const parkSet = parked ? `${i.job!.parks ?? 0}@${parked.at}` : undefined;
+        const elsewhere = (q: { by: { agent?: boolean; machine?: string }; set?: string }): boolean => !!q.by.agent && !!o.machine && !!q.by.machine && q.by.machine !== o.machine && (parkSet === undefined || q.set !== parkSet);
         const open = (i.host.openQuestions ?? []).filter((q) => !q.proposal && !elsewhere(q)).length;
         const personAsk = i.w.kind === "person" && i.w.why !== "holds";
         if (personAsk && !asks(i.w) && open > 1) return `${i.id} has ${open} open question lines on the host, but W is ${wText(i.w)}, which asks one thing`;
@@ -162,8 +179,8 @@ export const RULES: Rule[] = [
           // Answered on another machine's board (#248): this machine reads it at whatever step syncs (a tick's own sync too), and the
           // next tick that starts with it read settles the job.
           const before = prevOf(prev, i.key)?.item;
-          const read = before ? answersElsewhere(before, o.machine) : [];
-          const given = answersElsewhere(i.host, o.machine);
+          const read = before ? answersElsewhere(before, o.machine, i.job) : [];
+          const given = answersElsewhere(i.host, o.machine, i.job);
           if (given.length > 0 && (!isTick(o) || given.some((answer) => !read.includes(answer)))) return null;
           // Closed on another machine, which ends its questions: this machine's job closes once it reads the close.
           if (o.machine && (i.host.state === "done" || i.host.state === "abandoned")) return null;
@@ -442,7 +459,13 @@ export const RULES: Rule[] = [
         const want = expect[s.item];
         if (!want) continue;
         delete expect[s.item];
-        if (want === "hand-over") return `${s.item.split(":").pop()} was picked for the merge queue, but a ${s.role} session started before its hand-over`;
+        // A Merge queue pick hands over only the revision the reviewer approved (decision 104): with the branch moved past it (a session
+        // the pick ended had committed), the change is reviewed first.
+        const job = prevOf(prev, s.item)?.job;
+        const head = job ? (prev?.git.branches.get(job.branch) ?? o.git.branches.get(job.branch)) : undefined;
+        const moved = s.role === "review" && !!job && head !== undefined && head !== job.reviewedHead;
+        if (want === "hand-over" && !moved) return `${s.item.split(":").pop()} was picked for the merge queue, but a ${s.role} session started before its hand-over`;
+        if (want === "hand-over") continue;
         if (s.role !== want) return `${s.item.split(":").pop()} was answered at its implement step, but the next session is ${s.role}`;
       }
       for (const i of o.items) if (isClosed(i) || (i.job === undefined && i.w.kind !== "session")) delete expect[i.key];
@@ -774,6 +797,12 @@ export const RULES: Rule[] = [
     id: "F3",
     why: "A quiet tick is quiet: a tick run again at once with no input writes no event and changes no job.",
     check(o, prev, memo) {
+      // The remote's refused swaps at this machine's last two observations, kept also when `prev` is withheld (another machine acted in
+      // between): how many swaps the tick before had refused (other machines' pushes got in first; the count is the remote's).
+      const refused = (memo.refused ??= []) as number[];
+      const refusedBefore = refused.length >= 2 ? refused[refused.length - 1]! - refused[refused.length - 2]! : 0;
+      refused.push(o.remote.retries);
+      if (refused.length > 2) refused.shift();
       // The last reason of each standing-condition line (what `say` writes), by kind and subject. A line that says something new
       // (the tick before started sessions, so now "2 sessions are running") is news, not noise; the same words again are noise.
       const lastSaid = (memo.said ??= {}) as Record<string, string>;
@@ -797,7 +826,15 @@ export const RULES: Rule[] = [
       // A start whose claim read the Item from the host found it closed or in Backlog on another machine (#243): that read is the
       // input, and the next tick gives the job up.
       const readAtClaim = new Set(prev.events.filter((e) => e.kind === "orchestrator.claim_lost").map((e) => e.subject));
-      const loud = o.events.find((e) => (wrote(e) || e.kind.startsWith("change.")) && !readAtClaim.has(e.subject));
+      // The tick before gave its claim up after 5 swaps other machines' pushes refused, so nothing started: the next tick, with the remote
+      // quiet, claims and starts it. The product is right: a start needs its claim shared first, and the race was the input. Only the
+      // session record of that Item's start is excused; anything else it writes is checked as before.
+      const raced = refusedBefore >= 5;
+      const startedFor = (e: { kind: string; data?: unknown }): string | undefined => {
+        const subject = raced && e.kind === "session.created" ? (e.data as { subject?: { host: string; kind: string; id: string } } | undefined)?.subject : undefined;
+        return subject ? `${subject.host}:${subject.kind}:${subject.id}` : undefined;
+      };
+      const loud = o.events.find((e) => (wrote(e) || e.kind.startsWith("change.")) && !readAtClaim.has(e.subject) && !readAtClaim.has(startedFor(e)));
       if (loud) return `a tick right after a tick wrote ${loud.kind}${loud.subject ? ` about ${loud.subject.split(":").pop()}` : ""}`;
       const changed = o.items.find((i) => !readAtClaim.has(i.key) && JSON.stringify(i.job ?? null) !== JSON.stringify(prevOf(prev, i.key)?.job ?? null));
       return changed ? `a tick right after a tick changed ${changed.id}'s job` : null;
@@ -840,7 +877,7 @@ export const RULES: Rule[] = [
         const asked = o.events.some((e) => (e.kind === "orchestrator.about_other_written" || e.kind === "orchestrator.restart_limit") && e.subject === i.key);
         if (asked) return null;
         // A person on another machine's board answered what it waited for (#248): the first tick settles it from the log.
-        if (w.kind === "person" && answersElsewhere(i.item, o.machine).length > 0) return null;
+        if (w.kind === "person" && answersElsewhere(i.item, o.machine, prevOf(prev, i.key)?.job).length > 0) return null;
         // The level was lowered below the step while its session or the queue's run was in flight: once that ends (a restart ends it),
         // the implementor merges instead (a review at level 2, a queued change below level 4), as it would have without the restart (#264).
         const lowered = (w.kind === "session" && w.role === "review" && o.level < 3) || (w.kind === "queue" && o.level < 4);
@@ -964,7 +1001,15 @@ export const RULES: Rule[] = [
       // So did the usage check: at the budget, or one session at a time while every window of the last reading has reset (a day
       // passing in the fake world, #217): the room was the usage check's, not the slot's.
       if (o.tick.budgetHeld) return null;
-      const waiting = prev.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !overlaps(i) && !o.started.some((s) => s.item === i.key) && (() => { const now = o.items.find((each) => each.key === i.key)?.w; return now?.kind === "start" && now.cause === "slot"; })());
+      // Nobody holds the Item, and the last release its log folds was written on another machine (its Scope Soup or a person
+      // there) at a time later than this machine's clock. The product is right: the fold orders by time, so this machine's claim, dated
+      // before that release, folds before it and does not take until its clock passes it (the claim's read-back says so, decision 130).
+      const releasedLater = (i: ItemObs): boolean => {
+        const host = o.items.find((each) => each.key === i.key)?.host;
+        const release = (host?.log ?? []).filter((line) => line.kind === "released").at(-1);
+        return !!o.machine && !host?.holder && !!release && !!release.by.machine && release.by.machine !== o.machine && Date.parse(release.at) > Date.parse(o.at);
+      };
+      const waiting = prev.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !overlaps(i) && !releasedLater(i) && !o.started.some((s) => s.item === i.key) && (() => { const now = o.items.find((each) => each.key === i.key)?.w; return now?.kind === "start" && now.cause === "slot"; })());
       return waiting ? `${waiting.id} waited only for a slot, a slot was free, and the tick did not start it (now ${wText(o.items.find((each) => each.key === waiting.key)!.w)})` : null;
     },
   },
