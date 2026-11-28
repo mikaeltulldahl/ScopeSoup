@@ -2,12 +2,13 @@
 // meta remote. `final` rules are checked once, after every machine synced and stopped; the others after every step. Each check
 // returns what is wrong in words, or null. The single-machine rules (`rules.ts`) are checked per machine besides these.
 
+import { parseItem } from "../hosts/metaBranch/item.ts";
 import { foldLog, parseLog } from "../hosts/metaBranch/log.ts";
 import { REQUEST_TTL_MS, readRequests } from "../hosts/metaBranch/requests.ts";
 import type { RecordedAnswer, ScopeSoupEvent, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
-import { answeredInLog, parkedOf } from "../orchestrator/jobs.ts";
+import { answeredInLog, askOf, parkedOf } from "../orchestrator/jobs.ts";
 import type { SessionRequest } from "../orchestrator/ports.ts";
 import { WRAP_UP } from "../orchestrator/tick.ts";
 import type { MetaFiles } from "./metaHost.ts";
@@ -500,6 +501,36 @@ export const MULTI_RULES: MultiRule[] = [
           const machine = holder?.actor.bot ? /^scopesoup@(.+)$/.exec(holder.actor.id)?.[1] : undefined;
           if (machine && machine !== m.name && holder!.until) holders[m.name]![item.ref.id] = { machine, until: Date.parse(holder!.until) };
         }
+      }
+      return found;
+    },
+  },
+  {
+    id: "M13",
+    why: "An Accept never writes over a description changed since the rewrite was made (#285): a board's Accept that writes the description finds, on the remote just before it, the text the rewrite was made from (or the rewrite itself), never a newer one another board or a person wrote that this board had not read.",
+    check(o, memo) {
+      const read = (memo.rewrites ??= {}) as Record<string, number>;
+      // The remote's descriptions and each board's jobs before this step.
+      const bodies = (memo.bodies ??= {}) as Record<string, string>;
+      const jobs = (memo.jobs ??= {}) as Record<string, Record<string, Job>>;
+      let found: string | null = null;
+      for (const m of o.machines) {
+        const from = read[m.name] ?? 0;
+        read[m.name] = m.ledger.requests.length;
+        for (const r of m.ledger.requests.slice(from)) {
+          const response = r.response as { settled?: string; written?: boolean } | null;
+          if (found || r.path !== "/api/rewrite" || r.status !== 200 || !r.item || response?.settled !== "accepted" || response.written !== true) continue;
+          const ask = askOf(jobs[m.name]?.[`metaBranch:work:${r.item}`]);
+          const before = bodies[r.item];
+          if (ask?.is !== "rewrite" || before === undefined) continue;
+          const { original, text } = ask.rewrite;
+          if (squash(before) !== squash(original) && squash(before) !== squash(text)) found = `${r.item}: ${m.name}'s board accepted a rewrite at step ${r.step} and wrote it over a description the rewrite was not made from ("${before.slice(0, 80)}")`;
+        }
+        jobs[m.name] = structuredClone(m.jobs);
+      }
+      for (const [id, files] of o.remote) {
+        const parsed = parseItem(files.itemMd, id);
+        if (parsed.ok) bodies[id] = parsed.fields.body;
       }
       return found;
     },

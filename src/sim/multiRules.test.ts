@@ -207,3 +207,17 @@ describe("M11: a To do or Triage move starts the Item again from triage on every
     assert.equal(firesOf("M11", stale, obs([a(), machine("laptop-b", { started: [start(4, "review")] })], held, 4)), null, "laptop-a's board acted on a stale job while laptop-b held the Item");
   });
 });
+
+describe("M13: an Accept never writes over a description changed since the rewrite was made (#285)", () => {
+  const rewriteJob: Job = { ...parked, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage, round 1.", at: iso(1) }, ask: { is: "rewrite", rewrite: { original: "Old text.", text: "The rewrite.", questions: [], round: 1 } } } };
+  const md = (body: string): string => `---\nid: A-1\ntitle: Item 1\nstate: todo\n---\n\n${body}\n`;
+  const at = (body: string, machines: MachineObs[], step: number): MultiObs => ({ ...obs(machines, [], step), remote: new Map([["A-1", { itemMd: md(body), log: "" }]]) });
+  const accepted = (written: boolean) => ledger({ requests: [{ step: 2, path: "/api/rewrite", body: { ref: KEY, action: "accept" }, status: 200, response: { settled: "accepted", ...(written ? { written: true } : {}) }, item: "A-1" }] });
+
+  it("fires when an Accept writes over a description another board changed, and holds when it wrote over the text the rewrite was made from", () => {
+    const board = (over: Partial<MachineObs> = {}) => machine("laptop-b", { jobs: { [KEY]: rewriteJob }, ...over });
+    assert.match(firesOf("M13", at("A person's own text.", [board()], 1), at("The rewrite.", [board({ ledger: accepted(true) })], 2)) ?? "", /A-1: laptop-b's board accepted a rewrite at step 2 and wrote it over a description the rewrite was not made from \("A person's own text\."\)/);
+    assert.equal(firesOf("M13", at("Old text.", [board()], 1), at("The rewrite.", [board({ ledger: accepted(true) })], 2)), null);
+    assert.equal(firesOf("M13", at("A person's own text.", [board()], 1), at("A person's own text.", [board({ ledger: accepted(false) })], 2)), null, "nothing written");
+  });
+});

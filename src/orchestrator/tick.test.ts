@@ -3696,6 +3696,83 @@ test("keeping every recommendation settles the rewrite in one action; then imple
   assert.equal(rewriteOf(w.job("1")), undefined);
 });
 
+test("a parked rewrite alone that the description reads as now is settled, its question ended in the log, and implement starts (#285)", async () => {
+  const w = world(config(), [item("1", { body: "Tide table units." })]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  await step(w, "1", "succeeded", { ...TRIAGE_OK, rewrite: REWRITE });
+  const parked = parkedOf(w.job("1"))!;
+  assert.equal(parked.as, "needs-decision");
+  // Another board's accept wrote the rewrite as the description; this machine reads it at a sync.
+  w.store.put(item("1", { body: REWRITE }), "sync", new Date(w.clock.ms).toISOString());
+  w.clock.ms += 1000;
+  await w.run();
+  assert.equal(w.events("orchestrator.rewrite_caught_up").length, 1);
+  const ended = w.calls.filter((call) => call.startsWith("appendLog 1 answer "));
+  assert.equal(ended.length, 1, JSON.stringify(w.calls));
+  assert.equal(JSON.parse(ended[0]!.slice("appendLog 1 answer ".length)).toSet, `1@${parked.at}`);
+  w.clock.ms += 1000;
+  await w.run();
+  assert.deepEqual(roles(w), ["triage", "implement"]);
+  // No person settled it: the records say the description already read so.
+  assert.equal(w.events("orchestrator.rewrite_accepted").length, 0);
+  assert.match(w.reasons("orchestrator.step").at(-1) ?? "", /The description already reads as the rewrite\. Next: implement\./);
+});
+
+/** Item 1 parked on a rewrite alone, and the description, read at a sync, reads as the rewrite now. */
+async function caughtUp(): Promise<World> {
+  const w = world(config(), [item("1", { body: "Tide table units." })]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  await step(w, "1", "succeeded", { ...TRIAGE_OK, rewrite: REWRITE });
+  w.store.put(item("1", { body: REWRITE }), "sync", new Date(w.clock.ms).toISOString());
+  w.clock.ms += 1000;
+  return w;
+}
+
+test("a caught-up rewrite whose answer line cannot be written stays parked, and the next tick writes it (#285)", async () => {
+  const w = await caughtUp();
+  w.logFails = { kind: "answer", error: new Error("the remote did not answer"), tries: 0 };
+  await w.run();
+  assert.equal(w.logFails.tries, 1);
+  assert.equal(parkedOf(w.job("1"))?.as, "needs-decision");
+  assert.equal(w.events("orchestrator.rewrite_caught_up").length, 0);
+  assert.match(w.reasons("orchestrator.host_write_failed").at(-1) ?? "", /could not be written to the item's log: the remote did not answer/);
+  delete w.logFails;
+  w.clock.ms += 1000;
+  await w.run();
+  assert.equal(w.calls.filter((call) => call.startsWith("appendLog 1 answer ")).length, 1);
+  assert.equal(w.events("orchestrator.rewrite_caught_up").length, 1);
+});
+
+test("a caught-up rewrite whose claim another machine wins is not ended here: nothing is written (#285)", async () => {
+  const w = await caughtUp();
+  w.claims = true;
+  w.claimant = "scopesoup@laptop-a";
+  w.claim = { won: false, why: "scopesoup@laptop-b holds it" };
+  await w.run();
+  assert.equal(w.calls.filter((call) => call.startsWith("appendLog 1 answer ")).length, 0);
+  assert.equal(w.events("orchestrator.rewrite_caught_up").length, 0);
+  assert.equal(parkedOf(w.job("1"))?.as, "needs-decision");
+});
+
+test("a parked rewrite with questions that the description reads as now keeps its questions, with nothing left to rewrite (#285)", async () => {
+  const w = world(config(), [item("1", { body: "Tide table units." })]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE);
+  w.store.put(item("1", { body: REWRITE }), "sync", new Date(w.clock.ms).toISOString());
+  w.clock.ms += 1000;
+  await w.run();
+  assert.deepEqual(rewriteOf(w.job("1")), { original: REWRITE, text: REWRITE, questions: [QUESTION], round: 1 });
+  assert.equal(parkedOf(w.job("1"))?.as, "needs-decision");
+  assert.equal(w.events("orchestrator.rewrite_caught_up").length, 1);
+  w.clock.ms += 1000;
+  await w.run();
+  assert.equal(w.events("orchestrator.rewrite_caught_up").length, 1);
+  assert.deepEqual(roles(w), ["triage"]);
+});
+
 test("another answer runs the triage again with the answer in its prompt, round after round", async () => {
   const w = world(config(), [item("1", { body: "Tide table units." })]);
   w.store.addUsageSample(usage(0.1, 0.1));
