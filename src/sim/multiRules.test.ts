@@ -27,7 +27,7 @@ const parked: Job = {
 const waiting: Job = { ...parked, at: atStep("implement") };
 
 function machine(name: string, over: Partial<MachineObs> = {}): MachineObs {
-  return { name, items: [item], answers: [], live: [], events: [], ledger: ledger(), started: [], now: T0 + 2 * 60_000, down: false, jobs: {}, onlineTicks: 0, ...over };
+  return { name, items: [item], answers: [], live: [], events: [], ledger: ledger(), started: [], now: T0 + 2 * 60_000, down: false, jobs: {}, onlineTicks: 0, branches: new Map(), contains: (a, d) => a === d, main: "m".repeat(40), ...over };
 }
 
 const line = (minutes: number, machine: string, kind: string, fields: Record<string, unknown> = {}): string =>
@@ -35,7 +35,7 @@ const line = (minutes: number, machine: string, kind: string, fields: Record<str
 const claimed = (minutes: number, machine: string): string => line(minutes, machine, "claimed", { until: iso(minutes + 120) });
 
 function obs(machines: MachineObs[], log: string[], step = 1): MultiObs {
-  return { step, final: false, machines, remote: new Map([["A-1", { itemMd: "", log: log.join("\n") }]]), requestLines: [], picks: [], filed: [] };
+  return { step, final: false, machines, remote: new Map([["A-1", { itemMd: "", log: log.join("\n") }]]), requestLines: [], picks: [], filed: [], newestWork: new Map() };
 }
 
 const started = (step: number) => ({ step, request: { role: "triage" as const, subject: ref, attempt: 1, workspace: "w", branch: "scopesoup/A-1", vars: {} } });
@@ -103,5 +103,25 @@ describe("M9: a wait for answers belongs to no machine, and one machine goes on 
     assert.equal(fires(first, gone), null, "laptop-a's triage found it blocked and let it go");
     const still = obs([a(), machine("laptop-b", { started: [started(5)] })], [...log, claimed(5, "laptop-b")], 5);
     assert.match(fires(first, still) ?? "", /laptop-b started a triage session on it too/);
+  });
+});
+
+describe("M10: no work lost across machines (#271)", () => {
+  const rule = MULTI_RULES.find((each) => each.id === "M10")!;
+  const commits: Record<string, string[]> = { main: [], a1: ["main"], b1: ["main"], a2: ["a1"] };
+  const contains = (ancestor: string, descendant: string): boolean => ancestor === descendant || (commits[descendant] ?? []).some((parent) => contains(ancestor, parent));
+  const implement = (step: number) => ({ step, request: { role: "implement" as const, subject: ref, attempt: 1, workspace: "w", branch: "scopesoup/A-1", vars: {} } });
+  const at = (machines: MachineObs[], newest: string): MultiObs => ({ ...obs(machines, []), newestWork: new Map([["scopesoup/A-1", newest]]) });
+  const m = (name: string, head: string | undefined, started: ReturnType<typeof implement>[] = []): MachineObs =>
+    machine(name, { started, contains, main: "main", branches: new Map(head ? [["scopesoup/A-1", head]] : []) });
+
+  it("fires when a machine starts the implementor on a branch without the newest work another machine committed", () => {
+    assert.match(rule.check(at([m("laptop-a", "a1"), m("laptop-b", "b1", [implement(5)])], "a1"), {}) ?? "", /laptop-b at step 5 starts on scopesoup\/A-1 at b1, which does not hold a1/);
+    assert.match(rule.check(at([m("laptop-a", "a1"), m("laptop-b", undefined, [implement(5)])], "a1"), {}) ?? "", /at nothing/);
+  });
+
+  it("holds when the branch has that work, or main does", () => {
+    assert.equal(rule.check(at([m("laptop-a", "a1"), m("laptop-b", "a2", [implement(5)])], "a1"), {}), null);
+    assert.equal(rule.check(at([m("laptop-b", "b1", [implement(5)])], "main"), {}), null);
   });
 });

@@ -191,7 +191,7 @@ describe("recovery from GitHub", () => {
     assert.equal(rewritePosted(job)?.questions.length, 1);
     assert.doesNotMatch(parkedOf(job)?.reason ?? "", /no longer known/);
     // The board reads it from the job.
-    const parked = loadSnapshot(store).parked?.find((each) => each.subject.id === "5");
+    const parked = loadSnapshot(store, new Date().toISOString()).parked?.find((each) => each.subject.id === "5");
     assert.deepEqual([parked?.rewrite?.text, parked?.rewrite?.round, parked?.rewrite?.questions.map((each) => each.question)], [REWRITE, 2, [QUESTION.question]]);
     assert.deepEqual(fake.issues.get("5")!.labels.map((label) => (typeof label === "string" ? label : label.name)), ["scopesoup:needs-decision"]);
 

@@ -124,7 +124,8 @@ describe("merging by the session", { concurrency: 7 }, () => {
     const w = world(2, { FAKE_CLAUDE_PUSH: "when-told" });
     const before = git(w.remote, "rev-parse", "main");
     const roles = await w.run();
-    assert.deepEqual(roles.map((each) => each.role), ["triage", "implement"]);
+    // A flake names its cause: why a second implement was scheduled, if one was.
+    assert.deepEqual(roles.map((each) => each.role), ["triage", "implement"], JSON.stringify({ retries: w.events("orchestrator.retry_scheduled"), failed: w.events("orchestrator.step_failed") }));
     const main = git(w.remote, "rev-parse", "main");
     assert.notEqual(main, before);
     const job = w.job();

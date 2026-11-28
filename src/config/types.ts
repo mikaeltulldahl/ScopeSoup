@@ -35,6 +35,11 @@ export interface Settings {
   /** Slider 1 to 5 over the failed attempts of one step and the review-and-fix rounds before the item goes to a person; see persistence.ts. */
   persistence: NumberSetting;
   retryBackoffCapSeconds: NumberSetting;
+  /**
+   * How long an implementor that stopped to ask keeps its claim, worktree, slot and session for a quick answer (#5, #271); then its
+   * session wraps up, the work is pushed and the claim goes.
+   */
+  questionHoldMinutes: NumberSetting;
   /** The most the check command may run at merging before it is stopped and counts as failed. */
   checkTimeoutMinutes: NumberSetting;
   /** The merge queue's smallest batch: at least this many ready changes are tried together once the queue has the outcomes to size by (level 4). */

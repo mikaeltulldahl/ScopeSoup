@@ -4,6 +4,7 @@
 // of it that real git gives.
 
 import type { RefGit } from "../orchestrator/strayRefs.ts";
+import { MergeConflict } from "../orchestrator/worktree.ts";
 
 export interface Commit {
   sha: string;
@@ -50,6 +51,11 @@ export const PATHS = ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts", "docs/e.md
  */
 export class GitOrigin {
   commits = new Map<string, Commit>();
+  /** The remote's branches other than main (a work branch pushed while it waits for a person, #271): name to head. */
+  remoteBranches = new Map<string, string>();
+  /** The newest commit an agent made on each Item branch, on any machine, and the machine: work that must not be lost (rule M10). */
+  newest = new Map<string, string>();
+  newestOn = new Map<string, string>();
   main = "";
   mainMoves: { sha: string; how: string; item?: string }[] = [];
   count = 0;
@@ -57,13 +63,17 @@ export class GitOrigin {
 
 export class FakeGit {
   origin: GitOrigin;
+  /** The machine this clone is on (multiplayer). */
+  machine = "";
   commits: Map<string, Commit>;
   branches = new Map<string, string>();
-  remoteBranches = new Map<string, string>();
+  remoteBranches: Map<string, string>;
   tags = new Map<string, string>();
   stash: StashEntry[] = [];
   worktrees = new Map<string, Worktree>();
   owners = new Map<string, Owned>();
+  /** Commits this clone has: made here, or fetched (every clone shares one commit map, `GitOrigin`, but not what it has fetched). */
+  had = new Set<string>();
   /** Refs deleted, with who asked: the footprint rules read it. */
   deleted: { ref: string; madeBy?: Owned; unmerged: boolean }[] = [];
   /** How each commit got onto main: "session told", "session untold", "queue", "person". */
@@ -81,6 +91,7 @@ export class FakeGit {
   constructor(origin?: GitOrigin) {
     this.origin = origin ?? new GitOrigin();
     this.commits = this.origin.commits;
+    this.remoteBranches = this.origin.remoteBranches;
     this.mainMoves = this.origin.mainMoves;
     if (this.origin.main === "") this.main = this.commit([], ["README.md"], "start", "person");
     // Things Scope Soup did not make, which it must never touch (I6).
@@ -99,6 +110,7 @@ export class FakeGit {
   commit(parents: string[], paths: string[], subject: string, by: string): string {
     const sha = this.sha();
     this.commits.set(sha, { sha, parents, paths, subject, by });
+    this.had.add(sha);
     return sha;
   }
 
@@ -148,11 +160,20 @@ export class FakeGit {
     return this.main;
   }
 
-  /** Makes the worktree, and the branch from main when it is not there. */
+  /**
+   * Makes the worktree, and the branch when it is not there: from the remote's branch of that name when another machine pushed one
+   * (#271), else from main. A local branch is brought up to the remote's when the worktree is made: a fast-forward when it is behind, a
+   * merge commit when the two have diverged (the simulator's merges never conflict).
+   */
   ensureWorktree(workspace: string, branch: string, item: string): Worktree {
-    if (!this.branches.has(branch)) {
-      this.branches.set(branch, this.main);
+    this.fetchBranch(branch);
+    const pushed = this.remoteBranches.get(branch);
+    const local = this.branches.get(branch);
+    if (local === undefined) {
+      this.branches.set(branch, pushed ?? this.main);
       this.owners.set(`refs/heads/${branch}`, { item, scopesoup: true });
+    } else if (pushed !== undefined && !this.worktrees.has(workspace) && this.contains(pushed, local) !== true) {
+      this.branches.set(branch, this.contains(local, pushed) === true ? pushed : this.commit([local, pushed], [], `merge pushed ${branch}`, "scopesoup"));
     }
     let tree = this.worktrees.get(workspace);
     if (!tree) {
@@ -221,6 +242,67 @@ export class FakeGit {
     this.branches.set(`person/try-${n}`, this.main);
     this.owners.set(`refs/heads/person/try-${n}`, { scopesoup: false });
     this.stash.push({ workspace: "/srv/clone", item: "", scopesoup: false, sha: this.commit([this.main], [], "WIP on main", "person"), branch: "main" });
+  }
+
+  /** Commits the worktree's uncommitted and untracked files on its branch, as an agent or Scope Soup does; null when there are none. */
+  commitWorktree(workspace: string, subject: string, by: string): string | null {
+    const tree = this.worktrees.get(workspace);
+    if (!tree || tree.detached || (tree.dirty.length === 0 && tree.untracked.length === 0)) return null;
+    const sha = this.commit([this.branches.get(tree.branch) ?? this.main], [...tree.dirty, ...tree.untracked], subject, by);
+    this.branches.set(tree.branch, sha);
+    this.origin.newest.set(tree.branch, sha);
+    this.origin.newestOn.set(tree.branch, this.machine);
+    tree.dirty = [];
+    tree.untracked = [];
+    return sha;
+  }
+
+  /** Whether the local branch has commits neither the remote's branch of that name nor main has. */
+  unpushed(branch: string): boolean {
+    const head = this.branches.get(branch);
+    if (head === undefined) return false;
+    const pushed = this.remoteBranches.get(branch);
+    return this.between(this.main, head).some((c) => pushed === undefined || this.contains(c.sha, pushed) !== true);
+  }
+
+  /** Fetches the remote's `branch`: this clone has its commits from then on. */
+  fetchBranch(branch: string): void {
+    this.fetchSha(branch === "main" ? this.main : (this.remoteBranches.get(branch) ?? ""));
+  }
+
+  private fetchSha(head: string): void {
+    const todo = [head];
+    while (todo.length > 0) {
+      const sha = todo.pop()!;
+      if (!sha || this.had.has(sha) || !this.commits.has(sha)) continue;
+      this.had.add(sha);
+      todo.push(...this.commits.get(sha)!.parents);
+    }
+  }
+
+  /** `contains` as this clone's git answers it: unknown (null) for a commit it never made or fetched, as `git merge-base` fails then. */
+  containsHere(ancestor: string, descendant: string): boolean | null {
+    return this.had.has(ancestor) && this.had.has(descendant) ? this.contains(ancestor, descendant) : null;
+  }
+
+  /** Brings the local branch up to the remote's: a fast-forward when it is behind, a merge commit as Scope Soup when they diverged. */
+  catchUp(branch: string): void {
+    this.fetchBranch(branch);
+    const pushed = this.remoteBranches.get(branch);
+    const local = this.branches.get(branch);
+    if (pushed === undefined || local === undefined || this.contains(pushed, local) === true) return;
+    // On every third Item the two sides of a diverged branch conflict: nothing is merged (#271).
+    if (this.contains(local, pushed) !== true && Number(branch.split("-").pop()) % 3 === 0) throw new MergeConflict(`merging the remote's ${branch} into this one conflicts`);
+    this.branches.set(branch, this.contains(local, pushed) === true ? pushed : this.commit([local, pushed], [], `merge pushed ${branch}`, "scopesoup"));
+  }
+
+  /** Pushes the branch to the remote; refused when the remote's branch is not an ancestor of it (no force). */
+  push(branch: string): void {
+    const head = this.branches.get(branch);
+    if (head === undefined) throw new Error(`no branch ${branch}`);
+    const there = this.remoteBranches.get(branch);
+    if (there !== undefined && this.contains(there, head) !== true) throw new Error(`the remote's ${branch} has commits this one lacks`);
+    this.remoteBranches.set(branch, head);
   }
 
   deleteBranch(branch: string): void {

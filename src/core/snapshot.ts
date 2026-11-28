@@ -85,6 +85,8 @@ export interface Snapshot {
   jobs?: JobStage[];
   /** The merge queue's health. Absent when no queue has run. */
   queue?: QueueHealth;
+  /** Work of jobs that went that this machine could not push yet (#271), not while a job here owns the branch: a notice each. Absent when none. */
+  owedPushes?: { id: string; branch: string; error: string; since: string }[];
   /** Rewrites of open Items' descriptions that another Item's triage gave with no question, for a person (decision 110). Absent when none. */
   proposedRewrites?: ProposedRewriteView[];
 }
@@ -103,6 +105,8 @@ export interface JobStage {
   phase: Phase;
   /** A person picked the step that runs next (decision 104): below the level that shows its switch, no switch holds it. */
   picked?: true;
+  /** Its work could not be pushed for a while (#271): since when, and the last error. A person's turn on the board until it goes through. */
+  push?: { since: string; error: string };
   /** How many times the job parked: a question line of a lower park number is one it settled already (`earlierPark`). */
   parks?: number;
 }

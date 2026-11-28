@@ -8,6 +8,8 @@ import { sessionResultKey } from "../orchestrator/runner.ts";
 import type { Store } from "../store/store.ts";
 import { sweepLeftovers } from "../orchestrator/strayRefs.ts";
 import type { FakeGit } from "./git.ts";
+import { WriteLater } from "../ports/host.ts";
+import { RemoteUnread } from "../orchestrator/worktree.ts";
 
 export interface LiveSession {
   session: Session;
@@ -38,6 +40,12 @@ export interface RunnerContext {
   step: () => number;
   /** Called inside a start, before it returns: the "request inside a tick's await" step uses it. */
   during?: () => Promise<void>;
+  /** A commit or push of work fails now (the host is down). */
+  failWrites?: () => boolean;
+  /** Another machine may have pushed the Item's work (claims are shared): a start reads the remote first, as the real runner does. */
+  strict?: boolean;
+  /** A push of `branch` refused with the remote up (a hook that refuses it for a while), or not. */
+  refusePush?: (branch: string) => boolean;
 }
 
 const LIVE: readonly string[] = ["starting", "running", "stalled"];
@@ -59,6 +67,9 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
         ref: { host: "scopesoup", kind: "session", id: `s${++count}` }, role: request.role, subject: request.subject, status: "running",
         attempt: request.attempt, startedAt: now(), pid: 1000 + count, model: `model-of-${request.role}`, cwd: request.workspace,
       };
+      // Where claims are shared the real runner reads the remote's branch before every start (to make the worktree from it, or to bring
+      // the worktree up to it, #271): not while the remote cannot be read. It throws before anything is recorded.
+      if (ctx.strict && ctx.failWrites?.()) throw new RemoteUnread("the remote could not be read");
       runner.requests.push(request);
       live.set(session.ref.id, { session, request, limitAtStart: ctx.limit(), startedStep: ctx.step() });
       git.ensureWorktree(request.workspace, request.branch, refKey(request.subject));
@@ -112,7 +123,52 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
       }
       for (const [workspace, tree] of git.worktrees) if (tree.branch === branch) git.removeWorktree(workspace);
       git.deleteBranch(branch);
+      git.remoteBranches.delete(branch);
     },
+    async commitWork(workspace, _branch, message) {
+      if (ctx.failWrites?.()) throw new WriteLater("the remote did not answer");
+      return git.commitWorktree(workspace, message, "agent");
+    },
+    async pushBranch(branch, workspace) {
+      if (ctx.failWrites?.()) throw new WriteLater("the remote did not answer");
+      if (ctx.refusePush?.(branch)) throw new Error("the remote's pre-receive hook refused the push");
+      // Another machine pushed meanwhile: merged in first in the job's worktree (the simulator's merges never conflict), as the real one.
+      void workspace;
+      git.catchUp(branch);
+      git.push(branch);
+    },
+    async unpushed(branch, workspace) {
+      if (ctx.failWrites?.()) throw new WriteLater("the remote did not answer");
+      const tree = workspace === undefined ? undefined : git.worktrees.get(workspace);
+      return git.unpushed(branch) || (!!tree && tree.branch === branch && (tree.dirty.length > 0 || tree.untracked.length > 0));
+    },
+    async clearBranches(closed) {
+      const deleted: string[] = [];
+      const kept: string[] = [];
+      const down = ctx.failWrites?.() === true;
+      for (const { branch, done } of closed) {
+        const head = git.branches.get(branch);
+        const there = down ? undefined : git.remoteBranches.get(branch);
+        if (head === undefined && there === undefined) continue;
+        if (head !== undefined && down) continue;
+        // Fetched first, as the real runner does: a head this clone never fetched cannot be told apart from lost work.
+        if (there !== undefined) git.fetchBranch(branch);
+        git.fetchBranch("main");
+        const known = (ancestor: string, descendant: string): boolean => git.containsHere(ancestor, descendant) === true;
+        const safeHere = head === undefined || known(head, git.main) || (there !== undefined && known(head, there));
+        const loses = !safeHere || (done && there !== undefined && !known(there, git.main));
+        if (loses) {
+          kept.push(branch);
+          continue;
+        }
+        for (const [workspace, tree] of git.worktrees) if (tree.branch === branch) git.removeWorktree(workspace);
+        git.deleteBranch(branch);
+        git.remoteBranches.delete(branch);
+        deleted.push(branch);
+      }
+      return { deleted, kept, ...(down ? { unread: "the remote did not answer" } : {}) };
+    },
+    instance: `runner-${firstId}`,
     async changedPaths(branch) {
       const head = git.branches.get(branch);
       if (!head) return [];

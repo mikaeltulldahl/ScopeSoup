@@ -348,7 +348,16 @@ export function createChat(deps: ChatDeps): Chat {
           ...(known.role === "implement" && known.model && known.model !== current.roles.implement.model ? { model: known.model } : {}),
         });
         started = true;
-        const run = await starting;
+        let run: Session;
+        try {
+          run = await starting;
+        } catch (error) {
+          // Nothing started (the remote could not be read whether another machine pushed the Item's work, #271): the units and the
+          // workspace taken for the turn go back.
+          await giveBack(`The chat turn on ${item} did not start: ${errorText(error)}`);
+          await deps.resources?.give(item);
+          return refuse(`The turn did not start: ${errorText(error)}. Try again.`);
+        }
         const turn: ChatTurn = { id: newId(), at: run.startedAt, agentSession, role: known.role, message: text, session: run.ref.id };
         store.tx(() => {
           writeTurn(item, turn);

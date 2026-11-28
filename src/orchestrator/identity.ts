@@ -20,6 +20,11 @@ export function sessionIdentity(role: string, itemId: string, model: string, mac
   };
 }
 
+/** Scope Soup's own commits on an Item's branch (its worktree committed for it, a merge of another machine's pushed work, #271). */
+export function scopeSoupIdentity(about: string, machine: string): SessionIdentity {
+  return { name: `Scope Soup ${clean(about) || "work"}`, email: `scopesoup@${clean(machine).toLowerCase() || "machine"}.invalid` };
+}
+
 /** Environment variables that make git author and commit as the session. They win over any git configuration. */
 export function identityEnv(identity: SessionIdentity): Record<string, string> {
   return {

@@ -235,6 +235,35 @@ export interface JobParked {
   texts?: AskedText[];
   /** The host's time of the last question comment, so an older read of the item is not taken for a deletion. */
   askedAt?: string;
+  /** What this machine keeps for the wait that no other machine can reach yet (#5, #271); none: the wait belongs to no machine. */
+  keeps?: Keeps;
+}
+
+/**
+ * What a parked job keeps on this machine, with its claim (#5). `holding`: an implementor that stopped to ask holds the Item for a quick
+ * answer, with its worktree, a session slot and the agent's session, until `until`; an answer resumes that session; `instance` names the
+ * runner that holds it, and another one (after a restart) wraps up at once. `wrapping`: that session is resumed once more, as `session`,
+ * to commit and sum up.
+ */
+export type Keeps =
+  | { is: "holding"; until: string; instance?: string }
+  | { is: "wrapping"; session: string };
+
+/**
+ * Work only this machine has, waiting to be pushed before the claim goes (#271): of a wait, or of a job that is dropped or closed,
+ * whatever case it is in. `owed`: no push has failed yet; else `since` the first push that failed, and what the last one said.
+ */
+export type Unpushed = { owed: true } | { since: string; lastError: string };
+
+/** The job's push that has been failing, if it has. */
+export function pushFailing(job: Job | null | undefined): { since: string; lastError: string } | undefined {
+  const unpushed = job?.unpushed;
+  return unpushed && "since" in unpushed ? unpushed : undefined;
+}
+
+/** What the parked job keeps here, if anything. */
+export function keepsOf(job: Job | null | undefined): Keeps | undefined {
+  return parkedOf(job)?.keeps;
 }
 
 /** The triage round's rewrite comment on the host (GitHub) and its question comments, which a person answers on the board. */
@@ -305,6 +334,8 @@ export interface Job {
    * follows, or work a person put under way whose move to To do the store has not read yet) goes on as decision 121 says.
    */
   seenInTodo?: true;
+  /** Work only here that waits to be pushed (#271); none: nothing of the job is only here, or it was never looked at. */
+  unpushed?: Unpushed;
   /**
    * The job was made by questions other Items' agents asked about this Item (`writeAboutOthers`), not by a person's pick. In Backlog its
    * triage does not run again with the answers (decision 121): the tick closes it, and the answers wait for the triage after a move to To do.
@@ -638,7 +669,7 @@ export function endSession(job: Job): void {
 }
 
 /** The waiting step starts no earlier than `notBefore`, and then resumes `resume` if given. */
-export function wait(job: Job, notBefore: string, resume?: string): void {
+export function wait(job: Job, notBefore: string | undefined, resume?: string): void {
   const at = waitingStep(job.at, "wait");
   job.at = stepCase(at.kind, waitingRun(at.run.writing, notBefore, resume), at);
 }
@@ -998,21 +1029,43 @@ export function releaseJob(store: Store, item: Ref, actor: string, at: string, r
   });
 }
 
+/** What a fresh implementor is told of the work a wrapped-up one left (#5, #271), before its summary. */
+export const WRAPPED_UP = "The implementor before you stopped to ask a person a question and wrapped up when no answer came in time; the answer is in your prompt. Where it stopped, in its own words:";
+
+/**
+ * Pushes that fail are tried again on their own (#271): at every tick for `PUSH_EVERY_TICK_MS`, then every `PUSH_BACKOFF_MS`, without
+ * end, while the claim and the worktree stay. After `PUSH_PATIENCE_MS` the board shows the failure as a person's turn (`pushNotice`).
+ */
+export const PUSH_PATIENCE_MS = 10 * 60_000;
+export const PUSH_EVERY_TICK_MS = 3 * 60_000;
+export const PUSH_BACKOFF_MS = 10 * 60_000;
+
+/** What the board shows while the job's push has failed for `PUSH_PATIENCE_MS`: since when, and the last error. Derived, not stored. */
+export function pushNotice(job: Job, at: string): { since: string; error: string } | undefined {
+  const failing = pushFailing(job);
+  if (!failing || Date.parse(at) - Date.parse(failing.since) < PUSH_PATIENCE_MS) return undefined;
+  return { since: failing.since, error: failing.lastError };
+}
+
 /** `releaseJob` on a map of jobs the caller saves (the tick's). Returns the parked state it was released from, or null when there was none. */
 export function releaseIn(jobs: Jobs, key: string, actor: string, startOver = false): JobParked | null {
   const job = jobs[key];
   const was = parkedOf(job);
   if (!job || !was) return null;
+  // The wrap-up runs, or the work is only here: that finishes, or the work is pushed, first; the answer, in the log, goes on then (#271).
+  if (was.keeps?.is === "wrapping" || job.unpushed) return null;
   if (was.retry === "hand-over") {
     // The work is done and reviewed: keep it, and let the next tick repeat only the hand-over.
     release(job, "hand-over");
     // A pick that waits (a drop) is not replaced: it comes first.
     if (!job.pick) pick(job, actor, "hand-over");
   } else if (!startOver && resumesStep(job)) {
-    // The step that asked runs again, as a new attempt of the same round.
+    // The step that asked runs again, as a new attempt of the same round. Answered within its hold, the agent's own session goes on
+    // with the answer (#5).
     release(job);
     job.failures = 0;
     job.answerArrived = was.at;
+    if (was.keeps?.is === "holding" && job.agentSession) wait(job, undefined, job.agentSession);
   } else delete jobs[key];
   return was;
 }
@@ -1154,6 +1207,24 @@ export function askedInLog(job: Job, item: Pick<WorkItem, "log" | "openQuestions
     const answer = isOpen ? undefined : log.find((each) => each.kind === "answer" && !each.by.agent && typeof each.fields.answer === "string" && each.fields.answer.trim() !== "" && asked.some((one) => one.fields.question === question && names(each, one)));
     return { question, open: isOpen, ...(answer ? { answer: { text: answer.fields.answer as string, by: answer.by.who } } : {}) };
   });
+}
+
+/**
+ * Whether the Item's log answers the park the job waits on already: an answer naming its set (written on this board while the questions
+ * could not be posted yet), or an answer to its questions as `askedInLog` reads them. Such a job goes on at the next tick: it does not let
+ * its claim go first (#271).
+ */
+export function answeredInLog(job: Job, item: Pick<WorkItem, "log" | "openQuestions">): boolean {
+  if (!parkedOf(job)) return false;
+  // Every question of the set, as `followLog` goes on only then: one answered of two is still a wait.
+  const asked = askedInLog(job, item);
+  if (asked && asked.length > 0) return asked.every((each) => !each.open);
+  // Its questions not read back yet: answers naming its set, one for the whole set or one for each of its questions.
+  const set = parkSet(job);
+  const named = (item.log ?? []).filter((line) => line.kind === "answer" && !line.by.agent && line.fields.toSet === set);
+  if (named.some((line) => line.fields.toQuestion === undefined)) return true;
+  const questions = jobQuestions(job).map((each) => each.question);
+  return questions.length > 0 && questions.every((question) => named.some((line) => line.fields.toQuestion === question));
 }
 
 /** Why an answer to a rewrite is refused: no rewrite parked on the item (any more), the page read another parked state, or the answers do not fit its questions. */

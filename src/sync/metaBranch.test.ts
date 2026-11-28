@@ -106,7 +106,7 @@ test("the board's snapshot shows the meta branch's items with the right state, h
   const sync = createSync({ store, hosts: [host], intervalMs: 60_000, useWatch: false, now: () => NOW });
   await sync.refreshNow();
 
-  const snapshot = loadSnapshot(store);
+  const snapshot = loadSnapshot(store, new Date().toISOString());
   assert.deepEqual(snapshot.sync.error, undefined);
   assert.deepEqual(snapshot.works.map((item) => item.ref.id).sort(), ["A-1", "A-2", "A-3", "A-4", "A-5", "A-6", "A-7", "B-1"]);
   const work = (id: string): WorkItem => snapshot.works.find((item) => item.ref.id === id) as WorkItem;
@@ -186,7 +186,7 @@ test("a repository without the meta ref syncs as an empty project, not an error"
   const store = startedStore();
   const sync = createSync({ store, hosts: [host], intervalMs: 60_000, useWatch: false, now: () => NOW });
   await sync.refreshNow();
-  const snapshot = loadSnapshot(store);
+  const snapshot = loadSnapshot(store, new Date().toISOString());
   assert.deepEqual([snapshot.works, snapshot.changes, snapshot.sync.error], [[], [], undefined]);
   store.close();
 });
@@ -235,7 +235,7 @@ test("an item whose item.md was changed on two machines is a person's turn, and 
     const store = startedStore();
     const sync = createSync({ store, hosts: [host], intervalMs: 60_000, useWatch: false, now: () => NOW });
     await sync.refreshNow();
-    const board = buildBoard(loadSnapshot(store), NOW);
+    const board = buildBoard(loadSnapshot(store, new Date().toISOString()), NOW);
     const cards = board.lanes.flatMap((lane) => lane.cards);
     assert.deepEqual([card(cards, "C-1").actor, card(cards, "C-1").reason], ["anyone", "Answer the question: the item needs a decision"]);
     assert.equal(card(cards, "C-2").actor, "agent");

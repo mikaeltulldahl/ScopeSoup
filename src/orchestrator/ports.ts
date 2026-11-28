@@ -86,8 +86,40 @@ export interface AgentRunner {
    * reports the rest (`strayRefs.ts`). `live` is the work under way here, whose refs are left alone. Absent where there is no clone.
    */
   sweepLeftovers?(live: readonly LiveWork[]): Promise<void>;
-  /** Deletes an item's local branch (and any worktree still holding it). A branch that is not there is no error; the main branch and branches outside the item prefix are refused. */
+  /**
+   * Deletes an item's local branch (and any worktree still holding it), and the remote's branch of that name when there is one (a
+   * work branch pushed while it waited for a person, #271). A branch that is not there is no error; the main branch and branches outside
+   * the item prefix are refused.
+   */
   deleteBranch(branch: string): Promise<void>;
+  /**
+   * Commits what the workspace has not committed on its branch (tracked changes and untracked files git does not ignore), with
+   * `message`, running the repository's hooks. Returns the new head, or null when there was nothing to commit (or the workspace holds
+   * no worktree or clone now). Throws when the commit fails. Absent where work is never left uncommitted (fakes that do not need it).
+   */
+  commitWork?(workspace: string, branch: string, message: string): Promise<string | null>;
+  /**
+   * Pushes the item's branch to the remote under the same name, so another machine can go on with the work (#271). Never forced:
+   * when the remote's branch has commits this one lacks (another machine pushed meanwhile), they are merged into it first in the job's
+   * `workspace` (a merge commit as Scope Soup), and a merge that conflicts is aborted and refused. Throws when the push fails. Absent
+   * where nothing is pushed.
+   */
+  pushBranch?(branch: string, workspace?: string): Promise<void>;
+  /**
+   * Whether this machine has work on the Item that no other can reach (#271): commits on the local branch that neither the remote's branch
+   * of that name nor its main has, or, given the job's `workspace`, edits there that Scope Soup would commit. Throws when the remote cannot
+   * be read. Absent where nothing is pushed.
+   */
+  unpushed?(branch: string, workspace?: string): Promise<boolean>;
+  /**
+   * The local and pushed Item branches of closed Items with no job here go, unless that loses work (#271): one read of the remote's
+   * Item branches for all of them, and only branches that exist are touched. A branch is kept while its local commits are not on the
+   * remote's branch or main, and, for a done Item, while its work is not on main. `unread` says why the remote could not be read (then
+   * only Items with no local branch are looked at, and nothing pushed is deleted). Absent where nothing is pushed.
+   */
+  clearBranches?(closed: readonly { branch: string; done: boolean }[]): Promise<{ deleted: string[]; kept: string[]; unread?: string }>;
+  /** Names this runner, new at each start of Scope Soup: a hold kept by another one was cut off by a restart (#5). */
+  instance?: string;
   /** Paths the branch changes against the main branch. */
   changedPaths(branch: string): Promise<string[]>;
   /** Each path the branch changes against the main branch with its changed lines, for the fence. Without it the fence compares only the paths. */

@@ -259,14 +259,27 @@ export function foldLog(log: ParsedLog): LogPicture {
   };
   // Closes by their instant and writer: at the end of that instant they also end the questions of other writers asked in it.
   const closes: { at: number; by: LogActor }[] = [];
-  // Who wrote the log's newest state line when it closed the Item: a question of that machine folding while it is closed asks nothing.
-  // Only that machine's: its own lines keep their file order, so its question after its close was written after it; another machine's
-  // question may fold after the close only because its clock is ahead, or the reopen before it because its clock is behind.
-  let closedBy: LogActor | undefined;
+  // Who wrote the log's newest state line when it closed the Item, and that line's place in the file: a question of that machine folding
+  // while it is closed asks nothing (a park that read the Item before the close). Only that machine's: its own lines keep their file
+  // order, so its question after its close was written after it; another machine's question may fold after the close only because its
+  // clock is ahead. One exception: a reopen from another machine whose clock is behind, written after the close (later in the file) yet
+  // folding before it. The closing machine's questions written after that reopen in the file read it, so they ask; earlier ones do not.
+  let closedBy: { by: LogActor; entry: LogEntry } | undefined;
+  const reopens = log.entries.filter((entry) => entry.kind === "edited" && typeof entry.data.state === "string" && entry.data.state !== "done" && entry.data.state !== "abandoned");
+  const askedWhileClosed = (line: number): boolean => !!closedBy && !reopens.some((reopen) => reopen.line > closedBy!.entry.line && foldOrder(reopen, closedBy!.entry) < 0 && line > reopen.line);
+  // That machine's questions that folded while the Item was closed, ended at the end of their instant if it is still closed then: a
+  // reopen from another machine in the same instant folds by the machine's name, not when it was written, so it may fold after them.
+  const whileClosed: { question: QuestionLine; line: number }[] = [];
   const answerNewest = (before: number): void => {
     while (newestAnswers.length > 0 && newestAnswers[0]! < before) {
       newestAnswers.shift();
       markAnswered(picture.openQuestions.pop());
+    }
+    while (whileClosed.length > 0 && Date.parse(whileClosed[0]!.question.at) < before) {
+      const { question, line } = whileClosed.shift()!;
+      if (!closedBy || !askedWhileClosed(line) || !picture.openQuestions.includes(question)) continue;
+      markAnswered(question);
+      picture.openQuestions = picture.openQuestions.filter((open) => open !== question);
     }
     while (closes.length > 0 && closes[0]!.at < before) {
       const close = closes.shift()!;
@@ -391,11 +404,9 @@ export function foldLog(log: ParsedLog): LogPicture {
           break;
         }
         // Written by the closing machine while the Item is closed (a park that read the Item before the close): it asks nothing, also
-        // after a reopen. Another machine's question is ended only by a close of its own instant (`closes`).
-        if (closedBy && sameWriter(by, closedBy)) {
-          markAnswered(line);
-          break;
-        }
+        // after a reopen, unless a reopen folds in its own instant (`whileClosed`). Another machine's question is ended only by a close of
+        // its own instant (`closes`).
+        if (closedBy && sameWriter(by, closedBy.by) && askedWhileClosed(entry.line)) whileClosed.push({ question: line, line: entry.line });
         picture.openQuestions.push(line);
         break;
       }
@@ -463,7 +474,7 @@ export function foldLog(log: ParsedLog): LogPicture {
           for (const question of picture.openQuestions) markAnswered(question);
           picture.openQuestions = [];
           closes.push({ at: Date.parse(at), by });
-          closedBy = by;
+          closedBy = { by, entry };
         } else if (typeof data.state === "string") closedBy = undefined;
         break;
       case "created":

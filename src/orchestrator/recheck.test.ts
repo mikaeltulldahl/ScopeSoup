@@ -511,7 +511,7 @@ describe("Items that change the same files", { concurrency: 4 }, () => {
     const first = started.includes("implement 1") ? "1" : "2";
     const other = first === "1" ? "2" : "1";
     // The board says why the other waits.
-    assert.deepEqual(loadSnapshot(w.store).sameFiles, [{ subject: ref(other), waitsFor: [ref(first)] }]);
+    assert.deepEqual(loadSnapshot(w.store, new Date().toISOString()).sameFiles, [{ subject: ref(other), waitsFor: [ref(first)] }]);
     // Once the first is in review, the other still waits for it.
     w.end(first, "succeeded", { done: true, summary: "Done." });
     await w.run();
@@ -529,7 +529,7 @@ describe("Items that change the same files", { concurrency: 4 }, () => {
     w.store.tx(() => saveJobs(w.store, jobs));
     await w.run();
     assert.equal(w.requests.filter((request) => request.subject.id === "2").length, 0);
-    assert.deepEqual(loadSnapshot(w.store).sameFiles, [{ subject: ref("2"), waitsFor: [ref("1")] }]);
+    assert.deepEqual(loadSnapshot(w.store, new Date().toISOString()).sameFiles, [{ subject: ref("2"), waitsFor: [ref("1")] }]);
   });
 
   test("an Item in the merge queue holds back one whose paths overlap until its change is merged", async () => {
@@ -542,7 +542,7 @@ describe("Items that change the same files", { concurrency: 4 }, () => {
     w.store.tx(() => saveJobs(w.store, jobs));
     await w.run();
     assert.equal(w.requests.filter((request) => request.subject.id === "2").length, 0);
-    assert.deepEqual(loadSnapshot(w.store).sameFiles, [{ subject: ref("2"), waitsFor: [ref("1")] }]);
+    assert.deepEqual(loadSnapshot(w.store, new Date().toISOString()).sameFiles, [{ subject: ref("2"), waitsFor: [ref("1")] }]);
     const merged = loadJobs(w.store);
     markMerged(merged[refKey(ref("1"))]!, "4".repeat(40));
     w.store.tx(() => saveJobs(w.store, merged));
@@ -575,7 +575,7 @@ describe("Items that change the same files", { concurrency: 4 }, () => {
     w.store.tx(() => saveJobs(w.store, jobs));
     await w.run();
     assert.equal(w.requests.filter((request) => request.subject.id === "2").length, 0);
-    assert.deepEqual(loadSnapshot(w.store).sameFiles, [{ subject: ref("2"), waitsFor: [], mayConflict: [ref("1")] }]);
+    assert.deepEqual(loadSnapshot(w.store, new Date().toISOString()).sameFiles, [{ subject: ref("2"), waitsFor: [], mayConflict: [ref("1")] }]);
     addAnswer(w.store, { subject: ref("2"), question: conflictQuestion("2", "1", "Item 1"), answer: GO_ON_WITH_BOTH, by: "Ada", at: new Date(T0).toISOString() });
     w.clock.ms += 1000;
     await w.run();
@@ -591,6 +591,6 @@ describe("Items that change the same files", { concurrency: 4 }, () => {
     w.store.tx(() => saveJobs(w.store, jobs));
     await w.run();
     assert.equal(w.requests.filter((request) => request.subject.id === "2").length, 0);
-    assert.deepEqual(loadSnapshot(w.store).sameFiles, [{ subject: ref("2"), waitsFor: [], mayConflict: [ref("1")] }]);
+    assert.deepEqual(loadSnapshot(w.store, new Date().toISOString()).sameFiles, [{ subject: ref("2"), waitsFor: [], mayConflict: [ref("1")] }]);
   });
 });

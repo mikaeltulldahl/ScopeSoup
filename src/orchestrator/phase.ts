@@ -46,10 +46,13 @@ function parkedPhase(step: JobStep, parked: JobParked, asks: JobAsk | undefined)
 }
 
 /**
- * The job only waits for a person's answers to what it posted: asked (posted), not ready, or stuck (escalated, or its hand-over failed).
- * Such a wait belongs to no machine (#271): every machine reads its questions in the Item's log, so it holds no claim.
+ * The job only waits for a person's answers to what it posted: asked (posted), not ready, or stuck (escalated, or its hand-over failed),
+ * and holds no work here only: its hold for a quick answer is over and its work is pushed. Such a wait belongs to no machine (#271):
+ * every machine reads its questions in the Item's log, so it holds no claim.
  */
 export function waitsForAnswer(job: Job): boolean {
+  // Holding for a quick answer, or with work not pushed yet: this machine has what no other can reach, and keeps the claim (#5).
+  if (job.unpushed || (job.at.kind === "parked" && job.at.parked.keeps)) return false;
   const phase = phaseOf(job);
   return (phase.at === "asked" && !phase.posting) || phase.at === "not-ready" || phase.at === "stuck";
 }

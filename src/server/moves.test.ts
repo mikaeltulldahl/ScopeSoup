@@ -106,6 +106,11 @@ describe("the rules", () => {
     assert.equal(triaged.ok, true);
     assert.deepEqual([stepAt(jobs[key]!), jobs[key]!.head, jobs[key]!.agentSession, recheckIn(jobs[key])?.reasons, recheckIn(jobs[key])?.previous], ["triage", undefined, undefined, ["Ada asked for it on the board"], triage]);
 
+    // Work only here that waits to be pushed stays owed across a Triage pick (#271).
+    const pushOwed = { [key]: job({ head: "abc", unpushed: { since: T0, lastError: "refused" } }) };
+    assert.equal(applyMove(pushOwed, key, "triage", input({ job: pushOwed[key] }), "Ada", T0).ok, true);
+    assert.deepEqual(pushOwed[key]!.unpushed, { since: T0, lastError: "refused" });
+
     const review = { [key]: job({ at: { kind: "parked", step: "implement", parked: { as: "handed-over", reason: "x", at: T0 } }, head: "abc" }) };
     assert.equal(applyMove(review, key, "in-review", input({ job: review[key], level: 3 }), "Ada", T0).ok, true);
     assert.deepEqual([stepAt(review[key]!), parkedOf(review[key])], ["review", undefined]);

@@ -653,6 +653,8 @@ export interface RecordedAnswer {
   options?: string[];
   /** Hash of the item's text when the answer was given: the answer is reused for a reworded question only while it is the same. */
   textHash?: string;
+  /** The set of the park it answered (`parkSet`), when given on this board to a parked job: the same answer to it again is not kept twice. */
+  set?: string;
   answer: string;
   by: string;
   at: string;

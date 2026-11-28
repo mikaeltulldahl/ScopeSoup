@@ -35,7 +35,7 @@ export const PRIVATE_SETTINGS: readonly string[] = ["maxParallelSessions", "budg
 /** The rule-like numbers: in the shared settings' `settings`. */
 export const SHARED_SETTINGS: readonly string[] = [
   "stallTimeoutMinutes", "sessionTimeoutMinutes", "persistence", "retryBackoffCapSeconds", "checkTimeoutMinutes", "queueMinBatch",
-  "queueMaxBatch", "queueRerunCost", "queueMinOutcomes", "waitingCapTriage", "waitingCapWork", "retriageShare",
+  "queueMaxBatch", "queueRerunCost", "queueMinOutcomes", "waitingCapTriage", "waitingCapWork", "retriageShare", "questionHoldMinutes",
 ];
 /** Shared settings no Scope Soup reads any more: ignored where the shared settings still have them (they are not versioned). */
 export const RETIRED_SHARED_SETTINGS: readonly string[] = ["triageMaxAgeDays"];

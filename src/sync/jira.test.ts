@@ -14,7 +14,7 @@ test("a Jira project's Items reach the board's snapshot through the sync, and a 
   let clock = Date.parse("2026-11-20T12:00:00Z");
   const sync = createSync({ store, hosts: [host], intervalMs: 1000, now: () => new Date((clock += 1000)), setTimer: () => () => {} });
   await sync.refreshNow();
-  const works = () => new Map(loadSnapshot(store).works.map((item) => [item.ref.id, item]));
+  const works = () => new Map(loadSnapshot(store, new Date().toISOString()).works.map((item) => [item.ref.id, item]));
   assert.deepEqual([...works().keys()].sort(), ["DEMO-1", "DEMO-2", "DEMO-3", "DEMO-5"]);
   assert.equal(works().get("DEMO-2")?.blockedBy[0]?.id, "DEMO-3");
 

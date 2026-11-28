@@ -7,7 +7,7 @@ import { REQUEST_TTL_MS, readRequests } from "../hosts/metaBranch/requests.ts";
 import type { RecordedAnswer, ScopeSoupEvent, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
-import { parkedOf } from "../orchestrator/jobs.ts";
+import { answeredInLog, parkedOf } from "../orchestrator/jobs.ts";
 import type { SessionRequest } from "../orchestrator/ports.ts";
 import type { MetaFiles } from "./metaHost.ts";
 import type { Ledger } from "./world.ts";
@@ -31,6 +31,12 @@ export interface MachineObs {
   jobs: Record<string, Job>;
   /** Ticks this machine ran with the meta remote up and no other machine's push due to get ahead of its swaps. */
   onlineTicks: number;
+  /** This machine's local branches: name to head. */
+  branches: ReadonlyMap<string, string>;
+  /** Whether `ancestor` is reachable from `descendant` in the project's commits (shared by every clone). */
+  contains(ancestor: string, descendant: string): boolean | null;
+  /** The remote's main. */
+  main: string;
 }
 
 export interface MultiObs {
@@ -44,6 +50,11 @@ export interface MultiObs {
   picks: { id: string; for: string; from: string; step: number; item: string }[];
   /** Items a person filed from another machine while one wrote. */
   filed: { key: string; step: number; title: string; body: string }[];
+  /** The newest commit an agent made on each Item branch, on any machine, and that machine. */
+  newestWork: ReadonlyMap<string, string>;
+  newestOn?: ReadonlyMap<string, string>;
+  /** The git remote's Item branches, by name: their heads. */
+  remoteBranches?: ReadonlyMap<string, string>;
 }
 
 export interface MultiRule {
@@ -65,6 +76,29 @@ function itemFace(item: WorkItem): Record<string, unknown> {
     log: (item.log ?? []).map((line) => JSON.stringify([line.at, line.by, line.kind, line.fields])),
     openQuestions: (item.openQuestions ?? []).map((q) => q.at),
   };
+}
+
+/**
+ * Whether `holder` lost the Item with its work under way (M3 allows a claim to lapse): its newest claim ran out unrenewed before
+ * `taker`'s newest claim was written, it wrote no release after that claim (a release means it let go, and pushed first), and the
+ * remote's branch does not hold the work (so it was never pushed, and nothing a start could have read had it).
+ */
+function lapsedFor(o: MultiObs, m: MachineObs, id: string, holder: string, taker: string, branch: string, sha: string): boolean {
+  const entries = parseLog(o.remote.get(id)?.log ?? "").entries;
+  const newest = (machine: string): { at: number; until: number } | undefined => {
+    let found: { at: number; until: number } | undefined;
+    for (const entry of entries) {
+      const until = entry.data.until;
+      if (entry.kind === "claimed" && entry.by.agent && entry.by.machine === machine && typeof until === "string" && (!found || Date.parse(entry.at) >= found.at)) found = { at: Date.parse(entry.at), until: Date.parse(until) };
+    }
+    return found;
+  };
+  const theirs = newest(holder);
+  const mine = newest(taker);
+  if (!theirs || !mine || mine.at < theirs.until) return false;
+  if (entries.some((entry) => entry.kind === "released" && entry.by.agent && entry.by.machine === holder && Date.parse(entry.at) >= theirs.at)) return false;
+  const pushed = o.remoteBranches?.get(branch);
+  return pushed === undefined || m.contains(sha, pushed) !== true;
 }
 
 export const MULTI_RULES: MultiRule[] = [
@@ -252,12 +286,26 @@ export const MULTI_RULES: MultiRule[] = [
         for (const [key, job] of Object.entries(m.jobs)) {
           const id = `${m.name}|${key}`;
           const parked = parkedOf(job);
-          const waits = !!parked && parked.as !== "queued" && parked.as !== "handed-over" && parked.retry !== "post";
+          // Holding for a quick answer, or wrapping up, it keeps the claim (#5): it has what no other machine can reach. So does work not
+          // pushed yet, but only while this machine's remote is down or a person was told it keeps failing: a claim kept on it otherwise
+          // is a claim kept for good.
+          const keeps = parked?.keeps;
+          const excused = keeps?.is === "holding" || keeps?.is === "wrapping" || !!job.unpushed;
+          const waits = !!parked && parked.as !== "queued" && parked.as !== "handed-over" && parked.retry !== "post" && !excused;
           const files = o.remote.get(idOf(key));
           const holder = files ? foldLog(parseLog(files.log)).holder : undefined;
           const holds = !!holder && holder.by.agent === true && holder.by.machine === m.name && !!holder.until && Date.parse(holder.until) > m.now;
           if (!waits || !holds || m.down || m.live.includes(key)) {
             delete seen[id];
+            delete seen[`${id}|answered`];
+            continue;
+          }
+          // Every question of its park answered in the log already (on this board, while its questions could not be posted): it keeps the
+          // claim to go on here, as `answeredInLog` says, but goes on (starts, or lets go) within a few ticks online.
+          const item = m.items.find((each) => refKey(each.ref) === key);
+          if (item && answeredInLog(job, item)) {
+            seen[`${id}|answered`] ??= m.onlineTicks;
+            if (m.onlineTicks > seen[`${id}|answered`]! + 3) return `${idOf(key)}'s park on ${m.name} has every answer in the log, and it still holds a claim on it without going on, ${m.onlineTicks - seen[`${id}|answered`]!} ticks later`;
             continue;
           }
           seen[id] ??= m.onlineTicks;
@@ -315,7 +363,9 @@ export const MULTI_RULES: MultiRule[] = [
       for (const act of acts) {
         const since = inputs[act.key] ?? 0;
         const before = goesOn[act.key];
-        // The end of a session the machine started before the other took the Item over (its claim ran out while it ran, as M3 allows).
+        // The end of a session the machine started before the input (a held implementor's wrap-up that an answer came during, #5), or
+        // before the other took the Item over (its claim ran out while it ran, as M3 allows): it writes up earlier work, not this input's.
+        if (act.began !== undefined && act.began < since) continue;
         if (before && before.since === since && before.machine !== act.machine && act.began !== undefined && act.began < before.from) continue;
         if (before && before.since === since && before.machine !== act.machine) {
           const theirs = lastClaim(act.key, before.machine);
@@ -331,6 +381,31 @@ export const MULTI_RULES: MultiRule[] = [
       return null;
     },
   },
+  {
+    id: "M10",
+    why: "No work lost across machines (#271): an implement or review session that starts on any machine starts on a branch that holds the newest commit an agent made on the Item's branch on any machine, unless main holds it already.",
+    check(o, memo) {
+      const done = (memo.started ??= {}) as Record<string, number>;
+      for (const m of o.machines) {
+        const from = done[m.name] ?? 0;
+        done[m.name] = m.started.length;
+        for (const s of m.started.slice(from)) {
+          if (s.request.role === "triage") continue;
+          const sha = o.newestWork.get(s.request.branch);
+          if (!sha || m.contains(sha, m.main) === true) continue;
+          const head = m.branches.get(s.request.branch);
+          if (head !== undefined && m.contains(sha, head) === true) continue;
+          // The machine that made it lost its claim unrenewed (offline, as M3 allows), with its work under way: this one took the Item
+          // rightly, and that work was never pushed (only a wait pushes).
+          const maker = o.newestOn?.get(s.request.branch);
+          if (maker && maker !== m.name && lapsedFor(o, m, s.request.subject.id, maker, m.name, s.request.branch, sha)) continue;
+          return `${s.request.subject.id}: the ${s.request.role} session on ${m.name} at step ${s.step} starts on ${s.request.branch} at ${head?.slice(-7) ?? "nothing"}, which does not hold ${sha.slice(-7)}, the newest work an agent committed on it`;
+        }
+      }
+      return null;
+    },
+  },
+
 ];
 
 /**
