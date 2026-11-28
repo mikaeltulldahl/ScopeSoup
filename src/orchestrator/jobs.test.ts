@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LogRecord, OpenQuestion } from "../model/types.ts";
 import type { Job, JobAt, JobParked } from "./jobs.ts";
-import { asImplement, askedInLog, asReview, asTriage, changedRewrite, hasMarkup, recoverFields, sameText, withoutVerification, dropUnreadable, loadJobs, saveJobs, parkedOf, writingOf, atStep, awaitText, endSession, handOverTaken, markMerged, nextStep, owesHandOver, parkJob, release, startSession, toReview, wait, editParked, toTriage, oweHandOver, oweClose } from "./jobs.ts";
+import { asImplement, askedInLog, nextPark, parkSet, asReview, asTriage, changedRewrite, hasMarkup, recoverFields, sameText, withoutVerification, dropUnreadable, loadJobs, saveJobs, parkedOf, writingOf, atStep, awaitText, endSession, handOverTaken, markMerged, nextStep, owesHandOver, parkJob, release, startSession, toReview, wait, editParked, toTriage, oweHandOver, oweClose } from "./jobs.ts";
 import { openStore } from "../store/store.ts";
 
 /** The sha of the job's change on main, once it merged. */
@@ -187,6 +187,17 @@ test("of several questions each is read on its own; another park's lines and oth
   // Nothing in the log (a GitHub Item, or a post tried again): nothing to read.
   assert.equal(askedInLog(parkedJob(false), { openQuestions: [] }), null);
   assert.equal(askedInLog({ ...parkedJob(false), at: { kind: "parked", step: "triage", parked: { ...parkedOf(parkedJob(false))!, retry: "post" } } }, { log: [first!], openQuestions: [] }), null);
+});
+
+test("an answer for a park whose questions were never posted does not release a later park in the same instant (#278)", () => {
+  // Park 1 asked at ASKED_AT and was answered from a board (by its set: the store had not read its questions back), but its questions
+  // never reached the log; then the job was dropped. The job made again parks in the same instant, asking the same.
+  const old = answer("no", { toSet: `1@${ASKED_AT}` });
+  const again: Job = { ...parkedJob(false), parks: undefined };
+  again.parks = nextPark(again, [old]);
+  assert.notEqual(parkSet(again), `1@${ASKED_AT}`, "the later park takes the set the old answer names");
+  const asked = askedInLog(again, { log: [old, question(decisions[0]!.question, parkSet(again))], openQuestions: [] });
+  assert.equal(asked?.[0]?.answer, undefined, "the old answer releases the later park");
 });
 
 test("each move builds the case it goes to, keeping what that case carries and nothing else", () => {
