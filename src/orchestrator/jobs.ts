@@ -250,13 +250,15 @@ export type Keeps =
   | { is: "wrapping"; session: string };
 
 /**
- * Work only this machine has, waiting to be pushed before the claim goes (#271): of a wait, or of a job a person dropped, whatever case
- * it is in. `since` the first push that failed, `lastError` what the last one said, `retryAt` when the next is tried (`pushDue`).
+ * Work only this machine has, waiting to be pushed before the claim goes (#271): of a wait, or of a job that is dropped or closed,
+ * whatever case it is in. `owed`: no push has failed yet; else `since` the first push that failed, and what the last one said.
  */
-export interface Unpushed {
-  since?: string;
-  lastError?: string;
-  retryAt?: string;
+export type Unpushed = { owed: true } | { since: string; lastError: string };
+
+/** The job's push that has been failing, if it has. */
+export function pushFailing(job: Job | null | undefined): { since: string; lastError: string } | undefined {
+  const unpushed = job?.unpushed;
+  return unpushed && "since" in unpushed ? unpushed : undefined;
 }
 
 /** What the parked job keeps here, if anything. */
@@ -1038,17 +1040,11 @@ export const PUSH_PATIENCE_MS = 10 * 60_000;
 export const PUSH_EVERY_TICK_MS = 3 * 60_000;
 export const PUSH_BACKOFF_MS = 10 * 60_000;
 
-/** Whether the job's push is due now: never failed, failing for less than `PUSH_EVERY_TICK_MS`, or its next try's time has come. */
-export function pushDue(job: Job, at: string): boolean {
-  const retryAt = job.unpushed?.retryAt;
-  return retryAt === undefined || Date.parse(at) >= Date.parse(retryAt);
-}
-
 /** What the board shows while the job's push has failed for `PUSH_PATIENCE_MS`: since when, and the last error. Derived, not stored. */
 export function pushNotice(job: Job, at: string): { since: string; error: string } | undefined {
-  const unpushed = job.unpushed;
-  if (!unpushed?.since || Date.parse(at) - Date.parse(unpushed.since) < PUSH_PATIENCE_MS) return undefined;
-  return { since: unpushed.since, error: unpushed.lastError ?? "" };
+  const failing = pushFailing(job);
+  if (!failing || Date.parse(at) - Date.parse(failing.since) < PUSH_PATIENCE_MS) return undefined;
+  return { since: failing.since, error: failing.lastError };
 }
 
 /** `releaseJob` on a map of jobs the caller saves (the tick's). Returns the parked state it was released from, or null when there was none. */

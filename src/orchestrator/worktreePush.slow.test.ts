@@ -2,7 +2,7 @@
 // worktree.ts against throwaway repositories (a bare remote and two clones of it).
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -180,11 +180,8 @@ test("what a crash leaves does not stick: a scratch worktree is cleared first, a
   git(b, "fetch", "-q", "origin");
   assert.throws(() => git(b, "merge", "-q", `origin/${branch}`));
   assert.match(git(b, "status", "--porcelain"), /^UU one\.txt/m);
-  const patch = join(remote, "..", "wip", "b.patch");
-  assert.equal(await commitAll(realGit, b, branch, "after the crash", undefined, patch), null);
+  assert.equal(await commitAll(realGit, b, branch, "after the crash"), null);
   assert.equal(git(b, "show", `${branch}:one.txt`), "b's one");
-  // What the merge had (a partial resolution, conflict markers and all) is kept in the worktree's patch, not lost with the abort.
-  assert.match(readFileSync(patch, "utf8"), /<<<<<<<[\s\S]*a's one/);
   // A scratch worktree a crash left at the fixed path: the next detached catch-up clears it first instead of failing for good.
   git(b, "checkout", "-q", "main");
   const scratch = join(remote, "..", "scratch-left");

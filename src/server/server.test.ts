@@ -74,12 +74,12 @@ function stream(path: string, headers: Record<string, string>, until: RegExp): P
 }
 
 test("loadSnapshot reads objects, runners, usage, pause and sync", () => {
-  const snapshot = loadSnapshot(store);
+  const snapshot = loadSnapshot(store, new Date().toISOString());
   assert.deepEqual([snapshot.works.length, snapshot.changes.length, snapshot.runners[0]?.name, snapshot.paused, snapshot.agents, snapshot.mergeQueue, snapshot.sync.lastAt], [2, 1, "laptop", true, "paused", "paused", at(-1)]);
   assert.equal(snapshot.usage?.windows[0]?.utilization, 0.4);
   const empty = openStore(":memory:");
   empty.setValue("runners", "not json");
-  assert.deepEqual([loadSnapshot(empty).runners, loadSnapshot(empty).sync, loadSnapshot(empty).usage], [[], {}, null]);
+  assert.deepEqual([loadSnapshot(empty, new Date().toISOString()).runners, loadSnapshot(empty, new Date().toISOString()).sync, loadSnapshot(empty, new Date().toISOString()).usage], [[], {}, null]);
   empty.close();
 });
 
@@ -92,7 +92,7 @@ test("loadSnapshot lists the items whose job says the change merged", () => {
     [refKey(merged.ref)]: job(merged, { at: { kind: "merged", step: "triage", sha: "abc1234" } }),
     [refKey(open.ref)]: job(open, {}),
   });
-  assert.deepEqual(loadSnapshot(own).jobs?.filter((each) => each.phase.at === "merged").map((each) => each.subject), [merged.ref]);
+  assert.deepEqual(loadSnapshot(own, new Date().toISOString()).jobs?.filter((each) => each.phase.at === "merged").map((each) => each.subject), [merged.ref]);
   own.close();
 });
 
@@ -185,11 +185,11 @@ test("a window whose reset has passed with no newer reading shows as reset on th
   const own = openStore(":memory:");
   try {
     own.addUsageSample({ at: at(-60), windows: [{ kind: "five_hour", utilization: 0.8, resetsAt: at(-10) }] });
-    const view = buildUsageView(own, loadSnapshot(own), { span: "5h", ms: 5 * 3600_000 }, new Date(T0));
+    const view = buildUsageView(own, loadSnapshot(own, new Date().toISOString()), { span: "5h", ms: 5 * 3600_000 }, new Date(T0));
     const five = view.windows.find((window) => window.kind === "five_hour")!;
     assert.deepEqual([five.current?.reset, five.current?.utilization, five.forecastLine], [true, 0, []]);
     assert.equal(five.current?.forecast, undefined);
-    const decision = decide({ sample: loadSnapshot(own).usage!, now: T0, runningSessions: 0, budget: { five_hour: 0.9, seven_day: 0.8 } });
+    const decision = decide({ sample: loadSnapshot(own, new Date().toISOString()).usage!, now: T0, runningSessions: 0, budget: { five_hour: 0.9, seven_day: 0.8 } });
     assert.equal(decision.allow, true);
   } finally {
     own.close();
@@ -546,7 +546,7 @@ test("POST /api/start-over drops a job parked on an implement question, offers t
   // Steps and kinds where an answer does not resume a step get no button, and are refused.
   saveJobs(store, { [key]: { ...job, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "which name?", at: T0 } } } });
   assert.equal((await pageOf()).parked?.canStartOver, undefined);
-  assert.equal(loadSnapshot(store).parked?.find((parked) => refKey(parked.subject) === key)?.canStartOver, undefined);
+  assert.equal(loadSnapshot(store, new Date().toISOString()).parked?.find((parked) => refKey(parked.subject) === key)?.canStartOver, undefined);
   assert.equal((await post({ ref: key })).status, 409);
   saveJobs(store, { [key]: { ...job, at: { kind: "parked", step: "implement", parked: { as: "needs-decision", reason: "restructure?", at: T0 }, ask: { is: "restructuring", proposal: { id: "abc12345", reason: "too large", original: "umbrella" as const, parts: [{ title: "Part one", description: "", verification: "", goes: "child" as const }] } } } } });
   assert.equal((await pageOf()).parked?.canStartOver, undefined);
@@ -564,7 +564,7 @@ test("POST /api/start-over drops a job parked on an implement question, offers t
   // An escalation the implement step itself raised offers it, and pressing it drops the job.
   saveJobs(store, { [key]: { ...job, at: { kind: "parked", step: "implement", parked: { as: "escalated", reason: "git commit was refused", at: T0, byStep: true } } } });
   assert.equal((await pageOf()).parked?.canStartOver, true);
-  assert.equal(loadSnapshot(store).parked?.find((parked) => refKey(parked.subject) === key)?.canStartOver, true);
+  assert.equal(loadSnapshot(store, new Date().toISOString()).parked?.find((parked) => refKey(parked.subject) === key)?.canStartOver, true);
   const started = await post({ ref: key });
   assert.deepEqual([started.status, await started.json()], [200, { started: true }]);
   assert.equal(loadJobs(store)[key], undefined);

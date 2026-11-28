@@ -8,7 +8,7 @@
 import type { ItemObs, Observation } from "./observe.ts";
 import type { W } from "./waits.ts";
 import { implementBegun, isBusy, newWork, personHolds, stageLane, wText } from "./waits.ts";
-import { askOf, keepsOf, parkedOf, pickedFor, sessionIdOf, stepAt, STEP_PICK, waitingOf, writingOf } from "../orchestrator/jobs.ts";
+import { answeredInLog, askOf, keepsOf, pushFailing, parkedOf, pickedFor, sessionIdOf, stepAt, STEP_PICK, waitingOf, writingOf } from "../orchestrator/jobs.ts";
 import type { Job, JobStep } from "../orchestrator/jobs.ts";
 
 /** The person who picked the step `role` runs (Triage, In review, Implement anyway), if the job carries that pick. */
@@ -1079,30 +1079,37 @@ export const RULES: Rule[] = [
         memo.restarted = prev.items.filter((i) => keepsOf(i.job)?.is === "holding").map((i) => i.key);
         return null;
       }
-      // Since when each Item's work could be pushed (the remote up, its hook not refusing it), and the ticks since the next try was due.
+      // Since when each Item's work could be pushed (the remote up, its hook not refusing it), and the ticks once a try was due for sure
+      // (the next try is at most 10 minutes off; a restart tries at once).
       const could = (memo.could ??= {}) as Record<string, { since: string; ticks: number }>;
+      // Items whose push went through while a park waited, every question of it answered in the log: it goes on within a few ticks.
+      const answered = (memo.answered ??= {}) as Record<string, number>;
       for (const i of o.items) {
         const unpushed = i.job?.unpushed;
         if (!unpushed || o.remote.down || (o.remote.refusing ?? []).includes(i.job!.branch)) delete could[i.key];
         else {
           could[i.key] ??= { since: o.at, ticks: 0 };
-          const due = Math.max(Date.parse(could[i.key]!.since), Date.parse(unpushed.retryAt ?? could[i.key]!.since));
-          if (isTick(o) && Date.parse(o.at) >= due) could[i.key]!.ticks++;
+          if (isTick(o) && Date.parse(o.at) >= Date.parse(could[i.key]!.since) + 10 * 60_000) could[i.key]!.ticks++;
         }
+        const pushedNow = !!prevOf(prev, i.key)?.job?.unpushed && !unpushed && !!i.job;
+        if (pushedNow && parkedOf(i.job) && answeredInLog(i.job!, i.item)) answered[i.key] ??= 0;
+        if (!parkedOf(i.job) || !answeredInLog(i.job!, i.item)) delete answered[i.key];
+        else if (i.key in answered && isTick(o)) answered[i.key]!++;
       }
       if (!isTick(o) || !prev) return null;
       const cut = new Set(restarted);
       memo.restarted = [];
       return first(o.items, (i) => {
         if ((could[i.key]?.ticks ?? 0) > 2) return `${i.id}'s work could be pushed since ${could[i.key]!.since}, and ${could[i.key]!.ticks} ticks after its try was due it is still not`;
-        const unpushed = i.job?.unpushed;
-        if (unpushed?.since && !isClosed(i)) {
-          // The claim stays while the work is only here (it lapses only offline, as M3 allows).
-          const holder = i.host?.holder;
-          if (o.machine && holder && !o.remote.down && holder.actor.id !== `scopesoup@${o.machine}`) return `${i.id}'s work is only here and not pushed, but ${holder.actor.name} holds it`;
+        if ((answered[i.key] ?? 0) > 3) return `${i.id}'s work was pushed, and every question it waits on is answered in the log, yet it has not gone on ${answered[i.key]} ticks later`;
+        const failing = pushFailing(i.job);
+        if (failing && !isClosed(i)) {
+          // The claim stays while the work is only here: this machine does not let it go (it lapses only offline, as M3 allows).
+          const was = prevOf(prev, i.key)?.host?.holder;
+          if (o.machine && !o.remote.down && was?.actor.id === `scopesoup@${o.machine}` && !i.host?.holder) return `${i.id}'s work is only here and not pushed, but this machine let its claim go`;
           // Failing for 10 minutes: a person's turn on the board (unless a person holds it or a session runs, which come first).
-          const failing = Date.parse(o.at) - Date.parse(unpushed.since) >= 10 * 60_000;
-          if (failing && i.card && i.live.length === 0 && !(i.item.holder && !i.item.holder.actor.bot) && i.card.waits !== "a push that fails") return `${i.id}'s push has failed since ${unpushed.since}, but the card shows "${i.card.waits ?? i.card.reason}"`;
+          const late = Date.parse(o.at) - Date.parse(failing.since) >= 10 * 60_000;
+          if (late && i.card && i.live.length === 0 && !(i.item.holder && !i.item.holder.actor.bot) && i.card.waits !== "a push that fails") return `${i.id}'s push has failed since ${failing.since}, but the card shows "${i.card.waits ?? i.card.reason}"`;
         }
         const was = keepsOf(prevOf(prev, i.key)?.job);
         const now = keepsOf(i.job);

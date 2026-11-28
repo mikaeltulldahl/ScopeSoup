@@ -21,7 +21,7 @@ import { readPacing } from "./pacing.ts";
 import type { MergeQueue } from "./mergeQueue.ts";
 import { createLoop } from "./loop.ts";
 import { workspaceKey } from "./paths.ts";
-import { WRAPPED_UP, keepsOf, answerQuestion, asImplement, asTriage, loadJobs, jobQuestions, releaseJob, resumesStep, saveJobs, settleRewrite, WRITING_WAIT_MS, stepAt, mergeApproved, owesHandOver, parkedOf, sessionIdOf, shouldRoundOf, writingOf, atStep, endSession, release, nextStep, toReview as pickReview, pick, pickedFor, askOf, rewriteOf, settledOf, rewritePosted, parkSet } from "./jobs.ts";
+import { WRAPPED_UP, keepsOf, answerQuestion, asImplement, asTriage, loadJobs, jobQuestions, releaseJob, resumesStep, saveJobs, settleRewrite, WRITING_WAIT_MS, stepAt, mergeApproved, owesHandOver, parkedOf, sessionIdOf, shouldRoundOf, writingOf, atStep, endSession, release, nextStep, toReview as pickReview, pick, pickedFor, askOf, rewriteOf, settledOf, rewritePosted, parkSet, pushFailing } from "./jobs.ts";
 import { restructuringOf } from "./restructure.ts";
 import { readProposedRewrites } from "./aboutOthers.ts";
 import { loadOwnBlockers, setOwnBlockers } from "../store/blockers.ts";
@@ -97,6 +97,8 @@ interface FakeRunner extends AgentRunner {
   saved: string[];
   /** A commit or push of work fails now. */
   saveFails?: boolean;
+  /** How many times work was to be committed and pushed (a try, whether it failed or not). */
+  attempts?: number;
   /** The local branch has commits the remote has nowhere, or its worktree edits not committed (`unpushed`); true until a push. */
   aheadOfRemote?: boolean;
   deleted: string[];
@@ -159,6 +161,7 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
   const runner: FakeRunner = {
     requests: [], released: [], deleted: [], stops: [], paths: ["src/a.ts"], merges: true, main: MAIN_START, saved: [], instance: "run-1",
     async commitWork(workspace) {
+      runner.attempts = (runner.attempts ?? 0) + 1;
       if (runner.saveFails) throw new Error("the pre-commit hook failed");
       runner.saved.push(`commit ${workspace}`);
       return null;
@@ -1060,7 +1063,7 @@ test("a session that opened a pull request instead of merging is handed over wit
   await step(w, "1", "succeeded", { ...IMPLEMENT_OK, mergedAs: "https://git.example.invalid/team/project/pull/7" });
   assert.equal(parkedOf(w.job("1"))?.as, "handed-over");
   assert.match(w.reasons("orchestrator.handed_over")[0] ?? "", /opened a pull request instead of merging: https:\/\/git\.example\.invalid\/team\/project\/pull\/7/);
-  const board = buildBoard(loadSnapshot(w.store), new Date(w.clock.ms));
+  const board = buildBoard(loadSnapshot(w.store, new Date().toISOString()), new Date(w.clock.ms));
   assert.deepEqual(board.yourTurn.map((card) => [card.key, card.actor]), [[refKey(ref("1")), "anyone"]]);
   assert.match(board.yourTurn[0]?.reason ?? "", /^Merge branch scopesoup\/1: handed over to you/);
 });
@@ -3081,37 +3084,37 @@ test("work only here is pushed before its claim goes (#271): a triage after a pe
     const held = { holder: { actor: mine, until: new Date(w.clock.ms + 300 * 60_000).toISOString() } };
     w.store.put(item("1", held), "sync", new Date(w.clock.ms).toISOString());
     await step(w, "1", "succeeded", triageQuestion);
-    assert.ok(w.job("1")?.unpushed?.since);
-    assert.match(w.job("1")?.unpushed?.lastError ?? "", /pre-commit hook failed/);
+    assert.equal(pushFailing(w.job("1"))?.lastError, "The commit was refused: the pre-commit hook failed");
     assert.equal(w.calls.some((call) => call.startsWith("release 1")), false);
     const realSet = parkSet(w.job("1")!);
-    const tries = () => w.events("orchestrator.push_failed").length;
-    // Every tick for the first minutes.
+    const tries = () => w.runner.attempts ?? 0;
+    // Every tick for the first minutes; one event, as what fails does not change.
     const first = tries();
     w.clock.ms += 60_000;
     await w.run();
     assert.equal(tries(), first + 1);
+    assert.equal(w.events("orchestrator.push_failed").length, 1, "an event for the first failure only");
     // Then every 10 minutes: past 3 minutes the next try is put off.
     w.clock.ms += 3 * 60_000;
     await w.run();
-    const retryAt = w.job("1")?.unpushed?.retryAt;
-    assert.ok(retryAt);
     const backedOff = tries();
     w.clock.ms += 60_000;
     await w.run();
     assert.equal(tries(), backedOff, "not before its time");
-    // Past 10 minutes the board shows it, as a person's turn, with the error and what to do; the event says so once.
+    // Past 10 minutes the board shows it, as a person's turn, with the error and what to do (the commit: the files or the hook), and
+    // that it also waits for its question; the event says so once.
     const snap = (): ReturnType<typeof loadSnapshot> => loadSnapshot(w.store, new Date(w.clock.ms).toISOString());
-    assert.equal(snap().jobs?.find((each) => each.subject.id === "1")?.push, undefined, "not before 10 minutes");
-    w.clock.ms = Date.parse(retryAt!) + 1000;
+    w.clock.ms += 10 * 60_000;
     await w.run();
+    assert.equal(tries(), backedOff + 1);
     assert.match(snap().jobs?.find((each) => each.subject.id === "1")?.push?.error ?? "", /pre-commit hook failed/);
     const board = buildBoard(snap(), new Date(w.clock.ms));
     assert.deepEqual(board.yourTurn.map((card) => [card.key, card.waits]), [[refKey(ref("1")), "a push that fails"]]);
-    assert.match(board.yourTurn[0]?.reason ?? "", /Make the remote accept the push, or push the branch by hand/);
-    assert.equal(tries(), backedOff + 1);
+    assert.match(board.yourTurn[0]?.reason ?? "", /could not be committed since .* Fix the files or the hook; .* It also waits for 1 question\.$/);
     assert.equal(w.events("orchestrator.push_stuck").length, 1);
-    assert.match(w.reasons("orchestrator.push_stuck")[0] ?? "", /Make the remote accept the push .* or push the branch by hand/);
+    w.clock.ms += 10 * 60_000;
+    await w.run();
+    assert.equal(w.events("orchestrator.push_stuck").length, 1, "said once");
     // The real question is as it was: its park, its set; nothing more is asked or posted for the push.
     assert.equal(parkedOf(w.job("1"))?.as, "needs-decision");
     assert.equal(parkSet(w.job("1")!), realSet);
@@ -3120,7 +3123,7 @@ test("work only here is pushed before its claim goes (#271): a triage after a pe
     assert.equal(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "Ada answered: Yes"), false);
     // The remote takes it: pushed at the next try, the notice gone, the claim let go (it is a wait).
     w.runner.saveFails = false;
-    w.clock.ms = Date.parse(w.job("1")!.unpushed!.retryAt!) + 1000;
+    w.clock.ms += 10 * 60_000 + 1000;
     await w.run();
     assert.equal(w.job("1")?.unpushed, undefined);
     assert.match(w.reasons("orchestrator.pushed")[0] ?? "", /The push failure the board showed is over/);
@@ -3143,7 +3146,7 @@ test("work only here is pushed before its claim goes (#271): a triage after a pe
     await w.run();
     assert.equal(parkedOf(w.job("1")), undefined, "not parked for it");
     w.runner.saveFails = false;
-    w.clock.ms = Date.parse(w.job("1")!.unpushed!.retryAt!) + 1000;
+    w.clock.ms += 10 * 60_000 + 1000;
     await w.run();
     assert.equal(w.job("1"), undefined);
     assert.deepEqual(w.runner.saved.slice(-2), [`commit ${workspaceKey(ref("1"))}`, "push scopesoup/1"]);
@@ -3348,7 +3351,7 @@ test("a triage that proposes a restructuring parks it, with a person's recorded 
   // In the log too, so a restart (or another machine) puts it back.
   assert.match(w.lines[0] ?? "", /^1 question \{"question":"Triage proposes.*"proposal":\{"id":"[0-9a-f]{8}","reason":"Triage proposes.*","original":"umbrella","parts":\[\{"title":"Part one".*"goes":"child"\},\{.*"goes":"into","into":"2"\}\],"carried":"- Asked: Which format\?.*"\},"parked":"needs-decision","set":"1@[^"]+"\}$/);
   // The board shows it as a person's turn.
-  const held = loadSnapshot(w.store).parked?.find((each) => each.subject.id === "1");
+  const held = loadSnapshot(w.store, new Date().toISOString()).parked?.find((each) => each.subject.id === "1");
   assert.deepEqual(held?.proposal?.parts, PARTS);
 
   // A verdict on an earlier proposal is not a decision to carry.
@@ -3482,7 +3485,7 @@ test("a triage with a question and a rewrite parked with both on the Item page, 
   // The rewrite's questions are not the old one-by-one questions, and the log has one line naming the parked state.
   assert.deepEqual(jobQuestions(job), []);
   assert.deepEqual(w.lines.filter((line) => line.startsWith("1 question ")).map((line) => JSON.parse(line.slice("1 question ".length)).rewrite), [1]);
-  const page = buildItemPage(loadSnapshot(w.store), refKey(ref("1")), new Date(w.clock.ms))!;
+  const page = buildItemPage(loadSnapshot(w.store, new Date().toISOString()), refKey(ref("1")), new Date(w.clock.ms))!;
   assert.equal(page.parked?.rewrite?.text, REWRITE);
   assert.equal(page.parked?.rewrite?.original, "Tide table units.");
   assert.deepEqual(page.parked?.rewrite?.questions.map((each) => each.recommendation), ["Metric"]);
@@ -3651,7 +3654,7 @@ test("a blockedBy link writes Scope Soup's own blocker; the job closes and the I
   assert.deepEqual(loadOwnBlockers(w.store)[refKey(ref("1"))]?.map((each) => each.id), ["2"]);
   assert.match(w.reasons("orchestrator.blocked")[0] ?? "", /1 is blocked by 2\. It waits in Blocked/);
   assert.match(w.reasons("orchestrator.idle").at(-1) ?? "", /1 blocked by 2/);
-  const board = buildBoard(loadSnapshot(w.store), new Date(w.clock.ms));
+  const board = buildBoard(loadSnapshot(w.store, new Date().toISOString()), new Date(w.clock.ms));
   assert.ok(board.lanes.find((lane) => lane.lane === "blocked")?.cards.some((card) => card.ref.id === "1"));
   // Once the blocker is done, the triage runs again.
   w.store.put(item("2", { state: "done" }), "sync", new Date(w.clock.ms).toISOString());
@@ -3709,7 +3712,7 @@ test("a triage's blockedBy link on GitHub is one dependency call; the Item is Bl
   assert.equal(w.store.getValue("scopesoup.blockedBy"), null);
   assert.equal(w.events("orchestrator.blockers_recorded").length, 0);
   assert.deepEqual(w.store.get<WorkItem>({ host: "github", kind: "work", id: "1" })?.blockedBy.map((each) => each.id), ["2"]);
-  const board = buildBoard(loadSnapshot(w.store), new Date(w.clock.ms));
+  const board = buildBoard(loadSnapshot(w.store, new Date().toISOString()), new Date(w.clock.ms));
   assert.ok(board.lanes.find((lane) => lane.lane === "blocked")?.cards.some((card) => card.ref.id === "1"));
 });
 
@@ -3755,7 +3758,7 @@ test("an entry of scopesoup.blockedBy from before is not read for a GitHub Item,
   const w = world(config(), [ghItem("1"), ghItem("2")]);
   const old = JSON.stringify({ [ghKey("1")]: [{ host: "github", kind: "work", id: "2" }] });
   w.store.setValue("scopesoup.blockedBy", old);
-  assert.deepEqual(loadSnapshot(w.store).works.find((work) => work.ref.id === "1")?.blockedBy, []);
+  assert.deepEqual(loadSnapshot(w.store, new Date().toISOString()).works.find((work) => work.ref.id === "1")?.blockedBy, []);
   assert.equal(w.store.getValue("scopesoup.blockedBy"), old);
 });
 
@@ -4090,7 +4093,7 @@ test("holding for a conflict keeps the rewrite and makes the Item blocked by the
   assert.equal(w.job("1"), undefined);
   assert.deepEqual(loadOwnBlockers(w.store)[refKey(ref("1"))]?.map((each) => each.id), ["2"]);
   assert.match(w.reasons("orchestrator.blocked").at(-1) ?? "", /A person answered to hold 1 until 2 is done: it waits in Blocked/);
-  const board = buildBoard(loadSnapshot(w.store), new Date(w.clock.ms));
+  const board = buildBoard(loadSnapshot(w.store, new Date().toISOString()), new Date(w.clock.ms));
   assert.ok(board.lanes.find((lane) => lane.lane === "blocked")?.cards.some((card) => card.ref.id === "1"));
   // Once the other is done, the triage runs again, and asks nothing about it.
   w.store.put(item("2", { title: "Tide units", state: "done" }), "sync", new Date(w.clock.ms).toISOString());
@@ -4332,7 +4335,7 @@ test("an Item parked on two questions posts two question comments and the label;
   assert.deepEqual(parkedOf(loadJobs(w.store)[ghKey("1")])?.questions, ids);
   assert.deepEqual(w.store.get<WorkItem>({ host: "github", kind: "work", id: "1" })?.openQuestions?.map((each) => each.question), ["Round up or down?"]);
   // The board shows question 2 answered, from GitHub.
-  assert.deepEqual(loadSnapshot(w.store).parked?.[0]?.questions?.map((each) => each.answer), [undefined, "feet"]);
+  assert.deepEqual(loadSnapshot(w.store, new Date().toISOString()).parked?.[0]?.questions?.map((each) => each.answer), [undefined, "feet"]);
 
   fake.reply(1, "robin", "OWNER", "A: down");
   await sync();
@@ -4437,7 +4440,7 @@ test("a proposed restructuring is a question comment with the restructuring in i
   assert.deepEqual(readMarker(asked!.body)?.data.proposal, { id: restructuringOf(job)!.id, reason: RESTRUCTURE_REASON, original: "umbrella", parts: PARTS });
   assert.match(restructuringOf(job)!.id, /^[0-9a-f]{8}$/, "its own id, carried by its marker lines");
   // The Item page reads it from the comment; the parts are found on GitHub, none yet.
-  const page = buildItemPage(loadSnapshot(w.store), ghKey("1"), new Date(w.clock.ms))!;
+  const page = buildItemPage(loadSnapshot(w.store, new Date().toISOString()), ghKey("1"), new Date(w.clock.ms))!;
   assert.deepEqual(page.proposal?.parts, PARTS);
   assert.equal(page.proposal?.original, "umbrella");
   assert.equal(page.proposal?.created, undefined);
@@ -4697,7 +4700,7 @@ test("the triage is shown the repository's labels and the Item's, never scopesou
   // Nothing is applied before Accept.
   assert.deepEqual(labelsOn(fake), ["question", "scopesoup:needs-decision"]);
   // The board shows the proposal with the rewrite.
-  const page = buildItemPage(loadSnapshot(w.store), ghKey("1"), new Date(w.clock.ms));
+  const page = buildItemPage(loadSnapshot(w.store, new Date().toISOString()), ghKey("1"), new Date(w.clock.ms));
   assert.deepEqual(page?.parked?.rewrite?.labels, { add: ["bug"], remove: ["question"] });
   assert.deepEqual(page?.parked?.rewrite?.droppedLabels, ["tidal"]);
 });
@@ -5033,7 +5036,7 @@ test("a triage puts a question and a rewrite on another backlog Item, which park
   // Its own triage did not start; item 1 went on to implement.
   assert.deepEqual(w.runner.requests.map((request) => `${request.role} ${request.subject.id}`), ["triage 1", "implement 1"]);
   assert.ok(w.calls.includes("answerTurn 2 decision"));
-  const page = buildItemPage(loadSnapshot(w.store), refKey(ref("2")), new Date(w.clock.ms))!;
+  const page = buildItemPage(loadSnapshot(w.store, new Date().toISOString()), refKey(ref("2")), new Date(w.clock.ms))!;
   assert.equal(page.parked?.rewrite?.text, ABOUT_REWRITE);
   assert.deepEqual(w.reasons("orchestrator.about_other_written"), ["Wrote on 2 what triage of 1 asked: 1 question and a rewrite."]);
 
@@ -5101,7 +5104,7 @@ test("a cross-Item rewrite with no question is proposed on that Item and leaves 
   assert.match(w.reasons("orchestrator.rewrite_proposed")[0] ?? "", /^Triage of 1 proposed a rewrite of 2's description, with no question: it waits for a person/);
   assert.equal(w.runner.requests.some((request) => request.role === "triage" && request.subject.id !== "1"), false);
   // The Item page shows it to decide (POST /api/proposed-rewrite; src/server/proposedRewrite.test.ts).
-  const page = buildItemPage(loadSnapshot(w.store), refKey(ref("2")), new Date(w.clock.ms))!;
+  const page = buildItemPage(loadSnapshot(w.store, new Date().toISOString()), refKey(ref("2")), new Date(w.clock.ms))!;
   assert.equal(page.proposedRewrite?.text, ABOUT_REWRITE);
   assert.equal(page.parked, undefined);
 });
@@ -5925,12 +5928,12 @@ test("on GitHub a failing push posts no question: nothing to answer, the board s
   const comments = fake.comments.get("1")!.length;
   w.clock.ms += 11 * 60_000;
   await tick(deps);
-  w.clock.ms = Date.parse(loadJobs(w.store)[ghKey("1")]!.unpushed!.retryAt ?? new Date(w.clock.ms).toISOString()) + 1000;
+  w.clock.ms += 10 * 60_000 + 1000;
   await tick(deps);
   assert.equal(fake.comments.get("1")!.length, comments, "no comment for the push");
   assert.equal(w.events("orchestrator.push_stuck").length, 1);
   w.runner.saveFails = false;
-  w.clock.ms = Date.parse(loadJobs(w.store)[ghKey("1")]!.unpushed!.retryAt!) + 1000;
+  w.clock.ms += 10 * 60_000 + 1000;
   await tick(deps);
   assert.equal(loadJobs(w.store)[ghKey("1")]?.unpushed, undefined);
 });
@@ -5946,7 +5949,7 @@ test("a wait rebuilt from the log over work only this clone has is pushed before
   await w.run();
   assert.equal(parkedOf(w.job("1"))?.as, "needs-decision");
   assert.match(w.reasons("orchestrator.push_owed")[0] ?? "", /found only here/);
-  assert.ok(w.job("1")?.unpushed?.since, "its push was tried, and is owed");
+  assert.ok(pushFailing(w.job("1")), "its push was tried, and is owed");
   w.runner.saveFails = false;
   w.clock.ms += 1000;
   await w.run();
@@ -5954,19 +5957,95 @@ test("a wait rebuilt from the log over work only this clone has is pushed before
   assert.deepEqual(w.runner.saved.slice(-1), ["push scopesoup/1"]);
 });
 
-test("a close as done keeps a branch whose work is not on main, pushed if it can be; a close as abandoned deletes it (#271)", async () => {
+test("a close as done pushes what is only here first (the job stays until then), and keeps a branch not shown on main; abandoned deletes it (#271)", async () => {
   for (const state of ["done", "abandoned"] as const) {
     const w = world(config(), [item("1", { state })]);
     w.claims = true;
     w.claimant = "scopesoup@laptop-a";
     saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { head: HEAD, at: atStep("review") }) });
-    w.runner.commitsAhead = async () => 2;
+    const judged: string[] = [];
+    w.runner.clearBranches = async (closed) => {
+      judged.push(...closed.map((each) => each.branch));
+      return { deleted: [], kept: ["scopesoup/1"] };
+    };
+    w.runner.saveFails = true;
     await w.run();
-    assert.equal(w.job("1"), undefined, state);
-    if (state === "done") {
-      assert.match(w.reasons("orchestrator.branch_kept")[0] ?? "", /^1 is done, and scopesoup\/1 holds work that is not on main, and is pushed: it is kept\.$/);
-      assert.deepEqual(w.runner.deleted, []);
-      assert.ok(w.runner.saved.includes("push scopesoup/1"));
-    } else assert.deepEqual(w.runner.deleted, ["scopesoup/1"]);
+    if (state === "abandoned") {
+      assert.equal(w.job("1"), undefined);
+      assert.deepEqual(w.runner.deleted, ["scopesoup/1"], "thrown away on purpose");
+      continue;
+    }
+    // Work only here and the push fails: the job stays, owing the push, with its claim; the branch is not judged yet.
+    assert.ok(pushFailing(w.job("1")));
+    assert.deepEqual(judged, []);
+    w.runner.saveFails = false;
+    w.clock.ms += 1000;
+    await w.run();
+    assert.equal(w.job("1"), undefined);
+    assert.ok(w.runner.saved.includes("push scopesoup/1"));
+    // Judged as closed branches are (here and pushed): not shown on main, so kept, with an event.
+    assert.deepEqual(judged, ["scopesoup/1"]);
+    assert.match(w.reasons("orchestrator.branch_kept")[0] ?? "", /^1 is done, and scopesoup\/1 is kept: it holds work that is not on main \(here or pushed\)\. It stays until the Item is set abandoned\.$/);
+    assert.deepEqual(w.runner.deleted, []);
   }
+});
+
+test("a push owed with nothing left to push (pushed by hand, the branch gone) is no longer owed; a rebuilt wait another machine holds keeps its branch here (#271)", async () => {
+  const soup = { who: "scopesoup", machine: "laptop-a", agent: true };
+  const asked = { at: new Date(T0).toISOString(), by: soup, kind: "question", fields: { question: "Metres?", parked: "needs-decision", set: `1@${new Date(T0).toISOString()}` } };
+  const log = { log: [asked], openQuestions: [{ at: asked.at, by: soup, question: "Metres?", options: [] }] };
+  {
+    const w = world(config(), [item("1", log)]);
+    w.claims = true;
+    w.claimant = "scopesoup@laptop-a";
+    w.runner.aheadOfRemote = true;
+    w.runner.saveFails = true;
+    await w.run();
+    assert.ok(pushFailing(w.job("1")));
+    // A person pushed it by hand: nothing is only here any more.
+    w.runner.aheadOfRemote = false;
+    const before = w.runner.attempts;
+    w.clock.ms += 1000;
+    await w.run();
+    assert.equal(w.job("1")?.unpushed, undefined);
+    assert.match(w.reasons("orchestrator.pushed")[0] ?? "", /no push is owed/);
+    assert.equal(w.runner.attempts, before, "nothing tried");
+  }
+  {
+    const other = { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true };
+    const w = world(config(), [item("1", log)]);
+    w.claims = true;
+    w.claimant = "scopesoup@laptop-a";
+    w.runner.aheadOfRemote = true;
+    w.runner.saveFails = true;
+    await w.run();
+    assert.ok(pushFailing(w.job("1")));
+    // Another machine's Scope Soup claimed the Item meanwhile and goes on with it.
+    w.store.put(item("1", { ...log, holder: { actor: other, until: new Date(w.clock.ms + 100 * 60_000).toISOString() } }), "sync", new Date(w.clock.ms).toISOString());
+    w.runner.saveFails = false;
+    const saved = w.runner.saved.length;
+    w.clock.ms += 1000;
+    await w.run();
+    assert.equal(w.job("1"), undefined, "the rebuilt job goes");
+    assert.match(w.reasons("orchestrator.branch_kept")[0] ?? "", /scopesoup on laptop-b holds the Item .* scopesoup\/1 is kept here/);
+    assert.equal(w.runner.saved.length, saved, "nothing pushed into the branch that machine works on");
+  }
+});
+
+test("a job out of date because another machine went on pushes what is only here before it goes (#271)", async () => {
+  const b = { who: "scopesoup", machine: "laptop-b", agent: true };
+  const w = world(config(), [item("1", { openQuestions: [{ at: new Date(T0).toISOString(), by: b, question: "Metres?", options: [] }] })]);
+  w.claims = true;
+  w.claimant = "scopesoup@laptop-a";
+  saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { head: HEAD, at: atStep("implement") }) });
+  w.runner.aheadOfRemote = true;
+  w.runner.saveFails = true;
+  await w.run();
+  assert.ok(pushFailing(w.job("1")), "it stays, owing its push");
+  w.runner.saveFails = false;
+  assert.equal(w.events("orchestrator.job_dropped").length, 0);
+  w.clock.ms += 1000;
+  await w.run();
+  assert.ok(w.runner.saved.includes("push scopesoup/1"));
+  assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /went on with 1/);
 });

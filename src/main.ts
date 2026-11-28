@@ -299,7 +299,7 @@ async function main(): Promise<void> {
       onProblem: (reason) => store.appendEvent({ kind: "orchestrator.keep_awake_failed", actor: "orchestrator", data: { reason: `Could not keep the machine awake: ${reason}` } }, iso()),
     });
     keepAwake = awake;
-    const answerWaitHook = answerWaitTickHook(store, desktopNotify(), () => loadSnapshot(store));
+    const answerWaitHook = answerWaitTickHook(store, desktopNotify(), () => loadSnapshot(store, new Date().toISOString()));
     // Several machines share the main branch: only the one that holds the merge queue lease merges (decision 31). SCOPESOUP_MERGE_QUEUE=off leaves it out.
     const machine = writable?.info.machine;
     mergeQueue = machine && env.SCOPESOUP_MERGE_QUEUE !== "off" ? createMergeQueue({ git: realGit, repo: first.config.repoPath, remote: first.config.remote, machine, alone: () => !multiplayer() }) : undefined;
@@ -501,7 +501,7 @@ async function main(): Promise<void> {
             now: () => new Date(),
           };
           return {
-            history: (limit: number) => projectHistory({ ...deps, works: () => loadSnapshot(store).works }, limit),
+            history: (limit: number) => projectHistory({ ...deps, works: () => loadSnapshot(store, new Date().toISOString()).works }, limit),
             commit: (sha: string) => commitView(deps, sha),
           };
         })()

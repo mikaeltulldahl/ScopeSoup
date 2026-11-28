@@ -17,6 +17,9 @@ import { parkedForAnswer, waitingRun } from "./phase.ts";
 import { STEP_LEVEL, WRITING_WAIT_MS } from "./waits.ts";
 import { earlierPark } from "./questions.ts";
 
+/** How a failure of Scope Soup's own commit of what was left starts (`pushWork`): the board advises on the files or the hook then. */
+export const COMMIT_REFUSED = "The commit was refused:";
+
 /** How a card is coloured: is it moving, waiting its turn, stuck, or a person's? */
 export type Tone = "moving" | "waiting" | "blocked" | "yours" | "done";
 
@@ -393,8 +396,15 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
   // Its work could not be pushed for a while (#271): anyone who can fix the remote, or push by hand. What it waits for besides (its
   // questions) stays on the Item page as it is.
   const push = ctx.index.jobByWork.get(key)?.push;
-  if (push) return { actor: "anyone", tone: "yours", since: push.since, waits: "a push that fails", reason: `Its work could not be pushed since ${push.since}: ${push.error} Make the remote accept the push, or push the branch by hand; Scope Soup tries again every few minutes and goes on once it is through.` };
   const parked = ctx.index.parkedByWork.get(key);
+  if (push) {
+    // Scope Soup's own commit of what was left was refused (a hook): the files or the hook, not the remote.
+    const commit = push.error.startsWith(COMMIT_REFUSED);
+    const advice = commit ? "Fix the files or the hook" : "Make the remote accept the push, or push the branch by hand";
+    const open = parked?.as === "needs-decision" ? (parked.questions ?? []).filter((question) => question.answer === undefined).length || 1 : 0;
+    const also = open > 0 ? ` It also waits for ${open} question${open === 1 ? "" : "s"}.` : "";
+    return { actor: "anyone", tone: "yours", since: push.since, waits: "a push that fails", reason: `Its work could not be ${commit ? "committed" : "pushed"} since ${push.since}: ${push.error} ${advice}; Scope Soup tries again every few minutes and goes on once it is through.${also}` };
+  }
   // An item split into sub-items is an umbrella: a "too large, split it" verdict is spent.
   if (parked?.as === "not-ready" && (lane === "todo" || lane === "backlog") && item.state === "todo") {
     if (item.openChildren > 0) return umbrellaTurn(item);

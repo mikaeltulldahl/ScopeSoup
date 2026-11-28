@@ -180,7 +180,7 @@ test("a pending question and its later answer both survive the deleted local sto
   const second = start(host);
   await second.run();
   assert.equal(second.requests.length, 0);
-  const parked = loadSnapshot(second.store).parked?.find((each) => refKey(each.subject) === key);
+  const parked = loadSnapshot(second.store, new Date().toISOString()).parked?.find((each) => refKey(each.subject) === key);
   assert.equal(parked?.as, "needs-decision");
   assert.deepEqual(parked?.decision, { question: "Letters or digits in ids?", options: ["letters", "digits"], recommendation: "letters" });
   const asked = second.store.get<WorkItem>(item)?.openQuestions?.[0];
@@ -284,7 +284,7 @@ test("three open triage questions all wait again after a deleted store; the firs
   const job = loadJobs(second.store)[key];
   assert.equal(parkedOf(job)?.as, "needs-decision");
   assert.deepEqual(jobQuestions(job!).map((each) => each.question), decisions.map((each) => each.question));
-  const parked = loadSnapshot(second.store).parked?.find((each) => refKey(each.subject) === key);
+  const parked = loadSnapshot(second.store, new Date().toISOString()).parked?.find((each) => refKey(each.subject) === key);
   assert.deepEqual(parked?.questions?.map((each) => each.question), decisions.map((each) => each.question));
   assert.equal(parked?.at, parkedOf(job)?.at);
 

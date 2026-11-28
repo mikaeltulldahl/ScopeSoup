@@ -25,7 +25,7 @@ import type { Context, TickDeps } from "./context.ts";
 import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
-import { afterRewrite, backToImplement, dropForOther, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
+import { afterRewrite, backToImplement, dropForOther, emptyBranch, endHold, hasLocalWork, saveWork, pushDue, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
 import { loadOwnBlockers, withOwnBlockers } from "../store/blockers.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
@@ -33,7 +33,7 @@ import type { Store } from "../store/store.ts";
 import type { UsageCheckDecision } from "./usageCheck.ts";
 import type { Job, Jobs, PickTo, Recheck } from "./jobs.ts";
 import type { RetriageBudget } from "../core/retriage.ts";
-import { adoptStored, changedMeanwhile, dropUnreadable, loadJobs, NO_DECISIONS, takenText, WRITING_WAIT_MS, atStep, stepAt, sessionIdOf, parkedOf, mergeApproved, shouldRoundOf, writingOf, waitingOf, endSession, markMerged, awaitText, startSession, pickedFor, pickDone, endingOver, STEP_PICK, settledOf, rewritePosted, parkSet, asImplement, editParked, keepsOf, answeredInLog, pushDue } from "./jobs.ts";
+import { adoptStored, changedMeanwhile, dropUnreadable, loadJobs, NO_DECISIONS, takenText, WRITING_WAIT_MS, atStep, stepAt, sessionIdOf, parkedOf, mergeApproved, shouldRoundOf, writingOf, waitingOf, endSession, markMerged, awaitText, startSession, pickedFor, pickDone, endingOver, STEP_PICK, settledOf, rewritePosted, parkSet, asImplement, editParked, keepsOf, answeredInLog } from "./jobs.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 import { RemoteUnread } from "./worktree.ts";
 import { adoptHandbacks } from "./handback.ts";
@@ -363,23 +363,26 @@ export async function clearClosedBranches(ctx: Context, items: readonly WorkItem
 }
 
 /**
- * An Item a person closed as done whose work is not on main, where claims are shared (#271): its branch is kept, here and pushed if the
- * push goes through, as `clearClosedBranches` keeps such a branch; why, or null when nothing is to keep. One closed as abandoned is thrown
- * away on purpose, and its branch goes.
+ * An Item a person closed as done, which Scope Soup did not merge (#271): its branch goes only where its work is shown to be on main,
+ * here and pushed, judged as `clearClosedBranches` judges (`runner.clearBranches`, the pushed branch deleted with a lease); what cannot be
+ * shown so is kept (`branch_kept`). Its work only here was pushed before. One closed as abandoned is thrown away on purpose: its branch goes.
  */
-async function keptDone(ctx: Context, job: Job): Promise<string | null> {
-  if (!ctx.deps.actions.claims) return null;
-  let ahead: number | undefined;
+async function keptDone(ctx: Context, job: Job): Promise<{ kept: string | null; deleted?: true }> {
+  const { actions, runner } = ctx.deps;
+  if (!actions.claims) return { kept: null };
+  const key = refKey(job.item);
+  let judged: { deleted: string[]; kept: string[]; unread?: string } | null = null;
   try {
-    ahead = await ctx.deps.runner.commitsAhead?.(job.branch);
-  } catch {
-    return null;
+    judged = (await runner.clearBranches?.([{ branch: job.branch, done: true }])) ?? null;
+  } catch (error) {
+    ctx.commit("orchestrator.branch_kept", `${job.item.id} is done, and whether ${job.branch} holds work that is not on main could not be told (${errorText(error)}): it is kept.`, key);
+    return { kept: "whether its work is on main could not be told" };
   }
-  if (!ahead && !(await hasLocalWork(ctx, job))) return null;
-  const failed = await pushWork(ctx, job, `Work on ${job.item.id} so far, kept when it was closed as done`);
-  const why = `it holds work that is not on main${failed ? `, and could not be pushed (${failed}): it is only here` : ", and is pushed"}`;
-  ctx.commit("orchestrator.branch_kept", `${job.item.id} is done, and ${job.branch} ${why.replace(/^it /, "")}: it is kept.`, refKey(job.item));
-  return why;
+  if (judged?.deleted.includes(job.branch)) return { kept: null, deleted: true };
+  if (judged && !judged.kept.includes(job.branch) && !judged.unread) return { kept: null };
+  const kept = judged ? "it holds work that is not on main (here or pushed)" : "whether its work is on main cannot be told here";
+  ctx.commit("orchestrator.branch_kept", `${job.item.id} is done, and ${job.branch} is kept: ${kept}. It stays until the Item is set abandoned.`, key);
+  return { kept };
 }
 
 /** Removes, or reports, what agents of closed Items left in Scope Soup's clone; the work under way here is left alone. */
@@ -483,7 +486,7 @@ async function dropAsked(ctx: Context, jobs: Jobs, key: string, job: Job, item: 
   // The branch stays, and so does its work for whichever machine starts the Item again (#271): work only here is pushed before the job
   // goes (`saveWork`, whatever case the job is in). A push that fails keeps the job and its worktree (and this machine's claim, when it
   // holds one), and is tried again on its own (`pushDue`).
-  if (!pushDue(job, ctx.at)) return;
+  if (!pushDue(ctx, job)) return;
   if (await hasLocalWork(ctx, job)) {
     if (!(await saveWork(ctx, job, `Work on ${item?.ref.id ?? key} so far, kept when it was dropped`, `${reason} The drop waits until the push goes through.`))) return;
   }
@@ -790,8 +793,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     await mergedMeanwhile(ctx, key);
     // A wait rebuilt here over work only this clone has (the store was lost before its push): pushed before its claim may go (#271).
     const rebuilt = jobs[key];
-    if (rebuilt && parkedOf(rebuilt) && !rebuilt.unpushed && (await hasLocalWork(ctx, rebuilt))) {
-      rebuilt.unpushed = {};
+    if (rebuilt && parkedOf(rebuilt) && (await hasLocalWork(ctx, rebuilt))) {
+      rebuilt.unpushed = { owed: true };
       ctx.commit("orchestrator.push_owed", `${rebuilt.item.id}, rebuilt from its log, has work on ${rebuilt.branch} found only here: it is pushed before the claim goes.`, key);
     }
   }
@@ -873,8 +876,18 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       }
       if (held === "changed" || !jobs[key]) continue;
     }
-    // Work that could not be pushed is pushed again on its own before the claim may go (#271), never beside a running session.
-    if (job.unpushed && item && !over && !sessionIdOf(job) && pushDue(job, ctx.at)) {
+    // Work that could not be pushed is pushed again on its own before the claim may go (#271), never beside a running session. A wait
+    // that holds no claim (rebuilt from the log) claims the Item first; another machine's Scope Soup holding it goes on with it, and this
+    // machine does not push into the branch it works on: the branch stays here, a person is told, and the job goes.
+    if (job.unpushed && item && !over && !sessionIdOf(job) && pushDue(ctx, job)) {
+      const holder = item.holder;
+      const elsewhere = !!holder?.actor.bot && holder.actor.id !== ctx.deps.actions.claimant && (holder.until === undefined || Date.parse(holder.until) > Date.parse(ctx.at));
+      if (ctx.deps.actions.claims && elsewhere) {
+        ctx.commit("orchestrator.branch_kept", `${item.ref.id}'s work on ${job.branch} is only here, and ${holder!.actor.name} holds the Item and goes on with it: ${job.branch} is kept here, not pushed into the branch that machine works on.`, key, { branch: job.branch, holder: holder!.actor.id });
+        await dropForOther(ctx, job, `${holder!.actor.name} holds ${item.ref.id} and goes on with it`, { holder: holder!.actor.id }, false);
+        continue;
+      }
+      if (!(await holdFor(ctx, job))) continue;
       if ((await saveWork(ctx, job, `Work on ${item.ref.id} so far, kept while it waits for a person`)) && parkedOf(job)) {
         await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
       }
@@ -986,14 +999,23 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // branch goes too, unless it may hold work nobody closed: the Item left the store (no person closed it), or a triage again on built
     // work (a recheck) was under way, whose commits are not Scope Soup's to throw away.
     if (!sessionIdOf(job) && over) {
+      // Where claims are shared, a branch that is kept, or a close as done that Scope Soup did not merge, first pushes what is only here
+      // (#271): the job stays, owing that push (its claim, worktree, retries, the board's notice), and finishes the close once it is through.
+      const keepsBranch = !item || stepAt(job) === "triage";
+      const doneByHand = item?.state === "done" && !finished;
+      if (ctx.deps.actions.claims && (keepsBranch || doneByHand) && (job.unpushed || (await hasLocalWork(ctx, job)))) {
+        job.unpushed ??= { owed: true };
+        if (!pushDue(ctx, job) || !(await saveWork(ctx, job, `Work on ${job.item.id} so far, kept when it was closed`, `The job is closed once it is pushed.`))) continue;
+      }
       delete jobs[key];
-      const kept = (!item || stepAt(job) === "triage" ? await keptBranch(ctx, job) : null) ?? (item?.state === "done" && !finished ? await keptDone(ctx, job) : null);
+      const judged = keepsBranch ? { kept: await keptBranch(ctx, job) } : doneByHand ? await keptDone(ctx, job) : { kept: null };
+      const kept = judged.kept;
       const why = `${item ? `The item is ${item.state}; its job is closed.` : "The item is no longer in the store; its job is closed."}${kept ? ` Its branch ${job.branch} is kept: ${kept}.` : ""}`;
       ctx.commit(finished ? "orchestrator.finished" : "orchestrator.job_closed", why, key);
       const { actions } = ctx.deps;
       if (actions.claims && actions.claimant && item?.holder?.actor.id === actions.claimant) await ctx.act("release the claim", key, () => actions.release(job.item, why));
       await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
-      if (!kept) await ctx.act("delete the branch", key, () => runner.deleteBranch(job.branch));
+      if (!kept && !judged.deleted) await ctx.act("delete the branch", key, () => runner.deleteBranch(job.branch));
       await sweep(ctx, key);
       continue;
     }

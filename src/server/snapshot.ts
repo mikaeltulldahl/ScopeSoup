@@ -6,7 +6,6 @@ import { refKey } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
 import { loadJobs, jobQuestions, resumesStep, parkedOf, stepAt, askOf, answeredOf, pushNotice } from "../orchestrator/jobs.ts";
 import { phaseOf, pickOf } from "../orchestrator/phase.ts";
-
 import { busyItems, sameFilesWait } from "../orchestrator/candidates.ts";
 import { markedParts, partLinked } from "../orchestrator/restructure.ts";
 import { readQueueHealth } from "../orchestrator/queueHealth.ts";
@@ -30,7 +29,7 @@ function parse<T>(text: string | null, fallback: T, ok: (value: unknown) => bool
   }
 }
 
-export function loadSnapshot(store: Store, now: string = new Date().toISOString()): Snapshot {
+export function loadSnapshot(store: Store, now: string): Snapshot {
   const queue = readQueueHealth(store);
   const idle = store.getValue(KEYS.idle);
   const proposedRewrites = openProposedRewrites(store);

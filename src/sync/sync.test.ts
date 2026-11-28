@@ -297,13 +297,13 @@ test("each cycle writes what the board reads: the runners as one list and how th
   const t = setup();
   t.state.runners = [{ id: "a", name: "box-1", online: true, busy: false, labels: [] }];
   await t.sync.refreshNow();
-  assert.deepEqual(loadSnapshot(t.store).runners.map((runner) => runner.name), ["box-1"]);
-  const good = loadSnapshot(t.store).sync;
+  assert.deepEqual(loadSnapshot(t.store, new Date().toISOString()).runners.map((runner) => runner.name), ["box-1"]);
+  const good = loadSnapshot(t.store, new Date().toISOString()).sync;
   assert.ok(good.lastAt);
   assert.equal(good.error, undefined);
 
   t.state.failWork = "host is down";
   await t.sync.refreshNow();
-  assert.deepEqual(loadSnapshot(t.store).sync, { lastAt: good.lastAt, error: "fake work: host is down" });
+  assert.deepEqual(loadSnapshot(t.store, new Date().toISOString()).sync, { lastAt: good.lastAt, error: "fake work: host is down" });
   t.sync.stop();
 });

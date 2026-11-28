@@ -134,7 +134,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   const store = world.store;
   const at = world.now();
   // As the server's board: the project's level with the snapshot.
-  const snapshot = { ...loadSnapshot(store), level: world.configNow.level };
+  const snapshot = { ...loadSnapshot(store, world.now()), level: world.configNow.level };
   const board = buildBoard(snapshot, new Date(world.ms));
   const cards = new Map<string, CardView>();
   for (const lane of board.lanes) for (const card of lane.cards) cards.set(card.key, card);

@@ -147,6 +147,13 @@ export function createRunner(deps: RunnerDeps): Runner {
       return null;
     }
   };
+  /** The repository with the Item branch: the project's, the pool clone a holding names, or else the first pool clone that has it. */
+  const repoWithBranch = async (config: ProjectConfig, branch: string): Promise<string | null> => {
+    const held = branchRepo(config, branch);
+    if (held !== null) return held;
+    for (const repo of poolRepos(config)) if ((await localBranches(git, repo, branch)).has(branch)) return repo;
+    return null;
+  };
   /** The project's repository in each clone of the pool that is there and allowed. */
   const poolRepos = (config: ProjectConfig): string[] => {
     if (config.workspaces.kind !== "pool") return [];
@@ -652,7 +659,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       const path = config.workspaces.kind === "pool" ? (holding?.held ? poolRepoPath(config, holding.clone) : null) : slotPathFor(store, config, workspace);
       // Holding no worktree or clone (freed when it was parked): what it had uncommitted is in its patch, not here.
       if (!path) return null;
-      return commitAll(git, path, branch, message, identityEnv(scopeSoupIdentity(branch, config.machineName)), wipPatchPath(config.streamsDir, workspace));
+      return commitAll(git, path, branch, message, identityEnv(scopeSoupIdentity(branch, config.machineName)));
     },
 
     async unpushed(branch, workspace) {
@@ -741,7 +748,9 @@ export function createRunner(deps: RunnerDeps): Runner {
 
     async pushBranch(branch, workspace) {
       const config = deps.config();
-      const repo = config.workspaces.kind === "pool" ? cloneRepoForBranch(store, config, branch) : config.repoPath;
+      // In a pool, the clone that has the branch, also when no holding names it (a wait rebuilt after the store was lost).
+      const repo = await repoWithBranch(config, branch);
+      if (repo === null) throw new Error(`No clone of the pool has ${branch}, so it is not pushed.`);
       try {
         await pushBranch(git, repo, config.remote, branch);
         return;

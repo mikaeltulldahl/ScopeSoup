@@ -791,6 +791,8 @@ test("in a pool, work only in a clone that no holding names (the store was lost)
   g(two, "add", ".");
   g(two, "commit", "-q", "-m", "work");
   assert.equal(await w.runner.unpushed!(branch), true);
-  g(two, "push", "-q", "origin", branch);
+  // Pushed from the clone that has it, though no holding names it.
+  await w.runner.pushBranch!(branch);
+  assert.equal(g(remote, "rev-parse", `refs/heads/${branch}`), g(two, "rev-parse", branch));
   assert.equal(await w.runner.unpushed!(branch), false, "pushed: nothing only here");
 });
