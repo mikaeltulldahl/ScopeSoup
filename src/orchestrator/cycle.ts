@@ -19,7 +19,7 @@ import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import type { Ask, AskedText, Decision, ItemLinkAnswer, Job, JobParked, Keeps, Rewrite, JobStep, ParkedAs, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
-import { ASK_PERSON, answerIn, askedInLog, jobQuestions, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, askOf, answeredOf, takeSettled, rewritePosted, notePosted, sessionIdOf, WRAPPED_UP, keepsOf, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
+import { ASK_PERSON, answerIn, askedInLog, jobQuestions, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, askOf, answeredOf, takeSettled, settleAsked, adoptWritten, rewritePosted, notePosted, sessionIdOf, WRAPPED_UP, keepsOf, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
@@ -1936,6 +1936,43 @@ export async function withdrawSettledDuplicates(ctx: Context, job: Job): Promise
   if (job.triage) await afterTriage(ctx, job, job.triage, settled);
   else next(ctx, job, "implement", `${settled.trim()} Next: implement.`);
   return true;
+}
+
+/**
+ * A parked triage rewrite the description reads as now: another board's accept or a person's edit changed the description under the
+ * park (#285), so the rewrite changes nothing any more. Alone (no questions, no label changes) it is settled as taken: this machine
+ * claims the Item first (the wait holds no claim, `holdFor`), ends the park's question line in the Item's log with an answer of Scope
+ * Soup's own, so no other board shows it open, and the tick goes on from triage's other verdicts (`afterRewrite`). With questions or
+ * label changes left, the rewrite is made from the description as it is now, so it proposes no other text, and they still wait. A
+ * rewrite posted on the host (GitHub) is left as it is. True when the job is not to be acted on further in this tick.
+ */
+export async function caughtUpRewrite(ctx: Context, job: Job, item: WorkItem): Promise<boolean> {
+  const rewrite = parkedRewrite(job);
+  const body = item.body?.trim() ?? "";
+  if (!rewrite || rewritePosted(job) || sameText(rewrite.text, rewrite.original) || !sameText(rewrite.text, body)) return false;
+  const key = refKey(job.item);
+  const said = `The description of ${job.item.id} reads as the triage's rewrite of round ${rewrite.round} now`;
+  if (rewrite.questions.length > 0 || (rewrite.labels && !isEmptyChange(rewrite.labels))) {
+    rewrite.original = body;
+    rewrite.text = body;
+    ctx.commit("orchestrator.rewrite_caught_up", `${said}: there is no other text to accept, and what else it asks still waits.`, key, { round: rewrite.round });
+    return false;
+  }
+  if (!(await holdFor(ctx, job))) return true;
+  const parked = parkedOf(job)!;
+  const asked = (item.openQuestions ?? []).filter((question) => !question.proposal && question.question === parked.reason).pop();
+  const answer = `${said}: nothing is left to accept.`;
+  try {
+    await ctx.deps.actions.appendLog(job.item, "answer", { answer, ...(asked ? { to: asked.at, toBy: asked.by, toQuestion: asked.question, ...(asked.set ? { toSet: asked.set } : {}) } : { toSet: parkSet(job) }) });
+  } catch (error) {
+    // The park stays as it is, and the next tick tries again.
+    ctx.say("orchestrator.host_write_failed", `${said}, but the end of its question could not be written to the item's log: ${errorText(error)}`, key, thrownData(error));
+    return true;
+  }
+  settleAsked(job, { rewrite, as: "accepted" });
+  if (job.triaged) job.triaged = adoptWritten(job.triaged, [body]);
+  ctx.commit("orchestrator.rewrite_caught_up", `${answer} Its question is ended in the log, and triage's other verdicts follow.`, key, { round: rewrite.round });
+  return false;
 }
 
 /**

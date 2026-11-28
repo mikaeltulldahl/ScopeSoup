@@ -239,6 +239,37 @@ test("another answer to a rewrite is recorded and sends the item back to its tri
   assert.deepEqual(after.answers.map((each) => `${each.question}: ${each.answer}`), ["Local names?: No, the official ones"]);
 });
 
+test("meta branch: Accept is refused when another machine changed the description since the rewrite, and this board has not read it (#285)", async () => {
+  const made = await post("/api/items", { title: "Tide colours", body: "Tide colours." });
+  const ref = made.body.ref as string;
+  const subject = { host: "metaBranch", kind: "work" as const, id: ref.split(":").pop()! };
+  const at = clock();
+  store.tx(() => saveJobs(store, { ...loadJobs(store), [ref]: {
+    item: subject, workspace: "w", branch: `scopesoup/${subject.id}`, failures: 0, fixRounds: 0, startedAt: at,
+    triage: { ready: true, size: "small", paths: [], hidesDecision: false, rewrite: "Colour the tide table by height." },
+    rewriteRounds: 1, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage, round 1: a rewrite of the description waits for a person to accept, edit or reject.", at }, ask: { is: "rewrite", rewrite: { original: "Tide colours.", text: "Colour the tide table by height.", questions: [], round: 1 } } }
+  } }));
+  // A person on another machine answered the park with their own text: the description changed there, and this board's store has not
+  // read it yet.
+  await other.write!.editWork!(subject, { body: "Colour the tide table blue at high water." });
+  const reading = createServer({ store, port: 0, items: { host: "metaBranch", write: host.write!, work: host.work! }, syncNow: refresh });
+  const url = (await reading.start()).url;
+  try {
+    const response = await fetch(`${url}/api/rewrite`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify({ ref, parkedAt: at, answers: [], action: "accept" }) });
+    const body = (await response.json()) as Record<string, unknown>;
+    assert.equal(response.status, 409, JSON.stringify(body));
+    assert.equal((body.error as { code: string }).code, "BODY_CHANGED");
+  } finally {
+    await reading.stop();
+  }
+  await refresh();
+  const after = await page(ref);
+  assert.equal(after.item.body?.trim(), "Colour the tide table blue at high water.");
+  // Nothing was answered in the log either: no answer line names the park.
+  const log = repo.git(["cat-file", "-p", `${META}:items/${subject.id}/log.jsonl`]).split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+  assert.equal(log.filter((line) => line.kind === "answer").length, 0);
+});
+
 /** A meta-branch Item labelled `question` parked on a rewrite that proposes +bug, −question. */
 async function labelRewrite(title: string): Promise<{ ref: string; at: string }> {
   const made = await post("/api/items", { title, body: `${title}.`, labels: "question, harbour" });

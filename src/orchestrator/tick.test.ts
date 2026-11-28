@@ -3696,6 +3696,43 @@ test("keeping every recommendation settles the rewrite in one action; then imple
   assert.equal(rewriteOf(w.job("1")), undefined);
 });
 
+test("a parked rewrite alone that the description reads as now is settled, its question ended in the log, and implement starts (#285)", async () => {
+  const w = world(config(), [item("1", { body: "Tide table units." })]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  await step(w, "1", "succeeded", { ...TRIAGE_OK, rewrite: REWRITE });
+  const parked = parkedOf(w.job("1"))!;
+  assert.equal(parked.as, "needs-decision");
+  // Another board's accept wrote the rewrite as the description; this machine reads it at a sync.
+  w.store.put(item("1", { body: REWRITE }), "sync", new Date(w.clock.ms).toISOString());
+  w.clock.ms += 1000;
+  await w.run();
+  assert.equal(w.events("orchestrator.rewrite_caught_up").length, 1);
+  const ended = w.calls.filter((call) => call.startsWith("appendLog 1 answer "));
+  assert.equal(ended.length, 1, JSON.stringify(w.calls));
+  assert.equal(JSON.parse(ended[0]!.slice("appendLog 1 answer ".length)).toSet, `1@${parked.at}`);
+  w.clock.ms += 1000;
+  await w.run();
+  assert.deepEqual(roles(w), ["triage", "implement"]);
+});
+
+test("a parked rewrite with questions that the description reads as now keeps its questions, with nothing left to rewrite (#285)", async () => {
+  const w = world(config(), [item("1", { body: "Tide table units." })]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE);
+  w.store.put(item("1", { body: REWRITE }), "sync", new Date(w.clock.ms).toISOString());
+  w.clock.ms += 1000;
+  await w.run();
+  assert.deepEqual(rewriteOf(w.job("1")), { original: REWRITE, text: REWRITE, questions: [QUESTION], round: 1 });
+  assert.equal(parkedOf(w.job("1"))?.as, "needs-decision");
+  assert.equal(w.events("orchestrator.rewrite_caught_up").length, 1);
+  w.clock.ms += 1000;
+  await w.run();
+  assert.equal(w.events("orchestrator.rewrite_caught_up").length, 1);
+  assert.deepEqual(roles(w), ["triage"]);
+});
+
 test("another answer runs the triage again with the answer in its prompt, round after round", async () => {
   const w = world(config(), [item("1", { body: "Tide table units." })]);
   w.store.addUsageSample(usage(0.1, 0.1));

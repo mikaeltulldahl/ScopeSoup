@@ -35,7 +35,7 @@ import { explainOrder, voteForPlace, voteLimits } from "../orchestrator/score.ts
 import { setVote, voteInStore } from "../store/votes.ts";
 import { isSha } from "../orchestrator/history.ts";
 import { readMergeQueueNote } from "../orchestrator/mergeQueueLease.ts";
-import { parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, settleRewrite, parkedOf, sessionIdOf, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
+import { parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
 import { workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { applyMove, isMove, MOVES, moveWhys, ROLE_WORDS, runningRole } from "./moves.ts";
@@ -1309,9 +1309,18 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const patch: WorkPatch = {};
     let labelsPlanned: { added: string[]; removed: string[] } | undefined;
     if (writable && (newText !== undefined || !isEmptyChange(labelChange))) {
-      if (newText !== undefined && newText !== (item.body ?? "").trim()) patch.body = newText;
+      // The Item as the host has it now: another machine's board may have answered this park, or a person edited the description,
+      // before this board's store read it (#285).
+      const current = (await items!.work?.getWork(subject).catch(() => null)) ?? item;
+      const body = (current.body ?? "").trim();
+      // Accept never writes over a description changed since the rewrite was made from it. An Edit is a person's own text.
+      if (action === "accept" && newText !== undefined && newText !== body && !sameText(body, rewrite.original)) {
+        await options.syncNow?.();
+        options.onRefresh?.();
+        return sendError(response, 409, "BODY_CHANGED", `The description of ${subject.id} changed since the rewrite was written (on another board, or by an edit): reload the item, then accept, edit or reject it again.`);
+      }
+      if (newText !== undefined && newText !== body) patch.body = newText;
       if (!isEmptyChange(labelChange)) {
-        const current = (await items!.work?.getWork(subject).catch(() => null)) ?? item;
         const next = applyChange(current.labels, labelChange!);
         if (next.add.length > 0 || next.remove.length > 0) {
           patch.labels = next.labels;
