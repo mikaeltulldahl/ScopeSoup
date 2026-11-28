@@ -429,7 +429,7 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
   });
   it("H6", "a hold for a quick answer outlives its end, or its wrap-up, with nothing running (#5)", () => {
     const ask: W = { kind: "person", why: "answer", n: 1 };
-    const held = (hold: { until: string; wrapUp?: string }) => job("A-1", { at: { kind: "parked", step: "implement", parked: { as: "needs-decision", reason: "Metres?", at: AT, byStep: true, hold } } });
+    const held = (hold: { until: string; wrapUp?: string }) => job("A-1", { at: { kind: "parked", step: "implement", parked: { as: "needs-decision", reason: "Metres?", at: AT, byStep: true, keeps: hold.wrapUp ? { is: "wrapping", session: hold.wrapUp } : { is: "holding", until: hold.until } } } });
     const until = "2026-11-18T10:04:00.000Z";
     const before = obs({ items: [item("A-1", ask, { job: held({ until }) })] });
     const late = obs({ action: tick, at: "2026-11-18T10:05:00.000Z", items: [item("A-1", ask, { job: held({ until }) })] });
@@ -443,6 +443,12 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("H6", wrapping, obs({ action: tick, at: "2026-11-18T10:06:00.000Z", items: [item("A-1", ask, { job: held({ until, wrapUp: "s9" }) })] })) ?? "", /wrap-up s9 was over before the tick/);
     const live = [{ id: "s9", role: "implement" as const }];
     assert.equal(fires("H6", obs({ items: [item("A-1", ask, { job: held({ until, wrapUp: "s9" }), live })] }), obs({ action: tick, items: [item("A-1", ask, { job: held({ until, wrapUp: "s9" }), live })] })), null, "it runs");
+    // Work not pushed with the remote up, tick after tick, and nobody told; a stuck one (a person told), or the remote down, is fine.
+    const unpushed = (stuck?: true) => job("A-1", { at: { kind: "parked", step: "implement", parked: { as: "needs-decision", reason: "Metres?", at: AT, byStep: true, keeps: { is: "unpushed", since: AT, ...(stuck ? { stuck } : {}) } } } });
+    const ticks = (j: Job, down = false) => Array.from({ length: 5 }, () => obs({ action: tick, remote: { refusedRewrites: 0, down, items: 0, retries: 0 }, items: [item("A-1", ask, { job: j })] }));
+    assert.match(fires("H6", ...ticks(unpushed())) ?? "", /not pushed after 4 ticks with the remote up/);
+    assert.equal(fires("H6", ...ticks(unpushed(true))), null);
+    assert.equal(fires("H6", ...ticks(unpushed(), true)), null);
   });
   it("I1", "a branch of Scope Soup's belongs to no Item", () => {
     const g = new FakeGit();

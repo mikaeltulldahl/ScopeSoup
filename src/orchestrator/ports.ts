@@ -103,6 +103,11 @@ export interface AgentRunner {
    * a remote branch that is not an ancestor of it is refused. Throws when the push fails. Absent where nothing is pushed.
    */
   pushBranch?(branch: string): Promise<void>;
+  /**
+   * Whether the local branch has commits that neither the remote's branch of that name nor its main has: work only here (#271). Throws
+   * when the remote cannot be read. Absent where nothing is pushed.
+   */
+  unpushed?(branch: string): Promise<boolean>;
   /** Names this runner, new at each start of Scope Soup: a hold kept by another one was cut off by a restart (#5). */
   instance?: string;
   /** Paths the branch changes against the main branch. */

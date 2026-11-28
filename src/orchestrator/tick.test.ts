@@ -21,7 +21,7 @@ import { readPacing } from "./pacing.ts";
 import type { MergeQueue } from "./mergeQueue.ts";
 import { createLoop } from "./loop.ts";
 import { workspaceKey } from "./paths.ts";
-import { WRAPPED_UP, answerQuestion, asImplement, asTriage, loadJobs, jobQuestions, releaseJob, resumesStep, saveJobs, settleRewrite, WRITING_WAIT_MS, stepAt, mergeApproved, owesHandOver, parkedOf, sessionIdOf, shouldRoundOf, writingOf, atStep, endSession, release, nextStep, toReview as pickReview, pick, pickedFor, askOf, rewriteOf, settledOf, rewritePosted } from "./jobs.ts";
+import { WRAPPED_UP, keepsOf, answerQuestion, asImplement, asTriage, loadJobs, jobQuestions, releaseJob, resumesStep, saveJobs, settleRewrite, WRITING_WAIT_MS, stepAt, mergeApproved, owesHandOver, parkedOf, sessionIdOf, shouldRoundOf, writingOf, atStep, endSession, release, nextStep, toReview as pickReview, pick, pickedFor, askOf, rewriteOf, settledOf, rewritePosted } from "./jobs.ts";
 import { restructuringOf } from "./restructure.ts";
 import { readProposedRewrites } from "./aboutOthers.ts";
 import { loadOwnBlockers, setOwnBlockers } from "../store/blockers.ts";
@@ -96,6 +96,8 @@ interface FakeRunner extends AgentRunner {
   saved: string[];
   /** A commit or push of work fails now. */
   saveFails?: boolean;
+  /** The local branch has commits the remote has nowhere (`unpushed`). */
+  aheadOfRemote?: boolean;
   deleted: string[];
   stops: string[];
   paths: string[];
@@ -163,6 +165,10 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
     async pushBranch(branch) {
       if (runner.saveFails) throw new Error("the remote did not answer");
       runner.saved.push(`push ${branch}`);
+      runner.aheadOfRemote = false;
+    },
+    async unpushed() {
+      return runner.aheadOfRemote === true;
     },
     async start(request) {
       const session: Session = {
@@ -2940,7 +2946,7 @@ test("an implementer that stops with a question and options puts them to a perso
   w.clock.ms += 60_000;
   await w.run();
   assert.equal(w.runner.requests.length, 2);
-  assert.ok(parkedOf(w.job("1"))?.hold);
+  assert.equal(keepsOf(w.job("1"))?.is, "holding");
   assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "answered"));
   await w.run();
   assert.equal(w.runner.requests[2]?.role, "implement");
@@ -2957,8 +2963,8 @@ test("a hold for a quick answer (#5): an implementor that asked keeps claim, wor
   await step(w, "1", "succeeded", TRIAGE_OK);
   w.store.put(item("1", { holder: { actor: mine, until: new Date(w.clock.ms + 100 * 60_000).toISOString() } }), "sync", new Date(w.clock.ms).toISOString());
   await step(w, "1", "succeeded", BLOCKED);
-  const hold = parkedOf(w.job("1"))?.hold;
-  assert.ok(hold, "it holds");
+  const hold = keepsOf(w.job("1"));
+  assert.ok(hold?.is === "holding", "it holds");
   assert.equal(w.runner.released.includes(workspaceKey(ref("1"))), false, "its worktree stays");
   assert.equal(w.calls.some((call) => call.startsWith("release 1")), false, "its claim stays");
   // The slot stays too: the other Item waits.
@@ -2968,12 +2974,12 @@ test("a hold for a quick answer (#5): an implementor that asked keeps claim, wor
   await w.run();
   const wrap = w.runner.requests.at(-1)!;
   assert.deepEqual([wrap.subject.id, wrap.role, wrap.resume, wrap.message], ["1", "implement", "agent-s2", WRAP_UP]);
-  assert.equal(parkedOf(w.job("1"))?.hold?.wrapUp, "s3");
+  assert.deepEqual(keepsOf(w.job("1")), { is: "wrapping", session: "s3" });
   // An answer while it wraps up waits for the wrap-up.
   assert.equal(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "answered"), false);
   w.runner.end("1", "succeeded", { done: false, summary: "Half the parser done; the old format is the question.", decision: ASKED });
   await w.run();
-  assert.equal(parkedOf(w.job("1"))?.hold, undefined);
+  assert.equal(keepsOf(w.job("1")), undefined);
   assert.deepEqual(w.runner.saved, ["commit metaBranch_work_1-1b3c9c3c", "push scopesoup/1"].map((each) => each.replace("metaBranch_work_1-1b3c9c3c", workspaceKey(ref("1")))));
   assert.ok(w.runner.released.includes(workspaceKey(ref("1"))));
   assert.ok(w.calls.some((call) => call.startsWith("release 1")), "the claim goes once the work is pushed");
@@ -2997,7 +3003,7 @@ test("a hold's end without a wrap-up (#5): no session to resume, or a restart, k
     w.claimant = "scopesoup@laptop-a";
     w.claims = true;
     const at = new Date(T0).toISOString();
-    const parked = { as: "needs-decision" as const, reason: "Metres?", at, byStep: true as const, hold: { until: new Date(T0 + 4 * 60_000).toISOString(), instance: how === "restart" ? "run-0" : "run-1" } };
+    const parked = { as: "needs-decision" as const, reason: "Metres?", at, byStep: true as const, keeps: { is: "holding" as const, until: new Date(T0 + 4 * 60_000).toISOString(), instance: how === "restart" ? "run-0" : "run-1" } };
     saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, head: undefined, implement: { done: false, summary: "Asked about metres." }, ...(how === "no session" ? {} : { agentSession: "agent-s1" }), triage: { ready: true, size: "small", paths: [], hidesDecision: false }, at: { kind: "parked", step: "implement", parked } }) });
     if (how === "push fails") {
       w.runner.saveFails = true;
@@ -3006,12 +3012,12 @@ test("a hold's end without a wrap-up (#5): no session to resume, or a restart, k
       // Its wrap-up runs first; it is cut off by a limit.
       w.runner.end("1", "limit", undefined, { resumeAt: new Date(w.clock.ms + 3600_000).toISOString() });
       await w.run();
-      assert.equal(parkedOf(w.job("1"))?.unpushed, true, how);
+      assert.equal(keepsOf(w.job("1"))?.is, "unpushed", how);
       assert.equal(w.calls.some((call) => call.startsWith("release 1")), false, "the claim stays while the work is only here");
-      assert.match(w.reasons("orchestrator.push_failed")[0] ?? "", /could not be kept where another machine can go on/);
+      assert.match(w.reasons("orchestrator.push_failed")[0] ?? "", /could not be pushed where another machine can go on/);
       w.runner.saveFails = false;
       await w.run();
-      assert.equal(parkedOf(w.job("1"))?.unpushed, undefined);
+      assert.equal(keepsOf(w.job("1")), undefined);
       continue;
     }
     w.clock.ms = T0 + (how === "restart" ? 60_000 : 5 * 60_000);
@@ -3022,10 +3028,67 @@ test("a hold's end without a wrap-up (#5): no session to resume, or a restart, k
       continue;
     }
     assert.equal(w.runner.requests.length, 0, how);
-    assert.equal(parkedOf(w.job("1"))?.hold, undefined, how);
+    assert.equal(keepsOf(w.job("1")), undefined, how);
     assert.match(w.reasons("orchestrator.hold_ended")[0] ?? "", /could not wrap up/);
     assert.equal(w.job("1")?.resumeWith, `${WRAPPED_UP} Asked about metres.`);
     assert.deepEqual(w.runner.saved, [`commit ${workspaceKey(ref("1"))}`, "push scopesoup/1"]);
+  }
+});
+
+test("work only here is pushed before its claim goes (#271): a triage after a person's Triage pick over begun work, a drop, and a push that keeps failing", async () => {
+  const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+  const triageQuestion = { ready: true, size: "small", paths: ["src/a.ts"], blockers: [], questions: [{ question: "Metres?", options: [{ label: "Yes", description: "" }, { label: "No", description: "" }], recommendation: "Yes" }] };
+  // A Triage pick over work begun earlier: the triage that follows parks on a question, and the branch it left is pushed first.
+  {
+    const w = world(config(), [item("1")]);
+    w.claimant = mine.id;
+    w.claims = true;
+    w.runner.aheadOfRemote = true;
+    await w.run();
+    w.store.put(item("1", { holder: { actor: mine, until: new Date(w.clock.ms + 100 * 60_000).toISOString() } }), "sync", new Date(w.clock.ms).toISOString());
+    await step(w, "1", "succeeded", triageQuestion);
+    assert.equal(parkedOf(w.job("1"))?.as, "needs-decision");
+    assert.deepEqual(w.runner.saved, [`commit ${workspaceKey(ref("1"))}`, "push scopesoup/1"]);
+    assert.ok(w.calls.some((call) => call.startsWith("release 1")), "the claim goes once the work is pushed");
+  }
+  // A push that keeps failing: the claim stays, and after a while a person is told and the tries stop until an answer.
+  {
+    const w = world(config(), [item("1")]);
+    w.claimant = mine.id;
+    w.claims = true;
+    w.runner.aheadOfRemote = true;
+    w.runner.saveFails = true;
+    await w.run();
+    w.store.put(item("1", { holder: { actor: mine, until: new Date(w.clock.ms + 100 * 60_000).toISOString() } }), "sync", new Date(w.clock.ms).toISOString());
+    await step(w, "1", "succeeded", triageQuestion);
+    assert.equal(keepsOf(w.job("1"))?.is, "unpushed");
+    assert.equal(w.calls.some((call) => call.startsWith("release 1")), false);
+    w.clock.ms += 11 * 60_000;
+    await w.run();
+    assert.deepEqual(keepsOf(w.job("1")), { is: "unpushed", since: (keepsOf(w.job("1")) as { since: string }).since, stuck: true });
+    assert.match(w.reasons("orchestrator.push_stuck")[0] ?? "", /kept failing since/);
+    assert.ok(w.calls.includes("answerTurn 1 escalation"));
+    w.clock.ms += 60_000;
+    await w.run();
+    assert.equal(w.events("orchestrator.push_stuck").length, 1, "no more tries until an answer");
+  }
+  // A person drops work whose push fails: the drop waits, with the job and its claim, until the push goes through.
+  {
+    const w = world(config(), [item("1")]);
+    w.claimant = mine.id;
+    w.claims = true;
+    saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: { by: "Ada", to: "todo" }, head: undefined, at: atStep("implement") }) });
+    w.store.put(item("1", { holder: { actor: mine, until: new Date(w.clock.ms + 100 * 60_000).toISOString() } }), "sync", new Date(w.clock.ms).toISOString());
+    w.runner.saveFails = true;
+    await w.run();
+    assert.ok(w.job("1"), "the drop waits");
+    assert.equal(w.calls.some((call) => call.startsWith("release 1")), false);
+    assert.match(w.reasons("orchestrator.push_failed")[0] ?? "", /the drop waits/);
+    w.runner.saveFails = false;
+    await w.run();
+    assert.equal(w.job("1"), undefined);
+    assert.deepEqual(w.runner.saved, [`commit ${workspaceKey(ref("1"))}`, "push scopesoup/1"]);
+    assert.ok(w.calls.some((call) => call.startsWith("release 1")));
   }
 });
 

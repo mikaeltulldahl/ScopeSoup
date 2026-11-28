@@ -42,6 +42,10 @@ export function jobFromLog(item: WorkItem): Job | null {
   if (log.length === 0 || item.state === "done" || item.state === "abandoned") return null;
   const { job, of, sessions, newest, review } = fromLines(item, log, log[0]!.at);
 
+  // A person's move started the work again from triage since the last work Scope Soup logged (To do, Triage, start over): it starts as
+  // new (#271).
+  if (restartedSince(item.log ?? [])) return null;
+
   // 1. Waits for the answer.
   const open = (item.openQuestions ?? []).filter(isScopeSoup);
   const asked = open[open.length - 1];
@@ -65,6 +69,16 @@ export function jobFromLog(item: WorkItem): Job | null {
     return job;
   }
   return resumeFromLines(job, log, sessions, newest, review);
+}
+
+/** Whether a person's restart (`edited` with `restart`) is the newest of it and Scope Soup's work lines in the log. */
+function restartedSince(lines: readonly LogRecord[]): boolean {
+  for (let index = lines.length - 1; index >= 0; index--) {
+    const line = lines[index]!;
+    if (line.kind === "edited" && line.fields.restart === true) return true;
+    if (isScopeSoup(line) && ["session", "revision", "review", "question", "merged"].includes(line.kind)) return false;
+  }
+  return false;
 }
 
 /**

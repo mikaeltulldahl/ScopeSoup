@@ -221,6 +221,7 @@ export class MultiWorld {
       const name = MACHINES[index]!;
       const link = new RemoteLink(this.remote);
       const git = new FakeGit(this.origin);
+      git.machine = name;
       const machine: Machine = {
         index, name, link, skew: index === 0 ? 0 : (skews.int(181) - 90) * 1000, requests: [], memo: new Map(), rules: rulesFor(index), started: [], syncedAt: 0, checkedAt: 0, othersActedAt: 0, onlineTicks: 0,
         world: undefined as unknown as SimWorld,
@@ -407,6 +408,7 @@ export class MultiWorld {
       picks: this.picks,
       filed: this.filed,
       newestWork: this.origin.newest,
+      newestOn: this.origin.newestOn,
     };
   }
 }

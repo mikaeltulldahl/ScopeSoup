@@ -54,6 +54,6 @@ it("multiplayer runs converge and keep the rules across machines, apart from the
     if (LONG) assert.ok((seen.get("pick-requested") ?? 0) > 0, "no pick was requested of another machine");
     // Holds for a quick answer (#5): one that ran out and wrapped up; in the long run also a wrap-up that could not be had, and a restart
     // while one held.
-    for (const what of ["hold-timeout", ...(LONG ? ["wrap-up-fallback", "restart-mid-hold"] : [])]) assert.ok((seen.get(what) ?? 0) > 0, `no ${what} in the runs`);
+    for (const what of ["hold-timeout", ...(LONG ? ["wrap-up-fallback", "restart-mid-hold", "push-failed", "answer-in-hold", "answer-in-wrap-up", "drop-in-hold"] : [])]) assert.ok((seen.get(what) ?? 0) > 0, `no ${what} in the runs`);
   }
 });

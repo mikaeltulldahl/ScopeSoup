@@ -1,6 +1,6 @@
 // Git worktrees for sessions. Scope Soup makes and removes them itself; the agent never does.
 
-import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Git } from "./process.ts";
 
@@ -64,44 +64,80 @@ export async function followRemoteMain(git: Git, repoPath: string, mainBranch: s
   }
 }
 
+/** The remote could not be read, so it is not known whether another machine pushed the Item's work: the session waits (#271). */
+export class RemoteUnread extends Error {}
+
 /**
  * The remote's branch of that name (an Item's work pushed while it waited for a person, #271), fetched now into
- * `refs/remotes/<remote>/<branch>`. Null when the remote has none, or cannot be read.
+ * `refs/remotes/<remote>/<branch>`. Null when the remote has no such branch. Throws `RemoteUnread` when the remote cannot be read, which
+ * is not taken for "none": a session started from main then would leave another machine's work behind.
  */
-export async function remoteBranch(git: Git, repoPath: string, remote: string, branch: string): Promise<string | null> {
+export async function remoteBranch(git: Git, repoPath: string, remote: string, branch: string, strict = true): Promise<string | null> {
+  const listed = await git(["ls-remote", "--exit-code", "--heads", remote, `refs/heads/${branch}`], repoPath);
+  if (listed.code === 2) return null;
+  // Where no other machine goes on with the work (claims not shared), a remote that cannot be read is one with nothing pushed for it.
+  if (listed.code !== 0 && !strict) return null;
+  if (listed.code !== 0) throw new RemoteUnread(`${remote} could not be read for ${branch}: ${(listed.stderr.trim() || `git ls-remote exited with code ${listed.code}`).slice(0, 300)}`);
   const fetch = await git(["fetch", "--quiet", remote, `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`], repoPath);
-  return fetch.code === 0 ? `refs/remotes/${remote}/${branch}` : null;
+  if (fetch.code !== 0) throw new RemoteUnread(`${remote}'s ${branch} could not be fetched: ${fetch.stderr.trim().slice(0, 300)}`);
+  return `refs/remotes/${remote}/${branch}`;
 }
 
 /**
- * Brings the checked-out local branch up to the remote's branch of that name, when the remote has one that holds it (another machine
- * went on with the work and pushed it, #271). Only a fast-forward: a local branch with commits the remote's lacks is left as it is.
+ * Brings the checked-out local branch up to the remote's branch of that name (another machine went on with the work and pushed it,
+ * #271): a fast-forward when the local one is behind; when the two have diverged, a merge of the remote's into it (a merge commit as
+ * `env` names, never forced, nothing discarded). A merge that conflicts is aborted and the session is told to merge it first: the note
+ * it returns. Null otherwise.
  */
-export async function catchUpBranch(git: Git, path: string, remote: string, branch: string): Promise<void> {
-  const theirs = await remoteBranch(git, path, remote, branch);
-  if (!theirs) return;
-  const behind = await git(["merge-base", "--is-ancestor", `refs/heads/${branch}`, theirs], path);
-  if (behind.code !== 0) return;
-  const merged = await git(["merge", "--ff-only", "--quiet", theirs], path);
-  if (merged.code !== 0) throw new Error(`git merge --ff-only ${theirs} failed in ${path}: ${merged.stderr.trim()}`);
+export async function catchUpBranch(git: Git, path: string, remote: string, branch: string, env?: Record<string, string>, strict = true): Promise<string | null> {
+  const theirs = await remoteBranch(git, path, remote, branch, strict);
+  if (!theirs) return null;
+  const local = `refs/heads/${branch}`;
+  if ((await git(["merge-base", "--is-ancestor", theirs, local], path)).code === 0) return null;
+  if ((await git(["merge-base", "--is-ancestor", local, theirs], path)).code === 0) {
+    const merged = await git(["merge", "--ff-only", "--quiet", theirs], path);
+    if (merged.code !== 0) throw new Error(`git merge --ff-only ${theirs} failed in ${path}: ${merged.stderr.trim()}`);
+    return null;
+  }
+  const merged = await git(["merge", "--no-edit", "--quiet", "-m", `Merge ${remote}'s ${branch}: work pushed on another machine`, theirs], path, undefined, env);
+  if (merged.code === 0) return null;
+  await git(["merge", "--abort"], path);
+  return `This branch and ${remote}'s ${branch} (work another machine pushed) have diverged, and merging them conflicts. First merge ${remote}/${branch} into it (git merge ${remote}/${branch}), resolve the conflicts and commit, then go on.`;
 }
 
 /** Where a new Item branch starts: the remote's branch of that name when another machine pushed one (#271), else `baseRef`. */
-export async function startOf(git: Git, repoPath: string, mainBranch: string, remote: string, branch: string): Promise<string> {
-  return (await remoteBranch(git, repoPath, remote, branch)) ?? (await baseRef(git, repoPath, mainBranch, remote));
+export async function startOf(git: Git, repoPath: string, mainBranch: string, remote: string, branch: string, strict = true): Promise<string> {
+  return (await remoteBranch(git, repoPath, remote, branch, strict)) ?? (await baseRef(git, repoPath, mainBranch, remote));
 }
 
+/** Files Scope Soup does not commit on an agent's behalf: secrets by their usual names, and anything larger than `COMMIT_FILE_MAX`. */
+const NOT_COMMITTED = /(^|\/)(\.env(\..*)?|[^/]*\.(pem|key|p12|pfx)|id_(rsa|ed25519|ecdsa)(\.pub)?)$/i;
+export const COMMIT_FILE_MAX = 5 * 1024 * 1024;
+
 /**
- * Commits what the checkout at `path` has not committed on `branch` (tracked changes and untracked files git does not ignore), with
- * the repository's hooks. The new head, or null when there was nothing to commit. Throws when it is on another branch or the commit fails.
+ * Commits what the checkout at `path` has not committed on `branch`, with the repository's hooks, as `env` names: tracked changes, and
+ * untracked files git does not ignore unless they look like secrets or are larger than `COMMIT_FILE_MAX` (those stay in the worktree,
+ * uncommitted). The new head, or null when there was nothing to commit. Throws when it is on another branch or the commit fails.
  */
-export async function commitAll(git: Git, path: string, branch: string, message: string): Promise<string | null> {
+export async function commitAll(git: Git, path: string, branch: string, message: string, env?: Record<string, string>): Promise<string | null> {
   const on = await git(["symbolic-ref", "--quiet", "--short", "HEAD"], path);
   if (on.code !== 0 || on.stdout.trim() !== branch) throw new Error(`${path} is not on ${branch}, so its work is not committed there.`);
-  const added = await git(["add", "--all"], path);
-  if (added.code !== 0) throw new Error(`git add --all failed in ${path}: ${added.stderr.trim()}`);
+  const tracked = await git(["add", "--update"], path);
+  if (tracked.code !== 0) throw new Error(`git add --update failed in ${path}: ${tracked.stderr.trim()}`);
+  const listed = await git(["ls-files", "-z", "--others", "--exclude-standard"], path);
+  const untracked = listed.stdout.split("\0").filter((file) => file !== "" && !NOT_COMMITTED.test(file) && (() => {
+    try {
+      return statSync(join(path, file)).size <= COMMIT_FILE_MAX;
+    } catch {
+      return false;
+    }
+  })());
+  for (let start = 0; start < untracked.length; start += 100) {
+    const added = await git(["add", "--", ...untracked.slice(start, start + 100)], path);
+    if (added.code !== 0) throw new Error(`git add failed in ${path}: ${added.stderr.trim()}`);
+  }
   if ((await git(["diff", "--cached", "--quiet"], path)).code === 0) return null;
-  const made = await git(["commit", "--quiet", "-m", message], path);
+  const made = await git(["commit", "--quiet", "-m", message], path, undefined, env);
   if (made.code !== 0) throw new Error(`git commit failed in ${path}: ${(made.stderr.trim() || made.stdout.trim()).slice(0, 400)}`);
   return (await git(["rev-parse", "HEAD"], path)).stdout.trim();
 }
@@ -112,10 +148,27 @@ export async function pushBranch(git: Git, repoPath: string, remote: string, bra
   if (pushed.code !== 0) throw new Error(`git push ${remote} ${branch} failed: ${(pushed.stderr.trim() || pushed.stdout.trim()).slice(0, 400)}`);
 }
 
-/** Deletes the remote's branch of that name, when it has one. Throws when the delete fails. */
-export async function deleteRemoteBranch(git: Git, repoPath: string, remote: string, branch: string): Promise<void> {
+/**
+ * Whether the local `branch` has commits that neither the remote's branch of that name nor its main has (work only here, #271). False
+ * when there is no such local branch. Throws when the remote cannot be read.
+ */
+export async function unpushedCommits(git: Git, repoPath: string, mainBranch: string, remote: string, branch: string, strict = true): Promise<boolean> {
+  if ((await git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], repoPath)).code !== 0) return false;
+  const theirs = await remoteBranch(git, repoPath, remote, branch, strict);
+  const not = [await baseRef(git, repoPath, mainBranch, remote), ...(theirs ? [theirs] : [])];
+  const ahead = await git(["rev-list", "-n", "1", `refs/heads/${branch}`, "--not", ...not], repoPath);
+  if (ahead.code !== 0) throw new Error(`git rev-list failed in ${repoPath}: ${ahead.stderr.trim()}`);
+  return ahead.stdout.trim() !== "";
+}
+
+/**
+ * Deletes the remote's branch of that name, when it has one. Throws when the delete fails, and, where another machine may have pushed it
+ * (`strict`), when the remote cannot be read.
+ */
+export async function deleteRemoteBranch(git: Git, repoPath: string, remote: string, branch: string, strict = true): Promise<void> {
   const listed = await git(["ls-remote", "--exit-code", "--heads", remote, `refs/heads/${branch}`], repoPath);
-  if (listed.code !== 0) return;
+  if (listed.code === 2 || (listed.code !== 0 && !strict)) return;
+  if (listed.code !== 0) throw new Error(`${remote} could not be read, so its ${branch} (if any) is not deleted: ${listed.stderr.trim().slice(0, 300)}`);
   const deleted = await git(["push", "--quiet", remote, "--delete", `refs/heads/${branch}`], repoPath);
   if (deleted.code !== 0) throw new Error(`git push ${remote} --delete ${branch} failed: ${deleted.stderr.trim().slice(0, 400)}`);
 }
@@ -135,12 +188,12 @@ export async function ensureWorktree(git: Git, spec: WorktreeSpec): Promise<void
     const fetch = await git(["fetch", "--quiet", spec.remote, `+refs/heads/${spec.mainBranch}:refs/remotes/${spec.remote}/${spec.mainBranch}`], spec.repoPath);
     if (fetch.code !== 0) spec.onFetchFailed?.(fetch.stderr.trim() || `git fetch exited with code ${fetch.code}`);
     else await followRemoteMain(git, spec.repoPath, spec.mainBranch, spec.remote);
-    const base = await startOf(git, spec.repoPath, spec.mainBranch, spec.remote, spec.branch);
+    const base = await startOf(git, spec.repoPath, spec.mainBranch, spec.remote, spec.branch, false);
     args = ["worktree", "add", "-b", spec.branch, spec.path, base];
   }
   const result = await git(args, spec.repoPath);
   if (result.code !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr.trim()}`);
-  if (exists) await catchUpBranch(git, spec.path, spec.remote, spec.branch);
+  if (exists) await catchUpBranch(git, spec.path, spec.remote, spec.branch, undefined, false);
 }
 
 /** Removes the worktree and keeps the branch. Uncommitted work in it is lost. */

@@ -52,8 +52,9 @@ export class GitOrigin {
   commits = new Map<string, Commit>();
   /** The remote's branches other than main (a work branch pushed while it waits for a person, #271): name to head. */
   remoteBranches = new Map<string, string>();
-  /** The newest commit an agent made on each Item branch, on any machine: work that must not be lost (rule M10). */
+  /** The newest commit an agent made on each Item branch, on any machine, and the machine: work that must not be lost (rule M10). */
   newest = new Map<string, string>();
+  newestOn = new Map<string, string>();
   main = "";
   mainMoves: { sha: string; how: string; item?: string }[] = [];
   count = 0;
@@ -61,6 +62,8 @@ export class GitOrigin {
 
 export class FakeGit {
   origin: GitOrigin;
+  /** The machine this clone is on (multiplayer). */
+  machine = "";
   commits: Map<string, Commit>;
   branches = new Map<string, string>();
   remoteBranches: Map<string, string>;
@@ -155,15 +158,17 @@ export class FakeGit {
 
   /**
    * Makes the worktree, and the branch when it is not there: from the remote's branch of that name when another machine pushed one
-   * (#271), else from main. A local branch the remote's holds is brought up to it (a fast-forward).
+   * (#271), else from main. A local branch is brought up to the remote's when the worktree is made: a fast-forward when it is behind, a
+   * merge commit when the two have diverged (the simulator's merges never conflict).
    */
   ensureWorktree(workspace: string, branch: string, item: string): Worktree {
     const pushed = this.remoteBranches.get(branch);
-    if (!this.branches.has(branch)) {
+    const local = this.branches.get(branch);
+    if (local === undefined) {
       this.branches.set(branch, pushed ?? this.main);
       this.owners.set(`refs/heads/${branch}`, { item, scopesoup: true });
-    } else if (pushed !== undefined && !this.worktrees.has(workspace) && this.contains(this.branches.get(branch)!, pushed) === true) {
-      this.branches.set(branch, pushed);
+    } else if (pushed !== undefined && !this.worktrees.has(workspace) && this.contains(pushed, local) !== true) {
+      this.branches.set(branch, this.contains(local, pushed) === true ? pushed : this.commit([local, pushed], [], `merge pushed ${branch}`, "agent"));
     }
     let tree = this.worktrees.get(workspace);
     if (!tree) {
@@ -241,9 +246,18 @@ export class FakeGit {
     const sha = this.commit([this.branches.get(tree.branch) ?? this.main], [...tree.dirty, ...tree.untracked], subject, by);
     this.branches.set(tree.branch, sha);
     this.origin.newest.set(tree.branch, sha);
+    this.origin.newestOn.set(tree.branch, this.machine);
     tree.dirty = [];
     tree.untracked = [];
     return sha;
+  }
+
+  /** Whether the local branch has commits neither the remote's branch of that name nor main has. */
+  unpushed(branch: string): boolean {
+    const head = this.branches.get(branch);
+    if (head === undefined) return false;
+    const pushed = this.remoteBranches.get(branch);
+    return this.between(this.main, head).some((c) => pushed === undefined || this.contains(c.sha, pushed) !== true);
   }
 
   /** Pushes the branch to the remote; refused when the remote's branch is not an ancestor of it (no force). */

@@ -10,7 +10,7 @@ import { random } from "./random.ts";
 import { wText } from "./waits.ts";
 import type { Action, WorldOptions } from "./world.ts";
 import { SimWorld } from "./world.ts";
-import { owesHandOver, parkedOf, pickedFor } from "../orchestrator/jobs.ts";
+import { keepsOf, owesHandOver, parkedOf, pickedFor } from "../orchestrator/jobs.ts";
 import { readProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { mergeQueueOn, switchState } from "../store/control.ts";
 
@@ -184,6 +184,11 @@ export function draw(world: SimWorld, rnd: Rng, options: RunOptions): Action {
 export function fairRound(world: SimWorld, round: number): Action[] {
   const out: Action[] = [];
   const jobs = world.jobs();
+  // A hold for a quick answer (#5), which under Fair each Item's implementor asks once: by the Item, Scope Soup restarts while it holds
+  // (its wrap-up then runs while the answer arrives), a person drops it to Backlog and pulls it back, or the answer arrives in the hold.
+  const holding = world.items().filter((i) => keepsOf(jobs[`metaBranch:work:${i.ref.id}`])?.is === "holding").map((i) => i.ref.id);
+  if (holding.some((id) => Number(id.slice(2)) % 3 === 0)) out.push({ kind: "restart" }, { kind: "fair" });
+  for (const id of holding.filter((each) => Number(each.slice(2)) % 3 === 1)) out.push({ kind: "lane", item: id, to: "backlog" }, { kind: "lane", item: id, to: "todo" });
   for (const item of world.items()) {
     if (item.state === "done" || item.state === "abandoned") continue;
     const id = item.ref.id;

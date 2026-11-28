@@ -361,6 +361,17 @@ test("log: a reopen from another machine in the instant of the closing machine's
   assert.deepEqual(picture.openQuestions.map((line) => line.question), ["Should it do part 70?"]);
 });
 
+test("log: the closing machine parks again after another machine's reopen whose clock is behind: its question is open (#271)", () => {
+  const soup = { who: "scopesoup", machine: "laptop-a", agent: true };
+  const picture = fold(jsonl(
+    { at: "2026-11-20T15:01:17Z", by: robin, kind: "edited", changed: ["state"], state: "done" },
+    // Written after the close (later in the file), on laptop-b, whose clock is behind: it folds before the close.
+    { at: "2026-11-20T15:00:04Z", by: sam, kind: "edited", changed: ["state"], state: "todo" },
+    { at: "2026-11-21T01:09:33Z", by: soup, kind: "question", question: "Should it do part 70?" },
+  ));
+  assert.deepEqual(picture.openQuestions.map((line) => line.question), ["Should it do part 70?"]);
+});
+
 test("log: lines without `machine` are each their own writer: a close ends that writer's later questions of its second (#270)", () => {
   const t = "2026-11-18T10:00:00Z";
   const kim = { who: "kim" };

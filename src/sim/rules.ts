@@ -8,7 +8,7 @@
 import type { ItemObs, Observation } from "./observe.ts";
 import type { W } from "./waits.ts";
 import { implementBegun, isBusy, newWork, personHolds, stageLane, wText } from "./waits.ts";
-import { askOf, parkedOf, pickedFor, sessionIdOf, stepAt, STEP_PICK, waitingOf, writingOf } from "../orchestrator/jobs.ts";
+import { askOf, keepsOf, parkedOf, pickedFor, sessionIdOf, stepAt, STEP_PICK, waitingOf, writingOf } from "../orchestrator/jobs.ts";
 import type { Job, JobStep } from "../orchestrator/jobs.ts";
 
 /** The person who picked the step `role` runs (Triage, In review, Implement anyway), if the job carries that pick. */
@@ -60,9 +60,25 @@ function ticksSince(memo: Record<string, unknown>, key: string, holds: boolean, 
   return table[key]!;
 }
 
+/** Whether the host's log has an answer to a question of the set the Item's job is parked on (`<parks>@<parked at>`). */
+function parkAnswered(i: ItemObs): boolean {
+  const parked = parkedOf(i.job);
+  if (!parked || !i.host) return false;
+  const set = `${i.job!.parks ?? 0}@${parked.at}`;
+  const log = i.host.log ?? [];
+  const asked = log.filter((line) => line.kind === "question" && line.fields.set === set).map((line) => Date.parse(line.at));
+  return log.some((line) => line.kind === "answer" && !line.by.agent && (line.fields.toSet === set || (typeof line.fields.to === "string" && asked.includes(Date.parse(line.fields.to)))));
+}
+
+/** The session a held implementor's wrap-up runs as (#5), if one does. */
+function wrapUpOf(job: Job | undefined): string | undefined {
+  const keeps = keepsOf(job);
+  return keeps?.is === "wrapping" ? keeps.session : undefined;
+}
+
 /** Slots implementors hold for a quick answer (#5): parked with a hold and no wrap-up running (a running one is a live session). */
 function heldSlots(o: Observation): number {
-  return o.items.filter((i) => parkedOf(i.job)?.hold && i.live.length === 0).length;
+  return o.items.filter((i) => keepsOf(i.job)?.is === "holding" && i.live.length === 0).length;
 }
 
 /**
@@ -165,18 +181,20 @@ export const RULES: Rule[] = [
     why: "One count of what is asked: the job's open asks and the host's open question lines agree; none open unless a person is asked (#194, #209). Answers a sync read (another machine's board) are settled by the next tick (#248).",
     check(o, prev, memo) {
       const rebuild = toRebuild(o, prev, memo);
-      // A question answered while its implementor wrapped up (#5): the wrap-up finishes and the work is pushed first, and the tick after
-      // the one that ended the hold settles the answer, so whoever wins the claim then goes on. Ticks since the hold ended, by Item.
-      const wrapped = (memo.wrapped ??= {}) as Record<string, number>;
+      // A question answered while its implementor wrapped up, or while its work waited to be pushed (#5, #271): that finishes first, and
+      // the tick after the one that ended it settles the answer, so whoever wins the claim then goes on. Ticks since then, by Item.
+      const kept = (memo.kept ??= {}) as Record<string, number>;
       for (const i of o.items) {
-        if (parkedOf(i.job)?.hold?.wrapUp) wrapped[i.key] = 0;
-        else if (!parkedOf(i.job)) delete wrapped[i.key];
-        else if (i.key in wrapped && isTick(o)) wrapped[i.key]!++;
+        const keeps = keepsOf(i.job)?.is;
+        if (keeps === "wrapping" || keeps === "unpushed") kept[i.key] = 0;
+        else if (!parkedOf(i.job)) delete kept[i.key];
+        else if (i.key in kept && isTick(o)) kept[i.key]!++;
       }
       return first(o.items, (i) => {
         if (!i.host || isClosed(i)) return null;
         if (rebuild[i.key] && !i.job) return null;
-        if (i.key in wrapped && wrapped[i.key]! <= 1) return null;
+        // Only for the questions of the set the job is parked on, answered in the log.
+        if (i.key in kept && kept[i.key]! <= 1 && parkAnswered(i)) return null;
         // A person's hold comes first in W, but the questions the job is parked on still wait for an answer under it.
         if (i.w.kind === "person" && i.w.why === "holds" && parkedOf(i.job)) return null;
         // Another machine's Scope Soup asked it: that machine's job waits for it, not this one's (the multiplayer profile), unless they
@@ -580,8 +598,9 @@ export const RULES: Rule[] = [
         if (i.live.length > 1) return `${i.id} has ${i.live.length} live sessions`;
         if (i.live.length === 1 && sessionIdOf(i.job) && sessionIdOf(i.job) !== i.live[0]!.id) return `${i.id}'s job names session ${sessionIdOf(i.job)}, but ${i.live[0]!.id} runs`;
         // A session nothing tracks is never settled, and the tick starts work beside it (#211: a pick while its start was prepared).
-        // A held implementor's wrap-up (#5) is named by its hold.
-        if (i.live.length === 1 && i.job && !sessionIdOf(i.job) && parkedOf(i.job)?.hold?.wrapUp !== i.live[0]!.id) return `${i.live[0]!.id} runs on ${i.id}, but its job names no session`;
+        // A held implementor's wrap-up (#5) is named by its hold; one a person's pick released the job from is ended by the next tick
+        // (the pick's `ending`), as any step session a pick replaces.
+        if (i.live.length === 1 && i.job && !sessionIdOf(i.job) && wrapUpOf(i.job) !== i.live[0]!.id && !i.job.pick?.ending) return `${i.live[0]!.id} runs on ${i.id}, but its job names no session`;
         return null;
       });
     },
@@ -637,7 +656,9 @@ export const RULES: Rule[] = [
         const before = prevOf(prev, s.item);
         const job = before?.job && !pickedFor(before.job, "todo") ? before.job : undefined;
         if (s.role === "triage" && !job && waiting >= prev.caps.triage) return `a new triage started on ${s.item.split(":").pop()} while ${waiting} things waited for a person (the cap on new triage is ${prev.caps.triage})`;
-        const fresh = s.role === "implement" && (!job || (newWork(job) && !pickedFor(job, "implement")));
+        // A job rebuilt from the log in this tick (#271: another machine's work, wrapped up and pushed) is read as the tick left it.
+        const rebuilt = !before?.job ? o.items.find((each) => each.key === s.item)?.job : undefined;
+        const fresh = s.role === "implement" && (rebuilt ? newWork({ ...rebuilt, at: { kind: "implement", run: { is: "waiting" } } }) : !job || (newWork(job) && !pickedFor(job, "implement")));
         if (fresh && waiting >= prev.caps.work) return `new work started on ${s.item.split(":").pop()} while ${waiting} things waited for a person (the cap on new work is ${prev.caps.work})`;
         return null;
       });
@@ -891,7 +912,9 @@ export const RULES: Rule[] = [
         // Questions other Items' agents asked about it wait until no session runs on it and nobody holds it: once that ends they are
         // written, whatever ended it.
         // Or the restarts in a row reached the attempts' limit, and a person is asked (a crash at every start must end).
-        const asked = o.events.some((e) => (e.kind === "orchestrator.about_other_written" || e.kind === "orchestrator.restart_limit") && e.subject === i.key);
+        // Or its claim ran out while Scope Soup was down and another machine took the Item (M3 allows it): the first tick finds the claim
+        // lost and parks the job for a person (`renewClaims`).
+        const asked = o.events.some((e) => (e.kind === "orchestrator.about_other_written" || e.kind === "orchestrator.restart_limit" || (e.kind === "orchestrator.claim_lost" && i.w.kind === "person" && i.w.why === "escalated")) && e.subject === i.key);
         if (asked) return null;
         // A person on another machine's board answered what it waited for (#248): the first tick settles it from the log.
         if (w.kind === "person" && answersElsewhere(i.item, o.machine, prevOf(prev, i.key)?.job).length > 0) return null;
@@ -1033,26 +1056,33 @@ export const RULES: Rule[] = [
   },
   {
     id: "H6",
-    why: "A hold for a quick answer ends (#5): the tick after its hold is over, or the first tick after a restart, resumes the implementor to wrap up or ends the hold, and the tick after its wrap-up is over ends it: no hold outlives its end with nothing running.",
+    why: "What a wait keeps here ends (#5, #271): the tick after its hold is over, or the first tick after a restart, resumes the implementor to wrap up or ends the hold; the tick after its wrap-up is over ends it; and work not pushed is pushed within a few ticks with the remote up, or a person is told: no hold outlives its end with nothing running, and no claim stays on work only here unseen.",
     check(o, prev, memo) {
       // Items that held when Scope Soup restarted: the next tick wraps up, whatever time the hold has left.
       const restarted = (memo.restarted ??= []) as string[];
       if (o.action.kind === "restart" && prev) {
-        memo.restarted = prev.items.filter((i) => parkedOf(i.job)?.hold && !parkedOf(i.job)!.hold!.wrapUp).map((i) => i.key);
+        memo.restarted = prev.items.filter((i) => keepsOf(i.job)?.is === "holding").map((i) => i.key);
         return null;
+      }
+      // Ticks with the remote up while each Item's work was not pushed and no person was told.
+      const unpushed = (memo.unpushed ??= {}) as Record<string, number>;
+      for (const i of o.items) {
+        const keeps = keepsOf(i.job);
+        if (keeps?.is !== "unpushed" || keeps.stuck) delete unpushed[i.key];
+        else if (isTick(o) && !o.remote.down) unpushed[i.key] = (unpushed[i.key] ?? 0) + 1;
       }
       if (!isTick(o) || !prev) return null;
       const cut = new Set(restarted);
       memo.restarted = [];
       return first(o.items, (i) => {
-        const before = prevOf(prev, i.key);
-        const was = parkedOf(before?.job)?.hold;
-        const now = parkedOf(i.job)?.hold;
+        if ((unpushed[i.key] ?? 0) > 3) return `${i.id}'s work is not pushed after ${unpushed[i.key]} ticks with the remote up, and no person is told`;
+        const was = keepsOf(prevOf(prev, i.key)?.job);
+        const now = keepsOf(i.job);
         if (!was || !now) return null;
         // Its wrap-up was over before this tick, and the hold stays.
-        if (was.wrapUp && now.wrapUp === was.wrapUp && before!.live.length === 0 && i.live.length === 0) return `${i.id}'s wrap-up ${was.wrapUp} was over before the tick, and its hold stays`;
+        if (was.is === "wrapping" && now.is === "wrapping" && now.session === was.session && prevOf(prev, i.key)!.live.length === 0 && i.live.length === 0) return `${i.id}'s wrap-up ${was.session} was over before the tick, and its hold stays`;
         // Its hold was over by this tick's time (or Scope Soup restarted), and nothing wraps up.
-        if (!was.wrapUp && !now.wrapUp && (Date.parse(was.until) <= Date.parse(o.at) || cut.has(i.key))) return `${i.id} still holds for a quick answer after its hold ${cut.has(i.key) ? "was cut off by a restart" : `ended at ${was.until}`}, and nothing wraps up`;
+        if (was.is === "holding" && now.is === "holding" && (Date.parse(was.until) <= Date.parse(o.at) || cut.has(i.key))) return `${i.id} still holds for a quick answer after its hold ${cut.has(i.key) ? "was cut off by a restart" : `ended at ${was.until}`}, and nothing wraps up`;
         return null;
       });
     },

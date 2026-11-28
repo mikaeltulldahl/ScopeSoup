@@ -121,6 +121,12 @@ export interface SlotSpec {
   mainBranch: string;
   remote: string;
   onFetchFailed?: (reason: string) => void;
+  /** Who a merge of another machine's pushed work is committed as (#271). */
+  gitEnv?: Record<string, string>;
+  /** Told what the session must know about its branch (a merge with another machine's work that conflicts, #271). */
+  onNote?: (note: string) => void;
+  /** Another machine may have pushed the Item's work (claims are shared): a remote that cannot be read is not taken for none (#271). */
+  strict?: boolean;
 }
 
 async function currentBranch(git: Git, repo: string): Promise<string | null> {
@@ -202,11 +208,14 @@ async function checkoutBranch(git: Git, path: string, spec: SlotSpec, fetched = 
   else {
     if (!fetched) await fetchMain(git, path, spec);
     // Work another machine pushed while the Item waited for a person goes on from there (#271).
-    args = ["checkout", "--quiet", "-b", spec.branch, await startOf(git, path, spec.mainBranch, spec.remote, spec.branch)];
+    args = ["checkout", "--quiet", "-b", spec.branch, await startOf(git, path, spec.mainBranch, spec.remote, spec.branch, spec.strict === true)];
   }
   const result = await git(args, path);
   if (result.code !== 0) throw new Error(`git ${args.join(" ")} failed in ${path}: ${result.stderr.trim()}`);
-  if (had) await catchUpBranch(git, path, spec.remote, spec.branch);
+  if (had) {
+    const note = await catchUpBranch(git, path, spec.remote, spec.branch, spec.gitEnv, spec.strict === true);
+    if (note) spec.onNote?.(note);
+  }
   return path;
 }
 

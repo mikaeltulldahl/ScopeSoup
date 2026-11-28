@@ -259,10 +259,14 @@ export function foldLog(log: ParsedLog): LogPicture {
   };
   // Closes by their instant and writer: at the end of that instant they also end the questions of other writers asked in it.
   const closes: { at: number; by: LogActor }[] = [];
-  // Who wrote the log's newest state line when it closed the Item: a question of that machine folding while it is closed asks nothing.
-  // Only that machine's: its own lines keep their file order, so its question after its close was written after it; another machine's
-  // question may fold after the close only because its clock is ahead, or the reopen before it because its clock is behind.
-  let closedBy: LogActor | undefined;
+  // Who wrote the log's newest state line when it closed the Item, and that line's place in the file: a question of that machine folding
+  // while it is closed asks nothing (a park that read the Item before the close). Only that machine's: its own lines keep their file
+  // order, so its question after its close was written after it; another machine's question may fold after the close only because its
+  // clock is ahead. And only when no reopen sits after the close in the file: a reopen from another machine whose clock is behind folds
+  // before the close, yet was written after it, and the closing machine parks again only once it read that reopen.
+  let closedBy: { by: LogActor; line: number } | undefined;
+  const lastReopen = Math.max(0, ...log.entries.filter((entry) => entry.kind === "edited" && typeof entry.data.state === "string" && entry.data.state !== "done" && entry.data.state !== "abandoned").map((entry) => entry.line));
+  const stillClosed = (): boolean => closedBy !== undefined && lastReopen < closedBy.line;
   // That machine's questions that folded while the Item was closed, ended at the end of their instant if it is still closed then: a
   // reopen from another machine in the same instant folds by the machine's name, not when it was written, so it may fold after them.
   const whileClosed: QuestionLine[] = [];
@@ -273,7 +277,7 @@ export function foldLog(log: ParsedLog): LogPicture {
     }
     while (whileClosed.length > 0 && Date.parse(whileClosed[0]!.at) < before) {
       const question = whileClosed.shift()!;
-      if (!closedBy || !picture.openQuestions.includes(question)) continue;
+      if (!stillClosed() || !picture.openQuestions.includes(question)) continue;
       markAnswered(question);
       picture.openQuestions = picture.openQuestions.filter((open) => open !== question);
     }
@@ -402,7 +406,7 @@ export function foldLog(log: ParsedLog): LogPicture {
         // Written by the closing machine while the Item is closed (a park that read the Item before the close): it asks nothing, also
         // after a reopen, unless a reopen folds in its own instant (`whileClosed`). Another machine's question is ended only by a close of
         // its own instant (`closes`).
-        if (closedBy && sameWriter(by, closedBy)) whileClosed.push(line);
+        if (stillClosed() && sameWriter(by, closedBy!.by)) whileClosed.push(line);
         picture.openQuestions.push(line);
         break;
       }
@@ -470,7 +474,7 @@ export function foldLog(log: ParsedLog): LogPicture {
           for (const question of picture.openQuestions) markAnswered(question);
           picture.openQuestions = [];
           closes.push({ at: Date.parse(at), by });
-          closedBy = by;
+          closedBy = { by, line: entry.line };
         } else if (typeof data.state === "string") closedBy = undefined;
         break;
       case "created":

@@ -2,14 +2,14 @@
 // worktree.ts against throwaway repositories (a bare remote and two clones of it).
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { execFileSyncRetrying } from "../hosts/spawnRetry.ts";
 import { isolateGitConfig } from "./fixtures/git-env.ts";
 import { realGit } from "./process.ts";
-import { catchUpBranch, commitAll, deleteRemoteBranch, pushBranch, startOf } from "./worktree.ts";
+import { COMMIT_FILE_MAX, catchUpBranch, commitAll, deleteRemoteBranch, pushBranch, RemoteUnread, remoteBranch, startOf } from "./worktree.ts";
 
 const restoreGitConfig = isolateGitConfig();
 const dirs: string[] = [];
@@ -83,4 +83,52 @@ test("work committed and pushed on one machine is where another machine's branch
   await deleteRemoteBranch(realGit, a, "origin", branch);
   assert.equal(git(remote, "branch", "--list", branch), "");
   await deleteRemoteBranch(realGit, a, "origin", branch);
+});
+
+test("a diverged branch is merged with a merge commit, a conflicting one is left for the session with a note, and an unreadable remote is told apart from no branch", async () => {
+  const { a, b, remote } = machines();
+  const branch = "scopesoup/7";
+  git(a, "checkout", "-q", "-b", branch);
+  writeFileSync(join(a, "one.txt"), "one\n");
+  await commitAll(realGit, a, branch, "one");
+  await pushBranch(realGit, a, "origin", branch);
+  git(b, "checkout", "-q", "-b", branch, await startOf(realGit, b, "main", "origin", branch));
+  // Both go on: a pushes, b has its own commit on other paths. b merges a's push with a merge commit, and can push it.
+  writeFileSync(join(a, "two.txt"), "two\n");
+  const theirs = await commitAll(realGit, a, branch, "a's");
+  await pushBranch(realGit, a, "origin", branch);
+  writeFileSync(join(b, "three.txt"), "three\n");
+  const mine = await commitAll(realGit, b, branch, "b's");
+  assert.equal(await catchUpBranch(realGit, b, "origin", branch), null);
+  assert.deepEqual(git(b, "rev-list", "--parents", "-n", "1", "HEAD").split(" ").slice(1), [mine, theirs]);
+  await pushBranch(realGit, b, "origin", branch);
+  // Both change the same file: the merge conflicts, is aborted (the branch as it was, nothing half merged), and the session is told.
+  git(a, "pull", "-q", "--ff-only", "origin", branch);
+  writeFileSync(join(a, "one.txt"), "a's one\n");
+  await commitAll(realGit, a, branch, "a's one");
+  await pushBranch(realGit, a, "origin", branch);
+  writeFileSync(join(b, "one.txt"), "b's one\n");
+  const before = await commitAll(realGit, b, branch, "b's one");
+  assert.match((await catchUpBranch(realGit, b, "origin", branch)) ?? "", /First merge origin\/scopesoup\/7 into it \(git merge origin\/scopesoup\/7\)/);
+  assert.equal(git(b, "rev-parse", "HEAD"), before);
+  assert.equal(git(b, "status", "--porcelain"), "");
+  // No such branch is not an unreadable remote: the first is none, the second is waited on (strict) or taken for none (claims not shared).
+  assert.equal(await remoteBranch(realGit, b, "origin", "scopesoup/8"), null);
+  git(b, "remote", "set-url", "origin", join(remote, "..", "gone.git"));
+  await assert.rejects(remoteBranch(realGit, b, "origin", branch), RemoteUnread);
+  assert.equal(await remoteBranch(realGit, b, "origin", branch, false), null);
+});
+
+test("Scope Soup does not commit what looks like a secret or a large file on an agent's behalf", async () => {
+  const { a } = machines();
+  const branch = "scopesoup/7";
+  git(a, "checkout", "-q", "-b", branch);
+  writeFileSync(join(a, "work.txt"), "work\n");
+  writeFileSync(join(a, ".env"), "TOKEN=x\n");
+  writeFileSync(join(a, "server.pem"), "key\n");
+  writeFileSync(join(a, "big.bin"), "");
+  truncateSync(join(a, "big.bin"), COMMIT_FILE_MAX + 1);
+  await commitAll(realGit, a, branch, "work");
+  assert.equal(git(a, "show", "--name-only", "--format=", "HEAD"), "work.txt");
+  assert.deepEqual(git(a, "status", "--porcelain").split("\n").sort(), ["?? .env", "?? big.bin", "?? server.pem"]);
 });

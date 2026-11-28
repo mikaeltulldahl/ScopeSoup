@@ -9,6 +9,7 @@ import type { Store } from "../store/store.ts";
 import { sweepLeftovers } from "../orchestrator/strayRefs.ts";
 import type { FakeGit } from "./git.ts";
 import { WriteLater } from "../ports/host.ts";
+import { RemoteUnread } from "../orchestrator/worktree.ts";
 
 export interface LiveSession {
   session: Session;
@@ -62,6 +63,8 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
         ref: { host: "scopesoup", kind: "session", id: `s${++count}` }, role: request.role, subject: request.subject, status: "running",
         attempt: request.attempt, startedAt: now(), pid: 1000 + count, model: `model-of-${request.role}`, cwd: request.workspace,
       };
+      // A worktree to make puts the branch on the remote's (#271): not while the remote cannot be read.
+      if (!git.worktrees.has(request.workspace) && ctx.failWrites?.()) throw new RemoteUnread("the remote could not be read");
       runner.requests.push(request);
       live.set(session.ref.id, { session, request, limitAtStart: ctx.limit(), startedStep: ctx.step() });
       git.ensureWorktree(request.workspace, request.branch, refKey(request.subject));
@@ -124,6 +127,10 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
     async pushBranch(branch) {
       if (ctx.failWrites?.()) throw new WriteLater("the remote did not answer");
       git.push(branch);
+    },
+    async unpushed(branch) {
+      if (ctx.failWrites?.()) throw new WriteLater("the remote did not answer");
+      return git.unpushed(branch);
     },
     instance: `runner-${firstId}`,
     async changedPaths(branch) {

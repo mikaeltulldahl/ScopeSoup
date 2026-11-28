@@ -383,6 +383,12 @@ export interface PrepareSpec {
   mainBranch: string;
   remote: string;
   onFetchFailed?: (reason: string) => void;
+  /** Who a merge of another machine's pushed work is committed as (#271). */
+  gitEnv?: Record<string, string>;
+  /** Told what the session must know about its branch (a merge with another machine's work that conflicts, #271). */
+  onNote?: (note: string) => void;
+  /** Another machine may have pushed the Item's work (claims are shared): a remote that cannot be read is not taken for none (#271). */
+  strict?: boolean;
 }
 
 /**
@@ -423,11 +429,14 @@ export async function prepareClone(deps: PoolDeps, spec: PrepareSpec): Promise<s
     const fetch = await git(["fetch", "--quiet", spec.remote, `+refs/heads/${spec.mainBranch}:refs/remotes/${spec.remote}/${spec.mainBranch}`], repo);
     if (fetch.code !== 0) spec.onFetchFailed?.(fetch.stderr.trim() || `git fetch exited with code ${fetch.code}`);
     // Work another machine pushed while the Item waited for a person goes on from there (#271).
-    args = ["checkout", "--quiet", "-b", spec.branch, await startOf(git, repo, spec.mainBranch, spec.remote, spec.branch)];
+    args = ["checkout", "--quiet", "-b", spec.branch, await startOf(git, repo, spec.mainBranch, spec.remote, spec.branch, spec.strict === true)];
   }
   const result = await git(args, repo);
   if (result.code !== 0) throw new Error(`git ${args.join(" ")} failed in ${repo}: ${result.stderr.trim()}`);
-  if (had) await catchUpBranch(git, repo, spec.remote, spec.branch);
+  if (had) {
+    const note = await catchUpBranch(git, repo, spec.remote, spec.branch, spec.gitEnv, spec.strict === true);
+    if (note) spec.onNote?.(note);
+  }
   return repo;
 }
 

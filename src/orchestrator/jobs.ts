@@ -235,15 +235,25 @@ export interface JobParked {
   texts?: AskedText[];
   /** The host's time of the last question comment, so an older read of the item is not taken for a deletion. */
   askedAt?: string;
-  /**
-   * An implementor that stopped to ask holds the Item for a quick answer (#5, #271): this machine keeps its claim, worktree, slot and
-   * the agent's session until `until`, and an answer resumes that session. Then `wrapUp` names the session that resumes it once more to
-   * commit and sum up, after which the work is pushed and the hold ends. `instance`: the runner that holds it; after a restart another
-   * one finds it and wraps up at once.
-   */
-  hold?: { until: string; instance?: string; wrapUp?: string };
-  /** The work could not be pushed: this machine keeps the claim, and tries again each tick, until it is (#271). */
-  unpushed?: true;
+  /** What this machine keeps for the wait that no other machine can reach yet (#5, #271); none: the wait belongs to no machine. */
+  keeps?: Keeps;
+}
+
+/**
+ * What a parked job keeps on this machine, with its claim (#5, #271). `holding`: an implementor that stopped to ask holds the Item for
+ * a quick answer, with its worktree, a session slot and the agent's session, until `until`; an answer resumes that session; `instance`
+ * names the runner that holds it, and another one (after a restart) wraps up at once. `wrapping`: that session is resumed once more,
+ * as `session`, to commit and sum up. `unpushed`: the work is only here until it is pushed; `since` the first push that failed, and
+ * `stuck` once it kept failing and a person is told (no more tries until the answer).
+ */
+export type Keeps =
+  | { is: "holding"; until: string; instance?: string }
+  | { is: "wrapping"; session: string }
+  | { is: "unpushed"; since?: string; stuck?: true };
+
+/** What the parked job keeps here, if anything. */
+export function keepsOf(job: Job | null | undefined): Keeps | undefined {
+  return parkedOf(job)?.keeps;
 }
 
 /** The triage round's rewrite comment on the host (GitHub) and its question comments, which a person answers on the board. */
@@ -1007,16 +1017,17 @@ export function releaseJob(store: Store, item: Ref, actor: string, at: string, r
   });
 }
 
-/** `releaseJob` on a map of jobs the caller saves (the tick's). Returns the parked state it was released from, or null when there was none. */
 /** What a fresh implementor is told of the work a wrapped-up one left (#5, #271), before its summary. */
 export const WRAPPED_UP = "The implementor before you stopped to ask a person a question and wrapped up when no answer came in time; the answer is in your prompt. Where it stopped, in its own words:";
 
+/** `releaseJob` on a map of jobs the caller saves (the tick's). Returns the parked state it was released from, or null when there was none. */
 export function releaseIn(jobs: Jobs, key: string, actor: string, startOver = false): JobParked | null {
   const job = jobs[key];
   const was = parkedOf(job);
   if (!job || !was) return null;
   // The wrap-up runs: it finishes and the work is pushed first; the answer, in the log, then goes to whoever wins the claim (#271).
-  if (was.hold?.wrapUp) return null;
+  // The work is only here: it is pushed first, and the answer, in the log, goes on then (#271).
+  if (was.keeps?.is === "wrapping" || was.keeps?.is === "unpushed") return null;
   if (was.retry === "hand-over") {
     // The work is done and reviewed: keep it, and let the next tick repeat only the hand-over.
     release(job, "hand-over");
@@ -1028,7 +1039,7 @@ export function releaseIn(jobs: Jobs, key: string, actor: string, startOver = fa
     release(job);
     job.failures = 0;
     job.answerArrived = was.at;
-    if (was.hold && job.agentSession) wait(job, undefined, job.agentSession);
+    if (was.keeps?.is === "holding" && job.agentSession) wait(job, undefined, job.agentSession);
   } else delete jobs[key];
   return was;
 }

@@ -258,7 +258,9 @@ async function main(): Promise<void> {
     resources = units;
     await units.recover();
     // A session's item commands (the triage's search) read this project's configuration, wherever the session runs.
-    runner = createRunner({ store, config: current, env: { ...env, SCOPESOUP_CONFIG: configFile }, onFinished: () => loop?.refresh(), stopped: (role) => roleStopped(store, role), resources: units, media });
+    // Whether another machine may push an Item's work is the host actions' claims, made below (#271).
+    let shared = (): boolean => false;
+    runner = createRunner({ store, config: current, env: { ...env, SCOPESOUP_CONFIG: configFile }, onFinished: () => loop?.refresh(), stopped: (role) => roleStopped(store, role), resources: units, media, sharedWork: () => shared() });
     // Without a host that may be written to, finished work stays on its local branch.
     // A host that can push branches and open changes; writing items (meta branch) is not that.
     // A host that keeps items' logs itself (meta branch) gets the check and merging lines.
@@ -274,6 +276,7 @@ async function main(): Promise<void> {
     }
     restructureHost = writable?.write?.createWork ? writable : undefined;
     const actions = writable ? createHostActions({ host: writable, git: realGit, config: current, store }) : dryActions;
+    shared = () => actions.claims === true;
     console.log(writable ? `Writes to ${writable.info.id} are on.` : "Writes are off: finished work stays on its local branch.");
     if (writable && actions.replaceDescription) description = { host: writable.info.id, replace: actions.replaceDescription };
     if (writable && actions.editItem) hostEdit = { host: writable.info.id, edit: actions.editItem };

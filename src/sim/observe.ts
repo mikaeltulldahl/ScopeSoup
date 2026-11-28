@@ -20,7 +20,7 @@ import { waitsFor as productWaitsFor } from "../core/waits.ts";
 import { itemTextHash } from "../core/answerReuse.ts";
 import { phaseOf, pickOf } from "../orchestrator/phase.ts";
 import type { Action, Ledger, PageJson, SimWorld } from "./world.ts";
-import { parkedOf, sessionIdOf } from "../orchestrator/jobs.ts";
+import { keepsOf, parkedOf, sessionIdOf } from "../orchestrator/jobs.ts";
 
 export interface ItemObs {
   key: string;
@@ -175,7 +175,9 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const key = refKey(item.ref);
     const job = jobs[key];
     const mine = live.filter((each) => refKey(each.session.subject) === key).map((each) => ({ id: each.session.ref.id, role: each.session.role as Role }));
-    const ended = sessionIdOf(job);
+    // A held implementor's wrap-up (#5) is the job's session too while the tick has not read its end.
+    const keeps = keepsOf(job);
+    const ended = sessionIdOf(job) ?? (keeps?.is === "wrapping" ? keeps.session : undefined);
     const settlingRole = ended && mine.length === 0 ? (world.store.get<Session>({ host: "scopesoup", kind: "session", id: ended })?.role as Role | undefined) : undefined;
     const w = waitsFor({
       item, job, live: mine.map((each) => each.role), settling: !!ended && mine.length === 0, ...(settlingRole ? { settlingRole } : {}), open, ownBlockers: (own[key] ?? []).map(refKey), switches, level: world.configNow.level, usageReserve, now: at,

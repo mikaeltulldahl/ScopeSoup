@@ -16,7 +16,7 @@ import type { Ref, Session, SessionRole, SessionStatus, UsageSample } from "../m
 import { ROLES } from "../store/control.ts";
 import type { Store } from "../store/store.ts";
 import { resetAfterRejection } from "./usageCheck.ts";
-import { identityEnv, sessionIdentity } from "./identity.ts";
+import { identityEnv, scopeSoupIdentity, sessionIdentity } from "./identity.ts";
 import { BRANCH_PREFIX, PathRefused, workBranch } from "./paths.ts";
 import type { AgentRunner, SessionRequest, SessionResultRecord } from "./ports.ts";
 import { realGit, realProcesses } from "./process.ts";
@@ -25,7 +25,7 @@ import type { AgentProvider, EventReader, Launch } from "./agent.ts";
 import { providerFor } from "./providers/index.ts";
 import { loadRole, renderTemplate } from "./roles.ts";
 import { restoreWip, wipPatchPath } from "./wip.ts";
-import { baseRef, changedPaths, changeStat, commitAll, commitsAhead, commitsTouching, deleteBranch, deleteRemoteBranch, fetchMain, followRemoteMain, isAncestor, pushBranch, squashedOnMain } from "./worktree.ts";
+import { baseRef, changedPaths, changeStat, commitAll, commitsAhead, commitsTouching, deleteBranch, deleteRemoteBranch, fetchMain, followRemoteMain, isAncestor, pushBranch, RemoteUnread, squashedOnMain, unpushedCommits } from "./worktree.ts";
 import type { RunCheck } from "./checkRunner.ts";
 import { createSetupRunner, ensureSetup, setupPromptLine } from "./setup.ts";
 import { prepareSlot, releaseSlot, slotPathFor } from "./slots.ts";
@@ -63,6 +63,11 @@ export interface RunnerDeps {
   provider?: (config: ProjectConfig, request: SessionRequest) => AgentProvider;
   /** Agents' images (`media.ts`): the clone's media folder made before a session, its images taken after. */
   media?: { prepare(cwd: string): void; collect(subject: Ref, cwd: string): unknown };
+  /**
+   * Whether another machine may push an Item's work (claims are shared, #271): a remote that cannot be read then holds a session back
+   * rather than starting it from main. Default false.
+   */
+  sharedWork?: () => boolean;
   /** The limited resources: the units the caller took for a session are given back here once it is over, however it ended. */
   resources?: Resources;
 }
@@ -289,7 +294,10 @@ export function createRunner(deps: RunnerDeps): Runner {
   }
 
   /** Puts the item's worktree, or the project's repository in its clone, on its branch, and returns the path. */
-  async function prepareWorkspace(config: ProjectConfig, subject: Ref, workspace: string, branch: string): Promise<string> {
+  async function prepareWorkspace(config: ProjectConfig, subject: Ref, workspace: string, branch: string, onNote?: (note: string) => void): Promise<string> {
+    // A merge of another machine's pushed work is Scope Soup's commit (#271).
+    const gitEnv = identityEnv(scopeSoupIdentity(subject.id, config.machineName));
+    const strict = deps.sharedWork?.() === true;
     const onFetchFailed = (reason: string): void => {
       store.appendEvent({
         kind: "orchestrator.fetch_failed", subject: refKey(subject), actor: ACTOR,
@@ -297,14 +305,14 @@ export function createRunner(deps: RunnerDeps): Runner {
       }, iso(now()));
     };
     if (config.workspaces.kind === "pool") {
-      const cwd = await prepareClone(poolDeps(config), { item: subject, workspace, branch, mainBranch: config.mainBranch, remote: config.remote, onFetchFailed });
+      const cwd = await prepareClone(poolDeps(config), { item: subject, workspace, branch, mainBranch: config.mainBranch, remote: config.remote, onFetchFailed, gitEnv, strict, ...(onNote ? { onNote } : {}) });
       // Checked again on what is on disk now: the subfolder must not have become a link elsewhere.
       const holding = loadHoldings(store)[workspace];
       if (!holding || poolRepoPath(config, holding.clone) !== cwd) throw new PathRefused(`${cwd} is no longer the project's repository in the item's clone.`);
       return cwd;
     }
     // A worktree reused across Items, put on this Item's branch.
-    const cwd = await prepareSlot({ store, config, git, at: iso(now()) }, { item: subject, workspace, branch, mainBranch: config.mainBranch, remote: config.remote, onFetchFailed });
+    const cwd = await prepareSlot({ store, config, git, at: iso(now()) }, { item: subject, workspace, branch, mainBranch: config.mainBranch, remote: config.remote, onFetchFailed, gitEnv, strict, ...(onNote ? { onNote } : {}) });
     return cwd;
   }
 
@@ -391,7 +399,8 @@ export function createRunner(deps: RunnerDeps): Runner {
       const spec = request.chat ? { role: role.role, template: role.template } : role;
       hasSchema = spec.schema !== undefined;
       schema = spec.schema;
-      cwd = await prepareWorkspace(config, request.subject, request.workspace, request.branch);
+      const notes: string[] = [];
+      cwd = await prepareWorkspace(config, request.subject, request.workspace, request.branch, (note) => notes.push(note));
       const base = await freshBase(config, cwd, request.subject);
       // A fresh worktree gets back the edits the item's last session left uncommitted; the session is told.
       const restored = config.workspaces.kind === "worktree" ? await restoreWip(git, cwd, wipPatchPath(config.streamsDir, request.workspace)) : null;
@@ -408,13 +417,20 @@ export function createRunner(deps: RunnerDeps): Runner {
       }
       // A resumed session with a message (findings, a failed merging) is sent only the message: it has the prompt already.
       const rendered = request.resume && request.message ? request.message : renderTemplate(spec.template, { setup: setupPromptLine(config), decisions: NO_DECISIONS, recheck: "", history: "", linked: "", media: mediaPromptText(mediaShared(config)), ...request.vars, base });
-      const prompt = request.message && rendered !== request.message ? `${rendered}\n\n${request.message}` : rendered;
+      const told = request.message && rendered !== request.message ? `${rendered}\n\n${request.message}` : rendered;
+      // What it must know about its branch first (another machine's work it could not be merged with, #271).
+      const prompt = notes.length > 0 ? `${notes.join("\n")}\n\n${told}` : told;
       command = provider.launch({
         config, role: spec.role, prompt: restored ? `${prompt}\n\n${restored}\n` : prompt, partial: request.chat === true, env: { ...(deps.env ?? process.env) }, streamPath, nodePath: process.execPath,
         ...(spec.schema ? { schema: spec.schema } : {}), ...(request.resume ? { resume: request.resume } : {}),
       });
       mkdirSync(config.streamsDir, { recursive: true });
     } catch (error) {
+      // Not known whether another machine pushed the work: nothing starts, and the tick tries again (#271).
+      if (error instanceof RemoteUnread) {
+        provisional.delete(refKey(request.subject));
+        throw error;
+      }
       const message = error instanceof Error ? error.message : String(error);
       return stillborn(request, error instanceof PathRefused ? `Refused: ${message}` : error instanceof NoFreeClone ? message : `Could not prepare the session: ${message}`);
     }
@@ -601,7 +617,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       if (config.workspaces.kind === "pool") await deleteBranchInPool(poolDeps(config), branch);
       else await deleteBranch(git, config.repoPath, branch);
       // The work branch pushed while the Item waited for a person (#271) goes with it.
-      await deleteRemoteBranch(git, repo, config.remote, branch);
+      await deleteRemoteBranch(git, repo, config.remote, branch, deps.sharedWork?.() === true);
     },
 
     async commitWork(workspace, branch, message) {
@@ -610,7 +626,13 @@ export function createRunner(deps: RunnerDeps): Runner {
       const path = config.workspaces.kind === "pool" ? (holding?.held ? poolRepoPath(config, holding.clone) : null) : slotPathFor(store, config, workspace);
       // Holding no worktree or clone (freed when it was parked): what it had uncommitted is in its patch, not here.
       if (!path) return null;
-      return commitAll(git, path, branch, message);
+      return commitAll(git, path, branch, message, identityEnv(scopeSoupIdentity(branch, config.machineName)));
+    },
+
+    async unpushed(branch) {
+      const config = deps.config();
+      const repo = config.workspaces.kind === "pool" ? cloneRepoForBranch(store, config, branch) : config.repoPath;
+      return unpushedCommits(git, repo, config.mainBranch, config.remote, branch, deps.sharedWork?.() === true);
     },
 
     async pushBranch(branch) {

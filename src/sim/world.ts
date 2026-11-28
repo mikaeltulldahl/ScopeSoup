@@ -10,7 +10,7 @@ import { validateConfig } from "../config/validate.ts";
 import type { DecisionOption, Ref, SessionStatus, WorkItem } from "../model/types.ts";
 import { optionText, refKey } from "../model/types.ts";
 import { createHostActions } from "../orchestrator/hostActions.ts";
-import { loadJobs, owesHandOver, parkedOf, sessionIdOf, stepAt } from "../orchestrator/jobs.ts";
+import { keepsOf, loadJobs, owesHandOver, parkedOf, sessionIdOf, stepAt } from "../orchestrator/jobs.ts";
 import type { QueueDriver, Notice, QueueSink } from "../orchestrator/queueDriver.ts";
 import type { TickReport } from "../orchestrator/tick.ts";
 import { tick, WRAP_UP } from "../orchestrator/tick.ts";
@@ -222,8 +222,9 @@ export class SimWorld {
   configNow: ProjectConfig;
   source: ConfigSource;
   fair = false;
-  /** Items whose implementor asked once under Fair. */
+  /** Items whose implementor asked once under Fair, and whose wrap-up failed once under Fair. */
   private fairAsked = new Set<string>();
+  private fairWrapFailed = new Set<string>();
   /** What the last tick reported, when the step was a tick. */
   lastTick: TickReport | null = null;
   readonly ageing: boolean;
@@ -417,7 +418,7 @@ export class SimWorld {
         for (const e of this.store.eventsAfter(seq, 100_000)) {
           if (e.kind === "orchestrator.wrap_up") this.count("hold-timeout");
           if (e.kind === "orchestrator.hold_ended" && (e.data as { wrapped?: boolean }).wrapped === false) this.count("wrap-up-fallback");
-          if (e.kind === "orchestrator.push_failed") this.count("push-failed");
+          if (e.kind === "orchestrator.push_failed" || e.kind === "orchestrator.push_stuck") this.count("push-failed");
         }
         if (this.remote.down > 0) this.remote.down--;
         return;
@@ -473,9 +474,11 @@ export class SimWorld {
         const to = random(action.v).pick(keen);
         if (!to) return this.skip();
         const before = this.busyAs(action.item);
+        const kept = keepsOf(this.jobs()[this.key(action.item)])?.is;
         const got = await this.request("POST", "/api/item/move", { ref: this.key(action.item), to }, action.item);
         if (got.status === 200) {
           this.count(`move-${to}`);
+          if (to === "todo" && (kept === "holding" || kept === "wrapping")) this.count("drop-in-hold");
           for (const as of before) this.count(`pick-over-${as}`);
           // A person's Merge queue while a review runs on an approved head (the review fix of #211 step 3).
           if (to === "merge-queue" && before.includes("session")) this.count("queue-pick-over-session");
@@ -488,8 +491,10 @@ export class SimWorld {
       case "lane": {
         // Backlog and To do (#221): a person pulls an Item into To do or puts it back, the lane edit the State menu sends (Backlog
         // drops work under way first, or is refused).
+        const kept = keepsOf(this.jobs()[this.key(action.item)])?.is;
         const got = await this.request("POST", "/api/item/edit", { ref: this.key(action.item), lane: action.to }, action.item);
         if (got.status === 200) this.count(`lane-${action.to}`);
+        if (got.status === 200 && action.to === "backlog" && (kept === "holding" || kept === "wrapping")) this.count("drop-in-hold");
         return;
       }
       case "start-over": {
@@ -621,7 +626,7 @@ export class SimWorld {
 
   /** Same store; a new runner with no live process, a new server, every switch paused (G1). */
   async restart(): Promise<void> {
-    if (Object.values(this.jobs()).some((job) => parkedOf(job)?.hold)) this.count("restart-mid-hold");
+    if (Object.values(this.jobs()).some((job) => keepsOf(job)?.is === "holding")) this.count("restart-mid-hold");
     this.restarts++;
     this.count("restart");
     // The old processes are gone: nothing they would have written arrives.
@@ -678,6 +683,10 @@ export class SimWorld {
       else this.count(`session-${status}`);
     } else if (role === "triage") {
       output = this.fair ? { ready: true, size: "small", paths: [r.pick(PATHS)!], questions: [] } : this.triageResult(id, r, others);
+    } else if (role === "implement" && live.request.message === WRAP_UP && this.fair && !this.fairWrapFailed.has(id)) {
+      // Under Fair each Item's first wrap-up fails (#5): Scope Soup keeps the work as it is, with what the implementor said when it asked.
+      this.fairWrapFailed.add(id);
+      status = "failed";
     } else if (role === "implement" && live.request.message === WRAP_UP) {
       // A held implementor's wrap-up (#5): it commits what it has and sums up, and asks its question again.
       this.git.commitWorktree(live.request.workspace, `wrap up ${id}`, "agent");
@@ -750,6 +759,7 @@ export class SimWorld {
       const sha = this.git.commit([head], [(r.chance(0.8) ? r.pick(named) : undefined) ?? r.pick(PATHS)!], `work on ${id}`, "agent");
       this.git.branches.set(branch, sha);
       this.git.origin.newest.set(branch, sha);
+      this.git.origin.newestOn.set(branch, this.git.machine);
       return sha;
     };
     // An agent's leftovers now and then (rule group I). A stash entry's changes are in the commit that follows, when one does.
@@ -846,6 +856,10 @@ export class SimWorld {
   async answer(id: string, v: number): Promise<void> {
     const page = await this.page(id);
     if (!page) return this.skip();
+    // An answer within a hold for a quick answer, or while its wrap-up runs (#5).
+    const kept = keepsOf(this.jobs()[this.key(id)])?.is;
+    if (kept === "holding") this.count("answer-in-hold");
+    if (kept === "wrapping") this.count("answer-in-wrap-up");
     const r = random(v);
     const key = this.key(id);
     const stale = !this.fair && r.chance(0.05);
