@@ -54,3 +54,12 @@ it("multiplayer runs converge and keep the rules across machines, apart from the
     if (LONG) assert.ok((seen.get("pick-requested") ?? 0) > 0, "no pick was requested of another machine");
   }
 });
+
+// A To do move on one machine, then another machine reads the Item's log again (its claim on it let go) and rebuilds the job: it starts
+// from To do, not at the step the last session named (#277). Seed 26 with 150 steps reaches it (M10 failed there before the fix).
+it("seed 26: a To do move, then another machine rebuilding the job from the log, starts from To do (#277)", async () => {
+  const result = await playMulti(26, { ...multiOptionsFor(26, false, 150) });
+  const m10 = result.failures.filter((failure) => failure.rule === "M10");
+  assert.deepEqual(m10.map((failure) => failure.message), [], result.reports.get("M10"));
+  assert.ok((result.seen.get("move-todo") ?? 0) > 0, "the run has no To do move");
+});
