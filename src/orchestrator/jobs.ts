@@ -70,10 +70,13 @@ export interface Rewrite {
   askedBy?: string[];
 }
 
-/** A rewrite a person settled (`as`): the next tick goes on from triage's other verdicts (split, not ready, implement). */
+/**
+ * A rewrite settled (`as`): the next tick goes on from triage's other verdicts (split, not ready, implement). `caught-up`: no person
+ * settled it, the description already reads as the rewrite (`caughtUpRewrite`, #285).
+ */
 export interface SettledRewrite {
   rewrite: Rewrite;
-  as: "accepted" | "edited" | "rejected";
+  as: "accepted" | "edited" | "rejected" | "caught-up";
   /**
    * An answer picked a question's `stopsOn` (`answer`): close as a duplicate of `duplicateOf`, or hold until `holdFor` is done (it
    * becomes blocked by that Item).

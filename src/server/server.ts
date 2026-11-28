@@ -1252,6 +1252,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    *; when that fails, or the item cannot be written here at all, the text is recorded as the answer and given to
    * the agents in place of the host's, with the failure in it so the Item page shows it. Any other answer is recorded and the first
    * look runs again with it (no round cap). The answers are recorded either way, and every later session gets them.
+   * Refusals: 400 BAD_FIELD, 404 ITEM_NOT_FOUND, 409 NO_REWRITE (none, or settled already), 409 PARKED_CHANGED (another park now),
+   * 400 ANSWERS_MISSING, 409 BODY_CHANGED (Accept when the host's description is neither the rewrite nor the text it was made from:
+   * another board answered the park, or a person edited it, and this board's store has not read it; nothing is written, #285), 502 or
+   * 400 WRITE_REFUSED (the log or the host refused the write).
    */
   async function rewriteRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
     let body: Record<string, unknown>;
@@ -1314,9 +1318,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const current = (await items!.work?.getWork(subject).catch(() => null)) ?? item;
       const body = (current.body ?? "").trim();
       // Accept never writes over a description changed since the rewrite was made from it. An Edit is a person's own text.
-      if (action === "accept" && newText !== undefined && newText !== body && !sameText(body, rewrite.original)) {
-        await options.syncNow?.();
-        options.onRefresh?.();
+      if (action === "accept" && newText !== undefined && !sameText(newText, body) && !sameText(body, rewrite.original)) {
+        // The board shows the Item as the host has it now.
+        if (options.syncNow) await options.syncNow();
+        else options.onRefresh?.();
         return sendError(response, 409, "BODY_CHANGED", `The description of ${subject.id} changed since the rewrite was written (on another board, or by an edit): reload the item, then accept, edit or reject it again.`);
       }
       if (newText !== undefined && newText !== body) patch.body = newText;
