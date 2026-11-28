@@ -330,7 +330,7 @@ export interface BoardView {
   /** Set by the server: which project this board belongs to. */
   project?: ProjectView;
   /** Closed Items' work this machine could not push yet (#271), one notice each. Absent when none. */
-  owedPushes?: { id: string; branch: string; error: string; since: string }[];
+  owedPushes?: { id: string; branch: string; error: string; since: string; advice: string }[];
 }
 
 /**

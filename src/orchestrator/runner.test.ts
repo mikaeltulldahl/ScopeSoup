@@ -27,6 +27,8 @@ import { providerFor } from "./providers/index.ts";
 import { createResources, readResourceState } from "./resources.ts";
 import type { Resources } from "./resources.ts";
 import { refKey } from "../model/types.ts";
+import { CheckedOutElsewhere, MergeConflict, pushBranch, PushBehind } from "./worktree.ts";
+import { realGit } from "./process.ts";
 
 const FAKE = join(import.meta.dirname, "providers", "claude", "fake-claude.ts");
 const T0 = Date.parse("2026-11-18T10:00:00Z");
@@ -795,4 +797,54 @@ test("in a pool, work only in a clone that no holding names (the store was lost)
   await w.runner.pushBranch!(branch);
   assert.equal(g(remote, "rev-parse", `refs/heads/${branch}`), g(two, "rev-parse", branch));
   assert.equal(await w.runner.unpushed!(branch), false, "pushed: nothing only here");
+});
+
+test("a push behind another machine's: PushBehind, then merged in (a checkout of it, or a scratch worktree) and pushed; a conflict is a MergeConflict; a checkout elsewhere is refused (#271)", async () => {
+  const w = world("success");
+  const repo = join(w.dir, "repo");
+  const g = (cwd: string, ...args: string[]) => execFileSyncRetrying("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", ...args], { cwd, stdio: "pipe", encoding: "utf8" }).toString().trim();
+  const remote = join(w.dir, "remote.git");
+  g(w.dir, "clone", "-q", "--bare", repo, remote);
+  g(repo, "remote", "add", "origin", remote);
+  g(repo, "fetch", "-q", "origin");
+  const other = join(w.dir, "other");
+  g(w.dir, "clone", "-q", remote, other);
+  const commit = (cwd: string, file: string, text: string): void => {
+    writeFileSync(join(cwd, file), text);
+    g(cwd, "add", ".");
+    g(cwd, "commit", "-q", "-m", file);
+  };
+  const behind = async (branch: string, file: string, theirs: string): Promise<void> => {
+    g(repo, "checkout", "-q", "-b", branch, "main");
+    commit(repo, "base.txt", "base\n");
+    g(repo, "push", "-q", "origin", branch);
+    commit(repo, file, "mine\n");
+    g(other, "fetch", "-q", "origin");
+    g(other, "checkout", "-q", "-B", branch, `origin/${branch}`);
+    commit(other, theirs, "theirs\n");
+    g(other, "push", "-q", "origin", branch);
+  };
+  // A real refused push is a PushBehind.
+  await behind("scopesoup/1", "a.txt", "b.txt");
+  await assert.rejects(pushBranch(realGit, repo, "origin", "scopesoup/1"), PushBehind);
+  // With the branch checked out here: merged in that checkout, and pushed.
+  await w.runner.pushBranch!("scopesoup/1");
+  assert.equal(g(remote, "rev-parse", "refs/heads/scopesoup/1"), g(repo, "rev-parse", "scopesoup/1"));
+  assert.equal(g(repo, "rev-list", "--parents", "-n", "1", "scopesoup/1").split(" ").length, 3, "a merge commit");
+  // With no checkout of it: merged in a scratch worktree, and pushed.
+  await behind("scopesoup/2", "c.txt", "d.txt");
+  g(repo, "checkout", "-q", "main");
+  await w.runner.pushBranch!("scopesoup/2");
+  assert.equal(g(remote, "rev-parse", "refs/heads/scopesoup/2"), g(repo, "rev-parse", "scopesoup/2"));
+  // Both changed the same file: a MergeConflict, and nothing is pushed.
+  await behind("scopesoup/3", "same.txt", "same.txt");
+  g(repo, "checkout", "-q", "main");
+  const before = g(remote, "rev-parse", "refs/heads/scopesoup/3");
+  await assert.rejects(w.runner.pushBranch!("scopesoup/3"), MergeConflict);
+  assert.equal(g(remote, "rev-parse", "refs/heads/scopesoup/3"), before);
+  // Checked out in another worktree Scope Soup does not hold for it: not moved.
+  await behind("scopesoup/4", "e.txt", "f.txt");
+  g(repo, "checkout", "-q", "main");
+  g(repo, "worktree", "add", "-q", join(w.dir, "elsewhere"), "scopesoup/4");
+  await assert.rejects(w.runner.pushBranch!("scopesoup/4"), CheckedOutElsewhere);
 });

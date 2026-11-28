@@ -25,7 +25,7 @@ import type { Context, TickDeps } from "./context.ts";
 import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
-import { afterRewrite, backToImplement, dropForOther, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, oweClosedPush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
+import { afterRewrite, backToImplement, dropForOther, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
 import { loadOwnBlockers, withOwnBlockers } from "../store/blockers.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
@@ -332,9 +332,6 @@ function wrapUpOf(job: Job): string | undefined {
   return keeps?.is === "wrapping" ? keeps.session : undefined;
 }
 
-/** The stores this run of Scope Soup has made the pass over closed Items' branches for (`clearClosedBranches`): the first tick makes it. */
-const passed = new WeakSet<object>();
-
 /** When this machine last looked for closed Items' branches (`clearClosedBranches`), and how often it looks. */
 const CLEARED_AT_KEY = "orchestrator.branches_cleared_at";
 const CLEAR_EVERY_MS = 30 * 60_000;
@@ -348,14 +345,10 @@ const CLEAR_EVERY_MS = 30 * 60_000;
 export async function clearClosedBranches(ctx: Context, items: readonly WorkItem[]): Promise<void> {
   const { runner, store } = ctx.deps;
   if (!ctx.deps.actions.claims) return;
-  // Every 30 minutes, and at once when this run of Scope Soup first ticks.
   const last = store.getValue(CLEARED_AT_KEY);
-  const fresh = !passed.has(store);
-  if (!fresh && last !== null && last !== undefined && Date.parse(ctx.at) - Date.parse(last) < CLEAR_EVERY_MS && Date.parse(ctx.at) >= Date.parse(last)) return;
-  passed.add(store);
+  if (last !== null && last !== undefined && Date.parse(ctx.at) - Date.parse(last) < CLEAR_EVERY_MS && Date.parse(ctx.at) >= Date.parse(last)) return;
   store.setValue(CLEARED_AT_KEY, ctx.at);
-  // The pushes closed Items owe here go first; a branch that still owes one is never cleared.
-  await retryOwedPushes(ctx);
+  // A branch that still owes a push (`retryOwedPushes`) is never cleared.
   const owed = new Set(readOwedPushes(store).map((each) => each.branch));
   const closed = items.filter((item) => (item.state === "done" || item.state === "abandoned") && !ctx.jobs[refKey(item.ref)] && !owed.has(workBranch(item.ref)));
   if (closed.length === 0 || !runner.clearBranches) return;
@@ -1013,7 +1006,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       forgetPush(ctx, key);
       // The worktree goes first (what it had uncommitted is kept in its patch), so the branch it had checked out may be judged or deleted.
       await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
-      if (failed) oweClosedPush(ctx, job, failed.text);
+      if (failed) owePush(ctx, job, failed.text, `${job.item.id} is ${item?.state ?? "gone from the store"}, and its work on ${job.branch} could not be pushed`);
       const judged = failed ? { kept: `its work could not be pushed (${failed.text}); the push is tried again every 30 minutes` } : keepsBranch ? { kept: await keptBranch(ctx, job) } : doneByHand ? await keptDone(ctx, job) : { kept: null };
       const kept = judged.kept;
       const why = `${item ? `The item is ${item.state}; its job is closed.` : "The item is no longer in the store; its job is closed."}${kept ? ` Its branch ${job.branch} is kept: ${kept}.` : ""}`;
@@ -1062,6 +1055,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // This machine's claim on an Item it has no work under way for goes back: its job closed, the store was lost, or it parked on
   // questions in this tick (step 1b, the questions about other Items, a lost claim, the queue) and only waits for a person (#271).
   await releaseClaimsHeldForNothing(ctx, items);
+  // The pushes this machine owes for jobs that went: one a tick, whether or not claims are shared now.
+  await retryOwedPushes(ctx, items);
   // A closed Item's branch on this machine, with no job here (another machine went on with it and closed it), and its pushed one.
   await clearClosedBranches(ctx, items);
 
@@ -1457,7 +1452,6 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
             await ctx.act("release the claim", key, () => deps.actions.release(job.item, reason));
             await ctx.act("free the workspace of an item that does not start", key, () => runner.releaseWorkspace(job.workspace, reason));
           } else if (stale) await dropForOther(ctx, job, `Another machine's Scope Soup went on with ${entry.item.ref.id} and asks a person about it now`);
-          else await ctx.act("release the claim", key, () => deps.actions.release(job.item, reason));
           continue;
         }
       }

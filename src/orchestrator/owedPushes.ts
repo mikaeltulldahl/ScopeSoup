@@ -7,9 +7,8 @@ import type { Store } from "../store/store.ts";
 export const OWED_PUSHES_KEY = "orchestrator.owed_pushes";
 
 export interface OwedPush {
-  /** The Item's key and id. */
+  /** The Item's key. */
   item: string;
-  id: string;
   branch: string;
   /** What the last push said, and when the first failed. */
   error: string;

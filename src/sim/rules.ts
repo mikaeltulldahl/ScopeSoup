@@ -856,6 +856,12 @@ export const RULES: Rule[] = [
       const refusedBefore = refused.length >= 2 ? refused[refused.length - 1]! - refused[refused.length - 2]! : 0;
       refused.push(o.remote.retries);
       if (refused.length > 2) refused.shift();
+      // Each Item's state and text in the store at this machine's last two observations: a swap the remote refused reads the other
+      // machines' pushes into the store, so an Item those changed in the tick before is input for this one.
+      const seen = (memo.seen ??= []) as Record<string, string>[];
+      seen.push(Object.fromEntries(o.items.map((i) => [i.key, JSON.stringify([i.item.state, i.item.updatedAt])])));
+      if (seen.length > 3) seen.shift();
+      const readBySwap = new Set(refusedBefore > 0 && seen.length === 3 ? o.items.filter((i) => seen[0]![i.key] !== seen[1]![i.key]).map((i) => i.key) : []);
       // The last reason of each standing-condition line (what `say` writes), by kind and subject. A line that says something new
       // (the tick before started sessions, so now "2 sessions are running") is news, not noise; the same words again are noise.
       const lastSaid = (memo.said ??= {}) as Record<string, string>;
@@ -887,9 +893,9 @@ export const RULES: Rule[] = [
         const subject = raced && e.kind === "session.created" ? (e.data as { subject?: { host: string; kind: string; id: string } } | undefined)?.subject : undefined;
         return subject ? `${subject.host}:${subject.kind}:${subject.id}` : undefined;
       };
-      const loud = o.events.find((e) => (wrote(e) || e.kind.startsWith("change.")) && !readAtClaim.has(e.subject) && !readAtClaim.has(startedFor(e)));
+      const loud = o.events.find((e) => (wrote(e) || e.kind.startsWith("change.")) && !readAtClaim.has(e.subject) && !readAtClaim.has(startedFor(e)) && !readBySwap.has(e.subject ?? ""));
       if (loud) return `a tick right after a tick wrote ${loud.kind}${loud.subject ? ` about ${loud.subject.split(":").pop()}` : ""}`;
-      const changed = o.items.find((i) => !readAtClaim.has(i.key) && JSON.stringify(i.job ?? null) !== JSON.stringify(prevOf(prev, i.key)?.job ?? null));
+      const changed = o.items.find((i) => !readAtClaim.has(i.key) && !readBySwap.has(i.key) && JSON.stringify(i.job ?? null) !== JSON.stringify(prevOf(prev, i.key)?.job ?? null));
       return changed ? `a tick right after a tick changed ${changed.id}'s job` : null;
     },
   },

@@ -145,7 +145,7 @@ function App() {
       {/* Closed Items' work this machine could not push yet (#271): it is pushed again every 30 minutes. */}
       {(board?.owedPushes ?? []).map((owed) => (
         <p class="notice notice-bad" role="status" key={owed.branch}>
-          Work of {owed.id} on {owed.branch} could not be pushed: {owed.error} Scope Soup retries every 30 minutes.
+          Work of {owed.id} on {owed.branch} could not be pushed: {owed.error} {owed.advice}. Scope Soup retries every 30 minutes.
         </p>
       ))}
       <main>

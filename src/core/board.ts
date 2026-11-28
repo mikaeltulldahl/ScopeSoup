@@ -12,7 +12,7 @@ import { buildStatusLine } from "./status.ts";
 import type { Assessment } from "./turns.ts";
 import type { Self } from "./holdings.ts";
 import { actorParts } from "./holdings.ts";
-import { assessAll, isMyTurn, waitingQueue, yourTurn } from "./turns.ts";
+import { assessAll, isMyTurn, pushAdvice, waitingQueue, yourTurn } from "./turns.ts";
 import type { AssumptionView, BatchMemberView, BatchView, BoardView, CardView, ChangeLink, ItemLink, LaneView, ProbeView, QueueView, SessionView } from "./views.ts";
 import { plural } from "../model/plural.ts";
 
@@ -224,6 +224,6 @@ export function buildBoard(snapshot: Snapshot, now: Date, planned?: string[], se
     yourTurn: yourTurn(cards, self).map(strip),
     queue,
     status: buildStatusLine(index, queue, now),
-    ...(snapshot.owedPushes?.length ? { owedPushes: snapshot.owedPushes } : {}),
+    ...(snapshot.owedPushes?.length ? { owedPushes: snapshot.owedPushes.map((owed) => ({ ...owed, advice: pushAdvice(owed.error, owed.branch) })) } : {}),
   };
 }

@@ -28,7 +28,7 @@ import { loadOwnBlockers, setOwnBlockers } from "../store/blockers.ts";
 import { buildItemPage } from "../core/item-page.ts";
 import { addAnswer } from "../store/answers.ts";
 import { CommitRefused, MergeConflict, RemoteUnread } from "./worktree.ts";
-import { readOwedPushes } from "./owedPushes.ts";
+import { readOwedPushes, writeOwedPushes } from "./owedPushes.ts";
 import { asksAboutDuplicate, conflictPair, duplicateQuestion, heldUntil, itemTextHash, reusableAnswer, wentOnWithBoth } from "../core/answerReuse.ts";
 import { dryActions } from "./ports.ts";
 import type { Actions, AgentRunner, ClaimResult, SessionRequest } from "./ports.ts";
@@ -5981,7 +5981,7 @@ test("a closed Item keeps no job, claim or worktree: a failed push at close is o
       continue;
     }
     // Done, and the push failed: the branch stays here, owed on the list, which the board shows; it is not judged or cleared.
-    assert.deepEqual(readOwedPushes(w.store).map((each) => [each.id, each.branch]), [["1", "scopesoup/1"]]);
+    assert.deepEqual(readOwedPushes(w.store).map((each) => [each.item, each.branch]), [[refKey(ref("1")), "scopesoup/1"]]);
     assert.match(w.reasons("orchestrator.push_owed")[0] ?? "", /could not be pushed: The commit was refused: the pre-commit hook failed/);
     assert.deepEqual(w.runner.deleted, []);
     // The pass over closed branches tried it again at once (this run's first): still failing, the board shows it.
@@ -6039,22 +6039,28 @@ test("a push owed with nothing left to push (pushed by hand, the branch gone) is
   }
 });
 
-test("a job out of date because another machine went on pushes what is only here before it goes (#271)", async () => {
+test("a job out of date because another machine went on pushes once and goes; a failed push is owed on the list, never a stale start (#271)", async () => {
+  // The reviewer's case: A wins the claim, finds the Item out of date (B asks a person now), its push fails; then B's question is
+  // answered. A's old job is gone at once (its claim with it), its work is owed on the list, and A never starts that old step.
   const b = { who: "scopesoup", machine: "laptop-b", agent: true };
-  const w = world(config(), [item("1", { openQuestions: [{ at: new Date(T0).toISOString(), by: b, question: "Metres?", options: [] }] })]);
+  const question = { at: new Date(T0).toISOString(), by: b, question: "Metres?", options: [] };
+  const mine = { actor: { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true }, until: new Date(T0 + 100 * 60_000).toISOString() };
+  const w = world(config(), [item("1", { openQuestions: [question], holder: mine })]);
   w.claims = true;
   w.claimant = "scopesoup@laptop-a";
   saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { head: HEAD, at: atStep("implement") }) });
   w.runner.aheadOfRemote = true;
   w.runner.saveFails = true;
   await w.run();
-  assert.ok(pushFailing(w.job("1")), "it stays, owing its push");
+  assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /went on with 1/);
+  assert.deepEqual(readOwedPushes(w.store).map((each) => each.branch), ["scopesoup/1"]);
+  assert.ok(w.calls.some((call) => call.startsWith("release 1")), "the claim goes with the job");
+  // B's question is answered; nothing of A's old job starts (a new job, if any, starts at triage from the log, not the old step).
+  w.store.put(item("1"), "sync", new Date(w.clock.ms).toISOString());
   w.runner.saveFails = false;
-  assert.equal(w.events("orchestrator.job_dropped").length, 0);
   w.clock.ms += 1000;
   await w.run();
-  assert.ok(w.runner.saved.includes("push scopesoup/1"));
-  assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /went on with 1/);
+  assert.equal(w.runner.requests.filter((request) => request.role === "implement").length, 0, "no stale implement step");
 });
 
 test("a push into another machine's branch that conflicts keeps the branch here and the job goes; holdFor's out-of-date drop pushes first and lets the claim go only after (#271)", async () => {
@@ -6074,8 +6080,8 @@ test("a push into another machine's branch that conflicts keeps the branch here 
     assert.deepEqual(w.runner.deleted, [], "the branch stays here");
   }
   {
-    // A job waiting at its step, owing a push, wins the claim, and the read-back shows another machine's questions: out of date. Its work
-    // is pushed before the job goes, and no release is written before that push.
+    // A job waiting at its step, owing a push, wins the claim, and the read-back shows another machine's questions: out of date. It pushes
+    // once and goes; the push that failed is owed on the list.
     const w = world(config(), [item("1")]);
     w.claims = true;
     w.claimant = "scopesoup@laptop-a";
@@ -6092,12 +6098,43 @@ test("a push into another machine's branch that conflicts keeps the branch here 
     };
     await tick(deps);
     assert.ok(claims > 0, "it claimed first");
-    assert.ok(w.job("1"), "it stays, owing its push");
-    assert.equal(w.calls.some((call) => call.startsWith("release 1")), false, "no release before the push");
-    w.runner.saveFails = false;
-    w.clock.ms += 1000;
-    await tick(deps);
-    assert.ok(w.runner.saved.includes("push scopesoup/1"));
+    assert.equal(w.job("1")?.at.kind === "implement" && w.job("1")?.head === HEAD, false, "the old job is gone");
     assert.match(w.reasons("orchestrator.job_dropped").at(-1) ?? "", /went on with 1/);
+    assert.deepEqual(readOwedPushes(w.store).map((each) => each.branch), ["scopesoup/1"]);
   }
+});
+
+test("owed pushes: one a tick, each every 30 minutes; gone when nothing is only here, when the Item is abandoned, left alone while a job here owns the branch (#271)", async () => {
+  const w = world(config(), [item("1", { state: "done" }), item("2", { state: "done" }), item("3")]);
+  w.claims = true;
+  w.claimant = "scopesoup@laptop-a";
+  const at = new Date(T0).toISOString();
+  writeOwedPushes(w.store, [
+    { item: refKey(ref("1")), branch: "scopesoup/1", error: "the remote did not answer", since: at },
+    { item: refKey(ref("2")), branch: "scopesoup/2", error: "the remote did not answer", since: at },
+    { item: refKey(ref("3")), branch: "scopesoup/3", error: "the remote did not answer", since: at },
+  ]);
+  saveJobs(w.store, { [refKey(ref("3"))]: pickedReview("3", { head: HEAD, at: atStep("implement") }) });
+  const pushed: string[] = [];
+  w.runner.pushBranch = async (branch) => {
+    pushed.push(branch);
+  };
+  // Nothing of 1 is only here any more: it goes without a push.
+  w.runner.unpushed = async (branch) => branch !== "scopesoup/1";
+  await w.run();
+  assert.deepEqual(readOwedPushes(w.store).map((each) => each.branch), ["scopesoup/2", "scopesoup/3"]);
+  assert.match(w.reasons("orchestrator.pushed").at(-1) ?? "", /not owed any more/);
+  assert.equal(pushed.length, 0);
+  // The next tick takes the next due one (2), never 3, whose job here owns the branch.
+  w.clock.ms += 1000;
+  await w.run();
+  assert.deepEqual(pushed.filter((branch) => branch !== "scopesoup/3"), ["scopesoup/2"]);
+  assert.equal(pushed.includes("scopesoup/3"), false);
+  assert.deepEqual(readOwedPushes(w.store).map((each) => each.branch), ["scopesoup/3"]);
+  // 3 is set abandoned: its entry goes, so the branch may be cleared.
+  w.store.put(item("3", { state: "abandoned" }), "sync", new Date(w.clock.ms).toISOString());
+  w.clock.ms += 1000;
+  await w.run();
+  assert.deepEqual(readOwedPushes(w.store), []);
+  assert.match(w.reasons("orchestrator.push_dropped")[0] ?? "", /^3 was set abandoned/);
 });

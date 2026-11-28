@@ -38,7 +38,7 @@ export function loadSnapshot(store: Store, now: string): Snapshot {
     ...(proposedRewrites.length > 0 ? { proposedRewrites } : {}),
     ...(idle ? { idle } : {}),
     ...(() => {
-      const owed = readOwedPushes(store).map(({ id, branch, error, since }) => ({ id, branch, error, since }));
+      const owed = readOwedPushes(store).map(({ item, branch, error, since }) => ({ id: item.split(":").pop() ?? item, branch, error, since }));
       return owed.length > 0 ? { owedPushes: owed } : {};
     })(),
     ...(queue ? { queue } : {}),
