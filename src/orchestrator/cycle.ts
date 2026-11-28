@@ -72,13 +72,14 @@ export function backoffMs(failures: number, capMs: number): number {
  * Ends the cycle for now. `ask` puts the item on everyone's list (or the person's whose hand-back it is); `marks.asks` is what a park on
  * a decision asks (none: its reason is the question).
  */
-export async function park(ctx: Context, job: Job, as: ParkedAs, reason: string, ask?: Parameters<Actions["answerTurn"]>[1], retry?: "hand-over", marks: { byStep?: true; verdict?: true; asks?: Ask; hold?: true } = {}): Promise<void> {
+export async function park(ctx: Context, job: Job, as: ParkedAs, reason: string, ask?: Parameters<Actions["answerTurn"]>[1], retry?: "hand-over", marks: { byStep?: true; verdict?: true; asks?: Ask; hold?: true; keeps?: Keeps } = {}): Promise<void> {
   const key = refKey(job.item);
   // An implementor that stopped to ask holds the Item for a quick answer (#5): claim, worktree, slot and its session stay here. Any other
-  // wait with work only here keeps the claim until that work is pushed (`saveWork`), also across a restart before the push (#271).
-  const keeps: Keeps | undefined = marks.hold
+  // wait with work only here keeps the claim until that work is pushed (`saveWork`), also across a restart before the push (#271). A
+  // push that is stuck parks with what it keeps given (`escalatePush`): no push is tried until a person answers.
+  const keeps: Keeps | undefined = marks.keeps ?? (marks.hold
     ? { is: "holding", until: new Date(Date.parse(ctx.at) + ctx.config.settings.questionHoldMinutes.value * 60_000).toISOString(), ...(ctx.deps.runner.instance ? { instance: ctx.deps.runner.instance } : {}) }
-    : as !== "queued" && as !== "handed-over" && (await hasLocalWork(ctx, job)) ? { is: "unpushed" } : undefined;
+    : as !== "queued" && as !== "handed-over" && (await hasLocalWork(ctx, job)) ? { is: "unpushed" } : undefined);
   parkJob(job, { as, reason, at: ctx.at, ...(retry ? { retry } : {}), ...(marks.byStep ? { byStep: true } : {}), ...(marks.verdict ? { verdict: true } : {}), ...(keeps ? { keeps } : {}) }, marks.asks);
   job.parks = nextPark(job, ctx.deps.store.get<WorkItem>(job.item)?.log);
   // A person's ask was for the step that ended here (decision 104). One whose session is still to be ended (a lost claim parks the job
@@ -87,7 +88,7 @@ export async function park(ctx: Context, job: Job, as: ParkedAs, reason: string,
   ctx.commit(PARK_EVENT[as], reason, key, { step: stepAt(job) });
   const { runner } = ctx.deps;
   if (ask) await tellPeople(ctx, job, as, reason, ask, retry);
-  if (keeps?.is === "holding") return;
+  if (keeps?.is === "holding" || (keeps?.is === "unpushed" && keeps.stuck)) return;
   // A wait for a person's answers holds no claim (#271): the tick lets it go once its questions are posted and its work is pushed
   // (`waitsForAnswer`), and whichever machine wins the claim after the answer goes on (`holdFor`). Work handed on (queued, with a person)
   // keeps it.
@@ -118,17 +119,20 @@ export async function endHold(ctx: Context, job: Job, summary: string, wrapped: 
 }
 
 /**
- * Whether the job has work only this machine may have (#271), where claims are shared (another machine may go on): anything past
- * triage or with a revision; at triage, a branch with commits the remote has nowhere (a person's Triage pick over work begun earlier).
- * A branch that cannot be read counts as having some.
+ * Whether the job has work only this machine may have (#271), where claims are shared (another machine may go on): commits on its branch
+ * that neither the remote's branch nor main has, or edits in its workspace Scope Soup would commit (`runner.unpushed`). A branch at or
+ * behind main has none, so a triage's new branch is never pushed. Past triage a branch that cannot be read counts as having some; at a
+ * triage with no revision as having none (only a person's Triage pick over work begun earlier leaves commits there).
  */
 export async function hasLocalWork(ctx: Context, job: Job): Promise<boolean> {
   if (!ctx.deps.actions.claims) return false;
-  if (!(stepAt(job) === "triage" && job.head === undefined)) return true;
+  const { runner } = ctx.deps;
+  const fresh = stepAt(job) === "triage" && job.head === undefined;
+  if (!runner.unpushed) return !fresh;
   try {
-    return (await ctx.deps.runner.unpushed?.(job.branch)) === true;
+    return await runner.unpushed(job.branch, job.workspace);
   } catch {
-    return true;
+    return !fresh;
   }
 }
 
@@ -140,7 +144,7 @@ export async function pushWork(ctx: Context, job: Job, message: string): Promise
   const { runner } = ctx.deps;
   try {
     await runner.commitWork?.(job.workspace, job.branch, message);
-    await runner.pushBranch?.(job.branch);
+    await runner.pushBranch?.(job.branch, job.workspace);
     return null;
   } catch (error) {
     return errorText(error);
@@ -160,29 +164,40 @@ export async function saveWork(ctx: Context, job: Job, message: string): Promise
   const key = refKey(job.item);
   const failed = await pushWork(ctx, job, message);
   const keeps = keepsOf(job);
+  if (keeps?.is !== "unpushed") return failed === null;
   if (!failed) {
-    if (keeps?.is === "unpushed") {
-      const { keeps: _keeps, ...rest } = parkedOf(job)!;
-      editParked(job, rest);
-      ctx.commit("orchestrator.pushed", `The work on ${job.branch} is pushed: another machine can go on with ${job.item.id}.`, key);
-    }
+    const { keeps: _keeps, ...rest } = parkedOf(job)!;
+    editParked(job, rest);
+    ctx.commit("orchestrator.pushed", `The work on ${job.branch} is pushed: another machine can go on with ${job.item.id}.`, key);
     return true;
   }
-  const said = `The work on ${job.branch} could not be pushed where another machine can go on with it: ${failed}`;
-  if (keeps?.is !== "unpushed") {
-    ctx.say("orchestrator.push_failed", `${said} This machine keeps ${job.item.id} and tries again.`, key);
-  } else if (!keeps.since) {
+  const said = `The work on ${job.branch} could not be pushed where another machine can go on with it: ${failed} This machine keeps ${job.item.id}, its worktree and its claim, and tries again.`;
+  if (!keeps.since) {
+    // The first failure: its time is stored with the job (a commit saves the jobs), so patience counts from it.
     editParked(job, { ...parkedOf(job)!, keeps: { is: "unpushed", since: ctx.at } });
-    ctx.commit("orchestrator.push_failed", `${said} This machine keeps ${job.item.id}, its worktree and its claim, and tries again.`, key);
-  } else if (Date.parse(ctx.at) - Date.parse(keeps.since) >= PUSH_PATIENCE_MS) {
-    editParked(job, { ...parkedOf(job)!, keeps: { is: "unpushed", since: keeps.since, stuck: true } });
-    const reason = `${said} It kept failing since ${keeps.since}: this machine keeps ${job.item.id}, its worktree and its claim, and tries again once a person answers its question.`;
-    ctx.commit("orchestrator.push_stuck", reason, key);
-    await ctx.act("put the item on a person's list", key, () => ctx.deps.actions.answerTurn(job.item, "escalation", reason));
-  } else {
-    ctx.say("orchestrator.push_failed", `${said} This machine keeps ${job.item.id}, its worktree and its claim, and tries again.`, key);
-  }
+    ctx.commit("orchestrator.push_failed", said, key);
+  } else if (Date.parse(ctx.at) - Date.parse(keeps.since) >= PUSH_PATIENCE_MS) await escalatePush(ctx, job, failed, keeps.since);
+  else ctx.say("orchestrator.push_failed", said, key);
   return false;
+}
+
+/**
+ * Pushes have kept failing since `since` for `PUSH_PATIENCE_MS`: a person is asked, as a wait the board shows (the job parks as escalated,
+ * and its question is in the Item's log, saying what to do). The claim, the worktree and the work stay; no push is tried until a person
+ * answers that question (`pushAnswered`), and one that fails then asks again.
+ */
+export async function escalatePush(ctx: Context, job: Job, failed: string, since: string): Promise<void> {
+  const reason = `The work on ${job.branch} could not be pushed where another machine can go on with ${job.item.id}, since ${since}: ${failed} This machine keeps ${job.item.id}, its worktree and its claim, and pushes nothing more on its own. To go on: make the remote take the push (check the network and this machine's access to the remote; if the remote's ${job.branch} has commits this one lacks, merge them into it in Scope Soup's clone, or push the branch by hand), then answer here: Scope Soup pushes again.`;
+  ctx.commit("orchestrator.push_stuck", reason, refKey(job.item));
+  await park(ctx, job, "escalated", reason, "escalation", undefined, { keeps: { is: "unpushed", since, stuck: ctx.at } });
+}
+
+/** Whether a person answered on the Item after its push got stuck (`escalatePush`): from any board or host, as the store reads answers. */
+export function pushAnswered(ctx: Context, job: Job): boolean {
+  const keeps = keepsOf(job);
+  if (keeps?.is !== "unpushed" || !keeps.stuck) return false;
+  const key = refKey(job.item);
+  return knownAnswers(ctx.deps.store).some((answer) => refKey(answer.subject) === key && Date.parse(answer.at) > Date.parse(keeps.stuck!));
 }
 
 /**

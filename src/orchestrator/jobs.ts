@@ -249,7 +249,7 @@ export interface JobParked {
 export type Keeps =
   | { is: "holding"; until: string; instance?: string }
   | { is: "wrapping"; session: string }
-  | { is: "unpushed"; since?: string; stuck?: true };
+  | { is: "unpushed"; since?: string; stuck?: string };
 
 /** What the parked job keeps here, if anything. */
 export function keepsOf(job: Job | null | undefined): Keeps | undefined {
@@ -1181,6 +1181,18 @@ export function askedInLog(job: Job, item: Pick<WorkItem, "log" | "openQuestions
     const answer = isOpen ? undefined : log.find((each) => each.kind === "answer" && !each.by.agent && typeof each.fields.answer === "string" && each.fields.answer.trim() !== "" && asked.some((one) => one.fields.question === question && names(each, one)));
     return { question, open: isOpen, ...(answer ? { answer: { text: answer.fields.answer as string, by: answer.by.who } } : {}) };
   });
+}
+
+/**
+ * Whether the Item's log answers the park the job waits on already: an answer naming its set (written on this board while the questions
+ * could not be posted yet), or an answer to its questions as `askedInLog` reads them. Such a job goes on at the next tick: it does not let
+ * its claim go first (#271).
+ */
+export function answeredInLog(job: Job, item: Pick<WorkItem, "log" | "openQuestions">): boolean {
+  if (!parkedOf(job)) return false;
+  const set = parkSet(job);
+  if ((item.log ?? []).some((line) => line.kind === "answer" && !line.by.agent && line.fields.toSet === set)) return true;
+  return (askedInLog(job, item) ?? []).some((each) => each.answer);
 }
 
 /** Why an answer to a rewrite is refused: no rewrite parked on the item (any more), the page read another parked state, or the answers do not fit its questions. */

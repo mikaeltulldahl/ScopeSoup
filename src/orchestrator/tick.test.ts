@@ -27,6 +27,7 @@ import { readProposedRewrites } from "./aboutOthers.ts";
 import { loadOwnBlockers, setOwnBlockers } from "../store/blockers.ts";
 import { buildItemPage } from "../core/item-page.ts";
 import { addAnswer } from "../store/answers.ts";
+import { RemoteUnread } from "./worktree.ts";
 import { asksAboutDuplicate, conflictPair, duplicateQuestion, heldUntil, itemTextHash, reusableAnswer, wentOnWithBoth } from "../core/answerReuse.ts";
 import { dryActions } from "./ports.ts";
 import type { Actions, AgentRunner, ClaimResult, SessionRequest } from "./ports.ts";
@@ -96,7 +97,7 @@ interface FakeRunner extends AgentRunner {
   saved: string[];
   /** A commit or push of work fails now. */
   saveFails?: boolean;
-  /** The local branch has commits the remote has nowhere (`unpushed`). */
+  /** The local branch has commits the remote has nowhere, or its worktree edits not committed (`unpushed`); true until a push. */
   aheadOfRemote?: boolean;
   deleted: string[];
   stops: string[];
@@ -168,7 +169,7 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
       runner.aheadOfRemote = false;
     },
     async unpushed() {
-      return runner.aheadOfRemote === true;
+      return runner.aheadOfRemote ?? true;
     },
     async start(request) {
       const session: Session = {
@@ -3063,14 +3064,28 @@ test("work only here is pushed before its claim goes (#271): a triage after a pe
     await step(w, "1", "succeeded", triageQuestion);
     assert.equal(keepsOf(w.job("1"))?.is, "unpushed");
     assert.equal(w.calls.some((call) => call.startsWith("release 1")), false);
+    // An answer to the triage's question before the push got stuck: no retry is owed to it later.
+    addAnswer(w.store, { subject: ref("1"), answer: "Yes", by: "Ada", at: new Date(w.clock.ms).toISOString(), question: "Metres?" });
     w.clock.ms += 11 * 60_000;
     await w.run();
-    assert.deepEqual(keepsOf(w.job("1")), { is: "unpushed", since: (keepsOf(w.job("1")) as { since: string }).since, stuck: true });
-    assert.match(w.reasons("orchestrator.push_stuck")[0] ?? "", /kept failing since/);
-    assert.ok(w.calls.includes("answerTurn 1 escalation"));
-    w.clock.ms += 60_000;
+    // A person is asked, as a wait the board shows: escalated, its question in the Item's log saying what to do; the claim stays.
+    const stuck = keepsOf(w.job("1"));
+    assert.equal(stuck?.is === "unpushed" && typeof stuck.stuck, "string");
+    assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+    assert.match(w.reasons("orchestrator.push_stuck")[0] ?? "", /since .*: the pre-commit hook failed .*then answer here/);
+    assert.ok(w.lines.some((line) => line.startsWith("1 question") && /could not be pushed/.test(line)), w.lines.join("\n"));
+    assert.equal(w.calls.some((call) => call.startsWith("release 1")), false);
+    const tries = w.runner.saved.length;
+    w.clock.ms += 30 * 60_000;
     await w.run();
     assert.equal(w.events("orchestrator.push_stuck").length, 1, "no more tries until an answer");
+    // A person answers after it got stuck: the push is tried again, and goes through.
+    w.runner.saveFails = false;
+    addAnswer(w.store, { subject: ref("1"), answer: "Fixed the remote.", by: "Ada", at: new Date(w.clock.ms).toISOString(), question: "push" });
+    w.clock.ms += 1000;
+    await w.run();
+    assert.ok(w.runner.saved.length > tries, "tried again after the answer");
+    assert.equal(keepsOf(w.job("1")), undefined, "pushed: nothing kept here any more");
   }
   // A person drops work whose push fails: the drop waits, with the job and its claim, until the push goes through.
   {
@@ -3084,12 +3099,76 @@ test("work only here is pushed before its claim goes (#271): a triage after a pe
     assert.ok(w.job("1"), "the drop waits");
     assert.equal(w.calls.some((call) => call.startsWith("release 1")), false);
     assert.match(w.reasons("orchestrator.push_failed")[0] ?? "", /the drop waits/);
+    // Failing for 10 minutes: a person is asked, and the drop waits for their answer.
+    w.clock.ms += 11 * 60_000;
+    await w.run();
+    assert.equal(w.events("orchestrator.push_stuck").length, 1);
+    assert.equal(parkedOf(w.job("1"))?.as, "escalated");
     w.runner.saveFails = false;
+    w.clock.ms += 60_000;
+    await w.run();
+    assert.ok(w.job("1"), "no try before an answer");
+    addAnswer(w.store, { subject: ref("1"), answer: "Pushed it by hand.", by: "Ada", at: new Date(w.clock.ms).toISOString(), question: "push" });
+    w.clock.ms += 1000;
     await w.run();
     assert.equal(w.job("1"), undefined);
-    assert.deepEqual(w.runner.saved, [`commit ${workspaceKey(ref("1"))}`, "push scopesoup/1"]);
+    assert.deepEqual(w.runner.saved.slice(-2), [`commit ${workspaceKey(ref("1"))}`, "push scopesoup/1"]);
     assert.ok(w.calls.some((call) => call.startsWith("release 1")));
   }
+  // Everything here was pushed already (another machine went on with newer work since): the drop goes at once, with no push.
+  {
+    const w = world(config(), [item("1")]);
+    w.claims = true;
+    w.claimant = mine.id;
+    saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: { by: "Ada", to: "todo" }, head: undefined, at: atStep("implement") }) });
+    w.runner.aheadOfRemote = false;
+    w.runner.saveFails = true;
+    await w.run();
+    assert.deepEqual(w.runner.saved, []);
+    assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /back in To do/);
+  }
+});
+
+test("a start whose remote cannot be read waits, with no failure counted (#271)", async () => {
+  const w = world(config(), [item("1")]);
+  w.claims = true;
+  w.claimant = "scopesoup@laptop-a";
+  const start = w.runner.start.bind(w.runner);
+  let unreadable = true;
+  w.runner.start = async (request) => {
+    if (unreadable) throw new RemoteUnread("origin could not be read");
+    return start(request);
+  };
+  await w.run();
+  assert.equal(w.runner.requests.length, 0);
+  assert.match(w.reasons("orchestrator.remote_wait")[0] ?? "", /origin could not be read/);
+  assert.equal(w.events("orchestrator.start_failed").length, 0);
+  assert.equal(w.job("1")?.failures ?? 0, 0);
+  unreadable = false;
+  w.clock.ms += 1000;
+  await w.run();
+  assert.equal(w.runner.requests.length, 1, "it starts once the remote is read");
+});
+
+test("a closed Item's branches with no job here are cleared every 30 minutes, kept when that loses work (#271)", async () => {
+  const w = world(config(), [item("1", { state: "done" }), item("2", { state: "abandoned" }), item("3")]);
+  w.claims = true;
+  w.claimant = "scopesoup@laptop-a";
+  const asked: string[][] = [];
+  w.runner.clearBranches = async (closed) => {
+    asked.push(closed.map((each) => `${each.branch}${each.done ? " done" : ""}`));
+    return { deleted: ["scopesoup/2"], kept: ["scopesoup/1"] };
+  };
+  await w.run();
+  assert.deepEqual(asked, [["scopesoup/1 done", "scopesoup/2"]]);
+  assert.match(w.reasons("orchestrator.branch_kept")[0] ?? "", /^1 is done, and scopesoup\/1 .*: it is kept\.$/);
+  w.clock.ms += 10 * 60_000;
+  await w.run();
+  assert.equal(asked.length, 1, "not again within 30 minutes");
+  w.clock.ms += 21 * 60_000;
+  await w.run();
+  assert.equal(asked.length, 2);
+  assert.equal(w.events("orchestrator.branch_kept").length, 1, "said once while it stays so");
 });
 
 test("an answer to an escalation in a review round resumes the implementor in the same round with the answer, not triage; start over goes to triage", async () => {

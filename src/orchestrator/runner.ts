@@ -5,7 +5,7 @@
 
 import { randomUUID } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
-import { createWriteStream, mkdirSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync } from "node:fs";
 import type { WriteStream } from "node:fs";
 import { join } from "node:path";
 import type { ProjectConfig } from "../config/types.ts";
@@ -25,7 +25,7 @@ import type { AgentProvider, EventReader, Launch } from "./agent.ts";
 import { providerFor } from "./providers/index.ts";
 import { loadRole, renderTemplate } from "./roles.ts";
 import { restoreWip, wipPatchPath } from "./wip.ts";
-import { baseRef, changedPaths, changeStat, commitAll, commitsAhead, commitsTouching, deleteBranch, deleteRemoteBranch, fetchMain, followRemoteMain, isAncestor, pushBranch, RemoteUnread, squashedOnMain, unpushedCommits } from "./worktree.ts";
+import { baseRef, changedPaths, changeStat, commitAll, commitsAhead, commitsTouching, deleteBranch, deleteRemoteBranch, catchUpBranch, catchUpDetached, fetchMain, followRemoteMain, hasUncommitted, isAncestor, localBranches, pushBranch, pushedBranches, RemoteUnread, squashedOnMain, unpushedCommits } from "./worktree.ts";
 import type { RunCheck } from "./checkRunner.ts";
 import { createSetupRunner, ensureSetup, setupPromptLine } from "./setup.ts";
 import { prepareSlot, releaseSlot, slotPathFor } from "./slots.ts";
@@ -138,6 +138,27 @@ export function createRunner(deps: RunnerDeps): Runner {
   const stops: Record<SessionRole, number> = { triage: 0, implement: 0, review: 0 };
   const iso = (ms: number): string => new Date(ms).toISOString();
   const poolDeps = (config: ProjectConfig): PoolDeps => ({ store, config, git, at: iso(now()), processes });
+  /** The repository that has the Item branch: the project's, or the pool's clone that holds it (null when none does). */
+  const branchRepo = (config: ProjectConfig, branch: string): string | null => {
+    if (config.workspaces.kind !== "pool") return config.repoPath;
+    try {
+      return cloneRepoForBranch(store, config, branch);
+    } catch {
+      return null;
+    }
+  };
+  /** The project's repository in each clone of the pool that is there and allowed. */
+  const poolRepos = (config: ProjectConfig): string[] => {
+    if (config.workspaces.kind !== "pool") return [];
+    return config.workspaces.paths.flatMap((clone) => {
+      try {
+        const repo = poolRepoPath(config, clone);
+        return existsSync(repo) ? [repo] : [];
+      } catch {
+        return [];
+      }
+    });
+  };
 
   function save(entry: Live): void {
     entry.lastWriteMs = now();
@@ -419,7 +440,8 @@ export function createRunner(deps: RunnerDeps): Runner {
       const rendered = request.resume && request.message ? request.message : renderTemplate(spec.template, { setup: setupPromptLine(config), decisions: NO_DECISIONS, recheck: "", history: "", linked: "", media: mediaPromptText(mediaShared(config)), ...request.vars, base });
       const told = request.message && rendered !== request.message ? `${rendered}\n\n${request.message}` : rendered;
       // What it must know about its branch first (another machine's work it could not be merged with, #271).
-      const prompt = notes.length > 0 ? `${notes.join("\n")}\n\n${told}` : told;
+      // Only an implementor may commit, so only it is told to merge; another role reads the branch as it is here.
+      const prompt = notes.length > 0 && request.role === "implement" && !request.chat ? `${notes.join("\n")}\n\n${told}` : told;
       command = provider.launch({
         config, role: spec.role, prompt: restored ? `${prompt}\n\n${restored}\n` : prompt, partial: request.chat === true, env: { ...(deps.env ?? process.env) }, streamPath, nodePath: process.execPath,
         ...(spec.schema ? { schema: spec.schema } : {}), ...(request.resume ? { resume: request.resume } : {}),
@@ -427,8 +449,12 @@ export function createRunner(deps: RunnerDeps): Runner {
       mkdirSync(config.streamsDir, { recursive: true });
     } catch (error) {
       // Not known whether another machine pushed the work: nothing starts, and the tick tries again (#271).
+      // The session record shown since the claim goes (it never ran: no failure, no orphan for a later run to find), and so do the units
+      // the caller took for it.
       if (error instanceof RemoteUnread) {
         provisional.delete(refKey(request.subject));
+        store.remove({ host: SESSION_HOST, kind: "session", id }, ACTOR, iso(now()));
+        void deps.resources?.give(refKey(request.subject));
         throw error;
       }
       const message = error instanceof Error ? error.message : String(error);
@@ -613,11 +639,12 @@ export function createRunner(deps: RunnerDeps): Runner {
       if (branch === config.mainBranch || !branch.startsWith(BRANCH_PREFIX) || branch.length === BRANCH_PREFIX.length) {
         throw new Error(`Refusing to delete ${branch}: only item branches (${BRANCH_PREFIX}...) are deleted, never the main branch.`);
       }
-      const repo = config.workspaces.kind === "pool" ? cloneRepoForBranch(store, config, branch) : config.repoPath;
+      // In the pool, the clone that has the branch, or any clone to reach the remote from: no clone holding it is no error.
+      const repo = branchRepo(config, branch) ?? poolRepos(config)[0] ?? null;
       if (config.workspaces.kind === "pool") await deleteBranchInPool(poolDeps(config), branch);
       else await deleteBranch(git, config.repoPath, branch);
       // The work branch pushed while the Item waited for a person (#271) goes with it.
-      await deleteRemoteBranch(git, repo, config.remote, branch, deps.sharedWork?.() === true);
+      if (repo !== null) await deleteRemoteBranch(git, repo, config.remote, branch, deps.sharedWork?.() === true);
     },
 
     async commitWork(workspace, branch, message) {
@@ -629,15 +656,80 @@ export function createRunner(deps: RunnerDeps): Runner {
       return commitAll(git, path, branch, message, identityEnv(scopeSoupIdentity(branch, config.machineName)));
     },
 
-    async unpushed(branch) {
+    async unpushed(branch, workspace) {
       const config = deps.config();
-      const repo = config.workspaces.kind === "pool" ? cloneRepoForBranch(store, config, branch) : config.repoPath;
-      return unpushedCommits(git, repo, config.mainBranch, config.remote, branch, deps.sharedWork?.() === true);
+      const repo = branchRepo(config, branch);
+      // No clone of the pool has the branch: nothing of it is here.
+      if (repo === null) return false;
+      if (await unpushedCommits(git, repo, config.mainBranch, config.remote, branch, deps.sharedWork?.() === true)) return true;
+      const path = workspace === undefined ? null : config.workspaces.kind === "pool" ? (loadHoldings(store)[workspace]?.held ? repo : null) : slotPathFor(store, config, workspace);
+      return path !== null && existsSync(path) && (await hasUncommitted(git, path));
     },
 
-    async pushBranch(branch) {
+    async clearBranches(closed) {
+      const config = deps.config();
+      const repos = config.workspaces.kind === "pool" ? poolRepos(config) : [config.repoPath];
+      const deleted: string[] = [];
+      const kept: string[] = [];
+      if (repos.length === 0) return { deleted, kept };
+      let pushed: Map<string, string> | null;
+      let unread: string | undefined;
+      try {
+        pushed = await pushedBranches(git, repos[0]!, config.remote, BRANCH_PREFIX);
+      } catch (error) {
+        pushed = null;
+        unread = error instanceof Error ? error.message : String(error);
+      }
+      const local = await Promise.all(repos.map(async (repo) => ({ repo, branches: await localBranches(git, repo, BRANCH_PREFIX) })));
+      for (const { branch, done } of closed) {
+        const here = local.filter((each) => each.branches.has(branch));
+        const there = pushed?.get(branch);
+        if (here.length === 0 && there === undefined) continue;
+        // Not known what the remote has: a local branch is left for a later look.
+        if (here.length > 0 && pushed === null) continue;
+        let loses = false;
+        for (const { repo, branches } of here) {
+          const head = branches.get(branch)!;
+          const main = await baseRef(git, repo, config.mainBranch, config.remote);
+          const safe = (await isAncestor(git, repo, head, main)) === true || (there !== undefined && (await isAncestor(git, repo, head, there)) === true);
+          if (!safe) loses = true;
+        }
+        // A done Item's pushed work not on main (a person closed it by hand): it stays where it can be found.
+        if (!loses && done && there !== undefined) {
+          const repo = here[0]?.repo ?? repos[0]!;
+          const main = await baseRef(git, repo, config.mainBranch, config.remote);
+          if ((await isAncestor(git, repo, there, main)) !== true) loses = true;
+        }
+        if (loses) {
+          kept.push(branch);
+          continue;
+        }
+        if (config.workspaces.kind === "pool") await deleteBranchInPool(poolDeps(config), branch);
+        else if (here.length > 0) await deleteBranch(git, config.repoPath, branch);
+        if (there !== undefined) await deleteRemoteBranch(git, repos[0]!, config.remote, branch, true);
+        deleted.push(branch);
+      }
+      return { deleted, kept, ...(unread ? { unread } : {}) };
+    },
+
+    async pushBranch(branch, workspace) {
       const config = deps.config();
       const repo = config.workspaces.kind === "pool" ? cloneRepoForBranch(store, config, branch) : config.repoPath;
+      try {
+        await pushBranch(git, repo, config.remote, branch);
+        return;
+      } catch (error) {
+        // Another machine pushed meanwhile: its work is merged in first, in the job's checkout, never forced over.
+        const held = workspace === undefined ? null : config.workspaces.kind === "pool" ? (loadHoldings(store)[workspace]?.held ? repo : null) : slotPathFor(store, config, workspace);
+        // A pool clone may have it checked out while no Item holds the clone.
+        const path = held ?? ((await git(["symbolic-ref", "--quiet", "--short", "HEAD"], repo)).stdout.trim() === branch ? repo : null);
+        const env = identityEnv(scopeSoupIdentity(branch, config.machineName));
+        // With no checkout of it (its worktree was freed), in a worktree of its own under Scope Soup's streams folder.
+        const note = path !== null && existsSync(path)
+          ? await catchUpBranch(git, path, config.remote, branch, env, true)
+          : await catchUpDetached(git, repo, config.remote, branch, join(config.streamsDir, `merge-${branch.replace(/[^A-Za-z0-9._-]/g, "-")}`), env);
+        if (note) throw new Error(`${error instanceof Error ? error.message : String(error)}. ${note}`);
+      }
       await pushBranch(git, repo, config.remote, branch);
     },
 

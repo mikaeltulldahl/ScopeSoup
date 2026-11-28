@@ -7,7 +7,7 @@ import { REQUEST_TTL_MS, readRequests } from "../hosts/metaBranch/requests.ts";
 import type { RecordedAnswer, ScopeSoupEvent, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
-import { parkedOf } from "../orchestrator/jobs.ts";
+import { parkedOf, parkSet } from "../orchestrator/jobs.ts";
 import type { SessionRequest } from "../orchestrator/ports.ts";
 import type { MetaFiles } from "./metaHost.ts";
 import type { Ledger } from "./world.ts";
@@ -53,6 +53,8 @@ export interface MultiObs {
   /** The newest commit an agent made on each Item branch, on any machine, and that machine. */
   newestWork: ReadonlyMap<string, string>;
   newestOn?: ReadonlyMap<string, string>;
+  /** The git remote's Item branches, by name: their heads. */
+  remoteBranches?: ReadonlyMap<string, string>;
 }
 
 export interface MultiRule {
@@ -76,19 +78,27 @@ function itemFace(item: WorkItem): Record<string, unknown> {
   };
 }
 
-/** Whether `holder`'s last claim on the Item ran out before `taker`'s last claim was written (claims lapse; M3). */
-function lapsedFor(o: MultiObs, id: string, holder: string, taker: string): boolean {
-  const last = (machine: string): { at: number; until: number } | undefined => {
+/**
+ * Whether `holder` lost the Item with its work under way (M3 allows a claim to lapse): its newest claim ran out unrenewed before
+ * `taker`'s newest claim was written, it wrote no release after that claim (a release means it let go, and pushed first), and the
+ * remote's branch does not hold the work (so it was never pushed, and nothing a start could have read had it).
+ */
+function lapsedFor(o: MultiObs, m: MachineObs, id: string, holder: string, taker: string, branch: string, sha: string): boolean {
+  const entries = parseLog(o.remote.get(id)?.log ?? "").entries;
+  const newest = (machine: string): { at: number; until: number } | undefined => {
     let found: { at: number; until: number } | undefined;
-    for (const entry of parseLog(o.remote.get(id)?.log ?? "").entries) {
+    for (const entry of entries) {
       const until = entry.data.until;
-      if (entry.kind === "claimed" && entry.by.agent && entry.by.machine === machine && typeof until === "string") found = { at: Date.parse(entry.at), until: Date.parse(until) };
+      if (entry.kind === "claimed" && entry.by.agent && entry.by.machine === machine && typeof until === "string" && (!found || Date.parse(entry.at) >= found.at)) found = { at: Date.parse(entry.at), until: Date.parse(until) };
     }
     return found;
   };
-  const theirs = last(holder);
-  const mine = last(taker);
-  return !!theirs && !!mine && mine.at >= theirs.until;
+  const theirs = newest(holder);
+  const mine = newest(taker);
+  if (!theirs || !mine || mine.at < theirs.until) return false;
+  if (entries.some((entry) => entry.kind === "released" && entry.by.agent && entry.by.machine === holder && Date.parse(entry.at) >= theirs.at)) return false;
+  const pushed = o.remoteBranches?.get(branch);
+  return pushed === undefined || m.contains(sha, pushed) !== true;
 }
 
 export const MULTI_RULES: MultiRule[] = [
@@ -280,12 +290,18 @@ export const MULTI_RULES: MultiRule[] = [
           // pushed yet, but only while this machine's remote is down or a person was told it keeps failing: a claim kept on it otherwise
           // is a claim kept for good.
           const keeps = parked?.keeps;
-          const excused = keeps?.is === "holding" || keeps?.is === "wrapping" || (keeps?.is === "unpushed" && (m.down || keeps.stuck === true));
+          const excused = keeps?.is === "holding" || keeps?.is === "wrapping" || (keeps?.is === "unpushed" && (m.down || !!keeps.stuck));
           const waits = !!parked && parked.as !== "queued" && parked.as !== "handed-over" && parked.retry !== "post" && !excused;
           const files = o.remote.get(idOf(key));
-          const holder = files ? foldLog(parseLog(files.log)).holder : undefined;
+          const picture = files ? foldLog(parseLog(files.log)) : undefined;
+          const holder = picture?.holder;
           const holds = !!holder && holder.by.agent === true && holder.by.machine === m.name && !!holder.until && Date.parse(holder.until) > m.now;
-          if (!waits || !holds || m.down || m.live.includes(key)) {
+          // A person answered the park already (on this board, while its questions could not be posted): it goes on here once it reads
+          // the answer back, and keeps the claim till then.
+          const set = job ? parkSet(job) : "";
+          const asked = (picture?.lines ?? []).filter((line) => line.kind === "question" && line.data.set === set).map((line) => Date.parse(line.at));
+          const answered = !!parked && (picture?.lines ?? []).some((line) => line.kind === "answer" && !line.by.agent && (line.data.toSet === set || (typeof line.data.to === "string" && asked.includes(Date.parse(line.data.to)))));
+          if (!waits || !holds || answered || m.down || m.live.includes(key)) {
             delete seen[id];
             continue;
           }
@@ -379,7 +395,7 @@ export const MULTI_RULES: MultiRule[] = [
           // The machine that made it lost its claim unrenewed (offline, as M3 allows), with its work under way: this one took the Item
           // rightly, and that work was never pushed (only a wait pushes).
           const maker = o.newestOn?.get(s.request.branch);
-          if (maker && maker !== m.name && lapsedFor(o, s.request.subject.id, maker, m.name)) continue;
+          if (maker && maker !== m.name && lapsedFor(o, m, s.request.subject.id, maker, m.name, s.request.branch, sha)) continue;
           return `${s.request.subject.id}: the ${s.request.role} session on ${m.name} at step ${s.step} starts on ${s.request.branch} at ${head?.slice(-7) ?? "nothing"}, which does not hold ${sha.slice(-7)}, the newest work an agent committed on it`;
         }
       }

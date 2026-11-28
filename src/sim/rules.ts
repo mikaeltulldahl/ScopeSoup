@@ -60,6 +60,20 @@ function ticksSince(memo: Record<string, unknown>, key: string, holds: boolean, 
   return table[key]!;
 }
 
+/**
+ * Whether this machine's claim on the Item ran out unrenewed and another machine's Scope Soup took it after: its newest claim line's
+ * `until` passed before the other machine's newest claim was written, and that machine holds the Item now.
+ */
+function lapsedTo(i: ItemObs, machine: string | undefined): boolean {
+  const me = machine ?? "laptop-a";
+  const holder = i.host?.holder ?? i.item.holder;
+  if (!holder?.actor.bot || holder.actor.id === `scopesoup@${me}`) return false;
+  const claims = (i.host?.log ?? []).filter((line) => line.kind === "claimed" && line.by.agent && typeof line.fields.until === "string");
+  const mine = claims.filter((line) => (line.by.machine ?? "") === me).at(-1);
+  const theirs = claims.filter((line) => (line.by.machine ?? "") !== me).at(-1);
+  return !!mine && !!theirs && Date.parse(theirs.at) >= Date.parse(mine.fields.until as string);
+}
+
 /** Whether the host's log has an answer to a question of the set the Item's job is parked on (`<parks>@<parked at>`). */
 function parkAnswered(i: ItemObs): boolean {
   const parked = parkedOf(i.job);
@@ -372,7 +386,8 @@ export const RULES: Rule[] = [
     id: "B7",
     why: "No repeat without new input: no session of a role twice on the same input after a settled result; under Fair at most 3 asks per Item (#171, #196, #197).",
     check(o, prev, memo) {
-      const seen = (memo.inputs ??= {}) as Record<string, string>;
+      // The session that last started on each input, and the step it started at: session ids start again with a new store.
+      const seen = (memo.inputs ??= {}) as Record<string, { session: string; step: number }>;
       for (const s of o.started) {
         const input = JSON.stringify([s.request.vars.itemTitle, s.request.vars.itemBody, s.request.message ?? "", s.request.vars.recheck ?? "", s.request.vars.history ?? "", s.request.resume ?? "", o.git.branches.get(s.request.branch) ?? "", o.git.main]);
         const key = `${s.item}|${s.role}|${input}`;
@@ -380,14 +395,14 @@ export const RULES: Rule[] = [
         // A retry after a failure (or a cut-off session resumed) is not a repeat, and neither is a start after the session with this
         // input ended with no result of its own: a restart left it with no process (it is started again, not counted, #238).
         const last = o.ledger.ended.filter((e) => e.item === s.item && e.role === s.role).at(-1);
-        const beforeSettled = before !== undefined && o.ledger.ended.some((e) => e.session === before && e.settled);
+        const beforeSettled = before !== undefined && o.ledger.ended.some((e) => e.session === before.session && e.item === s.item && e.step >= before.step && e.settled);
         // An Item with no job on this machine, or one a person's move drops, starts anew (as does one whose claim went to another machine), and a job with a failure counted is retried: an implementor's "done" with no commit is settled in the ledger but a failure to the tick.
         const dropped = prev !== undefined && prev.items.some((i) => i.key === s.item && (i.job === undefined || pickedFor(i.job, "todo") !== undefined || i.job.failures > 0));
         // A person who picks the step again (Review on a change reviewed before, decision 104) gives it new input: their ask (#268).
         const asked = prev?.items.find((i) => i.key === s.item)?.job;
         const picked = stepPicked(asked, s.role);
-        if (before && beforeSettled && last?.settled && !dropped && !picked) return `a ${s.role} session started again on ${s.item.split(":").pop()} with the same input as session ${before}, after it succeeded`;
-        seen[key] = s.session;
+        if (before && beforeSettled && last?.settled && !dropped && !picked) return `a ${s.role} session started again on ${s.item.split(":").pop()} with the same input as session ${before.session}, after it succeeded`;
+        seen[key] = { session: s.session, step: o.step };
       }
       for (const [key, n] of o.ledger.asksInFair) if (n > 3) return `under Fair, ${key.split(":").pop()} was asked ${n} times`;
       return first(o.items, (i) => {
@@ -559,7 +574,7 @@ export const RULES: Rule[] = [
     check(o, _prev, memo) {
       return first(o.items, (i) => {
         const head = i.job?.head;
-        const merged = !!head && o.git.contains(head, o.git.main) === true && o.git.commit(head)?.by === "agent";
+        const merged = !!head && o.git.contains(head, o.git.main) === true && ["agent", "scopesoup"].includes(o.git.commit(head)?.by ?? "");
         const n = ticksSince(memo, `C2|${i.key}`, merged && !isClosed(i), o);
         if (n > 2) return `${i.id}'s change is on main, but it is still ${i.item.state} after ${n} ticks`;
         if (i.job?.at.kind === "merged" && o.started.some((s) => s.item === i.key)) return `a session started on ${i.id}, whose change merged`;
@@ -598,9 +613,8 @@ export const RULES: Rule[] = [
         if (i.live.length > 1) return `${i.id} has ${i.live.length} live sessions`;
         if (i.live.length === 1 && sessionIdOf(i.job) && sessionIdOf(i.job) !== i.live[0]!.id) return `${i.id}'s job names session ${sessionIdOf(i.job)}, but ${i.live[0]!.id} runs`;
         // A session nothing tracks is never settled, and the tick starts work beside it (#211: a pick while its start was prepared).
-        // A held implementor's wrap-up (#5) is named by its hold; one a person's pick released the job from is ended by the next tick
-        // (the pick's `ending`), as any step session a pick replaces.
-        if (i.live.length === 1 && i.job && !sessionIdOf(i.job) && wrapUpOf(i.job) !== i.live[0]!.id && !i.job.pick?.ending) return `${i.live[0]!.id} runs on ${i.id}, but its job names no session`;
+        // A held implementor's wrap-up (#5) is named by its hold, and by the job's step once a person's pick replaces the hold.
+        if (i.live.length === 1 && i.job && !sessionIdOf(i.job) && wrapUpOf(i.job) !== i.live[0]!.id) return `${i.live[0]!.id} runs on ${i.id}, but its job names no session`;
         return null;
       });
     },
@@ -914,7 +928,7 @@ export const RULES: Rule[] = [
         // Or the restarts in a row reached the attempts' limit, and a person is asked (a crash at every start must end).
         // Or its claim ran out while Scope Soup was down and another machine took the Item (M3 allows it): the first tick finds the claim
         // lost and parks the job for a person (`renewClaims`).
-        const asked = o.events.some((e) => (e.kind === "orchestrator.about_other_written" || e.kind === "orchestrator.restart_limit" || (e.kind === "orchestrator.claim_lost" && i.w.kind === "person" && i.w.why === "escalated")) && e.subject === i.key);
+        const asked = o.events.some((e) => (e.kind === "orchestrator.about_other_written" || e.kind === "orchestrator.restart_limit" || (e.kind === "orchestrator.claim_lost" && i.w.kind === "person" && i.w.why === "escalated" && lapsedTo(i, o.machine))) && e.subject === i.key);
         if (asked) return null;
         // A person on another machine's board answered what it waited for (#248): the first tick settles it from the log.
         if (w.kind === "person" && answersElsewhere(i.item, o.machine, prevOf(prev, i.key)?.job).length > 0) return null;

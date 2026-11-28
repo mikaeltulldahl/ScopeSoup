@@ -9,7 +9,7 @@ import { after, test } from "node:test";
 import { execFileSyncRetrying } from "../hosts/spawnRetry.ts";
 import { isolateGitConfig } from "./fixtures/git-env.ts";
 import { realGit } from "./process.ts";
-import { COMMIT_FILE_MAX, catchUpBranch, commitAll, deleteRemoteBranch, pushBranch, RemoteUnread, remoteBranch, startOf } from "./worktree.ts";
+import { COMMIT_FILE_MAX, catchUpBranch, catchUpDetached, commitAll, deleteRemoteBranch, hasUncommitted, localBranches, pushBranch, pushedBranches, RemoteUnread, remoteBranch, startOf } from "./worktree.ts";
 
 const restoreGitConfig = isolateGitConfig();
 const dirs: string[] = [];
@@ -131,4 +131,34 @@ test("Scope Soup does not commit what looks like a secret or a large file on an 
   await commitAll(realGit, a, branch, "work");
   assert.equal(git(a, "show", "--name-only", "--format=", "HEAD"), "work.txt");
   assert.deepEqual(git(a, "status", "--porcelain").split("\n").sort(), ["?? .env", "?? big.bin", "?? server.pem"]);
+});
+
+test("a branch with no checkout catches up in a worktree of its own; Item branches are listed here and on the remote in one read each; uncommitted work is seen", async () => {
+  const { a, b, remote } = machines();
+  const branch = "scopesoup/7";
+  git(a, "checkout", "-q", "-b", branch);
+  writeFileSync(join(a, "one.txt"), "one\n");
+  await commitAll(realGit, a, branch, "one");
+  await pushBranch(realGit, a, "origin", branch);
+  git(b, "checkout", "-q", "-b", branch, await startOf(realGit, b, "main", "origin", branch));
+  assert.equal(await hasUncommitted(realGit, b), false);
+  writeFileSync(join(b, "two.txt"), "two\n");
+  assert.equal(await hasUncommitted(realGit, b), true);
+  writeFileSync(join(b, ".env"), "TOKEN=x\n");
+  const mine = await commitAll(realGit, b, branch, "b's");
+  assert.equal(await hasUncommitted(realGit, b), false, "a file Scope Soup does not commit is not work it waits on");
+  git(b, "checkout", "-q", "main");
+  writeFileSync(join(a, "three.txt"), "three\n");
+  const theirs = await commitAll(realGit, a, branch, "a's");
+  await pushBranch(realGit, a, "origin", branch);
+  // b's branch, checked out nowhere, has diverged from the pushed one: merged in a scratch worktree, then pushed without force.
+  const scratch = join(remote, "..", "scratch");
+  assert.equal(await catchUpDetached(realGit, b, "origin", branch, scratch), null);
+  assert.deepEqual(git(b, "rev-list", "--parents", "-n", "1", branch).split(" ").slice(1), [mine, theirs]);
+  assert.equal(git(b, "worktree", "list").split("\n").length, 1, "the scratch worktree is gone");
+  await pushBranch(realGit, b, "origin", branch);
+  assert.deepEqual([...(await localBranches(realGit, b, "scopesoup/")).keys()], [branch]);
+  assert.deepEqual([...(await pushedBranches(realGit, b, "origin", "scopesoup/")).keys()], [branch]);
+  git(b, "remote", "set-url", "origin", join(remote, "..", "gone.git"));
+  await assert.rejects(pushedBranches(realGit, b, "origin", "scopesoup/"), RemoteUnread);
 });

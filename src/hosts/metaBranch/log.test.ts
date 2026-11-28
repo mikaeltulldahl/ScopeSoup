@@ -372,6 +372,30 @@ test("log: the closing machine parks again after another machine's reopen whose 
   assert.deepEqual(picture.openQuestions.map((line) => line.question), ["Should it do part 70?"]);
 });
 
+test("log: a reopen later in the file and in fold order does not bring back the closing machine's stale park (#271)", () => {
+  const soup = { who: "scopesoup", machine: "laptop-a", agent: true };
+  const picture = fold(jsonl(
+    { at: "2026-11-20T10:00:00Z", by: robin, kind: "edited", changed: ["state"], state: "done" },
+    // A park that read the Item before the close, written after it by the closing machine.
+    { at: "2026-11-20T10:00:05Z", by: soup, kind: "question", question: "Stale park?" },
+    { at: "2026-11-21T09:00:00Z", by: sam, kind: "edited", changed: ["state"], state: "todo" },
+  ));
+  assert.deepEqual(picture.openQuestions, []);
+  // Behind in fold order but written before the stale park: that park did not read it either.
+  const behind = fold(jsonl(
+    { at: "2026-11-20T10:00:00Z", by: robin, kind: "edited", changed: ["state"], state: "done" },
+    { at: "2026-11-20T09:59:00Z", by: sam, kind: "edited", changed: ["state"], state: "todo" },
+    { at: "2026-11-20T10:00:05Z", by: soup, kind: "question", question: "Stale park?" },
+  ));
+  assert.deepEqual(behind.openQuestions.map((line) => line.question), ["Stale park?"], "written after the reopen in the file: it read the reopen");
+  const before = fold(jsonl(
+    { at: "2026-11-20T10:00:00Z", by: robin, kind: "edited", changed: ["state"], state: "done" },
+    { at: "2026-11-20T10:00:05Z", by: soup, kind: "question", question: "Stale park?" },
+    { at: "2026-11-20T09:59:00Z", by: sam, kind: "edited", changed: ["state"], state: "todo" },
+  ));
+  assert.deepEqual(before.openQuestions, [], "written before the reopen in the file: it asks nothing");
+});
+
 test("log: lines without `machine` are each their own writer: a close ends that writer's later questions of its second (#270)", () => {
   const t = "2026-11-18T10:00:00Z";
   const kim = { who: "kim" };

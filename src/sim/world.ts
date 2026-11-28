@@ -288,6 +288,7 @@ export class SimWorld {
     return simRunner({
       store: this.store, git: this.git, now: () => this.now(), limit: () => this.configNow.settings.maxParallelSessions.value, step: () => this.step,
       failWrites: () => this.remote.down > 0,
+      strict: this.shared,
       during: async () => {
         const inner = this.pendingInside;
         if (!inner) return;

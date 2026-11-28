@@ -100,14 +100,24 @@ export interface AgentRunner {
   commitWork?(workspace: string, branch: string, message: string): Promise<string | null>;
   /**
    * Pushes the item's branch to the remote under the same name, so another machine can go on with the work (#271). Never forced:
-   * a remote branch that is not an ancestor of it is refused. Throws when the push fails. Absent where nothing is pushed.
+   * when the remote's branch has commits this one lacks (another machine pushed meanwhile), they are merged into it first in the job's
+   * `workspace` (a merge commit as Scope Soup), and a merge that conflicts is aborted and refused. Throws when the push fails. Absent
+   * where nothing is pushed.
    */
-  pushBranch?(branch: string): Promise<void>;
+  pushBranch?(branch: string, workspace?: string): Promise<void>;
   /**
-   * Whether the local branch has commits that neither the remote's branch of that name nor its main has: work only here (#271). Throws
-   * when the remote cannot be read. Absent where nothing is pushed.
+   * Whether this machine has work on the Item that no other can reach (#271): commits on the local branch that neither the remote's branch
+   * of that name nor its main has, or, given the job's `workspace`, edits there that Scope Soup would commit. Throws when the remote cannot
+   * be read. Absent where nothing is pushed.
    */
-  unpushed?(branch: string): Promise<boolean>;
+  unpushed?(branch: string, workspace?: string): Promise<boolean>;
+  /**
+   * The local and pushed Item branches of closed Items with no job here go, unless that loses work (#271): one read of the remote's
+   * Item branches for all of them, and only branches that exist are touched. A branch is kept while its local commits are not on the
+   * remote's branch or main, and, for a done Item, while its work is not on main. `unread` says why the remote could not be read (then
+   * only Items with no local branch are looked at, and nothing pushed is deleted). Absent where nothing is pushed.
+   */
+  clearBranches?(closed: readonly { branch: string; done: boolean }[]): Promise<{ deleted: string[]; kept: string[]; unread?: string }>;
   /** Names this runner, new at each start of Scope Soup: a hold kept by another one was cut off by a restart (#5). */
   instance?: string;
   /** Paths the branch changes against the main branch. */

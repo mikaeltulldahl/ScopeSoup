@@ -409,6 +409,7 @@ export class MultiWorld {
       filed: this.filed,
       newestWork: this.origin.newest,
       newestOn: this.origin.newestOn,
+      remoteBranches: this.origin.remoteBranches,
     };
   }
 }

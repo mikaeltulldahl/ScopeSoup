@@ -635,6 +635,13 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     // first, as on GitHub: an answer the log does not take is not recorded, so the job is never released while its question stays open
     // there (#230). What the store would refuse is refused before the write; what the log took is recorded (#238).
     const write = items?.write;
+    // The same answers given again to the park they answered already (its questions not read back yet, so the job still waits): they
+    // are recorded once. The log's fold would drop a second line identical to the first, and every machine must read the same answers.
+    const sincePark = parkedOf(parkedJob)?.at;
+    if (sincePark !== undefined && resolved.every((each) => loadAnswers(store).some((answer) => refKey(answer.subject) === ref && Date.parse(answer.at) >= Date.parse(sincePark) && answer.answer === each.text && (answer.question ?? "") === (each.question ?? "")))) {
+      options.onRefresh?.();
+      return sendJson(response, 200, { recorded: true, released: false, already: true });
+    }
     let logged: WriteOutcome | undefined;
     let taken: readonly Resolved[] = resolved;
     let problem: string | undefined;
@@ -928,11 +935,6 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /**
-   * A person's move replaces what the Item waited for (Implement anyway overrules the not-ready question; the others drop or replace the
-   * step): the questions the log still holds open are answered there with the move's words, so none is left open (#230). Returns why
-   * the write failed, if it did.
-   */
-  /**
    * A person's move starts the Item's work again from triage (To do, Triage, start over): a line in its log says so, so a machine that
    * reads the log again (another one went on with the Item, #271) starts it at triage, not at the step its last session named. Only on
    * an Item Scope Soup has worked on. Returns why the write failed, if it did.
@@ -948,6 +950,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     return undefined;
   }
 
+  /**
+   * A person's move replaces what the Item waited for (Implement anyway overrules the not-ready question; the others drop or replace the
+   * step): the questions the log still holds open are answered there with the move's words, so none is left open (#230). Returns why
+   * the write failed, if it did.
+   */
   async function answerByMove(work: WorkItem, said: string): Promise<string | undefined> {
     const write = items?.write;
     const onLog = !!write?.appendLog && work.ref.host === items!.host && !(options.questions && work.ref.host === options.questions.host);
@@ -1180,8 +1187,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (!parked || !resumesStep(parked)) return sendError(response, 409, "NOT_PARKED", `${ref} is not parked on a question or escalation of an implement step.`);
     // The question the job is parked on is answered in the log first, as a move does: a Start over the log does not take is not made,
     // so no question stays open there for a job that is gone (#230, #253).
-    const problem = (await answerByMove(item, "Start over from triage")) ?? (await logRestart(item));
-    if (problem) return sendError(response, 502, "WRITE_REFUSED", `${item.ref.id} is not started over: its open question could not be answered in its log (${problem}). Try again.`);
+    const answered = await answerByMove(item, "Start over from triage");
+    if (answered) return sendError(response, 502, "WRITE_REFUSED", `${item.ref.id} is not started over: its open question could not be answered in its log (${answered}). Try again.`);
+    const restarted = await logRestart(item);
+    if (restarted) return sendError(response, 502, "WRITE_REFUSED", `${item.ref.id} is not started over: the restart could not be written to its log (${restarted}). Try again.`);
     const at = now().toISOString();
     const started = store.tx(() => {
       const job = loadJobs(store)[refKey(item.ref)];

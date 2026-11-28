@@ -168,7 +168,7 @@ export class FakeGit {
       this.branches.set(branch, pushed ?? this.main);
       this.owners.set(`refs/heads/${branch}`, { item, scopesoup: true });
     } else if (pushed !== undefined && !this.worktrees.has(workspace) && this.contains(pushed, local) !== true) {
-      this.branches.set(branch, this.contains(local, pushed) === true ? pushed : this.commit([local, pushed], [], `merge pushed ${branch}`, "agent"));
+      this.branches.set(branch, this.contains(local, pushed) === true ? pushed : this.commit([local, pushed], [], `merge pushed ${branch}`, "scopesoup"));
     }
     let tree = this.worktrees.get(workspace);
     if (!tree) {
@@ -258,6 +258,14 @@ export class FakeGit {
     if (head === undefined) return false;
     const pushed = this.remoteBranches.get(branch);
     return this.between(this.main, head).some((c) => pushed === undefined || this.contains(c.sha, pushed) !== true);
+  }
+
+  /** Brings the local branch up to the remote's: a fast-forward when it is behind, a merge commit as Scope Soup when they diverged. */
+  catchUp(branch: string): void {
+    const pushed = this.remoteBranches.get(branch);
+    const local = this.branches.get(branch);
+    if (pushed === undefined || local === undefined || this.contains(pushed, local) === true) return;
+    this.branches.set(branch, this.contains(local, pushed) === true ? pushed : this.commit([local, pushed], [], `merge pushed ${branch}`, "scopesoup"));
   }
 
   /** Pushes the branch to the remote; refused when the remote's branch is not an ancestor of it (no force). */

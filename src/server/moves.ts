@@ -15,7 +15,7 @@ import type { Job, Jobs } from "../orchestrator/jobs.ts";
 import { workBranch, workspaceKey } from "../orchestrator/paths.ts";
 import { sessionOf, stepOf, waitsForAnswer as answerAwaited } from "../core/phase.ts";
 import { phaseOf } from "../orchestrator/phase.ts";
-import { atStep, stepAt, mergeApproved, sessionIdOf, parkedOf, release, nextStep, handOverTaken, toReview, pick, pickedFor } from "../orchestrator/jobs.ts";
+import { atStep, stepAt, mergeApproved, sessionIdOf, parkedOf, release, nextStep, handOverTaken, toReview, pick, pickedFor, keepsOf, startSession } from "../orchestrator/jobs.ts";
 
 export const MOVES = ["triage", "todo", "in-review", "merge-queue", "implement"] as const;
 export type Move = (typeof MOVES)[number];
@@ -170,13 +170,17 @@ export function applyMove(jobs: Jobs, key: string, move: Move, input: MoveInput,
   const job = jobs[key];
   if (!job) return { ok: false, why: `its work runs on ${input.elsewhere ?? "another machine"}; pick it on the Item page, which asks that machine` };
   // The step that runs is replaced: the tick ends its session at once and does not settle it (`interrupted` in the tick).
-  const running = runningRole(input);
+  // A held implementor's wrap-up that runs (#5) is that job's session: it stays named on the job until the tick has ended it, so nothing
+  // drops the job or starts work beside it while it runs.
+  const kept = keepsOf(job);
+  const wrapUp = kept?.is === "wrapping" ? kept.session : undefined;
+  const running = runningRole(input) ?? (wrapUp ? "implement" : undefined);
   const ending = running ? at : undefined;
   const role = running ? (ROLE_WORDS[running] ?? "the agent") : "";
   const ends = running ? ` ${role.charAt(0).toUpperCase()}${role.slice(1)}'s session is ended now; its result is not taken.` : "";
   if (move === "triage") {
     // The session that runs goes on until the tick ends it. As decision 68's triage again: the one that runs is told the answer before, as data.
-    const session = sessionIdOf(job);
+    const session = sessionIdOf(job) ?? wrapUp;
     const recheck = job.triage ? { reasons: [`${by} asked for it on the board`], previous: job.triage, previousAt: job.triaged?.at ?? job.startedAt, commits: [], commitCount: 0, finished: [] } : undefined;
     jobs[key] = {
       item: job.item, workspace: job.workspace, branch: job.branch, failures: 0, fixRounds: 0, startedAt: at,
@@ -202,6 +206,7 @@ export function applyMove(jobs: Jobs, key: string, move: Move, input: MoveInput,
     // What it was parked on is answered in its log with the move, and a hand-over it owed is not made: it waits for nothing but the drop
     // (#268: an owed hand-over left the product's wait saying hand-over while the tick drops the job).
     if (parkedOf(job)) release(job);
+    if (wrapUp) startSession(job, wrapUp);
     handOverTaken(job);
     return { ok: true, reason: `${by} put ${id} back in To do: the work under way is dropped (the branch stays) and the agents start it again from triage.${ends}` };
   }
