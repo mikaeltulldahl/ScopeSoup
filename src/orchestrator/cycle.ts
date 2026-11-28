@@ -260,7 +260,7 @@ export async function holdFor(ctx: Context, job: Job): Promise<boolean> {
     const stale = read ? outOfDate(ctx, job, read) : undefined;
     if (!stale) return true;
     // The claim goes once the job does (`releaseClaimsHeldForNothing`), after what is only here is pushed.
-    await dropForOther(ctx, job, `${job.item.id} is out of date here: ${stale}`);
+    await dropOutOfDate(ctx, job, stale);
     return false;
   }
   ctx.say("orchestrator.claim_lost", `${job.item.id} waits: ${claimed.why}.`, key);
@@ -286,6 +286,48 @@ export async function goesOnElsewhere(ctx: Context, job: Job): Promise<boolean> 
  * waited and now waits for a person's answers itself (#271); or, past triage, a person started the Item again on a board since its
  * last session (To do, Triage, Start over; `restartedSince`), so it starts again from there (#277).
  */
+const RESTARTED = "a person started it again on a board since its last session";
+
+/** Per Item, how many times a job was dropped for a restart its own unwritten session line left in force (`dropOutOfDate`). */
+const REDOS_KEY = "orchestrator.restart_redos";
+const readRedos = (store: Context["deps"]["store"]): Record<string, number> => {
+  try {
+    const value: unknown = JSON.parse(store.getValue(REDOS_KEY) ?? "{}");
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+};
+
+/**
+ * A job `outOfDate` found out of date is dropped (`dropForOther`). One out of date only because its own last session line could not be
+ * written (`lineUnwritten`) while a person's restart is the log's newest word is dropped once and its step redone; the second time on the
+ * Item it is parked for a person instead, as a line refused for good is: writes to the Item's log keep failing while reads work (#282).
+ */
+export async function dropOutOfDate(ctx: Context, job: Job, stale: string): Promise<void> {
+  const { store } = ctx.deps;
+  const key = refKey(job.item);
+  if (stale === RESTARTED && job.lineUnwritten !== undefined) {
+    const redos = readRedos(store);
+    const n = (redos[key] ?? 0) + 1;
+    if (n >= 2) {
+      store.tx(() => {
+        delete redos[key];
+        store.setValue(REDOS_KEY, JSON.stringify(redos));
+        ctx.commit("orchestrator.redo_stopped", `${job.item.id}'s session line could not be written again: its work is not dropped and redone a second time.`, key, { redos: n });
+      });
+      await park(ctx, job, "escalated", `Scope Soup's session lines could not be written to ${job.item.id}'s log twice running (${job.lineUnwritten}), while a person's restart before them is the log's newest word: the work was dropped and redone once already. Writes to the log fail while reads work (a credential that may read but not push the meta branch, say, or a format this Scope Soup may not write). Check that this machine can push the meta branch, then answer.`);
+      return;
+    }
+    store.tx(() => {
+      redos[key] = n;
+      store.setValue(REDOS_KEY, JSON.stringify(redos));
+      ctx.commit("orchestrator.redo_counted", `${job.item.id} is dropped and its step redone: its session line could not be written (${job.lineUnwritten}), so a person's restart before it stands.`, key, { redos: n });
+    });
+  }
+  await dropForOther(ctx, job, `${job.item.id} is out of date here: ${stale}`);
+}
+
 export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | undefined {
   const claimant = ctx.deps.actions.claimant;
   const at = job.at.kind;
@@ -296,7 +338,7 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | unde
   // restart ends it. A line this machine wrote but could not read back yet (`lineUnread`, cleared by the tick once the store has it)
   // counts as written.
   const read = ctx.deps.store.get<WorkItem>(job.item) ?? item;
-  if (at !== "triage" && !job.lineUnread && restartedSince(read)) return "a person started it again on a board since its last session";
+  if (at !== "triage" && !job.lineUnread && restartedSince(read)) return RESTARTED;
   return undefined;
 }
 
@@ -1209,15 +1251,34 @@ async function writeSession(ctx: Context, job: Job, session: Session, record: Se
   const write = () => ctx.deps.actions.appendLog(job.item, "session", fields);
   let written = false;
   let refused: unknown;
+  let lastWriteError: string | undefined;
   await ctx.act("write the session to the item's log", key, async () => {
     await write().catch((error: unknown) => {
-      if (!refusedForGood(error)) return write();
+      lastWriteError = errorText(error);
+      if (!refusedForGood(error)) return write().catch((again: unknown) => {
+        lastWriteError = errorText(again);
+        throw again;
+      });
       refused = error;
       throw error;
     });
     written = true;
   });
   const parkable = ctx.jobs[key];
+  // A line not written (for a reason that can pass, or the meta branch's format) is marked on the job, so a restart it leaves in force is
+  // redone at most once (`dropOutOfDate`); a line written ends the count.
+  if (parkable && !written && (refused === undefined || formatRefusal(refused))) parkable.lineUnwritten = `the last error: ${lastWriteError ?? "the write failed"}`;
+  if (written) {
+    if (parkable) delete parkable.lineUnwritten;
+    const redos = readRedos(ctx.deps.store);
+    if (key in redos) {
+      ctx.deps.store.tx(() => {
+        delete redos[key];
+        ctx.deps.store.setValue(REDOS_KEY, JSON.stringify(redos));
+        ctx.commit("orchestrator.redo_ended", `${job.item.id}'s session line is written: a later restart counts afresh.`, key);
+      });
+    }
+  }
   const read = ctx.deps.store.get<WorkItem>(job.item);
   if (refused !== undefined && !formatRefusal(refused) && read && restartedSince(read) && parkable && (parkable.at.kind === "triage" || parkable.at.kind === "implement" || parkable.at.kind === "review") && !sessionIdOf(parkable)) {
     const reason = logFull(refused)

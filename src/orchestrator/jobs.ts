@@ -299,6 +299,12 @@ export interface Job {
    * person's restart before it does not make the job out of date. Cleared once the store reads the line.
    */
   lineUnread?: string;
+  /**
+   * Why this job's last `session` line could not be written to the Item's log (a failure that can pass: the remote did not answer). A
+   * person's restart before it is then still the log's newest word, and the job is dropped and its step redone; a second such drop parks
+   * it for a person instead (`dropOutOfDate`, #282).
+   */
+  lineUnwritten?: string;
   /** The implementor's own agent session id (to resume it), kept so findings go back to the session that wrote the change. */
   agentSession?: string;
   /**

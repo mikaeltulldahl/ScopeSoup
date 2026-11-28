@@ -187,6 +187,9 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     // the same tick: the step starts anew (#282).
     const dropped = obs({ step: 2, ledger: done, events: [event(key("A-1"), "orchestrator", "orchestrator.job_dropped")] });
     assert.equal(fires("B7", obs({ started: [started("A-1", "triage")] }), dropped, obs({ step: 3, ledger: done, started: [started("A-1", "triage")] })), null);
+    // One drop excuses one repeat: a third start on the same input is a repeat again.
+    const again = (step: number) => obs({ step, ledger: ledger({ ended: [{ step: step - 1, item: key("A-1"), role: "triage", session: "s-A-1", status: "succeeded", settled: true }] }), started: [started("A-1", "triage")] });
+    assert.match(fires("B7", obs({ started: [started("A-1", "triage")] }), dropped, again(3), again(5)) ?? "", /same input/);
     assert.match(fires("B7", obs({ ledger: ledger({ asksInFair: new Map([[key("A-1"), 4]]) }) })) ?? "", /asked 4 times/);
     const shown = (text: string, body: string, questions: number): string | null => {
       const rewrite = { original: body.trim(), text, questions: Array.from({ length: questions }, () => ({ question: "?", options: [], recommendation: "" })), round: 1 };

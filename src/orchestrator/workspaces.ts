@@ -11,7 +11,7 @@
 // transaction), so a restart finds it again.
 
 import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import type { ProjectConfig } from "../config/types.ts";
 import { overlaps, within } from "../config/validate.ts";
 import type { Ref, Session } from "../model/types.ts";

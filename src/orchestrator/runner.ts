@@ -442,14 +442,23 @@ export function createRunner(deps: RunnerDeps): Runner {
         if (ran?.cwd && ran.cwd !== cwd) {
           const { resume: _elsewhere, ...fresh } = request;
           request = fresh;
+          // A fresh session after all: brought up to the remote's branch as one (#282).
+          cwd = await prepareWorkspace(config, request.subject, request.workspace, request.branch, true, (note) => notes.push(note));
         }
       }
       // A resumed session with a message (findings, a failed merging) is sent only the message: it has the prompt already.
       const rendered = request.resume && request.message ? request.message : renderTemplate(spec.template, { setup: setupPromptLine(config), decisions: NO_DECISIONS, recheck: "", history: "", linked: "", media: mediaPromptText(mediaShared(config)), ...request.vars, base });
       const told = request.message && rendered !== request.message ? `${rendered}\n\n${request.message}` : rendered;
-      // What it must know about its branch first (another machine's work it could not be merged with, #271).
-      // Only an implementor may commit, so only it is told to merge; another role reads the branch as it is here.
-      const prompt = notes.length > 0 && request.role === "implement" && !request.chat ? `${notes.join("\n")}\n\n${told}` : told;
+      // What it must know about its branch first (another machine's work it could not be merged with, #271). Only an implementor may
+      // commit, so only it is told to merge; a reviewer is told not to approve the branch as it is here, but to send it back (#282).
+      if (notes.length > 0) {
+        store.appendEvent({ kind: "orchestrator.branch_behind", subject: refKey(request.subject), actor: ACTOR, data: { reason: `The ${request.role} session on ${request.subject.id} starts on ${request.branch} as it is here: ${notes.join(" ")}` } }, iso(now()));
+      }
+      const first = notes.length === 0 || request.chat ? undefined
+        : request.role === "implement" ? notes.join("\n")
+        : request.role === "review" ? `${notes.join("\n")} You review the branch as it is here: do not approve it; request changes, so the implementor merges that work first.`
+        : undefined;
+      const prompt = first ? `${first}\n\n${told}` : told;
       command = provider.launch({
         config, role: spec.role, prompt: restored ? `${prompt}\n\n${restored}\n` : prompt, partial: request.chat === true, env: { ...(deps.env ?? process.env) }, streamPath, nodePath: process.execPath,
         ...(spec.schema ? { schema: spec.schema } : {}), ...(request.resume ? { resume: request.resume } : {}),

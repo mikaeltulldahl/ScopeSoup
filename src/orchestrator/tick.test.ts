@@ -2908,6 +2908,23 @@ describe("a restart and this machine's own session line (#277)", () => {
     assert.deepEqual(roles(plain), ["triage", "implement"]);
   });
 
+  test("its line not written for a reason that can pass: the job is dropped and its step redone once, then parked for a person (#282)", async () => {
+    const w = world(config(), [restarted()]);
+    await w.run();
+    w.logFails = { kind: "session", error: new Error("the remote did not answer"), tries: 0 };
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    // The restart before the unwritten line stands: dropped, rebuilt from the log, and the triage runs again.
+    assert.equal(w.events("orchestrator.job_dropped").length, 1);
+    assert.equal(w.events("orchestrator.redo_counted").length, 1);
+    assert.deepEqual(roles(w), ["triage", "triage"]);
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    // Again: not dropped and redone a second time, but parked with why.
+    assert.equal(w.events("orchestrator.job_dropped").length, 1);
+    assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+    assert.match(parkedOf(w.job("1"))?.reason ?? "", /could not be written to 1's log twice running \(the last error: the remote did not answer\).*Check that this machine can push the meta branch/);
+    assert.deepEqual(roles(w), ["triage", "triage"]);
+  });
+
   test("its line refused once for a reason that can pass: tried again at once", async () => {
     const w = world(config(), [restarted()]);
     await w.run();

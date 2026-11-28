@@ -5,12 +5,13 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { after, describe, test } from "node:test";
 import type { ProjectConfig } from "../config/types.ts";
 import { validateConfig } from "../config/validate.ts";
 import type { Ref, Session } from "../model/types.ts";
 import { openStore } from "../store/store.ts";
+import type { Store } from "../store/store.ts";
 import type { SessionRequest } from "./ports.ts";
 import { createRunner } from "./runner.ts";
 import type { Runner } from "./runner.ts";
@@ -48,6 +49,7 @@ interface World {
   dir: string;
   remote: string;
   config: ProjectConfig;
+  store: Store;
   runner(commit?: string): Runner;
   /** Another machine's clone that pushes its own commit of `file` on the Item's branch, from main. */
   pushTheirs(file: string, content: string): string;
@@ -73,7 +75,7 @@ function world(): World {
   const config = result.config;
   const store = openStore(":memory:");
   return {
-    dir, remote, config,
+    dir, remote, config, store,
     runner(commit = "") {
       const runner = createRunner({
         store, config: () => config, now: () => T0,
@@ -146,5 +148,57 @@ describe("a worktree held on the Item's branch (#282)", { concurrency: 3 }, () =
     assert.notEqual(gitCode(cwd, "merge-base", "--is-ancestor", theirs, BRANCH), 0, "nothing merged under the edits");
     assert.match(promptOf(again), /uncommitted changes, so it was not merged in/);
     assert.equal(readFileSync(join(cwd, "mine.txt"), "utf8"), "not committed\n");
+  });
+
+  test("a fresh reviewer in a checkout that could not be brought up is told not to approve it, and an event says so", async () => {
+    const w = world();
+    const first = await run(w.runner("work.txt"), request());
+    w.pushTheirs("theirs.txt", "theirs\n");
+    writeFileSync(join(first.cwd!, "mine.txt"), "not committed\n");
+    const review = await run(w.runner(), request({ role: "review" }));
+    assert.equal(review.status, "succeeded");
+    assert.match(promptOf(review), /uncommitted changes, so it was not merged in\. .*do not approve it; request changes/s);
+    assert.equal(w.store.eventsAfter(0, 10_000).filter((event) => event.kind === "orchestrator.branch_behind").length, 1);
+  });
+
+  /** A merge left unfinished in the worktree by an ended session: of another branch pushed as `side`, which conflicts on work.txt. */
+  function leaveMerge(w: World, cwd: string): void {
+    const side = join(w.dir, "side");
+    git(w.dir, "clone", "-q", w.remote, side);
+    git(side, "checkout", "-q", "-b", "side");
+    writeFileSync(join(side, "work.txt"), "side, in conflict\n");
+    git(side, "add", ".");
+    git(side, "commit", "-q", "-m", "side");
+    git(side, "push", "-q", "origin", "side");
+    git(cwd, "fetch", "-q", "origin", "+refs/heads/side:refs/remotes/origin/side");
+    assert.notEqual(gitCode(cwd, "merge", "-q", "origin/side"), 0, "the merge conflicts");
+  }
+
+  test("a merge an ended session left: untouched when nothing was pushed elsewhere; aborted for the catch-up when something was", async () => {
+    const w = world();
+    const first = await run(w.runner("work.txt"), request());
+    const cwd = first.cwd!;
+    leaveMerge(w, cwd);
+    const quiet = await run(w.runner(), request({ attempt: 2 }));
+    assert.equal(quiet.status, "succeeded", "nothing to merge: it starts");
+    assert.equal(gitCode(cwd, "rev-parse", "--quiet", "--verify", "MERGE_HEAD"), 0, "and the merge is left as it was");
+    const theirs = w.pushTheirs("theirs.txt", "theirs\n");
+    const caught = await run(w.runner(), request({ attempt: 3 }));
+    assert.equal(caught.status, "succeeded");
+    assert.notEqual(gitCode(cwd, "rev-parse", "--quiet", "--verify", "MERGE_HEAD"), 0, "the left merge was aborted");
+    assert.equal(gitCode(cwd, "merge-base", "--is-ancestor", theirs, BRANCH), 0, "the pushed work is merged in");
+    assert.match(promptOf(caught), /A merge an earlier session left unfinished in this checkout was aborted/);
+  });
+
+  test("a rebase left in the checkout refuses a fresh start only when there is something to merge, and says what to do", async () => {
+    const w = world();
+    const first = await run(w.runner("work.txt"), request());
+    const cwd = first.cwd!;
+    mkdirSync(resolve(cwd, git(cwd, "rev-parse", "--git-path", "rebase-merge")), { recursive: true });
+    assert.equal((await run(w.runner(), request({ attempt: 2 }))).status, "succeeded", "nothing to merge: it starts");
+    w.pushTheirs("theirs.txt", "theirs\n");
+    const refused = await run(w.runner(), request({ attempt: 3 }));
+    assert.notEqual(refused.status, "succeeded");
+    assert.match(refused.endReason ?? "", /Refused: .*a rebase is in progress.*Finish or abort a rebase in .*, then answer/);
   });
 });

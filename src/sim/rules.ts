@@ -400,7 +400,7 @@ export const RULES: Rule[] = [
       const seen = (memo.inputs ??= {}) as Record<string, { session: string; step: number }>;
       // The step each Item's job was last dropped at (a person's move, or out of date here: decision 140 drops a job whose session line
       // could not be written while a person's restart is the log's newest word), read from the events: the tick that drops it may
-      // rebuild it from the log at once, so the step before never shows it gone (#282).
+      // rebuild it from the log at once, so the step before never shows it gone (#282). Each drop excuses one repeat only.
       const drops = (memo.drops ??= {}) as Record<string, number>;
       for (const e of o.events) if (e.kind === "orchestrator.job_dropped" && e.subject) drops[e.subject] = o.step;
       for (const s of o.started) {
@@ -412,8 +412,9 @@ export const RULES: Rule[] = [
         const last = o.ledger.ended.filter((e) => e.item === s.item && e.role === s.role).at(-1);
         const beforeSettled = before !== undefined && o.ledger.ended.some((e) => e.session === before.session && e.item === s.item && e.step >= before.step && e.settled);
         // An Item with no job on this machine, or one a person's move drops, starts anew (as does one whose claim went to another machine), and a job with a failure counted is retried: an implementor's "done" with no commit is settled in the ledger but a failure to the tick.
-        const dropped = (prev !== undefined && prev.items.some((i) => i.key === s.item && (i.job === undefined || pickedFor(i.job, "todo") !== undefined || i.job.failures > 0)))
-          || (before !== undefined && (drops[s.item] ?? -1) >= before.step);
+        const droppedSince = before !== undefined && (drops[s.item] ?? -1) > before.step;
+        const dropped = (prev !== undefined && prev.items.some((i) => i.key === s.item && (i.job === undefined || pickedFor(i.job, "todo") !== undefined || i.job.failures > 0))) || droppedSince;
+        if (droppedSince) delete drops[s.item];
         // A person who picks the step again (Review on a change reviewed before, decision 104) gives it new input: their ask (#268).
         const asked = prev?.items.find((i) => i.key === s.item)?.job;
         const picked = stepPicked(asked, s.role);

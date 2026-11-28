@@ -25,7 +25,7 @@ import type { Context, TickDeps } from "./context.ts";
 import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
-import { afterRewrite, backToImplement, dropForOther, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
+import { afterRewrite, backToImplement, dropForOther, dropOutOfDate, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
 import { loadOwnBlockers, withOwnBlockers } from "../store/blockers.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
@@ -915,7 +915,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // job here is out of date and goes, without acting.
     const stale = item && !over ? outOfDate(ctx, job, item) : undefined;
     if (item && stale) {
-      await dropForOther(ctx, job, `${item.ref.id} is out of date here: ${stale}`);
+      await dropOutOfDate(ctx, job, stale);
       continue;
     }
     // A person settled the triage's rewrite: triage's other verdicts follow, without a session.
@@ -1064,7 +1064,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       continue;
     }
     const stale = outOfDate(ctx, job, read);
-    if (stale) await dropForOther(ctx, job, `${read.ref.id} is out of date here: ${stale}`);
+    if (stale) await dropOutOfDate(ctx, job, stale);
   }
 
   // Level 4 merges through the merge queue: the queue is driven now that finished sessions are settled.
@@ -1469,7 +1469,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
           if (!entry.job) {
             await ctx.act("release the claim", key, () => deps.actions.release(job.item, reason));
             await ctx.act("free the workspace of an item that does not start", key, () => runner.releaseWorkspace(job.workspace, reason));
-          } else if (stale) await dropForOther(ctx, job, `${entry.item.ref.id} is out of date here: ${stale}`);
+          } else if (stale) await dropOutOfDate(ctx, job, stale);
           continue;
         }
       }

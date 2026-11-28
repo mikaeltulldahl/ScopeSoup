@@ -417,6 +417,8 @@ describe("a pick for an Item whose work runs on another machine (decision 104)",
     saveJobs(storeA, { [key]: stale });
     const before = await pageA();
     assert.equal(before.remote?.machine, "laptop-b");
+    assert.equal(before.parked?.as, "escalated");
+    assert.equal(before.parked?.canStartOver, undefined, "Start over is not offered on the stale job");
     const count = lines.length;
     const asked = await pickA({ ref: key, seen: before.item.updatedAt, steps: [{ kind: "move", to: "todo" }] });
     assert.equal(asked.status, 202);

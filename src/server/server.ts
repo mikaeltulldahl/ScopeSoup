@@ -3005,6 +3005,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         const remote = elsewhere || request
           ? { remote: { ...(elsewhere ? { machine: elsewhere } : {}), ...(request ? { request: { who: request.who, at: request.at, for: request.for, steps: request.steps, state: request.state, ...(request.answer?.why ? { why: request.answer.why } : {}) } } : {}) } }
           : {};
+        // Start over acts on this machine's job, which is stale while another machine's agent holds the Item: not offered (#281).
+        if (elsewhere && page.parked?.canStartOver) {
+          const { canStartOver: _stale, ...rest } = page.parked;
+          page.parked = rest;
+        }
         return sendJson(response, 200, { ...page, canEdit: (ours && items.write.editWork !== undefined) || onHost, ...(hold ? { hold } : {}), states: onHost ? HOST_STATES : STATES, ...(moves && options.configFile !== undefined ? { moves } : {}), ...remote });
       }
       return sendError(response, 404, "NOT_FOUND", `No such endpoint: GET ${path}`);
