@@ -1201,8 +1201,10 @@ async function writeSession(ctx: Context, job: Job, session: Session, record: Se
   if (output.size === "small" || output.size === "medium" || output.size === "large") fields.size = output.size;
   // A person's restart before it holds until a session line follows it (#277): a failure that can pass is tried once more at once; one
   // that always repeats (the log at its size cap, no such Item, a moved id) is not. A line not written is said, and nothing holds off a
-  // restart for it: the job is like any work the log does not show. One refused for good parks the job for a person: otherwise each
-  // triage's line is refused in turn, a restart drops the job, and the Item is triaged again for ever.
+  // restart for it: the job is like any work the log does not show. One refused for good while a person's restart is in force parks the
+  // job for a person: otherwise each triage's line is refused in turn, the restart drops the job, and the Item is triaged again for ever.
+  // Not a refusal for the meta branch's format (newer here, or waiting for its migration): that passes with an upgrade, and parking every
+  // Item at work during a rolling upgrade would be worse than going on.
   const key = refKey(job.item);
   const write = () => ctx.deps.actions.appendLog(job.item, "session", fields);
   let written = false;
@@ -1216,8 +1218,12 @@ async function writeSession(ctx: Context, job: Job, session: Session, record: Se
     written = true;
   });
   const parkable = ctx.jobs[key];
-  if (refused !== undefined && parkable && (parkable.at.kind === "triage" || parkable.at.kind === "implement" || parkable.at.kind === "review") && !sessionIdOf(parkable)) {
-    await park(ctx, parkable, "escalated", `Scope Soup's session line could not be written to ${job.item.id}'s log: ${errorText(refused)} The work does not go on until a person looks at the log.`);
+  const read = ctx.deps.store.get<WorkItem>(job.item);
+  if (refused !== undefined && !formatRefusal(refused) && read && restartedSince(read) && parkable && (parkable.at.kind === "triage" || parkable.at.kind === "implement" || parkable.at.kind === "review") && !sessionIdOf(parkable)) {
+    const reason = logFull(refused)
+      ? "The Item's log is full (size cap): Scope Soup can't record more work on it. Close it (or move the work to a new Item)."
+      : `Scope Soup's session line could not be written to ${job.item.id}'s log: ${errorText(refused)} The work does not go on until a person looks at the log.`;
+    await park(ctx, parkable, "escalated", reason);
   }
   // Read back into the store at once, so the tick that wrote it reads past a restart before it. If that fails, the job is marked until
   // the store reads the line (`lineUnread`), so it is not dropped for a restart the line ends.
@@ -1233,6 +1239,10 @@ async function writeSession(ctx: Context, job: Job, session: Session, record: Se
 }
 
 /** A write the host refuses for a reason that does not pass by itself: trying it again at once gives the same answer. */
+/** The meta branch's format refuses the write (newer than this Scope Soup's, or waiting for its migration): an upgrade passes it. */
+const formatRefusal = (error: unknown): boolean => error instanceof Error && error.name === "RefusedWrite" && /^The meta branch(?:'s| is format)/.test(error.message);
+/** The Item's log is at its size cap, or the line is over the host's limit. */
+const logFull = (error: unknown): boolean => error instanceof TooLarge || (error instanceof Error && error.name === "RefusedWrite" && /would be over \d+ bytes/.test(error.message));
 const refusedForGood = (error: unknown): boolean => error instanceof WorkGone || error instanceof TooLarge || error instanceof NotScopeSoups || (error instanceof Error && error.name === "RefusedWrite");
 
 /** A triage's links as short lines: `blockedBy A-3: why`. Text from an agent: data. */

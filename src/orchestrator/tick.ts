@@ -248,7 +248,8 @@ async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkIte
       await actions.release(item.ref, reason);
       ctx.commit("orchestrator.claim_released", reason, key);
     } catch (error) {
-      ctx.commit("orchestrator.action_failed", `Could not release the claim: ${errorText(error)}`, key);
+      // Said once while it fails the same way (a log at its size cap refuses the release at every tick).
+      ctx.say("orchestrator.action_failed", `Could not release the claim: ${errorText(error)}`, key);
     }
   }
 }
@@ -523,8 +524,7 @@ async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Prom
       ctx.say("orchestrator.claim_lost", reason, key);
       return;
     }
-    // A wrap-up's session (#5) takes a slot as a step's does.
-    const id = sessionIdOf(job) ?? wrapUpOf(job);
+    const id = sessionIdOf(job);
     const stopped = runner.stopFor?.(job.item, reason) ?? 0;
     const after = id ? sessionNamed(store, id) : undefined;
     if (after && (OVER.includes(after.status) || after.finishedAt)) freed++;

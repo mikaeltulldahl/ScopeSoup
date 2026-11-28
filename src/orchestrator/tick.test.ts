@@ -2863,11 +2863,32 @@ describe("a restart and this machine's own session line (#277)", () => {
     assert.match(w.reasons("orchestrator.action_failed").join(" "), /Could not write the session to the item's log: The log of 1 would be over/);
     // The log at its size cap would refuse every triage's line in turn: the job waits for a person instead of a drop and a triage again.
     assert.equal(parkedOf(w.job("1"))?.as, "escalated");
-    assert.match(parkedOf(w.job("1"))?.reason ?? "", /^Scope Soup's session line could not be written to 1's log: The log of 1 would be over/);
+    assert.equal(parkedOf(w.job("1"))?.reason, "The Item's log is full (size cap): Scope Soup can't record more work on it. Close it (or move the work to a new Item).");
     assert.equal(w.events("orchestrator.job_dropped").length, 0);
     w.clock.ms += 60_000;
     await w.run();
     assert.deepEqual(roles(w), ["triage"]);
+  });
+
+  test("its line refused for the meta branch's format, or with no restart in force: said, and nothing parks", async () => {
+    const format = new Error("The meta branch is format 9 and this Scope Soup knows formats 0 to 3: upgrade. It is read only here; nothing was written.");
+    format.name = "RefusedWrite";
+    const w = world(config(), [restarted()]);
+    await w.run();
+    w.logFails = { kind: "session", error: format, tries: 0 };
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    assert.equal(w.logFails.tries, 1);
+    assert.match(w.reasons("orchestrator.action_failed").join(" "), /Could not write the session to the item's log: The meta branch is format 9/);
+    assert.equal(parkedOf(w.job("1")), undefined);
+    // No restart in force: the log at its size cap is said and the work goes on to the step the triage named.
+    const full = new Error("The log of 1 would be over 1048576 bytes; nothing more is appended to it.");
+    full.name = "RefusedWrite";
+    const plain = world(config(), [item("1")]);
+    await plain.run();
+    plain.logFails = { kind: "session", error: full, tries: 0 };
+    await step(plain, "1", "succeeded", TRIAGE_OK);
+    assert.equal(parkedOf(plain.job("1")), undefined);
+    assert.deepEqual(roles(plain), ["triage", "implement"]);
   });
 
   test("its line refused once for a reason that can pass: tried again at once", async () => {
