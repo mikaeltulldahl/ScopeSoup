@@ -563,6 +563,24 @@ async function holdsOn(id: string, options: Shrunk, actions: Action[]): Promise<
 }
 
 describe("runs the simulator shrank, held since their fix", { concurrency: 1 }, () => {
+  // Fixed (#277): a Triage move named the session line its board had read by machine and time; the triage it asked for wrote its line
+  // in the same instant on the same machine, so the restart still held, the job was dropped and rebuilt as a new triage over the cap.
+  test("D9: a Triage move over a parked triage, and the triage it asks for in the same instant", async () => {
+    await holdsOn("D9", {items: 9, level: 3, slots: 3, steps: 600, profile: "normal", ageing: true}, [
+      {kind: "tick"},
+      {kind: "end", item: "A-1", v: 553325},
+      {kind: "tick"},
+      {kind: "end", item: "A-3", v: 534739},
+      {kind: "tick"},
+      {kind: "end", item: "A-4", v: 761873},
+      {kind: "move", item: "A-3", v: 921204},
+      {kind: "tick"},
+      {kind: "end", item: "A-3", v: 20176},
+      {kind: "tick"},
+      {kind: "tick"},
+    ]);
+  });
+
   // Fixed (#268): a host outage lost the revision line; recovery takes the revision the passing review names, so the merge is found.
   test("E5: the revision line lost to a host outage, merged by the queue, the store lost: no second merge", async () => {
     await holdsOn("E5", {items: 12, level: 4, slots: 2, steps: 600, profile: "normal", ageing: true}, [

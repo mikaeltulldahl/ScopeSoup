@@ -36,7 +36,7 @@ import { setVote, voteInStore } from "../store/votes.ts";
 import { isSha } from "../orchestrator/history.ts";
 import { readMergeQueueNote } from "../orchestrator/mergeQueueLease.ts";
 import { parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, settleRewrite, parkedOf, sessionIdOf, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
-import { lastSessionMark } from "../orchestrator/recover.ts";
+import { workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { applyMove, isMove, MOVES, moveWhys, ROLE_WORDS, runningRole } from "./moves.ts";
 import { voteToPlace } from "./place.ts";
@@ -941,14 +941,16 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   /**
    * A person's To do or Triage move, or Start over, in the Item's log (meta branch): the work so far is dropped and the Item starts
    * again as new (`todo`) or at triage, so a machine that reads the log again (a lost store, or another machine went on with the Item,
-   * #271) starts it there, not at the step its last session named (#277). It names the last session line read here (`after`), which a
-   * later session's line supersedes. Only on an Item Scope Soup has worked on. Returns why the write failed, if it did.
+   * #271) starts it there, not at the step its last session named (#277). It carries how many work lines the log has (`workLines`), read
+   * from the host just before, so a work line written after it ends it. Only on an Item Scope Soup has worked on. Returns why the write
+   * failed, if it did.
    */
   async function logRestart(work: WorkItem, restart: "todo" | "triage", via: string): Promise<string | undefined> {
     const write = items?.write;
     if (!write?.appendLog || work.ref.host !== items!.host || (options.questions && work.ref.host === options.questions.host) || !(work.log ?? []).some((line) => line.by.agent)) return undefined;
     try {
-      await write.appendLog(work.ref, { kind: "edited", by: by(), fields: { changed: ["work"], restart, after: lastSessionMark(work), via } });
+      const now = (await items!.work?.getWork(work.ref)) ?? work;
+      await write.appendLog(work.ref, { kind: "edited", by: by(), fields: { changed: ["work"], restart, after: workLines(now), via } });
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }

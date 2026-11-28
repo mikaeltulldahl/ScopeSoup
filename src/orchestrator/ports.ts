@@ -224,6 +224,8 @@ export interface Actions {
    * does not throw. Elsewhere nothing.
    */
   appendLog(item: Ref, kind: string, fields: Record<string, unknown>): Promise<void>;
+  /** Reads the item from its host into the store now (meta branch: after a `session` line, so the tick reads past a restart, #277). */
+  readBack?(item: Ref): Promise<void>;
   /**
    * Closes the item on its host after its change merged, with a comment naming the commit (and batch).
    * "by-hand": the host keeps the item but writes are off; "not-needed": the host's own log already says it merged.

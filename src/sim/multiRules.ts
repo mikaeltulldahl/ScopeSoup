@@ -407,7 +407,7 @@ export const MULTI_RULES: MultiRule[] = [
   },
   {
     id: "M11",
-    why: "A person's To do move, or Start over, starts the Item again from triage on every machine (#271, #277): once a board carried one out while no other machine's agent held the Item, no machine starts an implement or review session on the Item until a triage session has started on it since (on any machine) or a person's later input on it (an answer, another move or pick, a rewrite's settle).",
+    why: "A person's To do or Triage move, or Start over, starts the Item again from triage on every machine (#271, #277): once a board carried one out while no other machine's agent held the Item, no machine starts an implement or review session on the Item until a triage session has started on it since (on any machine) or a person's later input on it (an answer, another move or pick, a rewrite's settle, a hand-back).",
     check(o, memo) {
       const done = (memo.started ??= {}) as Record<string, number>;
       const read = (memo.requests ??= {}) as Record<string, number>;
@@ -424,14 +424,14 @@ export const MULTI_RULES: MultiRule[] = [
         const from = read[m.name] ?? 0;
         read[m.name] = m.ledger.requests.length;
         for (const r of m.ledger.requests.slice(from)) {
-          if (!r.item || (r.status !== 200 && r.status !== 202) || !/^\/api\/(item\/move|item\/pick|start-over|rewrite|proposed-rewrite|answers?)$/.test(r.path)) continue;
+          if (!r.item || (r.status !== 200 && r.status !== 202) || !/^\/api\/(item\/move|item\/pick|item\/handback|start-over|rewrite|proposed-rewrite|answers?)$/.test(r.path)) continue;
           const key = keyOf(m, r.item);
           if (!key) continue;
           // Read at the step it was made (the rules run after every step): a board whose own job is stale while another machine's agent
           // holds the Item acts on that stale job only, which is not this rule's case.
           const holder = foldLog(parseLog(o.remote.get(r.item)?.log ?? "")).holder;
           const heldElsewhere = !!holder && holder.by.agent === true && holder.by.machine !== m.name && !!holder.until && Date.parse(holder.until) > m.now;
-          const restart = r.status === 200 && !heldElsewhere && (r.path === "/api/start-over" || (r.path === "/api/item/move" && r.body.to === "todo") || (r.path === "/api/item/pick" && JSON.stringify(r.body.steps ?? []).includes('"to":"todo"')));
+          const restart = r.status === 200 && !heldElsewhere && (r.path === "/api/start-over" || (r.path === "/api/item/move" && (r.body.to === "todo" || r.body.to === "triage")) || (r.path === "/api/item/pick" && /"to":"(todo|triage)"/.test(JSON.stringify(r.body.steps ?? []))));
           const into = restart ? restarts : inputs;
           into[key] = Math.max(into[key] ?? 0, r.step);
         }
@@ -449,7 +449,7 @@ export const MULTI_RULES: MultiRule[] = [
         if (restart === undefined || s.step <= restart || (s.role !== "implement" && s.role !== "review")) continue;
         // A person's later input on the Item, or a triage since: the restart is behind it.
         if ((inputs[s.key] ?? 0) > restart || (triaged[s.key] ?? 0) > restart) continue;
-        return `${idOf(s.key)} was put back in To do (or started over) by a person at step ${restart}, and ${s.machine} started a ${s.role} session on it at step ${s.step} with no triage since`;
+        return `${idOf(s.key)} was put back in To do or Triage (or started over) by a person at step ${restart}, and ${s.machine} started a ${s.role} session on it at step ${s.step} with no triage since`;
       }
       return null;
     },
