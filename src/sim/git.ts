@@ -162,8 +162,8 @@ export class FakeGit {
 
   /**
    * Makes the worktree, and the branch when it is not there: from the remote's branch of that name when another machine pushed one
-   * (#271), else from main. A local branch is brought up to the remote's when the worktree is made: a fast-forward when it is behind, a
-   * merge commit when the two have diverged (the simulator's merges never conflict).
+   * (#271), else from main. A local branch is brought up to the remote's at every start, the worktree made then or held from before (a
+   * retry, #282): a fast-forward when it is behind, a merge commit when the two have diverged (the simulator's merges never conflict).
    */
   ensureWorktree(workspace: string, branch: string, item: string): Worktree {
     this.fetchBranch(branch);
@@ -172,7 +172,7 @@ export class FakeGit {
     if (local === undefined) {
       this.branches.set(branch, pushed ?? this.main);
       this.owners.set(`refs/heads/${branch}`, { item, scopesoup: true });
-    } else if (pushed !== undefined && !this.worktrees.has(workspace) && this.contains(pushed, local) !== true) {
+    } else if (pushed !== undefined && this.contains(pushed, local) !== true) {
       this.branches.set(branch, this.contains(local, pushed) === true ? pushed : this.commit([local, pushed], [], `merge pushed ${branch}`, "scopesoup"));
     }
     let tree = this.worktrees.get(workspace);

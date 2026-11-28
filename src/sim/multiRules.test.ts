@@ -7,6 +7,7 @@ import type { Job } from "../orchestrator/jobs.ts";
 import { atStep } from "../orchestrator/jobs.ts";
 import type { MachineObs, MultiObs } from "./multiRules.ts";
 import { MULTI_RULES } from "./multiRules.ts";
+import { WRAP_UP } from "../orchestrator/tick.ts";
 import type { Ledger } from "./world.ts";
 
 const T0 = Date.parse("2026-11-18T10:00:00.000Z");
@@ -127,6 +128,42 @@ describe("M10: no work lost across machines (#271)", () => {
   it("holds when the branch has that work, or main does", () => {
     assert.equal(rule.check(at([m("laptop-a", "a1"), m("laptop-b", "a2", [implement(5)])], "a1"), {}), null);
     assert.equal(rule.check(at([m("laptop-b", "b1", [implement(5)])], "main"), {}), null);
+  });
+
+  it("holds for a held implementor's wrap-up, and for work a person's Abandoned dropped (#282)", () => {
+    const wrap = { step: 5, request: { ...implement(5).request, resume: "agent-1", message: WRAP_UP } };
+    assert.equal(rule.check(at([m("laptop-a", "a1"), machine("laptop-b", { started: [wrap], contains, main: "main", branches: new Map([["scopesoup/A-1", "b1"]]) })], "a1"), {}), null);
+    // laptop-a's work a1 was dropped with the Item's job when a person abandoned it; after a reopen laptop-b starts fresh.
+    const memo = {};
+    const abandoned = machine("laptop-a", { items: [{ ...item, state: "abandoned" }], contains, main: "main" });
+    assert.equal(rule.check(at([abandoned, m("laptop-b", undefined)], "a1"), memo), null);
+    assert.equal(rule.check(at([m("laptop-a", undefined), m("laptop-b", "b1", [implement(5)])], "a1"), memo), null);
+    assert.match(rule.check(at([m("laptop-a", undefined), m("laptop-b", "b1", [implement(5)])], "a1"), {}) ?? "", /does not hold a1/);
+  });
+});
+
+describe("M6: answers travel", () => {
+  const rule = MULTI_RULES.find((each) => each.id === "M6")!;
+  const answered = ledger({ answers: [{ step: 2, item: KEY, text: "This one." }] });
+  const implement = (over: object = {}) => ({ step: 3, request: { role: "implement" as const, subject: ref, attempt: 1, workspace: "w", branch: "scopesoup/A-1", vars: {}, ...over } });
+
+  it("fires when a session on another machine is not told the answer, and holds for a held implementor's wrap-up (#282)", () => {
+    assert.match(rule.check(obs([machine("laptop-a", { ledger: answered }), machine("laptop-b", { started: [implement()] })], []), {}) ?? "", /not told the answer "This one."/);
+    assert.equal(rule.check(obs([machine("laptop-a", { ledger: answered }), machine("laptop-b", { started: [implement({ resume: "agent-1", message: WRAP_UP })] })], []), {}), null);
+  });
+});
+
+describe("M12: a move goes to the machine that holds the Item (#281)", () => {
+  const holder = { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until: iso(120) };
+  const held = { ...item, holder };
+  const moved = (status: number) => ledger({ requests: [{ step: 2, path: "/api/item/move", body: { ref: KEY, to: "todo" }, status, response: {}, item: "A-1" }] });
+
+  it("fires when a board carries out a move itself while another machine's agent holds the Item, and holds when it asks that machine", () => {
+    const before = obs([machine("laptop-a", { items: [held] }), machine("laptop-b")], [], 1);
+    assert.match(firesOf("M12", before, obs([machine("laptop-a", { items: [held], ledger: moved(200) }), machine("laptop-b")], [], 2)) ?? "", /move to todo on laptop-a's board at step 2 was carried out there, while laptop-b's agent held a live claim/);
+    assert.equal(firesOf("M12", before, obs([machine("laptop-a", { items: [held], ledger: moved(202) }), machine("laptop-b")], [], 2)), null);
+    const free = obs([machine("laptop-a"), machine("laptop-b")], [], 1);
+    assert.equal(firesOf("M12", free, obs([machine("laptop-a", { ledger: moved(200) }), machine("laptop-b")], [], 2)), null, "nobody held it");
   });
 });
 

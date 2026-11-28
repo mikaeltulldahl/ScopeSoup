@@ -199,6 +199,16 @@ describe("the rules", () => {
     assert.equal(moveWhys(input({ item: { ...bot, state: "done" }, job: undefined, elsewhere: "laptop-b" })).triage!.why, "reopen it first");
     assert.deepEqual(applyMove({}, key, "todo", input({ item: bot, job: undefined, elsewhere: "laptop-b" }), "Ada", T0), { ok: false, why: "its work runs on laptop-b; pick it on the Item page, which asks that machine" });
   });
+
+  test("a job here is stale while another machine's agent holds the Item: the moves are that machine's, and none acts on the job (#281)", () => {
+    const bot = { ...item, holder: { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until: "2099-01-01T00:00:00Z" } };
+    assert.deepEqual(moveWhys(input({ item: bot, elsewhere: "laptop-b" })), { triage: {}, todo: {}, "in-review": {}, "merge-queue": {} });
+    const jobs = { [key]: job() };
+    for (const move of ["todo", "triage", "in-review"] as const) {
+      assert.deepEqual(applyMove(jobs, key, move, input({ item: bot, job: jobs[key], elsewhere: "laptop-b" }), "Ada", T0), { ok: false, why: "its work runs on laptop-b; pick it on the Item page, which asks that machine" });
+    }
+    assert.deepEqual(jobs[key], job(), "the job here is left as it was");
+  });
 });
 
 describe("POST /api/item/move", () => {

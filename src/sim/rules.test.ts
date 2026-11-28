@@ -107,6 +107,14 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const asked = item("A-1", { kind: "person", why: "answer", n: 1 }, { job: job("A-1", { at: atStep("implement"), head: "1".repeat(40) }), card: card("A-1", { lane: "todo", actor: "anyone" }) });
     assert.match(fires("A1", obs({ items: [asked] })) ?? "", /its lane is in-progress/);
   });
+  it("A1", "a blocker in To do, unless another machine's Scope Soup asks a person about it and this one has no job (#282)", () => {
+    const blocked = (by: string, machine = "laptop-a") => {
+      const work = workItem("A-1", { needsDecision: true, openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true, machine: by }, question: "Which one?", options: [] }] });
+      return obs({ machine, items: [item("A-1", { kind: "blocker", on: [key("A-2")] }, { item: work, host: work, card: card("A-1", { lane: "todo", actor: "anyone" }) })] });
+    };
+    assert.match(fires("A1", blocked("laptop-a")) ?? "", /not Blocked/, "this machine's own question");
+    assert.equal(fires("A1", blocked("laptop-b")), null, "laptop-b's question: a wait for answers comes before a blocker (decision 3)");
+  });
   it("A1", "a timed wait whose card says another cause (decision 3, #230)", () => {
     // Read after a tick (between ticks the card is the last tick's, #238).
     const at = (cause: "text" | "timer", reason: string) => obs({ action: { kind: "tick" }, items: [item("A-1", { kind: "start", role: "implement", cause }, { card: card("A-1", { lane: "todo", reason }) })] });
@@ -131,6 +139,9 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
   });
   it("A6", "idle with no session while an Item waits only for a slot", () => {
     assert.match(fires("A6", obs({ action: tick, tick: report({ idle: "Nothing to do." }), items: [item("A-1", SLOT)] })) ?? "", /waits only for a slot/);
+    // An owed hand-over needs no slot: the next tick makes it (#282).
+    const owed = item("A-1", SLOT, { job: job("A-1", { at: { kind: "hand-over", step: "implement" } as JobAt }) });
+    assert.equal(fires("A6", obs({ action: tick, tick: report({ idle: "Nothing to do." }), items: [owed] })), null);
   });
   it("B1", "an accepted answer missing from the next session's prompt", () => {
     const answers: RecordedAnswer[] = [{ subject: { host: "metaBranch", kind: "work", id: "A-1" }, answer: "metres", by: "Ada", at: AT }];

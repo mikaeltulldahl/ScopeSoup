@@ -447,7 +447,7 @@ export async function playMulti(seed: number, options: MultiOptions, multiRules:
       `seed ${seed}, step ${world.step}, rule ${rule}${machine ? ` on ${machine}` : ""}: ${message}`,
       `last steps: ${recent.join(" · ")}`,
       `machines: ${world.machines.map((m) => `${m.name} (skew ${m.skew / 1000} s${m.link.down > 0 ? ", offline" : ""}): ${m.prev?.items.map((i) => `${i.id} W=${wText(i.w)}`).join(" · ") ?? ""}`).join(" | ")}`,
-      `replay: ${options.long ? "SCOPESOUP_LONG=1 " : ""}SCOPESOUP_SIM_SEED=${seed} node --test src/sim/multi.property.test.ts`,
+      `replay: ${options.long ? "SCOPESOUP_LONG=1 " : ""}SCOPESOUP_SIM_SEED=${seed} SCOPESOUP_SIM_STEPS=${options.steps} node --test src/sim/multi.property.test.ts`,
     ].join("\n"));
   };
   const checkMachine = async (m: Machine, action: Action, before: number, runner: unknown, only?: string): Promise<void> => {

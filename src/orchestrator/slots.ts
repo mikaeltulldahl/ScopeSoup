@@ -201,7 +201,8 @@ export async function prepareSlot(deps: SlotDeps, spec: SlotSpec): Promise<strin
 }
 
 async function checkoutBranch(git: Git, path: string, spec: SlotSpec, fetched = false): Promise<string> {
-  if ((await currentBranch(git, path)) === spec.branch) return path;
+  // On the branch already (held between steps, a retry): brought up to work another machine pushed meanwhile all the same (#282).
+  if ((await currentBranch(git, path)) === spec.branch) return caughtUp(git, path, spec);
   let args: string[];
   const had = await hasBranch(git, path, spec.branch);
   if (had) args = ["checkout", "--quiet", spec.branch];
@@ -212,10 +213,13 @@ async function checkoutBranch(git: Git, path: string, spec: SlotSpec, fetched = 
   }
   const result = await git(args, path);
   if (result.code !== 0) throw new Error(`git ${args.join(" ")} failed in ${path}: ${result.stderr.trim()}`);
-  if (had) {
-    const note = await catchUpBranch(git, path, spec.remote, spec.branch, spec.gitEnv, spec.strict === true);
-    if (note) spec.onNote?.(note);
-  }
+  return had ? caughtUp(git, path, spec) : path;
+}
+
+/** The checkout at `path` brought up to the remote's branch of its name (`catchUpBranch`); a conflict is said in a note. */
+async function caughtUp(git: Git, path: string, spec: SlotSpec): Promise<string> {
+  const note = await catchUpBranch(git, path, spec.remote, spec.branch, spec.gitEnv, spec.strict === true);
+  if (note) spec.onNote?.(note);
   return path;
 }
 

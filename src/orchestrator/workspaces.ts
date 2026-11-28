@@ -410,7 +410,12 @@ export async function prepareClone(deps: PoolDeps, spec: PrepareSpec): Promise<s
   const shape = await notOwnRepository(git, repo, projectSubdir);
   if (shape) throw new PathRefused(`The clone ${holding.clone} is refused: ${shape}.`);
   const current = await currentBranch(git, repo);
-  if (current === spec.branch) return repo;
+  // On the branch already (held between steps, a retry): brought up to work another machine pushed meanwhile all the same (#282).
+  if (current === spec.branch) {
+    const note = await catchUpBranch(git, repo, spec.remote, spec.branch, spec.gitEnv, spec.strict === true);
+    if (note) spec.onNote?.(note);
+    return repo;
+  }
   const operation = await operationInProgress(git, repo);
   if (operation) throw new PathRefused(`The clone ${holding.clone} is refused: ${operation} in ${projectSubdir}, so a person is working there. It is left as it is.`);
   const dirt = await uncommitted(git, repo, keepOf(config));

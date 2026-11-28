@@ -833,7 +833,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const plan = options.planning?.();
     const level = plan?.level ?? 0;
     const job = loadJobs(store)[key];
-    const elsewhere = job ? undefined : workElsewhere(work);
+    const elsewhere = workElsewhere(work);
     return {
       item: work, job, lane, level, mergeQueueOn: mergeQueueOn(store), at: now().getTime(),
       ...(live ? { liveRole: live.role } : {}), ...(plan?.pickNeeds ? { needs: plan.pickNeeds() } : {}), ...(elsewhere ? { elsewhere } : {}),
@@ -1051,8 +1051,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const changed = changedSince(work, seen);
     if (changed) return sendError(response, 409, "CHANGED", changed);
     // The Item's work runs on another machine: a pick that acts on that work (a move, or Abandoned, which ends its session) is
-    // written on the meta ref for that machine, which carries it out at its next fetch with these same steps (decision 104).
-    const elsewhere = loadJobs(store)[ref] ? undefined : workElsewhere(work);
+    // written on the meta ref for that machine, which carries it out at its next fetch with these same steps (decision 104). A job
+    // here then is stale (decision 139: the claim decides who goes on), and the pick is not made on it (#281).
+    const elsewhere = workElsewhere(work);
     const typed = steps as PickStep[];
     if (elsewhere && typed.some((step) => step.kind === "move" || (step.kind === "state" && step.state === "abandoned"))) {
       // Backlog (the work dropped, then the lane) goes there whole: that machine drops the work and writes the lane, so nothing
@@ -2995,7 +2996,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         const work = snapshot.works.find((each) => refKey(each.ref) === refKey(page.item.ref));
         const moves = work ? moveWhys(moveInput(work, page.lane)) : undefined;
         // The machine that runs the Item's work, and the newest pick requested of it (decision 104).
-        const elsewhere = work && !loadJobs(store)[refKey(work.ref)] ? workElsewhere(work) : undefined;
+        const elsewhere = work ? workElsewhere(work) : undefined;
         const request = work ? lastRequest(refKey(work.ref)) : undefined;
         const remote = elsewhere || request
           ? { remote: { ...(elsewhere ? { machine: elsewhere } : {}), ...(request ? { request: { who: request.who, at: request.at, for: request.for, steps: request.steps, state: request.state, ...(request.answer?.why ? { why: request.answer.why } : {}) } } : {}) } }

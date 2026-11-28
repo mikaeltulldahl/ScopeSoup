@@ -1051,13 +1051,20 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // A session a lost claim stopped, and that is over, no longer takes a slot (the count above was made before the renewal).
   running -= await renewClaims(ctx, itemByKey);
   // A renewal reads the Item from the host: one it found moved to Backlog on another machine is given up in this tick, as step 1b gives
-  // up one the tick read so at its start (#243), so the next tick does not do it with nothing new read.
+  // up one the tick read so at its start (#243), so the next tick does not do it with nothing new read. So is one another machine went
+  // on with while this machine's claim had run out (#282: it claimed, asked a person and let go, and the renewal won the claim back):
+  // the job here is out of date, as step 1b finds.
   for (const [key, job] of Object.entries(jobs)) {
     const before = itemByKey.get(key);
     const read = store.get<WorkItem>(job.item);
     // As in step 1b: not while a session or a person's chat turn runs on it.
-    if (!before || before.backlog || !read?.backlog || sessionIdOf(job) || wrapUpOf(job) || runner.busy?.(job.item) || read.state === "done" || read.state === "abandoned") continue;
-    if (readInBacklog(job, read)) await dropAsked(ctx, jobs, key, job, read);
+    if (!before || !read || sessionIdOf(job) || wrapUpOf(job) || runner.busy?.(job.item) || read.state === "done" || read.state === "abandoned") continue;
+    if (!before.backlog && read.backlog && readInBacklog(job, read)) {
+      await dropAsked(ctx, jobs, key, job, read);
+      continue;
+    }
+    const stale = outOfDate(ctx, job, read);
+    if (stale) await dropForOther(ctx, job, `${read.ref.id} is out of date here: ${stale}`);
   }
 
   // Level 4 merges through the merge queue: the queue is driven now that finished sessions are settled.
