@@ -56,7 +56,35 @@ export function jobFromLog(item: WorkItem): Job | null {
     parkJob(job, { as, reason: asked.question, at: fromSet(job, asked), ...(line?.fields.retry === "hand-over" ? { retry: "hand-over" as const } : {}) }, as === "needs-decision" ? askedOne(job, asked) : undefined);
     return job;
   }
+  // A person started it again since the last session (To do, Triage, Start over): from there, not from what that session named.
+  const restart = restartedSince(item);
+  if (restart?.to === "todo") return null;
+  // As the Triage move makes it (`applyMove`): the work before is dropped, the branch stays, and the job starts at the move.
+  if (restart?.to === "triage") return { item: job.item, workspace: job.workspace, branch: job.branch, at: atStep("triage"), failures: 0, fixRounds: 0, startedAt: restart.at };
   return resumeFromLines(job, log, sessions, newest, review);
+}
+
+/**
+ * A person's To do or Triage move, or Start over, in the Item's log (#277): the work so far is dropped and the Item starts again as new
+ * (`todo`) or at triage. It names the last session line its board had read (`after`, `sessionMark`), so a session line other than that
+ * one is a session since, whatever the machines' clocks say. Where, and when it was written; undefined when a session ended since, or
+ * there was no restart. Pure.
+ */
+export function restartedSince(item: WorkItem): { to: "todo" | "triage"; at: string } | undefined {
+  const log = item.log ?? [];
+  const restart = [...log].reverse().find((line) => line.kind === "edited" && !line.by.agent && (line.fields.restart === "todo" || line.fields.restart === "triage"));
+  if (!restart) return undefined;
+  if (str(restart.fields.after) !== lastSessionMark(item)) return undefined;
+  return { to: restart.fields.restart as "todo" | "triage", at: restart.at };
+}
+
+/** A session line's mark in a restart's `after`: its machine and time. */
+export const sessionMark = (line: LogRecord): string => `${line.by.machine ?? ""} ${new Date(Date.parse(line.at)).toISOString()}`;
+
+/** The mark of the last Scope Soup session line in the Item's log as read here, for a restart's `after`; "" when there is none. */
+export function lastSessionMark(item: WorkItem): string {
+  const session = [...(item.log ?? [])].reverse().find((line) => line.kind === "session" && isScopeSoup(line));
+  return session ? sessionMark(session) : "";
 }
 
 /**

@@ -324,9 +324,10 @@ On a host that keeps a log per item (meta branch), the local store is never the 
 **Read back.** The first tick that sees an item in the store rebuilds its job and its answers from its log when the store has none (`src/orchestrator/recover.ts`), so deleting `data/` loses nothing that matters:
 
 1. An open question by Scope Soup (a proposed restructuring too): the item is parked, waiting for the answer. Triage's several question lines all come back, in log order, as `decisions`.
-2. The last `session` names a `next` step: that step starts again.
-3. The newest revision has a passing review and has not merged: the hand-over is done again, without a session.
-4. Anything else: the item starts as a new item, with the answers from the log in its sessions.
+2. A person's To do or Triage move, or Start over, since the last session (an `edited` line with `restart`, `todo` or `triage`, naming in `after` the last session line its board had read): the item starts as new, or at triage (#277).
+3. The last `session` names a `next` step: that step starts again.
+4. The newest revision has a passing review and has not merged: the hand-over is done again, without a session.
+5. Anything else: the item starts as a new item, with the answers from the log in its sessions.
 
 The step and the review round live in the job, not in the log, so an answered question or escalation from implement has no job to resume after `data/` is deleted, and the item restarts at triage with the answer in its prompt. Lines are read back by `who` (`scopesoup`), not by machine, so with a pool of clones a hand-over rebuilt this way takes a clone again on the item's branch (and waits, saying so, while none is free). On GitHub the same record is kept on the issue ([`github-mapping.md`](github-mapping.md)).
 

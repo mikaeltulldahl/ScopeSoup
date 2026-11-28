@@ -488,6 +488,8 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       if (!write?.appendLog) return logOnHost(item, kind, fields);
       // A line not shared yet goes with the meta ref's next push; the sharing report says why it waits.
       await write.appendLog(item, { kind, by: SCOPESOUP, fields });
+      // A session's line is read back into the store at once: the tick that wrote it reads past a person's restart before it (#277).
+      if (kind === "session") await reread(item);
     },
   };
 }

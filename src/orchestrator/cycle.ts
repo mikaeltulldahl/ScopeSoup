@@ -42,7 +42,7 @@ import { workBranch, workspaceKey } from "./paths.ts";
 import { plural } from "../model/plural.ts";
 import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
-import { readAgain } from "./recover.ts";
+import { readAgain, restartedSince } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 
 const SCOPESOUP_WHO = SCOPESOUP.who;
@@ -113,8 +113,9 @@ export async function holdFor(ctx: Context, job: Job): Promise<boolean> {
   if (claimed.won) {
     // The claim read the Item from the host: another machine went on with it and waits for a person's answers itself.
     const read = store.get<WorkItem>(job.item);
-    if (!read || !outOfDate(ctx, job, read)) return true;
-    const why = `Another machine's Scope Soup went on with ${job.item.id} and asks a person about it now`;
+    const stale = read ? outOfDate(ctx, job, read) : undefined;
+    if (!stale) return true;
+    const why = `${job.item.id} is out of date here: ${stale}`;
     await ctx.act("release the claim", key, () => actions.release(job.item, `${why}: this machine's claim on it goes back.`));
     await dropForOther(ctx, job, why);
     return false;
@@ -138,15 +139,20 @@ export async function goesOnElsewhere(ctx: Context, job: Job): Promise<boolean> 
 }
 
 /**
- * The job waits here at a step, or owes its hand-over, while questions another machine's Scope Soup posted on the Item are open (meta
- * branch, where a question names its machine): that machine went on with the Item since this job last waited, and now waits for a
- * person's answers itself, so this job is out of date (#271).
+ * Why the job, waiting here at a step or owing its hand-over, is out of date, if it is: questions another machine's Scope Soup posted
+ * on the Item are open (meta branch, where a question names its machine), so that machine went on with the Item since this job last
+ * waited and now waits for a person's answers itself (#271); or, past triage, a person started the Item again on a board since its
+ * last session (To do, Triage, Start over; `restartedSince`), so it starts again from there (#277).
  */
-export function outOfDate(ctx: Context, job: Job, item: WorkItem): boolean {
+export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | undefined {
   const claimant = ctx.deps.actions.claimant;
   const at = job.at.kind;
   const here = at === "hand-over" || ((at === "triage" || at === "implement" || at === "review") && !sessionIdOf(job));
-  return here && !!claimant && (item.openQuestions ?? []).some((question) => question.by.agent && question.by.who === SCOPESOUP_WHO && question.by.machine !== undefined && `${question.by.who}@${question.by.machine}` !== claimant);
+  if (!here) return undefined;
+  if (claimant && (item.openQuestions ?? []).some((question) => question.by.agent && question.by.who === SCOPESOUP_WHO && question.by.machine !== undefined && `${question.by.who}@${question.by.machine}` !== claimant)) return "another machine's Scope Soup went on with it and asks a person about it now";
+  // The store's copy, which has the session line this tick just wrote (read back after it): a session since the restart is past it.
+  if (at !== "triage" && restartedSince(ctx.deps.store.get<WorkItem>(job.item) ?? item)) return "a person started it again on a board since its last session";
+  return undefined;
 }
 
 /** The job here is dropped without acting, for another machine goes on with the Item (#271); its log is read again once it is free. */

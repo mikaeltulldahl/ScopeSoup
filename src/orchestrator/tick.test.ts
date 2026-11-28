@@ -2885,7 +2885,7 @@ test("claims across machines: a job waiting at a step while another machine's qu
   await w.run();
   assert.deepEqual(roles(w), []);
   assert.equal(w.job("1"), undefined);
-  assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /^Another machine's Scope Soup went on with 1 and asks a person about it now/);
+  assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /^1 is out of date here: another machine's Scope Soup went on with it and asks a person about it now/);
   assert.equal(w.calls.filter((call) => call.startsWith("claim")).length, 0, "nothing is claimed for it");
 });
 

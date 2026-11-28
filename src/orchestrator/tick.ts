@@ -747,8 +747,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     }
     // Another machine went on with the Item and asks a person about it now (#271; its claim ran out here while a session ran, say): the
     // job here is out of date and goes, without acting.
-    if (item && !over && outOfDate(ctx, job, item)) {
-      await dropForOther(ctx, job, `Another machine's Scope Soup went on with ${item.ref.id} and asks a person about it now`);
+    const stale = item && !over ? outOfDate(ctx, job, item) : undefined;
+    if (item && stale) {
+      await dropForOther(ctx, job, `${item.ref.id} is out of date here: ${stale}`);
       continue;
     }
     // A person settled the triage's rewrite: triage's other verdicts follow, without a session.
@@ -1258,13 +1259,13 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         // (#243). Nothing starts; the claim goes back, and a job here is given up by the next tick.
         const read = store.get<WorkItem>(entry.item.ref);
         // Work under way here, while another machine went on with it and parked on questions since (#271): this job is out of date.
-        const stale = !!entry.job && !!read && outOfDate(ctx, job, read);
+        const stale = entry.job && read ? outOfDate(ctx, job, read) : undefined;
         const gone = !read ? "it is no longer in the store"
           : read.state === "done" || read.state === "abandoned" ? `it is ${read.state}`
           : read.backlog && (!entry.job || !mayWorkInBacklog(job)) ? "it is in Backlog (moved there on another machine)"
           // New here, and another machine's work on it waits for a person's answer (its claim went back when it parked).
           : !entry.job && read.needsDecision ? "it waits for a decision by a person"
-          : stale ? "another machine's Scope Soup went on with it and asks a person about it now"
+          : stale ? `it is out of date here: ${stale}`
           : null;
         if (gone) {
           const reason = `${entry.item.ref.id} is not started here: ${gone}`;
@@ -1272,7 +1273,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
           ctx.say("orchestrator.claim_lost", `${label} does not start: ${gone}.`, key);
           await ctx.act("release the claim", key, () => deps.actions.release(job.item, reason));
           if (!entry.job) await ctx.act("free the workspace of an item that does not start", key, () => runner.releaseWorkspace(job.workspace, reason));
-          else if (stale) await dropForOther(ctx, job, `Another machine's Scope Soup went on with ${entry.item.ref.id} and asks a person about it now`);
+          else if (stale) await dropForOther(ctx, job, `${entry.item.ref.id} is out of date here: ${stale}`);
           continue;
         }
       }
