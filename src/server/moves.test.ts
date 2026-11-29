@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
+import { itemStamp } from "../core/item-page.ts";
 import { T0, work } from "../core/testing.ts";
 import type { ItemPage } from "../core/views.ts";
 import type { Job, Recheck } from "../orchestrator/jobs.ts";
@@ -246,7 +247,7 @@ describe("POST /api/item/move", () => {
     const stale = await post({ ref: key, to: "in-review", seen: "2020-01-01T00:00:00Z" });
     assert.equal(stale.status, 409);
     assert.match(((await stale.json()) as { error: { message: string } }).error.message, /changed meanwhile/);
-    const done = await post({ ref: key, to: "in-review", seen: page.item.updatedAt });
+    const done = await post({ ref: key, to: "in-review", seen: page.item.stamp });
     assert.equal(done.status, 200);
     assert.equal(stepAt(loadJobs(store)[key]!), "review");
     const event = store.eventsOfKinds(["person.moved"], 10)[0];
@@ -260,7 +261,7 @@ describe("POST /api/item/move", () => {
 
   test("POST /api/item/pick runs a pick's steps in order in one request, checks what the page saw once, and says which went through", async () => {
     const pick = (body: unknown) => fetch(`${base}/api/item/pick`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify(body) });
-    const seen = ((await (await fetch(`${base}/api/item?ref=${key}`)).json()) as ItemPage).item.updatedAt;
+    const seen = ((await (await fetch(`${base}/api/item?ref=${key}`)).json()) as ItemPage).item.stamp;
     assert.equal((await pick({ ref: key, seen, steps: [] })).status, 400);
     assert.equal((await pick({ ref: key, seen, steps: [{ kind: "explode" }] })).status, 400);
     assert.equal((await pick({ ref: key, steps: [{ kind: "move", to: "in-review" }] })).status, 400);
@@ -284,7 +285,7 @@ describe("POST /api/item/move", () => {
     const page = (await (await fetch(`${base}/api/item?ref=${key}`)).json()) as ItemPage;
     assert.deepEqual(page.moves?.implement, {});
     assert.equal((await pick({ ref: key, seen: "2020-01-01T00:00:00Z", steps: [{ kind: "move", to: "implement" }] })).status, 409);
-    const anyway = await pick({ ref: key, seen: page.item.updatedAt, steps: [{ kind: "move", to: "implement" }] });
+    const anyway = await pick({ ref: key, seen: page.item.stamp, steps: [{ kind: "move", to: "implement" }] });
     assert.equal(anyway.status, 200);
     assert.deepEqual([stepAt(loadJobs(store)[key]!), pickedFor(loadJobs(store)[key], "implement")], ["implement", "Ada"]);
     const event = store.eventsOfKinds(["person.moved"], 10)[0];
@@ -391,12 +392,12 @@ describe("a pick for an Item whose work runs on another machine (decision 104)",
     const before = await pageA();
     assert.equal(before.remote?.machine, "laptop-b");
     assert.deepEqual(before.moves?.todo, {});
-    const asked = await pickA({ ref: key, seen: before.item.updatedAt, steps: [{ kind: "move", to: "todo" }] });
+    const asked = await pickA({ ref: key, seen: before.item.stamp, steps: [{ kind: "move", to: "todo" }] });
     assert.equal(asked.status, 202);
     assert.equal(((await asked.json()) as { requested: { for: string } }).requested.for, "laptop-b");
     assert.equal(lines.length, 1);
     const line = JSON.parse(lines[0]!) as Record<string, unknown>;
-    assert.deepEqual([line.kind, line.for, line.item, line.seen, (line.by as { who: string; machine: string }).who, (line.by as { machine: string }).machine], ["pick", "laptop-b", key, before.item.updatedAt, "mira", "laptop-a"]);
+    assert.deepEqual([line.kind, line.for, line.item, line.seen, (line.by as { who: string; machine: string }).who, (line.by as { machine: string }).machine], ["pick", "laptop-b", key, before.item.stamp, "mira", "laptop-a"]);
     assert.equal(loadJobs(storeA)[key], undefined, "nothing changes on the board's own machine");
     assert.equal((await pageA()).remote?.request?.state, "pending");
 
@@ -420,7 +421,7 @@ describe("a pick for an Item whose work runs on another machine (decision 104)",
     assert.equal(before.parked?.as, "escalated");
     assert.equal(before.parked?.canStartOver, undefined, "Start over is not offered on the stale job");
     const count = lines.length;
-    const asked = await pickA({ ref: key, seen: before.item.updatedAt, steps: [{ kind: "move", to: "todo" }] });
+    const asked = await pickA({ ref: key, seen: before.item.stamp, steps: [{ kind: "move", to: "todo" }] });
     assert.equal(asked.status, 202);
     assert.equal((JSON.parse(lines[count]!) as { for: string }).for, "laptop-b");
     assert.deepEqual(loadJobs(storeA)[key], stale, "the stale job here is left as it was");
@@ -439,19 +440,37 @@ describe("a pick for an Item whose work runs on another machine (decision 104)",
     saveJobs(storeB, { [key]: job({ at: atStep("implement", { is: "running", session: "s1" }) }) });
     const before = await pageA();
     const count = lines.length;
-    const asked = await pickA({ ref: key, seen: before.item.updatedAt, steps: [{ kind: "move", to: "todo" }, { kind: "lane", lane: "backlog" }] });
+    const asked = await pickA({ ref: key, seen: before.item.stamp, steps: [{ kind: "move", to: "todo" }, { kind: "lane", lane: "backlog" }] });
     assert.equal(asked.status, 202);
     const line = JSON.parse(lines[count]!) as Record<string, unknown>;
-    assert.deepEqual([line.seen, line.steps], [before.item.updatedAt, [{ kind: "move", to: "todo" }, { kind: "lane", lane: "backlog" }]]);
-    assert.equal((await pageA()).item.updatedAt, before.item.updatedAt, "the lane is written there, after the drop");
+    assert.deepEqual([line.seen, line.steps], [before.item.stamp, [{ kind: "move", to: "todo" }, { kind: "lane", lane: "backlog" }]]);
+    assert.equal((await pageA()).item.stamp, before.item.stamp, "the lane is written there, after the drop");
     // That machine drops the work first; the lane edit then needs a writable host there (none in this test), so it is refused there.
     assert.equal(await serverB.carryOutRequests(), 1);
     assert.equal(pickedFor(loadJobs(storeB)[key], "todo"), "mira");
   });
 
+  test("a pick made before a line that machine wrote in the same second is refused there (#291)", async () => {
+    const line = (at: string, kind: string) => ({ at, by: { who: "scopesoup", agent: true, machine: "laptop-b" }, kind, fields: {} });
+    const read = { ...held, log: [line(T0, "session")] };
+    storeA.put(read, "sync", T0);
+    storeB.put(read, "sync", T0);
+    saveJobs(storeB, { [key]: job({ at: atStep("triage", { is: "running", session: "s1" }) }) });
+    const page = await pageA();
+    // laptop-b's triage parks in the same second: `updatedAt` is the same, the log has one more line.
+    storeB.put({ ...read, log: [...read.log, line(T0, "question")] }, "sync", T0);
+    saveJobs(storeB, { [key]: job({ at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage asked.", at: T0 } } }) });
+    assert.equal((await pickA({ ref: key, seen: page.item.stamp, steps: [{ kind: "move", to: "triage" }] })).status, 202);
+    assert.equal(await serverB.carryOutRequests(), 1);
+    assert.deepEqual([(await pageA()).remote?.request?.state, (await pageA()).remote?.request?.why], ["refused", "7 changed meanwhile: look again and pick again."]);
+    assert.equal(pickedFor(loadJobs(storeB)[key], "triage"), undefined, "the stale pick is not carried out");
+    storeA.put(held, "sync", T0);
+    storeB.put(held, "sync", T0);
+  });
+
   test("a pick that machine refuses is written back with why; one nobody answered in time lapses and is never carried out", async () => {
     saveJobs(storeB, { [key]: job({ head: "abc" }) });
-    const asked = await pickA({ ref: key, seen: held.updatedAt, steps: [{ kind: "move", to: "merge-queue" }] });
+    const asked = await pickA({ ref: key, seen: itemStamp(held), steps: [{ kind: "move", to: "merge-queue" }] });
     assert.equal(asked.status, 202);
     assert.equal(await serverB.carryOutRequests(), 1);
     const refused = (await pageA()).remote?.request;
@@ -459,7 +478,7 @@ describe("a pick for an Item whose work runs on another machine (decision 104)",
     assert.equal(owesHandOver(loadJobs(storeB)[key]), false);
 
     // A request written 70 minutes ago by its own clock (laptop-b was off): it lapsed.
-    const write = (id: string, at: number, by = { who: "mira", agent: false }) => memoryRequests(lines, "laptop-a", () => new Date(at).toISOString()).write({ kind: "pick", by, fields: { id, item: key, for: "laptop-b", seen: held.updatedAt, steps: [{ kind: "move", to: "todo" }] } });
+    const write = (id: string, at: number, by = { who: "mira", agent: false }) => memoryRequests(lines, "laptop-a", () => new Date(at).toISOString()).write({ kind: "pick", by, fields: { id, item: key, for: "laptop-b", seen: itemStamp(held), steps: [{ kind: "move", to: "todo" }] } });
     await write("old-1", clock - 70 * 60_000);
     assert.equal(await serverB.carryOutRequests(), 0);
     assert.equal((await pageA()).remote?.request?.state, "lapsed");
@@ -517,6 +536,6 @@ describe("a pick for an Item whose work runs on another machine (decision 104)",
     assert.equal(storeB.getValue("pickRequests.taken")?.split("flaky").length, 2, "carried out once");
   });
 
-  const write2 = (id: string, at: number, by = { who: "mira", agent: false }) => memoryRequests(lines, "laptop-a", () => new Date(at).toISOString()).write({ kind: "pick", by, fields: { id, item: key, for: "laptop-b", seen: held.updatedAt, steps: [{ kind: "move", to: "todo" }] } });
+  const write2 = (id: string, at: number, by = { who: "mira", agent: false }) => memoryRequests(lines, "laptop-a", () => new Date(at).toISOString()).write({ kind: "pick", by, fields: { id, item: key, for: "laptop-b", seen: itemStamp(held), steps: [{ kind: "move", to: "todo" }] } });
   const readAnswers = () => new Map(lines.map((line) => JSON.parse(line) as Record<string, unknown>).filter((line) => line.kind === "pick-refused" || line.kind === "pick-done").map((line) => [String(line.request), line]));
 });

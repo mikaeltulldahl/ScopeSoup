@@ -14,6 +14,14 @@ import { buildIndex, refLabel } from "./snapshot.ts";
 import { assess, isMyTurn, turnContext } from "./turns.ts";
 import type { ItemChangeView, ItemPage, RunView } from "./views.ts";
 
+/**
+ * What a person's pick is checked against, so that one made on a page that read the Item before a change is refused (#291): where the
+ * host keeps a log per Item (meta branch), how many lines it has, since lines are only added and every change writes one; elsewhere the
+ * host's `updatedAt`. Not `updatedAt` on the meta branch: it is a line's time, to the second, so a line written in the second the page
+ * read the Item did not change it.
+ */
+export const itemStamp = (item: Pick<WorkItem, "log" | "updatedAt">): string => (item.log ? `${item.log.length} lines` : item.updatedAt);
+
 /** Where the decision is. A host with a log (meta branch) has it on this page; another host has it at the item's link. */
 function decisionWords(item: WorkItem): string {
   if (!item.needsDecision) return "No decision is waiting.";
@@ -84,6 +92,7 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
       parent,
       openChildren: item.openChildren,
       updatedAt: item.updatedAt,
+      stamp: itemStamp(item),
       url: item.ref.url,
       ...(item.ref.url ? { openWords: hostLinkWords(item.ref) } : {}),
     },

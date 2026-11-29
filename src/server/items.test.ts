@@ -107,10 +107,10 @@ test("the Item page's Abandon and Reopen send only the state, and the log says s
   const reopened = await getJson<ItemPage>(`/api/item?ref=${ref}`);
   assert.equal(reopened.item.state, "todo");
   // The State menu sends what its page saw: an Item changed since is refused, not overwritten.
-  const stale = await post("/api/item/edit", { ref, state: "done", seen: abandoned.item.updatedAt });
+  const stale = await post("/api/item/edit", { ref, state: "done", seen: abandoned.item.stamp });
   assert.equal(stale.status, 409, JSON.stringify(stale.body));
   assert.equal((await getJson<ItemPage>(`/api/item?ref=${ref}`)).item.state, "todo");
-  assert.equal((await post("/api/item/edit", { ref, state: "done", seen: reopened.item.updatedAt })).status, 200);
+  assert.equal((await post("/api/item/edit", { ref, state: "done", seen: reopened.item.stamp })).status, 200);
   assert.equal((await post("/api/item/edit", { ref, state: "todo" })).status, 200);
 });
 
@@ -155,7 +155,7 @@ test("Abandoned picked over a running session marks its job for the tick to end 
   const ref = made.body.ref as string;
   const page = await getJson<ItemPage>(`/api/item?ref=${ref}`);
   saveJobs(store, { [ref]: { item: page.item.ref, workspace: "w", branch: "scopesoup/x", failures: 0, fixRounds: 0, startedAt: "2026-11-18T09:00:00Z", at: atStep("implement", { is: "running", session: "s9" }) } });
-  const picked = await post("/api/item/pick", { ref, seen: page.item.updatedAt, steps: [{ kind: "state", state: "abandoned" }] });
+  const picked = await post("/api/item/pick", { ref, seen: page.item.stamp, steps: [{ kind: "state", state: "abandoned" }] });
   assert.equal(picked.status, 200, JSON.stringify(picked.body));
   assert.deepEqual([loadJobs(store)[ref]?.pick?.by, loadJobs(store)[ref]?.pick?.to, typeof loadJobs(store)[ref]?.pick?.ending], ["Ada", "abandoned", "string"]);
   assert.match(String((store.eventsOfKinds(["person.moved"], 5)[0]?.data as { reason?: string }).reason), /the implementor's session is ended now/);
@@ -189,7 +189,7 @@ test("Backlog and To do (decision 121): a new Item is in Backlog, Create in To d
   const ref = now.body.ref as string;
   const page = await pageOf(ref);
   saveJobs(store, { [ref]: { item: page.item.ref, workspace: "w", branch: "scopesoup/x", failures: 0, fixRounds: 0, startedAt: "2026-11-18T09:00:00Z", at: atStep("triage") } });
-  const moved = await post("/api/item/pick", { ref, seen: page.item.updatedAt, steps: [{ kind: "move", to: "todo" }, { kind: "lane", lane: "backlog" }] }, undefined, agentsBase);
+  const moved = await post("/api/item/pick", { ref, seen: page.item.stamp, steps: [{ kind: "move", to: "todo" }, { kind: "lane", lane: "backlog" }] }, undefined, agentsBase);
   assert.equal(moved.status, 200, JSON.stringify(moved.body));
   assert.equal(pickedFor(loadJobs(store)[ref], "todo"), "Ada");
   assert.equal((await pageOf(ref)).lane, "backlog");
