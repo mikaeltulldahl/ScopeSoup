@@ -3973,6 +3973,92 @@ test("a triage that finds the Item blocked pushes the work only here before the 
   }
 });
 
+// Decision 139's invariant on three rarer paths where a job goes with its worktree (#288): what is only here is pushed first, or owed.
+const MINE = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+const heldHere = (w: World, id: string, over: Partial<WorkItem> = {}) =>
+  w.store.put({ ...w.store.get<WorkItem>(ref(id))!, holder: { actor: MINE, until: new Date(w.clock.ms + 100 * 60_000).toISOString() }, ...over }, "sync", new Date(w.clock.ms).toISOString());
+
+test("an Item closed by another Item's answer while its triage runs on built work pushes the work only here first, or owes it (#288)", async () => {
+  for (const fails of [false, true]) {
+    const w = world(config({ settings: { maxParallelSessions: { value: 2, reason: "test" } } }), [item("1", { title: "Tide units" }), item("2", { body: "Tide units too." })]);
+    w.store.addUsageSample(usage(0.1, 0.1));
+    w.claimant = MINE.id;
+    w.claims = true;
+    w.runner.aheadOfRemote = true;
+    await w.run();
+    heldHere(w, "1");
+    heldHere(w, "2");
+    // Item 2's triage is a recheck on built work.
+    const jobs = loadJobs(w.store);
+    jobs[refKey(ref("2"))]!.head = "a".repeat(40);
+    saveJobs(w.store, jobs);
+    // Item 1's answer, settled first in the tick, closes item 2 (read back after its session line).
+    w.readBack = async (target) => {
+      if (target.id === "1") w.store.put({ ...w.store.get<WorkItem>(ref("2"))!, state: "abandoned", duplicateOf: ref("1") }, "sync", new Date(w.clock.ms).toISOString());
+    };
+    w.runner.saveFails = fails;
+    w.runner.end("1", "succeeded", TRIAGE_OK);
+    w.runner.end("2", "succeeded", TRIAGE_OK);
+    await w.run();
+    assert.equal(w.job("2"), undefined);
+    assert.match(w.reasons("orchestrator.result_dropped")[0] ?? "", /^2 was closed as a duplicate of 1 while its triage ran/);
+    assert.deepEqual(w.runner.deleted, [], "the branch is kept");
+    if (!fails) {
+      assert.deepEqual(w.runner.saved, [`commit ${workspaceKey(ref("2"))}`, "push scopesoup/2"]);
+      assert.deepEqual(readOwedPushes(w.store), []);
+      continue;
+    }
+    assert.deepEqual(readOwedPushes(w.store).map((each) => [each.item, each.branch]), [[refKey(ref("2")), "scopesoup/2"]]);
+  }
+});
+
+test("a job other Items' questions made, closed in Backlog with work only here, pushes it first, or owes it (#288)", async () => {
+  for (const fails of [false, true]) {
+    const w = world(config(), [item("1", { backlog: true })]);
+    w.store.addUsageSample(usage(0.1, 0.1));
+    w.claimant = MINE.id;
+    w.claims = true;
+    w.runner.aheadOfRemote = true;
+    w.runner.saveFails = fails;
+    heldHere(w, "1");
+    saveJobs(w.store, { [refKey(ref("1"))]: { item: ref("1"), workspace: workspaceKey(ref("1")), branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: new Date(T0).toISOString(), othersAsked: true, head: "a".repeat(40), at: atStep("triage") } });
+    await w.run();
+    assert.equal(w.job("1"), undefined);
+    assert.match(w.reasons("orchestrator.job_closed")[0] ?? "", /^A person answered what other Items' agents asked about 1, which is in Backlog/);
+    if (!fails) {
+      assert.deepEqual(w.runner.saved, [`commit ${workspaceKey(ref("1"))}`, "push scopesoup/1"]);
+      assert.deepEqual(readOwedPushes(w.store), []);
+      continue;
+    }
+    assert.deepEqual(readOwedPushes(w.store).map((each) => [each.item, each.branch]), [[refKey(ref("1")), "scopesoup/1"]]);
+  }
+});
+
+test("a settle of other Items' questions on an Item in Backlog carries the push its job owes onto the owed list (#288)", async () => {
+  const w = world(config(), [item("1", { body: "Tide table units." }), item("2", { body: "Wind units.", backlog: true })]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  w.claimant = MINE.id;
+  w.claims = true;
+  w.runner.aheadOfRemote = false;
+  await w.run();
+  heldHere(w, "1");
+  await step(w, "1", "succeeded", { ...TRIAGE_OK, aboutOthers: [{ item: "#2", questions: [ABOUT_Q] }] });
+  assert.equal(parkedOf(w.job("2"))?.as, "needs-decision");
+  // A push from an earlier park is owed and still fails.
+  const jobs = loadJobs(w.store);
+  jobs[refKey(ref("2"))]!.unpushed = { since: new Date(w.clock.ms).toISOString(), lastError: "the remote did not answer" };
+  saveJobs(w.store, jobs);
+  w.runner.aheadOfRemote = true;
+  w.runner.saveFails = true;
+  heldHere(w, "2");
+  assert.deepEqual(answerRewrite(w, "2", ["Knots"]), { settled: "accepted" });
+  w.clock.ms += 1000;
+  await w.run();
+  assert.equal(w.job("2"), undefined);
+  assert.match(w.reasons("orchestrator.job_closed").at(-1) ?? "", /^A person settled what triage of 1 asked about 2, which is in Backlog/);
+  assert.deepEqual(readOwedPushes(w.store).map((each) => [each.item, each.branch]), [[refKey(ref("2")), "scopesoup/2"]]);
+});
+
 test("a triage's blockedBy link to an Item that already waits on this one is not kept: no ring of waits (decision 106, #268)", async () => {
   // Item 2 waits on item 1 already (a triage that ran meanwhile found it); item 2 is held by a person, so only item 1 gets a triage.
   const w = world(config(), [item("1"), item("2", { title: "Harbour list", blockedBy: [ref("1")], holder: { actor: { id: "p", name: "Pat" } } })]);

@@ -1185,6 +1185,10 @@ export const RULES: Rule[] = [
         if ((answered[i.key] ?? 0) > 3) return `${i.id}'s work was pushed, and every question it waits on is answered in the log, yet it has not gone on ${answered[i.key]} ticks later`;
         // A closed Item keeps no job: what it owes is on the owed list.
         if (isClosed(i) && i.job?.unpushed && isTick(o)) return `${i.id} is ${i.item.state}, but its job still owes a push`;
+        // No job goes with work only here (decision 139, #288): where claims are shared, a job the tick dropped whose branch is kept with
+        // commits neither main nor its pushed branch has leaves that branch on the owed list. A person's abandon is excused.
+        const gone = prevOf(prev, i.key)?.job;
+        if (o.machine && gone && !i.job && i.item.state !== "abandoned" && o.git.unique.has(`refs/heads/${gone.branch}`) && !owedNow.some((each) => each.branch === gone.branch)) return `${i.id}'s job went with work on ${gone.branch} only here, neither pushed nor owed`;
         const failing = pushFailing(i.job);
         if (i.job?.unpushed && !isClosed(i) && o.machine && !o.remote.down) {
           // The claim stays while the work is only here: this machine does not let it go, also not within the tick (it lapses only

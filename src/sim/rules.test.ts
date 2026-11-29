@@ -496,6 +496,16 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("H6", ...ticks(later, { refusing: ["scopesoup/A-1"] })), null);
     assert.equal(fires("H6", ...ticks(AT)), null, "within the 10 minutes a try may not be due yet");
   });
+  it("H6", "a job goes with work only here, neither pushed nor owed, unless a person abandoned the Item (#288)", () => {
+    const g = new FakeGit();
+    g.ensureWorktree("w-A-1", "scopesoup/A-1", key("A-1"));
+    g.branches.set("scopesoup/A-1", g.commit([g.main], ["src/a.ts"], "work", "agent"));
+    const held = obs({ machine: "laptop-a", git: gitObs(g), items: [item("A-1", NOTHING, { job: job("A-1") })] });
+    const gone = (over: Partial<Observation> = {}, state: WorkItem["state"] = "waiting") => obs({ machine: "laptop-a", action: tick, git: gitObs(g), items: [item("A-1", NOTHING, { item: workItem("A-1", { state }) })], ...over });
+    assert.match(fires("H6", held, gone()) ?? "", /job went with work on scopesoup\/A-1 only here, neither pushed nor owed/);
+    assert.equal(fires("H6", held, gone({ owed: [{ branch: "scopesoup/A-1", error: "refused", since: AT }] })), null, "owed");
+    assert.equal(fires("H6", held, gone({}, "abandoned")), null, "a person's abandon");
+  });
   it("I1", "a branch of Scope Soup's belongs to no Item", () => {
     const g = new FakeGit();
     g.ensureWorktree("w-A-9", "scopesoup/A-9", key("A-9"));
