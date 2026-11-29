@@ -1803,7 +1803,12 @@ function linkQuestions(ctx: Context, job: Job, links: readonly ItemLinkAnswer[],
 }
 
 /** The `blocked` lines of an Item's log as the store read it: the count is the next line's `after`. */
-const blockedLines = (work: WorkItem | null | undefined) => (work?.log ?? []).filter((each) => each.kind === "blocked" && typeof each.fields.after === "number");
+const blockedLines = (work: WorkItem | null | undefined) =>
+  (work?.log ?? []).filter((each) => {
+    // The same lines the fold takes (metaBranch/log.ts): a whole `after` and an `on` that lists ids; a malformed line counts for neither.
+    const { after, on } = each.fields;
+    return each.kind === "blocked" && typeof after === "number" && Number.isInteger(after) && after >= 0 && Array.isArray(on) && on.every((id) => typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id));
+  });
 
 /**
  * Scope Soup's own blockers of an Item: the line this machine owes its log, else the log's newest `blocked` line (the greatest `after`,
@@ -1854,7 +1859,9 @@ export async function retryOwedBlocked(ctx: Context): Promise<void> {
       settleOwedBlocked(store, owed.item, ctx.at, "orchestrator.blocked_dropped", `${owed.item.id}'s blocked line is not written: ${!actions.writeBlocked ? "writes to its log are off" : work ? "it is closed" : "it is not known here"}.`);
       continue;
     }
-    if (blockedLines(work).length > owed.after) {
+    // A line decided after reading as many blocked lines as this one did, or more, beats it in the fold anyway; a stale one decided
+    // before it (a smaller `after`) does not, so it must not drop this line (#298 review).
+    if (blockedLines(work).some((line) => (line.fields.after as number) >= owed.after)) {
       settleOwedBlocked(store, owed.item, ctx.at, "orchestrator.blocked_dropped", `${owed.item.id}'s owed blocked line is not written: a newer blocked line came meanwhile.`);
       continue;
     }
