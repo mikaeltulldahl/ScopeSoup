@@ -442,3 +442,18 @@ test("log: a person's claim folds after Scope Soup's release of the same machine
   // Written the other way round, robin's claim came while Scope Soup held it: refused, then the release frees the Item.
   assert.equal(fold(jsonl(lines[0]!, lines[2]!, lines[1]!)).holder, undefined);
 });
+
+test("fold: Scope Soup's blockers are the blocked line with the greatest `after`; a line decided earlier loses, whatever its clock (#298)", () => {
+  const at = (minute: number): string => `2026-11-18T09:${String(minute).padStart(2, "0")}:00Z`;
+  const a = { who: "scopesoup", machine: "laptop-a", agent: true };
+  const b = { who: "scopesoup", machine: "laptop-b", agent: true };
+  const first = { at: at(0), by: a, kind: "blocked", on: ["A-2"], after: 0 };
+  // laptop-b read that line and cleared it; laptop-a's owed [A-3], decided before it read laptop-b's line, is written late.
+  const cleared = { at: at(5), by: b, kind: "blocked", on: [], after: 1 };
+  assert.deepEqual(fold(jsonl(first, cleared, { at: at(9), by: a, kind: "blocked", on: ["A-3"], after: 0 })).blockedBy, []);
+  // A fast clock: laptop-a's line (decided first) is stamped later than laptop-b's, which read it.
+  assert.deepEqual(fold(jsonl({ ...first, at: at(30) }, cleared)).blockedBy, []);
+  // Two lines that did not see each other (the same `after`): fold order decides.
+  assert.deepEqual(fold(jsonl(first, { at: at(1), by: b, kind: "blocked", on: ["A-4"], after: 0 })).blockedBy, ["A-4"]);
+  assert.equal(fold(jsonl({ at: at(0), by: a, kind: "blocked", on: ["A-2"] })).malformed.length, 1, "`after` is required");
+});

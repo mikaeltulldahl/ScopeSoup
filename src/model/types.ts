@@ -44,6 +44,8 @@ export interface WorkItem {
   hostState: string;
   labels: string[];
   blockedBy: Ref[];
+  /** The header's own blockers (a person's), when `blockedBy` also has Scope Soup's from the log (meta branch). */
+  headerBlockedBy?: Ref[];
   parent?: Ref;
   openChildren: number;
   /** How many sub-items the item has in all, open or done; absent when the host did not say. */

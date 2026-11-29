@@ -71,3 +71,9 @@ it("seeds 13 and 31: a session started in a worktree held from before has the wo
 it("seed 240: a To do drop whose push fails keeps the job until the work is pushed (#291)", async () => {
   await holds150([240], ["M10"]);
 });
+
+// Scope Soup's own blockers were kept in each machine's store: one machine kept an Item blocked while another, whose triage found no
+// blocker, went on with it (#298). With 150 steps M14 failed on seed 6 before the blockers went into the Item's log.
+it("seed 6: every machine reads the same blockers, from the Item's log (#298)", async () => {
+  await holds150([6], ["M14"]);
+});

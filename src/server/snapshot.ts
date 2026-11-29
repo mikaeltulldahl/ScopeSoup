@@ -1,5 +1,6 @@
 // Reads everything the board needs from the store in one go.
 
+import { loadOwedBlocked, withOwedBlocked } from "../store/blockers.ts";
 import type { JobStage, Snapshot, RunnerState, SyncState } from "../core/snapshot.ts";
 import type { Batch, Change, CreatedPart, ProposedPart, Ref, Parked, ParkedQuestion, Run, Session, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
@@ -12,7 +13,6 @@ import { markedParts, partLinked } from "../orchestrator/restructure.ts";
 import { readQueueHealth } from "../orchestrator/queueHealth.ts";
 import { openProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { knownAnswers } from "../store/answers.ts";
-import { loadOwnBlockers, withOwnBlockers } from "../store/blockers.ts";
 import { loadVotes, withVotes } from "../store/votes.ts";
 import { readControl } from "../store/control.ts";
 import { KEYS } from "../store/keys.ts";
@@ -45,7 +45,7 @@ export function loadSnapshot(store: Store, now: string): Snapshot {
     })(),
     ...(queue ? { queue } : {}),
     // Scope Soup's own blockers show as the host's do.
-    works: withVotes(withOwnBlockers(store.list<WorkItem>("work"), loadOwnBlockers(store)), loadVotes(store)),
+    works: withVotes(withOwedBlocked(store.list<WorkItem>("work"), loadOwedBlocked(store)), loadVotes(store)),
     changes: store.list<Change>("change"),
     runs: store.list<Run>("run"),
     batches: store.list<Batch>("batch"),
