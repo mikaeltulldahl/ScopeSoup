@@ -1,14 +1,15 @@
 // More runs of the multiplayer profile, in a file of its own so they play in parallel with multi.property.test.ts (a test file is the
-// unit that runs in parallel). With SCOPESOUP_LONG=1 (`pnpm test:long`): seeds 61 to 120 with 150 steps and the default settings
-// (#284). By default only the seeds below that pin what those runs found.
+// unit that runs in parallel). With SCOPESOUP_LONG=1 (`pnpm test:long`): seeds 61 to 240 with 150 steps and the default settings
+// (#284, #290: about as long as the long runs of multi.property.test.ts, which play beside it). By default only the seeds below that pin
+// what those runs found.
 
 import { it } from "node:test";
 import { checkMultiRuns, holds150, seedsFrom } from "./multiRuns.ts";
 
 const LONG = process.env.SCOPESOUP_LONG === "1" && !process.env.SCOPESOUP_SIM_SEED;
 
-it("multiplayer runs, seeds 61 to 120 with 150 steps, keep the rules apart from the known failures (long run only)", { skip: !LONG }, async (t) => {
-  const runs = seedsFrom(61, 120).map((seed) => ({ seed, long: false, steps: 150 }));
+it("multiplayer runs, seeds 61 to 240 with 150 steps, keep the rules apart from the known failures (long run only)", { skip: !LONG }, async (t) => {
+  const runs = seedsFrom(61, 240).map((seed) => ({ seed, long: false, steps: 150 }));
   const { steps } = await checkMultiRuns(runs);
   t.diagnostic(`${runs.length} runs, ${steps} steps`);
 });
@@ -41,4 +42,24 @@ it("seed 107: a park whose question is still to be posted is dropped once anothe
 // on it (#284). B4 and A3 failed on seed 112.
 it("seed 112: a duplicate question about an Item closed elsewhere is withdrawn, and nothing is written on a closed Item (#284)", async () => {
   await holds150([112], ["B4", "A3"]);
+});
+
+// A triage that ran while its claim ran out (the clock jumped): another machine took the Item and parked on a question; the session here
+// then ended and posted its own question beside it (#290). A3 failed on seed 199; on seed 239 the stale triage posted its question on an
+// Item another machine had closed, and it stayed open after a reopen.
+it("seeds 199 and 239: a session whose claim ran out claims again before its result is taken, and goes when another machine took the Item (#290)", async () => {
+  await holds150([199, 239], ["A3"]);
+});
+
+// A person moved the Item to Backlog on another board while its triage ran here; the triage then parked on a question and the job was
+// dropped for the Backlog, its question left open (A3). Then a person's pick on another board, carried out at a fetch between a restart
+// and the first tick, was taken for the restart's doing (G1, a rule that was too narrow; also seed 222). Seed 169.
+it("seeds 169 and 222: a park dropped for a Backlog move elsewhere ends its question, and a pick read before the first tick is not the restart's (#290)", async () => {
+  await holds150([169, 222], ["A3", "G1"]);
+});
+
+// A settled rewrite whose claim could not be written (the remote kept moving) waited, and the status line said only that another Item
+// waited for a timer (#290). A6 failed on seed 145.
+it("seed 145: the status line names an Item whose job could not claim it (#290)", async () => {
+  await holds150([145], ["A6"]);
 });

@@ -346,19 +346,53 @@ export async function dropOutOfDate(ctx: Context, job: Job, stale: string): Prom
  * the Item again on a board since its last session (To do, Triage, Start over; `restartedSince`), so it starts again from there (#277).
  */
 export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | undefined {
-  const claimant = ctx.deps.actions.claimant;
   const at = job.at.kind;
   // A park whose questions are still to be posted (`retry: "post"`) never reached the log: to every other machine the job still waits at
   // its step, so another may have taken the Item and gone on meanwhile (#284).
   const posting = at === "parked" && parkedOf(job)?.retry === "post";
   const here = posting || at === "hand-over" || ((at === "triage" || at === "implement" || at === "review") && !sessionIdOf(job));
   if (!here) return undefined;
-  if (claimant && (item.openQuestions ?? []).some((question) => question.by.agent && question.by.who === SCOPESOUP_WHO && question.by.machine !== undefined && `${question.by.who}@${question.by.machine}` !== claimant)) return "another machine's Scope Soup went on with it and asks a person about it now";
+  const others = othersAsk(ctx, item);
+  if (others) return others;
   // Read from the store's copy, which has the session line this tick just wrote (read back after it): a session line written since the
   // restart ends it. A line this machine wrote but could not read back yet (`line.unread`, cleared by the tick once the store has it)
   // counts as written.
   const read = ctx.deps.store.get<WorkItem>(job.item) ?? item;
   if (stepAt(job) !== "triage" && !(job.line && "unread" in job.line) && restartedSince(read)) return RESTARTED;
+  return undefined;
+}
+
+/**
+ * A parked job goes while its park's questions still read open on the host (#290): its Item was moved to Backlog on another machine
+ * whose board did not know the park (it was posted after the move). This machine's questions of that park are ended in the log with an
+ * answer line of Scope Soup's own naming each, as the move on that board answers the questions it knows, so none stays open for a job
+ * that is gone. The number ended, or `failed` when a write failed (said in an event): the job stays, and the next tick tries again.
+ */
+export async function endOpenQuestions(ctx: Context, job: Job, item: WorkItem | null, why: string): Promise<number | "failed"> {
+  if (!item || !parkedOf(job)) return 0;
+  const set = parkSet(job);
+  const claimant = ctx.deps.actions.claimant;
+  const own = (by: { who: string; machine?: string }): boolean => by.machine !== undefined && (claimant === undefined || `${by.who}@${by.machine}` === claimant);
+  const open = (item.openQuestions ?? []).filter((question) => !question.proposal && question.set === set && own(question.by));
+  if (open.length === 0) return 0;
+  try {
+    for (const asked of open) await ctx.deps.actions.appendLog(job.item, "answer", { answer: why, to: asked.at, toBy: asked.by, toQuestion: asked.question, toSet: set });
+  } catch (error) {
+    ctx.say("orchestrator.host_write_failed", `${why}, but the end of its question could not be written to the item's log, so its job here stays until it is: ${errorText(error)}`, refKey(job.item), thrownData(error));
+    return "failed";
+  }
+  return open.length;
+}
+
+/**
+ * Why the Item is another machine's now, if it is: questions another machine's Scope Soup posted on it are open (meta branch, where a
+ * question names its machine), so that machine went on with it and waits for a person's answers (#271). Read by `outOfDate`, and by the
+ * tick before it settles a session that ended here: a session whose claim ran out while it ran, and another machine asked a person about
+ * the Item meanwhile, is out of date too, and its result is not taken (#290).
+ */
+export function othersAsk(ctx: Context, item: WorkItem): string | undefined {
+  const claimant = ctx.deps.actions.claimant;
+  if (claimant && (item.openQuestions ?? []).some((question) => question.by.agent && question.by.who === SCOPESOUP_WHO && question.by.machine !== undefined && `${question.by.who}@${question.by.machine}` !== claimant)) return "another machine's Scope Soup went on with it and asks a person about it now";
   return undefined;
 }
 

@@ -25,7 +25,7 @@ import type { Context, TickDeps } from "./context.ts";
 import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
-import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, dropOutOfDate, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
+import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, dropOutOfDate, othersAsk, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
 import { loadOwnBlockers, withOwnBlockers } from "../store/blockers.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
@@ -402,6 +402,18 @@ async function sweep(ctx: Context, subject?: string): Promise<void> {
 }
 
 /**
+ * Where claims are shared: the claim on the job's Item, as the store read it last, is neither this machine's live one nor a person's
+ * live hold (which Scope Soup leaves alone, and which a session's result does not wait for).
+ */
+function claimLapsed(ctx: Context, job: Job): boolean {
+  const { actions, store } = ctx.deps;
+  if (!actions.claims || !actions.claimant) return false;
+  const held = store.get<WorkItem>(job.item)?.holder;
+  const live = !!held && (held.until === undefined || Date.parse(held.until) > Date.parse(ctx.at));
+  return !live || (held!.actor.bot === true && held!.actor.id !== actions.claimant);
+}
+
+/**
  * A job that may go on with its Item in Backlog (decision 121): one never seen in To do here (a person's Triage pick in Backlog and
  * what follows, or work a person put under way whose move to To do the store has not read yet), or a person's Triage pick.
  */
@@ -494,9 +506,12 @@ async function dropAsked(ctx: Context, jobs: Jobs, key: string, job: Job, item: 
   if (await hasLocalWork(ctx, job)) {
     if (await saveWork(ctx, job, `Work on ${item?.ref.id ?? key} so far, kept when it was dropped`, `${reason} The drop waits until the push goes through.`)) return;
   }
+  // Moved to Backlog on a board that did not know the park (posted after the move): its questions end, as that move ends them (#290).
+  const ended = by === undefined ? await endOpenQuestions(ctx, job, item, `${item?.ref.id ?? key} was put back in Backlog`) : 0;
+  if (ended === "failed") return;
   delete jobs[key];
   forgetPush(ctx, key);
-  ctx.commit("orchestrator.job_dropped", reason, key, by !== undefined ? { by } : { backlog: true });
+  ctx.commit("orchestrator.job_dropped", `${reason}${ended > 0 ? " Its open question is ended in the log." : ""}`, key, by !== undefined ? { by } : { backlog: true });
   if (actions.claims && actions.claimant && item?.holder?.actor.id === actions.claimant) await ctx.act("release the claim", key, () => actions.release(job.item, reason));
   await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
 }
@@ -817,6 +832,16 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     && (await settleQueueBelowLevel4(ctx));
 
   // 1b. Sessions that are over move their job to the next step.
+  // Items whose job here could not claim them in this step (a claim that could not be written, another machine's live claim): the
+  // status line names them, so it says why nothing started while one would take a free slot (#290).
+  const unclaimed: string[] = [];
+  const claimHere = async (job: Job): Promise<boolean> => {
+    if (await holdFor(ctx, job)) return true;
+    const held = store.get<WorkItem>(job.item)?.holder;
+    const person = !!held && !held.actor.bot && (held.until === undefined || Date.parse(held.until) > Date.parse(ctx.at));
+    if (jobs[refKey(job.item)]) unclaimed.push(`${job.item.id} is not started here: ${person ? `held by ${held!.actor.name}` : "it waits for its claim"}`);
+    return false;
+  };
   let running = 0;
   // A hand-over owed waits while its switch is paused (Pause, Stop, start-up). At level 4 that is the merge queue's: the hand-over
   // gives the change to the queue, which pushes the main branch. Below level 4 Scope Soup merges nothing and the merge queue's
@@ -894,7 +919,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // that holds no claim (rebuilt from the log) claims the Item first; when another machine's Scope Soup holds it, that machine goes on
     // with it, and the work here is merged into its branch and pushed, never forced, before the job goes (`goesOnElsewhere`).
     if (job.unpushed && item && !over && !sessionIdOf(job) && pushDue(ctx, job)) {
-      if (!(await holdFor(ctx, job))) continue;
+      if (!(await claimHere(job))) continue;
       if (!(await saveWork(ctx, job, `Work on ${item.ref.id} so far, kept while it waits for a person`)) && parkedOf(job)) {
         await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
       }
@@ -904,6 +929,20 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       const session = store.get<Session>({ host: "scopesoup", kind: "session", id: ownSession });
       if (session && !OVER.includes(session.status) && !session.finishedAt) {
         running++;
+        continue;
+      }
+      // This machine's claim ran out while the session ran (its clock jumped, no tick renewed it): it claims the Item again before it
+      // takes the result, and the claim reads the host (#290). Another machine that took the Item meanwhile goes on with it, and the job
+      // here goes without acting (`goesOnElsewhere`); one that took it and asks a person about it now makes it out of date (`othersAsk`).
+      // So two machines never act on one input. Work only here is pushed as the job goes (`dropForOther`).
+      // A claim that could not be written (the remote down or moving) leaves the result to be taken as before: only a machine known to
+      // hold the Item, or to ask about it, keeps it from being taken here.
+      const lapsed = !!item && !over && claimLapsed(ctx, job);
+      if (lapsed) await holdFor(ctx, job);
+      if (!jobs[key]) continue;
+      const elsewhere = lapsed ? othersAsk(ctx, store.get<WorkItem>(job.item) ?? item!) : undefined;
+      if (elsewhere) {
+        await dropOutOfDate(ctx, job, elsewhere);
         continue;
       }
       // Before the job moves on (and frees its clone): the remote's main moved only fast-forward, whoever pushed.
@@ -926,7 +965,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     const settled = phaseOf(job);
     // The rewrite's wait held no claim (#271): this machine claims the Item before it acts on the settle, or another machine goes on.
     if (settled.at === "triage" && settled.why === "settled" && settled.run.is === "waiting") {
-      if (!(await holdFor(ctx, job))) continue;
+      if (!(await claimHere(job))) continue;
       await afterRewrite(ctx, job);
     }
     // Below level 2 nothing is built, so nothing is handed over either: the hand-over waits for the level to come back.
@@ -951,7 +990,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         }
       }
       // An answer to a failed hand-over came from a wait that held no claim (#271): the Item is claimed before the hand-over again.
-      if (await holdFor(ctx, job)) await retryHandOver(ctx, job, item);
+      if (await claimHere(job)) await retryHandOver(ctx, job, item);
       continue;
     }
     // A duplicate question parked here about a pair a person settled on the other Item is withdrawn (decision 119).
@@ -982,7 +1021,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         // counts (#268).
         const ownWork = !handOverStuck || (job.base !== undefined ? head !== job.base && (await runner.contains(job.branch, head, job.base)) !== true : head === job.reviewedHead);
         // A failed hand-over's wait held no claim (#271): the Item is claimed before the merge is written and the Item closed.
-        if (ownWork && (await runner.contains(job.branch, head, tip)) === true && (!handOverStuck || (await holdFor(ctx, job)))) {
+        if (ownWork && (await runner.contains(job.branch, head, tip)) === true && (!handOverStuck || (await claimHere(job)))) {
           markMerged(job, head);
           ctx.commit("orchestrator.merged", `${job.branch} is on ${config.mainBranch} of ${config.remote} as ${head.slice(0, 7)}: a person merged it.`, key, { sha: head, main: tip, by: "person" });
           await ctx.act("write the merge to the item's log", key, () => ctx.deps.actions.appendLog(job.item, "merged", { sha: head, target: config.mainBranch }));
@@ -1002,7 +1041,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // Questions or a rewrite that could not be posted for a reason that can change are posted again, without waiting for a person.
     if (repost && !sessionIdOf(job) && !over && parkedOf(job)?.retry === "post") {
       // No machine posts questions for an Item it does not hold (#271): a claim that ran out while the post failed is taken again.
-      if (await holdFor(ctx, job)) await retryPost(ctx, job);
+      if (await claimHere(job)) await retryPost(ctx, job);
       continue;
     }
     const finished = ["merged", "queued", "with-person"].includes(phaseOf(job).at);
@@ -1082,7 +1121,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // A closed Item's branch on this machine, with no job here (another machine went on with it and closed it), and its pushed one.
   await clearClosedBranches(ctx, items);
 
-  const reasons: string[] = [];
+  const reasons: string[] = [...unclaimed];
   let queuedCount = 0;
   // Entries waiting for a clone of the pool (a running session or a person frees one): not work to stay awake for.
   let heldForClone = 0;
