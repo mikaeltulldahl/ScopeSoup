@@ -504,6 +504,9 @@ export function createQueueDriver(deps: QueueDriverDeps): QueueDriver {
     if (!tested && !known) return answer(false, main);
     if ((await git(["merge-base", "--is-ancestor", effect.expect, effect.to], repo)).code !== 0) return answer(false, main);
     if (deps.stopped()) return "stop";
+    // A change that left meanwhile ended the batch or dropped this fast-forward: push nothing.
+    const latest = load().state.batches.at(-1);
+    if (latest?.id !== effect.batch || latest.merge?.to !== effect.to) return answer(false, main);
     const pushed = await git(["push", "--quiet", config.remote, `${effect.to}:refs/heads/${config.mainBranch}`], repo);
     if (pushed.code === 0) {
       sink.note("orchestrator.queue_pushed", `Batch ${effect.batch}: the first ${effect.prefix} of its chain are on ${config.mainBranch} as ${effect.to.slice(0, 7)}; the check passed on that commit.`, { batch: effect.batch, sha: effect.to });

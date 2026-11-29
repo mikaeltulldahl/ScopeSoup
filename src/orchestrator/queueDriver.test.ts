@@ -262,6 +262,23 @@ test("Stop during a running check cuts it off: nothing is pushed, and the batch 
   assert.deepEqual(merged(w), ["1"]);
 });
 
+test("a change that leaves while the queue is stopped before its push is not pushed after Start merge queue (#301)", async () => {
+  // Stop is pressed once the check passed, before the push.
+  let stop = true;
+  const switches: Switches = { paused: false, get stopped() { return stop && checks(w).length > 0; } };
+  const w = world({ switches });
+  const before = git(w.remote, "rev-parse", "main");
+  await ready(w, "1", "f1.txt");
+  await w.driver.drain(w.sink);
+  assert.equal(checks(w).length, 1, w.notes.join("\n"));
+  assert.equal(git(w.remote, "rev-parse", "main"), before, "nothing was pushed");
+  w.driver.reconcile(new Set());
+  stop = false;
+  await w.driver.drain(w.sink);
+  assert.equal(git(w.remote, "rev-parse", "main"), before, "the change that left is not pushed");
+  assert.deepEqual(merged(w), []);
+});
+
 test("a queued change keeps the session as author and has Scope Soup as committer, with no personal email", async () => {
   const w = world({ ambient: { GIT_COMMITTER_NAME: "A Person", GIT_COMMITTER_EMAIL: "person@example.com" } });
   const session = "Scope Soup implement 1 (sonnet) <scopesoup@box.invalid>";

@@ -16,7 +16,11 @@ export function advance(ctx: Ctx): void {
       build(ctx);
       return;
     }
-    if (b.status === "building" || b.merge) return;
+    if (b.status === "building") return;
+    if (b.merge) {
+      if (mergeInPlace(ctx, b, b.merge.prefix)) return;
+      continue;
+    }
     if (ctx.s.paused) return; // a step may pause the queue itself
     if (!mainInPlace(ctx, b)) continue;
     if (b.good >= b.members.length) {
@@ -104,6 +108,14 @@ function membersInPlace(ctx: Ctx, b: QueueBatch): boolean {
   const gone = waiting.filter((m) => entryOf(ctx.s, m.change)?.sha !== m.head);
   if (gone.length === 0) return true;
   endBatch(ctx, b, `${names(gone.map((m) => m.change))} changed or left the queue`, stillReady(ctx, b));
+  return false;
+}
+
+/** The members a fast-forward asked for must still be ready at the revision in the chain. False when the batch ended. */
+function mergeInPlace(ctx: Ctx, b: QueueBatch, k: number): boolean {
+  const gone = b.members.slice(b.good, k).filter((m) => entryOf(ctx.s, m.change)?.sha !== m.head);
+  if (gone.length === 0) return true;
+  endBatch(ctx, b, `${names(gone.map((m) => m.change))} changed or left the queue before the fast-forward`, stillReady(ctx, b));
   return false;
 }
 

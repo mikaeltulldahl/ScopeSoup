@@ -253,6 +253,22 @@ describe("queue with CI on GitHub", { concurrency: 4 }, () => {
     assert.deepEqual(merged(w), ["1"]);
   });
 
+  test("a change that leaves while a green batch waits on Pause merge queue is not pushed when merging starts again (#301)", async () => {
+    const w = world();
+    const before = main(w);
+    await ready(w, "1", "one.txt");
+    await w.driver.drain(w.sink);
+    const pull = lastPull(w);
+    w.github.runs.set(pull.sha, [run(7, "test", "completed", "success")]);
+    w.switches.paused = true;
+    await w.driver.drain(w.sink);
+    w.driver.reconcile(new Set());
+    w.switches.paused = false;
+    await w.driver.drain(w.sink);
+    assert.equal(main(w), before, "the change that left is not pushed");
+    assert.deepEqual(merged(w), []);
+  });
+
   test("main moved meanwhile: the batch is rebuilt on the new main and checked again on a new pull request", async () => {
     const w = world();
     await ready(w, "1", "one.txt");
