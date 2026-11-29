@@ -4,7 +4,7 @@
 import { loadOwedBlocked, withOwedBlocked } from "../store/blockers.ts";
 import { buildBoard } from "../core/board.ts";
 import type { CardView } from "../core/views.ts";
-import type { RecordedAnswer, ScopeSoupEvent, Session, UsageSample, UsageWindowKind, WorkItem } from "../model/types.ts";
+import type { LogRecord, RecordedAnswer, ScopeSoupEvent, Session, UsageSample, UsageWindowKind, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
 import type { SessionRequest } from "../orchestrator/ports.ts";
@@ -173,6 +173,29 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   // A change the merge queue pushed is on main before the tick reads the queue's notice: until then it is busy, as the tick sees it.
   const busy = Object.values(jobs).filter((job) => isBusy(job, parkedOf(job)?.as !== "queued" && onMain(job.head)) && open.has(refKey(job.item))).map((job) => ({ key: refKey(job.item), paths: pathsOf(job), conflicts: (job.triage?.links ?? []).filter((l) => l.type === "conflictsWith").map((l) => l.item.replace(/^#/, "")) }));
   const claimant = `scopesoup@${world.machine}`;
+  // Items another machine's agent holds (#296), as their logs tell: the paths and `conflictsWith` links of the newest finished triage
+  // line. Until an implement or review session, a revision or a review follows that line, one counts only for an Item triaged after it.
+  const newestTriage = (log: readonly LogRecord[]): number => log.findLastIndex((line) => line.kind === "session" && line.fields.role === "triage" && typeof line.fields.ready === "boolean");
+  const elsewhere = items.filter((item) => open.has(refKey(item.ref)) && !jobs[refKey(item.ref)] && item.holder?.actor.bot === true && item.holder.actor.id !== claimant && (!item.holder.until || item.holder.until > at)).flatMap((item) => {
+    const log = item.log ?? [];
+    const t = newestTriage(log);
+    if (t < 0) return [];
+    const fields = log[t]!.fields;
+    const begun = log.slice(t + 1).some((line) => line.kind === "revision" || line.kind === "review" || (line.kind === "session" && (line.fields.role === "implement" || line.fields.role === "review")));
+    const words = Array.isArray(fields.links) ? fields.links.filter((each): each is string => typeof each === "string") : [];
+    return [{
+      key: refKey(item.ref), paths: Array.isArray(fields.paths) ? fields.paths.filter((p): p is string => typeof p === "string") : [],
+      conflicts: words.filter((each) => each.startsWith("conflictsWith ")).map((each) => each.slice("conflictsWith ".length).split(": ")[0]!.replace(/^#/, "")),
+      ...(begun ? {} : { triagedAt: log[t]!.at }),
+    }];
+  });
+  const busyFor = (item: WorkItem): { key: string; paths: string[]; conflicts: string[] }[] => {
+    const log = item.log ?? [];
+    const t = newestTriage(log);
+    const mine = t < 0 ? undefined : Date.parse(log[t]!.at);
+    const counted = elsewhere.filter((each) => each.triagedAt === undefined || mine === undefined || Date.parse(each.triagedAt) < mine || (Date.parse(each.triagedAt) === mine && each.key < refKey(item.ref)));
+    return [...busy, ...counted].filter((each) => each.key !== refKey(item.ref));
+  };
   const itemObs: ItemObs[] = [];
   for (const item of items) {
     const key = refKey(item.ref);
@@ -184,10 +207,10 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const settlingRole = ended && mine.length === 0 ? (world.store.get<Session>({ host: "scopesoup", kind: "session", id: ended })?.role as Role | undefined) : undefined;
     const w = waitsFor({
       item, job, live: mine.map((each) => each.role), settling: !!ended && mine.length === 0, ...(settlingRole ? { settlingRole } : {}), open, switches, level: world.configNow.level, usageReserve, now: at,
-      workCapped: waiting >= caps.work, paceHolds: live.length === 0 && kickBlocked, liveCount: live.length, slots: world.configNow.settings.maxParallelSessions.value, busy: busy.filter((each) => each.key !== key), claimant,
+      workCapped: waiting >= caps.work, paceHolds: live.length === 0 && kickBlocked, liveCount: live.length, slots: world.configNow.settings.maxParallelSessions.value, busy: busyFor(item), claimant,
     });
     const blockers = [...new Set(item.blockedBy.map(refKey))].filter((each) => open.has(each));
-    const others = busy.filter((each) => each.key !== key);
+    const others = busyFor(item);
     const paths = job?.triage?.paths ?? [];
     const conflicts = (job?.triage?.links ?? []).filter((l) => l.type === "conflictsWith").map((l) => l.item.replace(/^#/, ""));
     const holder = item.holder;

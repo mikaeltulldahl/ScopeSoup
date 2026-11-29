@@ -8,7 +8,7 @@ import type { Job } from "../orchestrator/jobs.ts";
 import { loadJobs, jobQuestions, resumesStep, parkedOf, stepAt, askOf, answeredOf, pushNotice } from "../orchestrator/jobs.ts";
 import { phaseOf, pickOf } from "../orchestrator/phase.ts";
 import { readOwedPushes } from "../orchestrator/owedPushes.ts";
-import { busyItems, sameFilesWait } from "../orchestrator/candidates.ts";
+import { busyElsewhere, busyItems, sameFilesWait } from "../orchestrator/candidates.ts";
 import { markedParts, partLinked } from "../orchestrator/restructure.ts";
 import { readQueueHealth } from "../orchestrator/queueHealth.ts";
 import { openProposedRewrites } from "../orchestrator/aboutOthers.ts";
@@ -90,10 +90,11 @@ export function loadSnapshot(store: Store, now: string): Snapshot {
       const jobs = loadJobs(store);
       // A closed Item's job is busy no more, though the tick drops it only later.
       const closed = (ref: Ref): boolean => ["done", "abandoned"].includes(store.get<WorkItem>(ref)?.state ?? "");
-      const busy = busyItems(jobs).filter((each) => !closed(each.item));
+      // And the Items another machine's agent holds (#296).
+      const busy = [...busyItems(jobs).filter((each) => !closed(each.item)), ...busyElsewhere(store.list<WorkItem>("work"), jobs, now)];
       const answers = knownAnswers(store);
       const sameFiles = Object.values(jobs).flatMap((job) => {
-        const wait = sameFilesWait(job, busy, answers);
+        const wait = sameFilesWait(job, busy, answers, store.get<WorkItem>(job.item)?.log);
         return wait ? [{ subject: job.item, waitsFor: wait.waitsFor, ...(wait.mayConflict.length > 0 ? { mayConflict: wait.mayConflict } : {}) }] : [];
       });
       return sameFiles.length > 0 ? { sameFiles } : {};

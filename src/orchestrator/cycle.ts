@@ -1308,6 +1308,9 @@ async function writeSession(ctx: Context, job: Job, session: Session, record: Se
   // The triage's links, for the next sessions' `{{history}}` (decision 112).
   const links = triage && Array.isArray(output.links) ? linkWords(output.links) : [];
   if (links.length > 0) fields.links = links;
+  // The paths it named, so another machine's same-files wait reads them while this machine holds the Item (#296).
+  const paths = triage && Array.isArray(output.paths) ? output.paths.filter((path): path is string => typeof path === "string" && path.trim() !== "").slice(0, 50).map((path) => clipText(path, 300)) : [];
+  if (paths.length > 0) fields.paths = paths;
   if (after && stepOf(phaseOf(after)) !== null) fields.next = stepAt(after);
   if (output.size === "small" || output.size === "medium" || output.size === "large") fields.size = output.size;
   // A person's restart before it holds until a session line follows it (#277): a failure that can pass is tried once more at once; one

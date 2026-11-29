@@ -1173,7 +1173,7 @@ test("a session line carries the session's id and its cost, rounded to a hundred
   w.runner.end("1", "succeeded", TRIAGE_OK, { costUsd: 0.123456 });
   await w.run();
   assert.equal(w.lines.length, 1);
-  assert.match(w.lines[0]!, /^1 session \{"role":"triage",.*"summary":"Ready, small\.",.*"sessionId":"s1","costUsd":0\.1235,"ready":true,"next":"implement"/);
+  assert.match(w.lines[0]!, /^1 session \{"role":"triage",.*"summary":"Ready, small\.",.*"sessionId":"s1","costUsd":0\.1235,"ready":true,"paths":\["src\/a\.ts"\],"next":"implement"/);
 });
 
 test("triage that finds three decisions keeps all three, writes one question each and says three wait", async () => {
