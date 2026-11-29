@@ -76,3 +76,12 @@ it("seed 82: a push that fails is said ahead of the pause before the next step (
 it("seed 135: a job dropped for another machine earlier in the tick holds back no Item for the same files (#293)", async () => {
   await holds150([135], ["A6"]);
 });
+
+// A person closed an Item on another board while its change was in a batch the queue was checking here: the drain went on and pushed it
+// after a reopen, and the Item's next change merged again (E5, #299). Then an answer on this board to another machine's park released
+// the job here, parked on its own question, which stayed open (A3). And an Item closed and reopened elsewhere while this machine's job
+// waited on a question, read by a fetch: the next tick settles it (A3 was too narrow). Seeds 342, 314 and 326.
+it("seeds 342, 314 and 326: a change that left leaves the queue's batch, an answer to another park keeps the job, a reopen read by a fetch (#299)", async () => {
+  await holds150([342], ["E5"]);
+  await holds150([314, 326], ["A3"]);
+});

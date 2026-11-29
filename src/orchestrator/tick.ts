@@ -1056,7 +1056,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       // did not merge, tries once to push what is only here (#271); if that fails the job closes all the same, its branch stays here and
       // owes the push (`orchestrator.owed_pushes`), which `retryOwedPushes` tries again.
       const keepsBranch = !item || stepAt(job) === "triage";
-      const doneByHand = item?.state === "done" && !finished;
+      // A change still in the merge queue leaves it with the close (`driveQueue`, #299): it is not merged, so it counts as done by hand.
+      const doneByHand = item?.state === "done" && (!finished || phaseOf(job).at === "queued");
       const failed = ctx.deps.actions.claims && (keepsBranch || doneByHand) && (job.unpushed || (await hasLocalWork(ctx, job))) ? await pushWork(ctx, job, `Work on ${job.item.id} so far, kept when it was closed`) : null;
       delete jobs[key];
       forgetPush(ctx, key);

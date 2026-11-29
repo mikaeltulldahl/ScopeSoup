@@ -241,6 +241,11 @@ export const RULES: Rule[] = [
           if (given.length > 0 && (!isTick(o) || given.some((answer) => !read.includes(answer)))) return null;
           // Closed on another machine, which ends its questions: this machine's job closes once it reads the close.
           if (o.machine && (i.host.state === "done" || i.host.state === "abandoned")) return null;
+          // Closed and reopened since the park, read by a fetch here (#299): the close ended its questions, and the next tick that starts
+          // with the close read settles the job, as for an answer given elsewhere.
+          const parkedAt = Date.parse(parkedOf(i.job)?.at ?? "");
+          const closes = (w: ItemObs["item"] | undefined): number => (w?.log ?? []).filter((line) => line.kind === "edited" && (line.fields.state === "done" || line.fields.state === "abandoned") && Date.parse(line.at) >= parkedAt).length;
+          if (o.machine && closes(i.item) > 0 && (!isTick(o) || closes(i.item) > closes(before))) return null;
           return `${i.id} is parked on ${i.w.n} question(s), none of them open on the host`;
         }
         return null;
