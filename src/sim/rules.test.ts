@@ -390,6 +390,11 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("F1", blocked, closed), null);
     assert.match(fires("F1", blocked, closed, obs({ action: tick, items: [item("A-1", { kind: "not-started" })] })) ?? "", /no event about it/);
     assert.equal(fires("F1", blocked, closed, obs({ action: tick, events: [event(key("A-1"))], items: [item("A-1", { kind: "not-started" })] })), null);
+    // A wait a sync read between two ticks, whose blocker a person closed before the next tick: that tick finds the Item as it last saw it
+    // (#304, seed 387).
+    const free = obs({ action: tick, items: [item("A-1", { kind: "not-started" })] });
+    const read = obs({ action: { kind: "edit", item: "A-9", v: 1 }, requests: [{ step: 1, path: "/api/item/edit", body: {}, status: 200, response: {}, item: "A-9" }], events: [event(key("A-1"), "sync", "work.updated")], items: [item("A-1", { kind: "blocker", on: [key("A-9")] })] });
+    assert.equal(fires("F1", free, read, closed, obs({ action: tick, items: [item("A-1", { kind: "not-started" })] })), null);
     // A lost store takes the jobs with it, and no event can say that.
     assert.equal(fires("F1", obs({ action: tick, items: [item("A-1", SLOT)] }), obs({ action: { kind: "lose-store" } }), obs({ action: { kind: "release", item: "A-1" }, requests: [{ step: 1, path: "/api/item/release", body: {}, status: 200, response: {}, item: "A-1" }], items: [item("A-1", { kind: "not-started" })] })), null);
     assert.match(fires("F1", obs({ action: tick, items: [item("A-1", SLOT)] }), obs({ action: tick, items: [item("A-1", { kind: "person", why: "escalated" })] })) ?? "", /no event about it/);

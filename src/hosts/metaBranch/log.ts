@@ -416,9 +416,11 @@ export function foldLog(log: ParsedLog): LogPicture {
           break;
         }
         // Written by the closing machine while the Item is closed (a park that read the Item before the close): it asks nothing, also
-        // after a reopen, unless a reopen folds in its own instant (`whileClosed`). Another machine's question is ended only by a close of
-        // its own instant (`closes`).
-        if (closedBy && sameWriter(by, closedBy.by) && askedWhileClosed(entry.line)) whileClosed.push({ question: line, line: entry.line });
+        // after a reopen, unless a reopen folds in its own instant (`whileClosed`). So does another machine's question after the close in
+        // the file with no reopen between them: the close was in the log it was appended to, or written at once with it, so its park read
+        // the Item before the close too (#304). Another machine's question before the close in the file that folds after it only by its
+        // clock is ended by `closeLine`, or by a close of its own instant (`closes`).
+        if (closedBy && (sameWriter(by, closedBy.by) || entry.line > closedBy.entry.line) && askedWhileClosed(entry.line)) whileClosed.push({ question: line, line: entry.line });
         picture.openQuestions.push(line);
         break;
       }

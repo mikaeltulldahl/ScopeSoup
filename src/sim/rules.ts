@@ -864,11 +864,14 @@ export const RULES: Rule[] = [
       // what the rebuilt store shows (J-rules check the rebuild).
       if (o.action.kind === "lose-store") {
         memo.last = {};
+        memo.ticked = {};
         memo.subjects = {};
         return null;
       }
       if (!isTick(o) && o.requests.length === 0) return null;
       const last = ((memo.last ??= {}) as Record<string, string>);
+      // What each Item was at the last tick.
+      const ticked = ((memo.ticked ??= {}) as Record<string, string>);
       const state = (i: ItemObs): string => `${wText(i.w)}|${i.job ? stepAt(i.job) : "none"}`;
       let found: string | null = null;
       for (const i of o.items) {
@@ -879,6 +882,11 @@ export const RULES: Rule[] = [
         // so: the comparison waits for that tick (#255), unless something was said about the Item already.
         if (!isTick(o) && was !== undefined && was !== now && (w0!.startsWith("blocker(") || now.startsWith("blocker(")) && !subjects[i.key]) continue;
         last[i.key] = now;
+        // A wait for a blocker that began and ended between two ticks (a sync read it, a person closed the blocker) is no change to the
+        // tick, which finds the Item as it last saw it, and says nothing (#304).
+        const sawBefore = ticked[i.key];
+        if (isTick(o)) ticked[i.key] = now;
+        if (isTick(o) && w0!.startsWith("blocker(") && sawBefore === now) continue;
         if (found || was === undefined || was === now) continue;
         // Changes that follow from the world alone (the clock, a switch, usage, a slot) are said once on the status line.
         if (w0!.startsWith(`start(`) && now.startsWith("start(") && w0!.split(",")[0] === now.split(",")[0]) continue;
@@ -977,6 +985,12 @@ export const RULES: Rule[] = [
         // A person's pick on another machine's board, carried out here at a fetch before the first tick (#290), counts as one made before
         // the restart: the first tick follows it, restart or not.
         if (o.action.kind === "sync") {
+          // An Item that another board closed, reopened, held or released, read at such a fetch, is not compared: that is not the
+          // restart's (#304).
+          for (const i of o.items) {
+            const was = prevOf(prev, i.key)?.item;
+            if (was && (was.state !== i.item.state || (was.holder?.actor.id ?? "") !== (i.item.holder?.actor.id ?? ""))) delete before[i.key];
+          }
           (memo.dropped as string[]).push(...o.items.filter((i) => pickedFor(i.job, "todo") !== undefined).map((i) => i.key));
           Object.assign(memo.picked as Record<string, string>, Object.fromEntries(o.items.filter((i) => i.job?.pick?.ending !== undefined).map((i) => [i.key, stepAt(i.job!)])));
         }
