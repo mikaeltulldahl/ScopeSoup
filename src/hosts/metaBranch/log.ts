@@ -262,11 +262,15 @@ export function foldLog(log: ParsedLog): LogPicture {
   // Who wrote the log's newest state line when it closed the Item, and that line's place in the file: a question of that machine folding
   // while it is closed asks nothing (a park that read the Item before the close). Only that machine's: its own lines keep their file
   // order, so its question after its close was written after it; another machine's question may fold after the close only because its
-  // clock is ahead. One exception: a reopen from another machine whose clock is behind, written after the close (later in the file) yet
-  // folding before it. The closing machine's questions written after that reopen in the file read it, so they ask; earlier ones do not.
+  // clock is ahead. One exception: a reopen from another machine, written after the close (later in the file), whose clock folds it before
+  // the close, or after the question (#290). The closing machine's questions written after that reopen in the file read it, so they ask;
+  // earlier ones do not.
   let closedBy: { by: LogActor; entry: LogEntry } | undefined;
+  // The place in the file of the last close folded so far: a question before it in the file was in the log the close was appended to,
+  // or written at once with it, so the close ends it wherever the clocks fold it (a closing machine whose clock is behind, #290).
+  let closeLine = -1;
   const reopens = log.entries.filter((entry) => entry.kind === "edited" && typeof entry.data.state === "string" && entry.data.state !== "done" && entry.data.state !== "abandoned");
-  const askedWhileClosed = (line: number): boolean => !!closedBy && !reopens.some((reopen) => reopen.line > closedBy!.entry.line && foldOrder(reopen, closedBy!.entry) < 0 && line > reopen.line);
+  const askedWhileClosed = (line: number): boolean => !!closedBy && !reopens.some((reopen) => reopen.line > closedBy!.entry.line && line > reopen.line);
   // That machine's questions that folded while the Item was closed, ended at the end of their instant if it is still closed then: a
   // reopen from another machine in the same instant folds by the machine's name, not when it was written, so it may fold after them.
   const whileClosed: { question: QuestionLine; line: number }[] = [];
@@ -396,6 +400,10 @@ export function foldLog(log: ParsedLog): LogPicture {
         // The same question of the same set written again (a write retried after it was taken): one question, open or answered.
         if (set && picture.openQuestions.some((open) => open.set === set && open.question === question && sameActor(open.by, by))) break;
         if (answered.has(answeredKey(line) ?? "")) break;
+        if (entry.line < closeLine) {
+          markAnswered(line);
+          break;
+        }
         const bySet = set ? setAnswers.findIndex((answer) => answer.set === set && (answer.toQuestion === undefined || answer.toQuestion === question)) : -1;
         if (bySet >= 0) {
           // One without `toQuestion` stands for the whole set: each of its questions that folds after it is answered too.
@@ -475,6 +483,7 @@ export function foldLog(log: ParsedLog): LogPicture {
           picture.openQuestions = [];
           closes.push({ at: Date.parse(at), by });
           closedBy = { by, entry };
+          closeLine = Math.max(closeLine, entry.line);
         } else if (typeof data.state === "string") closedBy = undefined;
         break;
       case "created":

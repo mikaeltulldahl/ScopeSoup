@@ -316,6 +316,29 @@ test("log: a question of another machine in the close's second is ended, whereve
   assert.equal(fold(jsonl(close, question({ who: "kim", machine: "laptop-0" }))).openQuestions.length, 0);
 });
 
+test("log: a close ends a question before it in the file that the clocks fold after it, also after a reopen (#290)", () => {
+  const soup = { who: "scopesoup", machine: "laptop-a", agent: true };
+  // laptop-a parks at 10:31; laptop-b, whose clock is behind, read the park and closes the Item at 10:30 by its clock; laptop-a reopens.
+  const lines = [
+    { at: "2026-11-18T10:31:00Z", by: soup, kind: "question", question: "Part 40?", set: "1@2026-11-18T10:31:00.000Z" },
+    { at: "2026-11-18T10:30:23Z", by: sam, kind: "edited", changed: ["state"], state: "abandoned" },
+    { at: "2026-11-18T10:31:01Z", by: robin, kind: "edited", changed: ["state"], state: "todo" },
+  ];
+  assert.equal(fold(jsonl(...lines)).openQuestions.length, 0);
+  // Appended after the close (written without reading it, the clocks as before): still open after the reopen, as before.
+  assert.equal(fold(jsonl(lines[1]!, lines[0]!, lines[2]!)).openQuestions.length, 1);
+});
+
+test("log: a question the closing machine wrote after another machine's reopen asks, though its clock folds it before the reopen (#290)", () => {
+  const soup = { who: "scopesoup", machine: "laptop-b", agent: true };
+  const picture = fold(jsonl(
+    { at: "2026-11-18T09:58:40Z", by: sam, kind: "edited", changed: ["state"], state: "abandoned" },
+    { at: "2026-11-18T10:00:30Z", by: robin, kind: "edited", changed: ["state"], state: "todo" },
+    { at: "2026-11-18T09:59:35Z", by: soup, kind: "question", question: "Part 70?", set: "1@2026-11-18T09:59:35.000Z" },
+  ));
+  assert.deepEqual(picture.openQuestions.map((line) => line.question), ["Part 70?"]);
+});
+
 test("log: a question that folds while the Item is closed is ended, until a reopen (#270)", () => {
   const soup = { who: "scopesoup", machine: "laptop-a", agent: true };
   const t = "2026-11-18T10:00:00Z";

@@ -952,6 +952,12 @@ export const RULES: Rule[] = [
       // Only what follows from the restart itself is compared: another step in between ends the comparison.
       if (!isTick(o)) {
         if (o.action.kind !== "sync" && o.action.kind !== "clock") delete memo.before;
+        // A person's pick on another machine's board, carried out here at a fetch before the first tick (#290), counts as one made before
+        // the restart: the first tick follows it, restart or not.
+        if (o.action.kind === "sync") {
+          (memo.dropped as string[]).push(...o.items.filter((i) => pickedFor(i.job, "todo") !== undefined).map((i) => i.key));
+          Object.assign(memo.picked as Record<string, string>, Object.fromEntries(o.items.filter((i) => i.job?.pick?.ending !== undefined).map((i) => [i.key, stepAt(i.job!)])));
+        }
         return null;
       }
       delete memo.before;

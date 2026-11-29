@@ -5,8 +5,8 @@
 //
 // Seeds 1 to 3 with 60 random steps by default. With SCOPESOUP_LONG=1 (`pnpm test:long`): seeds 1 to 40 with 400 steps, where triages
 // age and days pass on the shared clock (#264), and then seeds 1 to 60 with 150 steps and the default settings, which reach cases the
-// long settings miss (#282); seeds 61 to 120 with 150 steps are played by multiWide.property.test.ts, in parallel with this file
-// (#284). The same seeds each time. SCOPESOUP_SIM_SEED=17 plays that seed alone (with the long settings under SCOPESOUP_LONG=1),
+// long settings miss (#282); seeds 61 to 240 with 150 steps are played by multiWide.property.test.ts, in parallel with this file
+// (#284, #290). The same seeds each time. SCOPESOUP_SIM_SEED=17 plays that seed alone (with the long settings under SCOPESOUP_LONG=1),
 // SCOPESOUP_SIM_STEPS=150 with that many steps; SCOPESOUP_SIM_TRACE=1 prints every step.
 
 import assert from "node:assert/strict";
