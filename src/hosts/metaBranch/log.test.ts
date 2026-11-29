@@ -325,8 +325,11 @@ test("log: a close ends a question before it in the file that the clocks fold af
     { at: "2026-11-18T10:31:01Z", by: robin, kind: "edited", changed: ["state"], state: "todo" },
   ];
   assert.equal(fold(jsonl(...lines)).openQuestions.length, 0);
-  // Appended after the close (written without reading it, the clocks as before): still open after the reopen, as before.
-  assert.equal(fold(jsonl(lines[1]!, lines[0]!, lines[2]!)).openQuestions.length, 1);
+  // Appended after the close (its park read the Item before the close, the clocks as before): ended too, so not open after the reopen
+  // (#304, seed 436: no job waited on it any more).
+  assert.equal(fold(jsonl(lines[1]!, lines[0]!, lines[2]!)).openQuestions.length, 0);
+  // A reopen between the close and the question in the file: the park read the reopen, and its question asks.
+  assert.equal(fold(jsonl(lines[1]!, { ...lines[2]!, at: "2026-11-18T10:30:50Z" }, lines[0]!)).openQuestions.length, 1);
 });
 
 test("log: a question the closing machine wrote after another machine's reopen asks, though its clock folds it before the reopen (#290)", () => {
@@ -368,9 +371,9 @@ test("log: the closing machine's own question after its close is still ended, in
   const soup = { who: "scopesoup", machine: "laptop-a", agent: true };
   const close = { at: "2026-11-18T10:00:00Z", by: robin, kind: "edited", changed: ["state"], state: "done" };
   assert.equal(fold(jsonl(close, { at: "2026-11-18T10:00:13Z", by: soup, kind: "question", question: "Late park?" })).openQuestions.length, 0);
-  // Another machine's question in a later second is not the close's to end: only one of its own second is (the file's order across
-  // machines is not trusted, and neither is their clocks' order).
-  assert.equal(fold(jsonl(close, { at: "2026-11-18T10:00:13Z", by: sam, kind: "question", question: "Other machine?" })).openQuestions.length, 1);
+  // Another machine's question after the close in the file, with no reopen between them, ends too: its park read the Item before the
+  // close (#304). One before the close in the file is ended by the close wherever the clocks fold it (#290).
+  assert.equal(fold(jsonl(close, { at: "2026-11-18T10:00:13Z", by: sam, kind: "question", question: "Other machine?" })).openQuestions.length, 0);
 });
 
 test("log: a reopen from another machine in the instant of the closing machine's next question keeps it open (#271)", () => {

@@ -6,12 +6,19 @@
 import { refKey } from "../model/types.ts";
 import type { Context } from "./context.ts";
 import type { Job } from "./jobs.ts";
-import { oweClose } from "./jobs.ts";
+import { oweClose, pushNotice } from "./jobs.ts";
 
 /** Releases Scope Soup's claim, then closes the merged item on its host, once, with a comment naming the commit and the batch. */
 export async function closeMerged(ctx: Context, job: Job, sha: string, batch?: number): Promise<void> {
   const { actions } = ctx.deps;
   const key = refKey(job.item);
+  // Its head is on main: a push that was owed for it (it failed, and a person merged the branch by hand) is owed no more (#304).
+  if (job.unpushed) {
+    const told = pushNotice(job, ctx.at) !== undefined;
+    delete job.unpushed;
+    ctx.forget("orchestrator.push_stuck", key);
+    ctx.commit("orchestrator.pushed", `${job.item.id} merged on ${ctx.config.mainBranch} as ${sha.slice(0, 7)}: its work is on main, so no push of ${job.branch} is owed.${told ? " The push failure the board showed is over." : ""}`, key, { sha });
+  }
   if (actions.claims) await ctx.act("release the claim", key, () => actions.release(job.item, `merged on ${ctx.config.mainBranch} as ${sha.slice(0, 7)}`));
   if (!actions.closeMerged) return;
   let result: Awaited<ReturnType<NonNullable<typeof actions.closeMerged>>> | undefined;
