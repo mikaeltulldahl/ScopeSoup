@@ -364,19 +364,22 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | unde
 
 /**
  * A parked job goes while its park's questions still read open on the host (#290): its Item was moved to Backlog on another machine
- * whose board did not know the park (it was posted after the move). The questions are ended in the log with an answer line of Scope
- * Soup's own naming each, as the move on that board answers the questions it knows, so none stays open for a job that is gone. A write that fails is said; the job goes all the same. The number ended.
+ * whose board did not know the park (it was posted after the move). This machine's questions of that park are ended in the log with an
+ * answer line of Scope Soup's own naming each, as the move on that board answers the questions it knows, so none stays open for a job
+ * that is gone. The number ended, or `failed` when a write failed (said in an event): the job stays, and the next tick tries again.
  */
-export async function endOpenQuestions(ctx: Context, job: Job, item: WorkItem | null, why: string): Promise<number> {
+export async function endOpenQuestions(ctx: Context, job: Job, item: WorkItem | null, why: string): Promise<number | "failed"> {
   if (!item || !parkedOf(job)) return 0;
   const set = parkSet(job);
-  const open = (item.openQuestions ?? []).filter((question) => !question.proposal && question.set === set && question.by.machine !== undefined);
+  const claimant = ctx.deps.actions.claimant;
+  const own = (by: { who: string; machine?: string }): boolean => by.machine !== undefined && (claimant === undefined || `${by.who}@${by.machine}` === claimant);
+  const open = (item.openQuestions ?? []).filter((question) => !question.proposal && question.set === set && own(question.by));
   if (open.length === 0) return 0;
   try {
     for (const asked of open) await ctx.deps.actions.appendLog(job.item, "answer", { answer: why, to: asked.at, toBy: asked.by, toQuestion: asked.question, toSet: set });
   } catch (error) {
-    ctx.say("orchestrator.host_write_failed", `${why}, but the end of its question could not be written to the item's log: ${errorText(error)}`, refKey(job.item), thrownData(error));
-    return 0;
+    ctx.say("orchestrator.host_write_failed", `${why}, but the end of its question could not be written to the item's log, so its job here stays until it is: ${errorText(error)}`, refKey(job.item), thrownData(error));
+    return "failed";
   }
   return open.length;
 }

@@ -264,6 +264,9 @@ export const RULES: Rule[] = [
         // A triage whose Item's text changed under it is stopped and started again (decision 6).
         if (w.kind === "session" && w.role === "triage" && s.role === "triage") return null;
         if (w.kind === "start" && w.cause === "timer") return null;
+        // Multiplayer: closed as this store read it, and reopened on another machine; a write of this tick (a claim let go) read the
+        // reopen from the remote, and the Item, open again, is triaged in the same tick (#290).
+        if (w.kind === "nothing" && o.machine && s.role === "triage" && before.item.state !== "todo" && o.items.find((each) => each.key === s.item)?.item.state === "todo") return null;
         // The pace line rises with the clock: another machine's clock step since this one's last step may have let it start (decision 133).
         if (w.kind === "start" && w.cause === "pace") return null;
         // Another machine's claim as this store last read it: the start's claim reads the host, and won when that claim was let go
@@ -972,7 +975,10 @@ export const RULES: Rule[] = [
         // Or the restarts in a row reached the attempts' limit, and a person is asked (a crash at every start must end).
         // Or its claim ran out while Scope Soup was down and another machine took the Item (M3 allows it): the first tick finds the claim
         // lost and parks the job for a person (`renewClaims`).
-        const asked = o.events.some((e) => (e.kind === "orchestrator.about_other_written" || e.kind === "orchestrator.restart_limit" || (e.kind === "orchestrator.claim_lost" && i.w.kind === "person" && i.w.why === "escalated" && lapsedTo(i, o.machine))) && e.subject === i.key);
+        // Or so, and the first tick claims again before it takes the ended session's result: that machine goes on, and the job here is
+        // dropped (`goesOnElsewhere`, #290).
+        const asked = o.events.some((e) => (e.kind === "orchestrator.about_other_written" || e.kind === "orchestrator.restart_limit" || (e.kind === "orchestrator.claim_lost" && i.w.kind === "person" && i.w.why === "escalated" && lapsedTo(i, o.machine))
+          || (e.kind === "orchestrator.job_dropped" && (e.data as { holder?: unknown }).holder !== undefined && i.w.kind === "not-started" && lapsedTo(i, o.machine))) && e.subject === i.key);
         if (asked) return null;
         // A person on another machine's board answered what it waited for (#248): the first tick settles it from the log.
         if (w.kind === "person" && answersElsewhere(i.item, o.machine, prevOf(prev, i.key)?.job).length > 0) return null;

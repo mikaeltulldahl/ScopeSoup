@@ -508,6 +508,7 @@ async function dropAsked(ctx: Context, jobs: Jobs, key: string, job: Job, item: 
   }
   // Moved to Backlog on a board that did not know the park (posted after the move): its questions end, as that move ends them (#290).
   const ended = by === undefined ? await endOpenQuestions(ctx, job, item, `${item?.ref.id ?? key} was put back in Backlog`) : 0;
+  if (ended === "failed") return;
   delete jobs[key];
   forgetPush(ctx, key);
   ctx.commit("orchestrator.job_dropped", `${reason}${ended > 0 ? " Its open question is ended in the log." : ""}`, key, by !== undefined ? { by } : { backlog: true });
@@ -836,7 +837,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   const unclaimed: string[] = [];
   const claimHere = async (job: Job): Promise<boolean> => {
     if (await holdFor(ctx, job)) return true;
-    if (jobs[refKey(job.item)]) unclaimed.push(`${job.item.id} is not started here: it waits for its claim`);
+    const held = store.get<WorkItem>(job.item)?.holder;
+    const person = !!held && !held.actor.bot && (held.until === undefined || Date.parse(held.until) > Date.parse(ctx.at));
+    if (jobs[refKey(job.item)]) unclaimed.push(`${job.item.id} is not started here: ${person ? `held by ${held!.actor.name}` : "it waits for its claim"}`);
     return false;
   };
   let running = 0;
@@ -932,9 +935,12 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       // takes the result, and the claim reads the host (#290). Another machine that took the Item meanwhile goes on with it, and the job
       // here goes without acting (`goesOnElsewhere`); one that took it and asks a person about it now makes it out of date (`othersAsk`).
       // So two machines never act on one input. Work only here is pushed as the job goes (`dropForOther`).
-      if (item && !over && claimLapsed(ctx, job) && !(await claimHere(job))) continue;
+      // A claim that could not be written (the remote down or moving) leaves the result to be taken as before: only a machine known to
+      // hold the Item, or to ask about it, keeps it from being taken here.
+      const lapsed = !!item && !over && claimLapsed(ctx, job);
+      if (lapsed) await holdFor(ctx, job);
       if (!jobs[key]) continue;
-      const elsewhere = item && !over ? othersAsk(ctx, store.get<WorkItem>(job.item) ?? item) : undefined;
+      const elsewhere = lapsed ? othersAsk(ctx, store.get<WorkItem>(job.item) ?? item!) : undefined;
       if (elsewhere) {
         await dropOutOfDate(ctx, job, elsewhere);
         continue;
