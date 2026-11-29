@@ -109,11 +109,11 @@ function planMove(judged: Judged, lanes: readonly LaneView[], key: string, lane:
     }
     // (Cards moved together are not compared: the others carried are in the way of what this one is above.)
     if (!together && index >= 0 && beforeKey(cards.filter((card) => card.key !== key), index) === before) return undefined;
-    return { label, change: { itemKey: key, state: currentState(page), seen: page.item.updatedAt, steps: [], text: `${label} → ${where}`, shown, place: true } };
+    return { label, change: { itemKey: key, state: currentState(page), seen: page.item.stamp, steps: [], text: `${label} → ${where}`, shown, place: true } };
   }
   const option = verdict.option;
   const text = toastText(label, option.key, effectNote(option.key, page, theme), theme);
-  return { label, change: { itemKey: key, state: option.key, seen: page.item.updatedAt, steps: option.steps, text: ordered ? `${text} · ${where}` : text, shown, place: ordered } };
+  return { label, change: { itemKey: key, state: option.key, seen: page.item.stamp, steps: option.steps, text: ordered ? `${text} · ${where}` : text, shown, place: ordered } };
 }
 
 /** Puts a move in the Undo wait, or says why the lane does not take it. */

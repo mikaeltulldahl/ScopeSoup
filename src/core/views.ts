@@ -483,6 +483,8 @@ export interface ItemPage {
     parent?: ItemLink | { ref: Ref; label: string };
     openChildren: number;
     updatedAt: string;
+    /** What a pick sends back as `seen`, to be refused if the Item changed since (`itemStamp`). */
+    stamp: string;
     url?: string;
     /** The link to `url` in words, naming the host: "Open on GitHub", "Open in Jira". */
     openWords?: string;

@@ -19,7 +19,7 @@ import { readResourceState, resourcesView } from "../orchestrator/resources.ts";
 import type { Self } from "../core/holdings.ts";
 import { knownPeople, peopleNames, PERSON_HEADER, readPersonHeader } from "./person.ts";
 import { buildItemList, parseListQuery } from "../core/item-list.ts";
-import { buildItemPage, busyWords } from "../core/item-page.ts";
+import { buildItemPage, busyWords, itemStamp } from "../core/item-page.ts";
 import { buildIndex } from "../core/snapshot.ts";
 import type { ShareState } from "../core/snapshot.ts";
 import { toStatusView } from "../core/status.ts";
@@ -874,12 +874,13 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /**
-   * Why a change a person picked is refused because the Item changed since their page read it: `seen` is the `updatedAt` the page
-   * showed (the State menu sends it after its Undo wait). Absent `seen` checks nothing (the item commands, the Edit form).
+   * Why a change a person picked is refused because the Item changed since their page read it: `seen` is the stamp the page showed
+   * (`itemStamp`: on the meta branch the count of the Item's log lines, #291; the State menu sends it after its Undo wait). Absent
+   * `seen` checks nothing (the item commands, the Edit form).
    */
   function changedSince(work: WorkItem, seen: unknown): string | undefined {
     if (seen === undefined) return undefined;
-    return typeof seen === "string" && Date.parse(seen) === Date.parse(work.updatedAt) ? undefined : `${work.ref.id} changed meanwhile: look again and pick again.`;
+    return seen === itemStamp(work) ? undefined : `${work.ref.id} changed meanwhile: look again and pick again.`;
   }
 
   /**
@@ -1022,8 +1023,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
 
   /**
    * A pick on the Item page's State menu (#154), after its Undo wait: `{ ref, seen, steps, blockedBy? }`. The steps (release, claim,
-   * the state edit, Blocked by, a move) run here in order, each through its own endpoint's code; `seen`, the `updatedAt` the page
-   * showed, is checked once before the first. One that is refused stops the rest, and the answer says which went through.
+   * the state edit, Blocked by, a move) run here in order, each through its own endpoint's code; `seen`, the stamp the page
+   * showed (`itemStamp`), is checked once before the first. One that is refused stops the rest, and the answer says which went through.
    */
   async function pickState(request: IncomingMessage, response: ServerResponse): Promise<void> {
     let body: Record<string, unknown>;
@@ -1044,7 +1045,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return each.kind === "move" && isMove(each.to);
     };
     if (typeof ref !== "string" || typeof seen !== "string" || !Array.isArray(steps) || steps.length === 0 || steps.length > 3 || !steps.every(valid) || blockedBy === null) {
-      return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "seen": "the updatedAt shown", "steps": [{ "kind": ... }], "blockedBy"?: ["A-1"] }.');
+      return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "seen": "the stamp shown", "steps": [{ "kind": ... }], "blockedBy"?: ["A-1"] }.');
     }
     const work = workByKey(ref);
     if (!work) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
@@ -1917,7 +1918,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     } catch (error) {
       return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
     }
-    // The State menu sends the `updatedAt` its page read: an Item changed since is refused rather than taken from under someone.
+    // The State menu sends the stamp its page read (`itemStamp`): an Item changed since is refused rather than taken from under someone.
     if (body.seen !== undefined && typeof body.id === "string") {
       const seenWork = workByKey(body.id);
       const changed = seenWork ? changedSince(seenWork, body.seen) : undefined;

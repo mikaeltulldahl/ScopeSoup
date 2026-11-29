@@ -449,6 +449,24 @@ describe("a pick for an Item whose work runs on another machine (decision 104)",
     assert.equal(pickedFor(loadJobs(storeB)[key], "todo"), "mira");
   });
 
+  test("a pick made before a line that machine wrote in the same second is refused there (#291)", async () => {
+    const line = (at: string, kind: string) => ({ at, by: { who: "scopesoup", agent: true, machine: "laptop-b" }, kind, fields: {} });
+    const read = { ...held, log: [line(T0, "session")] };
+    storeA.put(read, "sync", T0);
+    storeB.put(read, "sync", T0);
+    saveJobs(storeB, { [key]: job({ at: atStep("triage", { is: "running", session: "s1" }) }) });
+    const page = await pageA();
+    // laptop-b's triage parks in the same second: `updatedAt` is the same, the log has one more line.
+    storeB.put({ ...read, log: [...read.log, line(T0, "question")] }, "sync", T0);
+    saveJobs(storeB, { [key]: job({ at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage asked.", at: T0 } } }) });
+    assert.equal((await pickA({ ref: key, seen: page.item.stamp, steps: [{ kind: "move", to: "triage" }] })).status, 202);
+    assert.equal(await serverB.carryOutRequests(), 1);
+    assert.deepEqual([(await pageA()).remote?.request?.state, (await pageA()).remote?.request?.why], ["refused", "7 changed meanwhile: look again and pick again."]);
+    assert.equal(pickedFor(loadJobs(storeB)[key], "triage"), undefined, "the stale pick is not carried out");
+    storeA.put(held, "sync", T0);
+    storeB.put(held, "sync", T0);
+  });
+
   test("a pick that machine refuses is written back with why; one nobody answered in time lapses and is never carried out", async () => {
     saveJobs(storeB, { [key]: job({ head: "abc" }) });
     const asked = await pickA({ ref: key, seen: held.updatedAt, steps: [{ kind: "move", to: "merge-queue" }] });

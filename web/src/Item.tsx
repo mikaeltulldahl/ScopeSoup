@@ -600,7 +600,7 @@ function OverruleTriage({ page }: { page: ItemPage }) {
   const off = option.why !== undefined || waiting !== undefined;
   return (
     <div class="answer overrule">
-      <button type="button" disabled={off} title={option.why} onClick={() => queueChange({ itemKey: page.item.key, state: option.key, seen: page.item.updatedAt, steps: option.steps, text: implementToast(page.item.label) })}>
+      <button type="button" disabled={off} title={option.why} onClick={() => queueChange({ itemKey: page.item.key, state: option.key, seen: page.item.stamp, steps: option.steps, text: implementToast(page.item.label) })}>
         Implement anyway
       </button>{" "}
       <span class="muted">{option.why ?? "Overrules triage: the implementor starts now with triage's notes as they are."}</span>
@@ -1650,7 +1650,7 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
 /** Puts the pick of `option` in the Undo wait, with its toast in the theme's words. */
 function queuePick(page: ItemPage, option: StateOption, blockedBy?: string[]): void {
   const theme = words();
-  queueChange({ itemKey: page.item.key, state: option.key, seen: page.item.updatedAt, steps: option.steps, text: toastText(page.item.label, option.key, effectNote(option.key, page, theme), theme), ...(blockedBy ? { blockedBy } : {}) });
+  queueChange({ itemKey: page.item.key, state: option.key, seen: page.item.stamp, steps: option.steps, text: toastText(page.item.label, option.key, effectNote(option.key, page, theme), theme), ...(blockedBy ? { blockedBy } : {}) });
 }
 
 /**

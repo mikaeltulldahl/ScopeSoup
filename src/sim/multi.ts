@@ -7,6 +7,7 @@
 // the single-machine rules that apply to one machine of several; the rules across machines (`multiRules.ts`) after every step and,
 // after all machines sync and stop, at the end.
 
+import { itemStamp } from "../core/item-page.ts";
 import { readRequests } from "../hosts/metaBranch/requests.ts";
 import { serializeLogLine } from "../hosts/metaBranch/serialize.ts";
 import { refKey } from "../model/types.ts";
@@ -356,7 +357,7 @@ export class MultiWorld {
         if (!item) return;
         const r = random(step.v);
         const steps = r.pick([[{ kind: "move", to: "todo" }], [{ kind: "move", to: "triage" }], [{ kind: "state", state: "abandoned" }], [{ kind: "move", to: "todo" }, { kind: "lane", lane: "backlog" }]])!;
-        const got = await m.world.request("POST", "/api/item/pick", { ref: m.world.key(step.item), seen: item.updatedAt, steps }, step.item);
+        const got = await m.world.request("POST", "/api/item/pick", { ref: m.world.key(step.item), seen: itemStamp(item), steps }, step.item);
         if (got.status === 202) {
           const requested = (got.json as { requested?: { id: string; for: string } }).requested;
           if (requested) this.picks.push({ id: requested.id, for: requested.for, from: m.name, step: this.step, item: m.world.key(step.item) });

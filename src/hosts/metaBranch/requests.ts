@@ -7,7 +7,7 @@
 // and no file grows past a month of picks.
 //
 //   {"at":…,"by":{"who":"mira","machine":"laptop-a","agent":false},"kind":"pick","id":"<uuid>","item":"meta:work:A-2",
-//    "for":"laptop-b","seen":"<the Item's updatedAt the page showed>","steps":[{"kind":"move","to":"todo"}]}
+//    "for":"laptop-b","seen":"<the Item's stamp the page showed>","steps":[{"kind":"move","to":"todo"}]}
 //   {"at":…,"by":{"who":"scopesoup","machine":"laptop-b","agent":true},"kind":"pick-done","request":"<uuid>","done":["moved"]}
 //   {"at":…,"by":{"who":"scopesoup","machine":"laptop-b","agent":true},"kind":"pick-refused","request":"<uuid>","why":"…"}
 //

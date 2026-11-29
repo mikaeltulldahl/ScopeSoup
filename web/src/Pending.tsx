@@ -11,7 +11,7 @@ import type { Pending, StateKey, Step } from "./stateMenu.ts";
 import { addPending, cancelPending, duePending } from "./stateMenu.ts";
 import { words } from "./theme.ts";
 
-/** A pick that waits: the Item's key, the `updatedAt` its page showed, the calls to send in order, and the blocker for a `block` step. */
+/** A pick that waits: the Item's key, the stamp its page showed (`itemStamp`), the calls to send in order, and the blocker for a `block` step. */
 export interface Change extends Pending {
   itemKey: string;
   /** The state picked, which the menu shows while it waits. */
