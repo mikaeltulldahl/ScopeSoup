@@ -356,7 +356,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "B4",
-    why: "Nothing stale is shown: no open question names a closed Item, and no closed Item has an open question (#199, #209, #198, #196). With several machines each judges its own questions, and a close from another machine that it first read in the tick that asked is withdrawn by its next tick (#284).",
+    why: "Nothing stale is shown: no open question names a closed Item, and no closed Item has an open question (#199, #209, #198, #196). With several machines each judges its own questions, and a close from another machine is excused only in the observation of the tick that first read it, which asked before that read (#284).",
     check(o, _prev, memo) {
       // Per closed Item, how many ticks this machine had run when it first read it closed; a reopen forgets it.
       const ticks = ((memo.ticks as number | undefined) ?? 0) + (isTick(o) ? 1 : 0);
@@ -366,7 +366,8 @@ export const RULES: Rule[] = [
         if (!isClosed(i)) delete readAt[i.id];
         else readAt[i.id] ??= ticks;
       }
-      // Multiplayer only: read closed in this very tick, which composed its questions from the store before that read.
+      // Multiplayer only: read closed in this very tick, which composed its questions from the store before that read. The excuse lasts this
+      // one observation; the next ones judge the question as any other (its next tick withdraws it).
       const justRead = (id: string): boolean => !!o.machine && isTick(o) && readAt[id] === ticks;
       const closed = o.items.filter((i) => isClosed(i) && !justRead(i.id)).map((i) => i.id);
       return first(o.items, (i) => {

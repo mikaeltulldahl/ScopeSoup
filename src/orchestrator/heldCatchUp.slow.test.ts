@@ -3,7 +3,7 @@
 // there (it goes on with it, told, #284); one with uncommitted changes is not merged into, and the session is told.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, describe, test } from "node:test";
@@ -50,7 +50,8 @@ interface World {
   remote: string;
   config: ProjectConfig;
   store: Store;
-  runner(commit?: string): Runner;
+  /** `shared`: claims are shared, so a remote that cannot be read is not taken for none (strict). */
+  runner(commit?: string, shared?: boolean): Runner;
   /** Another machine's clone that pushes its own commit of `file` on the Item's branch, from main. */
   pushTheirs(file: string, content: string): string;
 }
@@ -76,9 +77,9 @@ function world(): World {
   const store = openStore(":memory:");
   return {
     dir, remote, config, store,
-    runner(commit = "") {
+    runner(commit = "", shared = false) {
       const runner = createRunner({
-        store, config: () => config, now: () => T0,
+        store, config: () => config, now: () => T0, ...(shared ? { sharedWork: () => true } : {}),
         env: { ...process.env, FAKE_CLAUDE_MODE: "ok", FAKE_CLAUDE_OUTPUT: JSON.stringify({ done: true, summary: "Did it." }), FAKE_CLAUDE_COMMIT: commit },
       });
       cleanups.push(() => runner.stopAll("test over"));
@@ -148,6 +149,22 @@ describe("a worktree held on the Item's branch (#282)", { concurrency: 3 }, () =
     assert.equal(resumed.status, "succeeded");
     assert.equal(gitCode(first.cwd!, "merge-base", "--is-ancestor", theirs, BRANCH), 0, "the pushed work is merged in");
     assert.match(promptOf(resumed), /Work another machine pushed on origin's scopesoup\/1 was merged into this branch since you last worked here/);
+  });
+
+  // Claims shared and the remote unreadable: a resumed session goes on, taking it for nothing to merge (a hold's wrap-up must not fail
+  // for it); a fresh one waits, as before (#284).
+  test("a resumed session starts with the remote unreadable; a fresh one does not", async () => {
+    const w = world();
+    const first = await run(w.runner("work.txt", true), request());
+    assert.equal(first.status, "succeeded");
+    renameSync(w.remote, `${w.remote}.away`);
+    try {
+      const resumed = await run(w.runner("", true), request({ resume: first.agentSessionId ?? "agent-1", message: "Go on." }));
+      assert.equal(resumed.status, "succeeded");
+      await assert.rejects(w.runner("", true).start(request({ attempt: 2 })), /could not be read|RemoteUnread/i);
+    } finally {
+      renameSync(`${w.remote}.away`, w.remote);
+    }
   });
 
   test("a fresh session with uncommitted changes in the worktree starts, is not merged into, and is told", async () => {

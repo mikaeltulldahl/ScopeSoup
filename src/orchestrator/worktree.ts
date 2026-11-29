@@ -120,8 +120,8 @@ export async function operationInProgress(git: Git, repo: string): Promise<strin
  * untracked file the remote's commits add, say), nothing is merged and the note says so. A checkout git cannot clean up or read refuses
  * the start too. Null when there is nothing to say; `behind` when the branch here lacks the remote's work.
  *
- * A `resumed` session (#284) goes on with what it left: a merge or another operation under way is its own, so nothing is aborted or
- * refused, and with the remote's work to merge it is told to finish that first and then merge. Otherwise it is brought up as a fresh one
+ * A `resumed` session (#284) goes on with what it left: a remote that cannot be read is taken for nothing to merge, and a merge or
+ * another operation under way is its own, so nothing is aborted or refused, and with the remote's work to merge it is told to finish that first and then merge. Otherwise it is brought up as a fresh one
  * is, and told that the branch moved, since it saw the branch before.
  */
 export async function catchUpHeld(git: Git, path: string, remote: string, branch: string, env?: Record<string, string>, strict = true, resumed = false): Promise<{ note: string; behind: boolean } | null> {
@@ -135,7 +135,8 @@ export async function catchUpHeld(git: Git, path: string, remote: string, branch
   }
   const notes: string[] = aborted ? ["A merge an earlier session left unfinished in this checkout was aborted: its partial resolution is dropped; make it again if it is still needed."] : [];
   const said = (behind: boolean): { note: string; behind: boolean } | null => (notes.length > 0 ? { note: notes.join(" "), behind } : null);
-  const theirs = await remoteBranch(git, path, remote, branch, strict);
+  // A resumed session goes on whatever: a remote that cannot be read is taken for nothing to merge.
+  const theirs = await remoteBranch(git, path, remote, branch, strict && !resumed);
   if (!theirs || (await git(["merge-base", "--is-ancestor", theirs, `refs/heads/${branch}`], path)).code === 0) return said(false);
   const operation = await operationInProgress(git, path);
   if (operation && resumed) {
@@ -153,7 +154,7 @@ export async function catchUpHeld(git: Git, path: string, remote: string, branch
   }
   let conflict: string | null;
   try {
-    conflict = await catchUpBranch(git, path, remote, branch, env, strict);
+    conflict = await catchUpBranch(git, path, remote, branch, env, strict && !resumed);
   } catch (error) {
     notes.push(`${lacks}, and it could not be merged in here (${(error instanceof Error ? error.message : String(error)).slice(0, 300)}): an untracked file in the way, say. Move or commit what is in the way, ${yourself}`);
     return said(true);

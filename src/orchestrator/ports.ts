@@ -28,6 +28,11 @@ export interface SessionRequest {
    * and tools but without its answer schema. The reply is free text and is never read as the role's answer.
    */
   chat?: true;
+  /**
+   * A held implementor's own resume (its wrap-up, or an answer within its hold, #5): this machine kept the claim throughout, so no other
+   * machine pushed, and the checkout is not brought up to the remote's branch (#284).
+   */
+  held?: true;
   /** The model in place of the role's (the implementor's model by size, or its step-up). */
   model?: string;
   /** The environment variables of the resource units the session holds (taken by the caller; the runner gives them back). */

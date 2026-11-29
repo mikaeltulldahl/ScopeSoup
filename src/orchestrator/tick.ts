@@ -305,7 +305,7 @@ async function keepHold(ctx: Context, key: string, job: Job, item: WorkItem): Pr
   if (job.agentSession && switchState(store, "implement") === "started" && usageDecision(store, config, "implement", ctx.at, 0).allow) {
     try {
       const answers = knownAnswers(store).filter((answer) => refKey(answer.subject) === key);
-      const session = await runner.start({ role: "implement", subject: job.item, attempt: job.failures + 1, workspace: job.workspace, branch: job.branch, vars: promptVars(config, item, job, answers), resume: job.agentSession, message: WRAP_UP });
+      const session = await runner.start({ role: "implement", subject: job.item, attempt: job.failures + 1, workspace: job.workspace, branch: job.branch, vars: promptVars(config, item, job, answers), resume: job.agentSession, message: WRAP_UP, held: true });
       if (!OVER.includes(session.status) && !session.finishedAt) started = session.ref.id;
       // A person answered (or picked) while it started: the answer goes on with the session that asked, so the wrap-up is ended.
       if (started && changedMeanwhile(store, ctx.jobs, key, job) !== "none") {
@@ -600,10 +600,10 @@ async function overturnsMerged(ctx: Context, itemByKey: Map<string, WorkItem>): 
  * What the implementor is told when the change comes back to it: its own session is resumed with only the message
  * (and any answers a person gave since); without a known session a fresh one gets the message after its prompt.
  */
-export function implementorMessage(job: Job, decided: string): { resume?: string; message?: string } {
+export function implementorMessage(job: Job, decided: string): { resume?: string; message?: string; held?: true } {
   // Answered within its hold (#5): the session that asked goes on with the answer.
   if (stepAt(job) === "implement" && job.answerArrived && waitingOf(job)?.resume) {
-    return { resume: waitingOf(job)!.resume!, message: `A person answered your question. Go on with the work and answer as before.${decided ? `
+    return { resume: waitingOf(job)!.resume!, held: true, message: `A person answered your question. Go on with the work and answer as before.${decided ? `
 
 ${DECIDED}
 ${decided}` : ""}` };

@@ -429,9 +429,9 @@ export function createRunner(deps: RunnerDeps): Runner {
       schema = spec.schema;
       const notes: { text: string; behind: boolean }[] = [];
       const noted = (text: string, behind: boolean): void => void notes.push({ text, behind });
-      // A chat turn goes on in the checkout as it left it; a resumed session is brought up too, unless it has an operation under way there
-      // (a merge it was resolving, say), and told (#284).
-      cwd = await prepareWorkspace(config, request.subject, request.workspace, request.branch, request.chat ? undefined : request.resume ? "resumed" : "fresh", noted);
+      // A chat turn, or a held implementor's own resume, goes on in the checkout as it left it; another resumed session is brought up too,
+      // unless it has an operation under way there (a merge it was resolving, say), and told (#284).
+      cwd = await prepareWorkspace(config, request.subject, request.workspace, request.branch, request.chat || request.held ? undefined : request.resume ? "resumed" : "fresh", noted);
       // A reused worktree may not be the folder the session to resume ran in; the agent CLI keeps a session per folder, so it starts afresh
       // with the prompt: a fresh session after all, brought up to the remote's branch as one before anything else is put there (#282).
       if (request.resume && config.workspaces.kind === "worktree" && !request.chat) {
