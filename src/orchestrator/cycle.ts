@@ -402,18 +402,20 @@ export function othersAsk(ctx: Context, item: WorkItem): string | undefined {
  * The job goes now, with its claim and worktree, whatever happens to its work: what is only here is pushed first, once (`saveWork`; a
  * push behind another machine's merges it in, never forced). A push that failed is owed on this machine's list (`owePush`, tried again
  * on its own); one that cannot be merged is owed as well, with its branch kept here (`branch_kept`), so the board tells a person to merge
- * by hand. `why` says why the job goes.
+ * by hand. `why` says why the job goes. Returns the push's failure, if it failed: the branch is then owed, and kept.
  */
-async function pushBeforeGoing(ctx: Context, job: Job, why: string, data: Record<string, unknown> = {}): Promise<void> {
+export async function pushBeforeGoing(ctx: Context, job: Job, why: string, data: Record<string, unknown> = {}): Promise<PushFailure | null> {
   const key = refKey(job.item);
+  let failed: PushFailure | null = null;
   if (job.unpushed || (await hasLocalWork(ctx, job))) {
     job.unpushed ??= { owed: true };
-    const failed = await saveWork(ctx, job, `Work on ${job.item.id} so far, kept as its job here went: ${why}`, `${why}: the job here goes, and the push is owed.`);
+    failed = await saveWork(ctx, job, `Work on ${job.item.id} so far, kept as its job here went: ${why}`, `${why}: the job here goes, and the push is owed.`);
     if (failed?.final) ctx.commit("orchestrator.branch_kept", `${why}, and ${job.branch} here cannot be merged with what was pushed (${failed.text}): it is kept here.`, key, { branch: job.branch, ...data });
     // Owed either way, so the board's notice tells a person what to do (for a conflict: merge by hand).
     if (failed) owePush(ctx, job, failed.text, `${why}, and its work on ${job.branch} could not be pushed`);
   }
   forgetPush(ctx, key);
+  return failed;
 }
 
 /**
@@ -1469,9 +1471,12 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
   const now = ctx.deps.store.get<WorkItem>(job.item) ?? null;
   if (stepAt(job) === "triage" && (!now || !isOpenItem(now))) {
     endSession(job);
+    // What is only here goes first, as for any job that goes with its worktree (decision 139; `pushBeforeGoing`).
+    const failed = await pushBeforeGoing(ctx, job, `${job.item.id} was closed while its triage ran`);
     delete ctx.jobs[key];
-    // A triage again on work that was built (a recheck) keeps its branch: commits on it are not Scope Soup's to throw away.
-    const kept = await keptBranch(ctx, job);
+    // A triage again on work that was built (a recheck) keeps its branch: commits on it are not Scope Soup's to throw away. A push that
+    // failed keeps it too: it is owed.
+    const kept = failed ? `its work could not be pushed (${failed.text}); the push is owed` : await keptBranch(ctx, job);
     ctx.commit("orchestrator.result_dropped", `${job.item.id} ${now ? `was ${now.duplicateOf ? `closed as a duplicate of ${now.duplicateOf.id}` : now.state}` : "left the store"} while its triage ran: the triage's result is dropped, nothing of it is written on ${job.item.id} or on other Items, and its job is closed.${kept ? ` Its branch ${job.branch} is kept: ${kept}.` : ""}`, key, { step: stepAt(job) });
     await ctx.act("remove the worktree", key, () => ctx.deps.runner.releaseWorkspace(job.workspace));
     if (!kept) await ctx.act("delete the branch", key, () => ctx.deps.runner.deleteBranch(job.branch));
@@ -2099,6 +2104,8 @@ export async function afterRewrite(ctx: Context, job: Job): Promise<void> {
     // moves the Item to To do.
     const work = ctx.deps.store.get<WorkItem>(job.item);
     if (work?.backlog && pickedFor(job, "triage") === undefined) {
+      // What is only here, or a push owed from an earlier park, goes first: the worktree is freed once the job is gone (decision 139).
+      await pushBeforeGoing(ctx, job, `${job.item.id} is in Backlog`);
       delete ctx.jobs[refKey(job.item)];
       ctx.commit("orchestrator.job_closed", `A person settled what ${rewrite.askedBy.join(" and ")} asked about ${job.item.id}, which is in Backlog: nothing runs on it until a person moves it to To do, and its triage then has the answers.`, refKey(job.item));
       return;
