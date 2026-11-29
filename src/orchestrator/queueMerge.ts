@@ -192,17 +192,24 @@ export async function driveQueue(ctx: Context, items: readonly WorkItem[]): Prom
   const { queue, store } = ctx.deps;
   if (!queue) return;
   const key = (item: WorkItem): string => refKey(item.ref);
-  // A drain started by an earlier tick may still be checking: this tick only serves it and moves on. The queue's state is not touched meanwhile.
+  const live = new Set(items.filter((item) => item.state !== "done" && item.state !== "abandoned").map(key));
+  // Changes that no longer wait (their Item closed, put back or dropped) leave the queue, also while a drain checks them: the engine then
+  // ends their batch rather than push it (#299: an Item closed while its change was in a batch went to main after a reopen).
+  const leave = (): Set<string> => {
+    const waiting = new Set(Object.entries(ctx.jobs).filter(([k, job]) => live.has(k) && parkedOf(job)?.as === "queued" && job.queued !== undefined).map(([k]) => k));
+    queue.reconcile(waiting);
+    return waiting;
+  };
+  // A drain started by an earlier tick may still be checking: this tick only serves it and moves on.
   const running = runs.get(queue);
   if (running) {
+    leave();
     // Pause merge queue lets the drain under way finish and its notices be applied; only Stop ends it.
     await pump(ctx, running, mergeQueueStopped(store));
     if (!running.done) return;
     runs.delete(queue);
   }
-  const live = new Set(items.filter((item) => item.state !== "done" && item.state !== "abandoned").map(key));
-  const waiting = new Set(Object.entries(ctx.jobs).filter(([k, job]) => live.has(k) && parkedOf(job)?.as === "queued" && job.queued !== undefined).map(([k]) => k));
-  queue.reconcile(waiting);
+  const waiting = leave();
 
   if (!mergeQueueOn(store)) return;
   const why = queue.pausedWhy();

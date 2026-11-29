@@ -159,7 +159,9 @@ export const RULES: Rule[] = [
         const card = i.card;
         const lane = card?.lane;
         if ((lane === "queued" || lane === "checking") && !(rebuild[i.key] && !i.job)) {
-          if (i.w.kind !== "queue" && i.w.kind !== "nothing") return `${i.id} is in the ${lane} lane, but W is ${wText(i.w)}`;
+          // A person's hold on a change the queue has: W names the hold first, and the card shows the queue that still has it (#299).
+          const heldInQueue = i.w.kind === "person" && i.w.why === "holds" && parkedOf(i.job)?.as === "queued";
+          if (i.w.kind !== "queue" && i.w.kind !== "nothing" && !heldInQueue) return `${i.id} is in the ${lane} lane, but W is ${wText(i.w)}`;
         }
         if (!card) return null;
         if (i.w.kind === "session" && !i.w.settling) {
@@ -241,6 +243,11 @@ export const RULES: Rule[] = [
           if (given.length > 0 && (!isTick(o) || given.some((answer) => !read.includes(answer)))) return null;
           // Closed on another machine, which ends its questions: this machine's job closes once it reads the close.
           if (o.machine && (i.host.state === "done" || i.host.state === "abandoned")) return null;
+          // Closed and reopened since the park, read by a fetch here (#299): the close ended its questions, and the next tick that starts
+          // with the close read settles the job, as for an answer given elsewhere.
+          const parkedAt = Date.parse(parkedOf(i.job)?.at ?? "");
+          const closes = (w: ItemObs["item"] | undefined): number => (w?.log ?? []).filter((line) => line.kind === "edited" && (line.fields.state === "done" || line.fields.state === "abandoned") && Date.parse(line.at) >= parkedAt).length;
+          if (o.machine && closes(i.item) > 0 && (!isTick(o) || closes(i.item) > closes(before))) return null;
           return `${i.id} is parked on ${i.w.n} question(s), none of them open on the host`;
         }
         return null;

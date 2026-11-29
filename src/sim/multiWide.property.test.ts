@@ -3,7 +3,9 @@
 // (#284, #290: about as long as the long runs of multi.property.test.ts, which play beside it). By default only the seeds below that pin
 // what those runs found.
 
+import assert from "node:assert/strict";
 import { it } from "node:test";
+import { multiOptionsFor, playMulti } from "./multi.ts";
 import { checkMultiRuns, holds150, seedsFrom } from "./multiRuns.ts";
 
 const LONG = process.env.SCOPESOUP_LONG === "1" && !process.env.SCOPESOUP_SIM_SEED;
@@ -75,4 +77,22 @@ it("seed 82: a push that fails is said ahead of the pause before the next step (
 // on seed 135.
 it("seed 135: a job dropped for another machine earlier in the tick holds back no Item for the same files (#293)", async () => {
   await holds150([135], ["A6"]);
+});
+
+// A person closed an Item on another board while its change was in a batch the queue was checking here: the drain went on and pushed it
+// after a reopen, and the Item's next change merged again (E5, #299). Then an answer on this board to another machine's park released
+// the job here, parked on its own question, which stayed open (A3). And an Item closed and reopened elsewhere while this machine's job
+// waited on a question, read by a fetch: the next tick settles it (A3 was too narrow). Seeds 342, 314 and 326.
+it("seeds 342, 314 and 326: a change that left leaves the queue's batch, an answer to another park keeps the job, a reopen read by a fetch (#299)", async () => {
+  await holds150([342], ["E5"]);
+  await holds150([314, 326], ["A3"]);
+});
+
+// A job rebuilt from the log on a machine whose branch lacked the work (only on the machine that made it, its push refused) took the
+// branch, still at main, for a person's merge and closed the Item as Done (A5, #299). Then a person's hold on a change the queue has (A1
+// was too narrow). Seed 29 with the long settings and 400 steps.
+it("seed 29 (long settings): a branch without the work is no person's merge, and a hold on a queued change (#299)", async () => {
+  const result = await playMulti(29, { ...multiOptionsFor(29, true, 400) });
+  const failed = result.failures.filter((failure) => failure.rule === "A5" || failure.rule === "A1");
+  assert.deepEqual(failed.map((failure) => `${failure.rule}: ${failure.message}`), [], failed[0] ? result.reports.get(failed[0].rule) : "");
 });

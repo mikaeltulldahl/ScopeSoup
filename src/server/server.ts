@@ -708,7 +708,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
             left = done.open;
             continue;
           }
-          const picksUp = !released && !!parked && !!job && parkedForAnswer(phaseOf(job));
+          // An answer to another park's question (another machine's, read by a sync) is that park's: the job here waits on its own (#299).
+          const ownPark = !each.asked?.set || (!!job && parkedOf(job) !== undefined && each.asked.set === parkSet(job));
+          const picksUp = !released && !!parked && !!job && ownPark && parkedForAnswer(phaseOf(job));
           if (picksUp) released = releaseJob(store, subject, by().who, at, `${by().who} answered: ${each.text}`);
         }
         return { released, ...(left !== undefined ? { open: left } : {}) };
