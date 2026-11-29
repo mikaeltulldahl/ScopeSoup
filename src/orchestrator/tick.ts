@@ -1019,10 +1019,10 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       try {
         const tip = (await runner.fetchMain(job.branch)).main;
         const head = await runner.head(job.branch);
-        // An escalated hand-over may be one whose check failed before the base was compared (main could not be read): a head that is
-        // still the base, or in it, is no work done, not a person's merge. Without a base, only the revision the reviewer approved
-        // counts (#268).
-        const ownWork = !handOverStuck || (job.base !== undefined ? head !== job.base && (await runner.contains(job.branch, head, job.base)) !== true : head === job.reviewedHead);
+        // A head that is still the base, or in it, is no work done, not a person's merge: an escalated hand-over whose check failed
+        // before the base was compared (#268), or a job rebuilt from the log on a machine whose branch lacks the work, which is only on
+        // the machine that made it (#299). Without a base, only the revision the reviewer approved counts.
+        const ownWork = job.base !== undefined ? head !== job.base && (await runner.contains(job.branch, head, job.base)) !== true : job.reviewedHead !== undefined ? head === job.reviewedHead : !handOverStuck;
         // A failed hand-over's wait held no claim (#271): the Item is claimed before the merge is written and the Item closed.
         if (ownWork && (await runner.contains(job.branch, head, tip)) === true && (!handOverStuck || (await claimHere(job)))) {
           markMerged(job, head);
