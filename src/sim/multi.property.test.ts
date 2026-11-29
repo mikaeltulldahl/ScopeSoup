@@ -65,3 +65,9 @@ it("seed 11: a renewal that wins back a claim another machine used meanwhile dro
 it("seeds 13 and 31: a session started in a worktree held from before has the work another machine pushed meanwhile (#282)", async () => {
   await holds150([13, 31], ["M10"]);
 });
+
+// A job a person put back in To do whose push the remote refused was dropped as out of date by its own restart line, its work never
+// pushed, and another machine started the Item without it (#291). With 150 steps M10 failed on seed 240.
+it("seed 240: a To do drop whose push fails keeps the job until the work is pushed (#291)", async () => {
+  await holds150([240], ["M10"]);
+});

@@ -365,13 +365,21 @@ export const RULES: Rule[] = [
       const ticks = ((memo.ticks as number | undefined) ?? 0) + (isTick(o) ? 1 : 0);
       memo.ticks = ticks;
       const readAt = (memo.readAt ??= {}) as Record<string, number>;
+      // Per closed Item first read at a fetch (multiplayer, where a fetch is observed as a sync): closed there by a pick another machine's
+      // board asked for (decision 104), carried out at the fetch, or closed on another machine; no tick has withdrawn the questions yet.
+      const atFetch = (memo.atFetch ??= {}) as Record<string, boolean>;
       for (const i of o.items) {
-        if (!isClosed(i)) delete readAt[i.id];
-        else readAt[i.id] ??= ticks;
+        if (!isClosed(i)) {
+          delete readAt[i.id];
+          delete atFetch[i.id];
+        } else if (readAt[i.id] === undefined) {
+          readAt[i.id] = ticks;
+          if (o.machine && o.action.kind === "sync") atFetch[i.id] = true;
+        }
       }
-      // Multiplayer only: read closed in this very tick, which composed its questions from the store before that read. The excuse lasts this
-      // one observation; the next ones judge the question as any other (its next tick withdraws it).
-      const justRead = (id: string): boolean => !!o.machine && isTick(o) && readAt[id] === ticks;
+      // Multiplayer only: read closed in this very tick, which composed its questions from the store before that read, or at a fetch since
+      // this machine's last tick. The excuse lasts until the next tick; the observations after it judge the question as any other.
+      const justRead = (id: string): boolean => !!o.machine && readAt[id] === ticks && (isTick(o) || !!atFetch[id]);
       const closed = o.items.filter((i) => isClosed(i) && !justRead(i.id)).map((i) => i.id);
       return first(o.items, (i) => {
         if (!i.host) return null;
@@ -704,7 +712,9 @@ export const RULES: Rule[] = [
       return first(o.started, (s) => {
         const before = prevOf(prev, s.item);
         const job = before?.job && !pickedFor(before.job, "todo") ? before.job : undefined;
-        if (s.role === "triage" && !job && waiting >= prev.caps.triage) return `a new triage started on ${s.item.split(":").pop()} while ${waiting} things waited for a person (the cap on new triage is ${prev.caps.triage})`;
+        // A triage another machine started, rebuilt from the log in this tick (its claim lapsed there), goes on: it is not a new one.
+        const resumed = !before?.job && o.events.some((e) => e.kind === "orchestrator.recovered" && e.subject === s.item && (e.data as { step?: unknown }).step === "triage");
+        if (s.role === "triage" && !job && !resumed && waiting >= prev.caps.triage) return `a new triage started on ${s.item.split(":").pop()} while ${waiting} things waited for a person (the cap on new triage is ${prev.caps.triage})`;
         // A job rebuilt from the log in this tick (#271: another machine's work, wrapped up and pushed) is read as the tick left it.
         const rebuilt = !before?.job ? o.items.find((each) => each.key === s.item)?.job : undefined;
         const fresh = s.role === "implement" && (rebuilt ? newWork({ ...rebuilt, at: { kind: "implement", run: { is: "waiting" } } }) : !job || (newWork(job) && !pickedFor(job, "implement")));
@@ -988,6 +998,8 @@ export const RULES: Rule[] = [
         if (lowered && i.w.kind === "start" && i.w.role === "implement") return null;
         const picked = ((memo.picked as Record<string, string> | undefined) ?? {})[i.key];
         if (w.kind === "session" && picked && (i.w.kind === "start" || i.w.kind === "session") && i.w.role === picked) return null;
+        // Closed on another machine while this one was down (read at the restart's fetch): the first tick lets the job go, restart or not.
+        if (i.w.kind === "nothing" && (i.item.state === "done" || i.item.state === "abandoned")) return null;
         if (w.kind === "session") return i.w.kind === "start" && i.w.role === w.role ? null : `${i.id} had a ${w.role} session before the restart and is ${wText(i.w)} after the first tick`;
         if (["person", "queue", "blocker", "nothing"].includes(w.kind) && wText(w) !== wText(i.w)) return `${i.id} was ${wText(w)} before the restart and is ${wText(i.w)} after the first tick`;
         return null;

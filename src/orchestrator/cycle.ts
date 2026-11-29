@@ -351,7 +351,9 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | unde
   // its step, so another may have taken the Item and gone on meanwhile (#284).
   const posting = at === "parked" && parkedOf(job)?.retry === "post";
   const here = posting || at === "hand-over" || ((at === "triage" || at === "implement" || at === "review") && !sessionIdOf(job));
-  if (!here) return undefined;
+  // A job a person put back in To do here goes by `dropAsked`, which keeps it while its push fails: dropped as out of date (its own
+  // restart line), it would go with its work never pushed, and another machine would start the Item without it (#291, M10).
+  if (!here || pickedFor(job, "todo") !== undefined) return undefined;
   const others = othersAsk(ctx, item);
   if (others) return others;
   // Read from the store's copy, which has the session line this tick just wrote (read back after it): a session line written since the
