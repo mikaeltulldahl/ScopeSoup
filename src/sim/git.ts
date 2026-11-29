@@ -162,18 +162,18 @@ export class FakeGit {
 
   /**
    * Makes the worktree, and the branch when it is not there: from the remote's branch of that name when another machine pushed one
-   * (#271), else from main. A local branch is brought up to the remote's when the worktree is made, and before a fresh session (no resume,
-   * no chat turn) in one held from before whose tree is clean (#282): a fast-forward when it is behind, a merge commit when the two have
+   * (#271), else from main. A local branch is brought up to the remote's when the worktree is made, and before a session (fresh or resumed,
+   * not a chat turn) in one held from before whose tree is clean (#282, #284): a fast-forward when it is behind, a merge commit when the two have
    * diverged (the simulator's merges never conflict).
    */
-  ensureWorktree(workspace: string, branch: string, item: string, fresh = true): Worktree {
+  ensureWorktree(workspace: string, branch: string, item: string, catchUp = true): Worktree {
     this.fetchBranch(branch);
     const pushed = this.remoteBranches.get(branch);
     const local = this.branches.get(branch);
     if (local === undefined) {
       this.branches.set(branch, pushed ?? this.main);
       this.owners.set(`refs/heads/${branch}`, { item, scopesoup: true });
-    } else if (pushed !== undefined && this.contains(pushed, local) !== true && this.mayCatchUp(workspace, fresh)) {
+    } else if (pushed !== undefined && this.contains(pushed, local) !== true && this.mayCatchUp(workspace, catchUp)) {
       this.branches.set(branch, this.contains(local, pushed) === true ? pushed : this.commit([local, pushed], [], `merge pushed ${branch}`, "scopesoup"));
     }
     let tree = this.worktrees.get(workspace);
@@ -185,10 +185,10 @@ export class FakeGit {
     return tree;
   }
 
-  /** A worktree made now, or one held from before for a fresh session with nothing uncommitted (`catchUpHeld`). */
-  private mayCatchUp(workspace: string, fresh: boolean): boolean {
+  /** A worktree made now, or one held from before for a session that is not a chat turn, with nothing uncommitted (`catchUpHeld`). */
+  private mayCatchUp(workspace: string, catchUp: boolean): boolean {
     const held = this.worktrees.get(workspace);
-    return !held || (fresh && held.dirty.length === 0 && held.untracked.length === 0);
+    return !held || (catchUp && held.dirty.length === 0 && held.untracked.length === 0);
   }
 
   removeWorktree(workspace: string): void {

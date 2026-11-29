@@ -322,7 +322,7 @@ export function createRunner(deps: RunnerDeps): Runner {
   }
 
   /** Puts the item's worktree, or the project's repository in its clone, on its branch, and returns the path. */
-  async function prepareWorkspace(config: ProjectConfig, subject: Ref, workspace: string, branch: string, fresh: boolean, onNote?: (note: string, behind: boolean) => void): Promise<string> {
+  async function prepareWorkspace(config: ProjectConfig, subject: Ref, workspace: string, branch: string, catchUp: "fresh" | "resumed" | undefined, onNote?: (note: string, behind: boolean) => void): Promise<string> {
     // A merge of another machine's pushed work is Scope Soup's commit (#271).
     const gitEnv = identityEnv(scopeSoupIdentity(subject.id, config.machineName));
     const strict = deps.sharedWork?.() === true;
@@ -333,14 +333,14 @@ export function createRunner(deps: RunnerDeps): Runner {
       }, iso(now()));
     };
     if (config.workspaces.kind === "pool") {
-      const cwd = await prepareClone(poolDeps(config), { item: subject, workspace, branch, mainBranch: config.mainBranch, remote: config.remote, onFetchFailed, gitEnv, strict, fresh, ...(onNote ? { onNote } : {}) });
+      const cwd = await prepareClone(poolDeps(config), { item: subject, workspace, branch, mainBranch: config.mainBranch, remote: config.remote, onFetchFailed, gitEnv, strict, ...(catchUp ? { catchUp } : {}), ...(onNote ? { onNote } : {}) });
       // Checked again on what is on disk now: the subfolder must not have become a link elsewhere.
       const holding = loadHoldings(store)[workspace];
       if (!holding || poolRepoPath(config, holding.clone) !== cwd) throw new PathRefused(`${cwd} is no longer the project's repository in the item's clone.`);
       return cwd;
     }
     // A worktree reused across Items, put on this Item's branch.
-    const cwd = await prepareSlot({ store, config, git, at: iso(now()) }, { item: subject, workspace, branch, mainBranch: config.mainBranch, remote: config.remote, onFetchFailed, gitEnv, strict, fresh, ...(onNote ? { onNote } : {}) });
+    const cwd = await prepareSlot({ store, config, git, at: iso(now()) }, { item: subject, workspace, branch, mainBranch: config.mainBranch, remote: config.remote, onFetchFailed, gitEnv, strict, ...(catchUp ? { catchUp } : {}), ...(onNote ? { onNote } : {}) });
     return cwd;
   }
 
@@ -429,8 +429,9 @@ export function createRunner(deps: RunnerDeps): Runner {
       schema = spec.schema;
       const notes: { text: string; behind: boolean }[] = [];
       const noted = (text: string, behind: boolean): void => void notes.push({ text, behind });
-      // A resumed session or a chat turn goes on in the checkout as it left it (a merge it was resolving, say): only a fresh one is brought up.
-      cwd = await prepareWorkspace(config, request.subject, request.workspace, request.branch, !request.resume && !request.chat, noted);
+      // A chat turn, or a held implementor's own resume, goes on in the checkout as it left it; another resumed session is brought up too,
+      // unless it has an operation under way there (a merge it was resolving, say), and told (#284).
+      cwd = await prepareWorkspace(config, request.subject, request.workspace, request.branch, request.chat || request.held ? undefined : request.resume ? "resumed" : "fresh", noted);
       // A reused worktree may not be the folder the session to resume ran in; the agent CLI keeps a session per folder, so it starts afresh
       // with the prompt: a fresh session after all, brought up to the remote's branch as one before anything else is put there (#282).
       if (request.resume && config.workspaces.kind === "worktree" && !request.chat) {
@@ -438,7 +439,9 @@ export function createRunner(deps: RunnerDeps): Runner {
         if (ran?.cwd && ran.cwd !== cwd) {
           const { resume: _elsewhere, ...fresh } = request;
           request = fresh;
-          cwd = await prepareWorkspace(config, request.subject, request.workspace, request.branch, true, noted);
+          // What the resume was told about the checkout is said again, as to a fresh session.
+          notes.length = 0;
+          cwd = await prepareWorkspace(config, request.subject, request.workspace, request.branch, "fresh", noted);
         }
       }
       const base = await freshBase(config, cwd, request.subject);
