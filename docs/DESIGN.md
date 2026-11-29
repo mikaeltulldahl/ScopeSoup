@@ -133,7 +133,7 @@ The kinds and their own fields (all optional unless named):
 |---|---|---|
 | `created` | | Nothing (the item page's log) |
 | `edited` | `changed` (the fields changed); for a person's To do or Triage move or Start over also `restart` (`todo` or `triage`), `after` (how many work lines the log had, counted in the host's write: Scope Soup's `session` lines and a person's hand-back revisions, each line once) and `via` (the move's words) | A restart holds while the log has exactly `after` work lines; any restart line that holds counts, and of those the newest in fold order says whether the Item starts again as new or at triage (decision 140) |
-| `blocked` | `on` (required): item ids, all of Scope Soup's blockers of the item (empty clears them); written by Scope Soup for a triage's blockers and a person's hold (decision 148) | The newest in fold order: Scope Soup's blockers, read into `blockedBy` with the header's |
+| `blocked` | `on` (required): item ids, all of Scope Soup's blockers of the item (empty clears them); `after` (required): how many `blocked` lines the log had when they were decided; written by Scope Soup for a triage's blockers and a person's hold (decision 148) | The line with the greatest `after`, fold order breaking ties: Scope Soup's blockers, read into `blockedBy` with the header's |
 | `claimed` | `until` (time, required) | The holder |
 | `released` | `reason`; `of` (the holder, `who@machine`, when someone else releases a person's hold) | The holder |
 | `session` | `role`, `model`, `outcome`, `summary`, `durationMs`; Scope Soup adds `next` (the step that comes next), `size`, `sessionId`, `costUsd`, and for a triage `ready` | Nothing (the Rounds table) |

@@ -103,10 +103,10 @@ test("Scope Soup's blockers are a blocked line in the item's log where Scope Sou
   const store = openStore(":memory:");
   const actions = createHostActions({ host: meta, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => result.config, store });
   assert.equal(actions.addBlockers, undefined);
-  await actions.writeBlocked!(ref("A-2"), [ref("A-1"), ref("A-3")]);
-  await actions.writeBlocked!(ref("A-2"), []);
+  await actions.writeBlocked!(ref("A-2"), [ref("A-1"), ref("A-3")], 0);
+  await actions.writeBlocked!(ref("A-2"), [], 1);
   assert.deepEqual(edits, []);
-  assert.deepEqual(lines, ['blocked {"on":["A-1","A-3"]}', 'blocked {"on":[]}']);
+  assert.deepEqual(lines, ['blocked {"on":["A-1","A-3"],"after":0}', 'blocked {"on":[],"after":1}']);
   // Read back into the store at once.
   assert.equal(store.get<WorkItem>(ref("A-2"))?.ref.id, "A-2");
   assert.equal(world().actions.writeBlocked, undefined);

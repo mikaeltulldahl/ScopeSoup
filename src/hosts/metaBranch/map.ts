@@ -167,6 +167,7 @@ export function toWork(scope: MetaScope, read: ReadItem, openChildren: number): 
       openChildren,
       updatedAt,
     };
+    if (picture.blockedBy) work.headerBlockedBy = fields.blockedBy.map((id) => workRef(scope, id));
     if (fields.lane === "backlog" && work.state === "todo") work.backlog = true;
     if (fields.body) work.body = fields.body;
     if (fields.parent) work.parent = workRef(scope, fields.parent);

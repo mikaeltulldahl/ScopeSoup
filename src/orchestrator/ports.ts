@@ -180,10 +180,11 @@ export interface Actions {
    */
   addBlockers?(item: Ref, blockers: Ref[]): Promise<void>;
   /**
-   * Scope Soup's own blockers of the item, all of them (none clears them), as a `blocked` line in the item's log, then read back
-   * into the store; on a host that keeps the log (meta branch, with writes on). Throws when the write fails.
+   * Scope Soup's own blockers of the item, all of them (none clears them), as a `blocked` line in the item's log with `after` (how
+   * many `blocked` lines the log had when they were decided), then read back into the store; on a host that keeps the log (meta
+   * branch, with writes on). Throws when the write fails.
    */
-  writeBlocked?(item: Ref, blockers: Ref[]): Promise<void>;
+  writeBlocked?(item: Ref, blockers: Ref[], after: number): Promise<void>;
   /**
    * Replaces the item's description on its host with text a person accepted from the triage's rewrite, on a host whose
    * items are issues (GitHub, with writes on). Only the body changes. Throws when the host refuses; false when the item is not on

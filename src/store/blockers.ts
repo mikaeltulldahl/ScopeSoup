@@ -13,6 +13,8 @@ const KEY = "scopesoup.owedBlocked";
 export interface OwedBlocked {
   item: Ref;
   on: Ref[];
+  /** How many `blocked` lines the log had when these were decided: the line's `after`. */
+  after: number;
   since: string;
 }
 
@@ -30,11 +32,11 @@ export function loadOwedBlocked(store: Store): Record<string, OwedBlocked> {
 }
 
 /** Owes `item`'s `blocked` line (replacing one owed before), with an event. */
-export function oweBlocked(store: Store, item: Ref, on: readonly Ref[], at: string, reason: string): void {
+export function oweBlocked(store: Store, item: Ref, on: readonly Ref[], after: number, at: string, reason: string): void {
   store.tx(() => {
     const all = loadOwedBlocked(store);
     const key = refKey(item);
-    all[key] = { item: plain(item), on: on.map(plain), since: all[key]?.since ?? at };
+    all[key] = { item: plain(item), on: on.map(plain), after, since: all[key]?.since ?? at };
     store.setValue(KEY, JSON.stringify(all));
     store.appendEvent({ kind: "orchestrator.blocked_owed", subject: key, actor: "orchestrator", data: { reason, on: on.map(refKey) } }, at);
   });
@@ -53,17 +55,15 @@ export function settleOwedBlocked(store: Store, item: Ref, at: string, kind: str
 }
 
 /**
- * The items with an owed `blocked` line read as if it were written: Scope Soup's blockers from the log's newest `blocked` line are
- * replaced by the owed ones. Items without one are returned as they are.
+ * The items with an owed `blocked` line read as if it were written: the header's blockers and the owed ones. Items without one are
+ * returned as they are.
  */
 export function withOwedBlocked(items: WorkItem[], owed: Record<string, OwedBlocked>): WorkItem[] {
   if (Object.keys(owed).length === 0) return items;
   return items.map((item) => {
     const line = owed[refKey(item.ref)];
     if (!line) return item;
-    const logged = (item.log ?? []).filter((each) => each.kind === "blocked").pop()?.fields.on;
-    const before = new Set(Array.isArray(logged) ? logged : []);
-    const kept = item.blockedBy.filter((each) => !before.has(each.id));
+    const kept = item.headerBlockedBy ?? item.blockedBy;
     return { ...item, blockedBy: [...kept, ...line.on.filter((each) => !kept.some((other) => other.id === each.id))] };
   });
 }

@@ -188,7 +188,6 @@ A claim whose `until` has passed counts as no claim, and Scope Soup removes its 
 **Stops being kept locally for GitHub Items:**
 
 - kv `person.answers` → answer comments. The store reads answers from the cache.
-- kv `scopesoup.blockedBy` → issue dependencies.
 - Job `decision`, `triage.decision(s)` as the source of open questions → question comments. The job keeps only the index it waits on.
 - Job `answered` → answer comments.
 - Job `rewrite.original`, `text`, `questions`, `round` → rewrite and question comments. `rewriteRounds` is derived from the number of rewrite comments.

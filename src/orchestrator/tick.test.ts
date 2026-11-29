@@ -289,7 +289,7 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
     },
     readBack: (target) => (out.readBack ? out.readBack(target) : Promise.resolve()),
     // As the meta branch: a `blocked` line in the Item's log, read back at once (Scope Soup's blockers replace those it wrote before).
-    async writeBlocked(target, blockers) {
+    async writeBlocked(target, blockers, after) {
       if (out.logFails?.kind === "blocked") {
         out.logFails.tries++;
         throw out.logFails.error;
@@ -297,10 +297,9 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
       out.blocked.push(`${target.id} <- ${blockers.map((each) => each.id).join(",")}`);
       const work = store.get<WorkItem>(target);
       if (!work) return;
-      const before = (work.log ?? []).filter((each) => each.kind === "blocked").pop()?.fields.on as string[] | undefined;
-      const header = work.blockedBy.filter((each) => !(before ?? []).includes(each.id));
-      const log = [...(work.log ?? []), { at: now(), by: { who: "scopesoup", agent: true }, kind: "blocked", fields: { on: blockers.map((each) => each.id) } }];
-      store.put({ ...work, log, blockedBy: [...header, ...blockers.filter((each) => !header.some((other) => other.id === each.id))] }, "sync", now());
+      const header = work.headerBlockedBy ?? work.blockedBy;
+      const log = [...(work.log ?? []), { at: now(), by: { who: "scopesoup", agent: true }, kind: "blocked", fields: { on: blockers.map((each) => each.id), after } }];
+      store.put({ ...work, log, headerBlockedBy: header, blockedBy: [...header, ...blockers.filter((each) => !header.some((other) => other.id === each.id))] }, "sync", now());
     },
   };
   const source = "load" in cfg ? cfg : fixedConfig(cfg);
@@ -3986,8 +3985,27 @@ test("a blocked line the log cannot take now is owed and written by a later tick
   w.runner.end("1", "succeeded", { ...TRIAGE, links: [] });
   await w.run();
   assert.deepEqual(w.blocked, ["1 <- 2", "1 <- "]);
-  assert.deepEqual(w.store.get<WorkItem>(ref("1"))?.log?.at(-1)?.fields, { on: [] });
+  assert.deepEqual(w.store.get<WorkItem>(ref("1"))?.log?.at(-1)?.fields, { on: [], after: 1 });
   assert.deepEqual(w.store.get<WorkItem>(ref("1"))?.blockedBy, []);
+});
+
+test("an owed blocked line is dropped when another machine's blocked line came meanwhile: a late write never wins (#298)", async () => {
+  const w = world(config(), [item("1"), item("2", { title: "Harbour list", holder: { actor: { id: "p", name: "Pat" } } })]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  w.logFails = { kind: "blocked", error: new WriteLater("the remote did not answer"), tries: 0 };
+  w.runner.end("1", "succeeded", { ...TRIAGE, links: [{ type: "blockedBy", item: "2", reason: "Needs the harbour list." }] });
+  await w.run();
+  assert.deepEqual(Object.values(loadOwedBlocked(w.store)).map((each) => each.after), [0]);
+  // Meanwhile another machine's triage wrote its own word on 1, read here at a sync.
+  const other = { at: new Date(w.clock.ms).toISOString(), by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "blocked", fields: { on: [], after: 0 } };
+  w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, log: [other], headerBlockedBy: [] }, "sync", new Date(w.clock.ms).toISOString());
+  w.logFails = undefined;
+  w.clock.ms += 60_000;
+  await w.run();
+  assert.deepEqual(w.blocked, []);
+  assert.deepEqual(loadOwedBlocked(w.store), {});
+  assert.deepEqual(w.reasons("orchestrator.blocked_dropped"), ["1's owed blocked line is not written: a newer blocked line came meanwhile."]);
 });
 
 // A person's Triage pick over work an implementor began, and the triage after it finds the Item blocked: the job goes with its claim and
@@ -4614,7 +4632,7 @@ test("no hold is offered when the other Item already waits on this one, and a ho
   await step(w, "2", "succeeded", { ...TRIAGE, links: [conflict] });
   assert.equal(rewriteOf(w.job("2"))?.questions[1]?.stopsOn, "Hold 2 until 1 is done");
   // Meanwhile 1 is held until 2 is done.
-  await w.depsFor().actions.writeBlocked!(ref("1"), [ref("2")]);
+  await w.depsFor().actions.writeBlocked!(ref("1"), [ref("2")], 0);
   assert.deepEqual(answerRewrite(w, "2", ["Metric", "Hold 2 until 1 is done"]), { settled: "accepted" });
   await w.run();
   assert.equal(parkedOf(w.job("2"))?.as, "escalated");

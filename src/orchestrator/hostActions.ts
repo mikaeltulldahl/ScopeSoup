@@ -226,14 +226,18 @@ export function createHostActions(deps: HostActionsDeps): Actions {
         },
       }
       : {}),
-    ...(write?.appendLog && write.editWork
+    ...(write?.appendLog
       ? {
         // Scope Soup's own blockers, all of them (none clears them): a `blocked` line, read back into the store at once.
-        async writeBlocked(item: Ref, blockers: Ref[]) {
+        async writeBlocked(item: Ref, blockers: Ref[], after: number) {
           if (!mine(item)) return;
-          await write.appendLog!(item, { kind: "blocked", by: SCOPESOUP, fields: { on: blockers.filter((each) => each.host === item.host).map((each) => each.id) } });
+          await write.appendLog!(item, { kind: "blocked", by: SCOPESOUP, fields: { on: blockers.filter((each) => each.host === item.host).map((each) => each.id), after } });
           await reread(item);
         },
+      }
+      : {}),
+    ...(write?.appendLog && write.editWork
+      ? {
         // A person answered "close as a duplicate": abandoned, with `duplicateOf` in the header, and an `edited` line.
         async closeDuplicate(item: Ref, of: Ref) {
           if (!mine(item) || of.host !== item.host) return false;

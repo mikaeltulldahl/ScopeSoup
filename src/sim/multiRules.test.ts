@@ -225,13 +225,13 @@ describe("M13: an Accept never writes over a description changed since the rewri
 describe("M14: every machine reads the same blockers (#298)", () => {
   const md = "---\nid: A-1\ntitle: Item 1\nstate: todo\n---\n\nText.\n";
   const at = (machines: MachineObs[], log: string[], final = false): MultiObs => ({ ...obs(machines, [], 3), final, remote: new Map([["A-1", { itemMd: md, log: log.map((each) => `${each}\n`).join("") }]]) });
-  const blocked = (minutes: number, on: string[]): string => line(minutes, "laptop-a", "blocked", { on });
+  const blocked = (minutes: number, on: string[], after = 0): string => line(minutes, "laptop-a", "blocked", { on, after });
 
   it("fires when a machine that just synced reads other blockers than the remote's log says, or still owes one at the end", () => {
     const synced = (blockers: string[]) => machine("laptop-b", { syncedAt: 3, blockers: { [KEY]: blockers } });
     assert.match(firesOf("M14", at([synced([])], [blocked(1, ["A-2"])])) ?? "", /laptop-b synced and reads A-1 blocked by \[\], but the meta remote says \["A-2"\]/);
     assert.equal(firesOf("M14", at([synced(["A-2"])], [blocked(1, ["A-2"])])), null);
-    assert.equal(firesOf("M14", at([synced([])], [blocked(1, ["A-2"]), blocked(2, [])])), null, "the newest line cleared it");
+    assert.equal(firesOf("M14", at([synced([])], [blocked(1, ["A-2"]), blocked(2, [], 1)])), null, "the newest line cleared it");
     assert.match(firesOf("M14", at([synced(["A-2"])], [], false)) ?? "", /meta remote says \[\]/, "a blocker kept only here");
     assert.equal(firesOf("M14", at([machine("laptop-b", { syncedAt: 2, blockers: { [KEY]: ["A-2"] } })], [])), null, "not just synced");
     assert.match(firesOf("M14", at([machine("laptop-b", { owedBlocked: [KEY] })], [], true)) ?? "", /laptop-b still owes the meta remote the blockers of A-1 at the end/);

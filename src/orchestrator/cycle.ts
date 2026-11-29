@@ -1802,13 +1802,22 @@ function linkQuestions(ctx: Context, job: Job, links: readonly ItemLinkAnswer[],
   return questions;
 }
 
-/** Scope Soup's own blockers of an Item: the line this machine owes its log, else the log's newest `blocked` line (meta branch). */
+/** The `blocked` lines of an Item's log as the store read it: the count is the next line's `after`. */
+const blockedLines = (work: WorkItem | null | undefined) => (work?.log ?? []).filter((each) => each.kind === "blocked" && typeof each.fields.after === "number");
+
+/**
+ * Scope Soup's own blockers of an Item: the line this machine owes its log, else the log's newest `blocked` line (the greatest `after`,
+ * fold order breaking ties; meta branch).
+ */
 function loggedBlockers(ctx: Context, work: WorkItem | null | undefined): Ref[] {
   const owed = work ? loadOwedBlocked(ctx.deps.store)[refKey(work.ref)] : undefined;
   if (owed) return owed.on;
-  const line = (work?.log ?? []).filter((each) => each.kind === "blocked").pop();
-  const on = line?.fields.on;
-  return work && Array.isArray(on) ? on.filter((id): id is string => typeof id === "string").map((id): Ref => ({ ...work.ref, id })) : [];
+  let newest: { after: number; on: unknown } | undefined;
+  for (const line of blockedLines(work)) {
+    const after = line.fields.after as number;
+    if (!newest || after >= newest.after) newest = { after, on: line.fields.on };
+  }
+  return work && Array.isArray(newest?.on) ? newest.on.filter((id): id is string => typeof id === "string").map((id): Ref => ({ ...work.ref, id })) : [];
 }
 
 /**
@@ -1819,20 +1828,23 @@ function loggedBlockers(ctx: Context, work: WorkItem | null | undefined): Ref[] 
 async function writeOwnBlockers(ctx: Context, item: Ref, blockers: readonly Ref[], why: string): Promise<void> {
   const { store, actions } = ctx.deps;
   const key = refKey(item);
+  // Counted when the blockers were decided, from the log as the store read it; an owed line keeps it, so a late write loses to newer lines.
+  const after = blockedLines(store.get<WorkItem>(item)).length;
   try {
-    await actions.writeBlocked!(item, [...blockers]);
+    await actions.writeBlocked!(item, [...blockers], after);
     settleOwedBlocked(store, item, ctx.at, "orchestrator.blocked_written", `${why} Written to ${item.id}'s log, in place of the line owed before.`);
   } catch (error) {
     if (refusedForGood(error)) {
       settleOwedBlocked(store, item, ctx.at, "orchestrator.blocked_dropped", `${item.id}'s owed blocked line is replaced by a newer one the log refused.`);
       ctx.commit("orchestrator.host_write_failed", `${why} It could not be written to ${item.id}'s log: ${errorText(error)}`, key, thrownData(error));
-    } else oweBlocked(store, item, blockers, ctx.at, `${why} It could not be written to ${item.id}'s log (${errorText(error)}): the next ticks write it again.`);
+    } else oweBlocked(store, item, blockers, after, ctx.at, `${why} It could not be written to ${item.id}'s log (${errorText(error)}): the next ticks write it again.`);
   }
 }
 
 /**
  * The `blocked` lines this machine owes (`writeOwnBlockers`), written again, before the tick reads its Items. An owed line of an Item
- * no longer open, or gone, is dropped; one that still fails stays owed, without an event.
+ * no longer open, or gone, is dropped, and so is one when the log has more `blocked` lines than when it was decided (a newer word came
+ * meanwhile); one that still fails stays owed, without an event.
  */
 export async function retryOwedBlocked(ctx: Context): Promise<void> {
   const { store, actions } = ctx.deps;
@@ -1842,8 +1854,12 @@ export async function retryOwedBlocked(ctx: Context): Promise<void> {
       settleOwedBlocked(store, owed.item, ctx.at, "orchestrator.blocked_dropped", `${owed.item.id}'s blocked line is not written: ${!actions.writeBlocked ? "writes to its log are off" : work ? "it is closed" : "it is not known here"}.`);
       continue;
     }
+    if (blockedLines(work).length > owed.after) {
+      settleOwedBlocked(store, owed.item, ctx.at, "orchestrator.blocked_dropped", `${owed.item.id}'s owed blocked line is not written: a newer blocked line came meanwhile.`);
+      continue;
+    }
     try {
-      await actions.writeBlocked(owed.item, owed.on);
+      await actions.writeBlocked(owed.item, owed.on, owed.after);
       settleOwedBlocked(store, owed.item, ctx.at, "orchestrator.blocked_written", `${owed.item.id}'s blocked line, owed since ${owed.since}, is written to its log${owed.on.length > 0 ? `: blocked by ${owed.on.map((each) => each.id).join(", ")}` : ": no blocker any more"}.`);
     } catch (error) {
       if (refusedForGood(error)) {

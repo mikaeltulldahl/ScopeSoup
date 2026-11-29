@@ -176,7 +176,7 @@ export interface LogPicture {
   merged?: MergedLine;
   /** Questions with no answer yet, oldest first. */
   openQuestions: QuestionLine[];
-  /** Scope Soup's own blockers: the item ids of the newest `blocked` line (empty when it cleared them). */
+  /** Scope Soup's own blockers: the item ids of the newest `blocked` line (the greatest `after`; empty when it cleared them). */
   blockedBy?: string[];
   /** The newest `at` of any readable line. */
   lastAt?: string;
@@ -245,6 +245,8 @@ export function foldLog(log: ParsedLog): LogPicture {
   const ordered = [...log.entries].sort(foldOrder).filter((entry) => !seen.has(entry.key) && !!seen.add(entry.key));
   picture.lines = ordered;
   const merges: MergedLine[] = [];
+  // The greatest `after` of a blocked line so far.
+  let blockedAfter = -1;
   // Answers that named a question not folded yet.
   const earlyAnswers: { to: number; toBy?: LogActor; toQuestion?: string; toSet?: string }[] = [];
   // Answers that named a set of questions not folded yet.
@@ -490,9 +492,18 @@ export function foldLog(log: ParsedLog): LogPicture {
         break;
       case "blocked": {
         // Scope Soup's own blockers (a triage's, or a person's hold): the newest line says them all, and an empty `on` clears them.
+        // The newest is the one with the greatest `after` (how many blocked lines its writer had read), as for restarts (decision
+        // 140): a line decided earlier and written late, or folded late by a fast clock, loses to one decided after reading it.
         const on = data.on;
+        const after = data.after;
         if (!Array.isArray(on) || !on.every((id) => typeof id === "string" && isItemId(id))) bad("a blocked line needs `on`, a list of item ids");
-        else picture.blockedBy = [...new Set(on as string[])];
+        else if (typeof after !== "number" || !Number.isInteger(after) || after < 0) bad("a blocked line needs `after`, a whole number");
+        else {
+          if (after >= blockedAfter) {
+            blockedAfter = after;
+            picture.blockedBy = [...new Set(on as string[])];
+          }
+        }
         break;
       }
       case "created":
