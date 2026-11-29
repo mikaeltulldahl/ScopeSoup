@@ -1329,9 +1329,6 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   queuedCount = queue.length;
   // The waits for resources are said again by this dispatch, for the Items that still wait.
   deps.resources?.clearSessionWaits();
-  // Busy Items (in progress, in review, or a change not yet on main), with the paths and links their triage named: an Item whose
-  // named paths overlap, or that is linked to one with `conflictsWith`, waits (core/sameFiles.ts).
-  let busy = busyItems(jobs);
   const allAnswers = knownAnswers(store);
   for (const entry of queue) {
     const key = refKey(entry.item.ref);
@@ -1398,7 +1395,10 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
 
     // Its first implement step waits while a busy Item changes the same files or may conflict with it; the next Item may start.
     if (entry.job && step === "implement") {
-      const wait = sameFilesWait(entry.job, busy, allAnswers);
+      // Busy Items (in progress, in review, or a change not yet on main), with the paths and links their triage named: an Item whose
+      // named paths overlap, or that is linked to one with `conflictsWith`, waits (core/sameFiles.ts). Read from the jobs as they are
+      // now: one started earlier in this tick is busy, one dropped for another machine earlier in it is not (#293).
+      const wait = sameFilesWait(entry.job, busyItems(jobs), allAnswers);
       if (wait) {
         reasons.push(`${entry.item.ref.id} ${sameFilesWords(wait.waitsFor, wait.mayConflict)}`);
         continue;
@@ -1605,7 +1605,6 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       } else delete target.roundBase;
     }
     if (step === "implement" && startedAs) target.sessionStart = startedAs;
-    if (step === "implement") busy = busyItems(jobs);
     delete target.answerArrived;
     running++;
     pace.started(step);

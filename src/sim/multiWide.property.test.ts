@@ -63,3 +63,16 @@ it("seeds 169 and 222: a park dropped for a Backlog move elsewhere ends its ques
 it("seed 145: the status line names an Item whose job could not claim it (#290)", async () => {
   await holds150([145], ["A6"]);
 });
+
+// A Triage move carried out while the Item's push was refused: the step after the triage waited a moment, and the card showed the push
+// that fails, which comes before the timed waits' words (#271). A1 was too narrow (#293). Seed 82.
+it("seed 82: a push that fails is said ahead of the pause before the next step (#293)", async () => {
+  await holds150([82], ["A1"]);
+});
+
+// A stale job here on an Item another machine holds was dropped as the tick tried to start it, yet the tick's list of busy Items, read
+// before, still held it: the next Item, linked to it, waited for it, while the board said it waited only for a slot (#293). A6 failed
+// on seed 135.
+it("seed 135: a job dropped for another machine earlier in the tick holds back no Item for the same files (#293)", async () => {
+  await holds150([135], ["A6"]);
+});
