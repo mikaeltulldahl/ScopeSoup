@@ -6,7 +6,7 @@
 
 import { asOptions, asRestructuringRecord } from "../../model/types.ts";
 import type { DecisionOption, OriginalFate, ProposedPart } from "../../model/types.ts";
-import { isBranchName, isFullSha } from "./ids.ts";
+import { isBranchName, isFullSha, isItemId } from "./ids.ts";
 
 /** Who wrote a line: a person or an agent, and on which machine. */
 export interface LogActor {
@@ -176,6 +176,8 @@ export interface LogPicture {
   merged?: MergedLine;
   /** Questions with no answer yet, oldest first. */
   openQuestions: QuestionLine[];
+  /** Scope Soup's own blockers: the item ids of the newest `blocked` line (empty when it cleared them). */
+  blockedBy?: string[];
   /** The newest `at` of any readable line. */
   lastAt?: string;
   /** How many lines were read as entries, known kind or not. */
@@ -486,6 +488,13 @@ export function foldLog(log: ParsedLog): LogPicture {
           closeLine = Math.max(closeLine, entry.line);
         } else if (typeof data.state === "string") closedBy = undefined;
         break;
+      case "blocked": {
+        // Scope Soup's own blockers (a triage's, or a person's hold): the newest line says them all, and an empty `on` clears them.
+        const on = data.on;
+        if (!Array.isArray(on) || !on.every((id) => typeof id === "string" && isItemId(id))) bad("a blocked line needs `on`, a list of item ids");
+        else picture.blockedBy = [...new Set(on as string[])];
+        break;
+      }
       case "created":
       case "session":
       case "assumption":

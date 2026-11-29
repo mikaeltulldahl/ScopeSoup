@@ -3,6 +3,7 @@
 // switch and the budget, pick ready items, dispatch into free slots.
 // Every decision is an `orchestrator.*` event with its reason, including "nothing to do because".
 
+import { loadOwedBlocked, withOwedBlocked } from "../store/blockers.ts";
 import { clearWithoutTriage } from "../core/statedSize.ts";
 import { answersText, knownAnswers } from "../store/answers.ts";
 import { mergeQueueOn, ROLES, SWITCH_WORDS, switchOnFor, switchState } from "../store/control.ts";
@@ -25,8 +26,7 @@ import type { Context, TickDeps } from "./context.ts";
 import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
-import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, dropOutOfDate, othersAsk, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
-import { loadOwnBlockers, withOwnBlockers } from "../store/blockers.ts";
+import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, dropOutOfDate, othersAsk, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedBlocked, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
 import type { Store } from "../store/store.ts";
@@ -442,7 +442,7 @@ function readInBacklog(job: Job, item: WorkItem): boolean {
  */
 function noteBlockersChanged(ctx: Context, since: number): void {
   const { store } = ctx.deps;
-  const items = withOwnBlockers(store.list<WorkItem>("work"), loadOwnBlockers(store));
+  const items = withOwedBlocked(store.list<WorkItem>("work"), loadOwedBlocked(store));
   const itemByKey = new Map(items.map((item) => [refKey(item.ref), item]));
   let before: Record<string, string[]> = {};
   const known = (store.getValue(KEYS.waitingOn) ?? null) !== null;
@@ -808,8 +808,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // What agents of Items closed since left in Scope Soup's clone (a close whose sweep failed, or work dropped without a close).
   await sweep(ctx);
 
-  // Scope Soup's own blockers count as the host's do.
-  const items = withVotes(withOwnBlockers(store.list<WorkItem>("work"), loadOwnBlockers(store)), loadVotes(store));
+  // A `blocked` line this machine owes its Item's log is written first, so the Items read below have it (#298).
+  await retryOwedBlocked(ctx);
+  const items = withVotes(withOwedBlocked(store.list<WorkItem>("work"), loadOwedBlocked(store)), loadVotes(store));
   const itemByKey = new Map(items.map((item) => [refKey(item.ref), item]));
   // An Item that waited for blockers and now waits for fewer, or none, says so: what an Item waits for changed.
   noteBlockersChanged(ctx, seq0);
@@ -1201,9 +1202,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   const above: string[] = [];
   let reserved = 0;
   // The Items with their blockers as the tick reads them (the host's and Scope Soup's own), for the steps of jobs under way.
-  const withBlockers = withOwnBlockers(store.list<WorkItem>("work"), loadOwnBlockers(store));
-  const blockedNow = new Map(withBlockers.map((each) => [refKey(each.ref), each.blockedBy]));
-  const openWork = new Set(withBlockers.filter((each) => each.state !== "done" && each.state !== "abandoned").map((each) => refKey(each.ref)));
+  const works = withOwedBlocked(store.list<WorkItem>("work"), loadOwedBlocked(store));
+  const blockedNow = new Map(works.map((each) => [refKey(each.ref), each.blockedBy]));
+  const openWork = new Set(works.filter((each) => each.state !== "done" && each.state !== "abandoned").map((each) => refKey(each.ref)));
   for (const [key, job] of Object.entries(jobs)) {
     const item = itemByKey.get(key);
     // A job that owes its hand-over has no session to start: the next tick repeats the hand-over.
@@ -1283,7 +1284,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   const others = foreignChanges(changes);
   // Blockers a triage found in this tick hold their item back at once: Scope Soup's record, or on GitHub the re-read
   // after the dependency was written, so the store's items are read again.
-  const readiness = readyItems(withVotes(withOwnBlockers(store.list<WorkItem>("work"), loadOwnBlockers(store)), loadVotes(store)), others, jobs, at);
+  const readiness = readyItems(withVotes(withOwedBlocked(store.list<WorkItem>("work"), loadOwedBlocked(store)), loadVotes(store)), others, jobs, at);
   // An item a person handed back that is not taken on yet (its branch is not here, agents are not started) is not started as new.
   const fresh = level === 0 ? [] : readiness.ready.filter((each) => !handbacksWaiting.has(refKey(each.ref))).sort(compare);
   // Agents start only from To do (decision 121): with it empty they are idle, and the status line says so.

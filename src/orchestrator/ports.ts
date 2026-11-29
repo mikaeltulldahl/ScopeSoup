@@ -174,11 +174,16 @@ export interface Actions {
   /** Puts the item on a person's list: a decision, an escalation, something not ready, or a change handed over to a person. */
   answerTurn(item: Ref, kind: "decision" | "escalation" | "not-ready" | "handover", reason: string): Promise<void>;
   /**
-   * Adds blockers the triage found to the item's own `blockedBy` field, on a host whose items Scope Soup writes with a
-   * log of their own (meta branch). On GitHub (with writes on) as issue dependencies, then a re-read that must show them and
-   * goes into the store; throws when GitHub refuses or did not apply it. Absent where writes are off.
+   * Adds blockers the triage found, on a host whose items are issues (GitHub, Jira, with writes on), as issue dependencies or
+   * links, then a re-read that must show them and goes into the store; throws when the host refuses or did not apply it.
+   * Absent where writes are off and on a host that keeps the item's log (`writeBlocked` there).
    */
   addBlockers?(item: Ref, blockers: Ref[]): Promise<void>;
+  /**
+   * Scope Soup's own blockers of the item, all of them (none clears them), as a `blocked` line in the item's log, then read back
+   * into the store; on a host that keeps the log (meta branch, with writes on). Throws when the write fails.
+   */
+  writeBlocked?(item: Ref, blockers: Ref[]): Promise<void>;
   /**
    * Replaces the item's description on its host with text a person accepted from the triage's rewrite, on a host whose
    * items are issues (GitHub, with writes on). Only the body changes. Throws when the host refuses; false when the item is not on

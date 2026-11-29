@@ -30,8 +30,6 @@ export interface WaitInput {
   settlingRole?: Role;
   /** Open items by ref key, for blockers. */
   open: ReadonlyMap<string, WorkItem>;
-  /** Scope Soup's own blockers of the item (ref keys). */
-  ownBlockers: string[];
   switches: Record<Role, string>;
   level: number;
   usageReserve: boolean;
@@ -84,7 +82,7 @@ export function waitsFor(input: WaitInput): W {
   // In Backlog with no work under way, nothing starts until a person moves it to To do, whatever else holds it back (decision 121): the
   // board shows it in Backlog, blocked or not (a person's Triage pick there that found a blocker, say).
   if (!job && item.backlog) return { kind: "not-started" };
-  const blockers = [...item.blockedBy.map((ref) => `${ref.host}:${ref.kind}:${ref.id}`), ...input.ownBlockers].filter((key) => input.open.has(key));
+  const blockers = item.blockedBy.map((ref) => `${ref.host}:${ref.kind}:${ref.id}`).filter((key) => input.open.has(key));
   // A person's Triage pick runs on a blocked Item too (decision 104): they asked for a look at it as it is, blockers and all (#243, A4).
   const pickedTriage = role === "triage" && pickedFor(job, "triage") !== undefined;
   if (blockers.length > 0 && !pickedTriage) return { kind: "blocker", on: [...new Set(blockers)] };

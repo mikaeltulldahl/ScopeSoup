@@ -1,6 +1,7 @@
 // What the checker reads after each step: only what a person or another program could read (the store, the fake host, the
 // board and the Item pages, the events since the step before, the fake runner and git), plus the simulator's own ledger.
 
+import { loadOwedBlocked, withOwedBlocked } from "../store/blockers.ts";
 import { buildBoard } from "../core/board.ts";
 import type { CardView } from "../core/views.ts";
 import type { RecordedAnswer, ScopeSoupEvent, Session, UsageSample, UsageWindowKind, WorkItem } from "../model/types.ts";
@@ -11,7 +12,6 @@ import type { TickReport } from "../orchestrator/tick.ts";
 import { loadSnapshot } from "../server/snapshot.ts";
 import { readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { knownAnswers } from "../store/answers.ts";
-import { loadOwnBlockers } from "../store/blockers.ts";
 import { switchState } from "../store/control.ts";
 import type { Commit, FakeGit, StashEntry, Worktree } from "./git.ts";
 import type { Role, W } from "./waits.ts";
@@ -142,7 +142,8 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   const cards = new Map<string, CardView>();
   for (const lane of board.lanes) for (const card of lane.cards) cards.set(card.key, card);
   const jobs = world.jobs();
-  const items = world.items();
+  // Read as the tick reads them: a blockers line this machine owes counts here (#298).
+  const items = withOwedBlocked(world.items(), loadOwedBlocked(store));
   const open = new Map(items.filter((item) => !closedState(item)).map((item) => [refKey(item.ref), item]));
   // The host is read again only when the remote moved.
   let hostItems: Map<string, WorkItem> | null = null;
@@ -150,7 +151,6 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     if (previous?.hostRead && previous.hostRead.version === world.remote.version) hostItems = previous.hostRead.items;
     else hostItems = new Map(((await world.host.work!.listWork()).items).map((item) => [refKey(item.ref), item]));
   }
-  const own = loadOwnBlockers(store);
   const switches = {
     triage: switchState(store, "triage"), implement: switchState(store, "implement"), review: switchState(store, "review"), mergeQueue: switchState(store, "mergeQueue"),
   };
@@ -183,10 +183,10 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const ended = sessionIdOf(job) ?? (keeps?.is === "wrapping" ? keeps.session : undefined);
     const settlingRole = ended && mine.length === 0 ? (world.store.get<Session>({ host: "scopesoup", kind: "session", id: ended })?.role as Role | undefined) : undefined;
     const w = waitsFor({
-      item, job, live: mine.map((each) => each.role), settling: !!ended && mine.length === 0, ...(settlingRole ? { settlingRole } : {}), open, ownBlockers: (own[key] ?? []).map(refKey), switches, level: world.configNow.level, usageReserve, now: at,
+      item, job, live: mine.map((each) => each.role), settling: !!ended && mine.length === 0, ...(settlingRole ? { settlingRole } : {}), open, switches, level: world.configNow.level, usageReserve, now: at,
       workCapped: waiting >= caps.work, paceHolds: live.length === 0 && kickBlocked, liveCount: live.length, slots: world.configNow.settings.maxParallelSessions.value, busy: busy.filter((each) => each.key !== key), claimant,
     });
-    const blockers = [...new Set([...item.blockedBy.map(refKey), ...(own[key] ?? []).map(refKey)])].filter((each) => open.has(each));
+    const blockers = [...new Set(item.blockedBy.map(refKey))].filter((each) => open.has(each));
     const others = busy.filter((each) => each.key !== key);
     const paths = job?.triage?.paths ?? [];
     const conflicts = (job?.triage?.links ?? []).filter((l) => l.type === "conflictsWith").map((l) => l.item.replace(/^#/, ""));

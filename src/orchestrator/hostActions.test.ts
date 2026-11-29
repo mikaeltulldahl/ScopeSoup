@@ -85,7 +85,7 @@ test("a question for a person is written on the item, and its text is made inert
   assert.doesNotMatch(w.comments[1]!.markdown, /Resolves|@b/);
 });
 
-test("blockers go to the item's own blockedBy field where Scope Soup keeps the item's log; a host without editWork gets no such action", async () => {
+test("Scope Soup's blockers are a blocked line in the item's log where Scope Soup keeps it, never the header; a host without a log gets no such action (#298)", async () => {
   const result = validateConfig({ project: "tides", machineName: "laptop-a", repoPath: "/srv/clone" }, "/srv/scopesoup");
   if (!result.ok) assert.fail(result.errors.join("\n"));
   const ref = (id: string): Ref => ({ host: "metaBranch", kind: "work", id });
@@ -96,18 +96,20 @@ test("blockers go to the item's own blockedBy field where Scope Soup keeps the i
     info: { id: "metaBranch", capabilities: new Set(["write"]), whoami: async () => ({ id: "me", name: "me" }) },
     work: { getWork: async () => current } as unknown as Host["work"],
     write: {
-      async editWork(work, patch) { edits.push(patch.blockedBy?.map((each) => each.id)); return { work, shared: "shared", conflict: false }; },
+      async editWork(work, patch) { edits.push(patch); return { work, shared: "shared", conflict: false }; },
       async appendLog(work, line) { lines.push(`${line.kind} ${JSON.stringify(line.fields)}`); return { work, shared: "shared", conflict: false }; },
     },
   };
-  const actions = createHostActions({ host: meta, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => result.config, store: openStore(":memory:") });
-  await actions.addBlockers!(ref("A-2"), [ref("A-1"), ref("A-3")]);
-  assert.deepEqual(edits, [["A-1", "A-3"]]);
-  assert.deepEqual(lines, ['edited {"changed":["blocked by"],"via":"triage"}']);
-  // Nothing new: nothing written.
-  await actions.addBlockers!(ref("A-2"), [ref("A-1")]);
-  assert.equal(edits.length, 1);
-  assert.equal(world().actions.addBlockers, undefined);
+  const store = openStore(":memory:");
+  const actions = createHostActions({ host: meta, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => result.config, store });
+  assert.equal(actions.addBlockers, undefined);
+  await actions.writeBlocked!(ref("A-2"), [ref("A-1"), ref("A-3")]);
+  await actions.writeBlocked!(ref("A-2"), []);
+  assert.deepEqual(edits, []);
+  assert.deepEqual(lines, ['blocked {"on":["A-1","A-3"]}', 'blocked {"on":[]}']);
+  // Read back into the store at once.
+  assert.equal(store.get<WorkItem>(ref("A-2"))?.ref.id, "A-2");
+  assert.equal(world().actions.writeBlocked, undefined);
 });
 
 test("an accepted rewrite replaces the GitHub issue's body, made inert; another host's item and a host without the write are left alone", async () => {

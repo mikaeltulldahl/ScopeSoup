@@ -210,7 +210,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       return "closed";
     },
 
-    // Where Scope Soup keeps the item's log (meta branch) the field is its own. On GitHub (decision 49) the blockers are the issue's
+    // Where Scope Soup keeps the item's log (meta branch) its blockers are a line there (`writeBlocked`). On GitHub (decision 49) the blockers are the issue's
     // dependencies, only added (a triage never removes one); the re-read goes into the store at once, so the tick that wrote
     // it sees the Item blocked.
     ...(write?.addBlockers && !write.appendLog
@@ -228,15 +228,11 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       : {}),
     ...(write?.appendLog && write.editWork
       ? {
-        async addBlockers(item: Ref, blockers: Ref[]) {
+        // Scope Soup's own blockers, all of them (none clears them): a `blocked` line, read back into the store at once.
+        async writeBlocked(item: Ref, blockers: Ref[]) {
           if (!mine(item)) return;
-          const current = await host.work?.getWork(item);
-          if (!current) return;
-          const have = new Set(current.blockedBy.map((each) => each.id));
-          const added = blockers.filter((each) => each.host === item.host && !have.has(each.id));
-          if (added.length === 0) return;
-          await write.editWork!(item, { blockedBy: [...current.blockedBy, ...added] });
-          await write.appendLog!(item, { kind: "edited", by: SCOPESOUP, fields: { changed: ["blocked by"], via: "triage" } });
+          await write.appendLog!(item, { kind: "blocked", by: SCOPESOUP, fields: { on: blockers.filter((each) => each.host === item.host).map((each) => each.id) } });
+          await reread(item);
         },
         // A person answered "close as a duplicate": abandoned, with `duplicateOf` in the header, and an `edited` line.
         async closeDuplicate(item: Ref, of: Ref) {

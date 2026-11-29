@@ -86,6 +86,8 @@ export function describeLine(entry: LogEntry): string {
     case "edited":
       // A description replaced by an accepted triage rewrite keeps the text it replaced in its line.
       return `${words(d.changed) ? `Changed ${words(d.changed).replace(/; /g, ", ")}` : "Edited the item"}${words(d.via) ? ` (${words(d.via)})` : ""}.${typeof d.was === "string" ? ` Before: ${d.was.trim() || "(no description)"}` : ""}`;
+    case "blocked":
+      return Array.isArray(d.on) && d.on.length > 0 ? `Blocked by ${words(d.on)}.` : "Not blocked any more.";
     case "claimed":
       return `Took the item until ${words(d.until)}.`;
     case "released":
@@ -160,7 +162,8 @@ export function toWork(scope: MetaScope, read: ReadItem, openChildren: number): 
       // The log's merging is this host's own record of done; the header is edited by hand and would read "todo".
       hostState: picture.merged ? "done" : fields.state,
       labels: fields.labels,
-      blockedBy: fields.blockedBy.map((id) => workRef(scope, id)),
+      // The header's blockers (a person's) and Scope Soup's own, from the log's newest `blocked` line.
+      blockedBy: [...new Set([...fields.blockedBy, ...(picture.blockedBy ?? [])])].map((id) => workRef(scope, id)),
       openChildren,
       updatedAt,
     };
