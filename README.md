@@ -1,80 +1,45 @@
 # Scope Soup
 
-Scope Soup is a program with a web board that works a project's backlog with coding agents. It saves a person's attention for what only a person can decide.
+I run several Claude Code sessions at once, and I kept losing track of them: two editing the same file, one that turned a bug fix into a refactor, three waiting on a question I hadn't seen.
 
-**Status: early, and changing fast.** See [What works today](#what-works-today).
+Scope Soup is the board I built to stop that. It runs on your machine, starts Claude Code sessions on your own subscription, and keeps one list of what is waiting for you.
 
-![The board: a "your turn" list, the lanes and a status line (made-up data)](docs/images/overview.png)
+It's free (MIT) and starts out only watching; you decide when it may do more. Tried on Windows 11 only.
 
-## Why
+If you run one Claude session at a time, you probably don't need this.
 
-Claude has made writing code fast. What slows a project down now is what surrounds the code:
-
-1. **The project stops.** A Claude Code session works until it is done or has a question, and then everything waits for you. Scope Soup is a program, not a chat. It starts the next step and the next Item, and when one Item needs you, only that Item waits.
-2. **Your attention.** Reading what the agents did, answering their questions, deciding what comes next. Scope Soup brings you questions with what was tried, the options and a recommendation, and lists only what waits for you.
-3. **The check.** Changes now arrive faster than a check can test them one at a time. Scope Soup tests reviewed changes in batches on top of the newest main, and bisects a failed batch.
-
-## Why not an existing tool
-
-We looked ([`docs/research/`](docs/research/)). Each of these does part of it well:
-
-| Tool | Does well | Leaves out |
-|---|---|---|
-| Claude Code's `/ship`, Claude Ship | One change to a reviewed pull request, then fixing its checks and comments | A backlog, triage, a merge queue; one pull request per session ([`ship-command.md`](docs/research/ship-command.md)) |
-| OpenAI Symphony | The orchestrator as a program, per-issue workspaces | Review, merging, a usage budget, a real board; built around one tracker |
-| Gas Town | A whole crew of agents with a merge step | AI sessions supervise and merge, which users report as fragile and costly |
-| Mergify, Trunk, Zuul | Batching queues with bisect and good queue views | Work items, agents, whose turn it is |
-| GitKraken Launchpad | One list across hosts | Batches, agents, anything that acts |
+![The board: a "Your turn" list, the lanes and a status line (made-up data)](docs/images/overview.png)
 
 ## How it works
 
-You follow one thing, the **Item**. It holds the description, the change and its diff, the review verdicts, the check results, the agent sessions and a log in plain words.
+You write the work down as items, or point Scope Soup at your Jira or GitHub issues. Each item then goes through the same steps on the board, while you do something else:
 
-![An Item page](docs/images/item.png)
+1. **You** file "Add multiplication" on a small calculator and drag it from Backlog to To do.
+2. **A first read:** is it clear, how big is it, which files will it touch? This one hid a decision, so it asked: "Should × follow standard precedence, so 2+3×4 gives 14, or chain left to right like + and −, so it gives 20?" It recommended left to right; one click in **Your turn** answered it.
+3. **An agent builds it** in its own working copy, on its own branch. Small choices it made on its own ("× or `*` in the code?") are listed for you to accept or overturn later.
+4. **A second agent reviews it.** It sent back a gap in the keypad layout, and it noticed an older bug (a digit typed after = was appended to the result). That became a draft item, filed only when you press Approve.
+5. **It lands.** Once you allow it, your tests run on the newest main and the change is merged. Before that, the session follows your `CLAUDE.md`, for example by opening a pull request.
 
-An Item travels like this:
+Each step is a Claude Code session on your subscription, and the item's page shows what each one did. That whole run took a few minutes and about five cents on the smallest model. When one item needs you, only that item waits; the others keep going.
 
-1. **Triage.** An agent reads it: is it ready, how big is it, does it hide a decision? It may propose a rewritten description or a restructuring (split it, fold a part into another Item, or close it as a duplicate), for you to accept, edit or reject. Triage, the implementor and the reviewer may also propose separate work they found; each proposal is a draft Item that waits for your Approve or Deny, and nothing is filed before.
-2. **Implement.** An agent works on the Item's own branch in a workspace of its own. A person, or your Claude Code session, can take the Item instead and hand a branch back (`scopesoup item`).
-3. **Review.** A second agent reviews. Findings go back to the implementor.
-4. **Merge queue.** The check passes on exactly the commit that is pushed. Fast-forward, never forced.
+## What it changes
 
-You choose how much to hand over, one level at a time:
+| What goes wrong | What Scope Soup does |
+|---|---|
+| "I lose track of what the sessions are doing." | **Your turn** is one list of what waits for a person: questions, rewrites, decisions. Below it, every item sits in a lane with a one-line reason. |
+| "Two sessions edit the same files." | Each item gets its own working copy, never yours. A first read names the files an item will touch; an item that overlaps a busy one waits until that one is done, and the card says why. |
+| "A session quietly grew the scope." | The first read sizes the item. If the change grows well past that size, it stops and asks you: "Cut it back" or "Go on as it is", with a proposed split. Things an agent finds on the side become drafts; nothing is filed until you press Approve. |
+| "I hit my usage limit." | It paces agents inside the 5-hour and weekly windows and keeps a reserve for your own use. |
 
-| Level | Name | What Scope Soup does |
-|---|---|---|
-| 0 | Watch | Only shows the work. |
-| 1 | Triage | Reads every Item. |
-| 2 | Implement | Also builds Items. |
-| 3 | Review | Also reviews them. |
-| 4 | Autopilot | Also merges, through the batching queue. |
+Agents start only items you moved from Backlog to To do.
 
-The level limits only what Scope Soup does on its own; you can move an Item yourself at any level. Agents start only what a person moved from Backlog to To do ([`docs/RUNNING.md`](docs/RUNNING.md), "Backlog and To do"). At levels 2 and 3 the implementing agent merges the way your `CLAUDE.md` says, or opens a pull request. Scope Soup starts nothing until you press Resume on the overview's lanes.
+## You and agents together
 
-![The queue: one batch being bisected (made-up data)](docs/images/queue.png)
+You can take an item yourself (`scopesoup item claim`), work on it in your own Claude Code session and hand a branch back, while agents work on others. The board is not a chat.
 
-Items live in your repository (a text file and an append-only log per Item, on a branch) or are your existing GitHub Issues or Jira issues, read live. Settings can switch between them later and move the Items you tick.
+## Try the demo
 
-## What works today
-
-Early, and changing fast. Runs for real are in [`docs/TRIALS.md`](docs/TRIALS.md).
-
-- **Built and run for real**, on a stand-in project: the triage, implement and review loop with questions answered on the Item page; merging after a check, including a failed one; the batching queue with flake rerun and bisect; Items in your repository; the Usage page and History; images agents attach; the Item's diff in your own diff tool; `scopesoup item`; Windows sessions that start and stop cleanly.
-- **Built and tested, not yet run on a real project:** most of the board, GitHub Copilot CLI as an agent provider, GitHub Issues and Jira as the backlog, waiting for CI on GitHub, several people on one project, usage forecasting, the onboarding plugin, offboarding, releases and updates, restructurings and Item drafts, moving an Item from its page, Settings that save at once.
-- **Planned:** see the issues.
-
-<img src="docs/images/phone.png" alt="The board on a phone" width="300">
-
-## Install and run
-
-You need:
-
-- **Windows 11.** That is where it is built and tried. It is plain Node and git, so macOS and Linux may work, but nobody has tried them.
-- **Claude Code** (the `claude` command), signed in with a Claude subscription. Agents run through it.
-- **Node 22.18 or newer**, **git** and **pnpm**. Or, on Windows without Node: run `scopesoup-<version>-win-x64.exe` from a release, which sets Scope Soup up with its own Node (no admin rights; [`docs/RUNNING.md`](docs/RUNNING.md), "Installing and upgrading").
-- For a GitHub project: a token that can read the repository (and write, if Scope Soup should comment on and close issues).
-
-Try the board on made-up data:
+Made-up data, no agent runs (needs Node and pnpm):
 
 ```
 pnpm install
@@ -82,7 +47,28 @@ pnpm web:build
 pnpm demo          # http://127.0.0.1:4310
 ```
 
-To put a project under Scope Soup, use the Claude Code plugin in a session in that project:
+## Where it sits
+
+- Your tickets stay where they are. Scope Soup reads the Jira or GitHub Issues you point it at (while it only watches, it writes nothing to Jira; from level 1 it writes comments, labels and status changes, and only once you turn on writes for the Jira host). Or keep items in the repository itself, with no extra service.
+- Your CI, editor and Claude Code stay as they are. The check is your own command or your GitHub checks.
+- Nothing is hosted and there is no login.
+- What it pushes: a branch per item, and merges once you let it merge. With several people, items, settings and locks are also shared through the remote, under `refs/scopesoup/`.
+
+## Safe on a real project
+
+The onboarding plugin asks three questions and acts on one yes. Then:
+
+- It starts out only watching. You raise it yourself, one step at a time: Watch, Triage, Implement, Review, Autopilot.
+- It never works in your own clone.
+- Up to Review, a session merges the way your `CLAUDE.md` says, or opens a pull request. At Autopilot, Scope Soup merges: only a commit your check command passed on, as a fast-forward.
+- It never force-pushes, and its sessions are refused force pushes and skipped hooks.
+- One Stop button ends everything it runs.
+
+## Install
+
+Needs: Claude Code signed in with a Claude subscription, and git. Then Node 22.18 or newer and pnpm, or the `scopesoup-<version>-win-x64.exe` from a release, which brings its own Node (no admin rights). A GitHub project also needs a token that can read the repository.
+
+In a Claude Code session in the project:
 
 ```
 /plugin marketplace add mikaeltulldahl/scopesoup
@@ -90,36 +76,17 @@ To put a project under Scope Soup, use the Claude Code plugin in a session in th
 /scopesoup:scopesoup-onboard
 ```
 
-It asks three things, shows one summary and acts on one yes. The project starts at level 0, where Scope Soup starts nothing of its own; you raise the level on the board's Settings page. To join a project that already runs Scope Soup, run the same skill in your own clone ([`docs/ONBOARDING.md`](docs/ONBOARDING.md), [`docs/RUNNING.md`](docs/RUNNING.md)). `scopesoup open` opens the board. To leave, `/scopesoup:scopesoup-offboard` lists what it created and removes what you do not keep.
+`scopesoup open` opens the board. To leave and remove what it created: `/scopesoup:scopesoup-offboard`.
 
-## Where the data lives
+## Status
 
-- **Origin is the source of truth:** the main branch, the Item branches and the Items (on the ref `refs/scopesoup/meta`, or as GitHub Issues or Jira issues). Alone on a project (singleplayer, set on the Settings page) you can keep the meta ref in your clone and push nothing under `refs/scopesoup/`.
-- **Scope Soup never works in your clone.** It keeps its own clones and makes a work clone per Item. Claude Code sessions touch only their Item's work clone.
-- **A local SQLite file** caches what it read and holds its event log. Deleting it loses nothing about an Item.
-- No login. The board listens on this machine only.
-
-## Safety rules
-
-Enforced in code from day one:
-
-- Agents never touch real data or production.
-- Nothing irreversible happens without a person.
-- One switch stops everything.
-- Every action is logged in a log that cannot be edited.
-- Decisions that belong to a person are put to that person.
-
-Everything else is the level or a setting ([`docs/RULES.md`](docs/RULES.md)).
+I wrote this quickly, mostly with Claude, so don't take it on trust. The core loop (first read, implement, review, merge after a check) has run for real only on a stand-in project. Jira, GitHub Issues, several people on one project and the onboarding plugin are built and tested, not yet run on a real project. Details: [`docs/TRIALS.md`](docs/TRIALS.md).
 
 ## Reading on
 
-- [`docs/DECISIONS.md`](docs/DECISIONS.md): what is decided, and the direction.
-- [`docs/RULES.md`](docs/RULES.md), [`docs/PEOPLE.md`](docs/PEOPLE.md): the rules, levels and people.
-- [`docs/RUNNING.md`](docs/RUNNING.md) (install, configure, run), [`docs/DESIGN.md`](docs/DESIGN.md) (how it works inside), [`docs/ONBOARDING.md`](docs/ONBOARDING.md), [`docs/github-mapping.md`](docs/github-mapping.md), [`docs/BATCH_SIZE.md`](docs/BATCH_SIZE.md).
-- [`docs/research/`](docs/research/): the tools we looked at first.
+- [`docs/FEATURES.md`](docs/FEATURES.md): the full reference list of features, grouped by problem.
+- [`docs/RUNNING.md`](docs/RUNNING.md): install, configure, run, where the data lives.
+- [`docs/TRIALS.md`](docs/TRIALS.md): what has been run.
+- [`docs/research/`](docs/research/README.md): the tools I looked at before building this, compared.
 
-Working on Scope Soup itself: `pnpm check` and [`CLAUDE.md`](CLAUDE.md).
-
-## License
-
-MIT ([`LICENSE`](LICENSE)).
+License: MIT ([`LICENSE`](LICENSE)).
