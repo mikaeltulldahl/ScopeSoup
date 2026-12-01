@@ -149,7 +149,11 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("A4", before, obs({ action: tick, started: [started("A-1", "implement")] })) ?? "", /while W was start\(implement, switch\)/);
   });
   it("A5", "parked as queued with nothing in the queue", () => {
-    assert.match(fires("A5", obs({ items: [item("A-1", { kind: "queue" }, { job: job("A-1", { at: { kind: "parked", step: "triage", parked: { as: "queued", reason: "", at: AT } } }) })] })) ?? "", /queue does not have it/);
+    const left = [item("A-1", { kind: "queue" }, { job: job("A-1", { at: { kind: "parked", step: "triage", parked: { as: "queued", reason: "", at: AT } } }) })];
+    assert.match(fires("A5", obs({ action: tick, items: left })) ?? "", /queue does not have it/);
+    // A change that left for a person's hold hands over no revision: its job waits for a tick with no drain under way (#306).
+    assert.equal(fires("A5", obs({ items: left })), null);
+    assert.equal(fires("A5", obs({ action: tick, draining: true, items: left })), null);
   });
   it("A6", "idle with no session while an Item waits only for a slot", () => {
     assert.match(fires("A6", obs({ action: tick, tick: report({ idle: "Nothing to do." }), items: [item("A-1", SLOT)] })) ?? "", /waits only for a slot/);

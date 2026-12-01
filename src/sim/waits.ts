@@ -117,12 +117,13 @@ export function waitsFor(input: WaitInput): W {
 }
 
 /**
- * Something of the implement step has begun: a change, an implementor's result, or a session to resume (one a limit cut off, #268: its
- * files are in that session's hands). Only a first implement step waits for the same files. Kept apart from the product's own count, so
+ * Something of the implement step has begun: a change, an implementor's result, a session to resume (one a limit cut off, #268: its
+ * files are in that session's hands), or a failed attempt. Only a first implement step waits for the same files. Kept apart from the product's own count, so
  * the checker can catch a mistake there.
  */
 export function implementBegun(job: Job): boolean {
-  return !!(job.head || job.implement || waitingOf(job)?.resume);
+  // A failed attempt of the step (its `failures`) has begun it too: the retry is no first implement step (#296, multiplayer seeds 14, 356).
+  return !!(job.head || job.implement || waitingOf(job)?.resume || (stepAt(job) === "implement" && job.failures > 0));
 }
 
 /**

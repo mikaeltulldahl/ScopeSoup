@@ -95,6 +95,21 @@ it("seeds 342, 314 and 326: a change that left leaves the queue's batch, an answ
 // #306). Seed 29 with the long settings and 400 steps.
 it("seed 29 (long settings): a branch without the work is no person's merge, and a claim takes a change out of the queue (#299, #306)", async () => {
   const result = await playMulti(29, { ...multiOptionsFor(29, true, 400) });
-  const failed = result.failures.filter((failure) => failure.rule === "A5" || failure.rule === "A1");
+  // A3 (#296): an answer on this board while the implementor wrapped up, before its question's post went through, releases the job once
+  // the hold ends, without waiting for the question line to be read back.
+  const failed = result.failures.filter((failure) => failure.rule === "A5" || failure.rule === "A1" || failure.rule === "A3");
   assert.deepEqual(failed.map((failure) => `${failure.rule}: ${failure.message}`), [], failed[0] ? result.reports.get(failed[0].rule) : "");
+});
+
+// Another board accepted a rewrite and changed the description; this machine's park of other Items' questions, a rewrite that proposes no
+// text, then refused every Accept as written over a changed description, and the person was asked again and again (#296). B7 failed on
+// seed 264 with 150 steps.
+it("seed 264: Accept of a rewrite that proposes no text writes none, so a description changed elsewhere does not refuse it (#296)", async () => {
+  await holds150([264], ["B7", "M5"]);
+});
+
+// An Item held elsewhere counted as begun by a failed implement session line (no process backed it after a restart), while that
+// machine's job still waited at its first implement step for this machine's Item: each waited for the other (#296). H1 failed on seed 178.
+it("seed 178: two machines' Items that name the same files do not wait for each other (#296)", async () => {
+  await holds150([178], ["H1"]);
 });

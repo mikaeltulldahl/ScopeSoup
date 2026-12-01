@@ -4,7 +4,7 @@
 import { loadOwedBlocked, withOwedBlocked } from "../store/blockers.ts";
 import { buildBoard } from "../core/board.ts";
 import type { CardView } from "../core/views.ts";
-import type { RecordedAnswer, ScopeSoupEvent, Session, UsageSample, UsageWindowKind, WorkItem } from "../model/types.ts";
+import type { LogRecord, RecordedAnswer, ScopeSoupEvent, Session, UsageSample, UsageWindowKind, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
 import type { SessionRequest } from "../orchestrator/ports.ts";
@@ -138,8 +138,9 @@ const closedState = (item: WorkItem): boolean => item.state === "done" || item.s
 export async function observe(world: SimWorld, seed: number, action: Action, previous: Observation | undefined, startedBefore: number): Promise<Observation> {
   const store = world.store;
   const at = world.now();
-  // As the server's board: the project's level with the snapshot.
-  const snapshot = { ...loadSnapshot(store, world.now()), level: world.configNow.level };
+  const claimant = `scopesoup@${world.machine}`;
+  // As the server's board: the project's level with the snapshot, and this machine's claimant.
+  const snapshot = { ...loadSnapshot(store, world.now(), claimant), level: world.configNow.level };
   const board = buildBoard(snapshot, new Date(world.ms));
   const cards = new Map<string, CardView>();
   for (const lane of board.lanes) for (const card of lane.cards) cards.set(card.key, card);
@@ -174,7 +175,36 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   const pathsOf = (job: Job): string[] => [...new Set(job.triage?.paths ?? [])];
   // A change the merge queue pushed is on main before the tick reads the queue's notice: until then it is busy, as the tick sees it.
   const busy = Object.values(jobs).filter((job) => isBusy(job, parkedOf(job)?.as !== "queued" && onMain(job.head)) && open.has(refKey(job.item))).map((job) => ({ key: refKey(job.item), paths: pathsOf(job), conflicts: (job.triage?.links ?? []).filter((l) => l.type === "conflictsWith").map((l) => l.item.replace(/^#/, "")) }));
-  const claimant = `scopesoup@${world.machine}`;
+  // Items another machine's agent holds (#296), as their logs tell: the paths and `conflictsWith` links of the newest finished triage
+  // line. Until an implement or review session that succeeded, a revision or a review follows that line, one counts only for an Item triaged after it.
+  // A separate transliteration of the product's rule (`namedInLog`, `holdsBack`), not an independent one: H1 guards against a wait for each other.
+  const newestTriage = (log: readonly LogRecord[]): number => log.findLastIndex((line) => line.kind === "session" && line.fields.role === "triage" && typeof line.fields.ready === "boolean");
+  const elsewhere = items.filter((item) => open.has(refKey(item.ref)) && !jobs[refKey(item.ref)] && item.holder?.actor.bot === true && item.holder.actor.id !== claimant && (!item.holder.until || item.holder.until > at)).flatMap((item) => {
+    const log = item.log ?? [];
+    const t = newestTriage(log);
+    if (t < 0) return [];
+    const fields = log[t]!.fields;
+    const begun = log.slice(t + 1).some((line) => line.kind === "revision" || line.kind === "review" || (line.kind === "session" && line.fields.outcome === "succeeded" && (line.fields.role === "implement" || line.fields.role === "review")));
+    const words = Array.isArray(fields.links) ? fields.links.filter((each): each is string => typeof each === "string") : [];
+    return [{
+      key: refKey(item.ref), paths: Array.isArray(fields.paths) ? fields.paths.filter((p): p is string => typeof p === "string") : [],
+      conflicts: words.filter((each) => each.startsWith("conflictsWith ")).map((each) => each.slice("conflictsWith ".length).split(": ")[0]!.replace(/^#/, "")),
+      ...(begun ? {} : { triagedAt: log[t]!.at }),
+    }];
+  });
+  const busyFor = (item: WorkItem): { key: string; paths: string[]; conflicts: string[] }[] => {
+    const log = item.log ?? [];
+    const t = newestTriage(log);
+    // A time that is not one (not known, or not a time) sorts after every time; two such go by ref key.
+    const mine = t < 0 ? NaN : Date.parse(log[t]!.at);
+    const counted = elsewhere.filter((each) => {
+      if (each.triagedAt === undefined) return true;
+      const theirs = Date.parse(each.triagedAt);
+      if (Number.isNaN(theirs) || Number.isNaN(mine)) return Number.isNaN(theirs) && Number.isNaN(mine) ? each.key < refKey(item.ref) : !Number.isNaN(theirs);
+      return theirs < mine || (theirs === mine && each.key < refKey(item.ref));
+    });
+    return [...busy, ...counted].filter((each) => each.key !== refKey(item.ref));
+  };
   const itemObs: ItemObs[] = [];
   for (const item of items) {
     const key = refKey(item.ref);
@@ -186,10 +216,10 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const settlingRole = ended && mine.length === 0 ? (world.store.get<Session>({ host: "scopesoup", kind: "session", id: ended })?.role as Role | undefined) : undefined;
     const w = waitsFor({
       item, job, live: mine.map((each) => each.role), settling: !!ended && mine.length === 0, ...(settlingRole ? { settlingRole } : {}), open, switches, level: world.configNow.level, usageReserve, now: at,
-      workCapped: waiting >= caps.work, paceHolds: live.length === 0 && kickBlocked, liveCount: live.length, slots: world.configNow.settings.maxParallelSessions.value, busy: busy.filter((each) => each.key !== key), claimant,
+      workCapped: waiting >= caps.work, paceHolds: live.length === 0 && kickBlocked, liveCount: live.length, slots: world.configNow.settings.maxParallelSessions.value, busy: busyFor(item), claimant,
     });
     const blockers = [...new Set(item.blockedBy.map(refKey))].filter((each) => open.has(each));
-    const others = busy.filter((each) => each.key !== key);
+    const others = busyFor(item);
     const paths = job?.triage?.paths ?? [];
     const conflicts = (job?.triage?.links ?? []).filter((l) => l.type === "conflictsWith").map((l) => l.item.replace(/^#/, ""));
     const holder = item.holder;

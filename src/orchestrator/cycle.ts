@@ -19,7 +19,7 @@ import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import type { Ask, AskedText, Decision, ItemLinkAnswer, Job, JobParked, Keeps, Rewrite, SettledRewrite, JobStep, ParkedAs, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
-import { ASK_PERSON, answerIn, askedInLog, jobQuestions, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, askOf, answeredOf, takeSettled, settleAsked, adoptWritten, rewritePosted, notePosted, sessionIdOf, WRAPPED_UP, keepsOf, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
+import { ASK_PERSON, answerIn, answeredInLog, askedInLog, jobQuestions, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, askOf, answeredOf, takeSettled, settleAsked, adoptWritten, rewritePosted, notePosted, sessionIdOf, WRAPPED_UP, keepsOf, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
@@ -708,8 +708,21 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
  */
 export function followLog(ctx: Context, job: Job, item: WorkItem): boolean {
   const asked = askedInLog(job, item);
-  if (!asked) return false;
   const key = refKey(job.item);
+  if (!asked) {
+    // Its question not read back yet (posted late, after a failed post), but already answered by its set: on this board while its
+    // implementor wrapped up, which the answer could not release then (#271; multiplayer long seed 29). Only a park of one question
+    // or a not-ready, posted: a rewrite's answer line is written before its description, which its own request settles.
+    const parked = parkedOf(job)!;
+    const ask = askOf(job);
+    const onePark = !parked.questions && parked.retry !== "post" && (parked.as === "not-ready" ? ask === undefined : parked.as === "needs-decision" && ask?.is === "question");
+    if (!onePark || !answeredInLog(job, item)) return false;
+    const line = (item.log ?? []).filter((each) => each.kind === "answer" && !each.by.agent && each.fields.toSet === parkSet(job)).pop()!;
+    const was = releaseIn(ctx.jobs, key, line.by.who);
+    if (!was) return false;
+    ctx.commit("orchestrator.job_released", `${line.by.who} answered: ${String(line.fields.answer ?? "")} (read from the item's log)`, key, { was });
+    return true;
+  }
   const several = jobQuestions(job);
   if (several.length > 0) {
     for (const each of asked) {
@@ -1311,6 +1324,9 @@ async function writeSession(ctx: Context, job: Job, session: Session, record: Se
   // The triage's links, for the next sessions' `{{history}}` (decision 112).
   const links = triage && Array.isArray(output.links) ? linkWords(output.links) : [];
   if (links.length > 0) fields.links = links;
+  // The paths it named, so another machine's same-files wait reads them while this machine holds the Item (#296).
+  const paths = triage && Array.isArray(output.paths) ? output.paths.filter((path): path is string => typeof path === "string" && path.trim() !== "").slice(0, 50).map((path) => clipText(path, 300)) : [];
+  if (paths.length > 0) fields.paths = paths;
   if (after && stepOf(phaseOf(after)) !== null) fields.next = stepAt(after);
   if (output.size === "small" || output.size === "medium" || output.size === "large") fields.size = output.size;
   // A person's restart before it holds until a session line follows it (#277): a failure that can pass is tried once more at once; one

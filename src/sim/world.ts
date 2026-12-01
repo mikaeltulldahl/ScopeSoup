@@ -919,7 +919,9 @@ export class SimWorld {
         // A rewrite that only changes whitespace from the text the page showed changes nothing (with several machines, the page may
         // be behind the remote's text, and accepting it rightly leaves that text alone).
         const same = parked.rewrite.text.replace(/\s+/g, " ").trim() === (page.item.body ?? "").replace(/\s+/g, " ").trim();
-        if (settled === "accepted" && !same) this.ledger.texts.set(key, { title: page.item.title, body: parked.rewrite.text.trim() });
+        // A rewrite that proposes no text (only questions) writes none at Accept (#296, seed 264).
+        const proposes = parked.rewrite.text.replace(/\s+/g, " ").trim() !== ((parked.rewrite as { original?: string }).original ?? "").replace(/\s+/g, " ").trim();
+        if (settled === "accepted" && !same && proposes) this.ledger.texts.set(key, { title: page.item.title, body: parked.rewrite.text.trim() });
         if (settled === "edited") this.ledger.texts.set(key, { title: page.item.title, body: text });
         answers.forEach((text) => this.ledger.answers.push({ step: this.step, item: key, text }));
       }
