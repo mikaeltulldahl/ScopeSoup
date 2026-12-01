@@ -174,14 +174,14 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   const busy = Object.values(jobs).filter((job) => isBusy(job, parkedOf(job)?.as !== "queued" && onMain(job.head)) && open.has(refKey(job.item))).map((job) => ({ key: refKey(job.item), paths: pathsOf(job), conflicts: (job.triage?.links ?? []).filter((l) => l.type === "conflictsWith").map((l) => l.item.replace(/^#/, "")) }));
   const claimant = `scopesoup@${world.machine}`;
   // Items another machine's agent holds (#296), as their logs tell: the paths and `conflictsWith` links of the newest finished triage
-  // line. Until an implement or review session, a revision or a review follows that line, one counts only for an Item triaged after it.
+  // line. Until an implement or review session that succeeded, a revision or a review follows that line, one counts only for an Item triaged after it.
   const newestTriage = (log: readonly LogRecord[]): number => log.findLastIndex((line) => line.kind === "session" && line.fields.role === "triage" && typeof line.fields.ready === "boolean");
   const elsewhere = items.filter((item) => open.has(refKey(item.ref)) && !jobs[refKey(item.ref)] && item.holder?.actor.bot === true && item.holder.actor.id !== claimant && (!item.holder.until || item.holder.until > at)).flatMap((item) => {
     const log = item.log ?? [];
     const t = newestTriage(log);
     if (t < 0) return [];
     const fields = log[t]!.fields;
-    const begun = log.slice(t + 1).some((line) => line.kind === "revision" || line.kind === "review" || (line.kind === "session" && (line.fields.role === "implement" || line.fields.role === "review")));
+    const begun = log.slice(t + 1).some((line) => line.kind === "revision" || line.kind === "review" || (line.kind === "session" && line.fields.outcome === "succeeded" && (line.fields.role === "implement" || line.fields.role === "review")));
     const words = Array.isArray(fields.links) ? fields.links.filter((each): each is string => typeof each === "string") : [];
     return [{
       key: refKey(item.ref), paths: Array.isArray(fields.paths) ? fields.paths.filter((p): p is string => typeof p === "string") : [],

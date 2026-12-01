@@ -46,7 +46,12 @@ export function jobFromLog(item: WorkItem): Job | null {
   const open = (item.openQuestions ?? []).filter(isScopeSoup);
   const asked = open[open.length - 1];
   if (asked) {
-    const lineOf = (question: OpenQuestion): LogRecord | undefined => of("question").find((each) => Date.parse(each.at) === Date.parse(question.at));
+    // A question's own line: of one instant, the line of its set and text, as another park of that instant may have asked before it
+    // (multiplayer long seed 11: a not-ready park answered, then a park of two questions, all in one second).
+    const lineOf = (question: OpenQuestion): LogRecord | undefined => {
+      const sameAt = of("question").filter((each) => Date.parse(each.at) === Date.parse(question.at));
+      return sameAt.find((each) => each.fields.question === question.question && (question.set === undefined || each.fields.set === question.set)) ?? sameAt[0];
+    };
     const line = lineOf(asked);
     const parked = str(line?.fields.parked);
     const as: ParkedAs = PARKED_AS.includes(parked) ? (parked as ParkedAs) : "needs-decision";

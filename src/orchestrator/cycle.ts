@@ -19,7 +19,7 @@ import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import type { Ask, AskedText, Decision, ItemLinkAnswer, Job, JobParked, Keeps, Rewrite, SettledRewrite, JobStep, ParkedAs, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
-import { ASK_PERSON, answerIn, askedInLog, jobQuestions, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, askOf, answeredOf, takeSettled, settleAsked, adoptWritten, rewritePosted, notePosted, sessionIdOf, WRAPPED_UP, keepsOf, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
+import { ASK_PERSON, answerIn, answeredInLog, askedInLog, jobQuestions, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, askOf, answeredOf, takeSettled, settleAsked, adoptWritten, rewritePosted, notePosted, sessionIdOf, WRAPPED_UP, keepsOf, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
@@ -708,8 +708,17 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
  */
 export function followLog(ctx: Context, job: Job, item: WorkItem): boolean {
   const asked = askedInLog(job, item);
-  if (!asked) return false;
   const key = refKey(job.item);
+  if (!asked) {
+    // Its question not read back yet (posted late, after a failed post), but already answered by its set: on this board while its
+    // implementor wrapped up, which the answer could not release then (#271). Its one question is answered (multiplayer long seed 29).
+    if (jobQuestions(job).length > 0 || !answeredInLog(job, item)) return false;
+    const line = (item.log ?? []).filter((each) => each.kind === "answer" && !each.by.agent && each.fields.toSet === parkSet(job)).pop()!;
+    const was = releaseIn(ctx.jobs, key, line.by.who);
+    if (!was) return false;
+    ctx.commit("orchestrator.job_released", `${line.by.who} answered: ${String(line.fields.answer ?? "")} (read from the item's log)`, key, { was });
+    return true;
+  }
   const several = jobQuestions(job);
   if (several.length > 0) {
     for (const each of asked) {

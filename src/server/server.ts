@@ -1295,7 +1295,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const rewrite = parkedRewrite(job)!;
     const parkedReason = parkedOf(job)!.reason;
     const keeps = keepsRecommendations(rewrite, answers);
-    const newText = keeps && action === "accept" ? rewrite.text : keeps && action === "edit" ? (text as string).trim() : undefined;
+    // A rewrite that proposes no new text (only questions, such as those other Items' agents asked about this one) writes none at Accept,
+    // so a description changed meanwhile on another board is left as it is, not refused (multiplayer seed 264).
+    const proposesText = !sameText(rewrite.text, rewrite.original);
+    const newText = keeps && action === "accept" ? (proposesText ? rewrite.text : undefined) : keeps && action === "edit" ? (text as string).trim() : undefined;
     // The label changes go with the description: Accept takes the proposal, Edit a person's (or the proposal), Reject none.
     const proposedLabels: LabelChange | undefined = !keeps || action === "reject" ? undefined : action === "edit" && body.labels !== undefined ? asLabelChange(body.labels) : rewrite.labels;
     // An accepted rewrite makes the Item AI-written: it gets the project's AI label (if any), never removed again.

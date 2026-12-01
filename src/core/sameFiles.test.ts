@@ -53,6 +53,8 @@ test("an Item held elsewhere is named by its newest triage line in the log; begu
   });
   const begun = namedInLog(ref("1"), [triage, line("2026-11-29T11:00:00.000Z", "session", { role: "implement", outcome: "succeeded" })])!;
   assert.equal(begun.triagedAt, undefined);
+  // A failed session is not begun work: that machine's job may still wait at its first implement step.
+  assert.equal(namedInLog(ref("1"), [triage, line("2026-11-29T11:00:00.000Z", "session", { role: "implement", outcome: "failed" })])!.triagedAt, triage.at);
   assert.ok(holdsBack(begun, ref("2"), "2026-11-29T09:00:00.000Z"));
   // Not begun: only a candidate triaged later waits; the same instant goes by ref key, an unknown time waits.
   const held = namedInLog(ref("1"), [triage])!;
