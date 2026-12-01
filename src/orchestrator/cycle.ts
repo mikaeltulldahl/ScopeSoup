@@ -711,8 +711,12 @@ export function followLog(ctx: Context, job: Job, item: WorkItem): boolean {
   const key = refKey(job.item);
   if (!asked) {
     // Its question not read back yet (posted late, after a failed post), but already answered by its set: on this board while its
-    // implementor wrapped up, which the answer could not release then (#271). Its one question is answered (multiplayer long seed 29).
-    if (jobQuestions(job).length > 0 || !answeredInLog(job, item)) return false;
+    // implementor wrapped up, which the answer could not release then (#271; multiplayer long seed 29). Only a park of one question
+    // or a not-ready, posted: a rewrite's answer line is written before its description, which its own request settles.
+    const parked = parkedOf(job)!;
+    const ask = askOf(job);
+    const onePark = !parked.questions && parked.retry !== "post" && (parked.as === "not-ready" ? ask === undefined : parked.as === "needs-decision" && ask?.is === "question");
+    if (!onePark || !answeredInLog(job, item)) return false;
     const line = (item.log ?? []).filter((each) => each.kind === "answer" && !each.by.agent && each.fields.toSet === parkSet(job)).pop()!;
     const was = releaseIn(ctx.jobs, key, line.by.who);
     if (!was) return false;

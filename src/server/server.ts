@@ -31,6 +31,7 @@ import { asParts, asRestructuring, ORIGINAL_FATES, refKey, restructuringProblem,
 import { applyChange, asLabelChange, changeText, isEmptyChange } from "../model/labels.ts";
 import type { OpenDiffResult } from "../orchestrator/diffTool.ts";
 import { planOrder } from "../orchestrator/candidates.ts";
+import { SCOPESOUP } from "../orchestrator/hostActions.ts";
 import { explainOrder, voteForPlace, voteLimits } from "../orchestrator/score.ts";
 import { setVote, voteInStore } from "../store/votes.ts";
 import { isSha } from "../orchestrator/history.ts";
@@ -89,6 +90,9 @@ import { parkedForAnswer } from "../core/phase.ts";
 import { earlierPark } from "../core/questions.ts";
 import { phaseOf } from "../orchestrator/phase.ts";
 
+
+/** The decision recorded for an Accept of a rewrite that proposes no new text (only questions): nothing is written to the description. */
+const ACCEPTED_NO_TEXT = "Accepted the triage's rewrite, which proposed no new text: the description stays as it stands.";
 export interface ServerOptions {
   store: Store;
   /** The built web app (`web/dist`). Without it only the API is served. */
@@ -383,16 +387,18 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   const now = options.now ?? (() => new Date());
   /** The time the board is read at: the server's clock, which the simulator sets. */
   const snapshotNow = (): string => now().toISOString();
+  // This machine's claimant, as its agents' claims name it (`SCOPESOUP`): the board does not take its own claims for another machine's.
+  const ownClaimant = options.machine ? `${SCOPESOUP.who}@${options.machine}` : undefined;
   /** For the Item page and list: the snapshot with the project's level, and the Items not triaged yet (from level 1, with a configuration). */
   const triageView = (): { snapshot: ReturnType<typeof loadSnapshot>; notTriaged?: Set<string> } => {
-    const snapshot = loadSnapshot(store, snapshotNow());
+    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
     const level = options.planning?.().level;
     if (level !== undefined) snapshot.level = level;
     return { snapshot, ...(options.configFile !== undefined && (level ?? 0) >= 1 ? { notTriaged: withoutTriageKeys(snapshot.works, loadJobs(store)) } : {}) };
   };
   /** The board, with To do and Backlog in the orchestrator's planned order. */
   const boardNow = () => {
-    const snapshot = loadSnapshot(store, snapshotNow());
+    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
     const at = now();
     const plan = options.planning?.() ?? { bugLabels: ["bug"] };
     const share = options.shareState?.();
@@ -436,9 +442,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
     }
     if (typeof body.ref !== "string" || (body.direction !== "up" && body.direction !== "down")) return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "direction": "up" or "down" }.');
-    const current = loadSnapshot(store, snapshotNow()).works.find((work) => refKey(work.ref) === body.ref);
+    const current = loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === body.ref);
     if (!current || current.state === "done" || current.state === "abandoned") return sendError(response, 404, "ITEM_NOT_FOUND", `No open item ${body.ref}.`);
-    const snapshot = loadSnapshot(store, snapshotNow());
+    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
     const byKey = new Map(snapshot.works.map((work) => [refKey(work.ref), work]));
     const todo = boardNow().lanes.find((lane) => lane.lane === "todo")?.cards.filter((card) => card.position !== undefined).sort((a, b) => a.position! - b.position!) ?? [];
     const move = voteForPlace(todo.flatMap((card) => byKey.get(card.key) ?? []), body.ref, body.direction, { all: snapshot.works, jobs: loadJobs(store), bugLabels: (options.planning?.() ?? { bugLabels: ["bug"] }).bugLabels });
@@ -478,7 +484,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
     }
     if (typeof body.ref !== "string" || (body.before !== null && typeof body.before !== "string")) return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "before": "host:work:id" or null, "lane"?: "todo" or "backlog" }.');
-    const snapshot = loadSnapshot(store, snapshotNow());
+    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
     const current = snapshot.works.find((work) => refKey(work.ref) === body.ref);
     if (!current || current.state === "done" || current.state === "abandoned") return sendError(response, 404, "ITEM_NOT_FOUND", `No open item ${body.ref}.`);
     // The lane it is in; one just moved there may not show in it yet, so the drop names it too.
@@ -577,7 +583,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * newest open one. Two answers to one question are refused.
    */
   async function answerAll(response: ServerResponse, ref: string, entries: AnswerEntry[], parkedAt: string | undefined): Promise<void> {
-    const snapshot = loadSnapshot(store, snapshotNow());
+    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
     const item = snapshot.works.find((work) => refKey(work.ref) === ref);
     if (!item) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const subject: Ref = item.ref;
@@ -819,7 +825,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "session": "the agent session id", "message": "text" }.');
     }
     if (!options.chat) return sendError(response, 409, "CHAT_REFUSED", "This server has no project configuration, so it runs no sessions.");
-    if (!loadSnapshot(store, snapshotNow()).works.some((work) => refKey(work.ref) === ref)) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
+    if (!loadSnapshot(store, snapshotNow(), ownClaimant).works.some((work) => refKey(work.ref) === ref)) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const sent = await options.chat.send(ref, session, message, by().who);
     if (!sent.ok) return sendError(response, sent.status, sent.code, sent.message);
     return sendJson(response, 202, { turn: sent.turn.id });
@@ -899,7 +905,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const { ref, to, seen } = body;
     if (typeof ref !== "string" || !isMove(to)) return sendError(response, 400, "BAD_FIELD", `Give { "ref": "host:work:id", "to": ${MOVES.map((each) => `"${each}"`).join(" | ")}, "seen"? }.`);
     if (options.configFile === undefined) return sendError(response, 409, "NO_PROJECT", "This server has no project configuration, so it runs no agents.");
-    const snapshot = loadSnapshot(store, snapshotNow());
+    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
     const work = snapshot.works.find((each) => refKey(each.ref) === ref);
     if (!work) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const changed = changedSince(work, seen);
@@ -1193,7 +1199,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     }
     const { ref } = body;
     if (typeof ref !== "string") return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id" }.');
-    const item = loadSnapshot(store, snapshotNow()).works.find((work) => refKey(work.ref) === ref);
+    const item = loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === ref);
     if (!item) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const parked = loadJobs(store)[refKey(item.ref)];
     if (!parked || !resumesStep(parked)) return sendError(response, 409, "NOT_PARKED", `${ref} is not parked on a question or escalation of an implement step.`);
@@ -1233,7 +1239,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "action": "accept" | "edit" | "reject" | "stop", "parts"?, "original"?, "to"? }.');
     }
     if (to !== undefined && (typeof to !== "string" || Number.isNaN(Date.parse(to)))) return sendError(response, 400, "BAD_FIELD", "to must be the `at` of the open proposal.");
-    const snapshot = loadSnapshot(store, snapshotNow());
+    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
     const item = snapshot.works.find((work) => refKey(work.ref) === ref);
     if (!item) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const parked = (snapshot.parked ?? []).find((each) => refKey(each.subject) === ref);
@@ -1277,7 +1283,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (body.labels !== undefined && (action !== "edit" || typeof body.labels !== "object" || body.labels === null || Array.isArray(body.labels))) {
       return sendError(response, 400, "BAD_FIELD", 'Only Edit gives "labels", as { "add": ["name"], "remove": ["name"] }.');
     }
-    const snapshot = loadSnapshot(store, snapshotNow());
+    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
     const item = snapshot.works.find((work) => refKey(work.ref) === ref);
     if (!item) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const subject = item.ref;
@@ -1346,7 +1352,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     /** The decision, recorded as an answer when every recommendation was kept, with how the description and labels went. */
     const decided = (replacedNow: boolean, replaceProblem: string | undefined, labels: { added: string[]; removed: string[] } | undefined, labelsFailed: string): string => {
       const said = newText === undefined
-        ? "Rejected the triage's rewrite: work from the description as it stands."
+        ? action === "accept" ? ACCEPTED_NO_TEXT : "Rejected the triage's rewrite: work from the description as it stands."
         : writable || replacedNow || unchanged
           ? `${action === "edit" ? "Edited and accepted" : "Accepted"} the triage's rewrite: the description above is the new text.`
           : replaceProblem !== undefined
@@ -1467,7 +1473,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "at": "when the proposed rewrite was made", "action": "accept" | "edit" | "reject", "text"?: "with edit" }.');
     }
     if (action === "edit" && (typeof text !== "string" || text.trim() === "")) return sendError(response, 400, "BAD_FIELD", "Edit gives the description as text that is not empty.");
-    const item = loadSnapshot(store, snapshotNow()).works.find((work) => refKey(work.ref) === ref);
+    const item = loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === ref);
     if (!item) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const subject = item.ref;
     const proposal = readProposedRewrites(store)[ref];
@@ -1565,7 +1571,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (keeps) {
         const settled = action === "accept" ? "accepted" : action === "edit" ? "edited" : "rejected";
         const said = newText === undefined
-          ? "Rejected the triage's rewrite: work from the description as it stands."
+          ? action === "accept" ? ACCEPTED_NO_TEXT : "Rejected the triage's rewrite: work from the description as it stands."
           : `${action === "edit" ? "Edited and accepted" : "Accepted"} the triage's rewrite: the description above is the new text.`;
         const labelsSaid = labelsDone && (labelsDone.added.length > 0 || labelsDone.removed.length > 0) ? ` Labels: ${changeText({ add: labelsDone.added, remove: labelsDone.removed })}.` : "";
         posts.push({ to: posted.id, answer: { answer: `${said}${labelsSaid}`, proposal: settled } });
@@ -1647,7 +1653,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const stored = currentRestructuring(store, subject);
     const fixed = stored ?? proposed;
     // The parts that exist: recorded in the store, or found on the host by their marker lines.
-    const existing = new Map([...(stored?.created ?? []).map((each) => [each.part, each.ref] as const), ...[...markedParts(loadSnapshot(store, snapshotNow()).works, subject, fixed)].map(([part, work]) => [part, work.ref] as const)]);
+    const existing = new Map([...(stored?.created ?? []).map((each) => [each.part, each.ref] as const), ...[...markedParts(loadSnapshot(store, snapshotNow(), ownClaimant).works, subject, fixed)].map(([part, work]) => [part, work.ref] as const)]);
     if (action === "reject") {
       if (existing.size > 0) return sendError(response, 409, "PARTS_CREATED", `Some parts of ${ref} exist already: accept the restructuring to finish it, Stop here to end it with what exists, or close those parts first.`);
       const text = `Rejected the proposed restructuring of the item (${restructuringWords(proposed.original, proposed.parts)}; it was proposed because: ${proposed.reason}). Do not propose it again.`;
@@ -1715,7 +1721,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     }
     // What is made follows a person's edit only while nothing exists; that version is checked before anything is written.
     const planned = edited ?? fixed;
-    const snapshot = loadSnapshot(store, snapshotNow());
+    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
     const index = buildIndex(snapshot);
     const target = (part: ProposedPart): WorkItem | undefined => snapshot.works.find((work) => work.ref.host === subject.host && work.ref.id === part.into && work.ref.id !== subject.id);
     const unknown = planned.parts.findIndex((part) => part.goes === "into" && !target(part));
@@ -1746,7 +1752,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         const carried = kept?.carried ?? proposed.carried;
         plan = { id: base.id, reason: proposed.reason, ...chosen, ...(carried ? { carried } : {}), created: found };
       } else {
-        adoptFound(store, subject, loadSnapshot(store, snapshotNow()).works, by().who, now().toISOString());
+        adoptFound(store, subject, loadSnapshot(store, snapshotNow(), ownClaimant).works, by().who, now().toISOString());
         plan = acceptRestructuring(store, subject, edited, by().who, now().toISOString());
       }
       if (!plan) return sendError(response, 409, "NOT_PARKED", `${ref} is not parked on the proposed restructuring (any more): reload the item.`);
@@ -1779,7 +1785,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         record(linked);
         return true;
       };
-      const fresh = loadSnapshot(store, snapshotNow()).works;
+      const fresh = loadSnapshot(store, snapshotNow(), ownClaimant).works;
       for (let at = 0; at < parts.length; at++) {
         const part = parts[at]!;
         if (part.goes === "original") continue;
@@ -2124,7 +2130,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (picks.some((pick) => pick.id === id)) return sendError(response, 400, "DUPLICATE_DECISION", "Give one pick for each decision.");
       picks.push({ id, action, ...(action === "overturn" ? { answer: (answer as string).trim() } : {}) });
     }
-    const item = loadSnapshot(store, snapshotNow()).works.find((work) => refKey(work.ref) === ref);
+    const item = loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === ref);
     if (!item) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const decisions: Assumption[] = [];
     for (const pick of picks) {
@@ -2181,7 +2187,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
     }
     if (typeof body.ref !== "string") return sendError(response, 400, "REF_MISSING", 'Give { "ref": "host:work:id", ... }.');
-    const current: WorkItem | undefined = loadSnapshot(store, snapshotNow()).works.find((work) => refKey(work.ref) === body.ref);
+    const current: WorkItem | undefined = loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === body.ref);
     const onItems = !!write?.editWork && current?.ref.host === items!.host;
     const onHost = !onItems && hostEdit !== undefined && current?.ref.host === hostEdit.host;
     if (!current || (!onItems && !onHost)) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${body.ref} that can be edited here.`);
@@ -2212,7 +2218,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     // Backlog is no work (decision 121): a job on the Item here is dropped first, as To do drops it, or the move is refused.
     if (patch.lane === "backlog") {
       const key = refKey(current.ref);
-      const lane = buildItemPage(loadSnapshot(store, snapshotNow()), key, now())?.lane ?? null;
+      const lane = buildItemPage(loadSnapshot(store, snapshotNow(), ownClaimant), key, now())?.lane ?? null;
       const at = now().toISOString();
       const who = by().who;
       // As a move: the open questions are answered first, and a log that does not take them leaves the Item where it is (#230).
@@ -2302,7 +2308,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (typeof body.ref !== "string" || typeof body.text !== "string" || body.text.trim() === "" || supersedes === null || supersedes.length === 0) {
       return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "text": "the item\'s text", "supersedes": ["version ids"] }.');
     }
-    const current = loadSnapshot(store, snapshotNow()).works.find((work) => refKey(work.ref) === body.ref);
+    const current = loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === body.ref);
     if (!current || current.ref.host !== items!.host) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${body.ref} that can be edited here.`);
     try {
       const done = await write.resolveConflict(current.ref, body.text, supersedes);
@@ -2328,7 +2334,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const { players, confirm, ...change } = body;
     // Join theirs replaces this clone's Items: not while an agent works on them, here or (by its claims) elsewhere.
     if (players === "join") {
-      const snapshot = loadSnapshot(store, snapshotNow());
+      const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
       const busy = busyMachines(snapshot.works, snapshot.sessions, options.machine, now());
       if (busy.length > 0) return sendJson(response, 400, { error: { code: "CONFIG_REFUSED", message: busyText(busy, "Join theirs") }, errors: [busyText(busy, "Join theirs")] });
     }
@@ -2366,7 +2372,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return done.pushed ? "Shared: your Items and settings are pushed to the remote." : "Nothing new to share: the remote is up to date.";
     }
     // Other machines, as far as the code can tell cheaply: agents' claims and the machines that ever saved settings (hedged: one may be retired).
-    const snapshot = loadSnapshot(store, snapshotNow());
+    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
     const here = options.machine ?? config.machineName;
     const others = new Set(busyMachines(snapshot.works, snapshot.sessions, options.machine, now()).filter((name) => name !== here && name !== "this machine"));
     for (const entry of options.settingsLog?.() ?? []) if (entry.machine && entry.machine !== here && entry.machine !== config.machineName) others.add(entry.machine);
@@ -2426,7 +2432,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const deps = options.connect ?? { env: process.env };
     const host = connection.host;
     const target = kind === "github" ? `GitHub Issues (${String(host.repo)})` : `Jira (project ${String(host.project)})`;
-    const snapshot = loadSnapshot(store, snapshotNow());
+    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
     // From another host only through the meta branch: GitHub and Jira are not connected to each other (decision 98).
     const across = !join && (current?.kind === "github" || current?.kind === "jira") && current.kind !== kind;
     const busy = join ? [] : busyMachines(snapshot.works, snapshot.sessions, options.machine, now());
@@ -2478,7 +2484,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
           // Made now: the host said so while making it. Found again: read through the filter, as the board would.
           outside: async (made) => outside.get(made.id) ?? (find && (await to.work!.getWork(made)) === null ? `falls outside host.filter (${String(host.filter)}): Scope Soup would not read, show or touch it.` : undefined),
           beforeClose: () => {
-            const fresh = loadSnapshot(store, snapshotNow());
+            const fresh = loadSnapshot(store, snapshotNow(), ownClaimant);
             const still = busyMachines(fresh.works, fresh.sessions, options.machine, now());
             return still.length > 0 ? busyText(still, "Closing the old Items") : undefined;
           },
@@ -2544,7 +2550,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const deps = options.connect ?? { env: process.env };
     const variable = from ? TOKEN_VARIABLE[from.kind] : undefined;
     const token = variable ? deps.env[variable] : undefined;
-    const snapshot = loadSnapshot(store, snapshotNow());
+    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
     const busy = busyMachines(snapshot.works, snapshot.sessions, options.machine, now());
     if (busy.length > 0) problems.push(busyText(busy, "Moving back"));
     const where = from ? hostWhere(from) : "";
@@ -2600,7 +2606,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         moved = await moveBack({
           kind: from.kind, source: source.source, items, to: target, from: source.old, close, by: actor,
           beforeClose: () => {
-            const fresh = loadSnapshot(store, snapshotNow());
+            const fresh = loadSnapshot(store, snapshotNow(), ownClaimant);
             const still = busyMachines(fresh.works, fresh.sessions, options.machine, now());
             return still.length > 0 ? busyText(still, "Marking the old issues") : undefined;
           },
@@ -2689,7 +2695,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (extra.length > 0) return sendError(response, 400, "BAD_BODY", `Only ref and file are read. Not read: ${extra.join(", ")}.`);
     if (typeof body.ref !== "string" || body.ref === "") return sendError(response, 400, "REF_MISSING", "Give the item as ref: host:work:id.");
     if (body.file !== undefined && (typeof body.file !== "string" || body.file === "")) return sendError(response, 400, "BAD_FILE", "file must be a path from the change's file list.");
-    const page = buildItemPage(loadSnapshot(store, snapshotNow()), body.ref, now(), undefined, self());
+    const page = buildItemPage(loadSnapshot(store, snapshotNow(), ownClaimant), body.ref, now(), undefined, self());
     if (!page) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${body.ref}.`);
     if (!options.openDiff) return sendError(response, 404, "NO_CONFIG", "This server has no project configuration, so it has no clones to open a diff in.");
     const file = body.file;
@@ -2712,7 +2718,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   const NEEDS_PERSON = new Set(["/api/answer", "/api/answers", "/api/proposal", "/api/rewrite", "/api/proposed-rewrite", "/api/start-over", "/api/chat", "/api/decisions", "/api/item/edit", "/api/item/vote", "/api/item/place", "/api/item/resolve", "/api/item/media/delete", "/api/item-draft", "/api/item/move", "/api/item/pick"]);
 
   /** The Item a request names by its key, as the store has it. */
-  const workByKey = (key: string): WorkItem | undefined => loadSnapshot(store, snapshotNow()).works.find((work) => refKey(work.ref) === key);
+  const workByKey = (key: string): WorkItem | undefined => loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === key);
 
   /** `GET /media/<item key>/<name>`: one image, as the image it is and nothing else (no sniffing, no script, no frame). */
   async function serveMedia(path: string, response: ServerResponse, headOnly: boolean): Promise<void> {
@@ -2869,7 +2875,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       }
       if (path === "/api/events") return streams.open(request, response, url);
       if (path === "/api/board") {
-        const snapshot = loadSnapshot(store, snapshotNow());
+        const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
         const without = withoutTriageNow(snapshot);
         const project = projectNow();
         return sendJson(response, 200, { ...boardNow(), ...(project ? { project: { ...projectView(project), ...(options.configFile !== undefined ? { renamable: true } : {}) } } : {}), canWrite: items?.write.createWork !== undefined, ...((drafts) => (drafts.length > 0 ? { drafts } : {}))(draftViews(store, snapshot.works, options.restructure ?? [])), people: knownPeople(snapshot.works, loadAnswers(store), options.jiraItems?.host), ...(Object.keys(peopleNames(snapshot.works, options.jiraItems?.host)).length > 0 ? { peopleNames: peopleNames(snapshot.works, options.jiraItems?.host) } : {}), ...(without > 0 ? { withoutTriage: without } : {}) });
@@ -2916,7 +2922,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (path === "/api/chat") {
         const ref = url.searchParams.get("ref");
         if (!ref) return sendError(response, 400, "REF_MISSING", "Give the item as ?ref=host:work:id.");
-        if (!loadSnapshot(store, snapshotNow()).works.some((work) => refKey(work.ref) === ref)) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
+        if (!loadSnapshot(store, snapshotNow(), ownClaimant).works.some((work) => refKey(work.ref) === ref)) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
         if (!options.chat) return sendJson(response, 200, { now: now().toISOString(), sessions: [], blocked: "This server has no project configuration, so it runs no sessions." });
         return sendJson(response, 200, options.chat.view(ref));
       }
@@ -2964,7 +2970,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (path === "/api/diff") {
         const ref = url.searchParams.get("ref");
         if (!ref) return sendError(response, 400, "REF_MISSING", "Give the item as ?ref=host:work:id.");
-        const page = buildItemPage(loadSnapshot(store, snapshotNow()), ref, now(), undefined, self());
+        const page = buildItemPage(loadSnapshot(store, snapshotNow(), ownClaimant), ref, now(), undefined, self());
         if (!page) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
         if (!options.diff) return sendJson(response, 200, { now: now().toISOString(), available: false, reason: "This server has no project configuration, so it has no branches to show." });
         return sendJson(response, 200, await options.diff(page.item.ref));
@@ -2972,7 +2978,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (path === "/api/usage") {
         const span = parseSpan(url.searchParams.get("span"));
         if (!span) return sendError(response, 400, "SPAN_INVALID", "Give the span as ?span=5h, 7d or <N>d with N from 1 to 30.");
-        const snapshot = loadSnapshot(store, snapshotNow());
+        const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
         const plan = options.planning?.();
         if (plan?.plannedSessions !== undefined) snapshot.plannedSessions = plan.plannedSessions;
         return sendJson(response, 200, buildUsageView(store, snapshot, span, now(), plan?.budget, plan?.allowances));

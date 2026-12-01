@@ -1,0 +1,30 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { LogRecord, WorkItem } from "../model/types.ts";
+import { refKey } from "../model/types.ts";
+import { busyElsewhere } from "./candidates.ts";
+import type { Job, Jobs } from "./jobs.ts";
+
+const NOW = "2026-11-29T12:00:00.000Z";
+const triage: LogRecord = { at: "2026-11-29T10:00:00.000Z", by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "session", fields: { role: "triage", ready: true, paths: ["src/a.ts"] } };
+const agent = (machine: string, until = "2026-11-29T14:00:00.000Z") => ({ actor: { id: `scopesoup@${machine}`, name: `Scope Soup on ${machine}`, bot: true }, until });
+
+function item(id: string, over: Partial<WorkItem> = {}): WorkItem {
+  return { ref: { host: "metaBranch", kind: "work", id }, title: `Item ${id}`, body: "", state: "todo", hostState: "todo", labels: [], blockedBy: [], openChildren: 0, updatedAt: NOW, log: [triage], holder: agent("laptop-b"), ...over };
+}
+
+test("busyElsewhere counts only open Items another machine's agent holds with a live claim and no job here (#296)", () => {
+  const items = [
+    item("A-1"),
+    item("A-2"), // a job here: its busyness is this machine's own
+    item("A-3", { holder: agent("laptop-a") }), // this machine's own claim
+    item("A-4", { holder: agent("laptop-b", "2026-11-29T11:00:00.000Z") }), // the claim ran out
+    item("A-5", { holder: { actor: { id: "ada", name: "Ada" } } }), // a person's hold
+    item("A-6", { state: "done" }),
+    item("A-7", { state: "abandoned" }),
+    item("A-8", { log: [] }), // no triage line: names nothing
+  ];
+  const jobs: Jobs = { [refKey(items[1]!.ref)]: { item: items[1]!.ref } as Job };
+  const busy = busyElsewhere(items, jobs, NOW, "scopesoup@laptop-a");
+  assert.deepEqual(busy, [{ item: items[0]!.ref, paths: ["src/a.ts"], triagedAt: triage.at }]);
+});

@@ -175,6 +175,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   const claimant = `scopesoup@${world.machine}`;
   // Items another machine's agent holds (#296), as their logs tell: the paths and `conflictsWith` links of the newest finished triage
   // line. Until an implement or review session that succeeded, a revision or a review follows that line, one counts only for an Item triaged after it.
+  // A separate transliteration of the product's rule (`namedInLog`, `holdsBack`), not an independent one: H1 guards against a wait for each other.
   const newestTriage = (log: readonly LogRecord[]): number => log.findLastIndex((line) => line.kind === "session" && line.fields.role === "triage" && typeof line.fields.ready === "boolean");
   const elsewhere = items.filter((item) => open.has(refKey(item.ref)) && !jobs[refKey(item.ref)] && item.holder?.actor.bot === true && item.holder.actor.id !== claimant && (!item.holder.until || item.holder.until > at)).flatMap((item) => {
     const log = item.log ?? [];

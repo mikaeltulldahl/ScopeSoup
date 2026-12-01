@@ -30,7 +30,11 @@ function parse<T>(text: string | null, fallback: T, ok: (value: unknown) => bool
   }
 }
 
-export function loadSnapshot(store: Store, now: string): Snapshot {
+/**
+ * The board's snapshot. `self` is this machine's claimant (`scopesoup@<machine>`): its own leftover claims are not Items another
+ * machine's agent holds (`busyElsewhere`).
+ */
+export function loadSnapshot(store: Store, now: string, self?: string): Snapshot {
   const queue = readQueueHealth(store);
   const idle = store.getValue(KEYS.idle);
   const proposedRewrites = openProposedRewrites(store);
@@ -91,7 +95,7 @@ export function loadSnapshot(store: Store, now: string): Snapshot {
       // A closed Item's job is busy no more, though the tick drops it only later.
       const closed = (ref: Ref): boolean => ["done", "abandoned"].includes(store.get<WorkItem>(ref)?.state ?? "");
       // And the Items another machine's agent holds (#296).
-      const busy = [...busyItems(jobs).filter((each) => !closed(each.item)), ...busyElsewhere(store.list<WorkItem>("work"), jobs, now)];
+      const busy = [...busyItems(jobs).filter((each) => !closed(each.item)), ...busyElsewhere(store.list<WorkItem>("work"), jobs, now, self)];
       const answers = knownAnswers(store);
       const sameFiles = Object.values(jobs).flatMap((job) => {
         const wait = sameFilesWait(job, busy, answers, store.get<WorkItem>(job.item)?.log);
