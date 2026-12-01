@@ -39,31 +39,37 @@ export function DraftCard({ draft }: { draft: DraftView }) {
   );
   const preview = plain(draft.description) || (draft.verification ? `Verification: ${draft.verification}` : "");
   return (
-    <div
-      class="card tone-yours draft-card"
-      // A click anywhere on the card but its link and buttons opens the whole draft, as other cards open their Item.
-      onClick={(event) => {
-        if (!(event.target as HTMLElement).closest("a, button, input, textarea, .dialog-backdrop, [role=dialog]")) setReading(true);
-      }}
-    >
-      <div class="card-head">
-        <button type="button" class="card-title draft-open" onClick={() => setReading(true)}>{draft.title}</button>
+    <>
+      <div
+        class="card tone-yours draft-card"
+        // A click anywhere on the card but its link and buttons opens the whole draft, as other cards open their Item; not
+        // the end of selecting some of its text.
+        onClick={(event) => {
+          if ((event.target as HTMLElement).closest("a, button")) return;
+          if (window.getSelection()?.toString()) return;
+          setReading(true);
+        }}
+      >
+        <div class="card-head">
+          <button type="button" class="card-title draft-open" onClick={() => setReading(true)}>{draft.title}</button>
+        </div>
+        <p class="reason">{source}</p>
+        {preview && <p class="draft-preview">{preview}</p>}
+        <div class="tags draft-actions">
+          <span class="tag tag-draft">draft</span>
+          {!draft.readOnly && (
+            <>
+              <button type="button" class="primary" disabled={busy} onClick={() => act("approve")}>Approve</button>
+              <button type="button" disabled={busy} onClick={() => setEditing(true)}>Edit</button>
+            </>
+          )}
+          <button type="button" disabled={busy} onClick={() => act("deny")}>Deny</button>
+          <span class="when num">{ago(draft.at, now)}</span>
+        </div>
+        {draft.readOnly && <p class="reason draft-readonly">{draft.readOnly}</p>}
+        {problem && <p class="error" role="alert">{problem}</p>}
       </div>
-      <p class="reason">{source}</p>
-      {preview && <p class="draft-preview">{preview}</p>}
-      <div class="tags draft-actions">
-        <span class="tag tag-draft">draft</span>
-        {!draft.readOnly && (
-          <>
-            <button type="button" class="primary" disabled={busy} onClick={() => act("approve")}>Approve</button>
-            <button type="button" disabled={busy} onClick={() => setEditing(true)}>Edit</button>
-          </>
-        )}
-        <button type="button" disabled={busy} onClick={() => act("deny")}>Deny</button>
-        <span class="when num">{ago(draft.at, now)}</span>
-      </div>
-      {draft.readOnly && <p class="reason draft-readonly">{draft.readOnly}</p>}
-      {problem && <p class="error" role="alert">{problem}</p>}
+      {/* The dialogs are beside the card, not in it, so a click on their backdrop never lands on the card. */}
       {reading && (
         <Dialog label={`Draft: ${draft.title}`} onClose={() => setReading(false)}>
           <h3 class="dialog-title">{draft.title}</h3>
@@ -105,6 +111,6 @@ export function DraftCard({ draft }: { draft: DraftView }) {
           </form>
         </Dialog>
       )}
-    </div>
+    </>
   );
 }
