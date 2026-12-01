@@ -138,6 +138,8 @@ export interface ServerOptions {
   /** The orchestrator's labels, which order the backlog column. Defaults to bug label "bug". */
   /** How sharing the meta ref with the remote stands (kept in memory by main.ts); absent in singleplayer. */
   shareState?: () => ShareState | undefined;
+  /** Why nothing is written to the project's host, decided once at start; the board's status line says it. Absent while writes are on. */
+  readOnly?: string;
   planning?: () => { bugLabels: string[]; plannedSessions?: number; level?: number; resources?: ResourceConfig[]; budget?: Record<UsageWindowKind, number>; allowances?: AllowancePlan[]; pickNeeds?: () => { triage?: string; review?: string; implement?: string } };
   /** Reads the diff of an item's branch for `GET /api/diff`. Absent in board-only mode. */
   diff?: (ref: Ref) => Promise<DiffView>;
@@ -397,6 +399,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const plan = options.planning?.() ?? { bugLabels: ["bug"] };
     const share = options.shareState?.();
     if (share) snapshot.share = share;
+    if (options.readOnly) snapshot.readOnly = options.readOnly;
     if (plan.plannedSessions !== undefined) snapshot.plannedSessions = plan.plannedSessions;
     if (plan.level !== undefined) snapshot.level = plan.level;
     const jobs = loadJobs(store);

@@ -130,8 +130,8 @@ export function historyText(item: SourceItem, hostName: string): string {
 
 /** The meta branch, as a move back writes it: the batch, its Items (for those moved before) and an edit of one's text. */
 export interface MetaTarget {
-  /** With `planOnly` nothing is written: only checked, as a write would be. */
-  createItems(batch: readonly BatchItem[], options?: { message?: string; planOnly?: boolean }): Promise<BatchResult>;
+  /** With `checkOnly` nothing is written: only checked, as a write would be. */
+  createItems(batch: readonly BatchItem[], options?: { message?: string; checkOnly?: boolean }): Promise<BatchResult>;
   /** The meta branch's Items, with their logs. */
   listWork(): Promise<WorkItem[]>;
   editWork(ref: Ref, patch: WorkPatch): Promise<unknown>;
@@ -337,7 +337,7 @@ export async function moveBack(options: MoveBackOptions): Promise<MoveBackReport
     // The batch is one commit: name the issue the meta branch refuses, checked one by one without writing.
     for (const each of batch) {
       try {
-        await to.createItems([each], { planOnly: true });
+        await to.createItems([each], { checkOnly: true });
       } catch (refused) {
         return fail(each.key, `the meta branch refuses it: ${messageOf(refused)}. Nothing was written`);
       }

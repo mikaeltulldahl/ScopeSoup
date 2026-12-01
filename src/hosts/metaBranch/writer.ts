@@ -198,8 +198,8 @@ export interface BatchItem {
 export interface BatchOptions {
   /** The commit's title. Default "Create N items". */
   message?: string;
-  /** Plan only: read the ref, allocate the ids as a write would now, and change nothing (no commit, no fetch, no push). */
-  planOnly?: boolean;
+  /** Check only: read the ref, allocate the ids as a write would now, and change nothing (no commit, no fetch, no push). */
+  checkOnly?: boolean;
 }
 
 /** What `createItems` did, or (planning only) would do. */
@@ -453,8 +453,8 @@ export function createWriter(config: WriterConfig): Writer {
     return out;
   }
 
-  /** A write planned only: the plan on a fresh read of the ref, and nothing written. */
-  async function planOnly(plan: (state: ReadState) => Promise<Plan>): Promise<{ commit: string | null; plan: Plan }> {
+  /** A write checked only: the plan on a fresh read of the ref, and nothing written. */
+  async function checkWrite(plan: (state: ReadState) => Promise<Plan>): Promise<{ commit: string | null; plan: Plan }> {
     const parent = (await heads()).local;
     const tree = await readTree(git, parent);
     const refused = writeProblem(await formatAt(tree));
@@ -1195,9 +1195,9 @@ export function createWriter(config: WriterConfig): Writer {
         const title = options.message?.trim() || `Create ${ids.length} item${ids.length === 1 ? "" : "s"}`;
         return { id: ids[0] ?? "batch", ids, message: `${title}\n\n${ids.length > 0 ? `Items: ${ids.join(", ")}` : "No new items."}`, changes };
       };
-      if (options.planOnly) {
+      if (options.checkOnly) {
         return serial(async () => {
-          const { commit } = await planOnly(plan);
+          const { commit } = await checkWrite(plan);
           return { items: planned, commit, changed: false, sharing: null };
         });
       }

@@ -350,7 +350,7 @@ export async function importIssues(options: ImportOptions): Promise<ImportReport
     return result;
   } }));
   const title = `Import ${issues.length} issue${issues.length === 1 ? "" : "s"} from GitHub ${options.repo}`;
-  const done = await options.writer.createItems(watched, { message: title, ...(options.preview ? { planOnly: true } : {}) });
+  const done = await options.writer.createItems(watched, { message: title, ...(options.preview ? { checkOnly: true } : {}) });
   const rows: ImportRow[] = issues.map((issue) => {
     const item = done.items.get(String(issue.number)) as { id: string; created: boolean };
     const input = made.get(String(issue.number))?.input;

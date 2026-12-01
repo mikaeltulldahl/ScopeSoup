@@ -192,15 +192,7 @@ Start picks from To do in order (priority, then bugs, smaller, older). Agents ne
 
 `version` is the format of the private file, raised only when an older file would no longer load as it is. This Scope Soup uses format 4; a file without `version` is format 0 (release 0.5.0 and before). The shared settings have no `version` (the meta ref has its `format`). A file that still holds project settings is refused, each key with where it belongs.
 
-- **An older file is migrated at start** (`src/config/migrate.ts`): Scope Soup keeps a copy beside it, `scopesoup.config.v<old>.json` (only the newest), rewrites the file and prints a notice of what changed. The step from 0 to 1 drops keys no Scope Soup reads any more (the old `rules.*` switches, `inviteLabel`, `autonomy`, `triageDepth`, `modelStrength`, the roles `fix`, `check-review`, `rebase`, `situation`), merges `settings.parallelSessions` into `maxParallelSessions` and turns `dryRun` into `level` (the table); the step from 1 to 2 replaces `settings.budgetReserve` with `reserveFiveHour` and `reserveSevenDay` (decision 118); the step from 2 to 3 turns each reserve into a budget, `budgetFiveHour` and `budgetSevenDay`, 1 minus the reserve (decision 133).
-
-  | Old file | Level |
-  |---|---|
-  | `dryRun: true`, or no `dryRun` and no `level` | 0 (a notice names the level the rest of the file describes) |
-  | `dryRun: false`, `mergeQueue: "person"` or none | 1 |
-  | `dryRun: false`, `mergeQueue: "push"` or `"queue"` | 4 |
-
-  A file that sets `level` keeps it. There is no approval step: no change waits for an Approve. A project that wants a person to merge stays below level 4 and says so in its CLAUDE.md.
+- **An older file is migrated at start** (`src/config/migrate.ts`): Scope Soup keeps a copy beside it, `scopesoup.config.v<old>.json` (only the newest), rewrites the file and prints a notice of what changed. The step from 0 to 1 drops keys no Scope Soup reads any more (the old `rules.*` switches, `inviteLabel`, `autonomy`, `triageDepth`, `modelStrength`, the roles `fix`, `check-review`, `rebase`, `situation`) and merges `settings.parallelSessions` into `maxParallelSessions`; the step from 1 to 2 replaces `settings.budgetReserve` with `reserveFiveHour` and `reserveSevenDay` (decision 118); the step from 2 to 3 turns each reserve into a budget, `budgetFiveHour` and `budgetSevenDay`, 1 minus the reserve (decision 133).
 - **A file that would not load is not touched.** What no step can invent, such as `machineName`, stops the start with a message; add the key and the next start migrates it. A file that cannot be written (read-only) stops the start.
 - **A newer file is refused:** "this project's config is from a newer Scope Soup; upgrade Scope Soup", and the file is not changed.
 - `pnpm config:check` and the item commands only read: they show an older file as it would be migrated. A save on the Settings page migrates it as the start would.

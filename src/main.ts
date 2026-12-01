@@ -79,7 +79,7 @@ import { realGit, realProcesses } from "./orchestrator/process.ts";
 import { createCheckRunner } from "./orchestrator/checkRunner.ts";
 import { createSetupRunner } from "./orchestrator/setup.ts";
 import { createQueueDriver, githubCiRefusal } from "./orchestrator/queueDriver.ts";
-import { remoteMismatch } from "./orchestrator/remote.ts";
+import { hostWrites } from "./orchestrator/remote.ts";
 import { createRunner } from "./orchestrator/runner.ts";
 import { allowancePlans } from "./orchestrator/allowance.ts";
 import { allowanceReserve, usageBudget } from "./orchestrator/tick.ts";
@@ -241,6 +241,8 @@ async function main(): Promise<void> {
   let resources: Resources | undefined;
   // Set below: the merge queue, which Get latest waits for.
   let queue: QueueDriver | undefined;
+  // Set below: why nothing is written to the project's host, for the board's status line; absent while writes are on.
+  let readOnly: string | undefined;
   if (config && first?.config && !setup) {
     for (const notice of first.notices ?? []) console.log(`Notice: ${notice}`);
     for (const advice of recommendations(first.config)) console.log(`Advice: ${advice}`);
@@ -261,27 +263,15 @@ async function main(): Promise<void> {
     // Whether another machine may push an Item's work is the host actions' claims, made below (#271).
     let shared = (): boolean => false;
     runner = createRunner({ store, config: current, env: { ...env, SCOPESOUP_CONFIG: configFile }, onFinished: () => loop?.refresh(), stopped: (role) => roleStopped(store, role), resources: units, media, sharedWork: () => shared() });
-    // Without a host that may be written to, finished work stays on its local branch.
-    // A host that can push branches and open changes; writing items (meta branch) is not that.
-    // A host that keeps items' logs itself (meta branch) gets the check and merging lines.
-    let offBecause = "";
-    let writable = configured.find((host) => host.write?.openChange || host.write?.comment) ?? configured.find((host) => host.write?.appendLog);
-    // The branches are pushed to the clone's remote, the pull request opened on the GitHub repository. They must be one repository.
-    if (writable?.write?.openChange && hostSet.github) {
-      const expected = `https://github.com/${hostSet.github.repo}`;
-      const mismatch = await remoteMismatch(realGit, first.config.repoPath, first.config.remote, expected);
-      if (mismatch) {
-        console.log(`Writes stay off: ${mismatch}.`);
-        writable = undefined;
-        offBecause = mismatch;
-      }
-    }
+    // Without a host that may be written to, finished work stays on its local branch and the board says why (hostWrites).
+    // Writing items (meta branch) is not that; a host that keeps items' logs itself (meta branch) gets the check and merging lines.
+    const writes = await hostWrites(configured, hostSet.github?.repo, realGit, first.config.repoPath, first.config.remote);
+    const writable = "host" in writes ? writes.host : undefined;
+    if ("off" in writes) readOnly = writes.off;
     restructureHost = writable?.write?.createWork ? writable : undefined;
     const actions = writable ? createHostActions({ host: writable, git: realGit, config: current, store }) : readOnlyActions;
     shared = () => actions.claims === true;
-    const readOnly = writable ? "" : `Read-only host: nothing is written to it${offBecause ? ` (${offBecause})` : ""}, and finished work stays on its local branch.`;
-    console.log(writable ? `Writes to ${writable.info.id} are on.` : readOnly);
-    store.setValue(KEYS.readOnly, readOnly);
+    console.log("host" in writes ? `Writes to ${writes.host.info.id} are on.` : writes.off);
     if (writable && actions.replaceDescription) description = { host: writable.info.id, replace: actions.replaceDescription };
     if (writable && actions.editItem) hostEdit = { host: writable.info.id, edit: actions.editItem };
     if (writable && actions.changeLabels) labels = { host: writable.info.id, change: actions.changeLabels };
@@ -416,6 +406,7 @@ async function main(): Promise<void> {
     : undefined;
 
   server = createServer({
+    ...(readOnly ? { readOnly } : {}),
     // This machine lacks what the project's host needs: the board asks for it ("Set up this machine").
     ...(setup ? { machineSetup: setup } : {}),
     upgrade: upgrader,

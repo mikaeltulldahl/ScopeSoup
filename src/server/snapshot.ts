@@ -33,12 +33,10 @@ function parse<T>(text: string | null, fallback: T, ok: (value: unknown) => bool
 export function loadSnapshot(store: Store, now: string): Snapshot {
   const queue = readQueueHealth(store);
   const idle = store.getValue(KEYS.idle);
-  const readOnly = store.getValue(KEYS.readOnly);
   const proposedRewrites = openProposedRewrites(store);
   return {
     ...(proposedRewrites.length > 0 ? { proposedRewrites } : {}),
     ...(idle ? { idle } : {}),
-    ...(readOnly ? { readOnly } : {}),
     ...(() => {
       // Not while a job here owns the branch: that job pushes it, and the entry waits.
       const jobs = loadJobs(store);
