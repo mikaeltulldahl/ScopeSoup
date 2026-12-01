@@ -3,7 +3,7 @@
 // Item's picks together (one write on the host). While the change has not merged an overturn goes into the running work (the
 // implementor's own session is told); once it has merged it makes a new {itemNoun(false, true)} that reworks or reverts it.
 
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import type { AssumptionView } from "./api.ts";
 import { postDecisions } from "./api.ts";
 import { ago } from "./format.ts";
@@ -15,7 +15,8 @@ import { itemHref } from "./route.ts";
 import { Stepper } from "./Stepper.tsx";
 import { AgentText } from "./Markdown.tsx";
 
-function Decision({ decision, now, canSettle, pick, busy, onPick }: { decision: AssumptionView; now: number; canSettle: boolean; pick: HeldPick | undefined; busy: boolean; onPick: (pick: HeldPick | null) => void }) {
+/** `onDone`: the person is done with this one (Accept, or OK under an overturn's decision): the next open one shows. */
+function Decision({ decision, now, canSettle, pick, busy, onPick, onDone }: { decision: AssumptionView; now: number; canSettle: boolean; pick: HeldPick | undefined; busy: boolean; onPick: (pick: HeldPick | null) => void; onDone: () => void }) {
   const settled = decision.settled;
   return (
     <li class={`row decision${settled ? " decision-settled" : ""}${pick ? " decision-picked" : ""}`}>
@@ -64,6 +65,9 @@ function Decision({ decision, now, canSettle, pick, busy, onPick }: { decision: 
           </label>
           <p class="muted">While the change has not merged, your decision goes into the running work: the implementor changes it before review. Once it has merged, Overturn makes a new {itemNoun(false, true)} that reworks or reverts it.</p>
           <p>
+            <button type="button" disabled={busy || pick.answer.trim() === ""} onClick={onDone}>
+              OK
+            </button>{" "}
             <button type="button" disabled={busy} onClick={() => onPick(null)}>
               Undo
             </button>
@@ -78,7 +82,15 @@ function Decision({ decision, now, canSettle, pick, busy, onPick }: { decision: 
         </p>
       ) : (
         <p class="decision-choices">
-          <button type="button" class="decision-choice" disabled={busy} onClick={() => onPick({ action: "accept", answer: "" })}>
+          <button
+            type="button"
+            class="decision-choice"
+            disabled={busy}
+            onClick={() => {
+              onPick({ action: "accept", answer: "" });
+              onDone();
+            }}
+          >
             Accept
           </button>
           <button type="button" class="decision-choice" disabled={busy} onClick={() => onPick({ action: "overturn", answer: "" })}>
@@ -105,6 +117,7 @@ export function Assumptions({ list, now, canSettle, onDone, primary = true }: { 
   const [, setVersion] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const sendBox = useRef<HTMLDivElement>(null);
   const picksOf = (itemKey: string) => loadPicks(browserStorage(), itemKey, ids.get(itemKey) ?? []);
   const change = (decision: AssumptionView, pick: HeldPick | null) => {
     const picks = picksOf(decision.item.key);
@@ -134,7 +147,12 @@ export function Assumptions({ list, now, canSettle, onDone, primary = true }: { 
     setVersion((version) => version + 1);
     onDone?.();
   };
-  const row = (decision: AssumptionView) => (
+  const open = [...ids.values()].reduce((sum, each) => sum + each.length, 0);
+  // The next open decision shows; after the last, Send is brought into view (once the page has drawn it).
+  const done = (next: () => boolean) => {
+    if (!next()) setTimeout(() => sendBox.current?.scrollIntoView({ block: "nearest" }), 0);
+  };
+  const row = (decision: AssumptionView, next: () => boolean) => (
     <Decision
       key={`${decision.item.key}:${decision.id}`}
       decision={decision}
@@ -143,20 +161,21 @@ export function Assumptions({ list, now, canSettle, onDone, primary = true }: { 
       pick={decision.settled ? undefined : picksOf(decision.item.key)[decision.id]}
       busy={busy}
       onPick={(pick) => change(decision, pick)}
+      onDone={() => done(next)}
     />
   );
   // Answered: settled, or a pick held here that Send would send (an Overturn once its decision is written).
   const answered = list.map((decision) => !!decision.settled || readyPicks(picksOf(decision.item.key), [decision.id]).length > 0);
   return (
     <>
-      {list.length > 0 && <Stepper noun="Decision" answered={answered}>{(index) => <ul class="rows decisions">{row(list[index]!)}</ul>}</Stepper>}
+      {list.length > 0 && <Stepper noun="Decision" answered={answered}>{(index, next) => <ul class="rows decisions">{row(list[index]!, next)}</ul>}</Stepper>}
       {picked > 0 && (
-        <div class="answer">
+        <div class="answer" ref={sendBox}>
           <p class="muted num">
-            {count} picked{picked > count ? `, ${picked - count} overturn${picked - count > 1 ? "s" : ""} still without your decision` : ""}. Nothing is recorded until you send; your picks are kept in this browser.
+            {count} of {open} picked{picked > count ? `, ${picked - count} overturn${picked - count > 1 ? "s" : ""} still without your decision` : ""}. Nothing is recorded until you send; your picks are kept in this browser.
           </p>
           <button type="button" class={primary ? "primary" : undefined} onClick={() => void sendAll()} disabled={busy || count === 0}>
-            {busy ? "Sending…" : count > 1 ? `Send ${count} decisions` : "Send"}
+            {busy ? "Sending…" : open > 1 ? `Send ${count} of ${open}` : "Send"}
           </button>
           {error && <p class="error">{error}</p>}
         </div>
