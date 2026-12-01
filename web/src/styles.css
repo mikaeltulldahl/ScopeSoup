@@ -206,7 +206,8 @@ a.status-item { text-decoration: underline; text-decoration-color: var(--line); 
   .chevron { display: none; }
 }
 @media (min-width: 1180px) {
-  .lanes { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
+  /* One row of equal columns, however many lanes the level shows (the Merge queue lane makes seven): none wraps below Backlog. */
+  .lanes { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; }
 }
 
 /* --- Progress --- */
