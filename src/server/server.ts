@@ -33,6 +33,7 @@ import type { OpenDiffResult } from "../orchestrator/diffTool.ts";
 import { planOrder } from "../orchestrator/candidates.ts";
 import { explainOrder, voteForPlace, voteLimits } from "../orchestrator/score.ts";
 import { setVote, voteInStore } from "../store/votes.ts";
+import { cleanVote } from "../model/vote.ts";
 import { isSha } from "../orchestrator/history.ts";
 import { readMergeQueueNote } from "../orchestrator/mergeQueueLease.ts";
 import { parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
@@ -449,6 +450,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   /** Keeps an Item's new vote: on the meta branch host a header field written like any edit, on GitHub in Scope Soup's store. */
   async function saveVote(response: ServerResponse, current: WorkItem, next: number, note?: string): Promise<void> {
     const said = note ? { note } : {};
+    // A drop where the Item is in the order anyway (one dragged to another lane, say) keeps its vote: nothing to write or log (#312).
+    if (cleanVote(next) === cleanVote(current.vote)) return sendJson(response, 200, { ref: refKey(current.ref), vote: cleanVote(next), unchanged: true, ...said });
     if (voteInStore(current.ref)) {
       setVote(store, current.ref, next, picked() ?? "board", now().toISOString());
       return sendJson(response, 200, { ref: refKey(current.ref), vote: next, ...said });

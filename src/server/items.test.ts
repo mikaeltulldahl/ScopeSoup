@@ -209,3 +209,21 @@ test("Backlog and To do (decision 121): a new Item is in Backlog, Create in To d
   assert.equal((await pageOf(other)).lane, "todo");
   assert.match(String((store.eventsOfKinds(["person.moved"], 5)[0]?.data as { reason?: string }).reason), /moved from Backlog to To do: Ada's Implement anyway/);
 });
+
+test("a drag from Backlog to To do, dropped where the order puts it, logs only the lane change (#312)", async () => {
+  await post("/api/items", { title: "Rake the leaves", todo: true });
+  const moved = await post("/api/items", { title: "Sweep the path" });
+  const ref = moved.body.ref as string;
+  const page = await getJson<ItemPage>(`/api/item?ref=${ref}`);
+  // The board's drop: the lane step through the Undo wait, then the place (last in To do, where its score puts it).
+  const picked = await post("/api/item/pick", { ref, seen: page.item.stamp, steps: [{ kind: "lane", lane: "todo" }] });
+  assert.equal(picked.status, 200, JSON.stringify(picked.body));
+  const before = repo.git(["rev-parse", "refs/scopesoup/meta"]);
+  const placed = await post("/api/item/place", { ref, before: null, lane: "todo" });
+  assert.equal(placed.status, 200, JSON.stringify(placed.body));
+  assert.equal(placed.body.vote, 0);
+  assert.equal(repo.git(["rev-parse", "refs/scopesoup/meta"]), before);
+  const after = await getJson<ItemPage>(`/api/item?ref=${ref}`);
+  assert.equal(after.lane, "todo");
+  assert.deepEqual(after.history.map((line) => line.text), ["Created the item.", "Changed lane."]);
+});
