@@ -39,7 +39,7 @@ import { RemoteUnread } from "./worktree.ts";
 import { readOwedPushes } from "./owedPushes.ts";
 import { adoptHandbacks } from "./handback.ts";
 import { recoverFromLogs } from "./recover.ts";
-import { watchMain } from "./mainGuard.ts";
+import { forkPoint, watchMain } from "./mainGuard.ts";
 import { closeMerged } from "./mergedClose.ts";
 import { readSessionResult } from "./runner.ts";
 import { driveQueue, settleQueueBelowLevel4 } from "./queueMerge.ts";
@@ -951,6 +951,12 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       }
       // Before the job moves on (and frees its clone): the remote's main moved only fast-forward, whoever pushed.
       const main = await watchMain(ctx, job, `after the ${stepAt(job)} session for ${item?.ref.id ?? key}`);
+      // An implement start whose read of main failed left no base (#334): where the branch left main, while main does not hold it.
+      if (main && job.base === undefined && stepAt(job) === "implement") {
+        const head = await runner.head(job.branch).catch(() => null);
+        const base = head ? await forkPoint(ctx, job, head, main) : undefined;
+        if (base) job.base = base;
+      }
       await settle(ctx, job, session, readSessionResult(store, ownSession), item, main);
       // Settled away (a triage dropped because its Item was closed meanwhile): its job, workspace and branch are seen to already.
       if (!jobs[key]) continue;

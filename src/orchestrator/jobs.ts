@@ -312,7 +312,10 @@ export interface Job {
    * resumes `agentSession` with it; without a known session it starts afresh with this after its prompt. Cleared when done.
    */
   resumeWith?: string;
-  /** Levels 2 and 3: where the remote's main was when the item's first implement session started. A branch head already in it is no work done. */
+  /**
+   * Where the remote's main was when the item's first implement session started; for a hand-back, or a start whose read of main failed,
+   * where the branch left main (`forkPoint`, #334). A branch head already in it is no work done.
+   */
   base?: string;
   /** Where main was once this round's implement session started (its branch cut): a head new in main since then was merged by it. */
   roundBase?: string;

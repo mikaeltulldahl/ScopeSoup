@@ -190,6 +190,9 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
     async contains(_branch, ancestor, descendant) {
       return git.contains(ancestor, descendant);
     },
+    async mergeBase(_branch, a, b) {
+      return git.mergeBase(a, b);
+    },
     async commitsTouching(_branch, since, until, paths, max) {
       if (!git.commits.has(since)) return null;
       const touching = git.between(since, until).filter((c) => c.paths.some((p) => paths.includes(p)));
