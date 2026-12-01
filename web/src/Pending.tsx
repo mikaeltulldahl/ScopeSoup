@@ -8,7 +8,7 @@ import type { Shown } from "./drag.ts";
 import { stuckNote } from "./drag.ts";
 import { laneLabel } from "./format.ts";
 import type { Pending, StateKey, Step } from "./stateMenu.ts";
-import { addPending, cancelPending, duePending } from "./stateMenu.ts";
+import { addPending, cancelPending, duePending, stillAsked } from "./stateMenu.ts";
 import { words } from "./theme.ts";
 
 /** A pick that waits: the Item's key, the stamp its page showed (`itemStamp`), the calls to send in order, and the blocker for a `block` step. */
@@ -30,6 +30,8 @@ export interface Change extends Pending {
 
 let pending: Change[] = [];
 let nextId = 1;
+/** The changes undone or refused, by id: a button that queued one shows it asked until then (Triage now's "Triage asked"). */
+const dropped = new Set<number>();
 let failure: string | null = null;
 /** What the server said of a move that went through differently than dropped (a place kept within its group). */
 let notice: string | null = null;
@@ -65,6 +67,7 @@ async function send(change: Change): Promise<void> {
       }
     }
   } catch (problem) {
+    dropped.add(change.id);
     failure = `${change.text}: ${problem instanceof Error ? problem.message : String(problem)}`;
     tell();
   } finally {
@@ -86,13 +89,15 @@ function schedule(): void {
   }, Math.max(0, next - Date.now()));
 }
 
-/** Puts a pick in the wait. */
-export function queueChange(change: Omit<Change, "id" | "at">): void {
+/** Puts a pick in the wait; the answer is its id (`useAsked`). */
+export function queueChange(change: Omit<Change, "id" | "at">): number {
   failure = null;
   notice = null;
-  pending = addPending(pending, { ...change, id: nextId++ }, Date.now());
+  const id = nextId++;
+  pending = addPending(pending, { ...change, id }, Date.now());
   tell();
   schedule();
+  return id;
 }
 
 /** Puts moves made together in the wait: one toast with `text`, one Undo for all of them. */
@@ -109,7 +114,9 @@ export function queueGroup(changes: readonly Omit<Change, "id" | "at" | "group" 
 
 function undo(id: number): void {
   const group = pending.find((change) => change.id === id)?.group;
-  pending = group === undefined ? cancelPending(pending, id) : pending.filter((change) => change.group !== group);
+  const rest = group === undefined ? cancelPending(pending, id) : pending.filter((change) => change.group !== group);
+  for (const change of pending) if (!rest.includes(change)) dropped.add(change.id);
+  pending = rest;
   tell();
   schedule();
 }
@@ -136,6 +143,17 @@ export function usePendingState(itemKey: string): StateKey | undefined {
     return () => void watchers.delete(watcher);
   }, []);
   return pending.filter((change) => change.itemKey === itemKey).at(-1)?.state;
+}
+
+/** Whether the change queued as `id` still stands: from the press on, until it is undone or refused; re-renders when that changes. */
+export function useAsked(id: number | undefined): boolean {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const watcher = () => setTick((count) => count + 1);
+    watchers.add(watcher);
+    return () => void watchers.delete(watcher);
+  }, []);
+  return stillAsked(id, dropped);
 }
 
 /** The moves waiting that the board shows already, oldest first; re-renders when the wait changes. */

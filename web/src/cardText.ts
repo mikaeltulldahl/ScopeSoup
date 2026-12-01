@@ -11,6 +11,7 @@ export type CardText = { kind: "none" } | { kind: "text"; text: string } | { kin
  * - Queued, waiting its turn: nothing (the lane says it). A blocked queued card ("cannot merge") keeps its reason.
  * - In Backlog, waiting for a person to move it to To do: nothing (the lane says it).
  * - Done: nothing, unless the item is not closed on the host yet.
+ * - No reason (a card shown in the lane it was dropped on, until the move is sent): nothing.
  */
 type Texted = Pick<CardView, "tone" | "actor" | "reason" | "waits" | "heldBy" | "person"> & { lane: CardView["lane"] | null };
 
@@ -19,6 +20,7 @@ export function cardText(card: Texted, viewer: string): CardText {
   const text = personal && card.waits ? card.waits : card.reason;
   if (card.heldBy && text === `held by ${card.heldBy}`) return { kind: "held", name: card.heldBy, mine: heldByViewer(card, viewer) };
   if (personal && card.waits) return { kind: "text", text };
+  if (text === "") return { kind: "none" };
   if (card.lane === "queued" && card.tone !== "blocked") return { kind: "none" };
   if (card.lane === "backlog" && card.reason.startsWith("in Backlog")) return { kind: "none" };
   if (card.lane === "done" && card.reason === "done") return { kind: "none" };

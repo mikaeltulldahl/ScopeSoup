@@ -6,6 +6,7 @@ import { test } from "node:test";
 import type { CardView, LaneView } from "./core/views.ts";
 import { beforeKey, dropVerdict, insertionIndex, keyMove, groupToast, keyMoves, laneState, placeText, stuckNote, rangeKeys, selectedInOrder, withShown } from "../web/src/drag.ts";
 import type { MenuPage } from "../web/src/stateMenu.ts";
+import { cardText } from "../web/src/cardText.ts";
 import { currentState, stateOptions } from "../web/src/stateMenu.ts";
 import { THEMES } from "../web/src/theme.ts";
 
@@ -82,6 +83,18 @@ test("drag: a move that waits shows on the board already, and nothing else moves
   // A lane the board does not draw this way (the merge queue's): nothing changes until it is sent.
   assert.deepEqual(withShown(lanes, [{ key: "a", lane: "merge-queue" }]), lanes);
   assert.equal(lanes[0]!.cards.length, 2, "the board it was given stays as it was");
+});
+
+test("drag: a card shown in its new lane drops the old lane's reason at once; a hold goes along (#313)", () => {
+  const waiting = { ...card("y", "backlog"), actor: "nobody", tone: "waiting", reason: "in Backlog: waits for a person to move it to To do" } as CardView;
+  const lanes = [lane("backlog", [waiting]), lane("todo", [card("a", "todo", 1)])];
+  const moved = withShown(lanes, [{ key: "y", lane: "todo", before: null }])[1]!.cards[1]!;
+  assert.equal(moved.lane, "todo");
+  assert.deepEqual(cardText(moved, ""), { kind: "none" });
+  const back = withShown([lane("backlog", []), lane("todo", [{ ...card("a", "todo", 1), actor: "agent", tone: "waiting", reason: "ready; waiting for a free agent slot" } as CardView])], [{ key: "a", lane: "backlog" }])[0]!.cards[0]!;
+  assert.deepEqual(cardText(back, ""), { kind: "none" });
+  const held = { ...card("h", "backlog"), actor: "nobody", tone: "waiting", heldBy: "ana", reason: "held by ana" } as CardView;
+  assert.deepEqual(cardText(withShown([lane("backlog", [held]), lane("todo", [])], [{ key: "h", lane: "todo" }])[1]!.cards[0]!, ""), { kind: "held", name: "ana", mine: false });
 });
 
 test("drag: Alt and the arrow keys move a card one place in its lane, or to the lane beside", () => {
