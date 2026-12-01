@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { THEMES } from "../web/src/theme.ts";
 import type { MenuPage, Pending, StateKey } from "../web/src/stateMenu.ts";
-import { addPending, cancelPending, currentState, duePending, effectNote, implementAnyway, implementToast, requestNote, stateOptions, STATE_KEYS, toastText, UNDO_MS, withBlocker } from "../web/src/stateMenu.ts";
+import { addPending, cancelPending, currentState, duePending, effectNote, implementAnyway, implementToast, requestNote, triageNow, stateOptions, STATE_KEYS, toastText, UNDO_MS, withBlocker } from "../web/src/stateMenu.ts";
 
 const theme = THEMES.default.words;
 const page = (fields: Partial<MenuPage> = {}, item: Partial<MenuPage["item"]> = {}): MenuPage => ({
@@ -123,6 +123,16 @@ test("the Undo wait: due after about 5 s, Undo takes it out unsent, each pick on
   assert.deepEqual([first.due.map((each) => each.id), first.rest.map((each) => each.id)], [[1], [2]]);
   list = cancelPending(first.rest, 2);
   assert.deepEqual(duePending(list, 99_999).due, []);
+});
+
+test("Triage now (#321): the State menu's Triage step through the Undo wait; Undo within 5 s sends nothing", () => {
+  const change = triageNow("A-4", "stamp-1", theme);
+  assert.deepEqual(change, { state: "triage", seen: "stamp-1", steps: [{ kind: "move", to: "triage" }], text: "A-4 → Triage" });
+  assert.equal(`${theme.triageState} now`, "Triage now");
+  const waiting = addPending<Pending & typeof change>([], { id: 7, ...change }, 1000);
+  assert.deepEqual(duePending(cancelPending(waiting, 7), 1000 + UNDO_MS - 1).due, []);
+  assert.deepEqual(duePending(cancelPending(waiting, 7), 99_999).due, []);
+  assert.deepEqual(duePending(waiting, 1000 + UNDO_MS).due.map((each) => each.steps), [[{ kind: "move", to: "triage" }]]);
 });
 
 test("below level 4 the server offers no Merge queue, and the menu leaves it out, unless the Item is in the queue", () => {

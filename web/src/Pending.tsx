@@ -30,6 +30,8 @@ export interface Change extends Pending {
 
 let pending: Change[] = [];
 let nextId = 1;
+/** The changes the server took, by id: a button that queued one shows it done (Triage now's "Triage asked"). */
+const sent = new Set<number>();
 let failure: string | null = null;
 /** What the server said of a move that went through differently than dropped (a place kept within its group). */
 let notice: string | null = null;
@@ -64,6 +66,8 @@ async function send(change: Change): Promise<void> {
         tell();
       }
     }
+    sent.add(change.id);
+    tell();
   } catch (problem) {
     failure = `${change.text}: ${problem instanceof Error ? problem.message : String(problem)}`;
     tell();
@@ -86,13 +90,15 @@ function schedule(): void {
   }, Math.max(0, next - Date.now()));
 }
 
-/** Puts a pick in the wait. */
-export function queueChange(change: Omit<Change, "id" | "at">): void {
+/** Puts a pick in the wait; the answer is its id (`useChangeStatus`). */
+export function queueChange(change: Omit<Change, "id" | "at">): number {
   failure = null;
   notice = null;
-  pending = addPending(pending, { ...change, id: nextId++ }, Date.now());
+  const id = nextId++;
+  pending = addPending(pending, { ...change, id }, Date.now());
   tell();
   schedule();
+  return id;
 }
 
 /** Puts moves made together in the wait: one toast with `text`, one Undo for all of them. */
@@ -136,6 +142,17 @@ export function usePendingState(itemKey: string): StateKey | undefined {
     return () => void watchers.delete(watcher);
   }, []);
   return pending.filter((change) => change.itemKey === itemKey).at(-1)?.state;
+}
+
+/** A change queued: waiting its Undo, sent (the server took it), or gone (undone or refused); re-renders when it changes. */
+export function useChangeStatus(id: number | undefined): "waiting" | "sent" | "gone" {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const watcher = () => setTick((count) => count + 1);
+    watchers.add(watcher);
+    return () => void watchers.delete(watcher);
+  }, []);
+  return id !== undefined && pending.some((change) => change.id === id) ? "waiting" : id !== undefined && sent.has(id) ? "sent" : "gone";
 }
 
 /** The moves waiting that the board shows already, oldest first; re-renders when the wait changes. */

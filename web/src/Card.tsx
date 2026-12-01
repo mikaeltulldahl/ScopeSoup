@@ -2,7 +2,9 @@
 
 import { useState } from "preact/hooks";
 import type { CardView, SessionView } from "./api.ts";
-import { postStep, postVote, useNow, usePerson } from "./api.ts";
+import { fetchItem, postVote, useNow, usePerson } from "./api.ts";
+import { queueChange, useChangeStatus } from "./Pending.tsx";
+import { triageNow } from "./stateMenu.ts";
 import { cardText, sessionShown } from "./cardText.ts";
 import { ago, dateOf, laneLabel } from "./format.ts";
 import { fill, words } from "./theme.ts";
@@ -67,27 +69,29 @@ export function VoteButtons({ itemKey, off, small = false }: { itemKey: string; 
 }
 
 /**
- * Triage on a Backlog card (decision 120): one triage, for its questions and a size, while the Item stays in Backlog. The server
- * says why not when it cannot run (the Item is held, a triage runs already).
+ * Triage now on a Backlog card (decision 120, #321): one triage, for its questions and a size, while the Item stays in Backlog.
+ * It waits 5 s with Undo like the board's other picks, and reads "Triage asked" from the press on, unless it is undone or the
+ * server refuses it (the toast then says why: the Item is held, a triage runs already).
  */
-export function TriageButton({ itemKey }: { itemKey: string }) {
+export function TriageButton({ itemKey, label }: { itemKey: string; label: string }) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
-  const [asked, setAsked] = useState(false);
+  const [queued, setQueued] = useState<number>();
+  const asked = useChangeStatus(queued) !== "gone";
   const press = (event: Event) => {
     event.preventDefault();
     event.stopPropagation();
     setBusy(true);
     setProblem("");
-    postStep("/api/item/move", { ref: itemKey, to: "triage" })
-      .then(() => setAsked(true))
+    fetchItem(itemKey)
+      .then((page) => setQueued(queueChange({ itemKey, ...triageNow(label, page.item.stamp, words()) })))
       .catch((error: unknown) => setProblem(error instanceof Error ? error.message : String(error)))
       .finally(() => setBusy(false));
   };
   return (
     <span class="card-triage">
-      <button type="button" class="vote-button" disabled={busy || asked} title="Run one triage on it; it stays in Backlog" onClick={press}>
-        {asked ? "Triage asked" : words().triageState}
+      <button type="button" class="triage-now" disabled={busy || asked} title="Run one triage on it; it stays in Backlog" onClick={press}>
+        {asked ? "Triage asked" : `${words().triageState} now`}
       </button>
       {problem && <span class="vote-problem" role="alert" title={problem}>!</span>}
     </span>
@@ -119,7 +123,7 @@ export function Card({ card, showLane = false }: { card: CardView; showLane?: bo
         <span class="ref num">{card.label}</span>
         <span class="card-title">{card.title}</span>
         {card.why && !showLane && <VoteButtons itemKey={card.key} off={card.voteOff} small />}
-        {card.lane === "backlog" && !card.session && !showLane && card.actor === "nobody" && <TriageButton itemKey={card.key} />}
+        {card.lane === "backlog" && !card.session && !showLane && card.actor === "nobody" && <TriageButton itemKey={card.key} label={card.label} />}
       </div>
       {text.kind === "text" && <p class={card.tone === "done" ? "reason epitaph" : "reason"}>{text.text}</p>}
       {text.kind === "held" && (

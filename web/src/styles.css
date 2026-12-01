@@ -294,9 +294,11 @@ a.member:hover { border-color: var(--accent); }
 .vote-small .vote-button { width: 24px; min-height: 18px; padding: 0; font-size: 0.6rem; line-height: 1; color: var(--muted); }
 .vote-small .vote-button:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
 .vote-small .vote-button:disabled { opacity: 0.35; cursor: default; }
-/* Triage on a Backlog card: a small button at the card's side. */
+/* Triage now on a Backlog card: a small button at the card's side, square-cornered and in the accent so it does not read as a pill label. */
 .card-triage { flex: none; display: inline-flex; gap: 4px; align-items: center; align-self: flex-start; }
-.card-triage .vote-button { min-height: 22px; font-size: 0.7rem; color: var(--muted); }
+.card-triage .triage-now { min-height: 22px; padding: 2px 8px; border-radius: 4px; font-size: 0.72rem; font-weight: 600; border-color: var(--accent); background: var(--accent-soft); color: var(--accent); box-shadow: 0 1px 0 var(--line); }
+.card-triage .triage-now:hover:not(:disabled) { background: var(--accent); color: var(--surface); }
+.card-triage .triage-now:disabled { border-color: var(--line); background: transparent; color: var(--muted); box-shadow: none; opacity: 1; }
 .vote-problem { font-size: 0.75rem; font-weight: 700; text-align: center; color: var(--blocked); }
 .reason-big { font-size: 0.95rem; }
 .panel { display: grid; gap: 8px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); min-width: 0; }
