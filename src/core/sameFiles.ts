@@ -66,14 +66,18 @@ export function namedInLog(item: Ref, log: readonly LogRecord[]): NamedFiles | n
 
 /**
  * Whether a busy Item holds back `candidate`, whose newest triage was written at `candidateAt`: always, unless it carries `triagedAt`
- * (held elsewhere, not begun); then only when it was triaged first (the earlier time, then the lower ref key). A candidate whose triage
- * time is not known, or either time not a time, waits.
+ * (held elsewhere, not begun); then only when it was triaged first. The order is total and the same on every machine: the earlier time,
+ * a time that is not one (not known, or not a time) after every time, then the lower ref key.
  */
 export function holdsBack(busy: NamedFiles, candidate: Ref, candidateAt: string | undefined): boolean {
-  const order = busy.triagedAt === undefined || candidateAt === undefined ? NaN : Date.parse(busy.triagedAt) - Date.parse(candidateAt);
-  // A time that is not known, or not a time, waits: otherwise both machines could start.
-  if (Number.isNaN(order)) return true;
-  return order < 0 || (order === 0 && refKey(busy.item) < refKey(candidate));
+  if (busy.triagedAt === undefined) return true;
+  const mine = Date.parse(busy.triagedAt);
+  const theirs = candidateAt === undefined ? NaN : Date.parse(candidateAt);
+  if (Number.isNaN(mine) || Number.isNaN(theirs)) {
+    if (!Number.isNaN(mine)) return true;
+    if (!Number.isNaN(theirs)) return false;
+  } else if (mine !== theirs) return mine < theirs;
+  return refKey(busy.item) < refKey(candidate);
 }
 
 /**

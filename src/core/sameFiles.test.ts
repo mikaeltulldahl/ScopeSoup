@@ -64,3 +64,17 @@ test("an Item held elsewhere is named by its newest triage line in the log; begu
   assert.ok(!holdsBack({ ...held, item: ref("3") }, ref("2"), triage.at));
   assert.ok(holdsBack(held, ref("2"), undefined));
 });
+
+test("a triage time that is not a time sorts after every time, so the order is the same from both machines (#296)", () => {
+  const good = "2026-11-29T10:00:00.000Z";
+  const bad = "not a time";
+  const held = (id: string, at: string) => ({ item: ref(id), paths: ["src/a.ts"], triagedAt: at });
+  // Item 1 triaged at a good time, item 2 at a bad one: 1 goes first. Seen from 2's machine, 1 holds 2 back; from 1's, 2 does not hold 1.
+  assert.ok(holdsBack(held("1", good), ref("2"), bad));
+  assert.ok(!holdsBack(held("2", bad), ref("1"), good));
+  // Both bad: by ref key, one way only.
+  assert.ok(holdsBack(held("1", bad), ref("2"), bad));
+  assert.ok(!holdsBack(held("2", bad), ref("1"), bad));
+  // A candidate whose own time is not known is held back by a good time, as a bad one is.
+  assert.ok(holdsBack(held("1", good), ref("2"), undefined));
+});

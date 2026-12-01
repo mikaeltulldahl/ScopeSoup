@@ -61,7 +61,7 @@ import type { MergeQueue } from "./orchestrator/mergeQueue.ts";
 import { createMetaBranchHost, type MetaBranchHost } from "./hosts/metaBranch/index.ts";
 import type { MetaPart } from "./config/edit.ts";
 import { describeMigration, migrateMetaFormat } from "./hosts/metaBranch/migrate.ts";
-import { createHostActions } from "./orchestrator/hostActions.ts";
+import { createHostActions, SCOPESOUP } from "./orchestrator/hostActions.ts";
 import { createLoop } from "./orchestrator/loop.ts";
 import type { Loop } from "./orchestrator/loop.ts";
 import { createKeepAwake, shouldStayAwake } from "./orchestrator/keepAwake.ts";
@@ -293,7 +293,7 @@ async function main(): Promise<void> {
       onProblem: (reason) => store.appendEvent({ kind: "orchestrator.keep_awake_failed", actor: "orchestrator", data: { reason: `Could not keep the machine awake: ${reason}` } }, iso()),
     });
     keepAwake = awake;
-    const answerWaitHook = answerWaitTickHook(store, desktopNotify(), () => loadSnapshot(store, new Date().toISOString()));
+    const answerWaitHook = answerWaitTickHook(store, desktopNotify(), () => loadSnapshot(store, new Date().toISOString(), claimantOf(writable?.info.machine)));
     // Several machines share the main branch: only the one that holds the merge queue lease merges (decision 31). SCOPESOUP_MERGE_QUEUE=off leaves it out.
     const machine = writable?.info.machine;
     mergeQueue = machine && env.SCOPESOUP_MERGE_QUEUE !== "off" ? createMergeQueue({ git: realGit, repo: first.config.repoPath, remote: first.config.remote, machine, alone: () => !multiplayer() }) : undefined;
@@ -496,7 +496,7 @@ async function main(): Promise<void> {
             now: () => new Date(),
           };
           return {
-            history: (limit: number) => projectHistory({ ...deps, works: () => loadSnapshot(store, new Date().toISOString()).works }, limit),
+            history: (limit: number) => projectHistory({ ...deps, works: () => loadSnapshot(store, new Date().toISOString(), claimantOf(itemHost?.info.machine)).works }, limit),
             commit: (sha: string) => commitView(deps, sha),
           };
         })()
@@ -678,3 +678,8 @@ main().catch((error: unknown) => {
     }
   }
 });
+
+/** This machine's claimant, as its agents' claims name it, for the board's snapshot. */
+function claimantOf(machine: string | undefined): string | undefined {
+  return machine ? `${SCOPESOUP.who}@${machine}` : undefined;
+}

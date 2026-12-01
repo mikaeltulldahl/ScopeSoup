@@ -91,9 +91,9 @@ import { parkedForAnswer } from "../core/phase.ts";
 import { earlierPark } from "../core/questions.ts";
 import { phaseOf } from "../orchestrator/phase.ts";
 
-
 /** The decision recorded for an Accept of a rewrite that proposes no new text (only questions): nothing is written to the description. */
 const ACCEPTED_NO_TEXT = "Accepted the triage's rewrite, which proposed no new text: the description stays as it stands.";
+
 export interface ServerOptions {
   store: Store;
   /** The built web app (`web/dist`). Without it only the API is served. */

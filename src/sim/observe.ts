@@ -136,8 +136,9 @@ const closedState = (item: WorkItem): boolean => item.state === "done" || item.s
 export async function observe(world: SimWorld, seed: number, action: Action, previous: Observation | undefined, startedBefore: number): Promise<Observation> {
   const store = world.store;
   const at = world.now();
-  // As the server's board: the project's level with the snapshot.
-  const snapshot = { ...loadSnapshot(store, world.now()), level: world.configNow.level };
+  const claimant = `scopesoup@${world.machine}`;
+  // As the server's board: the project's level with the snapshot, and this machine's claimant.
+  const snapshot = { ...loadSnapshot(store, world.now(), claimant), level: world.configNow.level };
   const board = buildBoard(snapshot, new Date(world.ms));
   const cards = new Map<string, CardView>();
   for (const lane of board.lanes) for (const card of lane.cards) cards.set(card.key, card);
@@ -172,7 +173,6 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   const pathsOf = (job: Job): string[] => [...new Set(job.triage?.paths ?? [])];
   // A change the merge queue pushed is on main before the tick reads the queue's notice: until then it is busy, as the tick sees it.
   const busy = Object.values(jobs).filter((job) => isBusy(job, parkedOf(job)?.as !== "queued" && onMain(job.head)) && open.has(refKey(job.item))).map((job) => ({ key: refKey(job.item), paths: pathsOf(job), conflicts: (job.triage?.links ?? []).filter((l) => l.type === "conflictsWith").map((l) => l.item.replace(/^#/, "")) }));
-  const claimant = `scopesoup@${world.machine}`;
   // Items another machine's agent holds (#296), as their logs tell: the paths and `conflictsWith` links of the newest finished triage
   // line. Until an implement or review session that succeeded, a revision or a review follows that line, one counts only for an Item triaged after it.
   // A separate transliteration of the product's rule (`namedInLog`, `holdsBack`), not an independent one: H1 guards against a wait for each other.
@@ -193,8 +193,14 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   const busyFor = (item: WorkItem): { key: string; paths: string[]; conflicts: string[] }[] => {
     const log = item.log ?? [];
     const t = newestTriage(log);
-    const mine = t < 0 ? undefined : Date.parse(log[t]!.at);
-    const counted = elsewhere.filter((each) => each.triagedAt === undefined || mine === undefined || Date.parse(each.triagedAt) < mine || (Date.parse(each.triagedAt) === mine && each.key < refKey(item.ref)));
+    // A time that is not one (not known, or not a time) sorts after every time; two such go by ref key.
+    const mine = t < 0 ? NaN : Date.parse(log[t]!.at);
+    const counted = elsewhere.filter((each) => {
+      if (each.triagedAt === undefined) return true;
+      const theirs = Date.parse(each.triagedAt);
+      if (Number.isNaN(theirs) || Number.isNaN(mine)) return Number.isNaN(theirs) && Number.isNaN(mine) ? each.key < refKey(item.ref) : !Number.isNaN(theirs);
+      return theirs < mine || (theirs === mine && each.key < refKey(item.ref));
+    });
     return [...busy, ...counted].filter((each) => each.key !== refKey(item.ref));
   };
   const itemObs: ItemObs[] = [];
