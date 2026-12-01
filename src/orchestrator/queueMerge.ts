@@ -175,6 +175,12 @@ async function apply(ctx: Context, notice: Notice): Promise<void> {
       for (const change of notice.changes) {
         const job = ctx.jobs[refKey(change)];
         if (!job || phaseOf(job).at !== "queued") continue;
+        // A change that left the queue for a person's hold: the person may have changed it, so it is reviewed again, not handed over (#306).
+        if (job.queued === undefined) {
+          toReview(job, false);
+          ctx.commit("orchestrator.step", `${job.branch} left the merge queue for a person's hold before the queue parked it (${notice.message}). Next: review again, once it is let go.`, refKey(job.item), { next: "review" });
+          continue;
+        }
         delete job.queued;
         await park(ctx, job, "escalated", notice.message, "escalation", "hand-over");
       }

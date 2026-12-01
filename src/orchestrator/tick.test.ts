@@ -2167,6 +2167,57 @@ test("merging by queue: the level lowered while a drain checks the change: it wa
   assert.ok(!w.runner.requests.slice(3).some((request) => request.role === "implement"), "no implementor is resumed to merge it again");
 });
 
+for (const level of [3, 2] as const) {
+  test(`merging by queue: a change held out of the queue while a drain runs, then the level lowered to ${level} and the hold let go: it goes to ${level === 3 ? "review" : "the implementor"} once the drain ended (#306)`, async () => {
+    let state: ReturnType<ConfigSource["load"]> = { config: config(QUEUE), changed: true };
+    const w = world({ load: () => state }, [item("1")]);
+    const queue = fakeQueue();
+    w.queue = queue;
+    await toHandOver(w);
+    let open: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    let drained = false;
+    queue.drain = async () => {
+      if (drained) return;
+      drained = true;
+      await gate;
+    };
+    const run = (): ReturnType<typeof tick> => tick({ ...w.depsFor(), queueWaitMs: 20 });
+    await run();
+    w.store.put(item("1", { holder: { actor: { id: "a", name: "Ada" } } }), "sync", new Date(w.clock.ms).toISOString());
+    await run();
+    assert.equal(w.job("1")?.queued, undefined);
+    assert.equal(parkedOf(w.job("1"))?.as, "queued");
+    state = { config: config({ ...QUEUE, level }), changed: true };
+    w.store.put(item("1"), "sync", new Date(w.clock.ms).toISOString());
+    await run();
+    assert.equal(parkedOf(w.job("1"))?.as, "queued", "it waits for the drain under way");
+    open();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await run();
+    assert.equal(parkedOf(w.job("1")), undefined);
+    assert.equal(stepAt(w.job("1")!), level === 3 ? "review" : "implement");
+  });
+}
+
+test("merging by queue: a parked notice (CI timed out) for a change that left the queue for a hold sends it to review, not to a person (#306)", async () => {
+  const w = world(config(QUEUE), [item("1")]);
+  const queue = fakeQueue();
+  w.queue = queue;
+  await toHandOver(w);
+  const job = loadJobs(w.store)["fake:work:1"]!;
+  delete job.queued;
+  saveJobs(w.store, { "fake:work:1": job });
+  w.store.put(item("1", { holder: { actor: { id: "a", name: "Ada" } } }), "sync", new Date(w.clock.ms).toISOString());
+  queue.notices.push({ kind: "parked", batch: 3, changes: [ref("1")], message: "The checks were still pending after 30 minutes." });
+  await w.run();
+  assert.equal(parkedOf(w.job("1")), undefined);
+  assert.equal(stepAt(w.job("1")!), "review");
+  assert.deepEqual(w.reasons("orchestrator.escalated"), []);
+});
+
 test("merging by queue: a mark-merged notice for a job that no longer waits in the queue is not applied to it (#238)", async () => {
   const w = world(config(QUEUE), [item("1")]);
   const queue = fakeQueue();

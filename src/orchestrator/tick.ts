@@ -829,7 +829,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   const handbacksWaiting = await adoptHandbacks(ctx, items, store.list<Change>("change"));
 
   // Below level 4 the merge queue finishes what level 4 began and lets every change go (levels 2 and 3, where the implementor merges).
-  const queueLeft = config.level >= 2 && config.level < 4 && Object.values(jobs).some((job) => phaseOf(job).at === "queued" && job.queued !== undefined)
+  // A change that left the queue for a person's hold (no revision) counts too: settling the queue sends it to review (#306).
+  const queueLeft = config.level >= 2 && config.level < 4 && Object.values(jobs).some((job) => phaseOf(job).at === "queued")
     && (await settleQueueBelowLevel4(ctx));
 
   // 1b. Sessions that are over move their job to the next step.
