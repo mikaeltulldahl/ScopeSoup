@@ -963,14 +963,20 @@ export function demoUpgrader(now: () => Date = () => new Date(), stepMs = 2500):
  * Not Scope Soup's own port (4310): a demo must never answer where `scopesoup open` or offboarding looks for a project's
  * board, and it runs beside one. `PORT` sets another.
  */
-export const DEMO_PORT = 4320;
+const DEMO_PORT = 4320;
 
 async function main(): Promise<void> {
   const store = openStore(":memory:");
   // Everything the demo writes to disk (its configuration, chat replies) stays in this folder, deleted at the end.
   const dir = mkdtempSync(join(tmpdir(), "scopesoup-demo-"));
   const settings = metaSettings();
-  const configFile = await writeDemoConfig(dir, settings);
+  let configFile: string;
+  try {
+    configFile = await writeDemoConfig(dir, settings);
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    throw error;
+  }
   const loader = createConfigLoader(configFile, undefined, { shared: settings });
   // DEMO_EMPTY=1 starts with no items, to look at the empty board.
   if (!process.env.DEMO_EMPTY) seedDemo(store, new Date(), dir);
