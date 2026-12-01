@@ -280,3 +280,12 @@ Found, filed:
 - #46: two misleading texts (a follow-up says "merged" while queued; a card waiting for a paused triage says it waits for a slot).
 
 Left open at the end: A-10 and A-14 (the person said hold them until A-7 merged), A-11 (nothing to change in the code), A-16 and A-18 (follow-ups of A-7, not started). Not shown: a flaky test (no flake happened), a second batch of more than one change, `rerunFilesCommand`, a pool workspace with the setup.
+
+## 2026-12-01: the demo from an unpacked release (#311)
+
+Run by hand on the owner's Windows laptop from branch `scopesoup/311` (on ce62023, with the review's fixes not yet committed), made-up data only. A release folder was built with `buildRelease` (`src/release.ts`), as `pnpm release` does, into a temporary folder; Node 26.13, git 2.36. Nothing answered on 4310 or 4320 before.
+
+- With only Node's folder on the PATH, `node src/scopesoup.ts demo` in the release folder stopped at once (exit 1) with "The demo needs git on the PATH: …", and left no `scopesoup-demo-*` folder in TEMP.
+- With Node and git on the PATH: "Scope Soup demo (synthetic data) on http://127.0.0.1:4320", its configuration in a `scopesoup-demo-*` folder under TEMP. 4320 answered 200 and `/api/status` gave the demo's board (level 4); 4310 did not answer. Stopped by ending its process.
+
+Not shown: the launcher in a home (`scopesoup demo` after `setup-home`), the .exe, a laptop with a real board running on 4310 at the same time, a stop with Ctrl-C (which deletes the demo's folder).

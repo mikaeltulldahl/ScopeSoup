@@ -21,6 +21,11 @@ test("the default theme is the one called default, and default and Plain exist",
   assert.deepEqual([...THEME_IDS], ["default", "plain", "graveyard"]);
 });
 
+test("no theme's name or description uses the cut coastal naming; the default's name is plain (#315)", () => {
+  assert.equal(THEMES.default.words.name, "Default");
+  for (const id of THEME_IDS) assert.doesNotMatch(`${THEMES[id].words.name} ${THEMES[id].words.about}`, /lighthouse/i, id);
+});
+
 test("every theme has a non-empty word for every key, a colour for every variable, and a logo", () => {
   const keys = Object.keys(THEMES[DEFAULT_THEME].words).sort();
   for (const id of THEME_IDS) {
