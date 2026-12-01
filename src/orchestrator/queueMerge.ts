@@ -208,18 +208,17 @@ export async function driveQueue(ctx: Context, items: readonly WorkItem[]): Prom
     return waiting;
   };
   // A held change's job goes back to review, which waits until the person lets go (on the meta branch and GitHub a hand-back then
-  // replaces the job). Only after what the queue decided already is applied: a merge that landed before the hold was read closes the
-  // Item as merged, not as a stale notice. After Stop nothing is applied, so the job waits in the queue's lane, out of the queue.
+  // replaces the job). Only once no drain runs and what the queue decided is applied (its outbox emptied): a merge that landed before
+  // the hold was read closes the Item as merged, not as a stale notice. After Stop nothing is applied, so the job waits in the queue's
+  // lane, out of the queue.
   const heldToReview = async (): Promise<void> => {
     const held = Object.entries(ctx.jobs).filter(([k, job]) => queuedAt(job) !== undefined && heldBy(k, job) !== null);
     if (held.length === 0 || mergeQueueStopped(store)) return;
-    if (!runs.get(queue)) {
-      try {
-        await queue.deliverDecided({ note: (kind, reason, data) => ctx.commit(kind, reason, undefined, data), deliver: (notice) => apply(ctx, notice) });
-      } catch (error) {
-        ctx.say("orchestrator.queue_problem", `What the merge queue decided could not be applied: ${errorText(error)}`, undefined, thrownData(error));
-        return;
-      }
+    try {
+      await queue.deliverDecided({ note: (kind, reason, data) => ctx.commit(kind, reason, undefined, data), deliver: (notice) => apply(ctx, notice) });
+    } catch (error) {
+      ctx.say("orchestrator.queue_problem", `What the merge queue decided could not be applied: ${errorText(error)}`, undefined, thrownData(error));
+      return;
     }
     for (const [k, job] of held) {
       const was = queuedAt(job);
@@ -236,10 +235,11 @@ export async function driveQueue(ctx: Context, items: readonly WorkItem[]): Prom
     leave();
     // Pause merge queue lets the drain under way finish and its notices be applied; only Stop ends it.
     await pump(ctx, running, mergeQueueStopped(store));
-    if (running.done) runs.delete(queue);
-    await heldToReview();
+    // A held change's job stays queued while the drain runs: a merge it decided may still wait in the queue's outbox.
     if (!running.done) return;
-  } else await heldToReview();
+    runs.delete(queue);
+  }
+  await heldToReview();
   const waiting = leave();
 
   if (!mergeQueueOn(store)) return;

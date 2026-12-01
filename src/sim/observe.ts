@@ -125,6 +125,8 @@ export interface Observation {
   lanes: string[];
   /** Items in the queue's hands. */
   queued: string[];
+  /** A drain of this machine's queue runs. */
+  draining: boolean;
   /** The run's end, after the fair tail: the liveness rules read it. */
   final?: true;
   /** The run has been in the fair tail for this many ticks. */
@@ -236,6 +238,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     // While the host does not answer, the last read stands: Items are never removed from it, so what it had still exists (I1).
     ...(hostItems ? { hostRead: { version: world.remote.version, items: hostItems } } : previous?.hostRead ? { hostRead: previous.hostRead } : {}),
     lanes: board.lanes.map((lane) => lane.lane),
+    draining: world.queue.draining,
     queued: [...world.queue.waiting.keys(), ...world.queue.notices.flatMap((n) => (n.kind === "mark-merged" ? n.members.map((m) => refKey(m.change)) : n.kind === "send-back" ? [refKey(n.change)] : []))],
     fairTicks: world.fair && previous ? previous.fairTicks + (action.kind === "tick" ? 1 : 0) : 0,
   };

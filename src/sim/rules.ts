@@ -159,9 +159,9 @@ export const RULES: Rule[] = [
         const card = i.card;
         const lane = card?.lane;
         if ((lane === "queued" || lane === "checking") && !(rebuild[i.key] && !i.job)) {
-          // A person's hold takes the change out of the queue at the next tick (#306): until that tick has run, the card still shows the
-          // queue that has it.
-          const heldInQueue = i.w.kind === "person" && i.w.why === "holds" && parkedOf(i.job)?.as === "queued" && o.action.kind !== "tick";
+          // A person's hold takes the change out of the queue at the next tick (#306), and its job out of the queue's lane at the first
+          // tick with no drain under way (a merge the drain decided may still wait to be applied): until then the card shows the queue.
+          const heldInQueue = i.w.kind === "person" && i.w.why === "holds" && parkedOf(i.job)?.as === "queued" && (o.action.kind !== "tick" || o.draining);
           if (i.w.kind !== "queue" && i.w.kind !== "nothing" && !heldInQueue) return `${i.id} is in the ${lane} lane, but W is ${wText(i.w)}`;
         }
         if (!card) return null;

@@ -2710,29 +2710,37 @@ test("merging by queue: a person's claim, then a hand-back on a new head: the ha
   assert.equal(queue.enqueued.length, 2);
 });
 
-test("merging by queue: a merge the drain decided before a person's claim was read is applied; the Item closes as merged (#306)", async () => {
+test("merging by queue: a merge the drain decides while a person's claim is read is applied; the Item closes as merged, once (#306)", async () => {
   const w = world(config(QUEUE), [item("1")]);
   const queue = fakeQueue();
   w.queue = queue;
   await toHandOver(w);
-  // The check runs beside the ticks; once the gate opens, the queue has pushed the batch and says so.
+  // The check runs beside the ticks; once the gate opens, the queue reports a problem, then (a moment later) that it pushed the batch.
   let open: () => void = () => {};
   const gate = new Promise<void>((resolve) => {
     open = resolve;
   });
+  let drained = false;
   queue.drain = async (sink) => {
+    if (drained) return;
+    drained = true;
     await gate;
+    await sink.deliver({ kind: "report-problem", message: "a slow fetch" });
+    await new Promise((resolve) => setTimeout(resolve, 10));
     await sink.deliver({ kind: "mark-merged", batch: 3, tested: SHA2, members: [{ change: ref("1"), sha: SHA2, head: SHA }] });
   };
   const run = (): ReturnType<typeof tick> => tick({ ...w.depsFor(), queueWaitMs: 20 });
   await run();
   open();
   await new Promise((resolve) => setTimeout(resolve, 5));
-  // Ada claims it after the push, before a tick applied it.
+  // Ada claims it while the drain is under way: the tick applies the problem, and the merge comes after it.
   w.store.put(item("1", { holder: { actor: { id: "a", name: "Ada" } } }), "sync", new Date(w.clock.ms).toISOString());
   await run();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  await run();
+  await run();
   assert.equal(shaOf(w.job("1")), SHA2);
-  assert.equal(w.closes[0], `1 ${SHA2} 3`);
+  assert.deepEqual(w.closes, [`1 ${SHA2} 3`]);
   assert.deepEqual(w.reasons("orchestrator.queue_notice_stale"), []);
   assert.deepEqual(w.reasons("orchestrator.queue_left"), []);
 });
