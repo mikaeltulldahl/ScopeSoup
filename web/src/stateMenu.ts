@@ -183,6 +183,9 @@ export function implementAnyway(page: Pick<MenuPage, "moves">): (Pick<StateOptio
  */
 export const triageNow = (label: string, seen: string, theme: ThemeWords): { state: StateKey; seen: string; steps: Step[]; text: string } => ({ state: "triage", seen, steps: [{ kind: "move", to: "triage" }], text: toastText(label, "triage", "", theme) });
 
+/** The Triage now button's text: "Triage now" (the theme's word for triage). */
+export const triageNowText = (theme: ThemeWords): string => `${theme.triageState} now`;
+
 /** The toast's text for Implement anyway: "A-2 → Implement anyway". */
 export const implementToast = (id: string): string => `${id} → Implement anyway`;
 
@@ -216,6 +219,12 @@ export const addPending = <T extends Pending>(list: readonly T[], entry: Omit<T,
 
 /** Undo: the pick goes, nothing is sent. */
 export const cancelPending = <T extends Pending>(list: readonly T[], id: number): T[] => list.filter((entry) => entry.id !== id);
+
+/**
+ * A change queued as `id` still stands unless it was undone or refused (`dropped`): while it waits, while it is being sent (it
+ * has left the wait then) and after. Undefined: nothing queued.
+ */
+export const stillAsked = (id: number | undefined, dropped: ReadonlySet<number>): boolean => id !== undefined && !dropped.has(id);
 
 /** The picks due at `now`, to send, and the rest. */
 export function duePending<T extends Pending>(list: readonly T[], now: number): { due: T[]; rest: T[] } {

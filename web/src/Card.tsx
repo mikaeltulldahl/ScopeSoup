@@ -3,8 +3,8 @@
 import { useState } from "preact/hooks";
 import type { CardView, SessionView } from "./api.ts";
 import { fetchItem, postVote, useNow, usePerson } from "./api.ts";
-import { queueChange, useChangeStatus } from "./Pending.tsx";
-import { triageNow } from "./stateMenu.ts";
+import { queueChange, useAsked } from "./Pending.tsx";
+import { triageNow, triageNowText } from "./stateMenu.ts";
 import { cardText, sessionShown } from "./cardText.ts";
 import { ago, dateOf, laneLabel } from "./format.ts";
 import { fill, words } from "./theme.ts";
@@ -77,7 +77,7 @@ export function TriageButton({ itemKey, label }: { itemKey: string; label: strin
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const [queued, setQueued] = useState<number>();
-  const asked = useChangeStatus(queued) !== "gone";
+  const asked = useAsked(queued);
   const press = (event: Event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -91,7 +91,7 @@ export function TriageButton({ itemKey, label }: { itemKey: string; label: strin
   return (
     <span class="card-triage">
       <button type="button" class="triage-now" disabled={busy || asked} title="Run one triage on it; it stays in Backlog" onClick={press}>
-        {asked ? "Triage asked" : `${words().triageState} now`}
+        {asked ? "Triage asked" : triageNowText(words())}
       </button>
       {problem && <span class="vote-problem" role="alert" title={problem}>!</span>}
     </span>
