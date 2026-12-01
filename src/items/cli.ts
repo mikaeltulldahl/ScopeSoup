@@ -54,11 +54,11 @@ export const USAGE = `Usage: pnpm item <verb> [options]
       What there is and who holds what. --search keeps the items whose id, title, labels or text hold every word.
   show ID [--json]
       One item in full: its facts, description and verification.
-  import github --repo OWNER/NAME [--closed N|all] [--comments N|none] [--on-github leave|label|close [--yes]] [--dry-run]
+  import github --repo OWNER/NAME [--closed N|all] [--comments N|none] [--on-github leave|label|close [--yes]] [--preview]
                 [--github-login LOGIN]
       Import the repository's GitHub Issues once into Items on the meta branch: every open issue (and the N most recently
       updated closed ones, or all, with --closed), in one meta commit by you, each with its last ${DEFAULT_COMMENTS} comments (--comments)
-      marked as imported. An issue imported before is not imported again. --dry-run prints what would be done and writes
+      marked as imported. An issue imported before is not imported again. --preview prints what would be done and writes
       nothing. The token is SCOPESOUP_GITHUB_TOKEN.
       GitHub is only read unless --on-github says otherwise: leave (the default) changes nothing there; label gives each open
       imported issue the label ${MOVED_LABEL} and a comment naming its Item; close does that and closes it as not planned.
@@ -290,7 +290,7 @@ const OPTIONS = {
   search: { type: "string" },
   repo: { type: "string" },
   closed: { type: "string" },
-  "dry-run": { type: "boolean" },
+  preview: { type: "boolean" },
   "github-login": { type: "string" },
   comments: { type: "string" },
   "on-github": { type: "string" },
@@ -381,7 +381,7 @@ export async function runItemCli(argv: string[], deps: CliDeps): Promise<number>
 /** `item import github`: GitHub Issues into Items on the meta branch, once. Straight on the meta ref, never through the server. */
 async function runImport(
   source: string | undefined,
-  values: { repo?: string; closed?: string; comments?: string; "on-github"?: string; yes?: boolean; "dry-run"?: boolean; "github-login"?: string; config?: string; as?: string },
+  values: { repo?: string; closed?: string; comments?: string; "on-github"?: string; yes?: boolean; preview?: boolean; "github-login"?: string; config?: string; as?: string },
   deps: CliDeps,
 ): Promise<number> {
   if (source !== "github") {
@@ -414,7 +414,7 @@ async function runImport(
       return 2;
     }
   }
-  const dryRun = values["dry-run"] === true;
+  const preview = values.preview === true;
   // The step on GitHub. Never without a yes: --yes, or the answer to the question in a terminal; otherwise refused before anything.
   const onGitHub = (values["on-github"]?.trim().toLowerCase() ?? "leave") as OnGitHub;
   if (!["leave", "label", "close"].includes(onGitHub)) {
@@ -425,7 +425,7 @@ async function runImport(
     deps.err(`--yes says yes to a step on GitHub, and --on-github is leave: there is nothing to say yes to.\n\n${USAGE}`);
     return 2;
   }
-  if (onGitHub !== "leave" && !dryRun && !values.yes && !deps.ask) {
+  if (onGitHub !== "leave" && !preview && !values.yes && !deps.ask) {
     deps.err(`--on-github ${onGitHub} writes to GitHub and needs a yes: run it in a terminal to be asked, or add --yes. Nothing was done.`);
     return 2;
   }
@@ -440,22 +440,22 @@ async function runImport(
     const writer = host && "writer" in host ? host.writer : null;
     // Writes on, but this machine has no author yet (decision 99): say what to set, not that writes are off.
     if (!writer && meta.write && (!meta.authorName || !meta.authorEmail)) throw new Refused("This machine is not set up for the meta branch: set meta.authorName and meta.authorEmail (and meta.prefix) in its scopesoup.config.json, or use \"Set up this machine\" on the board. Meta commits are made as that person.");
-    if (!writer) throw new Refused("Writes to the meta branch are off here (host.write in the configuration, or SCOPESOUP_META_WRITE=1), so nothing can be imported, not even as a dry run.");
+    if (!writer) throw new Refused("Writes to the meta branch are off here (host.write in the configuration, or SCOPESOUP_META_WRITE=1), so nothing can be imported, not even as a preview.");
     const person = await personName(deps, setup, values.as);
     const client = createClient({ token, repo, ...(deps.githubFetch ? { fetchImpl: deps.githubFetch } : {}), ...(deps.githubApi ? { apiUrl: deps.githubApi } : {}) });
     const report = await importIssues({
       client, writer, repo, person, closed, comments, now: (deps.now ?? (() => new Date()))(),
       ...(values["github-login"]?.trim() ? { login: values["github-login"].trim() } : {}),
-      ...(dryRun ? { dryRun: true } : {}),
+      ...(preview ? { preview: true } : {}),
     });
-    for (const line of reportText(report, repo, dryRun)) deps.out(line);
+    for (const line of reportText(report, repo, preview)) deps.out(line);
     if (onGitHub === "leave") return 0;
 
     const targets = report.rows.map((row) => ({ number: row.number, id: row.id, open: row.open, labels: row.githubLabels }));
     const where = `the meta ref \`${DEFAULT_META_REF}\` of this project`;
     const step = { client, targets, choice: onGitHub, where, ...(report.login ? { login: report.login } : {}) };
-    if (dryRun) {
-      for (const line of moveText(await moveIssues({ ...step, dryRun: true }), onGitHub, repo, true)) deps.out(line);
+    if (preview) {
+      for (const line of moveText(await moveIssues({ ...step, preview: true }), onGitHub, repo, true)) deps.out(line);
       return 0;
     }
     // The Items must be where others can see them before GitHub says the issues moved.

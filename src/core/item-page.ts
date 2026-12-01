@@ -61,8 +61,10 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
 
   const changes = [...(index.changesByWork.get(key) ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const changeKeys = new Set(changes.map((change) => refKey(change.ref)));
+  // The merge queue names a member by its Item (`queueDriver` submit) and a host's queue by its change: either is this Item's.
+  const memberKeys = new Set([...changeKeys, key]);
   const batches = snapshot.batches
-    .filter((batch) => batch.members.some((member) => changeKeys.has(refKey(member.change))))
+    .filter((batch) => batch.members.some((member) => memberKeys.has(refKey(member.change))))
     .sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""));
 
   // Runs on a revision of one of the changes, plus the runs of its batches and their probes.
@@ -146,7 +148,7 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
       url: run.ref.url,
     })),
     batches: batches.map((batch) => {
-      const position = batch.members.findIndex((member) => changeKeys.has(refKey(member.change)));
+      const position = batch.members.findIndex((member) => memberKeys.has(refKey(member.change)));
       return { batch: batchView(batch, index, now), memberState: batch.members[position]!.state, position: position + 1 };
     }),
     sessions: { live: sessions.filter((session) => session.live), finished: sessions.filter((session) => !session.live) },

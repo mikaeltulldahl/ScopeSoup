@@ -184,14 +184,15 @@ a.status-item { text-decoration: underline; text-decoration-color: var(--line); 
 /* --- Lanes: stacked on a phone, columns when there is room --- */
 .lanes { display: grid; gap: var(--gap); grid-template-columns: minmax(0, 1fr); align-items: start; }
 .lane { min-width: 0; }
-.lane h2 { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+/* A narrow lane (seven in a row at 1180 px) keeps its title, count and switch whole: the switch wraps below rather than squeeze the title. */
+.lane h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin-bottom: 4px; }
 .lane-state { flex: none; font-size: 0.74rem; font-weight: 650; color: var(--muted); text-transform: none; letter-spacing: 0; }
 .lane-switch { flex: none; min-height: 26px; padding: 1px 8px; font-size: 0.74rem; text-transform: none; letter-spacing: 0; }
 .lane-paused > h2 .lane-toggle { opacity: 0.55; }
 .lane-paused .lane-body { opacity: 0.8; }
-.lane-toggle { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; padding: 6px 4px; min-height: 36px; border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; text-align: left; }
+.lane-toggle { display: flex; align-items: center; gap: 8px; flex: 1 1 5.5rem; min-width: 0; padding: 6px 4px; min-height: 36px; border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; text-align: left; }
 .lane-toggle:hover:not(:disabled) { background: none; }
-.lane-toggle .count { margin-left: auto; }
+.lane-toggle .count { margin-left: auto; flex: none; white-space: nowrap; }
 .chevron { width: 7px; height: 7px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg); transition: transform 0.15s; margin: 0 3px 3px 2px; }
 .lane-closed .chevron { transform: rotate(-45deg); margin-bottom: 0; }
 .lane-body { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); align-content: start; }
@@ -206,7 +207,8 @@ a.status-item { text-decoration: underline; text-decoration-color: var(--line); 
   .chevron { display: none; }
 }
 @media (min-width: 1180px) {
-  .lanes { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
+  /* One row of equal columns, however many lanes the level shows (the Merge queue lane makes seven): none wraps below Backlog. */
+  .lanes { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; }
 }
 
 /* --- Progress --- */

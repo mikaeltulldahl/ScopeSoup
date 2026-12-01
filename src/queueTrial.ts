@@ -4,7 +4,7 @@
 // pool's clones. Scope Soup, started on the stand-in, rebuilds each item's job from the log, finds
 // the branch by its head, and hands the change to the queue. The level is 4 (Autopilot), so the queue
 // runs, but the agent's program path names no program: the fix round of a change that is sent back fails to
-// start, and no session is ever started. (Before levels, a dry run did this.)
+// start, and no session is ever started.
 //
 //   pnpm queue-trial setup <empty folder>    builds the stand-in and seeds round 1: A-1, A-2, A-3 (bad), A-4
 //   pnpm queue-trial flaky <folder>          seeds round 2: A-5 (its test fails once, then passes) and A-6

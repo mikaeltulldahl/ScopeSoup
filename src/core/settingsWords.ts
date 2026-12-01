@@ -11,7 +11,7 @@ export interface SettingChangeLike {
 const ROLE_WORDS: Record<string, string> = { triage: "triage", implement: "implementor", review: "reviewer" };
 const ROLE_FIELDS: Record<string, string> = { model: "model", maxTurns: "turn limit", allowedTools: "allowed commands", permissionMode: "permission mode", provider: "agent CLI", autoTier: "automatic model", effort: "effort" };
 
-/** The numbers in `settings`, with their unit. */
+/** The numbers in `settings`, with their unit; a "%" one is kept as a fraction and shown as a percentage. */
 const NUMBERS: Record<string, [string, string]> = {
   stallTimeoutMinutes: ["Stall timeout", "min"],
   sessionTimeoutMinutes: ["Session timeout", "min"],
@@ -116,7 +116,7 @@ export function settingsWords(changes: readonly SettingChangeLike[]): string[] {
       if (third === "reason" && valueKeys.has(`settings.${second}`)) continue;
       const [label, unit] = NUMBERS[second] ?? [capital(spaced(second)), ""];
       if (third === "reason") out.push(`${label}: reason changed`);
-      else out.push(fromTo(label, change, second.startsWith("reserve") || second === "retriageShare" ? percent : (value) => shown(value), unit));
+      else out.push(fromTo(label, change, unit === "%" ? percent : (value) => shown(value), unit));
       continue;
     }
     if (top === "mergeQueue") {

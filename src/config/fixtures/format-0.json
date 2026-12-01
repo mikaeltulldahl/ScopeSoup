@@ -5,7 +5,6 @@
   "remote": "origin",
   "realPaths": ["/srv/example-production"],
   "irreversibleActions": ["publish a package"],
-  "dryRun": true,
   "mergeQueue": "queue",
   "keepAwake": true,
   "machineName": "desk",
