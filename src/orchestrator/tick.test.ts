@@ -3274,6 +3274,34 @@ test("claims across machines: a wait for a person's answers holds no claim; the 
   }
 });
 
+test("an escalation answered in the log by its set while its work could not be pushed keeps its claim and goes on once the work is pushed (#337)", async () => {
+  const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+  const w = world(config(), [item("1")]);
+  w.claimant = mine.id;
+  w.claims = true;
+  const at = new Date(T0).toISOString();
+  // Parked on an escalation whose question line never reached the log (its writes failed), with work only this clone has.
+  const job = pickedReview("1", { pick: undefined, triage: { ready: true, size: "small", paths: [], hidesDecision: false }, at: { kind: "parked", step: "implement", parked: { as: "escalated", reason: "Writes to the log fail.", at } }, unpushed: { since: at, lastError: "the remote did not answer" } });
+  saveJobs(w.store, { [refKey(ref("1"))]: job });
+  // A person answered on this board: the answer names the park's set, as its question was not read back.
+  const answer: LogRecord = { at, by: { who: "Ada", agent: false }, kind: "answer", fields: { answer: "Fixed the credential: go on.", toSet: parkSet(job as Job) } };
+  w.store.put(item("1", { log: [answer], holder: { actor: mine, until: new Date(w.clock.ms + 50 * 60_000).toISOString() } }), "sync", at);
+  w.runner.aheadOfRemote = true;
+  w.runner.saveFails = true;
+  await w.run();
+  assert.equal(parkedOf(w.job("1"))?.as, "escalated", "an answer waits while the work is only here");
+  w.runner.saveFails = false;
+  for (let i = 0; i < 3 && parkedOf(w.job("1")); i++) {
+    // The claim is kept while the answered park waits here.
+    assert.deepEqual(w.calls.filter((call) => call.startsWith("release")), [], "the claim was kept while it waited");
+    w.clock.ms += 1000;
+    await w.run();
+  }
+  assert.equal(w.job("1")?.unpushed, undefined);
+  assert.equal(parkedOf(w.job("1")), undefined, "the answer in the log released it once the work was pushed");
+  assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /^Ada answered: Fixed the credential: go on\. \(read from the item's log\)/);
+});
+
 test("claims across machines: a job waiting at a step while another machine's questions are open on the Item is out of date and dropped without acting (#271)", async () => {
   const w = world(config(), [item("1")]);
   w.claimant = "scopesoup@laptop-a";
