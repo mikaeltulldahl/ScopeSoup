@@ -450,19 +450,20 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   /** Keeps an Item's new vote: on the meta branch host a header field written like any edit, on GitHub in Scope Soup's store. */
   async function saveVote(response: ServerResponse, current: WorkItem, next: number, note?: string): Promise<void> {
     const said = note ? { note } : {};
+    const vote = cleanVote(next);
     // A drop where the Item is in the order anyway (one dragged to another lane, say) keeps its vote: nothing to write or log (#312).
-    if (cleanVote(next) === cleanVote(current.vote)) return sendJson(response, 200, { ref: refKey(current.ref), vote: cleanVote(next), unchanged: true, ...said });
+    if (vote === cleanVote(current.vote)) return sendJson(response, 200, { ref: refKey(current.ref), vote, ...said });
     if (voteInStore(current.ref)) {
-      setVote(store, current.ref, next, picked() ?? "board", now().toISOString());
-      return sendJson(response, 200, { ref: refKey(current.ref), vote: next, ...said });
+      setVote(store, current.ref, vote, picked() ?? "board", now().toISOString());
+      return sendJson(response, 200, { ref: refKey(current.ref), vote, ...said });
     }
     const write = items?.write;
     if (!write?.editWork || current.ref.host !== items!.host) return sendError(response, 403, "READ_ONLY", `The vote of ${current.ref.id} cannot be kept: its host is read-only here.`);
     try {
-      const done = await write.editWork(current.ref, { vote: next });
+      const done = await write.editWork(current.ref, { vote });
       const logged = write.appendLog ? await write.appendLog(done.work, { kind: "edited", by: by(), fields: { changed: ["vote"] } }) : done;
       await options.syncNow?.();
-      return sendJson(response, 200, { ref: refKey(logged.work), vote: next, shared: logged.shared, conflict: logged.conflict, ...said });
+      return sendJson(response, 200, { ref: refKey(logged.work), vote, shared: logged.shared, conflict: logged.conflict, ...said });
     } catch (error) {
       return sendError(response, 400, "WRITE_REFUSED", error instanceof Error ? error.message : String(error));
     }
