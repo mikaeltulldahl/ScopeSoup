@@ -92,3 +92,10 @@ it("seed 11 (long settings): a job rebuilt from the log waits on the park its op
   const failed = result.failures.filter((failure) => failure.rule === "A3");
   assert.deepEqual(failed.map((failure) => failure.message), [], result.reports.get("A3"));
 });
+
+// An escalation parked while log writes failed never had its question read back; a person answered it by its set while its push
+// failed, so the answer waited. Once pushed, the claim was kept for the answer (`answeredInLog`) but `followLog` knew only one-question
+// and not-ready parks, so the job never went on and the person was asked again and again (#337 step 1). H6, M9 and B7 failed on 664.
+it("seed 664: a park answered in the log goes on once its work is pushed, whatever kind of park (#337)", async () => {
+  await holds150([664], ["H6", "M9", "B7"]);
+});

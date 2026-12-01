@@ -703,20 +703,17 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
  * A parked job whose questions in the Item's log (meta branch) were answered on another machine's board, read at a fetch (#248): settled
  * as the same answers on this machine's board settle it (`answerAll` in the server). Each of several questions is kept in the job as
  * its answer comes (`answerIn`), and the last releases it; one question, a not-ready, an escalation or the line of a triage rewrite
- * (whose other boards show only that line) is released by its answer (`releaseIn`). Answers given on this board settled the job
- * already. True when the job was released.
+ * (whose other boards show only that line) is released by its answer (`releaseIn`). It goes on exactly when `answeredInLog` says the
+ * park is answered, the test that keeps its claim (#337); a release refused while the work is only here or wraps up is tried again at
+ * every tick. Answers given on this board settled the job already. True when the job was released.
  */
 export function followLog(ctx: Context, job: Job, item: WorkItem): boolean {
   const asked = askedInLog(job, item);
   const key = refKey(job.item);
   if (!asked) {
     // Its question not read back yet (posted late, after a failed post), but already answered by its set: on this board while its
-    // implementor wrapped up, which the answer could not release then (#271; multiplayer long seed 29). Only a park of one question
-    // or a not-ready, posted: a rewrite's answer line is written before its description, which its own request settles.
-    const parked = parkedOf(job)!;
-    const ask = askOf(job);
-    const onePark = !parked.questions && parked.retry !== "post" && (parked.as === "not-ready" ? ask === undefined : parked.as === "needs-decision" && ask?.is === "question");
-    if (!onePark || !answeredInLog(job, item)) return false;
+    // work could not be pushed or its implementor wrapped up, which the answer could not release then (#271, #337).
+    if (!answeredInLog(job, item)) return false;
     const line = (item.log ?? []).filter((each) => each.kind === "answer" && !each.by.agent && each.fields.toSet === parkSet(job)).pop()!;
     const was = releaseIn(ctx.jobs, key, line.by.who);
     if (!was) return false;
@@ -738,7 +735,7 @@ export function followLog(ctx: Context, job: Job, item: WorkItem): boolean {
       ctx.commit("orchestrator.question_answered", reason, key, { index, open: done.open });
     }
   }
-  if (asked.some((each) => each.open)) return false;
+  if (!answeredInLog(job, item)) return false;
   const said = asked.flatMap((each) => (each.answer ? [`${each.answer.by} answered: ${each.answer.text}`] : []));
   const was = releaseIn(ctx.jobs, key, said.length > 0 ? asked.find((each) => each.answer)!.answer!.by : ACTOR);
   if (!was) return false;
