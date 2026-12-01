@@ -599,6 +599,12 @@ Owner decisions of 2026-11-21 from epic GF-283, written down here with the docs 
 |---|---|---|
 | 155 | A job counts other machines' lines in its Item's log; the claim read-back uses the count and the blockers (#337 step 2; `Job.epoch`, `recover.ts` `othersLines`, `cycle.ts` `othersWentOn`, `outOfDate`, `tick.ts`) | `epoch` is how many `session` and `blocked` lines other machines' Scope Soup had written in the Item's log when the job took the Item on. A count, not a time: lines are only added, so it grows exactly when another machine writes one, whatever the clocks. This machine's own lines never count, read back or not. A job is out of date once the count grew. The claim read-back before a start checks that and open blockers; a refused new Item gives back its claim and workspace (multiplayer seed 611). Implementor's choice; a person may overturn it. |
 
+## Made on 2026-12-01: the closed-branch sweep keeps what a job's close keeps (#337)
+
+| # | Topic | Decision |
+|---|---|---|
+| 156 | An abandoned Item's branch here is kept by the sweep as its job's close would keep it (#337; `src/orchestrator/tick.ts` `clearClosedBranches`, `src/orchestrator/cycle.ts` `keptWork`, `src/orchestrator/recover.ts` `stoppedAtTriage`) | The sweep of closed Items' branches with no job here deleted every abandoned Item's branch, while a job's close keeps one whose work stood at triage and that has a built revision or commits ahead of main. A machine whose copy of such a branch had work lost it when another machine closed the Item as a duplicate at triage (multiplayer seed 32, long settings: I4). The sweep now reads from the Item's log whether its work stood at triage (its newest Scope Soup session line is a triage's) and keeps a branch here by the close's own rule. A branch not here is judged as before. Implementor's choice; a person may overturn it. |
+
 ## Facts established by research (not decisions)
 
 - A program can read the subscription's usage: `claude -p --output-format stream-json` emits a `rate_limit_event` carrying the 5-hour and weekly windows with utilisation and reset time. Tested once, on CLI 2.1.327. See `docs/research/usage-and-headless.md`.
