@@ -1,6 +1,7 @@
 // Is the git remote the repository Scope Soup is meant to write to? A remote that is a fork or a
 // mirror would take a push that was meant for another repository.
 
+import type { Host } from "../ports/host.ts";
 import type { Git } from "./process.ts";
 
 /**
@@ -46,4 +47,19 @@ export async function remoteMismatch(git: Git, repo: string, remote: string, exp
     }
   }
   return null;
+}
+
+/** Where the orchestrator's writes go, decided once at start: a host, or why nothing is written, in words for the board. */
+export type HostWrites = { host: Host } | { off: string };
+
+/**
+ * The host the orchestrator writes to: one that can open changes or comment, else one that keeps items' logs (meta
+ * branch). The branches are pushed to the clone's remote and the pull request opened on `github`, so when the host opens
+ * changes and `github` is set, the remote must be that repository or writes stay off.
+ */
+export async function hostWrites(hosts: readonly Host[], github: string | undefined, git: Git, repo: string, remote: string): Promise<HostWrites> {
+  const host = hosts.find((each) => each.write?.openChange || each.write?.comment) ?? hosts.find((each) => each.write?.appendLog);
+  const why = host?.write?.openChange && github ? await remoteMismatch(git, repo, remote, `https://github.com/${github}`) : null;
+  if (host && !why) return { host };
+  return { off: `Read-only host: nothing is written to it${why ? ` (${why})` : ""}, and finished work stays on its local branch.` };
 }
