@@ -1243,10 +1243,10 @@ function waitingForUnit(id: string, resources: BoardView["resources"]): { name: 
   );
 }
 
-/** A section with nothing in it yet: its heading and one line ("Change: none yet"). */
 /** This Item's part in a merge queue batch, as the check's outcome. */
 const CHECKED: Record<ItemPage["batches"][number]["memberState"], string> = { waiting: "Waits for its check", testing: "Being checked", merged: "Check passed", culprit: "Check failed", requeued: "The batch failed on another change" };
 
+/** A section with nothing in it yet: its heading and one line ("Change: none yet"). */
 function EmptyPanel({ title, text, id }: { title: string; text: string; id?: string }) {
   return (
     <section class="panel panel-empty" {...(id ? { id } : {})}>
@@ -1576,7 +1576,8 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
           {page.batches.map(({ batch, memberState, position }) => (
             <div key={batch.key}>
               <p class="muted num">
-                {CHECKED[memberState]} in {batch.name} on {(batch.members[position - 1]?.sha ?? "").slice(0, 9)}, number {position} of {batch.members.length}.
+                {/* The member's sha is its commit in the batch's chain once that is built, before that its own head. */}
+                {CHECKED[memberState]} in {batch.name}, number {position} of {batch.members.length}: its commit {(batch.members[position - 1]?.sha ?? "").slice(0, 9)}.
               </p>
               <BatchBox batch={batch} />
             </div>
