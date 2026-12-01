@@ -18,7 +18,6 @@ import { giveLease, takeLease } from "./mergeQueueLease.ts";
 import { clearResumeRequest, recordFlakyTests, recordQueueNote, resumeRequestedBy, shortExcerpt } from "./queueHealth.ts";
 import { phaseOf } from "./phase.ts";
 import { markMerged, parkedOf, release, toReview } from "./jobs.ts";
-import { holdStands } from "../model/people.ts";
 
 /** Hands a reviewed change to the queue and lets the item be parked as "queued". */
 export async function handOverToQueue(ctx: Context, job: Job): Promise<void> {
@@ -194,23 +193,42 @@ export async function driveQueue(ctx: Context, items: readonly WorkItem[]): Prom
   if (!queue) return;
   const key = (item: WorkItem): string => refKey(item.ref);
   const live = new Set(items.filter((item) => item.state !== "done" && item.state !== "abandoned").map(key));
-  // A person's claim takes the change out of the queue (#306): the job goes back to review, which waits until the person lets go (a
-  // hand-back replaces the job). The queue is told below, as for a close.
-  for (const item of items) {
-    const job = ctx.jobs[key(item)];
-    const holder = item.holder;
-    if (!job || !live.has(key(item)) || phaseOf(job).at !== "queued" || job.queued === undefined || !holder || holder.actor.bot || !holdStands(holder, Date.parse(ctx.at))) continue;
-    const was = job.queued;
-    delete job.queued;
-    toReview(job, false);
-    ctx.commit("orchestrator.queue_left", `${holder.actor.name} holds ${item.ref.id}, so its change on ${job.branch} (${was.slice(0, 7)}) leaves the merge queue and is not merged. Once it is let go, it is reviewed again and queued; a hand-back is reviewed instead.`, key(item));
-  }
-  // Changes that no longer wait (their Item closed, put back, dropped or held by a person) leave the queue, also while a drain checks them: the engine then
-  // ends their batch rather than push it (#299: an Item closed while its change was in a batch went to main after a reopen).
+  // A person's live hold on the Item, as the store reads it now (as W does): a person's hold always stands (`holdStands`).
+  const heldBy = (k: string, job: Job): string | null => {
+    const holder = store.get<WorkItem>(job.item)?.holder;
+    return live.has(k) && holder && !holder.actor.bot ? holder.actor.name : null;
+  };
+  const queuedAt = (job: Job): string | undefined => (phaseOf(job).at === "queued" ? job.queued : undefined);
+  // Changes that no longer wait (their Item closed, put back, dropped or held by a person, #306) leave the queue, also while a drain
+  // checks them: the engine then ends their batch rather than push it (#299: an Item closed while its change was in a batch went to
+  // main after a reopen).
   const leave = (): Set<string> => {
-    const waiting = new Set(Object.entries(ctx.jobs).filter(([k, job]) => live.has(k) && parkedOf(job)?.as === "queued" && job.queued !== undefined).map(([k]) => k));
+    const waiting = new Set(Object.entries(ctx.jobs).filter(([k, job]) => queuedAt(job) !== undefined && parkedOf(job)?.as === "queued" && live.has(k) && heldBy(k, job) === null).map(([k]) => k));
     queue.reconcile(waiting);
     return waiting;
+  };
+  // A held change's job goes back to review, which waits until the person lets go (on the meta branch and GitHub a hand-back then
+  // replaces the job). Only after what the queue decided already is applied: a merge that landed before the hold was read closes the
+  // Item as merged, not as a stale notice. After Stop nothing is applied, so the job waits in the queue's lane, out of the queue.
+  const heldToReview = async (): Promise<void> => {
+    const held = Object.entries(ctx.jobs).filter(([k, job]) => queuedAt(job) !== undefined && heldBy(k, job) !== null);
+    if (held.length === 0 || mergeQueueStopped(store)) return;
+    if (!runs.get(queue)) {
+      try {
+        await queue.deliverDecided({ note: (kind, reason, data) => ctx.commit(kind, reason, undefined, data), deliver: (notice) => apply(ctx, notice) });
+      } catch (error) {
+        ctx.say("orchestrator.queue_problem", `What the merge queue decided could not be applied: ${errorText(error)}`, undefined, thrownData(error));
+        return;
+      }
+    }
+    for (const [k, job] of held) {
+      const was = queuedAt(job);
+      const who = heldBy(k, job);
+      if (was === undefined || who === null) continue;
+      delete job.queued;
+      toReview(job, false);
+      ctx.commit("orchestrator.queue_left", `${who} holds ${job.item.id}, so its change on ${job.branch} (${was.slice(0, 7)}) left the merge queue and is not merged. Once it is let go, it is reviewed again and queued; a hand-back is reviewed instead.`, k);
+    }
   };
   // A drain started by an earlier tick may still be checking: this tick only serves it and moves on.
   const running = runs.get(queue);
@@ -218,9 +236,10 @@ export async function driveQueue(ctx: Context, items: readonly WorkItem[]): Prom
     leave();
     // Pause merge queue lets the drain under way finish and its notices be applied; only Stop ends it.
     await pump(ctx, running, mergeQueueStopped(store));
+    if (running.done) runs.delete(queue);
+    await heldToReview();
     if (!running.done) return;
-    runs.delete(queue);
-  }
+  } else await heldToReview();
   const waiting = leave();
 
   if (!mergeQueueOn(store)) return;

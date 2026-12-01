@@ -2683,6 +2683,60 @@ test("merging by queue: a person's claim takes the change out of the queue; once
   assert.deepEqual(queue.enqueued, ["1 scopesoup/1", "1 scopesoup/1"]);
 });
 
+test("merging by queue: a person's claim, then a hand-back on a new head: the hand-back replaces the job, is reviewed and queued at that head (#306)", async () => {
+  const w = world(config(QUEUE), [item("1")]);
+  const queue = fakeQueue();
+  (queue as unknown as { sha: () => string }).sha = () => w.runner.headSha ?? SHA;
+  w.queue = queue;
+  await toHandOver(w);
+  w.store.put(item("1", { holder: { actor: { id: "a", name: "Ada" } } }), "sync", new Date(w.clock.ms).toISOString());
+  await w.run();
+  assert.equal(stepAt(w.job("1")!), "review");
+  // Ada commits on the branch and hands it back: a revision line with handback, and her hold let go.
+  const next = "5".repeat(40);
+  w.runner.headSha = next;
+  const handback: LogRecord = { at: new Date(w.clock.ms).toISOString(), by: { who: "Ada", agent: false }, kind: "revision", fields: { sha: next, branch: "scopesoup/1", handback: true } };
+  w.store.put(item("1", { log: [handback] }), "sync", new Date(w.clock.ms).toISOString());
+  await w.run();
+  assert.equal(w.reasons("orchestrator.handback").length, 1);
+  assert.equal(w.job("1")?.head, next);
+  w.clock.ms += 60_000;
+  await w.run();
+  assert.equal(w.runner.requests.at(-1)?.role, "review");
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.equal(w.job("1")?.reviewedHead, next);
+  assert.equal(parkedOf(w.job("1"))?.as, "queued");
+  assert.equal(w.job("1")?.queued, next);
+  assert.equal(queue.enqueued.length, 2);
+});
+
+test("merging by queue: a merge the drain decided before a person's claim was read is applied; the Item closes as merged (#306)", async () => {
+  const w = world(config(QUEUE), [item("1")]);
+  const queue = fakeQueue();
+  w.queue = queue;
+  await toHandOver(w);
+  // The check runs beside the ticks; once the gate opens, the queue has pushed the batch and says so.
+  let open: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  queue.drain = async (sink) => {
+    await gate;
+    await sink.deliver({ kind: "mark-merged", batch: 3, tested: SHA2, members: [{ change: ref("1"), sha: SHA2, head: SHA }] });
+  };
+  const run = (): ReturnType<typeof tick> => tick({ ...w.depsFor(), queueWaitMs: 20 });
+  await run();
+  open();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  // Ada claims it after the push, before a tick applied it.
+  w.store.put(item("1", { holder: { actor: { id: "a", name: "Ada" } } }), "sync", new Date(w.clock.ms).toISOString());
+  await run();
+  assert.equal(shaOf(w.job("1")), SHA2);
+  assert.equal(w.closes[0], `1 ${SHA2} 3`);
+  assert.deepEqual(w.reasons("orchestrator.queue_notice_stale"), []);
+  assert.deepEqual(w.reasons("orchestrator.queue_left"), []);
+});
+
 test("merging by queue: a queue that cannot take the change escalates it, and answering tries again", async () => {
   const w = world(config(QUEUE), [item("1")]);
   const queue = fakeQueue();
