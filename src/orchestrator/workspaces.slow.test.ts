@@ -17,7 +17,7 @@ import { setRolesForTest } from "../store/control.ts";
 import { openStore as openStoreAs } from "../store/store.ts";
 import type { Store } from "../store/store.ts";
 import { PathRefused, workBranch, workspaceKey } from "./paths.ts";
-import { dryActions } from "./ports.ts";
+import { readOnlyActions } from "./ports.ts";
 import { realGit } from "./process.ts";
 import type { SessionRequest } from "./ports.ts";
 import { createRunner } from "./runner.ts";
@@ -177,7 +177,7 @@ test("two items get different clones, a third waits for one, and each item keeps
   // The triage names no paths, so items 1 and 2 do not wait for each other over the same file (core/sameFiles.ts).
   const runner = makeRunner(store, config, clock, { FAKE_CLAUDE_OUTPUT: JSON.stringify({ ...ANSWER, paths: [] }) });
   const outerBefore = { a: snapshot(r, r.clones.a), b: snapshot(r, r.clones.b) };
-  const run = () => tick({ store, runner, config: fixedConfig(config), actions: dryActions, now });
+  const run = () => tick({ store, runner, config: fixedConfig(config), actions: readOnlyActions, now });
   const finish = async (report: Awaited<ReturnType<typeof run>>) => {
     for (const started of report.started) assert.equal((await runner.finished(started.sessionId)).status, "succeeded");
   };
@@ -255,7 +255,7 @@ test("at level 3, implement is followed by review and nothing else: no checklist
   store.addUsageSample({ at: now(), status: "allowed", windows: [{ kind: "five_hour", utilization: 0.1, resetsAt }, { kind: "seven_day", utilization: 0.1, resetsAt }] });
   // One answer that every role's reading accepts: triage's, the implementer's and an approving review.
   const runner = makeRunner(store, config, clock, { FAKE_CLAUDE_OUTPUT: JSON.stringify({ ...ANSWER, verdict: "approve", findings: [] }) });
-  const run = () => tick({ store, runner, config: fixedConfig(config), actions: dryActions, now });
+  const run = () => tick({ store, runner, config: fixedConfig(config), actions: readOnlyActions, now });
   const roles: string[] = [];
   for (let round = 0; round < 8 && parkedAs(store, "1") === undefined; round++) {
     const report = await run();
@@ -489,7 +489,7 @@ test("after the store is deleted and rebuilt from the log, the review runs in th
   const store = openStore(":memory:");
   store.put(implementedAt("1", sha), "sync", now());
   const runner = makeRunner(store, config, clock);
-  const report = await tick({ store, runner, config: fixedConfig(config), actions: dryActions, now });
+  const report = await tick({ store, runner, config: fixedConfig(config), actions: readOnlyActions, now });
   assert.deepEqual(report.started.map((entry) => `${entry.item} ${entry.role}`), [`${refKey(ref("1"))} review`]);
   assert.equal(loadHoldings(store)[workspaceKey(ref("1"))]?.clone, r.clones.b);
   assert.equal(loadHoldings(store)[workspaceKey(ref("1"))]?.held, true);
@@ -519,7 +519,7 @@ test("after a rebuild, when no clone has the item's newest revision, the item go
   const store = openStore(":memory:");
   store.put(implementedAt("1", "1".repeat(40)), "sync", now());
   const runner = makeRunner(store, config, clock);
-  const run = () => tick({ store, runner, config: fixedConfig(config), actions: dryActions, now });
+  const run = () => tick({ store, runner, config: fixedConfig(config), actions: readOnlyActions, now });
 
   const first = await run();
   assert.equal(first.started.length, 0);
@@ -778,7 +778,7 @@ test("a clone freed by the sweep, where no session ever ran, keeps a person's ed
   writeFileSync(join(repo, "notes.txt"), "a person's notes\n");
   const before = exactly(r, r.clones.a);
   clock.ms += 1000;
-  await tick({ store, runner, config: fixedConfig(config), actions: dryActions, now: () => new Date(clock.ms).toISOString() });
+  await tick({ store, runner, config: fixedConfig(config), actions: readOnlyActions, now: () => new Date(clock.ms).toISOString() });
   assert.equal(loadHoldings(store)[workspaceKey(ref("1"))]?.held, false, "the sweep freed it");
   assert.equal(exactly(r, r.clones.a), before);
   assert.match(String(eventsOf(store, "orchestrator.workspace_not_discarded")[0]?.reason), /no session of fake:work:1 ran in the clone since it was taken/);
@@ -883,13 +883,13 @@ test("a clone taken for an item that has no work under way is freed at the next 
   // Taken, but the item is not in the store (closed, or gone) and no job was ever written.
   assert.equal(await runner.takeWorkspace(ref("1"), workspaceKey(ref("1")), workBranch(ref("1"))), null);
   assert.equal(loadHoldings(store)[workspaceKey(ref("1"))]?.held, true);
-  const report = await tick({ store, runner, config: fixedConfig(config), actions: dryActions, now });
+  const report = await tick({ store, runner, config: fixedConfig(config), actions: readOnlyActions, now });
   assert.equal(report.started.length, 0);
   assert.equal(loadHoldings(store)[workspaceKey(ref("1"))]?.held, false);
   const freed = store.eventsAfter(0, 100).filter((event) => event.kind === "orchestrator.workspace_freed");
   assert.equal(freed.length, 1);
   assert.match(JSON.stringify(freed[0]?.data), /was taken for fake:work:1, which has no work under way/);
-  await tick({ store, runner, config: fixedConfig(config), actions: dryActions, now });
+  await tick({ store, runner, config: fixedConfig(config), actions: readOnlyActions, now });
   assert.equal(store.eventsAfter(0, 100).filter((event) => event.kind === "orchestrator.workspace_freed").length, 1, "freed once");
   assert.equal(repoState(r.repo(r.clones.a)), before);
 });

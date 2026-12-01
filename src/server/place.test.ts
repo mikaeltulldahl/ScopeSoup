@@ -9,7 +9,9 @@ import type { Jobs, JobStep } from "../orchestrator/jobs.ts";
 import { atStep } from "../orchestrator/jobs.ts";
 import { refKey } from "../model/types.ts";
 import type { WorkItem } from "../model/types.ts";
+import { openStore } from "../store/store.ts";
 import { voteToPlace } from "./place.ts";
+import { createServer } from "./server.ts";
 
 
 const asJob = (step: JobStep, fields: object) => ({ ...fields, at: atStep(step) });
@@ -68,4 +70,30 @@ test("place: an Item moved in from another lane is placed in the order it was no
   const move = voteToPlace(lane, items[2]!, refKey(work(1).ref), { all: items, jobs: {}, bugLabels: ["bug"] });
   assert.ok(move.ok);
   assert.deepEqual(ids(items.map((each) => (each.ref.id === "3" ? { ...each, vote: move.vote } : each)), {}), ["3", "1", "2"]);
+});
+
+test("place on a GitHub Item (vote kept in the store): a drop where it is anyway writes no vote, a move writes one (#312)", async () => {
+  const at = "2026-11-22T09:00:00Z";
+  const item = (id: string): WorkItem => ({ ref: { host: "github", kind: "work", id }, title: `Tide table ${id}`, state: "todo", hostState: "open", labels: [], blockedBy: [], openChildren: 0, updatedAt: at });
+  const store = openStore(":memory:");
+  for (const id of ["1", "2"]) store.put(item(id), "sync", at);
+  const server = createServer({ store, port: 0 });
+  const base = (await server.start()).url;
+  try {
+    const place = async (before: string | null) => {
+      const response = await fetch(`${base}/api/item/place`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify({ ref: "github:work:2", before, lane: "todo" }) });
+      return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+    };
+    const voted = () => store.eventsOfKinds(["item.voted"], 10).length;
+    const same = await place(null);
+    assert.deepEqual([same.status, same.body], [200, { ref: "github:work:2", vote: 0 }]);
+    assert.equal(voted(), 0);
+    const moved = await place("github:work:1");
+    assert.equal(moved.status, 200, JSON.stringify(moved.body));
+    assert.notEqual(moved.body.vote, 0);
+    assert.equal(voted(), 1);
+  } finally {
+    await server.stop();
+    store.close();
+  }
 });

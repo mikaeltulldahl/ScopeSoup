@@ -46,6 +46,17 @@ test("a first save of many values is one phrase; an unknown key is spelled out",
   assert.deepEqual(settingsWords([{ key: "settings.budgetFiveHour.reason", from: "x", to: "y" }]), ["Budget of the 5-hour window: reason changed"]);
 });
 
+test("the usage budgets and shares are kept as fractions and read as percentages", () => {
+  assert.deepEqual(
+    settingsWords([
+      { key: "settings.budgetFiveHour.value", from: 0.8, to: 0.65 },
+      { key: "settings.budgetSevenDay.value", from: 0.8, to: 1.2 },
+      { key: "settings.retriageShare.value", to: 0.05 },
+    ]),
+    ["Budget of the 5-hour window 80 → 65 %", "Budget of the weekly window 80 → 120 %", "Share of usage for triage again set to 5 %"],
+  );
+});
+
 test("values are cut short and objects shown by name", () => {
   assert.equal(shown([{ name: "tide-api", units: 1 }, { name: "emulator" }]), "tide-api, emulator");
   assert.equal(shown({ value: 2, reason: "x" }), "2");
