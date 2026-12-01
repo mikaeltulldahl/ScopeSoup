@@ -199,17 +199,17 @@ export interface BatchOptions {
   /** The commit's title. Default "Create N items". */
   message?: string;
   /** Plan only: read the ref, allocate the ids as a write would now, and change nothing (no commit, no fetch, no push). */
-  dryRun?: boolean;
+  planOnly?: boolean;
 }
 
-/** What `createItems` did, or (dry run) would do. */
+/** What `createItems` did, or (planning only) would do. */
 export interface BatchResult {
   /** Key -> the item's id, and whether this batch creates it (false: an item on the ref already had its `unique` value). */
   items: Map<string, { id: string; created: boolean }>;
   /** The commit; the old tip when nothing was written. */
   commit: string | null;
   changed: boolean;
-  /** Null on a dry run. */
+  /** Null when only planned. */
   sharing: SharingReport | null;
 }
 
@@ -453,7 +453,7 @@ export function createWriter(config: WriterConfig): Writer {
     return out;
   }
 
-  /** A dry run of a write: the plan on a fresh read of the ref, and nothing written. */
+  /** A write planned only: the plan on a fresh read of the ref, and nothing written. */
   async function planOnly(plan: (state: ReadState) => Promise<Plan>): Promise<{ commit: string | null; plan: Plan }> {
     const parent = (await heads()).local;
     const tree = await readTree(git, parent);
@@ -1195,7 +1195,7 @@ export function createWriter(config: WriterConfig): Writer {
         const title = options.message?.trim() || `Create ${ids.length} item${ids.length === 1 ? "" : "s"}`;
         return { id: ids[0] ?? "batch", ids, message: `${title}\n\n${ids.length > 0 ? `Items: ${ids.join(", ")}` : "No new items."}`, changes };
       };
-      if (options.dryRun) {
+      if (options.planOnly) {
         return serial(async () => {
           const { commit } = await planOnly(plan);
           return { items: planned, commit, changed: false, sharing: null };

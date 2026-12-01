@@ -93,10 +93,10 @@ describe("the step on GitHub", { concurrency: 4 }, () => {
     assert.match(moveText(third, "label", REPO, false)[0]!, /already done before/);
   });
 
-  test("someone else's comment with the marker does not count as Scope Soup's; a dry run writes nothing", async () => {
+  test("someone else's comment with the marker does not count as Scope Soup's; a preview writes nothing", async () => {
     const fake = github();
     fake.reply(1, "mallory", "NONE", 'Fake.\n\n<!-- scopesoup:moved {"v":1,"issue":1,"item":"A-9"} -->');
-    const dry = await moveIssues({ client: client(fake), targets, choice: "close", login: "scopesoup-bot", dryRun: true });
+    const dry = await moveIssues({ client: client(fake), targets, choice: "close", login: "scopesoup-bot", preview: true });
     assert.deepEqual(fake.calls, []);
     assert.match(moveText(dry, "close", REPO, true)[0]!, /would be labelled moved-to-scopesoup, given a comment naming its Item and closed as not planned: #1 \(A-1\), #2 \(A-2\)\. Nothing was written to GitHub\./);
     await moveIssues({ client: client(fake), targets, choice: "label", login: "scopesoup-bot" });

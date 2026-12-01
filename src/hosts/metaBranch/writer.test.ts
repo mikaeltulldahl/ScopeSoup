@@ -94,8 +94,8 @@ describe("the git processes of one write", { concurrency: 2 }, () => {
     const again = await writer.createItems([...batch(1, 2), ...batch(3, 21)]);
     assert.deepEqual([...again.items.values()].filter((item) => item.created).map((item) => item.id), ["A-24"]);
     assert.equal(again.items.get("2")?.id, "A-3");
-    // A dry run allocates as a write would and writes nothing.
-    const dry = await writer.createItems(batch(30, 2), { dryRun: true });
+    // Planning only allocates as a write would and writes nothing.
+    const dry = await writer.createItems(batch(30, 2), { planOnly: true });
     assert.deepEqual([...dry.items.values()].map((item) => item.id), ["A-25", "A-26"]);
     assert.equal(repo.git(["rev-list", "--count", REF]), "4");
   });

@@ -66,7 +66,7 @@ import { createLoop } from "./orchestrator/loop.ts";
 import type { Loop } from "./orchestrator/loop.ts";
 import { createKeepAwake, shouldStayAwake } from "./orchestrator/keepAwake.ts";
 import type { KeepAwake } from "./orchestrator/keepAwake.ts";
-import { dryActions } from "./orchestrator/ports.ts";
+import { readOnlyActions } from "./orchestrator/ports.ts";
 import { aiLabelOf } from "./config/types.ts";
 import type { LabelChange, Ref, WorkItem } from "./model/types.ts";
 import { itemDiff } from "./orchestrator/diff.ts";
@@ -264,6 +264,7 @@ async function main(): Promise<void> {
     // Without a host that may be written to, finished work stays on its local branch.
     // A host that can push branches and open changes; writing items (meta branch) is not that.
     // A host that keeps items' logs itself (meta branch) gets the check and merging lines.
+    let offBecause = "";
     let writable = configured.find((host) => host.write?.openChange || host.write?.comment) ?? configured.find((host) => host.write?.appendLog);
     // The branches are pushed to the clone's remote, the pull request opened on the GitHub repository. They must be one repository.
     if (writable?.write?.openChange && hostSet.github) {
@@ -272,12 +273,15 @@ async function main(): Promise<void> {
       if (mismatch) {
         console.log(`Writes stay off: ${mismatch}.`);
         writable = undefined;
+        offBecause = mismatch;
       }
     }
     restructureHost = writable?.write?.createWork ? writable : undefined;
-    const actions = writable ? createHostActions({ host: writable, git: realGit, config: current, store }) : dryActions;
+    const actions = writable ? createHostActions({ host: writable, git: realGit, config: current, store }) : readOnlyActions;
     shared = () => actions.claims === true;
-    console.log(writable ? `Writes to ${writable.info.id} are on.` : "Writes are off: finished work stays on its local branch.");
+    const readOnly = writable ? "" : `Read-only host: nothing is written to it${offBecause ? ` (${offBecause})` : ""}, and finished work stays on its local branch.`;
+    console.log(writable ? `Writes to ${writable.info.id} are on.` : readOnly);
+    store.setValue(KEYS.readOnly, readOnly);
     if (writable && actions.replaceDescription) description = { host: writable.info.id, replace: actions.replaceDescription };
     if (writable && actions.editItem) hostEdit = { host: writable.info.id, edit: actions.editItem };
     if (writable && actions.changeLabels) labels = { host: writable.info.id, change: actions.changeLabels };

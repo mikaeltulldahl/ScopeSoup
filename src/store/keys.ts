@@ -18,6 +18,8 @@ export const KEYS = {
   mergeQueueNote: "mergeQueueNote",
   /** JSON: the units of the limited resources this machine holds, what waits for them, and what other machines held (`resources.ts`). */
   resources: "resources",
+  /** Why nothing is written to the project's host (a read-only host: finished work stays on its local branch); "" when writes are on. Written at start. */
+  readOnly: "orchestrator.read_only",
   /** The orchestrator's idle reason ("Nothing was started because ..."), written while nothing starts and emptied when something does. */
   idle: "orchestrator.idle_reason",
   /** JSON `PacingState` (orchestrator/pacing.ts): sessions running by role, the cap in use and why, and what waits for a person, for the Usage tab. */

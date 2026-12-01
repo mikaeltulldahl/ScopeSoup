@@ -61,7 +61,7 @@ const commits = (repo: TestRepo): number => {
   }
 };
 
-async function run(fake: FakeIssues, host: MetaBranchHost, more: { closed?: "none" | "all" | number; dryRun?: boolean; comments?: number } = {}) {
+async function run(fake: FakeIssues, host: MetaBranchHost, more: { closed?: "none" | "all" | number; preview?: boolean; comments?: number } = {}) {
   const client = createClient({ token: "t", repo: REPO, apiUrl: ISSUES_API, fetchImpl: fake.fetch });
   return importIssues({ client, writer: host.writer!, repo: REPO, person: "Ada", now: NOW, ...more });
 }
@@ -130,7 +130,7 @@ describe("import from GitHub Issues", { concurrency: 4 }, () => {
   test("closed issues are left out unless asked for: the last N, or all, as done or abandoned", async () => {
     const fake = github();
     const { host } = meta();
-    const one = await run(fake, host, { closed: 1, dryRun: true });
+    const one = await run(fake, host, { closed: 1, preview: true });
     assert.deepEqual(one.rows.map((row) => row.number), [1, 2, 3, 4, 5]);
     const all = await run(fake, host, { closed: "all" });
     assert.deepEqual(all.rows.map((row) => [row.number, row.id, row.state]), [[1, "A-1", "todo"], [2, "A-2", "todo"], [3, "A-3", "todo"], [4, "A-4", "todo"], [5, "A-5", "done"], [6, "A-6", "abandoned"]]);
@@ -140,10 +140,10 @@ describe("import from GitHub Issues", { concurrency: 4 }, () => {
     assert.match(warn.body ?? "", /the old table \(A-5\)/);
   });
 
-  test("a dry run says what would be imported and writes nothing", async () => {
+  test("a preview says what would be imported and writes nothing", async () => {
     const fake = github();
     const { repo, host } = meta();
-    const report = await run(fake, host, { dryRun: true });
+    const report = await run(fake, host, { preview: true });
     assert.deepEqual(report.rows.map((row) => [row.number, row.id, row.created, row.held]), [[1, "A-1", true, true], [2, "A-2", true, false], [3, "A-3", true, false], [4, "A-4", true, false]]);
     assert.equal(report.commit, undefined);
     assert.equal(commits(repo), 0);

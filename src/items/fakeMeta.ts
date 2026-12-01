@@ -30,7 +30,7 @@ export function fakeMeta(prefix: string, at = "2026-11-25T09:00:00.000Z"): FakeM
     commits: 0,
     sharing: "local",
     refuse: (input) => (/[\u0000-\u0008\u000b-\u001f\u007f]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(`${input.title}${input.body ?? ""}${input.verification ?? ""}`) ? "it holds a control character or a lone surrogate" : undefined),
-    async createItems(batch: readonly BatchItem[], options: { dryRun?: boolean } = {}): Promise<BatchResult> {
+    async createItems(batch: readonly BatchItem[], options: { planOnly?: boolean } = {}): Promise<BatchResult> {
       if (fake.failNext) {
         const message = fake.failNext;
         delete fake.failNext;
@@ -48,7 +48,7 @@ export function fakeMeta(prefix: string, at = "2026-11-25T09:00:00.000Z"): FakeM
         const why = fake.refuse(each.input);
         if (why) throw new Error(`The item ${ids.get(key)!.id} cannot be written: ${why}.`);
       }
-      if (options.dryRun) return { items: ids, commit: null, changed: false, sharing: null };
+      if (options.planOnly) return { items: ids, commit: null, changed: false, sharing: null };
       next = counter;
       for (const item of batch) {
         const each = made.get(item.key);

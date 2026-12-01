@@ -308,7 +308,7 @@ export interface ImportOptions {
   /** How many of each issue's last comments come along (default 3); 0 for none. */
   comments?: number;
   /** Print what would be imported; write nothing. */
-  dryRun?: boolean;
+  preview?: boolean;
   now: Date;
 }
 
@@ -329,15 +329,15 @@ export interface ImportRow {
 
 export interface ImportReport {
   rows: ImportRow[];
-  /** The meta commit made; absent on a dry run or when there was nothing new. */
+  /** The meta commit made; absent on a preview or when there was nothing new. */
   commit?: string;
-  /** Whether the commit is on the remote, and why not. Absent on a dry run. */
+  /** Whether the commit is on the remote, and why not. Absent on a preview. */
   shared?: string;
   problem?: string;
   login?: string;
 }
 
-/** Reads the issues, and writes the new ones as one batch (or only plans it, on a dry run). Never writes to GitHub. */
+/** Reads the issues, and writes the new ones as one batch (or only plans it, on a preview). Never writes to GitHub. */
 export async function importIssues(options: ImportOptions): Promise<ImportReport> {
   const issues = await readIssues(options.client, options.closed ?? "none", options.comments ?? DEFAULT_COMMENTS);
   const login = options.login ?? (await tokenLogin(options.client));
@@ -350,7 +350,7 @@ export async function importIssues(options: ImportOptions): Promise<ImportReport
     return result;
   } }));
   const title = `Import ${issues.length} issue${issues.length === 1 ? "" : "s"} from GitHub ${options.repo}`;
-  const done = await options.writer.createItems(watched, { message: title, ...(options.dryRun ? { dryRun: true } : {}) });
+  const done = await options.writer.createItems(watched, { message: title, ...(options.preview ? { planOnly: true } : {}) });
   const rows: ImportRow[] = issues.map((issue) => {
     const item = done.items.get(String(issue.number)) as { id: string; created: boolean };
     const input = made.get(String(issue.number))?.input;
@@ -361,7 +361,7 @@ export async function importIssues(options: ImportOptions): Promise<ImportReport
     };
   });
   const report: ImportReport = { rows, ...(login ? { login } : {}) };
-  if (!options.dryRun && done.changed && done.commit) report.commit = done.commit;
+  if (!options.preview && done.changed && done.commit) report.commit = done.commit;
   if (done.sharing) {
     report.shared = done.sharing.state;
     if (done.sharing.problem) report.problem = done.sharing.problem;
@@ -370,22 +370,22 @@ export async function importIssues(options: ImportOptions): Promise<ImportReport
 }
 
 /** The report as lines for the terminal. */
-export function reportText(report: ImportReport, repo: string, dryRun: boolean): string[] {
+export function reportText(report: ImportReport, repo: string, preview: boolean): string[] {
   const fresh = report.rows.filter((row) => row.created);
   const before = report.rows.filter((row) => !row.created);
   const lines: string[] = [];
   if (report.rows.length === 0) return [`There are no issues to import from ${repo}.`];
   for (const row of report.rows) {
-    const what = row.created ? (dryRun ? "would be" : "imported as") : "already";
+    const what = row.created ? (preview ? "would be" : "imported as") : "already";
     lines.push([`#${row.number}`.padEnd(7), what.padEnd(12), row.id.padEnd(8), row.state.padEnd(10), row.held ? "held by you " : "", row.title].join(" ").replace(/\s+$/, ""));
   }
-  const summary = dryRun
-    ? `Dry run: ${fresh.length} of ${plural(report.rows.length, "issue")} from ${repo} would be imported${before.length > 0 ? `; ${before.length} were imported before` : ""}. Nothing was written.`
+  const summary = preview
+    ? `Preview: ${fresh.length} of ${plural(report.rows.length, "issue")} from ${repo} would be imported${before.length > 0 ? `; ${before.length} were imported before` : ""}. Nothing was written.`
     : fresh.length === 0
       ? `Nothing new to import from ${repo}: all ${plural(report.rows.length, "issue")} were imported before.`
       : `Imported ${plural(fresh.length, "issue")} from ${repo} in one meta commit${report.commit ? ` (${report.commit.slice(0, 9)})` : ""}${before.length > 0 ? `; ${before.length} were imported before` : ""}. GitHub was not changed.`;
   lines.push(summary);
   if (!report.login) lines.push("Note: GitHub did not say whose token this is, so no issue is held by you; assignees are named in each Item's text.");
-  if (!dryRun && fresh.length > 0 && report.shared === "pending") lines.push(`Not shared with the remote yet${report.problem ? ` (${report.problem})` : ""}; it goes with the next round.`);
+  if (!preview && fresh.length > 0 && report.shared === "pending") lines.push(`Not shared with the remote yet${report.problem ? ` (${report.problem})` : ""}; it goes with the next round.`);
   return lines;
 }
