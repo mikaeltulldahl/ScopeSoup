@@ -2742,7 +2742,40 @@ test("merging by queue: a merge the drain decides while a person's claim is read
   assert.equal(shaOf(w.job("1")), SHA2);
   assert.deepEqual(w.closes, [`1 ${SHA2} 3`]);
   assert.deepEqual(w.reasons("orchestrator.queue_notice_stale"), []);
-  assert.deepEqual(w.reasons("orchestrator.queue_left"), []);
+  // The change left the queue with the claim, but the merge the queue had already decided is not lost.
+  assert.equal(w.reasons("orchestrator.queue_left").length, 1);
+});
+
+test("merging by queue: a claim let go while a drain runs: the change stays out of the queue and goes back to review once the drain ended (#306)", async () => {
+  const w = world(config(QUEUE), [item("1")]);
+  const queue = fakeQueue();
+  w.queue = queue;
+  await toHandOver(w);
+  let open: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  let drained = false;
+  queue.drain = async () => {
+    if (drained) return;
+    drained = true;
+    await gate;
+  };
+  const run = (): ReturnType<typeof tick> => tick({ ...w.depsFor(), queueWaitMs: 20 });
+  await run();
+  w.store.put(item("1", { holder: { actor: { id: "a", name: "Ada" } } }), "sync", new Date(w.clock.ms).toISOString());
+  await run();
+  assert.deepEqual(queue.kept.at(-1), []);
+  assert.equal(parkedOf(w.job("1"))?.as, "queued", "the job waits while the drain runs");
+  // Ada lets go before the drain ends: the change does not slip back into the queue's waiting set.
+  w.store.put(item("1"), "sync", new Date(w.clock.ms).toISOString());
+  await run();
+  assert.deepEqual(queue.kept.at(-1), []);
+  open();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await run();
+  assert.equal(stepAt(w.job("1")!), "review");
+  assert.equal(parkedOf(w.job("1")), undefined);
 });
 
 test("merging by queue: a queue that cannot take the change escalates it, and answering tries again", async () => {

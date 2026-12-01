@@ -90,8 +90,9 @@ it("seeds 342, 314 and 326: a change that left leaves the queue's batch, an answ
 
 // A job rebuilt from the log on a machine whose branch lacked the work (only on the machine that made it, its push refused) took the
 // branch, still at main, for a person's merge and closed the Item as Done (A5, #299). Then a person's claim on a change the queue has: it
-// stayed in the queue, which could merge it while the person worked on it; the next tick takes it out now (A1, #306). Seed 29 with the
-// long settings and 400 steps.
+// stayed in the queue, which could merge it while the person worked on it; the next tick takes it out now (A1, #306), and its job waits
+// for the drain under way (A5). And a session's merge read on a branch still at main, the work only on the machine that made it (A5,
+// #306). Seed 29 with the long settings and 400 steps.
 it("seed 29 (long settings): a branch without the work is no person's merge, and a claim takes a change out of the queue (#299, #306)", async () => {
   const result = await playMulti(29, { ...multiOptionsFor(29, true, 400) });
   const failed = result.failures.filter((failure) => failure.rule === "A5" || failure.rule === "A1");

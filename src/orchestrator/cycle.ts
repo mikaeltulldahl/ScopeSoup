@@ -1140,7 +1140,10 @@ async function settleSessionMerge(ctx: Context, job: Job, item: WorkItem | null,
     await failed(ctx, job, `The implementer reported the work done, but ${job.branch} has no commits over ${name} as it was when the work started (${base!.slice(0, 7)}).`);
     return true;
   }
-  const merged = contains === true ? head : squash;
+  // Without a base, only the revision the reviewer approved is this job's work: a job rebuilt from the log on a machine whose branch
+  // lacks the work (only on the machine that made it) finds the branch still at main, which is no merge (as a person's merge, #299).
+  const ownHead = base !== undefined || job.reviewedHead === undefined || head === job.reviewedHead;
+  const merged = contains === true && ownHead ? head : squash;
   if (late && !merged) return false;
   if (merged && mode === "forbidden") {
     // Its instructions said to commit and stop: a merge nobody reviewed, or at level 4 one the merge queue's check never saw.
