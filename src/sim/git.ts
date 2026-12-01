@@ -129,6 +129,28 @@ export class FakeGit {
     return false;
   }
 
+  /** The best common ancestor of `a` and `b` (as `git merge-base`): a common one no other common one descends from; null when none. */
+  mergeBase(a: string, b: string): string | null {
+    const fromB = this.ancestors([b]);
+    const common = [...this.ancestors([a])].filter((sha) => fromB.has(sha));
+    // Every commit behind a common one is not the best.
+    const behind = this.ancestors(common.flatMap((sha) => this.commits.get(sha)?.parents ?? []));
+    return common.find((sha) => !behind.has(sha)) ?? null;
+  }
+
+  /** The commits `from` and every commit reachable from them. */
+  ancestors(from: string[]): Set<string> {
+    const seen = new Set<string>();
+    const todo = [...from];
+    while (todo.length > 0) {
+      const at = todo.pop()!;
+      if (seen.has(at) || !this.commits.has(at)) continue;
+      seen.add(at);
+      todo.push(...(this.commits.get(at)?.parents ?? []));
+    }
+    return seen;
+  }
+
   /** The commits reachable from `tip` and not from `base`. */
   between(base: string, tip: string): Commit[] {
     const out: Commit[] = [];

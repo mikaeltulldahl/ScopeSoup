@@ -25,7 +25,7 @@ import type { AgentProvider, EventReader, Launch } from "./agent.ts";
 import { providerFor } from "./providers/index.ts";
 import { loadRole, renderTemplate } from "./roles.ts";
 import { restoreWip, wipPatchPath } from "./wip.ts";
-import { baseRef, changedPaths, changeStat, commitAll, commitsAhead, commitsTouching, deleteBranch, deleteRemoteBranch, catchUpBranch, catchUpDetached, fetchMain, followRemoteMain, hasUncommitted, isAncestor, localBranches, MergeConflict, pushBranch, PushBehind, pushedBranches, RemoteUnread, squashedOnMain, unpushedCommits } from "./worktree.ts";
+import { baseRef, changedPaths, changeStat, commitAll, commitsAhead, commitsTouching, deleteBranch, deleteRemoteBranch, catchUpBranch, catchUpDetached, fetchMain, followRemoteMain, hasUncommitted, isAncestor, localBranches, mergeBaseOf, MergeConflict, pushBranch, PushBehind, pushedBranches, RemoteUnread, squashedOnMain, unpushedCommits } from "./worktree.ts";
 import type { RunCheck } from "./checkRunner.ts";
 import { createSetupRunner, ensureSetup, setupPromptLine } from "./setup.ts";
 import { prepareSlot, releaseSlot, slotPathFor } from "./slots.ts";
@@ -831,6 +831,12 @@ export function createRunner(deps: RunnerDeps): Runner {
       const config = deps.config();
       const repo = config.workspaces.kind === "pool" ? cloneRepoForBranch(store, config, branch) : config.repoPath;
       return isAncestor(git, repo, ancestor, descendant);
+    },
+
+    async mergeBase(branch, a, b) {
+      const config = deps.config();
+      const repo = config.workspaces.kind === "pool" ? cloneRepoForBranch(store, config, branch) : config.repoPath;
+      return mergeBaseOf(git, repo, a, b);
     },
 
     async squashed(branch, commit, base, head, tip) {

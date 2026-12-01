@@ -75,6 +75,24 @@ export async function watchMain(ctx: Context, job: Job, after: string): Promise<
   return main;
 }
 
+/**
+ * A base for a job that has none (a hand-back, or an implement start whose read of main failed, #334): where `head` left `main`, their
+ * merge-base. Only while main does not contain the head: then the merge-base is a commit before the work, and a head later on main
+ * (rebased, fast-forwarded or squashed) is told by the checks that read a base. A head main contains already could be merged work or no
+ * work, so it gets none, and the job's reviewed revision alone stays its work. Undefined when it cannot be read.
+ */
+export async function forkPoint(ctx: Context, job: Job, head: string, main: string): Promise<string | undefined> {
+  const { runner } = ctx.deps;
+  if (!runner.mergeBase) return undefined;
+  try {
+    if ((await runner.contains(job.branch, head, main)) !== false) return undefined;
+    const base = await runner.mergeBase(job.branch, head, main);
+    return base && base !== head ? base : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The agent roles whose switches the board shows at this level, in words: implementors from level 2, review from level 3. */
 function shownRoles(level: number): string {
   return level >= 3 ? "triage, implementors and review" : level === 2 ? "triage and implementors" : "triage";

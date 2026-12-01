@@ -18,3 +18,14 @@ test("a commit another clone pushed is unknown here until this clone fetches the
   b.fetchBranch("scopesoup/7");
   assert.equal(b.containsHere(b.main, head), true);
 });
+
+test("the merge-base is the newest commit both reach: where a branch left main, or the branch's head once main holds it (#334)", () => {
+  const git = new FakeGit();
+  const start = git.main;
+  const work = git.commit([start], ["src/a.ts"], "work", "agent");
+  const other = git.commit([start], ["src/b.ts"], "other", "person");
+  assert.equal(git.mergeBase(work, other), start);
+  const merged = git.commit([other, work], [], "merge", "person");
+  assert.equal(git.mergeBase(work, merged), work);
+  assert.equal(git.mergeBase(git.commit([], ["x"], "root", "person"), work), null);
+});

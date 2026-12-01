@@ -478,6 +478,14 @@ export async function isAncestor(git: Git, repoPath: string, ancestor: string, d
   throw new Error(`git merge-base --is-ancestor ${ancestor} ${descendant} failed: ${result.stderr.trim() || `code ${result.code}`}`);
 }
 
+/** The best common ancestor of `a` and `b` (`git merge-base`), or null when they share none. */
+export async function mergeBaseOf(git: Git, repoPath: string, a: string, b: string): Promise<string | null> {
+  const result = await git(["merge-base", a, b], repoPath);
+  if (result.code === 0) return result.stdout.trim() || null;
+  if (result.code === 1) return null;
+  throw new Error(`git merge-base ${a} ${b} failed: ${result.stderr.trim() || `code ${result.code}`}`);
+}
+
 /**
  * The commits in `since..until` that touch any of `paths`: the newest `max` (id and subject) and how many in all. Null
  * when `since` is not a commit in the repository. The paths come from an agent's answer and are passed after `--` only.

@@ -15,6 +15,7 @@ import type { Context } from "./context.ts";
 import { errorText } from "./context.ts";
 import { afterBuild } from "./cycle.ts";
 import type { Job } from "./jobs.ts";
+import { forkPoint, watchMain } from "./mainGuard.ts";
 import { workBranch, workspaceKey, BRANCH_PREFIX } from "./paths.ts";
 import { atStep, sessionIdOf } from "./jobs.ts";
 
@@ -132,6 +133,10 @@ export async function adoptHandbacks(ctx: Context, items: readonly WorkItem[], c
         summary: `Handed back by ${handed.by}${handed.note ? `: ${handed.note}` : "."}`,
       },
     };
+    // Its base is where the branch left main (#334): a rebased merge of it is then told as one, as for an agent's work.
+    const main = await watchMain(ctx, job, `when the hand-back of ${item.ref.id} was taken on`);
+    const base = main ? await forkPoint(ctx, job, head, main) : undefined;
+    if (base) job.base = base;
     ctx.jobs[key] = job;
     seen.add(handed.key);
     pending.delete(key);

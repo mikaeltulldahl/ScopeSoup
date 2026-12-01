@@ -6460,6 +6460,113 @@ test("an escalated hand-over whose branch head is still the base is no merge: th
   assert.deepEqual(w.closes, [`1 ${HEAD} -`]);
 });
 
+/** A commit graph for the fake runner, by each commit's parents: `contains` and `mergeBase` read it. */
+function commitGraph(w: World, parents: Record<string, string[]>): void {
+  const ancestors = (sha: string): Set<string> => {
+    const seen = new Set<string>();
+    const todo = [sha];
+    while (todo.length > 0) {
+      const at = todo.pop()!;
+      if (seen.has(at)) continue;
+      seen.add(at);
+      todo.push(...(parents[at] ?? []));
+    }
+    return seen;
+  };
+  w.runner.contains = async (_branch, ancestor, descendant) => ancestors(descendant).has(ancestor);
+  w.runner.mergeBase = async (_branch, a, b) => {
+    const common = [...ancestors(a)].filter((sha) => ancestors(b).has(sha));
+    return common.find((sha) => !common.some((other) => other !== sha && ancestors(other).has(sha))) ?? null;
+  };
+}
+
+test("a hand-back reviewed at R whose change reaches main rebased, as H, is a person's merge: the Item closes, nobody is asked (#334)", async () => {
+  // R is the hand-back's head, on MAIN_START. Main moves on (M1); the person rebases the branch onto it (H) and fast-forwards main to H.
+  const R = "5".repeat(40);
+  const M1 = "6".repeat(40);
+  const H = "7".repeat(40);
+  const handback: LogRecord = { at: new Date(T0).toISOString(), by: { who: "Ada", agent: false }, kind: "revision", fields: { sha: R, branch: "scopesoup/1", handback: true } };
+  const w = world(config(QUEUE), [item("1", { log: [handback] })]);
+  w.queue = fakeQueue();
+  w.closesItself = true;
+  commitGraph(w, { [R]: [MAIN_START], [M1]: [MAIN_START], [H]: [M1] });
+  w.runner.headSha = R;
+  w.store.setValue(KEYS.mergeQueue, "paused");
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  assert.equal(w.reasons("orchestrator.handback").length, 1);
+  assert.equal(w.job("1")?.base, MAIN_START, "the hand-back's base is where its branch left main");
+  w.clock.ms += 60_000;
+  await w.run();
+  assert.equal(w.runner.requests.at(-1)?.role, "review");
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.equal(w.job("1")?.reviewedHead, R);
+  // Main moves on without the change, and the branch is still at R: no merge.
+  w.runner.main = M1;
+  await w.run();
+  assert.equal(w.closes.length, 0);
+  // The person rebases it and fast-forwards main: merged, as H.
+  w.runner.headSha = H;
+  w.runner.main = H;
+  await w.run();
+  assert.deepEqual(w.closes, [`1 ${H} -`]);
+  assert.deepEqual(w.calls.filter((call) => call.startsWith("answerTurn")), []);
+});
+
+test("an implement start whose read of main failed gets its base when the session ends: a rebased merge closes the Item (#334)", async () => {
+  const M1 = "6".repeat(40);
+  const H = "7".repeat(40);
+  const w = world(config(QUEUE), [item("1")]);
+  w.queue = fakeQueue();
+  w.closesItself = true;
+  commitGraph(w, { [HEAD]: [MAIN_START], [M1]: [MAIN_START], [H]: [M1] });
+  const fetchMain = w.runner.fetchMain.bind(w.runner);
+  let unreadable = false;
+  w.runner.fetchMain = async (branch) => {
+    if (unreadable) throw new Error("the remote did not answer");
+    return fetchMain(branch);
+  };
+  w.store.setValue(KEYS.mergeQueue, "paused");
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  unreadable = true;
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  assert.equal(w.runner.requests.at(-1)?.role, "implement");
+  assert.equal(w.job("1")?.base, undefined, "main could not be read when the implement session started");
+  unreadable = false;
+  await step(w, "1", "succeeded", IMPLEMENT_OK);
+  assert.equal(w.job("1")?.base, MAIN_START);
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.equal(w.job("1")?.reviewedHead, HEAD);
+  w.runner.headSha = H;
+  w.runner.main = H;
+  await w.run();
+  assert.deepEqual(w.closes, [`1 ${H} -`]);
+});
+
+test("a job with no base whose branch never reached main is no merge, whatever main holds (#334)", async () => {
+  // As after an implement start whose read of main failed: no base, the reviewed revision R. Main moves on; the branch does not reach it.
+  const R = "5".repeat(40);
+  const M1 = "6".repeat(40);
+  const w = world(config({ level: 2 }), [item("1")]);
+  w.closesItself = true;
+  commitGraph(w, { [R]: [MAIN_START], [M1]: [MAIN_START] });
+  w.runner.headSha = R;
+  w.runner.main = M1;
+  const key = refKey(ref("1"));
+  saveJobs(w.store, { [key]: {
+    item: ref("1"), workspace: workspaceKey(ref("1")), branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: new Date(T0).toISOString(), head: R, reviewedHead: R,
+    at: { kind: "parked", step: "implement", parked: { as: "handed-over", reason: "Pull request opened.", at: new Date(T0).toISOString() } },
+  } });
+  await w.run();
+  assert.equal(w.closes.length, 0);
+  // The branch rebuilt here still at main's own commit is no merge either (#299).
+  w.runner.headSha = MAIN_START;
+  await w.run();
+  assert.equal(w.closes.length, 0);
+  assert.equal(parkedOf(w.job("1"))?.as, "handed-over");
+});
+
 test("GitHub: a handed-over change a person merged is left to the host to close", async () => {
   const w = await handedOver();
   w.runner.main = MAIN_MERGED;

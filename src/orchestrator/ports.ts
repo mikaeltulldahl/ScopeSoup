@@ -140,6 +140,8 @@ export interface AgentRunner {
   fetchMain(branch: string): Promise<{ repo: string; main: string }>;
   /** In the repository that has `branch`: whether `ancestor` is `descendant` or an ancestor of it; null when `ancestor` is not a commit there. */
   contains(branch: string, ancestor: string, descendant: string): Promise<boolean | null>;
+  /** In the repository that has `branch`: the best common ancestor of `a` and `b` (`git merge-base`), or null when they share none. Absent: not read. */
+  mergeBase?(branch: string, a: string, b: string): Promise<string | null>;
   /**
    * A squash merge by the session, in the repository that has `branch`: the full id of `commit` when it is on `tip` (the
    * remote's main), descends from `base` and is not it, and has every file the branch changed over `base` as `head` has it;
