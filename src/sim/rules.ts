@@ -960,9 +960,13 @@ export const RULES: Rule[] = [
       // quiet, claims and starts it. The product is right: a start needs its claim shared first, and the race was the input. Only the
       // session record of that Item's start is excused; anything else it writes is checked as before.
       const raced = refusedBefore >= 5;
+      // A start whose claim's fetch brought in another machine's newer session or blocked line, or a blocker, did not start (#337 step 2):
+      // the next tick decides again on what that fetch read, and may start the Item anew. That read is the input.
+      const readBack = new Set(prev.events.filter((e) => e.kind === "orchestrator.claim_lost" && /does not start: it is (out of date here: another machine's Scope Soup went on with it since|blocked by )/.test(String((e.data as { reason?: unknown }).reason ?? ""))).map((e) => e.subject));
       const startedFor = (e: { kind: string; data?: unknown }): string | undefined => {
-        const subject = raced && e.kind === "session.created" ? (e.data as { subject?: { host: string; kind: string; id: string } } | undefined)?.subject : undefined;
-        return subject ? `${subject.host}:${subject.kind}:${subject.id}` : undefined;
+        const subject = e.kind === "session.created" ? (e.data as { subject?: { host: string; kind: string; id: string } } | undefined)?.subject : undefined;
+        const key = subject ? `${subject.host}:${subject.kind}:${subject.id}` : undefined;
+        return key && (raced || readBack.has(key)) ? key : undefined;
       };
       const loud = o.events.find((e) => (wrote(e) || e.kind.startsWith("change.")) && !readAtClaim.has(e.subject) && !readAtClaim.has(startedFor(e)) && !readBySwap.has(e.subject ?? ""));
       if (loud) return `a tick right after a tick wrote ${loud.kind}${loud.subject ? ` about ${loud.subject.split(":").pop()}` : ""}`;

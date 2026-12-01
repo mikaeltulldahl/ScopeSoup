@@ -26,7 +26,7 @@ import type { Context, TickDeps } from "./context.ts";
 import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
-import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, dropOutOfDate, othersAsk, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedBlocked, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
+import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, dropOutOfDate, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedBlocked, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
 import type { Store } from "../store/store.ts";
@@ -38,7 +38,7 @@ import { workBranch, workspaceKey } from "./paths.ts";
 import { RemoteUnread } from "./worktree.ts";
 import { readOwedPushes } from "./owedPushes.ts";
 import { adoptHandbacks } from "./handback.ts";
-import { recoverFromLogs } from "./recover.ts";
+import { othersLines, recoverFromLogs } from "./recover.ts";
 import { forkPoint, watchMain } from "./mainGuard.ts";
 import { closeMerged } from "./mergedClose.ts";
 import { readSessionResult } from "./runner.ts";
@@ -433,6 +433,18 @@ function readInBacklog(job: Job, item: WorkItem): boolean {
   if (mayWorkInBacklog(job)) return false;
   const at = phaseOf(job).at;
   return at !== "merged" && at !== "queued" && at !== "with-person";
+}
+
+/**
+ * The open Items `item` waits for as the dispatch's filter for work under way reads them: its blockers, with a `blocked` line this machine
+ * owes read as written, that are known here and not closed. Read by the claim read-back before a start (#337 step 2).
+ */
+function openBlockersOf(store: Store, item: WorkItem): Ref[] {
+  const [read] = withOwedBlocked([item], loadOwedBlocked(store));
+  return (read?.blockedBy ?? []).filter((blocker) => {
+    const other = store.get<WorkItem>(blocker);
+    return other !== null && other.state !== "done" && other.state !== "abandoned";
+  });
 }
 
 /**
@@ -1439,6 +1451,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     const job: Job = entry.job ?? {
       item: entry.item.ref, workspace: workspaceKey(entry.item.ref), branch: workBranch(entry.item.ref),
       failures: 0, fixRounds: 0, startedAt: at, ...(entry.item.backlog ? {} : { seenInTodo: true as const }),
+      // It takes the Item on as this tick read it, before its claim: what the claim's fetch brings in is read back below.
+      epoch: othersLines(deps.actions.claimant, entry.item),
       ...(skipped ? { triage: { ready: true, size: skipped.size, paths: [], hidesDecision: false } } : {}), at: atStep(step) };
     // The ceiling as it is now, before anything is taken for the start: a person may have lowered it during this tick.
     const ceilingFirst = Math.min(slots, deps.config.load().config?.settings.maxParallelSessions.value ?? slots);
@@ -1508,14 +1522,21 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         // The claim read the Item from the host: another machine may have closed it or moved it to Backlog since this tick's read
         // (#243). Nothing starts; the claim goes back, and a job here is given up by the next tick.
         const read = store.get<WorkItem>(entry.item.ref);
-        // Work under way here, while another machine went on with it and parked on questions since (#271): this job is out of date.
-        const stale = entry.job && read ? outOfDate(ctx, job, read) : undefined;
+        // A job made by a person's move has taken the Item on as this tick read it.
+        job.epoch ??= othersLines(deps.actions.claimant, entry.item);
+        // Work under way here, while another machine went on with it and parked on questions since (#271): this job is out of date. New
+        // here, or under way, while another machine's Scope Soup wrote a session or blocked line since it took the Item on: a triage
+        // there settled after this machine's read, its claim having run out by this clock (#337 step 2).
+        const stale = !read ? undefined : entry.job ? outOfDate(ctx, job, read) : othersWentOn(ctx, job, read);
+        // A blocker the claim's fetch brought in holds the step, as the dispatch's filters hold it (a person's Triage pick runs anyway).
+        const blockers = read && !(stepAt(job) === "triage" && pickedFor(job, "triage") !== undefined) ? openBlockersOf(store, read) : [];
         const gone = !read ? "it is no longer in the store"
           : read.state === "done" || read.state === "abandoned" ? `it is ${read.state}`
           : read.backlog && (!entry.job || !mayWorkInBacklog(job)) ? "it is in Backlog (moved there on another machine)"
           // New here, and another machine's work on it waits for a person's answer (its claim went back when it parked).
           : !entry.job && read.needsDecision ? "it waits for a decision by a person"
           : stale ? `it is out of date here: ${stale}`
+          : blockers.length > 0 ? `it is blocked by ${blockers.map((blocker) => blocker.id).join(", ")}`
           : null;
         if (gone) {
           const reason = `${entry.item.ref.id} is not started here: ${gone}`;

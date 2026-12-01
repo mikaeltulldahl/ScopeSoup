@@ -191,6 +191,8 @@ export function applyMove(jobs: Jobs, key: string, move: Move, input: MoveInput,
       ...(job.triaged ? { triaged: job.triaged } : {}), pick: { by, to: "triage", ...(ending ? { ending } : {}) },
       // Work only here that waits to be pushed stays owed (#271): the triage starts on the same branch.
       ...(job.unpushed ? { unpushed: job.unpushed } : {}),
+      // Still this job's Item: other machines' work in its log since it took the Item on still makes it out of date (#337 step 2).
+      ...(job.epoch !== undefined ? { epoch: job.epoch } : {}),
       at: { kind: "triage", run: session ? { is: "running", session } : { is: "waiting" }, ...(recheck ? { recheck } : {}) },
     };
     return { ok: true, reason: `${by} set ${id} to triage: its triage is taken again, next; the one before and the work since are dropped (the branch stays).${ends}` };

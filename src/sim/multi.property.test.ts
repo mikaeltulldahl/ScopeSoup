@@ -99,3 +99,10 @@ it("seed 11 (long settings): a job rebuilt from the log waits on the park its op
 it("seed 664: a park answered in the log goes on once its work is pushed, whatever kind of park (#337)", async () => {
   await holds150([664], ["H6", "M9", "B7"]);
 });
+
+// Laptop-b took A-1 once laptop-a's claim had run out by its clock, while laptop-a's triage settled with a blocker and let it go. Nothing
+// counted laptop-a's newer session and blocked lines against laptop-b's start, so a second triage ran, and after a restart laptop-b held a
+// triage job hidden by the blocker, with the claim, for about 65 steps (#337 step 2). G1 and A1 failed on 611.
+it("seed 611: a start whose claim read-back finds another machine's newer session or blocked line does not start (#337)", async () => {
+  await holds150([611], ["G1", "A1"]);
+});

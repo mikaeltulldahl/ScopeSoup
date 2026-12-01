@@ -46,7 +46,7 @@ import { workBranch, workspaceKey } from "./paths.ts";
 import { plural } from "../model/plural.ts";
 import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
-import { readAgain, restartedSince } from "./recover.ts";
+import { othersLines, readAgain, restartedSince } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 
 const SCOPESOUP_WHO = SCOPESOUP.who;
@@ -343,7 +343,8 @@ export async function dropOutOfDate(ctx: Context, job: Job, stale: string): Prom
  * Why the job, waiting here at a step, owing its hand-over, or parked with its questions still to be posted, is out of date, if it is:
  * questions another machine's Scope Soup posted on the Item are open (meta branch, where a question names its machine), so that machine
  * went on with the Item since this job last waited and now waits for a person's answers itself (#271); or, past triage, a person started
- * the Item again on a board since its last session (To do, Triage, Start over; `restartedSince`), so it starts again from there (#277).
+ * the Item again on a board since its last session (To do, Triage, Start over; `restartedSince`), so it starts again from there (#277);
+ * or another machine's Scope Soup wrote a session or blocked line since this job took the Item on (`othersWentOn`, #337 step 2).
  */
 export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | undefined {
   const at = job.at.kind;
@@ -360,6 +361,8 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | unde
   // restart ends it. A line this machine wrote but could not read back yet (`line.unread`, cleared by the tick once the store has it)
   // counts as written.
   const read = ctx.deps.store.get<WorkItem>(job.item) ?? item;
+  const went = othersWentOn(ctx, job, read);
+  if (went) return went;
   if (stepAt(job) !== "triage" && !(job.line && "unread" in job.line) && restartedSince(read)) return RESTARTED;
   return undefined;
 }
@@ -396,6 +399,17 @@ export function othersAsk(ctx: Context, item: WorkItem): string | undefined {
   const claimant = ctx.deps.actions.claimant;
   if (claimant && (item.openQuestions ?? []).some((question) => question.by.agent && question.by.who === SCOPESOUP_WHO && question.by.machine !== undefined && `${question.by.who}@${question.by.machine}` !== claimant)) return "another machine's Scope Soup went on with it and asks a person about it now";
   return undefined;
+}
+
+/**
+ * Why the Item is another machine's now, if it is: another machine's Scope Soup wrote a `session` or `blocked` line in its log since this
+ * job took it on (`othersLines` above `Job.epoch`), so that machine went on with it (#337 step 2): its claim here had run out by that
+ * machine's clock, say, and a triage settled there. Read by `outOfDate`, and by the claim read-back before a start. A job with no epoch
+ * yet (made by a person's move) is not out of date by it.
+ */
+export function othersWentOn(ctx: Context, job: Job, item: WorkItem): string | undefined {
+  if (job.epoch === undefined || othersLines(ctx.deps.actions.claimant, item) <= job.epoch) return undefined;
+  return "another machine's Scope Soup went on with it since this job took it on (a session or blocked line in its log)";
 }
 
 /**
@@ -2359,7 +2373,7 @@ export async function writeAboutOthers(ctx: Context): Promise<void> {
     const rewrite = changedRewrite([...entries].reverse().find((each) => each.rewrite)?.rewrite, item.body, item.verification) || original;
     // A job parked before gave back its workspace then; one between steps holds it still.
     const holds = existing !== undefined && !parkedOf(existing);
-    const job: Job = existing ?? { item: item.ref, workspace: workspaceKey(item.ref), branch: workBranch(item.ref), failures: 0, fixRounds: 0, startedAt: ctx.at, othersAsked: true, at: atStep("triage") };
+    const job: Job = existing ?? { item: item.ref, workspace: workspaceKey(item.ref), branch: workBranch(item.ref), failures: 0, fixRounds: 0, startedAt: ctx.at, othersAsked: true, epoch: othersLines(actions.claimant, item), at: atStep("triage") };
     // Work paused on it keeps its branch, its implementor's session and the findings it is to be told; what it was about to do
     // next waits until the triage has run again with the answers.
     toTriage(job);

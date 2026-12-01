@@ -131,6 +131,8 @@ interface World {
   lines: string[];
   /** What the fake `claim` answers, and the actor id the fake host writes claims as. */
   claim: ClaimResult;
+  /** Run as the fake `claim` writes: what the claim's fetch of the remote brings into the store (another machine's lines, say). */
+  onClaim?: () => void;
   claimant?: string;
   /** Whether the fake host is one Scope Soup claims on (a shared meta branch, or GitHub with writes). */
   claims?: boolean;
@@ -259,6 +261,7 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
     },
     async claim(target, until) {
       calls.push(`claim ${target.id} until ${until}`);
+      out.onClaim?.();
       return out.claim;
     },
     async release(target, reason) {
@@ -3332,6 +3335,62 @@ test("claims across machines: a park whose question is still to be posted is out
   assert.equal(w.job("1"), undefined);
   assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /^1 is out of date here: another machine's Scope Soup went on with it and asks a person about it now/);
   assert.equal(w.lines.filter((line) => line.startsWith("1 question")).length, 0, "nothing is posted");
+});
+
+// Another machine's triage settled on the Item (its session line, its blockers, its release) while this machine took it after that
+// machine's claim had run out by this clock: the claim's fetch brings those lines in, so the second triage does not start (#337 step 2,
+// multiplayer seed 611).
+test("claims across machines: a start whose claim read-back finds another machine's newer session line, or a blocker, does not start (#337)", async () => {
+  const at = new Date(T0).toISOString();
+  const other = { who: "scopesoup", machine: "laptop-b", agent: true };
+  const settled: LogRecord[] = [
+    { at, by: other, kind: "blocked", fields: { on: ["2"], after: 0 } },
+    { at, by: other, kind: "released", fields: { reason: "blocked by 2" } },
+    { at, by: other, kind: "session", fields: { role: "triage", outcome: "succeeded", sessionId: "b1", ready: true } },
+  ];
+  for (const brings of ["lines", "blocker"] as const) {
+    const w = world(config(), [item("1"), item("2", { backlog: true })]);
+    w.claimant = "scopesoup@laptop-a";
+    w.claims = true;
+    // The other machine's lines, or only a person's blocker, arrive with the claim.
+    w.onClaim = () => {
+      w.store.put(item("1", brings === "lines" ? { log: settled, blockedBy: [ref("2")] } : { blockedBy: [ref("2")] }), "sync", new Date(w.clock.ms).toISOString());
+      w.onClaim = undefined;
+    };
+    await w.run();
+    assert.deepEqual(roles(w), [], brings);
+    assert.equal(w.job("1"), undefined, brings);
+    assert.match(w.reasons("orchestrator.claim_lost")[0] ?? "", brings === "lines" ? /does not start: it is out of date here: another machine's Scope Soup went on with it/ : /does not start: it is blocked by 2/, brings);
+    assert.deepEqual(w.calls.filter((call) => call.startsWith("release")), ["release 1"], brings);
+    assert.deepEqual(w.runner.released, [workspaceKey(ref("1"))], brings);
+  }
+});
+
+// A job here counts the lines other machines' Scope Soup wrote in its Item's log when it took the Item on; one more since (a session or
+// a `blocked` line) means another machine went on with it (#337 step 2). Its own lines never do, read back or not.
+test("claims across machines: a job waiting at a step is out of date once another machine wrote a session or blocked line since it took the Item on, never for its own lines (#337)", async () => {
+  const at = new Date(T0).toISOString();
+  for (const by of ["laptop-b", "laptop-a"] as const) {
+    for (const kind of ["session", "blocked"] as const) {
+      const w = world(config(), [item("1")]);
+      w.claimant = "scopesoup@laptop-a";
+      w.claims = true;
+      const before: LogRecord = { at, by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "session", fields: { role: "triage", outcome: "failed", sessionId: "b0" } };
+      saveJobs(w.store, { [refKey(ref("1"))]: { ...pickedReview("1", { pick: undefined, head: undefined, triage: { ready: true, size: "small", paths: [], hidesDecision: false }, at: atStep("implement") }), epoch: 1 } });
+      const line: LogRecord = { at, by: { who: "scopesoup", machine: by, agent: true }, kind, fields: kind === "session" ? { role: "triage", outcome: "succeeded", sessionId: "s9" } : { on: [], after: 0 } };
+      w.store.put(item("1", { log: [before, line] }), "sync", at);
+      await w.run();
+      const label = `${kind} by ${by}`;
+      if (by === "laptop-b") {
+        // Its implement step does not start; the Item is free here then, so this fake (no claim of laptop-b's) may triage it anew.
+        assert.ok(!roles(w).includes("implement"), label);
+        assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /^1 is out of date here: another machine's Scope Soup went on with it/, label);
+      } else {
+        assert.deepEqual(roles(w), ["implement"], label);
+        assert.equal(w.events("orchestrator.job_dropped").length, 0, label);
+      }
+    }
+  }
 });
 
 test("claims across machines: a claim lost on an owed hand-over is only reported, as for a change queued or handed over", async () => {
