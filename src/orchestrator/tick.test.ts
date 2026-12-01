@@ -2655,6 +2655,34 @@ test("merging by queue: an item that is not waiting any more leaves the queue; t
   assert.deepEqual(queue.kept.at(-1), []);
 });
 
+test("merging by queue: a person's claim takes the change out of the queue; once let go, it is reviewed again and queued (#306)", async () => {
+  const w = world(config(QUEUE), [item("1")]);
+  const queue = fakeQueue();
+  w.queue = queue;
+  await toHandOver(w);
+  assert.equal(parkedOf(w.job("1"))?.as, "queued");
+  w.store.put(item("1", { holder: { actor: { id: "a", name: "Ada" } } }), "sync", new Date(w.clock.ms).toISOString());
+  await w.run();
+  // It leaves the queue as a closed Item's change does: the queue ends its batch, and nothing of it is pushed while Ada holds it.
+  assert.deepEqual(queue.kept.at(-1), []);
+  const job = w.job("1");
+  assert.equal(parkedOf(job), undefined);
+  assert.equal(job?.queued, undefined);
+  assert.equal(stepAt(job!), "review");
+  assert.match(w.reasons("orchestrator.queue_left").at(-1) ?? "", /Ada holds 1/);
+  const requests = w.runner.requests.length;
+  await w.run();
+  assert.equal(w.runner.requests.length, requests, "no review while Ada holds it");
+  // Ada lets go without a change: it is reviewed again, then handed to the queue.
+  w.store.put(item("1"), "sync", new Date(w.clock.ms).toISOString());
+  await w.run();
+  assert.equal(w.runner.requests.at(-1)?.role, "review");
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.equal(w.runner.requests.at(-1)?.role, "review");
+  assert.equal(parkedOf(w.job("1"))?.as, "queued");
+  assert.deepEqual(queue.enqueued, ["1 scopesoup/1", "1 scopesoup/1"]);
+});
+
 test("merging by queue: a queue that cannot take the change escalates it, and answering tries again", async () => {
   const w = world(config(QUEUE), [item("1")]);
   const queue = fakeQueue();

@@ -17,7 +17,8 @@ import { closeMerged } from "./mergedClose.ts";
 import { giveLease, takeLease } from "./mergeQueueLease.ts";
 import { clearResumeRequest, recordFlakyTests, recordQueueNote, resumeRequestedBy, shortExcerpt } from "./queueHealth.ts";
 import { phaseOf } from "./phase.ts";
-import { markMerged, parkedOf, release } from "./jobs.ts";
+import { markMerged, parkedOf, release, toReview } from "./jobs.ts";
+import { holdStands } from "../model/people.ts";
 
 /** Hands a reviewed change to the queue and lets the item be parked as "queued". */
 export async function handOverToQueue(ctx: Context, job: Job): Promise<void> {
@@ -193,7 +194,18 @@ export async function driveQueue(ctx: Context, items: readonly WorkItem[]): Prom
   if (!queue) return;
   const key = (item: WorkItem): string => refKey(item.ref);
   const live = new Set(items.filter((item) => item.state !== "done" && item.state !== "abandoned").map(key));
-  // Changes that no longer wait (their Item closed, put back or dropped) leave the queue, also while a drain checks them: the engine then
+  // A person's claim takes the change out of the queue (#306): the job goes back to review, which waits until the person lets go (a
+  // hand-back replaces the job). The queue is told below, as for a close.
+  for (const item of items) {
+    const job = ctx.jobs[key(item)];
+    const holder = item.holder;
+    if (!job || !live.has(key(item)) || phaseOf(job).at !== "queued" || job.queued === undefined || !holder || holder.actor.bot || !holdStands(holder, Date.parse(ctx.at))) continue;
+    const was = job.queued;
+    delete job.queued;
+    toReview(job, false);
+    ctx.commit("orchestrator.queue_left", `${holder.actor.name} holds ${item.ref.id}, so its change on ${job.branch} (${was.slice(0, 7)}) leaves the merge queue and is not merged. Once it is let go, it is reviewed again and queued; a hand-back is reviewed instead.`, key(item));
+  }
+  // Changes that no longer wait (their Item closed, put back, dropped or held by a person) leave the queue, also while a drain checks them: the engine then
   // ends their batch rather than push it (#299: an Item closed while its change was in a batch went to main after a reopen).
   const leave = (): Set<string> => {
     const waiting = new Set(Object.entries(ctx.jobs).filter(([k, job]) => live.has(k) && parkedOf(job)?.as === "queued" && job.queued !== undefined).map(([k]) => k));

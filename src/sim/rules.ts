@@ -159,8 +159,9 @@ export const RULES: Rule[] = [
         const card = i.card;
         const lane = card?.lane;
         if ((lane === "queued" || lane === "checking") && !(rebuild[i.key] && !i.job)) {
-          // A person's hold on a change the queue has: W names the hold first, and the card shows the queue that still has it (#299).
-          const heldInQueue = i.w.kind === "person" && i.w.why === "holds" && parkedOf(i.job)?.as === "queued";
+          // A person's hold takes the change out of the queue at the next tick (#306): until that tick has run, the card still shows the
+          // queue that has it.
+          const heldInQueue = i.w.kind === "person" && i.w.why === "holds" && parkedOf(i.job)?.as === "queued" && o.action.kind !== "tick";
           if (i.w.kind !== "queue" && i.w.kind !== "nothing" && !heldInQueue) return `${i.id} is in the ${lane} lane, but W is ${wText(i.w)}`;
         }
         if (!card) return null;
