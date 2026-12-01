@@ -436,11 +436,12 @@ function readInBacklog(job: Job, item: WorkItem): boolean {
 }
 
 /**
- * The open Items `item` waits for as the dispatch's filter for work under way reads them: its blockers, with a `blocked` line this machine
- * owes read as written, that are known here and not closed. Read by the claim read-back before a start (#337 step 2).
+ * The open Items `item` waits for, as the dispatch reads them for work under way: its blockers (the host's and Scope Soup's own, a
+ * `blocked` line this machine owes read as written) that are known here and not closed. Read by the dispatch's filter and by the claim
+ * read-back before a start (#337 step 2).
  */
-function openBlockersOf(store: Store, item: WorkItem): Ref[] {
-  const [read] = withOwedBlocked([item], loadOwedBlocked(store));
+function openBlockersOf(store: Store, item: WorkItem, owed = loadOwedBlocked(store)): Ref[] {
+  const [read] = withOwedBlocked([item], owed);
   return (read?.blockedBy ?? []).filter((blocker) => {
     const other = store.get<WorkItem>(blocker);
     return other !== null && other.state !== "done" && other.state !== "abandoned";
@@ -1222,9 +1223,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   const above: string[] = [];
   let reserved = 0;
   // The Items with their blockers as the tick reads them (the host's and Scope Soup's own), for the steps of jobs under way.
-  const works = withOwedBlocked(store.list<WorkItem>("work"), loadOwedBlocked(store));
-  const blockedNow = new Map(works.map((each) => [refKey(each.ref), each.blockedBy]));
-  const openWork = new Set(works.filter((each) => each.state !== "done" && each.state !== "abandoned").map((each) => refKey(each.ref)));
+  const owedBlocked = loadOwedBlocked(store);
   for (const [key, job] of Object.entries(jobs)) {
     const item = itemByKey.get(key);
     // A job that owes its hand-over has no session to start: the next tick repeats the hand-over.
@@ -1259,7 +1258,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // An open blocker holds the next step of work under way, as it holds a new Item (decision 3): a person may have added it, or a
     // person's Triage pick looked at a blocked Item and found it ready. Only that pick runs on a blocked Item (#243).
     if (!(stepAt(job) === "triage" && pickedFor(job, "triage") !== undefined)) {
-      const open = (blockedNow.get(key) ?? []).filter((blocker) => openWork.has(refKey(blocker)));
+      const open = openBlockersOf(store, item, owedBlocked);
       if (open.length > 0) {
         reasons.push(`${item.ref.id} is blocked by ${open.map((blocker) => blocker.id).join(", ")} before its ${stepAt(job)} step`);
         continue;
@@ -1522,8 +1521,6 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         // The claim read the Item from the host: another machine may have closed it or moved it to Backlog since this tick's read
         // (#243). Nothing starts; the claim goes back, and a job here is given up by the next tick.
         const read = store.get<WorkItem>(entry.item.ref);
-        // A job made by a person's move has taken the Item on as this tick read it.
-        job.epoch ??= othersLines(deps.actions.claimant, entry.item);
         // Work under way here, while another machine went on with it and parked on questions since (#271): this job is out of date. New
         // here, or under way, while another machine's Scope Soup wrote a session or blocked line since it took the Item on: a triage
         // there settled after this machine's read, its claim having run out by this clock (#337 step 2).

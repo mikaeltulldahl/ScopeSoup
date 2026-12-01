@@ -404,8 +404,7 @@ export function othersAsk(ctx: Context, item: WorkItem): string | undefined {
 /**
  * Why the Item is another machine's now, if it is: another machine's Scope Soup wrote a `session` or `blocked` line in its log since this
  * job took it on (`othersLines` above `Job.epoch`), so that machine went on with it (#337 step 2): its claim here had run out by that
- * machine's clock, say, and a triage settled there. Read by `outOfDate`, and by the claim read-back before a start. A job with no epoch
- * yet (made by a person's move) is not out of date by it.
+ * machine's clock, say, and a triage settled there. Read by `outOfDate`, and by the claim read-back before a start.
  */
 export function othersWentOn(ctx: Context, job: Job, item: WorkItem): string | undefined {
   if (job.epoch === undefined || othersLines(ctx.deps.actions.claimant, item) <= job.epoch) return undefined;

@@ -351,10 +351,10 @@ export interface Job {
   /** Work only here that waits to be pushed (#271); none: nothing of the job is only here, or it was never looked at. */
   unpushed?: Unpushed;
   /**
-   * How far into its Item's log this job has acted: how many `session` and `blocked` lines other machines' Scope Soup had written there
-   * when the job took the Item on (`othersLines`). A count, not a time, so clocks do not matter; lines are only added, so one more since
-   * means another machine went on with the Item (`outOfDate`, #337 step 2). This machine's own lines are never counted. None: given at
-   * the job's first start.
+   * How many `session` and `blocked` lines other machines' Scope Soup had written in the Item's log when this job took the Item on
+   * (`othersLines`); it does not move forward. A count, not a time, so clocks do not matter: lines are only added, so a greater count
+   * means another machine went on with the Item (`othersWentOn`, #337 step 2). Every job Scope Soup makes has one; a job written by hand
+   * (a test) without one is never out of date by it.
    */
   epoch?: number;
   /**

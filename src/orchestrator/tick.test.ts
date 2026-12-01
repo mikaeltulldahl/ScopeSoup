@@ -3366,6 +3366,35 @@ test("claims across machines: a start whose claim read-back finds another machin
   }
 });
 
+// A blocker the claim's fetch brings in holds work under way, as the dispatch's filter would: it keeps its claim and workspace, as a job the
+// filter holds does. A person's Triage pick on a blocked Item still runs (#243, #337 step 2).
+test("claims across machines: work under way whose claim read-back finds a blocker waits with its claim and workspace; a person's Triage pick still starts (#337)", async () => {
+  for (const picked of [false, true]) {
+    const w = world(config(), [item("1"), item("2", { backlog: true })]);
+    w.claimant = "scopesoup@laptop-a";
+    w.claims = true;
+    const job = picked
+      ? { ...pickedReview("1", { pick: { by: "Ada", to: "triage" }, head: undefined, at: atStep("triage") }), epoch: 0 }
+      : { ...pickedReview("1", { pick: undefined, head: undefined, triage: { ready: true, size: "small", paths: [], hidesDecision: false }, at: atStep("implement") }), epoch: 0 };
+    saveJobs(w.store, { [refKey(ref("1"))]: job });
+    w.onClaim = () => {
+      w.store.put(item("1", { blockedBy: [ref("2")] }), "sync", new Date(w.clock.ms).toISOString());
+      w.onClaim = undefined;
+    };
+    await w.run();
+    const label = picked ? "a person's Triage pick" : "work under way";
+    if (picked) {
+      assert.deepEqual(roles(w), ["triage"], label);
+      continue;
+    }
+    assert.deepEqual(roles(w), [], label);
+    assert.match(w.reasons("orchestrator.claim_lost")[0] ?? "", /does not start: it is blocked by 2/, label);
+    assert.ok(w.job("1"), label);
+    assert.deepEqual(w.calls.filter((call) => call.startsWith("release")), [], label);
+    assert.deepEqual(w.runner.released, [], label);
+  }
+});
+
 // A job here counts the lines other machines' Scope Soup wrote in its Item's log when it took the Item on; one more since (a session or
 // a `blocked` line) means another machine went on with it (#337 step 2). Its own lines never do, read back or not.
 test("claims across machines: a job waiting at a step is out of date once another machine wrote a session or blocked line since it took the Item on, never for its own lines (#337)", async () => {
