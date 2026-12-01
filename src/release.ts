@@ -131,6 +131,8 @@ export function releaseScripts(): Record<string, string> {
     "config:setup": `node ${NODE_FLAGS} src/config/setupScript.ts`,
     "config:host": `node ${NODE_FLAGS} src/hostPart.ts`,
     "meta:accept": `node ${NODE_FLAGS} src/hosts/metaBranch/accept.ts`,
+    // The board over made-up data, with nothing of a real project (src/server/demo.ts).
+    demo: `node ${NODE_FLAGS} src/server/demo.ts`,
   };
 }
 

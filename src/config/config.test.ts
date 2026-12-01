@@ -236,7 +236,7 @@ test("checkCommand is a program and its arguments; the check timeout defaults to
   assert.equal(plain.settings.checkTimeoutMinutes.value, 60);
   const merges = good({ project: "p", machineName: "laptop-a", repoPath: "/srv/clone", level: 4, remoteUrl: "git@example.invalid:team/project.git", checkCommand: ["node", "check.js"] });
   assert.deepEqual(merges.checkCommand, ["node", "check.js"]);
-  assert.match(bad({ project: "p", machineName: "laptop-a", repoPath: "/srv/clone", dryRun: false, mergeQueue: "queue" }), /level 4 \((Autopilot)\) needs remoteUrl/);
+  assert.match(bad({ project: "p", machineName: "laptop-a", repoPath: "/srv/clone", level: 4 }), /level 4 \((Autopilot)\) needs remoteUrl/);
   for (const value of [[], "node check.js", [""], [5]]) {
     assert.match(bad({ project: "p", machineName: "laptop-a", repoPath: "/srv/clone", checkCommand: value }), /checkCommand must be a list/);
   }
@@ -480,7 +480,7 @@ test("testsWithChange and agentCheckCommand in an old file load, are dropped by 
   assert.equal("agentCheckCommand" in result.config, false);
 });
 
-// --- the migration of old files to a level (docs/RUNNING.md "Levels"): one test per row ---
+// --- a file without a level ---
 
 const URL = "git@example.invalid:team/project.git";
 const migrated = (raw: Record<string, unknown>) => {
@@ -489,18 +489,7 @@ const migrated = (raw: Record<string, unknown>) => {
   return { level: result.config.level, notices: result.notices.join("\n") };
 };
 
-test("migration: dryRun true is level 0, with a notice naming the level the rest of the file describes", () => {
-  const person = migrated({ dryRun: true, mergeQueue: "person" });
-  assert.equal(person.level, 0);
-  assert.match(person.notices, /^dryRun true became "level": 0: a dry run is level 0 \((Watch)\).*The rest of the file describes level 1 \(Triage\); set "level": 1/m);
-  const push = migrated({ dryRun: true, mergeQueue: "push", remoteUrl: URL });
-  assert.equal(push.level, 0);
-  assert.match(push.notices, /The rest of the file describes level 4 \((Autopilot)\); set "level": 4/);
-  // A dry run that names a merge without its remoteUrl loads: nothing merges at level 0.
-  assert.equal(migrated({ dryRun: true, mergeQueue: "queue" }).level, 0);
-});
-
-test("migration: no configuration file is level 0, board only; a file with no dryRun and no level is level 0 without a notice", () => {
+test("no configuration file is level 0, board only; a file with no level is level 0 without a notice", () => {
   const loader = createConfigLoader("/srv/scopesoup/scopesoup.config.json", () => {
     throw new Error("ENOENT: no such file");
   });
@@ -511,34 +500,11 @@ test("migration: no configuration file is level 0, board only; a file with no dr
   assert.deepEqual([plain.level, plain.notices], [0, ""]);
 });
 
-test("migration: dryRun false with mergeQueue person (or none) is level 1, with a notice that agents used to hand changes to a person", () => {
-  for (const raw of [{ dryRun: false, mergeQueue: "person" }, { dryRun: false }]) {
-    const result = migrated(raw);
-    assert.equal(result.level, 1);
-    assert.match(result.notices, /^dryRun false with mergeQueue "person" became "level": 1, level 1 \(Triage\): agents used to hand changes to a person/m);
-  }
-});
-
-test("migration: dryRun false with mergeQueue push or queue is level 4, which merges through the queue; with riskClasses on, a notice says changes no longer wait for approval", () => {
-  for (const mergeQueue of ["push", "queue"]) {
-    const result = migrated({ dryRun: false, mergeQueue, remoteUrl: URL });
-    assert.equal(result.level, 4);
-    assert.ok(result.notices.includes(`dryRun false with mergeQueue "${mergeQueue}" became "level": 4, level 4 (Autopilot)`), result.notices);
-    assert.doesNotMatch(result.notices, /no longer wait/);
-  }
-  const risky = migrated({ dryRun: false, mergeQueue: "push", remoteUrl: URL, rules: { riskClasses: { on: true, reason: "old", effects: [{ name: "x", paths: ["x/**"] }] } } });
-  assert.equal(risky.level, 4);
-  assert.match(risky.notices, /Risk classes were on: changes no longer wait for an approval/);
-  assert.match(risky.notices, /^rules\.riskClasses was dropped/m);
-});
-
-test("migration: a file that sets level wins; its dryRun is dropped by the migration with a notice, and an old reviewer rule too", () => {
-  const result = migrated({ level: 2, dryRun: false, mergeQueue: "push", remoteUrl: URL, rules: { reviewer: { on: true, reason: "old" } } });
+test("migration: a file's level is kept, and an old reviewer rule and string mergeQueue are dropped with a notice", () => {
+  const result = migrated({ level: 2, mergeQueue: "push", remoteUrl: URL, rules: { reviewer: { on: true, reason: "old" } } });
   assert.equal(result.level, 2);
-  assert.match(result.notices, /^dryRun was dropped: the file sets level 2/m);
+  assert.match(result.notices, /^mergeQueue "push" was dropped: /m);
   assert.match(result.notices, /^rules\.reviewer was dropped: the level decides: from level 3 \(Review\) every built change is reviewed/m);
-  assert.equal(migrated({ level: 0, dryRun: false, mergeQueue: "queue", remoteUrl: URL }).level, 0);
-  assert.match(bad({ project: "p", machineName: "laptop-a", repoPath: "/srv/clone", dryRun: "yes" }), /dryRun must be true or false\. It is an older key: set level instead/);
 });
 
 test("a number in settings needs no reason: without one it loads with an empty reason; a reason that is not text is refused", () => {

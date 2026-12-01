@@ -41,7 +41,7 @@ import { applyControl } from "../store/control.ts";
 import type { Store } from "../store/store.ts";
 import { openStore } from "../store/store.ts";
 import type { AssumptionHost } from "./server.ts";
-import { createServer, DEFAULT_PORT } from "./server.ts";
+import { createServer } from "./server.ts";
 import { offboardPlan, type Found } from "../offboard/plan.ts";
 import { defaultOutFolder } from "../offboard/scan.ts";
 import { projectInfo } from "./project.ts";
@@ -556,7 +556,12 @@ export async function writeDemoConfig(dir: string, settings: MetaSettings = meta
   writeFileSync(join(repo, ".github", "workflows", "ci.yml"), ["name: CI", "on: [push]", "jobs:", "  check:", "    runs-on: ubuntu-latest", "    steps:", "      - uses: actions/checkout@v4", "      - run: pnpm install --frozen-lockfile", "      - run: pnpm run check", "      - run: pnpm run tide-tables", ""].join("\n"));
   writeFileSync(join(repo, "Makefile"), "test:\n\tpnpm test\ntide-tables:\n\tnode scripts/tables.js\n");
   // A repository of its own, with no remote: the shared settings stay on this machine.
-  execFileSyncRetrying("git", ["init", "--quiet", "-b", "main", repo], { windowsHide: true });
+  try {
+    execFileSyncRetrying("git", ["init", "--quiet", "-b", "main", repo], { windowsHide: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error("The demo needs git on the PATH: its made-up project keeps its settings in a throwaway git repository.");
+    throw error;
+  }
   // This machine's own settings, and the project's shared ones on the meta ref.
   const own = {
     version: 4,
@@ -954,12 +959,24 @@ export function demoUpgrader(now: () => Date = () => new Date(), stepMs = 2500):
   };
 }
 
+/**
+ * Not Scope Soup's own port (4310): a demo must never answer where `scopesoup open` or offboarding looks for a project's
+ * board, and it runs beside one. `PORT` sets another.
+ */
+const DEMO_PORT = 4320;
+
 async function main(): Promise<void> {
   const store = openStore(":memory:");
   // Everything the demo writes to disk (its configuration, chat replies) stays in this folder, deleted at the end.
   const dir = mkdtempSync(join(tmpdir(), "scopesoup-demo-"));
   const settings = metaSettings();
-  const configFile = await writeDemoConfig(dir, settings);
+  let configFile: string;
+  try {
+    configFile = await writeDemoConfig(dir, settings);
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    throw error;
+  }
   const loader = createConfigLoader(configFile, undefined, { shared: settings });
   // DEMO_EMPTY=1 starts with no items, to look at the empty board.
   if (!process.env.DEMO_EMPTY) seedDemo(store, new Date(), dir);
@@ -969,7 +986,7 @@ async function main(): Promise<void> {
     store,
     staticDir,
     host: "127.0.0.1",
-    port: process.env.PORT ? Number(process.env.PORT) : DEFAULT_PORT,
+    port: process.env.PORT ? Number(process.env.PORT) : DEMO_PORT,
     onRefresh: () => store.appendEvent({ kind: "sync.requested", actor: "board" }, new Date().toISOString()),
     configFile,
     ...demoConfigOptions(dir, settings),

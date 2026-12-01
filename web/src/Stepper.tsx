@@ -4,14 +4,20 @@
 
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
-import { clampStep, firstOpen, keyStep, step, stepTitle } from "./stepper.ts";
+import { clampStep, firstOpen, keyStep, nextOpen, step, stepTitle } from "./stepper.ts";
 
-export function Stepper({ noun, answered, children }: { noun: string; answered: readonly boolean[]; children: (index: number) => ComponentChildren }) {
+/** `children` gets the index shown and `next`, which shows the next one not answered yet and says false when there is none. */
+export function Stepper({ noun, answered, children }: { noun: string; answered: readonly boolean[]; children: (index: number, next: () => boolean) => ComponentChildren }) {
   const count = answered.length;
   const [at, setAt] = useState(() => firstOpen(answered));
   const index = clampStep(at, count);
   const several = count > 1;
   const go = (by: -1 | 1) => setAt(step(index, count, by));
+  const next = (): boolean => {
+    const to = nextOpen(answered, index);
+    if (to !== null) setAt(to);
+    return to !== null;
+  };
   return (
     <div
       class="stepper"
@@ -54,7 +60,7 @@ export function Stepper({ noun, answered, children }: { noun: string; answered: 
           </span>
         )}
       </div>
-      {children(index)}
+      {children(index, next)}
     </div>
   );
 }

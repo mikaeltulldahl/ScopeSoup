@@ -33,6 +33,7 @@ import type { OpenDiffResult } from "../orchestrator/diffTool.ts";
 import { planOrder } from "../orchestrator/candidates.ts";
 import { explainOrder, voteForPlace, voteLimits } from "../orchestrator/score.ts";
 import { setVote, voteInStore } from "../store/votes.ts";
+import { cleanVote } from "../model/vote.ts";
 import { isSha } from "../orchestrator/history.ts";
 import { readMergeQueueNote } from "../orchestrator/mergeQueueLease.ts";
 import { parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
@@ -138,6 +139,8 @@ export interface ServerOptions {
   /** The orchestrator's labels, which order the backlog column. Defaults to bug label "bug". */
   /** How sharing the meta ref with the remote stands (kept in memory by main.ts); absent in singleplayer. */
   shareState?: () => ShareState | undefined;
+  /** Why nothing is written to the project's host, decided once at start; the board's status line says it. Absent while writes are on. */
+  readOnly?: string;
   planning?: () => { bugLabels: string[]; plannedSessions?: number; level?: number; resources?: ResourceConfig[]; budget?: Record<UsageWindowKind, number>; allowances?: AllowancePlan[]; pickNeeds?: () => { triage?: string; review?: string; implement?: string } };
   /** Reads the diff of an item's branch for `GET /api/diff`. Absent in board-only mode. */
   diff?: (ref: Ref) => Promise<DiffView>;
@@ -397,6 +400,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const plan = options.planning?.() ?? { bugLabels: ["bug"] };
     const share = options.shareState?.();
     if (share) snapshot.share = share;
+    if (options.readOnly) snapshot.readOnly = options.readOnly;
     if (plan.plannedSessions !== undefined) snapshot.plannedSessions = plan.plannedSessions;
     if (plan.level !== undefined) snapshot.level = plan.level;
     const jobs = loadJobs(store);
@@ -449,17 +453,20 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   /** Keeps an Item's new vote: on the meta branch host a header field written like any edit, on GitHub in Scope Soup's store. */
   async function saveVote(response: ServerResponse, current: WorkItem, next: number, note?: string): Promise<void> {
     const said = note ? { note } : {};
+    const vote = cleanVote(next);
+    // A drop where the Item is in the order anyway (one dragged to another lane, say) keeps its vote: nothing to write or log (#312).
+    if (vote === cleanVote(current.vote)) return sendJson(response, 200, { ref: refKey(current.ref), vote, ...said });
     if (voteInStore(current.ref)) {
-      setVote(store, current.ref, next, picked() ?? "board", now().toISOString());
-      return sendJson(response, 200, { ref: refKey(current.ref), vote: next, ...said });
+      setVote(store, current.ref, vote, picked() ?? "board", now().toISOString());
+      return sendJson(response, 200, { ref: refKey(current.ref), vote, ...said });
     }
     const write = items?.write;
     if (!write?.editWork || current.ref.host !== items!.host) return sendError(response, 403, "READ_ONLY", `The vote of ${current.ref.id} cannot be kept: its host is read-only here.`);
     try {
-      const done = await write.editWork(current.ref, { vote: next });
+      const done = await write.editWork(current.ref, { vote });
       const logged = write.appendLog ? await write.appendLog(done.work, { kind: "edited", by: by(), fields: { changed: ["vote"] } }) : done;
       await options.syncNow?.();
-      return sendJson(response, 200, { ref: refKey(logged.work), vote: next, shared: logged.shared, conflict: logged.conflict, ...said });
+      return sendJson(response, 200, { ref: refKey(logged.work), vote, shared: logged.shared, conflict: logged.conflict, ...said });
     } catch (error) {
       return sendError(response, 400, "WRITE_REFUSED", error instanceof Error ? error.message : String(error));
     }
@@ -2432,7 +2439,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const open = fromMeta ? snapshot.works.filter((work) => work.ref.host === fromMeta.host && work.state !== "done" && work.state !== "abandoned") : [];
     const ticked = new Set(Array.isArray(body.move) ? body.move.filter((id): id is string => typeof id === "string") : []);
     const moving = open.filter((work) => ticked.has(work.ref.id));
-    const checked = across ? null : await connectHost(options.configFile, connection, { ...editOptions, dryRun: true });
+    const checked = across ? null : await connectHost(options.configFile, connection, { ...editOptions, checkOnly: true });
     const looked = checked?.ok ? await lookAtHost(kind, connection, deps) : { problems: [], lines: [] };
     const problems = [
       ...(across ? [`The project's host is ${hostWhere(current)}. Going from there to ${HOST_NAME[kind]} goes through the meta branch: "Move back to the meta branch" first, then Connect.`] : []),
@@ -2527,7 +2534,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const meta = connection.meta;
     const prefix = meta?.prefix || "?";
     const part = `commits as ${meta?.authorName || "?"} <${meta?.authorEmail || "?"}>, Item ids ${prefix}-1, ${prefix}-2, ...`;
-    const checked = await connectHost(options.configFile!, connection, { ...editOptions, dryRun: true });
+    const checked = await connectHost(options.configFile!, connection, { ...editOptions, checkOnly: true });
     const problems = [...metaPartProblems(meta, !join && current?.kind === "jira" ? current.project : undefined), ...(checked.ok ? [] : checked.errors)];
     if (join) {
       const lines = [`This machine ${part}; the project's shared settings stay as they are.`, "Then restart Scope Soup here: it reads the meta branch, and starts agents, only then."];

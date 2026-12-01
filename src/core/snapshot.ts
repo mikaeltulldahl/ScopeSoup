@@ -72,6 +72,8 @@ export interface Snapshot {
   sync: SyncState;
   /** Absent in singleplayer and before the first round. */
   share?: ShareState;
+  /** Why nothing is written to the project's host, in words. Absent while writes are on. */
+  readOnly?: string;
   /** Why the orchestrator started nothing in its last tick, in words. Absent while it starts work. */
   idle?: string;
   /** Items the orchestrator has put down. Absent when no orchestrator runs. */

@@ -4,7 +4,6 @@
 // Pure: the loader writes the result (write.ts).
 
 import { defaultSettings } from "./defaults.ts";
-import { levelName } from "./types.ts";
 
 /** The format this Scope Soup writes and reads. Raise it, and add a step, when an older file would no longer load as is. */
 export const CONFIG_VERSION = 4;
@@ -173,16 +172,8 @@ const SETTINGS_0: Record<string, string> = {
 
 const OLD_MERGE_QUEUE = "the level decides: below level 4 Scope Soup merges nothing, the implementing session merges; at level 4 Scope Soup merges every reviewed change through the merge queue. Only the object form, mergeQueue.ci and mergeQueue.ciTimeoutMinutes, is read";
 
-/** Puts `value` under `key` where `old` stood, keeping the order of the other keys. */
-function replaceKey(raw: Obj, old: string, key: string, value: unknown): void {
-  const entries = Object.entries(raw).map(([name, given]): [string, unknown] => (name === old ? [key, value] : [name, given]));
-  for (const name of Object.keys(raw)) delete raw[name];
-  Object.assign(raw, Object.fromEntries(entries));
-}
-
 /**
- * Format 0 to 1: every key a release up to 0.5.0 wrote and no Scope Soup reads any more is dropped, and the two that still
- * mean something are converted: `dryRun` (with an older string `mergeQueue`) becomes `level`, and
+ * Format 0 to 1: every key a release up to 0.5.0 wrote and no Scope Soup reads any more is dropped, and
  * `settings.parallelSessions` is merged into `settings.maxParallelSessions`.
  */
 function from0to1(raw: Obj, changes: string[]): string[] {
@@ -197,31 +188,6 @@ function from0to1(raw: Obj, changes: string[]): string[] {
     dropped(key === "review" ? "review.checklist" : key, why);
   }
 
-  // The level, from dryRun and an older mergeQueue; read before rules is dropped, for the note on risk classes.
-  const merging = raw.mergeQueue === "push" || raw.mergeQueue === "queue" || raw.mergeQueue === "person" ? raw.mergeQueue : undefined;
-  if (Object.hasOwn(raw, "dryRun")) {
-    const dryRun = raw.dryRun;
-    if (raw.level !== undefined) {
-      delete raw.dryRun;
-      dropped("dryRun", `the file sets level ${String(raw.level)}, which decides what Scope Soup does`);
-    } else if (typeof dryRun !== "boolean") {
-      delete raw.dryRun;
-      errors.push("dryRun must be true or false. It is an older key: set level instead, from 0 (Watch) to 4 (Autopilot).");
-    } else {
-      const described = merging === "push" || merging === "queue" ? 4 : 1;
-      if (dryRun) {
-        replaceKey(raw, "dryRun", "level", 0);
-        changes.push(`dryRun true became "level": 0: a dry run is ${levelName(0)}, Scope Soup shows the work and starts nothing. The rest of the file describes ${levelName(described)}; set "level": ${described} when Scope Soup should do that.`);
-      } else if (described === 1) {
-        replaceKey(raw, "dryRun", "level", 1);
-        changes.push(`dryRun false with mergeQueue "person" became "level": 1, ${levelName(1)}: agents used to hand changes to a person, so Scope Soup now only takes a triage. Set "level": 2 or 3 to implement; there the session merges its change itself, as the project's CLAUDE.md says.`);
-      } else {
-        const risky = isObj(raw.rules) && isObj(raw.rules.riskClasses) && raw.rules.riskClasses.on === true;
-        replaceKey(raw, "dryRun", "level", 4);
-        changes.push(`dryRun false with mergeQueue "${merging}" became "level": 4, ${levelName(4)}: Scope Soup implements, reviews and merges through the merge queue.${risky ? " Risk classes were on: changes no longer wait for an approval." : ""}`);
-      }
-    }
-  }
   if (raw.mergeQueue !== undefined && !isObj(raw.mergeQueue)) {
     dropped(`mergeQueue ${JSON.stringify(raw.mergeQueue)}`, OLD_MERGE_QUEUE);
     delete raw.mergeQueue;

@@ -10,7 +10,7 @@ import type { Ref, Session, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { openStore } from "../store/store.ts";
 import { setRolesForTest } from "../store/control.ts";
-import { dryActions } from "./ports.ts";
+import { readOnlyActions } from "./ports.ts";
 import type { AgentRunner, SessionRequest } from "./ports.ts";
 import { CHECK_HOLDER, createResources, readResourceState, resourcesView } from "./resources.ts";
 import { tick } from "./tick.ts";
@@ -127,7 +127,7 @@ describe("resources", { concurrency: 4 }, () => {
       },
     };
     const resources = createResources({ store, config: () => cfg, now });
-    const run = () => tick({ store, runner, config: fixedConfig(cfg), actions: dryActions, now, resources });
+    const run = () => tick({ store, runner, config: fixedConfig(cfg), actions: readOnlyActions, now, resources });
 
     await run();
     const started = () => requests.map((request) => `${request.role} ${request.subject.id}`);
