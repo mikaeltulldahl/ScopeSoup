@@ -32,7 +32,7 @@ import { CommitRefused, MergeConflict, RemoteUnread } from "./worktree.ts";
 import { readOwedPushes, writeOwedPushes } from "./owedPushes.ts";
 import { pushAdvice } from "../core/turns.ts";
 import { asksAboutDuplicate, conflictPair, duplicateQuestion, heldUntil, itemTextHash, reusableAnswer, wentOnWithBoth } from "../core/answerReuse.ts";
-import { dryActions } from "./ports.ts";
+import { readOnlyActions } from "./ports.ts";
 import type { Actions, AgentRunner, ClaimResult, SessionRequest } from "./ports.ts";
 import type { Notice, QueueDriver, QueueSink } from "./queueDriver.ts";
 import { sessionResultKey } from "./runner.ts";
@@ -778,7 +778,7 @@ test("after a restart nothing starts until Start agents: the loop comes up pause
   const reports: { started: number; paused: boolean }[] = [];
   let settled: () => void = () => undefined;
   const loop = createLoop({
-    store: w.store, runner: w.runner, config: fixedConfig(config()), actions: dryActions,
+    store: w.store, runner: w.runner, config: fixedConfig(config()), actions: readOnlyActions,
     now: () => new Date(w.clock.ms).toISOString(),
     setTimer: (run, ms) => timers.push({ run, ms }),
     clearTimer: (handle) => void (timers[(handle as number) - 1] = { run: () => undefined, ms: -1 }),
@@ -1705,7 +1705,7 @@ test("the loop runs one tick at a time, wakes early for due work and folds refre
   const reports: number[] = [];
   let settled: () => void = () => undefined;
   const loop = createLoop({
-    store: w.store, runner: w.runner, config: fixedConfig(config()), actions: dryActions,
+    store: w.store, runner: w.runner, config: fixedConfig(config()), actions: readOnlyActions,
     now: () => new Date(w.clock.ms).toISOString(),
     setTimer: (run, ms) => timers.push({ run, ms }),
     clearTimer: (handle) => void (timers[(handle as number) - 1] = { run: () => undefined, ms: -1 }),

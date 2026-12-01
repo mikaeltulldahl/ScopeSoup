@@ -138,6 +138,8 @@ export interface ServerOptions {
   /** The orchestrator's labels, which order the backlog column. Defaults to bug label "bug". */
   /** How sharing the meta ref with the remote stands (kept in memory by main.ts); absent in singleplayer. */
   shareState?: () => ShareState | undefined;
+  /** Why nothing is written to the project's host, decided once at start; the board's status line says it. Absent while writes are on. */
+  readOnly?: string;
   planning?: () => { bugLabels: string[]; plannedSessions?: number; level?: number; resources?: ResourceConfig[]; budget?: Record<UsageWindowKind, number>; allowances?: AllowancePlan[]; pickNeeds?: () => { triage?: string; review?: string; implement?: string } };
   /** Reads the diff of an item's branch for `GET /api/diff`. Absent in board-only mode. */
   diff?: (ref: Ref) => Promise<DiffView>;
@@ -397,6 +399,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const plan = options.planning?.() ?? { bugLabels: ["bug"] };
     const share = options.shareState?.();
     if (share) snapshot.share = share;
+    if (options.readOnly) snapshot.readOnly = options.readOnly;
     if (plan.plannedSessions !== undefined) snapshot.plannedSessions = plan.plannedSessions;
     if (plan.level !== undefined) snapshot.level = plan.level;
     const jobs = loadJobs(store);
@@ -2432,7 +2435,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const open = fromMeta ? snapshot.works.filter((work) => work.ref.host === fromMeta.host && work.state !== "done" && work.state !== "abandoned") : [];
     const ticked = new Set(Array.isArray(body.move) ? body.move.filter((id): id is string => typeof id === "string") : []);
     const moving = open.filter((work) => ticked.has(work.ref.id));
-    const checked = across ? null : await connectHost(options.configFile, connection, { ...editOptions, dryRun: true });
+    const checked = across ? null : await connectHost(options.configFile, connection, { ...editOptions, checkOnly: true });
     const looked = checked?.ok ? await lookAtHost(kind, connection, deps) : { problems: [], lines: [] };
     const problems = [
       ...(across ? [`The project's host is ${hostWhere(current)}. Going from there to ${HOST_NAME[kind]} goes through the meta branch: "Move back to the meta branch" first, then Connect.`] : []),
@@ -2527,7 +2530,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const meta = connection.meta;
     const prefix = meta?.prefix || "?";
     const part = `commits as ${meta?.authorName || "?"} <${meta?.authorEmail || "?"}>, Item ids ${prefix}-1, ${prefix}-2, ...`;
-    const checked = await connectHost(options.configFile!, connection, { ...editOptions, dryRun: true });
+    const checked = await connectHost(options.configFile!, connection, { ...editOptions, checkOnly: true });
     const problems = [...metaPartProblems(meta, !join && current?.kind === "jira" ? current.project : undefined), ...(checked.ok ? [] : checked.errors)];
     if (join) {
       const lines = [`This machine ${part}; the project's shared settings stay as they are.`, "Then restart Scope Soup here: it reads the meta branch, and starts agents, only then."];

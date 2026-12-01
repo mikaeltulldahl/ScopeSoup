@@ -146,6 +146,10 @@ test("the status line: runners and since when, usage windows, queue, pause, sync
   assert.equal(away.status.runners.list[0]?.words, "away for 2 h");
   assert.equal(away.status.paused, true);
   assert.deepEqual(away.status.alerts, ["No runner is online and work is waiting for one.", "The last sync failed: host unreachable"]);
+
+  // A read-only host: the status line says plainly that nothing is written.
+  const readOnly = buildBoard({ ...sample(), readOnly: "Read-only host: nothing is written to it, and finished work stays on its local branch." }, now);
+  assert.deepEqual(readOnly.status.alerts, ["Read-only host: nothing is written to it, and finished work stays on its local branch."]);
 });
 
 test("the status line carries the orchestrator's idle reason, and none when it is absent", () => {

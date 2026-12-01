@@ -39,7 +39,7 @@ export interface MoveOptions {
   /** Where the Items are, in words, for the comment (e.g. "the meta ref `refs/scopesoup/meta`"). */
   where?: string;
   /** Says what would be done; writes nothing. */
-  dryRun?: boolean;
+  preview?: boolean;
 }
 
 export interface MoveRow {
@@ -73,7 +73,7 @@ export async function moveIssues(options: MoveOptions): Promise<MoveReport> {
   const { client, choice } = options;
   const open = [...options.targets].filter((target) => target.open).sort((a, b) => a.number - b.number);
   const report: MoveReport = { rows: [], closedBefore: options.targets.filter((target) => !target.open).map((target) => target.number).sort((a, b) => a - b), labelCreated: false };
-  if (options.dryRun) {
+  if (options.preview) {
     for (const target of open) report.rows.push({ number: target.number, id: target.id, did: [] });
     return report;
   }
@@ -126,10 +126,10 @@ export async function moveIssues(options: MoveOptions): Promise<MoveReport> {
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /** The report as lines for the terminal. */
-export function moveText(report: MoveReport, choice: "label" | "close", repo: string, dryRun: boolean): string[] {
+export function moveText(report: MoveReport, choice: "label" | "close", repo: string, preview: boolean): string[] {
   const lines: string[] = [];
   const what = choice === "close" ? `labelled ${MOVED_LABEL}, given a comment naming its Item and closed as not planned` : `labelled ${MOVED_LABEL} and given a comment naming its Item`;
-  if (dryRun) {
+  if (preview) {
     if (report.rows.length === 0) lines.push(`On GitHub: no open imported issue in ${repo} would be changed.`);
     else lines.push(`On GitHub, each of these open issues in ${repo} would be ${what}: ${report.rows.map((row) => `#${row.number} (${row.id})`).join(", ")}. Nothing was written to GitHub.`);
     return lines;

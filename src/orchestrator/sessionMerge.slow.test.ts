@@ -18,7 +18,7 @@ import type { Store } from "../store/store.ts";
 import type { Job } from "./jobs.ts";
 import { releaseJob, parkedOf, sessionIdOf, stepAt } from "./jobs.ts";
 import type { Actions } from "./ports.ts";
-import { dryActions } from "./ports.ts";
+import { readOnlyActions } from "./ports.ts";
 import { createRunner } from "./runner.ts";
 import { tick } from "./tick.ts";
 import { isolateGitConfig } from "./fixtures/git-env.ts";
@@ -96,7 +96,7 @@ function world(level: 2 | 3, env: Record<string, string>): World {
   });
   cleanups.push(() => runner.stopAll("test over"));
   const lines: World["lines"] = [];
-  const actions: Actions = { ...dryActions, async appendLog(_item, kind, fields) { lines.push({ kind, fields }); } };
+  const actions: Actions = { ...readOnlyActions, async appendLog(_item, kind, fields) { lines.push({ kind, fields }); } };
   const job = (): Job | undefined => (JSON.parse(store.getValue("orchestrator.jobs") ?? "{}") as Record<string, Job>)[refKey(ITEM)];
   return {
     dir, remote, store, config, lines, job,

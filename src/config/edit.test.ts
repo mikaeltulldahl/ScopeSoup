@@ -231,7 +231,6 @@ test("unsafe fields are refused, at the top and inside the safe ones", async () 
     { host: { kind: "github", repo: "a/b" } },
     { claude: { path: "evil" } },
     { mergeQueue: "push" },
-    { dryRun: false },
     { inviteLabel: "scopesoup" },
     { roles: { implement: { allowedTools: ["Bash"] } } },
     { roles: { implement: { permissionMode: "acceptEdits" } } },
@@ -280,16 +279,13 @@ test("the next load returns a written change", async () => {
   assert.deepEqual([state.config?.level, state.config?.settings.budgetSevenDay.value], [2, 0.4]);
 });
 
-test("a key in the wrong file is refused with where it belongs, and an old file whose migration makes a project setting is refused too", async () => {
+test("a key in the wrong file is refused with where it belongs", async () => {
   const file = setup();
   writeFileSync(file, JSON.stringify({ version: 4, machineName: "laptop-a", repoPath: "repo", level: 2, settings: { persistence: { value: 2 } } }, null, 2) + "\n");
   let state = loaderOf(file).load();
   assert.equal(state.config, null);
   assert.match(state.error ?? "", /level is a project setting, the same on every machine: it belongs in the project's shared settings \(settings\/settings\.json on refs\/scopesoup\/meta\), saved on the Settings page, not in this machine's scopesoup\.config\.json\./);
   assert.match(state.error ?? "", /settings\.persistence is a project setting/);
-  writeFileSync(file, JSON.stringify({ machineName: "laptop-a", repoPath: "repo", dryRun: false, mergeQueue: "person" }, null, 2) + "\n");
-  state = loaderOf(file).load();
-  assert.match(state.error ?? "", /level is a project setting/);
   writeFileSync(file, JSON.stringify({ version: 4, machineName: "laptop-a", repoPath: "repo" }, null, 2) + "\n");
   writeFileSync(sharedPath(file), JSON.stringify({ project: "demo", machineName: "desk", workspacesDir: "w", settings: { maxParallelSessions: { value: 2 } }, host: { kind: "metaBranch", prefix: "A" } }, null, 2) + "\n");
   state = loaderOf(file).load();
