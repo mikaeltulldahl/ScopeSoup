@@ -39,12 +39,18 @@ You can take an item yourself (`scopesoup item claim`), work on it in your own C
 
 ## Try the demo
 
-Made-up data, no agent runs (needs Node and pnpm):
+Made-up data in a throwaway folder, no agent runs. From a release (needs Node and git):
+
+```
+scopesoup demo     # http://127.0.0.1:4320
+```
+
+Or from a clone (also needs pnpm):
 
 ```
 pnpm install
 pnpm web:build
-pnpm demo          # http://127.0.0.1:4310
+pnpm demo          # http://127.0.0.1:4320
 ```
 
 ## Where it sits
