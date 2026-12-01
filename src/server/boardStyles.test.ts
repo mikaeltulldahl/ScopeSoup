@@ -28,3 +28,9 @@ test("on a wide window the lanes sit in one row, however many the level shows (#
   assert.match(wide, /grid-auto-columns:\s*minmax\(0, 1fr\)/);
   assert.doesNotMatch(wide, /repeat\(\d+/);
 });
+
+test("a narrow lane's title row keeps its count whole and lets the switch wrap below the title (#314)", () => {
+  assert.match(rule(".lane h2"), /flex-wrap:\s*wrap/);
+  assert.match(rule(".lane-toggle .count"), /white-space:\s*nowrap/);
+  assert.match(rule(".lane-toggle .count"), /flex:\s*none/);
+});
