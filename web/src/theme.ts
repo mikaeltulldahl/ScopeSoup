@@ -125,7 +125,7 @@ export const THEMES: Readonly<Record<ThemeId, Theme>> = {
   default: {
     words: {
       name: "Default",
-      about: "The lighthouse: a dark bar with a lamp that lights while sessions run.",
+      about: "A dark bar with a light that is on while sessions run.",
       statusOn: "Light on: sessions are running",
       statusOff: "Light off: nothing running",
       startPage: "Overview",
