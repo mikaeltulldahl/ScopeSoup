@@ -1244,6 +1244,9 @@ function waitingForUnit(id: string, resources: BoardView["resources"]): { name: 
 }
 
 /** A section with nothing in it yet: its heading and one line ("Change: none yet"). */
+/** This Item's part in a merge queue batch, as the check's outcome. */
+const CHECKED: Record<ItemPage["batches"][number]["memberState"], string> = { waiting: "Waits for its check", testing: "Being checked", merged: "Check passed", culprit: "Check failed", requeued: "The batch failed on another change" };
+
 function EmptyPanel({ title, text, id }: { title: string; text: string; id?: string }) {
   return (
     <section class="panel panel-empty" {...(id ? { id } : {})}>
@@ -1566,23 +1569,24 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
 
       <Diff itemKey={item.key} version={`${item.updatedAt}:${page.changes.map((change) => change.sha).join(",")}`} />
 
-      {page.batches.length > 0 && (
+      {/* The merge queue's batches are the project's check; a host's CI runs, when it has any, are below. */}
+      {page.batches.length > 0 ? (
         <section class="panel">
-          <h3>Batch</h3>
-          {page.batches.map(({ batch, position }) => (
+          <h3>Check</h3>
+          {page.batches.map(({ batch, memberState, position }) => (
             <div key={batch.key}>
-              <p class="muted">
-                Number {position} of {batch.members.length} in {batch.name}.
+              <p class="muted num">
+                {CHECKED[memberState]} in {batch.name} on {(batch.members[position - 1]?.sha ?? "").slice(0, 9)}, number {position} of {batch.members.length}.
               </p>
               <BatchBox batch={batch} />
             </div>
           ))}
         </section>
+      ) : (
+        page.runs.length === 0 && <EmptyPanel title="Check" text="not checked yet" />
       )}
 
-      {page.runs.length === 0 ? (
-        <EmptyPanel title="Runs" text="no CI run yet" />
-      ) : (
+      {page.runs.length > 0 && (
         <section class="panel">
           <h3>Runs</h3>
           <ul class="rows">
