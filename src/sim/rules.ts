@@ -27,6 +27,11 @@ const prevOf = (prev: Observation | undefined, key: string): ItemObs | undefined
 /** The kinds `ctx.say` writes: standing conditions, written again only when their words change. */
 const SAID_KINDS = new Set(["orchestrator.idle", "orchestrator.claim_lost", "orchestrator.about_other_wait", "orchestrator.budget_wait", "orchestrator.resource_wait", "orchestrator.workspace_wait", "orchestrator.merge_queue_wait", "orchestrator.overturn_wait", "orchestrator.handback_waits"]);
 const isTick = (o: Observation): boolean => o.action.kind === "tick" || o.action.kind === "inside-tick";
+/**
+ * A job whose change left the merge queue for a person's hold may still be parked as queued: not after a tick, unless a drain ran when
+ * it started (one may end during the tick, after the tick served it) or runs now, or Stop holds what it decided (#306).
+ */
+const leavingQueue = (o: Observation, prev: Observation | undefined): boolean => o.action.kind !== "tick" || o.draining || !!prev?.draining || o.switches.mergeQueue === "stopped";
 const asks = (w: W): boolean => w.kind === "person" && (w.why === "answer" || w.why === "rewrite" || w.why === "restructuring");
 const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
 /** The card gives the turn to a person for a rewrite another Item's triage proposed (decision 110), ahead of the job's own wait words. */
@@ -159,8 +164,10 @@ export const RULES: Rule[] = [
         const card = i.card;
         const lane = card?.lane;
         if ((lane === "queued" || lane === "checking") && !(rebuild[i.key] && !i.job)) {
-          // A person's hold on a change the queue has: W names the hold first, and the card shows the queue that still has it (#299).
-          const heldInQueue = i.w.kind === "person" && i.w.why === "holds" && parkedOf(i.job)?.as === "queued";
+          // A person's hold takes the change out of the queue at the next tick (#306), and its job out of the queue's lane at the first
+          // tick with no drain under way and no Stop (a merge the queue decided may still wait to be applied): until then the card shows
+          // the queue.
+          const heldInQueue = i.w.kind === "person" && i.w.why === "holds" && parkedOf(i.job)?.as === "queued" && leavingQueue(o, prev);
           if (i.w.kind !== "queue" && i.w.kind !== "nothing" && !heldInQueue) return `${i.id} is in the ${lane} lane, but W is ${wText(i.w)}`;
         }
         if (!card) return null;
@@ -294,9 +301,12 @@ export const RULES: Rule[] = [
   {
     id: "A5",
     why: "What is said to have happened did happen: queued means the queue has it, handed over means the branch exists, Done means merged or closed by a person.",
-    check(o) {
+    check(o, prev) {
       return first(o.items, (i) => {
-        if (i.w.kind === "queue" && !o.queued.includes(i.key) && i.job?.at.kind !== "merged") return `${i.id} is parked as queued, but the queue does not have it`;
+        // A change that left the queue for a person's hold, let go since: its job hands over no revision and goes back to review at the
+        // first tick with no drain under way and no Stop (#306).
+        const leftForHold = i.job?.at.kind === "parked" && i.job.queued === undefined && leavingQueue(o, prev);
+        if (i.w.kind === "queue" && !o.queued.includes(i.key) && i.job?.at.kind !== "merged" && !leftForHold) return `${i.id} is parked as queued, but the queue does not have it`;
         if (i.w.kind === "person" && i.w.why === "merge" && i.job && !o.git.branches.has(i.job.branch)) return `${i.id} is handed over, but ${i.job.branch} does not exist`;
         if (i.item.state === "done" && !o.ledger.closesAsked.has(i.key)) {
           if (!o.git.mainMoves.some((m) => m.item === i.key)) return `${i.id} is Done, but its change is not on main and no person closed it`;

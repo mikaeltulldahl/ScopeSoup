@@ -17,7 +17,7 @@ import { closeMerged } from "./mergedClose.ts";
 import { giveLease, takeLease } from "./mergeQueueLease.ts";
 import { clearResumeRequest, recordFlakyTests, recordQueueNote, resumeRequestedBy, shortExcerpt } from "./queueHealth.ts";
 import { phaseOf } from "./phase.ts";
-import { markMerged, parkedOf, release } from "./jobs.ts";
+import { markMerged, parkedOf, release, toReview } from "./jobs.ts";
 
 /** Hands a reviewed change to the queue and lets the item be parked as "queued". */
 export async function handOverToQueue(ctx: Context, job: Job): Promise<void> {
@@ -175,10 +175,27 @@ async function apply(ctx: Context, notice: Notice): Promise<void> {
       for (const change of notice.changes) {
         const job = ctx.jobs[refKey(change)];
         if (!job || phaseOf(job).at !== "queued") continue;
+        // A change that left the queue for a person's hold: the person may have changed it, so it is reviewed again, not handed over (#306).
+        if (job.queued === undefined) {
+          toReview(job, false);
+          ctx.commit("orchestrator.step", `${job.branch} left the merge queue for a person's hold before the queue parked it (${notice.message}). Next: review again, once it is let go.`, refKey(job.item), { next: "review" });
+          continue;
+        }
         delete job.queued;
         await park(ctx, job, "escalated", notice.message, "escalation", "hand-over");
       }
       return;
+  }
+}
+
+/** Jobs still parked as queued whose change left the queue for a person's hold (#306): they hand over no revision. */
+const leftForHold = (ctx: Context): Job[] => Object.values(ctx.jobs).filter((job) => phaseOf(job).at === "queued" && job.queued === undefined);
+
+/** The changes that left the queue for a hold go back to review, once nothing the queue decided is left to apply to them. */
+function backToReview(ctx: Context): void {
+  for (const job of leftForHold(ctx)) {
+    toReview(job, false);
+    ctx.commit("orchestrator.step", `${job.branch} left the merge queue for a person's hold. Next: review again, once it is let go; a hand-back is reviewed instead.`, refKey(job.item), { next: "review" });
   }
 }
 
@@ -193,8 +210,19 @@ export async function driveQueue(ctx: Context, items: readonly WorkItem[]): Prom
   if (!queue) return;
   const key = (item: WorkItem): string => refKey(item.ref);
   const live = new Set(items.filter((item) => item.state !== "done" && item.state !== "abandoned").map(key));
-  // Changes that no longer wait (their Item closed, put back or dropped) leave the queue, also while a drain checks them: the engine then
-  // ends their batch rather than push it (#299: an Item closed while its change was in a batch went to main after a reopen).
+  // A person's hold on the Item, as the store reads it now (as W does), takes its change out of the queue at once (#306): the job forgets
+  // the revision it handed over, so `leave` tells the queue, which ends its batch rather than push it. The job stays parked as queued, so
+  // a merge the queue decided before it saw the hold is still applied to it (the notice names no revision the job must match).
+  for (const [k, job] of Object.entries(ctx.jobs)) {
+    const holder = store.get<WorkItem>(job.item)?.holder;
+    if (!live.has(k) || phaseOf(job).at !== "queued" || job.queued === undefined || !holder || holder.actor.bot) continue;
+    const was = job.queued;
+    delete job.queued;
+    ctx.commit("orchestrator.queue_left", `${holder.actor.name} holds ${job.item.id}, so its change on ${job.branch} (${was.slice(0, 7)}) leaves the merge queue: nothing more of it is pushed. Unless the queue merged it already, it goes back to review, which waits until it is let go.`, k);
+  }
+  // Changes that no longer wait (their Item closed, put back, dropped or held by a person) leave the queue, also while a drain checks
+  // them: the engine then ends their batch rather than push it (#299: an Item closed while its change was in a batch went to main after
+  // a reopen).
   const leave = (): Set<string> => {
     const waiting = new Set(Object.entries(ctx.jobs).filter(([k, job]) => live.has(k) && parkedOf(job)?.as === "queued" && job.queued !== undefined).map(([k]) => k));
     queue.reconcile(waiting);
@@ -210,6 +238,16 @@ export async function driveQueue(ctx: Context, items: readonly WorkItem[]): Prom
     runs.delete(queue);
   }
   const waiting = leave();
+  // No drain runs: what the queue decided is applied, then the changes that left it for a hold go back to review. While a drain runs, a
+  // merge it decided may still wait in its outbox; after Stop nothing is applied, so they wait, out of the queue.
+  if (leftForHold(ctx).length > 0 && !mergeQueueStopped(store)) {
+    try {
+      await queue.deliverDecided({ note: (kind, reason, data) => ctx.commit(kind, reason, undefined, data), deliver: (notice) => apply(ctx, notice) });
+      backToReview(ctx);
+    } catch (error) {
+      ctx.say("orchestrator.queue_problem", `What the merge queue decided could not be applied: ${errorText(error)}`, undefined, thrownData(error));
+    }
+  }
 
   if (!mergeQueueOn(store)) return;
   const why = queue.pausedWhy();
@@ -259,6 +297,7 @@ export async function settleQueueBelowLevel4(ctx: Context): Promise<boolean> {
     return false;
   }
   queue.reconcile(new Set());
+  backToReview(ctx);
   return true;
 }
 

@@ -2167,6 +2167,57 @@ test("merging by queue: the level lowered while a drain checks the change: it wa
   assert.ok(!w.runner.requests.slice(3).some((request) => request.role === "implement"), "no implementor is resumed to merge it again");
 });
 
+for (const level of [3, 2] as const) {
+  test(`merging by queue: a change held out of the queue while a drain runs, then the level lowered to ${level} and the hold let go: it goes to ${level === 3 ? "review" : "the implementor"} once the drain ended (#306)`, async () => {
+    let state: ReturnType<ConfigSource["load"]> = { config: config(QUEUE), changed: true };
+    const w = world({ load: () => state }, [item("1")]);
+    const queue = fakeQueue();
+    w.queue = queue;
+    await toHandOver(w);
+    let open: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    let drained = false;
+    queue.drain = async () => {
+      if (drained) return;
+      drained = true;
+      await gate;
+    };
+    const run = (): ReturnType<typeof tick> => tick({ ...w.depsFor(), queueWaitMs: 20 });
+    await run();
+    w.store.put(item("1", { holder: { actor: { id: "a", name: "Ada" } } }), "sync", new Date(w.clock.ms).toISOString());
+    await run();
+    assert.equal(w.job("1")?.queued, undefined);
+    assert.equal(parkedOf(w.job("1"))?.as, "queued");
+    state = { config: config({ ...QUEUE, level }), changed: true };
+    w.store.put(item("1"), "sync", new Date(w.clock.ms).toISOString());
+    await run();
+    assert.equal(parkedOf(w.job("1"))?.as, "queued", "it waits for the drain under way");
+    open();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await run();
+    assert.equal(parkedOf(w.job("1")), undefined);
+    assert.equal(stepAt(w.job("1")!), level === 3 ? "review" : "implement");
+  });
+}
+
+test("merging by queue: a parked notice (CI timed out) for a change that left the queue for a hold sends it to review, not to a person (#306)", async () => {
+  const w = world(config(QUEUE), [item("1")]);
+  const queue = fakeQueue();
+  w.queue = queue;
+  await toHandOver(w);
+  const job = loadJobs(w.store)["fake:work:1"]!;
+  delete job.queued;
+  saveJobs(w.store, { "fake:work:1": job });
+  w.store.put(item("1", { holder: { actor: { id: "a", name: "Ada" } } }), "sync", new Date(w.clock.ms).toISOString());
+  queue.notices.push({ kind: "parked", batch: 3, changes: [ref("1")], message: "The checks were still pending after 30 minutes." });
+  await w.run();
+  assert.equal(parkedOf(w.job("1")), undefined);
+  assert.equal(stepAt(w.job("1")!), "review");
+  assert.deepEqual(w.reasons("orchestrator.escalated"), []);
+});
+
 test("merging by queue: a mark-merged notice for a job that no longer waits in the queue is not applied to it (#238)", async () => {
   const w = world(config(QUEUE), [item("1")]);
   const queue = fakeQueue();
@@ -2653,6 +2704,129 @@ test("merging by queue: an item that is not waiting any more leaves the queue; t
   w.store.put(item("1", { state: "done" }), "sync", new Date(w.clock.ms).toISOString());
   await w.run();
   assert.deepEqual(queue.kept.at(-1), []);
+});
+
+test("merging by queue: a person's claim takes the change out of the queue; once let go, it is reviewed again and queued (#306)", async () => {
+  const w = world(config(QUEUE), [item("1")]);
+  const queue = fakeQueue();
+  w.queue = queue;
+  await toHandOver(w);
+  assert.equal(parkedOf(w.job("1"))?.as, "queued");
+  w.store.put(item("1", { holder: { actor: { id: "a", name: "Ada" } } }), "sync", new Date(w.clock.ms).toISOString());
+  await w.run();
+  // It leaves the queue as a closed Item's change does: the queue ends its batch, and nothing of it is pushed while Ada holds it.
+  assert.deepEqual(queue.kept.at(-1), []);
+  const job = w.job("1");
+  assert.equal(parkedOf(job), undefined);
+  assert.equal(job?.queued, undefined);
+  assert.equal(stepAt(job!), "review");
+  assert.match(w.reasons("orchestrator.queue_left").at(-1) ?? "", /Ada holds 1/);
+  const requests = w.runner.requests.length;
+  await w.run();
+  assert.equal(w.runner.requests.length, requests, "no review while Ada holds it");
+  // Ada lets go without a change: it is reviewed again, then handed to the queue.
+  w.store.put(item("1"), "sync", new Date(w.clock.ms).toISOString());
+  await w.run();
+  assert.equal(w.runner.requests.at(-1)?.role, "review");
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.equal(w.runner.requests.at(-1)?.role, "review");
+  assert.equal(parkedOf(w.job("1"))?.as, "queued");
+  assert.deepEqual(queue.enqueued, ["1 scopesoup/1", "1 scopesoup/1"]);
+});
+
+test("merging by queue: a person's claim, then a hand-back on a new head: the hand-back replaces the job, is reviewed and queued at that head (#306)", async () => {
+  const w = world(config(QUEUE), [item("1")]);
+  const queue = fakeQueue();
+  (queue as unknown as { sha: () => string }).sha = () => w.runner.headSha ?? SHA;
+  w.queue = queue;
+  await toHandOver(w);
+  w.store.put(item("1", { holder: { actor: { id: "a", name: "Ada" } } }), "sync", new Date(w.clock.ms).toISOString());
+  await w.run();
+  assert.equal(stepAt(w.job("1")!), "review");
+  // Ada commits on the branch and hands it back: a revision line with handback, and her hold let go.
+  const next = "5".repeat(40);
+  w.runner.headSha = next;
+  const handback: LogRecord = { at: new Date(w.clock.ms).toISOString(), by: { who: "Ada", agent: false }, kind: "revision", fields: { sha: next, branch: "scopesoup/1", handback: true } };
+  w.store.put(item("1", { log: [handback] }), "sync", new Date(w.clock.ms).toISOString());
+  await w.run();
+  assert.equal(w.reasons("orchestrator.handback").length, 1);
+  assert.equal(w.job("1")?.head, next);
+  w.clock.ms += 60_000;
+  await w.run();
+  assert.equal(w.runner.requests.at(-1)?.role, "review");
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.equal(w.job("1")?.reviewedHead, next);
+  assert.equal(parkedOf(w.job("1"))?.as, "queued");
+  assert.equal(w.job("1")?.queued, next);
+  assert.equal(queue.enqueued.length, 2);
+});
+
+test("merging by queue: a merge the drain decides while a person's claim is read is applied; the Item closes as merged, once (#306)", async () => {
+  const w = world(config(QUEUE), [item("1")]);
+  const queue = fakeQueue();
+  w.queue = queue;
+  await toHandOver(w);
+  // The check runs beside the ticks; once the gate opens, the queue reports a problem, then (a moment later) that it pushed the batch.
+  let open: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  let drained = false;
+  queue.drain = async (sink) => {
+    if (drained) return;
+    drained = true;
+    await gate;
+    await sink.deliver({ kind: "report-problem", message: "a slow fetch" });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await sink.deliver({ kind: "mark-merged", batch: 3, tested: SHA2, members: [{ change: ref("1"), sha: SHA2, head: SHA }] });
+  };
+  const run = (): ReturnType<typeof tick> => tick({ ...w.depsFor(), queueWaitMs: 20 });
+  await run();
+  open();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  // Ada claims it while the drain is under way: the tick applies the problem, and the merge comes after it.
+  w.store.put(item("1", { holder: { actor: { id: "a", name: "Ada" } } }), "sync", new Date(w.clock.ms).toISOString());
+  await run();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  await run();
+  await run();
+  assert.equal(shaOf(w.job("1")), SHA2);
+  assert.deepEqual(w.closes, [`1 ${SHA2} 3`]);
+  assert.deepEqual(w.reasons("orchestrator.queue_notice_stale"), []);
+  // The change left the queue with the claim, but the merge the queue had already decided is not lost.
+  assert.equal(w.reasons("orchestrator.queue_left").length, 1);
+});
+
+test("merging by queue: a claim let go while a drain runs: the change stays out of the queue and goes back to review once the drain ended (#306)", async () => {
+  const w = world(config(QUEUE), [item("1")]);
+  const queue = fakeQueue();
+  w.queue = queue;
+  await toHandOver(w);
+  let open: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  let drained = false;
+  queue.drain = async () => {
+    if (drained) return;
+    drained = true;
+    await gate;
+  };
+  const run = (): ReturnType<typeof tick> => tick({ ...w.depsFor(), queueWaitMs: 20 });
+  await run();
+  w.store.put(item("1", { holder: { actor: { id: "a", name: "Ada" } } }), "sync", new Date(w.clock.ms).toISOString());
+  await run();
+  assert.deepEqual(queue.kept.at(-1), []);
+  assert.equal(parkedOf(w.job("1"))?.as, "queued", "the job waits while the drain runs");
+  // Ada lets go before the drain ends: the change does not slip back into the queue's waiting set.
+  w.store.put(item("1"), "sync", new Date(w.clock.ms).toISOString());
+  await run();
+  assert.deepEqual(queue.kept.at(-1), []);
+  open();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await run();
+  assert.equal(stepAt(w.job("1")!), "review");
+  assert.equal(parkedOf(w.job("1")), undefined);
 });
 
 test("merging by queue: a queue that cannot take the change escalates it, and answering tries again", async () => {

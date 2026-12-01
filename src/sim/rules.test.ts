@@ -54,7 +54,7 @@ function obs(over: Partial<Observation> = {}): Observation {
     seed: 1, step: 1, action: { kind: "sync" }, at: AT, level: 3, slots: 2, switches: { triage: "started", implement: "started", review: "started", mergeQueue: "started" },
     usageReserve: false, overPace: false, kickBlocked: false, waiting: 0, caps: { triage: 2, work: 5 }, retriageShare: 0.05, fair: false, items: [], sessions: [], started: [], liveCount: 0, events: [], lastSeq: 0, answers: [], tick: null, tickError: null,
     git: gitObs(), ledger: ledger(), requests: [], remote: { refusedRewrites: 0, down: false, items: 0, retries: 0 }, lanes: ["blocked", "backlog", "in-progress", "in-review", "queued", "checking", "done"],
-    queued: [], fairTicks: 0, ...over,
+    queued: [], draining: false, fairTicks: 0, ...over,
   };
 }
 
@@ -149,7 +149,11 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("A4", before, obs({ action: tick, started: [started("A-1", "implement")] })) ?? "", /while W was start\(implement, switch\)/);
   });
   it("A5", "parked as queued with nothing in the queue", () => {
-    assert.match(fires("A5", obs({ items: [item("A-1", { kind: "queue" }, { job: job("A-1", { at: { kind: "parked", step: "triage", parked: { as: "queued", reason: "", at: AT } } }) })] })) ?? "", /queue does not have it/);
+    const left = [item("A-1", { kind: "queue" }, { job: job("A-1", { at: { kind: "parked", step: "triage", parked: { as: "queued", reason: "", at: AT } } }) })];
+    assert.match(fires("A5", obs({ action: tick, items: left })) ?? "", /queue does not have it/);
+    // A change that left for a person's hold hands over no revision: its job waits for a tick with no drain under way (#306).
+    assert.equal(fires("A5", obs({ items: left })), null);
+    assert.equal(fires("A5", obs({ action: tick, draining: true, items: left })), null);
   });
   it("A6", "idle with no session while an Item waits only for a slot", () => {
     assert.match(fires("A6", obs({ action: tick, tick: report({ idle: "Nothing to do." }), items: [item("A-1", SLOT)] })) ?? "", /waits only for a slot/);
