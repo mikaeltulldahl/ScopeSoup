@@ -11,7 +11,7 @@ import { describe, test } from "node:test";
 import { fixedConfig } from "../config/loader.ts";
 import type { ProjectConfig } from "../config/types.ts";
 import { validateConfig } from "../config/validate.ts";
-import type { Ref, Session, SessionStatus, UsageSample, WorkItem } from "../model/types.ts";
+import type { LogRecord, Ref, Session, SessionStatus, UsageSample, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { openStore } from "../store/store.ts";
 import type { Store } from "../store/store.ts";
@@ -519,6 +519,31 @@ describe("Items that change the same files", { concurrency: 4 }, () => {
     await w.run();
     assert.equal(stepAt(w.job(first)!), "review");
     assert.equal(w.requests.filter((request) => request.subject.id === other).length, 0);
+  });
+
+  test("two machines whose triaged Items name the same files start one, the one triaged first, read from the logs (#296)", async () => {
+    const triageLine = (machine: string, minutes: number, paths: string[]): LogRecord => ({
+      at: new Date(T0 + minutes * 60_000).toISOString(), by: { who: "scopesoup", machine, agent: true }, kind: "session", fields: { role: "triage", ready: true, paths },
+    });
+    const logs = { "1": [triageLine("laptop-a", 1, ["src/core"])], "2": [triageLine("laptop-b", 2, ["src/core/a.ts"])] };
+    const heldBy = (machine: string) => ({ actor: { id: `scopesoup@${machine}`, name: `Scope Soup on ${machine}`, bot: true }, until: new Date(T0 + 3600_000).toISOString() });
+    // Each machine has its own job waiting at its first implement step and reads the other's Item as held by that machine's agent.
+    const machine = (name: string, mine: "1" | "2", theirs: "1" | "2", other: string): World => {
+      const w = world(config({ level: 3, machineName: name }), [item(mine, { log: logs[mine] }), item(theirs, { log: logs[theirs], holder: heldBy(other) })]);
+      const jobs = loadJobs(w.store);
+      jobs[refKey(ref(mine))] = waitingJob(mine, logs[mine][0]!.fields.paths as string[]);
+      w.store.tx(() => saveJobs(w.store, jobs));
+      return w;
+    };
+    const a = machine("laptop-a", "1", "2", "laptop-b");
+    const b = machine("laptop-b", "2", "1", "laptop-a");
+    await a.run();
+    await b.run();
+    // Item 1 was triaged first: laptop-a starts it, and laptop-b's Item 2 waits for it rather than both waiting or both starting.
+    assert.deepEqual(a.requests.map((request) => `${request.role} ${request.subject.id}`), ["implement 1"]);
+    assert.deepEqual(b.requests, []);
+    assert.deepEqual(loadSnapshot(b.store, new Date(T0).toISOString()).sameFiles, [{ subject: ref("2"), waitsFor: [ref("1")] }]);
+    assert.equal(loadSnapshot(a.store, new Date(T0).toISOString()).sameFiles, undefined);
   });
 
   test("an Item in review holds back one whose paths overlap", async () => {

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Ref } from "../model/types.ts";
+import type { LogRecord, Ref } from "../model/types.ts";
 import { conflictQuestion, GO_ON_WITH_BOTH } from "./answerReuse.ts";
-import { mayConflictWith, pathsOverlap, sameFilesAs, sameFilesWords } from "./sameFiles.ts";
+import { holdsBack, mayConflictWith, namedInLog, pathsOverlap, sameFilesAs, sameFilesWords, triageTime } from "./sameFiles.ts";
 
 const ref = (id: string): Ref => ({ host: "fake", kind: "work", id });
 
@@ -38,4 +38,43 @@ test("an Item may conflict with a busy Item a conflictsWith link names, either w
   assert.deepEqual(mayConflictWith(candidate, busy, answers), [ref("5")]);
   assert.equal(sameFilesWords([], [ref("5")]), "waits for #5, which may conflict with it");
   assert.equal(sameFilesWords([ref("A-5")], [ref("6"), ref("7")]), "waits for A-5, which changes the same files, and #6 and #7, which may conflict with it");
+});
+
+const line = (at: string, kind: string, fields: Record<string, unknown>): LogRecord => ({ at, by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind, fields });
+
+test("an Item held elsewhere is named by its newest triage line in the log; begun work holds back every candidate (#296)", () => {
+  const old = line("2026-11-29T09:00:00.000Z", "session", { role: "triage", ready: true, paths: ["src/old.ts"] });
+  const triage = line("2026-11-29T10:00:00.000Z", "session", { role: "triage", ready: true, paths: ["src/a.ts", " "], links: ["conflictsWith github:work:7: both rename it", "blockedBy #3", "nonsense"] });
+  const failed = line("2026-11-29T10:05:00.000Z", "session", { role: "triage", outcome: "failed" });
+  assert.equal(namedInLog(ref("1"), [failed]), null, "no finished triage");
+  assert.equal(triageTime([old, triage, failed]), triage.at);
+  assert.deepEqual(namedInLog(ref("1"), [old, triage, failed]), {
+    item: ref("1"), paths: ["src/a.ts"], links: [{ type: "conflictsWith", item: "github:work:7" }, { type: "blockedBy", item: "#3" }], triagedAt: triage.at,
+  });
+  const begun = namedInLog(ref("1"), [triage, line("2026-11-29T11:00:00.000Z", "session", { role: "implement", outcome: "succeeded" })])!;
+  assert.equal(begun.triagedAt, undefined);
+  // A failed session is not begun work: that machine's job may still wait at its first implement step.
+  assert.equal(namedInLog(ref("1"), [triage, line("2026-11-29T11:00:00.000Z", "session", { role: "implement", outcome: "failed" })])!.triagedAt, triage.at);
+  assert.ok(holdsBack(begun, ref("2"), "2026-11-29T09:00:00.000Z"));
+  // Not begun: only a candidate triaged later waits; the same instant goes by ref key, an unknown time waits.
+  const held = namedInLog(ref("1"), [triage])!;
+  assert.ok(holdsBack(held, ref("2"), "2026-11-29T10:30:00.000Z"));
+  assert.ok(!holdsBack(held, ref("2"), "2026-11-29T09:30:00.000Z"));
+  assert.ok(holdsBack(held, ref("2"), triage.at));
+  assert.ok(!holdsBack({ ...held, item: ref("3") }, ref("2"), triage.at));
+  assert.ok(holdsBack(held, ref("2"), undefined));
+});
+
+test("a triage time that is not a time sorts after every time, so the order is the same from both machines (#296)", () => {
+  const good = "2026-11-29T10:00:00.000Z";
+  const bad = "not a time";
+  const held = (id: string, at: string) => ({ item: ref(id), paths: ["src/a.ts"], triagedAt: at });
+  // Item 1 triaged at a good time, item 2 at a bad one: 1 goes first. Seen from 2's machine, 1 holds 2 back; from 1's, 2 does not hold 1.
+  assert.ok(holdsBack(held("1", good), ref("2"), bad));
+  assert.ok(!holdsBack(held("2", bad), ref("1"), good));
+  // Both bad: by ref key, one way only.
+  assert.ok(holdsBack(held("1", bad), ref("2"), bad));
+  assert.ok(!holdsBack(held("2", bad), ref("1"), bad));
+  // A candidate whose own time is not known is held back by a good time, as a bad one is.
+  assert.ok(holdsBack(held("1", good), ref("2"), undefined));
 });

@@ -78,3 +78,17 @@ it("seed 240: a To do drop whose push fails keeps the job until the work is push
 it("seed 6: every machine reads the same blockers, from the Item's log (#298)", async () => {
   await holds150([6], ["M14"]);
 });
+
+// The same-files wait counts the Items another machine's agent holds (#296). The checker took an implement step retried after a failed
+// attempt for a first one, which waits for the same files; the product does not. With 150 steps A1 failed on seed 14 (and wide seed 356).
+it("seed 14: an implement step retried after a failed attempt waits for no same files, here or elsewhere (#296)", async () => {
+  await holds150([14], ["A1"]);
+});
+
+// A job rebuilt from the log took the newest open question's line by its time alone: a not-ready park answered in the same second as a
+// park of two questions was read for it, so one question waited here while two were open (#296). A3 failed on seed 11 (long settings).
+it("seed 11 (long settings): a job rebuilt from the log waits on the park its open questions belong to (#296)", async () => {
+  const result = await playMulti(11, { ...multiOptionsFor(11, true, 400) });
+  const failed = result.failures.filter((failure) => failure.rule === "A3");
+  assert.deepEqual(failed.map((failure) => failure.message), [], result.reports.get("A3"));
+});

@@ -17,7 +17,7 @@ import { labelsPromptText } from "../model/labels.ts";
 import { refKey } from "../model/types.ts";
 import { providerFor } from "./providers/index.ts";
 import { loadVotes, withVotes } from "../store/votes.ts";
-import { BACKLOG_REASON, busyItems, compareItems, foreignChanges, readyItems, sameFilesWait } from "./candidates.ts";
+import { BACKLOG_REASON, busyElsewhere, busyItems, compareItems, foreignChanges, readyItems, sameFilesWait } from "./candidates.ts";
 import { sameFilesWords } from "../core/sameFiles.ts";
 import { earlierText } from "../core/earlier.ts";
 import { inertTags, LINKED_TYPES, linkedText } from "../core/linked.ts";
@@ -1399,8 +1399,10 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     if (entry.job && step === "implement") {
       // Busy Items (in progress, in review, or a change not yet on main), with the paths and links their triage named: an Item whose
       // named paths overlap, or that is linked to one with `conflictsWith`, waits (core/sameFiles.ts). Read from the jobs as they are
-      // now: one started earlier in this tick is busy, one dropped for another machine earlier in it is not (#293).
-      const wait = sameFilesWait(entry.job, busyItems(jobs), allAnswers);
+      // now: one started earlier in this tick is busy, one dropped for another machine earlier in it is not (#293). So are the Items another
+      // machine's agent holds, read from their logs (#296).
+      const busy = [...busyItems(jobs), ...busyElsewhere(items, jobs, at, deps.actions.claimant)];
+      const wait = sameFilesWait(entry.job, busy, allAnswers, entry.item.log);
       if (wait) {
         reasons.push(`${entry.item.ref.id} ${sameFilesWords(wait.waitsFor, wait.mayConflict)}`);
         continue;

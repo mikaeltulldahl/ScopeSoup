@@ -1,11 +1,11 @@
 // Which work items are ready to start, and in what order. Pure.
 
-import type { Change, RecordedAnswer, Ref, WorkItem } from "../model/types.ts";
+import type { Change, LogRecord, RecordedAnswer, Ref, WorkItem } from "../model/types.ts";
 import { holdStands } from "../model/people.ts";
 import { refKey } from "../model/types.ts";
 import type { Job, Jobs } from "./jobs.ts";
 import type { NamedFiles } from "../core/sameFiles.ts";
-import { mayConflictWith, sameFilesAs } from "../core/sameFiles.ts";
+import { holdsBack, mayConflictWith, namedInLog, sameFilesAs, triageTime } from "../core/sameFiles.ts";
 import { awaitsImplement } from "./recheck.ts";
 import type { Phase } from "../core/phase.ts";
 import { sessionOf } from "../core/phase.ts";
@@ -105,6 +105,21 @@ export function busyItems(jobs: Jobs): NamedFiles[] {
   });
 }
 
+/**
+ * The Items another machine's agent holds a live claim on (#296), with the paths and links their newest triage named in the log
+ * (`namedInLog`): an agent's claim that stands, on an open Item with no job here, and not this machine's own (`self`, the claimant).
+ * Their work is that machine's, so it is read from the store's Items, not this machine's jobs.
+ */
+export function busyElsewhere(items: readonly WorkItem[], jobs: Jobs, now: string, self?: string): NamedFiles[] {
+  const at = Date.parse(now);
+  return items.flatMap((item) => {
+    const holder = item.holder;
+    if (item.state === "done" || item.state === "abandoned" || jobs[refKey(item.ref)] || !holder?.actor.bot || holder.actor.id === self || !holdStands(holder, at)) return [];
+    const named = namedInLog(item.ref, item.log ?? []);
+    return named ? [named] : [];
+  });
+}
+
 function isBusy(job: Job, phase: Phase): boolean {
   switch (phase.at) {
     case "merged":
@@ -135,11 +150,14 @@ export interface SameFilesWait {
 
 /**
  * The busy Items a job waits for before its first implement step (`busyItems`): those whose named paths overlap its own, and those
- * linked to it with `conflictsWith` by either triage, unless a person said to go on with both. Null for a job that is not about to
- * start implementing, or that waits for none.
+ * linked to it with `conflictsWith` by either triage, unless a person said to go on with both. An Item held elsewhere (`busyElsewhere`)
+ * whose work has not begun counts only when it was triaged before this one, by the triage lines in the logs (`holdsBack`; `log` is
+ * this job's Item's). Null for a job that is not about to start implementing, or that waits for none.
  */
-export function sameFilesWait(job: Job, busy: readonly NamedFiles[], answers: readonly RecordedAnswer[]): SameFilesWait | null {
+export function sameFilesWait(job: Job, all: readonly NamedFiles[], answers: readonly RecordedAnswer[], log: readonly LogRecord[] = []): SameFilesWait | null {
   if (sessionOf(phaseOf(job)) !== undefined || !awaitsImplement(job)) return null;
+  const triagedAt = triageTime(log);
+  const busy = all.filter((each) => holdsBack(each, job.item, triagedAt));
   const self: NamedFiles = { item: job.item, paths: (job.triage?.paths ?? []).filter((path) => path.trim()), ...(job.triage?.links ? { links: job.triage.links } : {}) };
   const waitsFor = sameFilesAs(self, busy);
   const mayConflict = mayConflictWith(self, busy, answers).filter((ref) => !waitsFor.some((each) => refKey(each) === refKey(ref)));
