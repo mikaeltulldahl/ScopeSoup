@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clampStep, firstOpen, keyStep, nextOpen, step, stepTitle } from "../web/src/stepper.ts";
+import { clampStep, firstOpen, keyStep, nextOpen, step, stepsOnLeave, stepsOnPick, stepTitle } from "../web/src/stepper.ts";
 
 test("the arrows step back and on and stop at the ends; a shorter list keeps the index inside it", () => {
   assert.equal(step(0, 4, 1), 1);
@@ -48,4 +48,14 @@ test("once one is answered the next not answered shows: on after it, then back b
   assert.equal(nextOpen([false, false, false], 0), 1);
   assert.equal(nextOpen([true, true, false], 2), null);
   assert.equal(nextOpen([false], 0), null);
+});
+
+test("a pick steps on only for a single-choice question not answered before; leaving Other needs words", () => {
+  assert.equal(stepsOnPick(false, false), true);
+  assert.equal(stepsOnPick(false, true), false);
+  assert.equal(stepsOnPick(true, false), false);
+  assert.equal(stepsOnLeave(false, false, "my words"), true);
+  assert.equal(stepsOnLeave(false, false, "  "), false);
+  assert.equal(stepsOnLeave(false, true, "words"), false);
+  assert.equal(stepsOnLeave(true, false, "words"), false);
 });
