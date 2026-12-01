@@ -153,7 +153,7 @@ export interface AgentRunner {
   commitsTouching?(branch: string, since: string, until: string, paths: readonly string[], max: number): Promise<{ commits: { sha: string; subject: string }[]; count: number } | null>;
 }
 
-/** Writes outside Scope Soup's own store. The caller decides what they do; `dryActions` does nothing. */
+/** Writes outside Scope Soup's own store. The caller decides what they do; `readOnlyActions` writes nothing. */
 export interface Actions {
   /**
    * Marks the item as held by Scope Soup until `until`, and says whether this machine holds it after that.
@@ -273,7 +273,8 @@ export type ClaimResult = { won: true } | { won: false; why: string };
 /** How long a claim Scope Soup writes lasts; it is renewed once less than half is left. Fixed: there is no setting. */
 export const CLAIM_EXPIRY_MINUTES = 120;
 
-export const dryActions: Actions = {
+/** For a read-only host: nothing is written, and finished work stays on its local branch (the board says so). */
+export const readOnlyActions: Actions = {
   async claim() {
     return { won: true };
   },

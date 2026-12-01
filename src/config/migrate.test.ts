@@ -27,15 +27,14 @@ after(() => dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true, ma
 
 /**
  * The fixtures are whole files, as earlier releases wrote them. The private file of today is the part of them that is not a
- * project setting (dryRun and the older string mergeQueue become the level, a project setting too); the project's part goes into a
- * shared file, read here from a plain file instead of git.
+ * project setting; the project's part goes into a shared file, read here from a plain file instead of git.
  */
 type Obj = Record<string, unknown>;
 function ownPart(raw: Obj): Obj {
   const own: Obj = {};
   for (const [key, value] of Object.entries(raw)) {
     // Format 0's `review` (a checklist) was this file's and is dropped by the migration; today's `review` is shared.
-    if ((SHARED_KEYS.includes(key) && key !== "settings" && key !== "review") || key === "dryRun" || key === "mergeQueue") continue;
+    if ((SHARED_KEYS.includes(key) && key !== "settings" && key !== "review") || key === "mergeQueue") continue;
     if (key === "settings") own.settings = Object.fromEntries(Object.entries(value as Obj).filter(([name]) => !SHARED_SETTINGS.includes(name)));
     else own[key] = value;
   }
@@ -103,7 +102,7 @@ describe("the config format", { concurrency: 4 }, () => {
       /^settings\.modelStrength was dropped: the setting was removed/m,
       /^settings\.parallelSessions was merged into settings\.maxParallelSessions, which caps every session; the smaller value, 1, is kept\.$/m,
     ]) assert.match(said, line);
-    // DryRun, the older mergeQueue, roles and host were project settings: they are not in the private file to migrate.
+    // The older mergeQueue, roles and host were project settings: they are not in the private file to migrate.
     assert.match(said, /^settings\.budgetReserve was replaced by settings\.reserveFiveHour and settings\.reserveSevenDay[^\n]*each now keeps 35 %\.$/m);
     assert.match(said, /^settings\.reserveFiveHour was replaced by settings\.budgetFiveHour: [^\n]*keeping 35 % is a budget of 65 %\.$/m);
     assert.match(said, /^settings\.reserveSevenDay was replaced by settings\.budgetSevenDay: /m);
@@ -223,9 +222,9 @@ describe("the config format", { concurrency: 4 }, () => {
       if (!bad.ok) assert.match(bad.errors[0] ?? "", /^version must be a whole number/);
     }
     // Keys format 4 no longer has are errors in a format-4 file: the migration is where they are known.
-    const stale = validateConfig({ ...current, dryRun: true, rules: {} }, FIXTURES);
+    const stale = validateConfig({ ...current, inviteLabel: "scopesoup", rules: {} }, FIXTURES);
     assert.equal(stale.ok, false);
-    if (!stale.ok) assert.match(stale.errors.join("\n"), /unknown key "dryRun"[\s\S]*unknown key "rules"/);
+    if (!stale.ok) assert.match(stale.errors.join("\n"), /unknown key "inviteLabel"[\s\S]*unknown key "rules"/);
   });
 
   test("format 1 to 2: the one reserve position becomes a reserve per window; a window's own reserve is kept (and format 3 makes them budgets)", () => {
