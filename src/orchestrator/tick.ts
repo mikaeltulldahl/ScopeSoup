@@ -135,7 +135,7 @@ function recordConfigChanges(ctx: Context, config: ProjectConfig): void {
         ctx.commit("orchestrator.setting_changed", `Setting "${name}" changed from ${was} to ${setting.value}${setting.reason ? `: ${setting.reason}` : ""}`, undefined, { setting: name, value: setting.value });
       }
     }
-    // A snapshot from before levels has dryRun instead: the first tick after the upgrade writes no change for it.
+    // The first snapshot has no level before it: no change is written for it.
     if (old.level !== undefined && old.level !== snapshot.level) {
       ctx.commit("orchestrator.level_changed", `The level changed from ${levelName(old.level)} to ${levelName(snapshot.level)}.`, undefined, { from: old.level, to: snapshot.level });
     }

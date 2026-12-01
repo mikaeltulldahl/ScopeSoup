@@ -324,7 +324,7 @@ test("without the server: list --search finds by title and text, show prints the
   assert.equal(await c.run("show"), 2);
 });
 
-test("import github: misuse, a dry run that writes nothing, then the import, and a second run that adds nothing", async () => {
+test("import github: misuse, a preview that writes nothing, then the import, and a second run that adds nothing", async () => {
   const { dir } = project();
   const fake = fakeIssues("harbour/tides", [1, 2]);
   fake.issues.get("2")!.body = "After #1.";
@@ -343,8 +343,8 @@ test("import github: misuse, a dry run that writes nothing, then the import, and
   const meta = () => { try { return git(dir, "rev-parse", "--verify", "--quiet", "refs/scopesoup/meta"); } catch { return ""; } };
   // The meta ref holds the project's shared settings already; "nothing written" is that commit still.
   const settings = meta();
-  assert.equal(await c.run("import", "github", "--repo", "harbour/tides", "--dry-run"), 0, c.err.join("\n"));
-  assert.equal(c.out.at(-1), "Dry run: 2 of 2 issues from harbour/tides would be imported. Nothing was written.");
+  assert.equal(await c.run("import", "github", "--repo", "harbour/tides", "--preview"), 0, c.err.join("\n"));
+  assert.equal(c.out.at(-1), "Preview: 2 of 2 issues from harbour/tides would be imported. Nothing was written.");
   assert.match(c.out.at(-3)!, /^#1 +would be +A-1 +todo +Tide table 1$/);
   assert.equal(meta(), settings);
 
@@ -384,8 +384,8 @@ test("import github --on-github: refused without a yes, asked in a terminal, don
   assert.equal(fake.calls.length, 0);
   assert.equal(meta(), settings);
 
-  // A dry run says what would be done on GitHub and writes nowhere.
-  assert.equal(await c.run("import", "github", "--repo", "harbour/tides", "--on-github", "close", "--dry-run"), 0, c.err.join("\n"));
+  // A preview says what would be done on GitHub and writes nowhere.
+  assert.equal(await c.run("import", "github", "--repo", "harbour/tides", "--on-github", "close", "--preview"), 0, c.err.join("\n"));
   assert.match(c.out.at(-1)!, /would be labelled moved-to-scopesoup, given a comment naming its Item and closed as not planned: #1 \(A-1\), #2 \(A-2\)\. Nothing was written to GitHub\./);
   assert.deepEqual(writes(), []);
   assert.equal(meta(), settings);

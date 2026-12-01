@@ -1243,6 +1243,9 @@ function waitingForUnit(id: string, resources: BoardView["resources"]): { name: 
   );
 }
 
+/** This Item's part in a merge queue batch, as the check's outcome. */
+const CHECKED: Record<ItemPage["batches"][number]["memberState"], string> = { waiting: "Waits for its check", testing: "Being checked", merged: "Check passed", culprit: "Check failed", requeued: "The batch failed on another change" };
+
 /** A section with nothing in it yet: its heading and one line ("Change: none yet"). */
 function EmptyPanel({ title, text, id }: { title: string; text: string; id?: string }) {
   return (
@@ -1566,23 +1569,25 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
 
       <Diff itemKey={item.key} version={`${item.updatedAt}:${page.changes.map((change) => change.sha).join(",")}`} />
 
-      {page.batches.length > 0 && (
+      {/* The merge queue's batches are the project's check; a host's CI runs, when it has any, are below. */}
+      {page.batches.length > 0 ? (
         <section class="panel">
-          <h3>Batch</h3>
-          {page.batches.map(({ batch, position }) => (
+          <h3>Check</h3>
+          {page.batches.map(({ batch, memberState, position }) => (
             <div key={batch.key}>
-              <p class="muted">
-                Number {position} of {batch.members.length} in {batch.name}.
+              <p class="muted num">
+                {/* The member's sha is its commit in the batch's chain once that is built, before that its own head. */}
+                {CHECKED[memberState]} in {batch.name}, number {position} of {batch.members.length}: its commit {(batch.members[position - 1]?.sha ?? "").slice(0, 9)}.
               </p>
               <BatchBox batch={batch} />
             </div>
           ))}
         </section>
+      ) : (
+        page.runs.length === 0 && <EmptyPanel title="Check" text="not checked yet" />
       )}
 
-      {page.runs.length === 0 ? (
-        <EmptyPanel title="Runs" text="no CI run yet" />
-      ) : (
+      {page.runs.length > 0 && (
         <section class="panel">
           <h3>Runs</h3>
           <ul class="rows">

@@ -452,10 +452,10 @@ export function metaPartOf(file: string): Partial<MetaPart> {
 /**
  * Connects the project to another host: `host` in the shared settings (one meta commit, as any project setting), and in this
  * machine's file `jira.email` for Jira Cloud; the other hosts' parts of this machine stay. `join` sets this machine up for the
- * host the project has and leaves the shared settings alone. Checked as a whole first; `dryRun` stops there and writes nothing.
+ * host the project has and leaves the shared settings alone. Checked as a whole first; `checkOnly` stops there and writes nothing.
  * Items are moved by the caller (`src/items/moveToHost.ts`).
  */
-export async function connectHost(file: string, connection: HostConnection, options: EditOptions & { dryRun?: boolean; join?: boolean } = {}): Promise<EditResult> {
+export async function connectHost(file: string, connection: HostConnection, options: EditOptions & { checkOnly?: boolean; join?: boolean } = {}): Promise<EditResult> {
   if (!isObj(connection.host) || FORBIDDEN.some((key) => Object.hasOwn(connection.host, key))) return { ok: false, status: 400, errors: ["host must be an object."] };
   const read = readFiles(file, options);
   if (!read.ok) return { ok: false, status: 500, errors: read.errors };
@@ -473,7 +473,7 @@ export async function connectHost(file: string, connection: HostConnection, opti
   const nextShared = options.join ? files.shared.raw : withHost(files.shared.raw);
   const result = validateFiles(nextOwn, nextShared, dirname(files.path));
   if (!result.ok) return { ok: false, status: 400, errors: result.errors };
-  if (options.dryRun) return { ok: true, config: result.config, raw: nextOwn, changed: false };
+  if (options.checkOnly) return { ok: true, config: result.config, raw: nextOwn, changed: false };
   let saved: SharedSaved | undefined;
   if (JSON.stringify(nextShared) !== JSON.stringify(files.shared.raw)) {
     const done = await saveShared(files, nextOwn, result.config.multiplayer, ["host"], withHost, options);

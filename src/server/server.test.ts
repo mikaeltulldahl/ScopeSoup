@@ -145,6 +145,22 @@ test("GET /api/health names the project the server serves, without paths", async
   }
 });
 
+test("a read-only host's reason, given at start, is on the board's status line; without one there is none", async () => {
+  const own = openStore(":memory:");
+  const said = "Read-only host: nothing is written to it, and finished work stays on its local branch.";
+  for (const readOnly of [said, undefined]) {
+    const server = createServer({ store: own, port: 0, ...(readOnly ? { readOnly } : {}) });
+    const where = await server.start();
+    try {
+      const board = (await (await fetch(`${where.url}/api/board`)).json()) as BoardView;
+      assert.equal(board.status.alerts.includes(said), readOnly !== undefined);
+    } finally {
+      await server.stop();
+    }
+  }
+  own.close();
+});
+
 test("GET /api/usage attributes readings to sessions, reads tokens from streams, and refuses a bad span", async () => {
   const own = openStore(":memory:");
   const streams = mkdtempSync(join(tmpdir(), "scopesoup-usage-"));
