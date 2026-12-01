@@ -1505,7 +1505,7 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     delete ctx.jobs[key];
     // A triage again on work that was built (a recheck) keeps its branch: commits on it are not Scope Soup's to throw away. A push that
     // failed keeps it too: it is owed.
-    const kept = failed ? `its work could not be pushed (${failed.text}); the push is owed` : await keptBranch(ctx, job);
+    const kept = failed ? `its work could not be pushed (${failed.text}); the push is owed` : await keptBranch(ctx, job, now);
     ctx.commit("orchestrator.result_dropped", `${job.item.id} ${now ? `was ${now.duplicateOf ? `closed as a duplicate of ${now.duplicateOf.id}` : now.state}` : "left the store"} while its triage ran: the triage's result is dropped, nothing of it is written on ${job.item.id} or on other Items, and its job is closed.${kept ? ` Its branch ${job.branch} is kept: ${kept}.` : ""}`, key, { step: stepAt(job) });
     await ctx.act("remove the worktree", key, () => ctx.deps.runner.releaseWorkspace(job.workspace));
     if (!kept) await ctx.act("delete the branch", key, () => ctx.deps.runner.deleteBranch(job.branch));
@@ -2267,8 +2267,13 @@ function settledWords(settled: SettledRewrite): string {
 
 const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
 
-/** Why a job's branch is not deleted when its job closes, or null: it has a built revision (`head`), or commits ahead of main. */
-export async function keptBranch(ctx: Context, job: Job): Promise<string | null> {
+/**
+ * Why a job's branch is not deleted when its job closes, or null: it has a built revision (`head`), or commits ahead of main. Not when a
+ * person closed the Item as a duplicate (`item.duplicateOf`): its work goes, as the closed-branch sweep throws an abandoned Item's away
+ * (`clearClosedBranches`), so the two agree (#337).
+ */
+export async function keptBranch(ctx: Context, job: Job, item: WorkItem | null): Promise<string | null> {
+  if (item?.state === "abandoned" && item.duplicateOf) return null;
   if (job.head) return `it holds a built revision (${job.head.slice(0, 7)})`;
   const count = ctx.deps.runner.commitsAhead;
   if (!count) return null;

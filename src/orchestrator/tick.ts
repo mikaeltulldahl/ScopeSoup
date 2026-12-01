@@ -1084,7 +1084,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       // The worktree goes first (what it had uncommitted is kept in its patch), so the branch it had checked out may be judged or deleted.
       await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
       if (failed) owePush(ctx, job, failed.text, `${job.item.id} is ${item?.state ?? "gone from the store"}, and its work on ${job.branch} could not be pushed`);
-      const judged = failed ? { kept: `its work could not be pushed (${failed.text}); the push is tried again every 30 minutes` } : keepsBranch ? { kept: await keptBranch(ctx, job) } : doneByHand ? await keptDone(ctx, job) : { kept: null };
+      const judged = failed ? { kept: `its work could not be pushed (${failed.text}); the push is tried again every 30 minutes` } : keepsBranch ? { kept: await keptBranch(ctx, job, item ?? null) } : doneByHand ? await keptDone(ctx, job) : { kept: null };
       const kept = judged.kept;
       const why = `${item ? `The item is ${item.state}; its job is closed.` : "The item is no longer in the store; its job is closed."}${kept ? ` Its branch ${job.branch} is kept: ${kept}.` : ""}`;
       ctx.commit(finished ? "orchestrator.finished" : "orchestrator.job_closed", why, key);

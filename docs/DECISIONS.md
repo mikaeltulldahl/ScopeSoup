@@ -599,6 +599,12 @@ Owner decisions of 2026-11-21 from epic GF-283, written down here with the docs 
 |---|---|---|
 | 155 | A job counts other machines' lines in its Item's log; the claim read-back uses the count and the blockers (#337 step 2; `Job.epoch`, `recover.ts` `othersLines`, `cycle.ts` `othersWentOn`, `outOfDate`, `tick.ts`) | `epoch` is how many `session` and `blocked` lines other machines' Scope Soup had written in the Item's log when the job took the Item on. A count, not a time: lines are only added, so it grows exactly when another machine writes one, whatever the clocks. This machine's own lines never count, read back or not. A job is out of date once the count grew. The claim read-back before a start checks that and open blockers; a refused new Item gives back its claim and workspace (multiplayer seed 611). Implementor's choice; a person may overturn it. |
 
+## Made on 2026-12-02: a person's close as a duplicate throws the branch away (#337)
+
+| # | Topic | Decision |
+|---|---|---|
+| 156 | A person's close as a duplicate deletes the Item's branch, on the job's machine as on the others (#337; `src/orchestrator/cycle.ts` `keptBranch`) | The owner's decision. A job's close kept a triage-stage branch with commits ahead of main, while the closed-branch sweep on another machine deleted any abandoned Item's branch, so the two disagreed (multiplayer seed 32, long settings: I4). Now a job's close deletes the branch too when a person closed the Item as a duplicate (the Item's `duplicateOf`), and the simulator counts a person's duplicate answer as a person's close. Other closes are unchanged. |
+
 ## Facts established by research (not decisions)
 
 - A program can read the subscription's usage: `claude -p --output-format stream-json` emits a `rate_limit_event` carrying the 5-hour and weekly windows with utilisation and reset time. Tested once, on CLI 2.1.327. See `docs/research/usage-and-headless.md`.

@@ -1312,8 +1312,11 @@ export const RULES: Rule[] = [
       const lost = o.git.deleted.slice(prev?.git.deleted.length ?? 0).find((d) => d.unmerged && d.madeBy?.scopesoup);
       if (!lost) return null;
       const i = o.items.find((each) => each.key === lost.madeBy?.item);
-      // A person closed the Item: its work is theirs to throw away.
+      // A person closed the Item: its work is theirs to throw away. Answering a duplicate question with "Close <it> as a duplicate", on any
+      // machine's board, is a person's close too (#337).
       if (i && o.ledger.closesAsked.has(i.key)) return null;
+      const closedAsDuplicate = (text: string): boolean => i !== undefined && new RegExp(`^Close ${i.id} as a duplicate of `).test(text);
+      if (i && [...o.ledger.answers, ...(o.answersElsewhere ?? [])].some((answer) => closedAsDuplicate(answer.text))) return null;
       return `${lost.ref} was deleted with work on it that is not on main`;
     },
   },

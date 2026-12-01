@@ -1569,6 +1569,20 @@ test("a handed-over item gone from the store finishes too, and its built branch 
   assert.equal(w.events("orchestrator.finished").length, 1);
 });
 
+// A triage-stage job keeps its branch with commits ahead of main when its Item is closed, but a person's close as a duplicate throws the
+// work away, as the closed-branch sweep does for an abandoned Item: the two agree (#337, multiplayer seed 32 with the long settings).
+test("a job closed at triage keeps a branch with commits ahead of main, unless a person closed the Item as a duplicate (#337)", async () => {
+  for (const duplicate of [false, true]) {
+    const w = world(config(), [item("1"), item("2")]);
+    w.runner.commitsAhead = async () => 1;
+    saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, head: undefined, at: atStep("triage") }) });
+    w.store.put(item("1", { state: "abandoned", ...(duplicate ? { duplicateOf: ref("2") } : {}) }), "sync", new Date(w.clock.ms).toISOString());
+    await w.run();
+    assert.equal(w.job("1"), undefined);
+    assert.deepEqual(w.runner.deleted, duplicate ? ["scopesoup/1"] : [], duplicate ? "a duplicate" : "abandoned");
+  }
+});
+
 test("a branch that cannot be deleted is logged and never keeps the job", async () => {
   const w = await handedOver();
   w.runner.deleteBranch = async () => {

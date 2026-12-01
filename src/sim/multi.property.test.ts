@@ -106,3 +106,12 @@ it("seed 664: a park answered in the log goes on once its work is pushed, whatev
 it("seed 611: a start whose claim read-back finds another machine's newer session or blocked line does not start (#337)", async () => {
   await holds150([611], ["G1", "A1"]);
 });
+
+// Laptop-b closed A-2 as a duplicate on a person's answer; laptop-a, with no job for it, cleared its copy of the branch as any abandoned
+// Item's. A person's duplicate answer is a person's close, whose work goes on every machine, the job's close too (#337). I4 failed on
+// seed 32 with the long settings.
+it("seed 32 (long settings): a person's close as a duplicate throws the Item's branch away on every machine (#337)", async () => {
+  const result = await playMulti(32, { ...multiOptionsFor(32, true, 400) });
+  const failed = result.failures.filter((failure) => failure.rule === "I4");
+  assert.deepEqual(failed.map((failure) => failure.message), [], result.reports.get("I4"));
+});
