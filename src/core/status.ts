@@ -47,6 +47,7 @@ export function buildStatusLine(index: Index, queue: QueueView, now: Date): Stat
     bisecting: queue.batches.filter((batch) => batch.status === "bisecting").length,
   };
   const alerts: string[] = [];
+  if (snapshot.readOnly) alerts.push(snapshot.readOnly);
   const load = forecastLoad(index);
   const work = counts.waiting + counts.forming + counts.testing + counts.bisecting;
   if (list.length > 0 && online === 0 && work > 0) alerts.push("No runner is online and work is waiting for one.");

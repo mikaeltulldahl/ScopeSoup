@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clampStep, firstOpen, keyStep, step, stepTitle } from "../web/src/stepper.ts";
+import { clampStep, firstOpen, keyStep, nextOpen, step, stepTitle } from "../web/src/stepper.ts";
 
 test("the arrows step back and on and stop at the ends; a shorter list keeps the index inside it", () => {
   assert.equal(step(0, 4, 1), 1);
@@ -38,4 +38,14 @@ test("the counter names the position, and only the noun when there is one", () =
   assert.equal(stepTitle("Question", 1, 4), "Question 2 of 4");
   assert.equal(stepTitle("Decision", 0, 1), "Decision");
   assert.equal(stepTitle("Question", 9, 3), "Question 3 of 3");
+});
+
+test("once one is answered the next not answered shows: on after it, then back before it, none when all are", () => {
+  assert.equal(nextOpen([true, false, false], 0), 1);
+  assert.equal(nextOpen([true, true, false], 1), 2);
+  assert.equal(nextOpen([false, true, true], 2), 0);
+  // The one just answered is skipped whatever the list says of it yet (the pick is saved before the page shows it).
+  assert.equal(nextOpen([false, false, false], 0), 1);
+  assert.equal(nextOpen([true, true, false], 2), null);
+  assert.equal(nextOpen([false], 0), null);
 });

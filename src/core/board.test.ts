@@ -146,6 +146,10 @@ test("the status line: runners and since when, usage windows, queue, pause, sync
   assert.equal(away.status.runners.list[0]?.words, "away for 2 h");
   assert.equal(away.status.paused, true);
   assert.deepEqual(away.status.alerts, ["No runner is online and work is waiting for one.", "The last sync failed: host unreachable"]);
+
+  // A read-only host: the status line says plainly that nothing is written.
+  const readOnly = buildBoard({ ...sample(), readOnly: "Read-only host: nothing is written to it, and finished work stays on its local branch." }, now);
+  assert.deepEqual(readOnly.status.alerts, ["Read-only host: nothing is written to it, and finished work stays on its local branch."]);
 });
 
 test("the status line carries the orchestrator's idle reason, and none when it is absent", () => {
@@ -183,6 +187,18 @@ test("the item page: text, decision, changes with verdicts and diff link, runs, 
   assert.deepEqual(tested.batches.map((each) => [each.batch.name, each.memberState, each.position]), [["batch 5", "testing", 2]]);
   assert.deepEqual(tested.runs.map((each) => [each.ref.id, each.status]), [["probe", "running"], ["red", "failed"]]);
   assert.equal(tested.runs[0]?.progress.fraction, 0.25);
+});
+
+test("the item page finds the merge queue's batch, which names its member by the Item, with the checked commit; none before the queue", () => {
+  const snap = snapshot({
+    works: [work(1, { title: "Merged", state: "done" }), work(2, { title: "Not queued yet" })],
+    // A meta branch change is named by the Item id; the queue names the member by the Item itself.
+    changes: [change(1, [1], { state: "merged" }), change(2, [2])],
+    batches: [batch(1, [{ change: ref("work", 1), sha: "sha-checked", state: "merged" }], { status: "merged", startedAt: at(-10), finishedAt: at(-5) })],
+  });
+  const merged = buildItemPage(snap, ref("work", 1), now)!;
+  assert.deepEqual(merged.batches.map((each) => [each.batch.name, each.batch.status, each.memberState, each.position, each.batch.members[each.position - 1]?.sha]), [["batch 1", "merged", "merged", 1, "sha-checked"]]);
+  assert.deepEqual(buildItemPage(snap, ref("work", 2), now)!.batches, []);
 });
 
 test("a batch whose only run passed is not drawn as a bisect", () => {

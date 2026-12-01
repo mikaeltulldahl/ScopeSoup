@@ -97,7 +97,7 @@ From a release, `scopesoup start` (or `scopesoup open`) in the project's reposit
 | `SCOPESOUP_GITHUB_REPO` | The repository to read, as `owner/name`. Without it or `SCOPESOUP_META_REPO` nothing is synced. |
 | `SCOPESOUP_GITHUB_TOKEN` | The token for reading it, and for writes when they are on. |
 | `SCOPESOUP_CONFIG` | This machine's private configuration. Default: "Which config a command reads". Without a file the orchestrator stays off and Scope Soup is only a board. |
-| `SCOPESOUP_WRITE` | `1` lets Scope Soup write to GitHub ([`github-mapping.md`](github-mapping.md)): edit issues, add its labels, post its comments, close an item's issue when its change merges, and at level 4 with `mergeQueue.ci: "github"` open the batches' pull requests. Without it GitHub is only read. Writes stay off if the clone's remote is not the repository in `SCOPESOUP_GITHUB_REPO`. |
+| `SCOPESOUP_WRITE` | `1` lets Scope Soup write to GitHub ([`github-mapping.md`](github-mapping.md)): edit issues, add its labels, post its comments, close an item's issue when its change merges, and at level 4 with `mergeQueue.ci: "github"` open the batches' pull requests. Without it GitHub is only read, and the board says that nothing is written to it. Writes stay off if the clone's remote is not the repository in `SCOPESOUP_GITHUB_REPO`. |
 | `SCOPESOUP_DATA` | Where the database is kept. Default `data` in the folder of the configuration file found; `./data` only with no configuration. A folder inside a git working tree is refused at start. |
 | `SCOPESOUP_HOST`, `SCOPESOUP_PORT` | Where the board listens. Default `127.0.0.1:4310`. |
 | `SCOPESOUP_ALLOW_LAN` | `1` allows another address. There is no login, so only on a network you trust. |
@@ -192,15 +192,7 @@ Start picks from To do in order (priority, then bugs, smaller, older). Agents ne
 
 `version` is the format of the private file, raised only when an older file would no longer load as it is. This Scope Soup uses format 4; a file without `version` is format 0 (release 0.5.0 and before). The shared settings have no `version` (the meta ref has its `format`). A file that still holds project settings is refused, each key with where it belongs.
 
-- **An older file is migrated at start** (`src/config/migrate.ts`): Scope Soup keeps a copy beside it, `scopesoup.config.v<old>.json` (only the newest), rewrites the file and prints a notice of what changed. The step from 0 to 1 drops keys no Scope Soup reads any more (the old `rules.*` switches, `inviteLabel`, `autonomy`, `triageDepth`, `modelStrength`, the roles `fix`, `check-review`, `rebase`, `situation`), merges `settings.parallelSessions` into `maxParallelSessions` and turns `dryRun` into `level` (the table); the step from 1 to 2 replaces `settings.budgetReserve` with `reserveFiveHour` and `reserveSevenDay` (decision 118); the step from 2 to 3 turns each reserve into a budget, `budgetFiveHour` and `budgetSevenDay`, 1 minus the reserve (decision 133).
-
-  | Old file | Level |
-  |---|---|
-  | `dryRun: true`, or no `dryRun` and no `level` | 0 (a notice names the level the rest of the file describes) |
-  | `dryRun: false`, `mergeQueue: "person"` or none | 1 |
-  | `dryRun: false`, `mergeQueue: "push"` or `"queue"` | 4 |
-
-  A file that sets `level` keeps it. There is no approval step: no change waits for an Approve. A project that wants a person to merge stays below level 4 and says so in its CLAUDE.md.
+- **An older file is migrated at start** (`src/config/migrate.ts`): Scope Soup keeps a copy beside it, `scopesoup.config.v<old>.json` (only the newest), rewrites the file and prints a notice of what changed. The step from 0 to 1 drops keys no Scope Soup reads any more (the old `rules.*` switches, `inviteLabel`, `autonomy`, `triageDepth`, `modelStrength`, the roles `fix`, `check-review`, `rebase`, `situation`) and merges `settings.parallelSessions` into `maxParallelSessions`; the step from 1 to 2 replaces `settings.budgetReserve` with `reserveFiveHour` and `reserveSevenDay` (decision 118); the step from 2 to 3 turns each reserve into a budget, `budgetFiveHour` and `budgetSevenDay`, 1 minus the reserve (decision 133).
 - **A file that would not load is not touched.** What no step can invent, such as `machineName`, stops the start with a message; add the key and the next start migrates it. A file that cannot be written (read-only) stops the start.
 - **A newer file is refused:** "this project's config is from a newer Scope Soup; upgrade Scope Soup", and the file is not changed.
 - `pnpm config:check` and the item commands only read: they show an older file as it would be migrated. A save on the Settings page migrates it as the start would.
@@ -575,12 +567,12 @@ Every pick waits about 5 seconds with a toast, "A-2 → Backlog · Undo"; Undo s
 A project whose backlog is on GitHub Issues and that moves to Items imports it once (decision 67). The host is meta branch with `write: true`; the token is `SCOPESOUP_GITHUB_TOKEN`, from the environment only. It writes straight on the meta ref, never through the server:
 
 ```
-scopesoup item import github --repo OWNER/NAME [--closed N|all] [--comments N|none] [--on-github leave|label|close [--yes]] [--dry-run] [--github-login LOGIN]
+scopesoup item import github --repo OWNER/NAME [--closed N|all] [--comments N|none] [--on-github leave|label|close [--yes]] [--preview] [--github-login LOGIN]
 ```
 
 - **What comes along.** Every open issue becomes an Item with its title, body, labels, priority, parent and sub-issues, blocked-by links and, when it is the token's user, the assignee as holder. Links between imported issues are rewritten to the new Item ids; each Item records `importedFrom: github:OWNER/NAME#N`.
 - **Comments**: the last 3 of each issue by default (`--comments N`, or `none`), quoted in the description. **Closed issues** are left out unless asked for (`--closed N` or `all`). Pull requests are never imported.
-- **One commit** by the person who runs it, pushed with the meta ref, so it can be read and undone. A second run skips issues already imported. `--dry-run` writes nothing.
+- **One commit** by the person who runs it, pushed with the meta ref, so it can be read and undone. A second run skips issues already imported. `--preview` prints what would be done and writes nothing.
 - **GitHub is only read**, unless `--on-github` says otherwise: `label` gives each open imported issue the label `moved-to-scopesoup` and a comment naming its Item; `close` also closes it as not planned. Both are asked first in a terminal, or need `--yes`.
 
 The onboarding skill offers the import when the backlog is on GitHub Issues today. Only GitHub is supported as a source. When a project leaves Scope Soup, offboarding exports the Items back as Markdown files ("Offboarding").

@@ -11,6 +11,15 @@ export const step = (index: number, count: number, by: -1 | 1): number => clampS
 export const firstOpen = (answered: readonly boolean[]): number => Math.max(0, answered.indexOf(false));
 
 /**
+ * Where a step goes once `from` is answered: the next one not answered after it, else the first not answered before it;
+ * null when every other one is answered too.
+ */
+export function nextOpen(answered: readonly boolean[], from: number): number | null {
+  const order = [...answered.keys()].filter((each) => each > from).concat([...answered.keys()].filter((each) => each < from));
+  return order.find((each) => !answered[each]) ?? null;
+}
+
+/**
  * The step a key press makes: ArrowLeft back, ArrowRight on, anything else none (0). Not while a person types in a text
  * box (the arrows move the caret there) or with a modifier held (the browser's own shortcuts).
  */
