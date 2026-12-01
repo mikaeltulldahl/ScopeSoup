@@ -2269,20 +2269,12 @@ const capital = (text: string): string => text.charAt(0).toUpperCase() + text.sl
 
 /** Why a job's branch is not deleted when its job closes, or null: it has a built revision (`head`), or commits ahead of main. */
 export async function keptBranch(ctx: Context, job: Job): Promise<string | null> {
-  return keptWork(ctx, job.branch, job.head);
-}
-
-/**
- * Why a branch whose work stood at triage is not deleted, or null: it has a built revision (`head`), or commits ahead of main. The rule
- * of a job's close (`keptBranch`), and of the closed-branch sweep for an Item with no job here (`clearClosedBranches`).
- */
-export async function keptWork(ctx: Context, branch: string, head: string | undefined): Promise<string | null> {
-  if (head) return `it holds a built revision (${head.slice(0, 7)})`;
+  if (job.head) return `it holds a built revision (${job.head.slice(0, 7)})`;
   const count = ctx.deps.runner.commitsAhead;
   if (!count) return null;
   let ahead = 0;
   try {
-    ahead = await count(branch);
+    ahead = await count(job.branch);
   } catch (error) {
     // Not counted: kept, as what cannot be shown to be on main is.
     return `its commits over ${ctx.config.mainBranch} could not be counted (${errorText(error)})`;

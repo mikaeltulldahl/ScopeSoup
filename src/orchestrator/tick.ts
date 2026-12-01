@@ -26,7 +26,7 @@ import type { Context, TickDeps } from "./context.ts";
 import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
-import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, dropOutOfDate, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedBlocked, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptWork, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
+import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, dropOutOfDate, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedBlocked, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
 import type { Store } from "../store/store.ts";
@@ -38,7 +38,7 @@ import { workBranch, workspaceKey } from "./paths.ts";
 import { RemoteUnread } from "./worktree.ts";
 import { readOwedPushes } from "./owedPushes.ts";
 import { adoptHandbacks } from "./handback.ts";
-import { othersLines, recoverFromLogs, stoppedAtTriage } from "./recover.ts";
+import { othersLines, recoverFromLogs } from "./recover.ts";
 import { forkPoint, watchMain } from "./mainGuard.ts";
 import { closeMerged } from "./mergedClose.ts";
 import { readSessionResult } from "./runner.ts";
@@ -351,17 +351,7 @@ export async function clearClosedBranches(ctx: Context, items: readonly WorkItem
   store.setValue(CLEARED_AT_KEY, ctx.at);
   // A branch that still owes a push (`retryOwedPushes`) is never cleared.
   const owed = new Set(readOwedPushes(store).map((each) => each.branch));
-  const closed: WorkItem[] = [];
-  for (const item of items) {
-    if ((item.state !== "done" && item.state !== "abandoned") || ctx.jobs[refKey(item.ref)] || owed.has(workBranch(item.ref))) continue;
-    // Kept as its job's close would keep the branch here (`keptWork`): abandoned while its work stood at triage, with work on the branch.
-    // One not here is judged as before (`clearBranches`).
-    const atTriage = item.state === "abandoned" ? stoppedAtTriage(item) : null;
-    const here = atTriage ? await runner.head(workBranch(item.ref)).then(() => true, () => false) : false;
-    const kept = atTriage && here ? await keptWork(ctx, workBranch(item.ref), atTriage.head) : null;
-    if (kept) ctx.say("orchestrator.branch_kept", `${item.ref.id} is abandoned, and ${workBranch(item.ref)} is kept: ${kept}.`, refKey(item.ref));
-    else closed.push(item);
-  }
+  const closed = items.filter((item) => (item.state === "done" || item.state === "abandoned") && !ctx.jobs[refKey(item.ref)] && !owed.has(workBranch(item.ref)));
   if (closed.length === 0 || !runner.clearBranches) return;
   const byBranch = new Map(closed.map((item) => [workBranch(item.ref), item]));
   try {

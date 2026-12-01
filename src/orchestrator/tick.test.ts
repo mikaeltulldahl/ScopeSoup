@@ -3718,26 +3718,6 @@ test("a closed Item's branches with no job here are cleared every 30 minutes, ke
   assert.equal(w.events("orchestrator.branch_kept").length, 1, "said once while it stays so");
 });
 
-// The job's close keeps an abandoned Item's branch while its work stood at triage and the branch has commits ahead of main (`keptBranch`);
-// the sweep on a machine with no job for it judges it the same way, so another machine's close as a duplicate at triage does not lose the
-// work this machine did on it before (multiplayer seed 32, long settings: I4).
-test("the closed-branch sweep keeps an abandoned Item's branch by the job close's rule: stopped at triage with commits ahead of main (#337)", async () => {
-  const session = (role: string): LogRecord => ({ at: new Date(T0).toISOString(), by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "session", fields: { role, outcome: "succeeded" } });
-  const w = world(config(), [item("1", { state: "abandoned", log: [session("implement"), session("triage")] }), item("2", { state: "abandoned", log: [session("triage"), session("implement")] })]);
-  w.claims = true;
-  w.claimant = "scopesoup@laptop-a";
-  w.runner.commitsAhead = async () => 1;
-  const asked: string[][] = [];
-  w.runner.clearBranches = async (closed) => {
-    asked.push(closed.map((each) => each.branch));
-    return { deleted: closed.map((each) => each.branch), kept: [] };
-  };
-  await w.run();
-  // 1 stopped at triage: kept, as its job's close would keep it. 2 stopped past triage: its close would delete the branch.
-  assert.deepEqual(asked, [["scopesoup/2"]]);
-  assert.match(w.reasons("orchestrator.branch_kept")[0] ?? "", /^1 is abandoned, and scopesoup\/1 is kept: it has 1 commit ahead of main\.$/);
-});
-
 test("an answer to an escalation in a review round resumes the implementor in the same round with the answer, not triage; start over goes to triage", async () => {
   for (const startOver of [false, true]) {
     const w = world(config({ rules: { ...STAGE1 } }), [item("1")]);

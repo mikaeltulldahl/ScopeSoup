@@ -112,18 +112,6 @@ export function othersLines(claimant: string | undefined, item: WorkItem | null 
 }
 
 /**
- * Whether the Item's work stood at triage when it stopped, read from its log: its newest Scope Soup session line is a triage's. With the
- * newest revision Scope Soup wrote, if any (a triage again on built work). Null otherwise. Pure.
- */
-export function stoppedAtTriage(item: WorkItem): { head?: string } | null {
-  const lines = (item.log ?? []).filter(isScopeSoup);
-  const session = lines.filter((line) => line.kind === "session").pop();
-  if (session?.fields.role !== "triage") return null;
-  const sha = lines.filter((line) => line.kind === "revision").pop()?.fields.sha;
-  return typeof sha === "string" ? { head: sha } : {};
-}
-
-/**
  * The park a question's set names (`<n>@<time>`, written by `parkSet`): the rebuilt job takes its number and time, so it is that park
  * again, and an answer given on this machine's board names that set (#271). A question without one keeps its own time.
  */
