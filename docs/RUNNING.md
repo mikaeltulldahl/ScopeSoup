@@ -83,7 +83,7 @@ pnpm web:build
 SCOPESOUP_GITHUB_REPO=owner/name SCOPESOUP_GITHUB_TOKEN=... SCOPESOUP_CONFIG=/path/to/project/scopesoup.config.json pnpm start
 ```
 
-From a release, `scopesoup start` (or `scopesoup open`) in the project's repository does the same with the config it finds. The board is then on http://127.0.0.1:4310. The host can instead be set in the project's shared settings ("The host"); then `pnpm start` with only this machine's file is enough for a meta branch project.
+From a release, `scopesoup start` (or `scopesoup open`) in the project's repository does the same with the config it finds. The board is then on http://127.0.0.1:4310. `scopesoup demo` (from a checkout, `pnpm demo`) serves the board over made-up data on http://127.0.0.1:4320 (`PORT` sets another), with a throwaway configuration and git repository of its own in a temporary folder, deleted when it stops: it reads no project's config and is never on the port a project's board uses. The host can instead be set in the project's shared settings ("The host"); then `pnpm start` with only this machine's file is enough for a meta branch project.
 
 | Variable | Does |
 |---|---|

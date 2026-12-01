@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { buildRelease, foreignImports, importsOf, releaseScripts } from "./release.ts";
+import { COMMANDS } from "./scopesoup.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -76,4 +77,10 @@ test("every pnpm script a skill runs in the install exists in a release, and its
     assert.ok(entry, `a release has no "${script}" script, but a skill runs it`);
     assert.ok(existsSync(join(ROOT, entry)), `${script} runs ${entry}, which does not exist`);
   }
+});
+
+test("a release runs the demo: `scopesoup demo` and its pnpm script start the demo board", () => {
+  assert.equal(COMMANDS.demo, "src/server/demo.ts");
+  assert.match(releaseScripts().demo ?? "", / src\/server\/demo\.ts$/);
+  assert.ok(existsSync(join(ROOT, COMMANDS.demo)));
 });

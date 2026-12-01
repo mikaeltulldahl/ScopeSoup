@@ -21,6 +21,7 @@ export const COMMANDS: Readonly<Record<string, string>> = {
   "settings:init": "src/config/settingsInit.ts",
   offboard: "src/offboard/cli.ts",
   "meta:accept": "src/hosts/metaBranch/accept.ts",
+  demo: "src/server/demo.ts",
 };
 
 const USAGE = [
@@ -31,9 +32,10 @@ const USAGE = [
   "  shortcut        make a Start menu shortcut (--desktop, --startup too) that does `open` (Windows)",
   "  config:check    check this machine's scopesoup.config.json",
   "  config:register put a project's scopesoup.config.json on this machine's list, so commands run in its repository find it",
+  "  demo            the board over made-up data, on http://127.0.0.1:4320; touches no project",
   "  version         print the version that runs",
   "  setup-home      make this release Scope Soup's current version and write the launcher (once, after unpacking)",
-  `  also: ${Object.keys(COMMANDS).filter((name) => !["start", "item", "open", "shortcut", "config:check", "config:register"].includes(name)).join(", ")}`,
+  `  also: ${Object.keys(COMMANDS).filter((name) => !["start", "item", "open", "shortcut", "config:check", "config:register", "demo"].includes(name)).join(", ")}`,
 ].join("\n");
 
 async function main(args: string[]): Promise<void> {
