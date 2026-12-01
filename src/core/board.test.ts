@@ -189,6 +189,18 @@ test("the item page: text, decision, changes with verdicts and diff link, runs, 
   assert.equal(tested.runs[0]?.progress.fraction, 0.25);
 });
 
+test("the item page finds the merge queue's batch, which names its member by the Item, with the checked commit; none before the queue", () => {
+  const snap = snapshot({
+    works: [work(1, { title: "Merged", state: "done" }), work(2, { title: "Not queued yet" })],
+    // A meta branch change is named by the Item id; the queue names the member by the Item itself.
+    changes: [change(1, [1], { state: "merged" }), change(2, [2])],
+    batches: [batch(1, [{ change: ref("work", 1), sha: "sha-checked", state: "merged" }], { status: "merged", startedAt: at(-10), finishedAt: at(-5) })],
+  });
+  const merged = buildItemPage(snap, ref("work", 1), now)!;
+  assert.deepEqual(merged.batches.map((each) => [each.batch.name, each.batch.status, each.memberState, each.position, each.batch.members[each.position - 1]?.sha]), [["batch 1", "merged", "merged", 1, "sha-checked"]]);
+  assert.deepEqual(buildItemPage(snap, ref("work", 2), now)!.batches, []);
+});
+
 test("a batch whose only run passed is not drawn as a bisect", () => {
   const ref = (kind: "batch" | "change", id: string) => ({ host: "fake", kind, id });
   const batch: Batch = {

@@ -71,7 +71,10 @@ export function withShown(lanes: readonly LaneView[], shown: readonly Shown[]): 
     result = result.map((lane) => (lane === from ? { ...lane, cards: lane.cards.filter((each) => each.key !== move.key), total: lane.total - 1 } : lane));
     const into = result.find((lane) => lane.lane === move.lane)!;
     const at = move.before === undefined ? 0 : move.before === null ? into.cards.length : Math.max(0, into.cards.findIndex((each) => each.key === move.before));
-    const placed: CardView = from === target ? card : { ...card, lane: target.lane, position: undefined, why: undefined, voteOff: undefined };
+    // In another lane the server's reason is the old lane's ("in Backlog: ...") until it is sent: the card says nothing meanwhile,
+    // except a person's hold, which goes along (#313).
+    const held = card.heldBy !== undefined && card.reason === `held by ${card.heldBy}`;
+    const placed: CardView = from === target ? card : { ...card, lane: target.lane, position: undefined, why: undefined, voteOff: undefined, ...(held ? {} : { reason: "", waits: undefined }) };
     const cards = [...into.cards.slice(0, at), placed, ...into.cards.slice(at)];
     result = result.map((lane) => (lane === into ? { ...lane, cards, total: lane.total + 1 } : lane));
   }
