@@ -605,6 +605,12 @@ Owner decisions of 2026-11-21 from epic GF-283, written down here with the docs 
 |---|---|---|
 | 156 | A person's close as a duplicate deletes the Item's branch, on the job's machine as on the others (#337; `src/orchestrator/cycle.ts` `keptBranch`, the job close in `src/orchestrator/tick.ts`) | The owner's decision. A job's close kept a triage-stage branch with commits ahead of main, while the closed-branch sweep on another machine deleted any abandoned Item's branch, so the two disagreed (multiplayer seed 32, long settings: I4). Now a job's close throws the work away too when a person closed the Item as a duplicate (the Item's `duplicateOf`): nothing is pushed or owed, and the branch goes here and on the remote (`deleteBranch`, as for any branch a close deletes). The closed-branch sweep on any other machine throws such a branch away too, even with work found nowhere else, so it holds whichever machine acts first. The simulator records a person's answer that closes an Item as a duplicate and counts it as a person's close. Other closes are unchanged. |
 
+## Made on 2026-12-02: an answer goes on here while the work is only here (#337 step 4)
+
+| # | Topic | Decision |
+|---|---|---|
+| 157 | What a held implementor keeps sits beside its park, and an answer goes on here while its push fails (#337 step 4; `src/orchestrator/jobs.ts` `JobAt` `keeps`, `setKeeps`, `releaseIn`) | The owner's decision; it changes decision 139. `keeps` (holding, wrapping) moved out of the park into the parked case beside it, so a hold's end leaves the park as it was and the same tick reads its answer: an answer given while a wrap-up ran goes on at the first tick after the wrap-up ends, a restart's too. While this machine holds the work only here, an answer that resumes the step goes on here; a failing push keeps only the claim. An answer that would forget the job (triage again) still waits for the push. Multiplayer seeds 644 and 52 (G1), pinned. |
+
 ## Facts established by research (not decisions)
 
 - A program can read the subscription's usage: `claude -p --output-format stream-json` emits a `rate_limit_event` carrying the 5-hour and weekly windows with utilisation and reset time. Tested once, on CLI 2.1.327. See `docs/research/usage-and-headless.md`.

@@ -238,15 +238,14 @@ export interface JobParked {
   texts?: AskedText[];
   /** The host's time of the last question comment, so an older read of the item is not taken for a deletion. */
   askedAt?: string;
-  /** What this machine keeps for the wait that no other machine can reach yet (#5, #271); none: the wait belongs to no machine. */
-  keeps?: Keeps;
 }
 
 /**
- * What a parked job keeps on this machine, with its claim (#5). `holding`: an implementor that stopped to ask holds the Item for a quick
- * answer, with its worktree, a session slot and the agent's session, until `until`; an answer resumes that session; `instance` names the
- * runner that holds it, and another one (after a restart) wraps up at once. `wrapping`: that session is resumed once more, as `session`,
- * to commit and sum up.
+ * What a parked job keeps on this machine, with its claim (#5): kept beside what the job is parked on (#337 step 4), so the hold's end
+ * changes nothing of the park, and an answer the tick read is followed in the same tick. `holding`: an implementor that stopped to ask
+ * holds the Item for a quick answer, with its worktree, a session slot and the agent's session, until `until`; an answer resumes that
+ * session; `instance` names the runner that holds it, and another one (after a restart) wraps up at once. `wrapping`: that session is
+ * resumed once more, as `session`, to commit and sum up.
  */
 export type Keeps =
   | { is: "holding"; until: string; instance?: string }
@@ -266,7 +265,7 @@ export function pushFailing(job: Job | null | undefined): { since: string; lastE
 
 /** What the parked job keeps here, if anything. */
 export function keepsOf(job: Job | null | undefined): Keeps | undefined {
-  return parkedOf(job)?.keeps;
+  return job?.at.kind === "parked" ? job.at.keeps : undefined;
 }
 
 /** The triage round's rewrite comment on the host (GitHub) and its question comments, which a person answers on the board. */
@@ -498,8 +497,11 @@ export type JobAt =
    */
   | { kind: "implement"; run: StepRun; merge?: true; shouldRound?: true }
   | { kind: "review"; run: StepRun }
-  /** `ask`: what it asks a person, parked on a decision (kept while posting it is tried again, or escalated). */
-  | { kind: "parked"; step: JobStep; parked: JobParked; ask?: Ask; merge?: true; shouldRound?: true; writing?: TextWritten }
+  /**
+   * `ask`: what it asks a person, parked on a decision (kept while posting it is tried again, or escalated). `keeps`: what this machine
+   * keeps for the wait that no other machine can reach yet (#5, #271); none: the wait belongs to no machine.
+   */
+  | { kind: "parked"; step: JobStep; parked: JobParked; ask?: Ask; keeps?: Keeps; merge?: true; shouldRound?: true; writing?: TextWritten }
   /** `merge`: the reviewer approved it at level 3, so an answer to a failed hand-over resumes the implementor to merge. */
   | { kind: "hand-over"; step: JobStep; merge?: true; writing?: TextWritten }
   /**
@@ -696,20 +698,20 @@ export function wait(job: Job, notBefore: string | undefined, resume?: string): 
 }
 
 /**
- * Parks the job at its step, ending its session, asking `ask` (what a park on a decision asks; it replaces what it asked before). A
- * merged job keeps what it is parked as beside the merge, and asks nothing.
+ * Parks the job at its step, ending its session, asking `ask` (what a park on a decision asks; it replaces what it asked before) and
+ * keeping `keeps` here (it replaces what was kept). A merged job keeps what it is parked as beside the merge, and asks nothing.
  */
-export function parkJob(job: Job, parked: JobParked, ask?: Ask): void {
-  job.at = parkedFrom(job.at, parked, ask);
+export function parkJob(job: Job, parked: JobParked, ask?: Ask, keeps?: Keeps): void {
+  job.at = parkedFrom(job.at, parked, ask, keeps);
 }
 
-function parkedFrom(at: JobAt, parked: JobParked, ask: Ask | undefined): JobAt {
+function parkedFrom(at: JobAt, parked: JobParked, ask: Ask | undefined, keeps: Keeps | undefined): JobAt {
   switch (at.kind) {
     case "merged":
       return { ...at, parked };
     case "parked": {
-      const { ask: _ask, ...rest } = at;
-      return { ...rest, parked, ...(ask ? { ask } : {}) };
+      const { ask: _ask, keeps: _keeps, ...rest } = at;
+      return { ...rest, parked, ...(ask ? { ask } : {}), ...(keeps ? { keeps } : {}) };
     }
     case "hand-over":
       return impossible("parkJob", at);
@@ -719,8 +721,16 @@ function parkedFrom(at: JobAt, parked: JobParked, ask: Ask | undefined): JobAt {
       // A session a person's Merge queue is ending, still there while the tick waits for it to go (a lost claim parks it then): the
       // hand-over it asked for is owed now.
       if (at.run.is === "running" && at.run.owes) return handOverCase(at.kind, at, at.run.writing);
-      return { kind: "parked", step: at.kind, parked, ...(ask ? { ask } : {}), ...marksOf(at), ...(at.run.writing ? { writing: at.run.writing } : {}) };
+      return { kind: "parked", step: at.kind, parked, ...(ask ? { ask } : {}), ...(keeps ? { keeps } : {}), ...marksOf(at), ...(at.run.writing ? { writing: at.run.writing } : {}) };
   }
+}
+
+/** What the parked job keeps here is now `keeps` (a hold that wraps up), or nothing (the hold is over); what it is parked on stays. */
+export function setKeeps(job: Job, keeps: Keeps | undefined): void {
+  const at = job.at;
+  if (at.kind !== "parked") return impossible("setKeeps", at);
+  const { keeps: _keeps, ...rest } = at;
+  job.at = keeps ? { ...rest, keeps } : rest;
 }
 
 /** What a parked job is parked on, replaced: its posted questions, a note, an escalation that it could not be posted. */
@@ -1073,20 +1083,25 @@ export function releaseIn(jobs: Jobs, key: string, actor: string, startOver = fa
   const job = jobs[key];
   const was = parkedOf(job);
   if (!job || !was) return null;
-  // The wrap-up runs, or the work is only here: that finishes, or the work is pushed, first; the answer, in the log, goes on then (#271).
-  if (was.keeps?.is === "wrapping" || job.unpushed) return null;
+  // The wrap-up runs: it finishes first, and the answer, in the log, goes on then (#271).
+  const keeps = keepsOf(job);
+  if (keeps?.is === "wrapping") return null;
+  const resumes = !startOver && resumesStep(job);
+  // Work only here does not hold back an answer the job goes on with: this machine keeps the claim and the worktree, and a push that
+  // fails only keeps it from letting go (#337 step 4). An answer that forgets the job waits for the push, which the job owes.
+  if (job.unpushed && was.retry !== "hand-over" && !resumes) return null;
   if (was.retry === "hand-over") {
     // The work is done and reviewed: keep it, and let the next tick repeat only the hand-over.
     release(job, "hand-over");
     // A pick that waits (a drop) is not replaced: it comes first.
     if (!job.pick) pick(job, actor, "hand-over");
-  } else if (!startOver && resumesStep(job)) {
+  } else if (resumes) {
     // The step that asked runs again, as a new attempt of the same round. Answered within its hold, the agent's own session goes on
     // with the answer (#5).
     release(job);
     job.failures = 0;
     job.answerArrived = was.at;
-    if (was.keeps?.is === "holding" && job.agentSession) wait(job, undefined, job.agentSession);
+    if (keeps?.is === "holding" && job.agentSession) wait(job, undefined, job.agentSession);
   } else delete jobs[key];
   return was;
 }
@@ -1233,7 +1248,7 @@ export function askedInLog(job: Job, item: Pick<WorkItem, "log" | "openQuestions
 /**
  * Whether the Item's log answers the park the job waits on already: an answer naming its set (written on this board while the questions
  * could not be posted yet), or an answer to its questions as `askedInLog` reads them. The one test of "is this park answered" (#337): a
- * job it says yes to keeps its claim (#271), and `followLog` lets it go on, at the first tick its work is pushed and no wrap-up runs.
+ * job it says yes to keeps its claim (#271), and `followLog` lets it go on at the first tick no wrap-up runs.
  */
 export function answeredInLog(job: Job, item: Pick<WorkItem, "log" | "openQuestions">): boolean {
   const parked = parkedOf(job);

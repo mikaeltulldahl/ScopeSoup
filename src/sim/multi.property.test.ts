@@ -115,3 +115,10 @@ it("seed 32 (long settings): a person's close as a duplicate throws the Item's b
   const failed = result.failures.filter((failure) => failure.rule === "I4");
   assert.deepEqual(failed.map((failure) => failure.message), [], result.reports.get("I4"));
 });
+
+// An implementor that asked held its Item and wrapped up; a person answered while the wrap-up ran, and a restart lost the wrap-up. The
+// hold's end edited the park, so the first tick did not read the answer, and a push that failed then refused the release as well: the
+// job waited for an answer the log had (#337 step 4). G1 failed on seeds 644 (the push refused) and 52 (pushed).
+it("seeds 644 and 52: an answer given while a wrap-up ran goes on here at the first tick after a restart, pushed or not (#337)", async () => {
+  await holds150([644, 52], ["G1"]);
+});

@@ -19,7 +19,7 @@ import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import type { Ask, AskedText, Decision, ItemLinkAnswer, Job, JobParked, Keeps, Rewrite, SettledRewrite, JobStep, ParkedAs, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
-import { ASK_PERSON, answerIn, answeredInLog, askedInLog, jobQuestions, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, askOf, answeredOf, takeSettled, settleAsked, adoptWritten, rewritePosted, notePosted, sessionIdOf, WRAPPED_UP, keepsOf, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
+import { ASK_PERSON, answerIn, answeredInLog, askedInLog, jobQuestions, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, askOf, answeredOf, takeSettled, settleAsked, adoptWritten, rewritePosted, notePosted, sessionIdOf, WRAPPED_UP, keepsOf, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
@@ -84,7 +84,7 @@ export async function park(ctx: Context, job: Job, as: ParkedAs, reason: string,
     ? { is: "holding", until: new Date(Date.parse(ctx.at) + ctx.config.settings.questionHoldMinutes.value * 60_000).toISOString(), ...(ctx.deps.runner.instance ? { instance: ctx.deps.runner.instance } : {}) }
     : undefined;
   if (!keeps && !job.unpushed && as !== "queued" && as !== "handed-over" && (await hasLocalWork(ctx, job))) job.unpushed = { owed: true };
-  parkJob(job, { as, reason, at: ctx.at, ...(retry ? { retry } : {}), ...(marks.byStep ? { byStep: true } : {}), ...(marks.verdict ? { verdict: true } : {}), ...(keeps ? { keeps } : {}) }, marks.asks);
+  parkJob(job, { as, reason, at: ctx.at, ...(retry ? { retry } : {}), ...(marks.byStep ? { byStep: true } : {}), ...(marks.verdict ? { verdict: true } : {}) }, marks.asks, keeps);
   job.parks = nextPark(job, ctx.deps.store.get<WorkItem>(job.item)?.log);
   // A person's ask was for the step that ended here (decision 104). One whose session is still to be ended (a lost claim parks the job
   // while the pick waits for it) stays until that is over, so a session that does not go is still reported (`endingOver` drops it then).
@@ -108,8 +108,7 @@ export async function park(ctx: Context, job: Job, as: ParkedAs, reason: string,
  */
 export async function endHold(ctx: Context, job: Job, summary: string, wrapped: boolean): Promise<void> {
   const key = refKey(job.item);
-  const { keeps: _keeps, ...rest } = parkedOf(job)!;
-  editParked(job, rest);
+  setKeeps(job, undefined);
   // `unpushed` until the push is through, so a restart before it does not let the claim go with the work only here.
   if (!job.unpushed && (await hasLocalWork(ctx, job))) job.unpushed = { owed: true };
   const said = summary.trim() || "it said nothing";
@@ -717,8 +716,9 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
  * as the same answers on this machine's board settle it (`answerAll` in the server). Each of several questions is kept in the job as
  * its answer comes (`answerIn`), and the last releases it; one question, a not-ready, an escalation or the line of a triage rewrite
  * (whose other boards show only that line) is released by its answer (`releaseIn`). It goes on exactly when `answeredInLog` says the
- * park is answered, the test that keeps its claim (#337); a release refused while the work is only here or wraps up is tried again at
- * every tick. Answers given on this board settled the job already. True when the job was released.
+ * park is answered, the test that keeps its claim (#337); a release refused while a wrap-up runs, or one that would forget a job whose
+ * work is only here, is tried again at every tick (`releaseIn`, #337 step 4). Answers given on this board settled the job already. True
+ * when the job was released.
  */
 export function followLog(ctx: Context, job: Job, item: WorkItem): boolean {
   const asked = askedInLog(job, item);
