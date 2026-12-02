@@ -1087,9 +1087,9 @@ export function releaseIn(jobs: Jobs, key: string, actor: string, startOver = fa
   const keeps = keepsOf(job);
   if (keeps?.is === "wrapping") return null;
   const resumes = !startOver && resumesStep(job);
-  // Work only here does not hold back an answer the job goes on with: this machine keeps the claim and the worktree, and a push that
-  // fails only keeps it from letting go (#337 step 4). An answer that forgets the job waits for the push, which the job owes.
-  if (job.unpushed && was.retry !== "hand-over" && !resumes) return null;
+  // Work only here does not hold back an answer that resumes the step: this machine keeps the claim and the worktree, and a push that
+  // fails only keeps it from letting go (#337 step 4). Any other answer (a hand-over again, or one that forgets the job) waits for the push.
+  if (job.unpushed && (was.retry === "hand-over" || !resumes)) return null;
   if (was.retry === "hand-over") {
     // The work is done and reviewed: keep it, and let the next tick repeat only the hand-over.
     release(job, "hand-over");

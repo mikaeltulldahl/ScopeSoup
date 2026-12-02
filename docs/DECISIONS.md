@@ -609,7 +609,7 @@ Owner decisions of 2026-11-21 from epic GF-283, written down here with the docs 
 
 | # | Topic | Decision |
 |---|---|---|
-| 157 | What a held implementor keeps sits beside its park, and an answer goes on here while its push fails (#337 step 4; `src/orchestrator/jobs.ts` `JobAt` `keeps`, `setKeeps`, `releaseIn`) | The owner's decision; it changes decision 139. `keeps` (holding, wrapping) moved out of the park into the parked case beside it, so a hold's end leaves the park as it was and the same tick reads its answer: an answer given while a wrap-up ran goes on at the first tick after the wrap-up ends, a restart's too. While this machine holds the work only here, an answer that resumes the step goes on here; a failing push keeps only the claim. An answer that would forget the job (triage again) still waits for the push. Multiplayer seeds 644 and 52 (G1), pinned. |
+| 157 | What a held implementor keeps sits beside its park, and an answer goes on here while its push fails (#337 step 4; `src/orchestrator/jobs.ts` `JobAt` `keeps`, `setKeeps`, `releaseIn`) | The owner's decision; it changes decision 139. `keeps` (holding, wrapping) moved out of the park into the parked case beside it, so a hold's end leaves the park as it was and the same tick reads its answer: an answer given while a wrap-up ran goes on at the first tick after the wrap-up ends, a restart's too. While this machine holds the work only here, an answer that resumes the step goes on here; a failing push keeps only the claim. Any other answer (a failed hand-over tried again, or one that forgets the job) still waits for the push: a rebuilt wait holds no claim, and its push claims first. Multiplayer seeds 644 and 52 (G1), pinned. |
 
 ## Facts established by research (not decisions)
 
