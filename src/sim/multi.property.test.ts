@@ -122,3 +122,9 @@ it("seed 32 (long settings): a person's close as a duplicate throws the Item's b
 it("seeds 644 and 52: an answer given while a wrap-up ran goes on here at the first tick after a restart, pushed or not (#337)", async () => {
   await holds150([644, 52], ["G1"]);
 });
+
+// A lane edit to Backlog dropped laptop-a's job without writing a restart to the log, so laptop-b rebuilt A-1 as owing its hand-over, on
+// a machine without the branch, and the person was asked again and again (#337). B7 failed on seed 40.
+it("seed 40: a lane edit to Backlog writes its restart, so no other machine rebuilds the job at its hand-over (#337)", async () => {
+  await holds150([40], ["B7"]);
+});

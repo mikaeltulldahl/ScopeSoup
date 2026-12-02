@@ -2247,6 +2247,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         return result;
       });
       if (!dropped.ok) return sendError(response, 409, "REFUSED", `${current.ref.id} cannot go to Backlog: ${dropped.why}.`);
+      // As a To do move, the log says the Item starts again, so a machine that rebuilds the job from it starts there too (#277, #337). A
+      // To do move made before (a pick's first step) wrote it already.
+      const problem = before && pickedFor(before, "todo") ? undefined : await logRestart(current, "todo", "Put back in Backlog");
+      if (problem) return sendError(response, 502, "WRITE_REFUSED", `${current.ref.id} is not moved to Backlog: the restart could not be written to its log (${problem}). Try again.`);
     }
     if (body.verification !== undefined) {
       if (typeof body.verification !== "string") return bad("verification", "text");

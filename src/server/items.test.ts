@@ -178,6 +178,25 @@ test("a To do move writes its restart to the Item's log, counting the work lines
   assert.deepEqual([restart.kind, restart.restart, restart.after, restart.via, (restart.by as { who: string }).who], ["edited", "todo", 2, "Put back in To do", "Ada"]);
 });
 
+// A lane edit to Backlog drops the job as a To do move does, so it writes the same restart: a machine that rebuilds the job from the log
+// starts the Item again, not at the hand-over its last session named (#337, multiplayer seed 40).
+test("a lane edit to Backlog that drops a job writes its restart to the Item's log (#337)", async () => {
+  const made = await post("/api/items", { title: "Tide chart", todo: true });
+  const ref = made.body.ref as string;
+  const id = ref.split(":")[2]!;
+  const scopesoup = { who: "scopesoup", agent: true };
+  await host.write!.appendLog!({ host: "metaBranch", kind: "work", id }, { kind: "session", by: scopesoup, fields: { role: "triage", sessionId: "s1", next: "implement" } });
+  await refresh();
+  const page = await getJson<ItemPage>(`/api/item?ref=${ref}`);
+  saveJobs(store, { ...loadJobs(store), [ref]: { item: page.item.ref, workspace: "w4", branch: `scopesoup/${id}`, failures: 0, fixRounds: 0, startedAt: "2026-11-18T09:00:00Z", at: atStep("review") } });
+  const moved = await post("/api/item/edit", { ref, lane: "backlog" }, undefined, agentsBase);
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.equal(pickedFor(loadJobs(store)[ref], "todo"), "Ada");
+  const lines = repo.git(["cat-file", "-p", `refs/scopesoup/meta:items/${id}/log.jsonl`]).trim().split(/\r?\n/).map((text) => JSON.parse(text) as Record<string, unknown>);
+  const restart = lines.find((line) => line.restart !== undefined);
+  assert.deepEqual([restart?.kind, restart?.restart, restart?.after, restart?.via], ["edited", "todo", 1, "Put back in Backlog"]);
+});
+
 test("Backlog and To do (decision 121): a new Item is in Backlog, Create in To do is not; Backlog drops the work; Implement anyway moves it to To do", async () => {
   const backlog = await post("/api/items", { title: "Tide graph" });
   const now = await post("/api/items", { title: "Tide graph now", todo: true });
