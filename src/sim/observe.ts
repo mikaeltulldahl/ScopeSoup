@@ -1,7 +1,7 @@
 // What the checker reads after each step: only what a person or another program could read (the store, the fake host, the
 // board and the Item pages, the events since the step before, the fake runner and git), plus the simulator's own ledger.
 
-import { loadOwedBlocked, withOwedBlocked } from "../store/blockers.ts";
+import { loadOutbox, withOutbox } from "../orchestrator/outbox.ts";
 import { buildBoard } from "../core/board.ts";
 import type { CardView } from "../core/views.ts";
 import type { LogRecord, RecordedAnswer, ScopeSoupEvent, Session, UsageSample, UsageWindowKind, WorkItem } from "../model/types.ts";
@@ -146,7 +146,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   for (const lane of board.lanes) for (const card of lane.cards) cards.set(card.key, card);
   const jobs = world.jobs();
   // Read as the tick reads them: a blockers line this machine owes counts here (#298).
-  const items = withOwedBlocked(world.items(), loadOwedBlocked(store));
+  const items = withOutbox(world.items(), loadOutbox(store));
   const open = new Map(items.filter((item) => !closedState(item)).map((item) => [refKey(item.ref), item]));
   // The host is read again only when the remote moved.
   let hostItems: Map<string, WorkItem> | null = null;

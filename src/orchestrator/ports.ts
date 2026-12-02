@@ -178,15 +178,15 @@ export interface Actions {
   /**
    * Adds blockers the triage found, on a host whose items are issues (GitHub, Jira, with writes on), as issue dependencies or
    * links, then a re-read that must show them and goes into the store; throws when the host refuses or did not apply it.
-   * Absent where writes are off and on a host that keeps the item's log (`writeBlocked` there).
+   * Absent where writes are off and on a host that keeps the item's log (`keepsLog`).
    */
   addBlockers?(item: Ref, blockers: Ref[]): Promise<void>;
   /**
-   * Scope Soup's own blockers of the item, all of them (none clears them), as a `blocked` line in the item's log with `after` (how
-   * many `blocked` lines the log had when they were decided), then read back into the store; on a host that keeps the log (meta
-   * branch, with writes on). Throws when the write fails.
+   * The host keeps the item's own log (meta branch, with writes on): Scope Soup's own blockers are a `blocked` line there, and a line
+   * this machine could not write yet is owed in its outbox (`orchestrator/outbox.ts`). `writer`: who this machine's own lines in the log
+   * are by (`scopesoup@<machine>`): the outbox reads its lines back by it.
    */
-  writeBlocked?(item: Ref, blockers: Ref[], after: number): Promise<void>;
+  keepsLog?: { writer: string };
   /**
    * Replaces the item's description on its host with text a person accepted from the triage's rewrite, on a host whose
    * items are issues (GitHub, with writes on). Only the body changes. Throws when the host refuses; false when the item is not on
@@ -234,9 +234,10 @@ export interface Actions {
   /**
    * Adds a line to the item's own log, on a host that keeps one (meta branch). On GitHub a `session`, `revision`, `review`,
    * `check` or `edited` line goes into the item's one log comment; a failed write there is `orchestrator.host_write_failed` and
-   * does not throw. Elsewhere nothing.
+   * does not throw. Elsewhere nothing. `at`: the line's time on the meta branch, when it is not the moment of the write (a line the
+   * outbox owed since then).
    */
-  appendLog(item: Ref, kind: string, fields: Record<string, unknown>): Promise<void>;
+  appendLog(item: Ref, kind: string, fields: Record<string, unknown>, at?: string): Promise<void>;
   /** Reads the item from its host into the store now (meta branch: after a `session` line, so the tick reads past a restart, #277). */
   readBack?(item: Ref): Promise<void>;
   /**

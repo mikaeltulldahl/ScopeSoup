@@ -9,7 +9,6 @@ import type { LabelChange, RecordedAnswer, Ref, RepoLabel, Session, WorkItem } f
 import { changeText, isEmptyChange, keepProposal } from "../model/labels.ts";
 import { optionText, refKey, restructuringWords } from "../model/types.ts";
 import { closeAnswer, conflictQuestion, duplicatePair, duplicateQuestion, GO_ON_WITH_BOTH, KEEP_BOTH, heldUntil, holdAnswer, pairAnswer, reusableAnswer } from "../core/answerReuse.ts";
-import { loadOwedBlocked, oweBlocked, settleOwedBlocked } from "../store/blockers.ts";
 import { answersText, knownAnswers } from "../store/answers.ts";
 import { CHECKED_OUT, COMMIT_REFUSED, MERGE_CONFLICTS, pushStuck } from "../core/turns.ts";
 import { CheckedOutElsewhere, CommitRefused, MergeConflict } from "./worktree.ts";
@@ -24,7 +23,7 @@ import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import type { QuestionWrite } from "../ports/host.ts";
-import { COMMENT_LIMIT, NotScopeSoups, TooLarge, WorkGone, WriteLater } from "../ports/host.ts";
+import { COMMENT_LIMIT, TooLarge, WriteLater } from "../ports/host.ts";
 import { mergeQueueOn } from "../store/control.ts";
 import { handOverToQueue } from "./queueMerge.ts";
 import { closeMerged } from "./mergedClose.ts";
@@ -48,6 +47,7 @@ import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
 import { othersLines, readAgain, restartedSince } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
+import { countedBlocked, loadOutbox, refusedForGood, withOutbox, writeLine } from "./outbox.ts";
 
 const SCOPESOUP_WHO = SCOPESOUP.who;
 
@@ -1391,12 +1391,10 @@ async function writeSession(ctx: Context, job: Job, session: Session, record: Se
   }
 }
 
-/** A write the host refuses for a reason that does not pass by itself: trying it again at once gives the same answer. */
 /** The meta branch's format refuses the write (newer than this Scope Soup's, or waiting for its migration): an upgrade passes it. */
 const formatRefusal = (error: unknown): boolean => error instanceof Error && error.name === "RefusedWrite" && /^The meta branch(?:'s| is format)/.test(error.message);
 /** The Item's log is at its size cap, or the line is over the host's limit. */
 const logFull = (error: unknown): boolean => error instanceof TooLarge || (error instanceof Error && error.name === "RefusedWrite" && /would be over \d+ bytes/.test(error.message));
-const refusedForGood = (error: unknown): boolean => error instanceof WorkGone || error instanceof TooLarge || error instanceof NotScopeSoups || (error instanceof Error && error.name === "RefusedWrite");
 
 /** A triage's links as short lines: `blockedBy A-3: why`. Text from an agent: data. */
 function linkWords(links: readonly unknown[]): string[] {
@@ -1834,79 +1832,24 @@ function linkQuestions(ctx: Context, job: Job, links: readonly ItemLinkAnswer[],
   return questions;
 }
 
-/** The `blocked` lines of an Item's log as the store read it: the count is the next line's `after`. */
-const blockedLines = (work: WorkItem | null | undefined) =>
-  (work?.log ?? []).filter((each) => {
-    // The same lines the fold takes (metaBranch/log.ts): a whole `after` and an `on` that lists ids; a malformed line counts for neither.
-    const { after, on } = each.fields;
-    return each.kind === "blocked" && typeof after === "number" && Number.isInteger(after) && after >= 0 && Array.isArray(on) && on.every((id) => typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id));
-  });
-
 /**
- * Scope Soup's own blockers of an Item: the line this machine owes its log, else the log's newest `blocked` line (the greatest `after`,
- * fold order breaking ties; meta branch).
+ * Scope Soup's own blockers of an Item: those its log's newest `blocked` line names (meta branch), with the lines this machine owes the
+ * log folded in, beyond the header's (a person's).
  */
 function loggedBlockers(ctx: Context, work: WorkItem | null | undefined): Ref[] {
-  const owed = work ? loadOwedBlocked(ctx.deps.store)[refKey(work.ref)] : undefined;
-  if (owed) return owed.on;
-  let newest: { after: number; on: unknown } | undefined;
-  for (const line of blockedLines(work)) {
-    const after = line.fields.after as number;
-    if (!newest || after >= newest.after) newest = { after, on: line.fields.on };
-  }
-  return work && Array.isArray(newest?.on) ? newest.on.filter((id): id is string => typeof id === "string").map((id): Ref => ({ ...work.ref, id })) : [];
+  const read = work ? withOutbox([work], loadOutbox(ctx.deps.store))[0] : undefined;
+  const header = read?.headerBlockedBy;
+  return read && header ? read.blockedBy.filter((each) => !header.some((other) => other.id === each.id)) : [];
 }
 
 /**
- * Scope Soup's own blockers of `item`, all of them, written as a `blocked` line to its log (#298). A write that fails for a reason that
- * can pass (the meta remote did not answer) is owed and written again by the tick (`retryOwedBlocked`); a line written settles one owed
- * before. One the host refuses for good (the log full, the Item gone) is said and dropped.
+ * Scope Soup's own blockers of `item`, all of them, as a `blocked` line to its log (#298), through the outbox (`writeLine`): owed until
+ * it is read back, and written again by the tick while it cannot be; it replaces a `blocked` line owed and not written. Its `after` is
+ * counted when the blockers are decided and kept, so a late write loses to a newer line another machine decided meanwhile.
  */
 async function writeOwnBlockers(ctx: Context, item: Ref, blockers: readonly Ref[], why: string): Promise<void> {
-  const { store, actions } = ctx.deps;
-  const key = refKey(item);
-  // Counted when the blockers were decided, from the log as the store read it; an owed line keeps it, so a late write loses to newer lines.
-  const after = blockedLines(store.get<WorkItem>(item)).length;
-  try {
-    await actions.writeBlocked!(item, [...blockers], after);
-    settleOwedBlocked(store, item, ctx.at, "orchestrator.blocked_written", `${why} Written to ${item.id}'s log, in place of the line owed before.`);
-  } catch (error) {
-    if (refusedForGood(error)) {
-      settleOwedBlocked(store, item, ctx.at, "orchestrator.blocked_dropped", `${item.id}'s owed blocked line is replaced by a newer one the log refused.`);
-      ctx.commit("orchestrator.host_write_failed", `${why} It could not be written to ${item.id}'s log: ${errorText(error)}`, key, thrownData(error));
-    } else oweBlocked(store, item, blockers, after, ctx.at, `${why} It could not be written to ${item.id}'s log (${errorText(error)}): the next ticks write it again.`);
-  }
-}
-
-/**
- * The `blocked` lines this machine owes (`writeOwnBlockers`), written again, before the tick reads its Items. An owed line of an Item
- * no longer open, or gone, is dropped, and so is one when the log has more `blocked` lines than when it was decided (a newer word came
- * meanwhile); one that still fails stays owed, without an event.
- */
-export async function retryOwedBlocked(ctx: Context): Promise<void> {
-  const { store, actions } = ctx.deps;
-  for (const [key, owed] of Object.entries(loadOwedBlocked(store))) {
-    const work = store.get<WorkItem>(owed.item);
-    if (!work || !isOpenItem(work) || !actions.writeBlocked) {
-      settleOwedBlocked(store, owed.item, ctx.at, "orchestrator.blocked_dropped", `${owed.item.id}'s blocked line is not written: ${!actions.writeBlocked ? "writes to its log are off" : work ? "it is closed" : "it is not known here"}.`);
-      continue;
-    }
-    // A line decided after reading as many blocked lines as this one did, or more, beats it in the fold anyway; a stale one decided
-    // before it (a smaller `after`) does not, so it must not drop this line (#298 review).
-    if (blockedLines(work).some((line) => (line.fields.after as number) >= owed.after)) {
-      settleOwedBlocked(store, owed.item, ctx.at, "orchestrator.blocked_dropped", `${owed.item.id}'s owed blocked line is not written: a newer blocked line came meanwhile.`);
-      continue;
-    }
-    try {
-      await actions.writeBlocked(owed.item, owed.on, owed.after);
-      settleOwedBlocked(store, owed.item, ctx.at, "orchestrator.blocked_written", `${owed.item.id}'s blocked line, owed since ${owed.since}, is written to its log${owed.on.length > 0 ? `: blocked by ${owed.on.map((each) => each.id).join(", ")}` : ": no blocker any more"}.`);
-    } catch (error) {
-      if (refusedForGood(error)) {
-        settleOwedBlocked(store, owed.item, ctx.at, "orchestrator.blocked_dropped", `${owed.item.id}'s owed blocked line was refused for good: ${errorText(error)}`);
-        ctx.commit("orchestrator.host_write_failed", `${owed.item.id}'s blocked line could not be written to its log: ${errorText(error)}`, key, thrownData(error));
-      }
-    }
-  }
+  const after = countedBlocked(ctx.deps.store, ctx.deps.store.get<WorkItem>(item));
+  await writeLine(ctx, item, "blocked", { on: blockers.filter((each) => each.host === item.host).map((each) => each.id), after }, why);
 }
 
 /**
@@ -1973,7 +1916,7 @@ async function holdUntilDone(ctx: Context, job: Job, other: Ref): Promise<boolea
     await park(ctx, job, "escalated", `${said}, but ${other.id} already waits on ${job.item.id} (directly or through other Items), so the two would wait on each other for good. Nothing is held. Answer here to triage it again: it then goes on with both, while ${other.id} keeps waiting on it.`, "escalation");
     return true;
   }
-  if (!actions.writeBlocked) {
+  if (!actions.keepsLog) {
     const problem = await writeBlockers(ctx, job.item, [other], `write ${job.item.id} blocked by ${other.id}`);
     if (problem) {
       await park(ctx, job, "escalated", `${said}, but the dependency could not be written on ${job.item.host}: ${problem} Add it there, or answer here to triage it again; the hold is kept and written then.`, "escalation");
@@ -2026,7 +1969,7 @@ async function triage(ctx: Context, job: Job, answer: TriageAnswer, item: WorkIt
   const names = blockers.map((each) => each.ref.id).join(", ");
   // Where the Item's log is Scope Soup's (meta branch) its own blockers are a `blocked` line there, which a later triage that finds none
   // clears; elsewhere (an issue host) they are the host's dependencies, only added.
-  const onLog = !!actions.writeBlocked;
+  const onLog = !!actions.keepsLog;
   if (!onLog) await writeBlocksLinks(ctx, job.item, links);
   const had = onLog && loggedBlockers(ctx, store.get<WorkItem>(job.item)).length > 0;
   if (onLog && (blockers.length > 0 || had)) {

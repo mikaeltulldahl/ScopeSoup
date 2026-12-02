@@ -85,7 +85,7 @@ test("a question for a person is written on the item, and its text is made inert
   assert.doesNotMatch(w.comments[1]!.markdown, /Resolves|@b/);
 });
 
-test("Scope Soup's blockers are a blocked line in the item's log where Scope Soup keeps it, never the header; a host without a log gets no such action (#298)", async () => {
+test("Scope Soup's blockers are a blocked line in the item's log where Scope Soup keeps it, never the header; a host without a log does not keep one (#298)", async () => {
   const result = validateConfig({ project: "tides", machineName: "laptop-a", repoPath: "/srv/clone" }, "/srv/scopesoup");
   if (!result.ok) assert.fail(result.errors.join("\n"));
   const ref = (id: string): Ref => ({ host: "metaBranch", kind: "work", id });
@@ -93,7 +93,7 @@ test("Scope Soup's blockers are a blocked line in the item's log where Scope Sou
   const lines: string[] = [];
   const current: WorkItem = { ...item, ref: ref("A-2"), blockedBy: [ref("A-1")] };
   const meta: Host = {
-    info: { id: "metaBranch", capabilities: new Set(["write"]), whoami: async () => ({ id: "me", name: "me" }) },
+    info: { id: "metaBranch", capabilities: new Set(["write"]), machine: "laptop-a", whoami: async () => ({ id: "me", name: "me" }) },
     work: { getWork: async () => current } as unknown as Host["work"],
     write: {
       async editWork(work, patch) { edits.push(patch); return { work, shared: "shared", conflict: false }; },
@@ -103,13 +103,14 @@ test("Scope Soup's blockers are a blocked line in the item's log where Scope Sou
   const store = openStore(":memory:");
   const actions = createHostActions({ host: meta, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => result.config, store });
   assert.equal(actions.addBlockers, undefined);
-  await actions.writeBlocked!(ref("A-2"), [ref("A-1"), ref("A-3")], 0);
-  await actions.writeBlocked!(ref("A-2"), [], 1);
+  assert.deepEqual(actions.keepsLog, { writer: "scopesoup@laptop-a" });
+  await actions.appendLog(ref("A-2"), "blocked", { on: ["A-1", "A-3"], after: 0 });
+  await actions.appendLog(ref("A-2"), "blocked", { on: [], after: 1 });
   assert.deepEqual(edits, []);
   assert.deepEqual(lines, ['blocked {"on":["A-1","A-3"],"after":0}', 'blocked {"on":[],"after":1}']);
-  // Read back into the store at once.
+  await actions.readBack!(ref("A-2"));
   assert.equal(store.get<WorkItem>(ref("A-2"))?.ref.id, "A-2");
-  assert.equal(world().actions.writeBlocked, undefined);
+  assert.equal(world().actions.keepsLog, undefined);
 });
 
 test("an accepted rewrite replaces the GitHub issue's body, made inert; another host's item and a host without the write are left alone", async () => {

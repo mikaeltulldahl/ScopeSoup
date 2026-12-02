@@ -162,6 +162,8 @@ export interface LineWrite {
   fields?: Record<string, unknown>;
   /** Fields worked out from the item's log at the moment of the write, inside the writer's queue, merged over `fields`. */
   fieldsFrom?: (log: readonly LoggedLine[]) => Record<string, unknown>;
+  /** The line's time, when it is not the moment of the write (a line owed since then). */
+  at?: string;
 }
 
 export type ItemEdit = ItemFields | ((current: ItemFields) => ItemFields);
@@ -1258,7 +1260,7 @@ export function createWriter(config: WriterConfig): Writer {
           const read = each.some((one) => one.fieldsFrom) ? loggedLines(parseLog(old).entries) : [];
           const texts = each.map((one) => {
             const fields = one.fieldsFrom ? { ...one.fields, ...one.fieldsFrom(read) } : one.fields;
-            return serializeLogLine({ at, by: { who: one.by.who, machine, agent: one.by.agent }, kind: one.kind, ...(fields ? { fields } : {}) });
+            return serializeLogLine({ at: one.at ?? at, by: { who: one.by.who, machine, agent: one.by.agent }, kind: one.kind, ...(fields ? { fields } : {}) });
           });
           // The same line twice is one line: it is not written again.
           const had = logLines(old);

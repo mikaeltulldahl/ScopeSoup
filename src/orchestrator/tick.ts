@@ -3,7 +3,6 @@
 // switch and the budget, pick ready items, dispatch into free slots.
 // Every decision is an `orchestrator.*` event with its reason, including "nothing to do because".
 
-import { loadOwedBlocked, withOwedBlocked } from "../store/blockers.ts";
 import { clearWithoutTriage } from "../core/statedSize.ts";
 import { answersText, knownAnswers } from "../store/answers.ts";
 import { mergeQueueOn, ROLES, SWITCH_WORDS, switchOnFor, switchState } from "../store/control.ts";
@@ -26,7 +25,8 @@ import type { Context, TickDeps } from "./context.ts";
 import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
-import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, dropOutOfDate, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedBlocked, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
+import { flushOutbox, loadOutbox, withOutbox } from "./outbox.ts";
+import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, dropOutOfDate, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
 import type { Store } from "../store/store.ts";
@@ -437,12 +437,12 @@ function readInBacklog(job: Job, item: WorkItem): boolean {
 }
 
 /**
- * The open Items `item` waits for, as the dispatch reads them for work under way: its blockers (the host's and Scope Soup's own, a
- * `blocked` line this machine owes read as written) that are known here and not closed. Read by the dispatch's filter and by the claim
+ * The open Items `item` waits for, as the dispatch reads them for work under way: its blockers (the host's and Scope Soup's own, with
+ * the lines this machine owes its log folded in) that are known here and not closed. Read by the dispatch's filter and by the claim
  * read-back before a start (#337 step 2).
  */
-function openBlockersOf(store: Store, item: WorkItem, owed = loadOwedBlocked(store)): Ref[] {
-  const [read] = withOwedBlocked([item], owed);
+function openBlockersOf(store: Store, item: WorkItem, owed = loadOutbox(store)): Ref[] {
+  const [read] = withOutbox([item], owed);
   return (read?.blockedBy ?? []).filter((blocker) => {
     const other = store.get<WorkItem>(blocker);
     return other !== null && other.state !== "done" && other.state !== "abandoned";
@@ -456,7 +456,7 @@ function openBlockersOf(store: Store, item: WorkItem, owed = loadOwedBlocked(sto
  */
 function noteBlockersChanged(ctx: Context, since: number): void {
   const { store } = ctx.deps;
-  const items = withOwedBlocked(store.list<WorkItem>("work"), loadOwedBlocked(store));
+  const items = withOutbox(store.list<WorkItem>("work"), loadOutbox(store));
   const itemByKey = new Map(items.map((item) => [refKey(item.ref), item]));
   let before: Record<string, string[]> = {};
   const known = (store.getValue(KEYS.waitingOn) ?? null) !== null;
@@ -822,9 +822,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // What agents of Items closed since left in Scope Soup's clone (a close whose sweep failed, or work dropped without a close).
   await sweep(ctx);
 
-  // A `blocked` line this machine owes its Item's log is written first, so the Items read below have it (#298).
-  await retryOwedBlocked(ctx);
-  const items = withVotes(withOwedBlocked(store.list<WorkItem>("work"), loadOwedBlocked(store)), loadVotes(store));
+  // The lines this machine owes its Items' logs are written first, so the Items read below have them (#298, #337 step 3).
+  await flushOutbox(ctx);
+  const items = withVotes(withOutbox(store.list<WorkItem>("work"), loadOutbox(store)), loadVotes(store));
   const itemByKey = new Map(items.map((item) => [refKey(item.ref), item]));
   // An Item that waited for blockers and now waits for fewer, or none, says so: what an Item waits for changed.
   noteBlockersChanged(ctx, seq0);
@@ -1226,7 +1226,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   const above: string[] = [];
   let reserved = 0;
   // The Items with their blockers as the tick reads them (the host's and Scope Soup's own), for the steps of jobs under way.
-  const owedBlocked = loadOwedBlocked(store);
+  const owed = loadOutbox(store);
   for (const [key, job] of Object.entries(jobs)) {
     const item = itemByKey.get(key);
     // A job that owes its hand-over has no session to start: the next tick repeats the hand-over.
@@ -1261,7 +1261,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // An open blocker holds the next step of work under way, as it holds a new Item (decision 3): a person may have added it, or a
     // person's Triage pick looked at a blocked Item and found it ready. Only that pick runs on a blocked Item (#243).
     if (!(stepAt(job) === "triage" && pickedFor(job, "triage") !== undefined)) {
-      const open = openBlockersOf(store, item, owedBlocked);
+      const open = openBlockersOf(store, item, owed);
       if (open.length > 0) {
         reasons.push(`${item.ref.id} is blocked by ${open.map((blocker) => blocker.id).join(", ")} before its ${stepAt(job)} step`);
         continue;
@@ -1306,7 +1306,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   const others = foreignChanges(changes);
   // Blockers a triage found in this tick hold their item back at once: Scope Soup's record, or on GitHub the re-read
   // after the dependency was written, so the store's items are read again.
-  const readiness = readyItems(withVotes(withOwedBlocked(store.list<WorkItem>("work"), loadOwedBlocked(store)), loadVotes(store)), others, jobs, at);
+  const readiness = readyItems(withVotes(withOutbox(store.list<WorkItem>("work"), loadOutbox(store)), loadVotes(store)), others, jobs, at);
   // An item a person handed back that is not taken on yet (its branch is not here, agents are not started) is not started as new.
   const fresh = level === 0 ? [] : readiness.ready.filter((each) => !handbacksWaiting.has(refKey(each.ref))).sort(compare);
   // Agents start only from To do (decision 121): with it empty they are idle, and the status line says so.

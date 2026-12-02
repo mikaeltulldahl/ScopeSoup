@@ -28,7 +28,7 @@ const parked: Job = {
 const waiting: Job = { ...parked, at: atStep("implement") };
 
 function machine(name: string, over: Partial<MachineObs> = {}): MachineObs {
-  return { name, items: [item], answers: [], live: [], events: [], ledger: ledger(), started: [], now: T0 + 2 * 60_000, down: false, jobs: {}, onlineTicks: 0, branches: new Map(), contains: (a, d) => a === d, main: "m".repeat(40), syncedAt: 0, blockers: {}, owedBlocked: [], ...over };
+  return { name, items: [item], answers: [], live: [], events: [], ledger: ledger(), started: [], now: T0 + 2 * 60_000, down: false, jobs: {}, onlineTicks: 0, branches: new Map(), contains: (a, d) => a === d, main: "m".repeat(40), syncedAt: 0, blockers: {}, owing: [], ...over };
 }
 
 const line = (minutes: number, machine: string, kind: string, fields: Record<string, unknown> = {}): string =>
@@ -234,6 +234,6 @@ describe("M14: every machine reads the same blockers (#298)", () => {
     assert.equal(firesOf("M14", at([synced([])], [blocked(1, ["A-2"]), blocked(2, [], 1)])), null, "the newest line cleared it");
     assert.match(firesOf("M14", at([synced(["A-2"])], [], false)) ?? "", /meta remote says \[\]/, "a blocker kept only here");
     assert.equal(firesOf("M14", at([machine("laptop-b", { syncedAt: 2, blockers: { [KEY]: ["A-2"] } })], [])), null, "not just synced");
-    assert.match(firesOf("M14", at([machine("laptop-b", { owedBlocked: [KEY] })], [], true)) ?? "", /laptop-b still owes the meta remote the blockers of A-1 at the end/);
+    assert.match(firesOf("M14", at([machine("laptop-b", { owing: [KEY] })], [], true)) ?? "", /laptop-b still owes the meta remote lines of A-1 at the end/);
   });
 });

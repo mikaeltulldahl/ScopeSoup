@@ -84,7 +84,7 @@ export function metaHost(options: MetaHostOptions): Host {
   const line = (input: LogLineInput, log = ""): string => {
     const read = input.fieldsFrom ? loggedLines(parseLog(log).entries) : [];
     const fields = input.fieldsFrom ? { ...input.fields, ...input.fieldsFrom(read) } : input.fields;
-    return serializeLogLine({ at: now(), by: { who: input.by.who, machine, agent: input.by.agent }, kind: input.kind, ...(fields ? { fields } : {}) });
+    return serializeLogLine({ at: input.at ?? now(), by: { who: input.by.who, machine, agent: input.by.agent }, kind: input.kind, ...(fields ? { fields } : {}) });
   };
 
   /** Reads, changes and swaps, again on a lost race, at most 5 times. */

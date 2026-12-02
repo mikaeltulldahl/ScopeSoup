@@ -210,7 +210,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       return "closed";
     },
 
-    // Where Scope Soup keeps the item's log (meta branch) its blockers are a line there (`writeBlocked`). On GitHub (decision 49) the blockers are the issue's
+    // Where Scope Soup keeps the item's log (meta branch) its blockers are a line there (`keepsLog`). On GitHub (decision 49) the blockers are the issue's
     // dependencies, only added (a triage never removes one); the re-read goes into the store at once, so the tick that wrote
     // it sees the Item blocked.
     ...(write?.addBlockers && !write.appendLog
@@ -226,16 +226,8 @@ export function createHostActions(deps: HostActionsDeps): Actions {
         },
       }
       : {}),
-    ...(write?.appendLog
-      ? {
-        // Scope Soup's own blockers, all of them (none clears them): a `blocked` line, read back into the store at once.
-        async writeBlocked(item: Ref, blockers: Ref[], after: number) {
-          if (!mine(item)) return;
-          await write.appendLog!(item, { kind: "blocked", by: SCOPESOUP, fields: { on: blockers.filter((each) => each.host === item.host).map((each) => each.id), after } });
-          await reread(item);
-        },
-      }
-      : {}),
+    // Where Scope Soup keeps the item's log (meta branch), its own blockers are a `blocked` line there, written through the outbox.
+    ...(write?.appendLog && host.info.machine ? { keepsLog: { writer: `${SCOPESOUP.who}@${host.info.machine}` } } : {}),
     ...(write?.appendLog && write.editWork
       ? {
         // A person answered "close as a duplicate": abandoned, with `duplicateOf` in the header, and an `edited` line.
@@ -480,14 +472,14 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       })()
       : {}),
 
-    async appendLog(item, kind, fields) {
+    async appendLog(item, kind, fields, at) {
       if (!mine(item)) return;
       // On GitHub the decisions are a comment of their own with the `scopesoup:assumption` label; a failure does not stop the step.
       if (kind === "assumption" && !write?.appendLog) return postAssumptions(item, fields);
       // On GitHub the line goes into the item's one log comment; a failure does not stop the step.
       if (!write?.appendLog) return logOnHost(item, kind, fields);
       // A line not shared yet goes with the meta ref's next push; the sharing report says why it waits.
-      await write.appendLog(item, { kind, by: SCOPESOUP, fields });
+      await write.appendLog(item, { kind, by: SCOPESOUP, fields, ...(at ? { at } : {}) });
     },
     // Meta branch only: a GitHub Item's record is read at the next sync, with no call of its own.
     async readBack(item) {
