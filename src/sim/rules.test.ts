@@ -29,7 +29,7 @@ function gitObs(g: FakeGit = new FakeGit()): GitObs {
 }
 
 function ledger(over: Partial<Ledger> = {}): Ledger {
-  return { requests: [], closesAsked: new Map(), texts: new Map(), ended: [], answers: [], asksInFair: new Map(), skipped: 0, seen: new Map(), ...over };
+  return { requests: [], closesAsked: new Map(), duplicatesClosed: new Map(), texts: new Map(), ended: [], answers: [], asksInFair: new Map(), skipped: 0, seen: new Map(), ...over };
 }
 
 function workItem(id: string, over: Partial<WorkItem> = {}): WorkItem {

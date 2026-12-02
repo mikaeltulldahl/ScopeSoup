@@ -209,6 +209,8 @@ export class MultiWorld {
    * reopen yet, and still rightly shows the Item closed.
    */
   closesAsked: Map<string, number> = new KeptMap();
+  /** Items a person closed as a duplicate by their answer, on any machine's board (I4). */
+  duplicatesClosed: Map<string, number> = new KeptMap();
   private sharedJ3: Record<string, unknown> = {};
   private rnd: Rng;
   private options: MultiOptions;
@@ -232,6 +234,7 @@ export class MultiWorld {
       machine.world.ms = this.ms + machine.skew;
       // A person's close is the project's, whichever board it was made on (C1, A5, I4 read it).
       machine.world.ledger.closesAsked = this.closesAsked;
+      machine.world.ledger.duplicatesClosed = this.duplicatesClosed;
       // J3's "new" is new to the run, not to this machine: an Item filed and moved to To do on one board is not new where it is fetched.
       machine.memo = new Map(machine.rules.map((rule) => [rule.id, rule.id === "J3" ? this.sharedJ3 : {}]));
       link.racer = () => this.race(machine);

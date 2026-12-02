@@ -13,6 +13,7 @@ import { holdStands } from "../model/people.ts";
 import type { WorkItem } from "../model/types.ts";
 import type { Job, Jobs } from "../orchestrator/jobs.ts";
 import { workBranch, workspaceKey } from "../orchestrator/paths.ts";
+import { othersLines } from "../orchestrator/recover.ts";
 import { sessionOf, stepOf, waitsForAnswer as answerAwaited } from "../core/phase.ts";
 import { phaseOf } from "../orchestrator/phase.ts";
 import { atStep, stepAt, mergeApproved, sessionIdOf, parkedOf, release, nextStep, handOverTaken, toReview, pick, pickedFor, keepsOf, startSession } from "../orchestrator/jobs.ts";
@@ -44,6 +45,8 @@ export interface MoveInput {
    * A job here then is stale (decision 139: the claim decides who goes on), and no move acts on it (#281).
    */
   elsewhere?: string;
+  /** This machine's claimant, as its agents' claims name it: a job a move makes counts the other machines' lines from it (`othersLines`). */
+  claimant?: string;
 }
 
 /** Each move, with why it cannot be made now; absent where the move does nothing for this Item (the page uses another action). */
@@ -168,7 +171,7 @@ export function applyMove(jobs: Jobs, key: string, move: Move, input: MoveInput,
   if (!jobs[key] && move === "triage" && !input.elsewhere) {
     // Level 0, or in Backlog: no job yet. The person's pick makes one at triage, which the tick runs whatever the level (decision 104).
     const ref = input.item.ref;
-    jobs[key] = { item: ref, workspace: workspaceKey(ref), branch: workBranch(ref), at: atStep("triage"), failures: 0, fixRounds: 0, startedAt: at, pick: { by, to: "triage" } };
+    jobs[key] = { item: ref, workspace: workspaceKey(ref), branch: workBranch(ref), at: atStep("triage"), failures: 0, fixRounds: 0, startedAt: at, pick: { by, to: "triage" }, epoch: othersLines(input.claimant, input.item) };
     return { ok: true, reason: `${by} set ${id} to triage: its triage runs next${input.item.backlog ? "; it stays in Backlog, and nothing more starts until a person moves it to To do" : ""}.` };
   }
   const job = jobs[key];
@@ -191,6 +194,8 @@ export function applyMove(jobs: Jobs, key: string, move: Move, input: MoveInput,
       ...(job.triaged ? { triaged: job.triaged } : {}), pick: { by, to: "triage", ...(ending ? { ending } : {}) },
       // Work only here that waits to be pushed stays owed (#271): the triage starts on the same branch.
       ...(job.unpushed ? { unpushed: job.unpushed } : {}),
+      // The person looked at the Item as it is now: the job takes it on from here, other machines' work in its log so far too (#337).
+      epoch: othersLines(input.claimant, input.item),
       at: { kind: "triage", run: session ? { is: "running", session } : { is: "waiting" }, ...(recheck ? { recheck } : {}) },
     };
     return { ok: true, reason: `${by} set ${id} to triage: its triage is taken again, next; the one before and the work since are dropped (the branch stays).${ends}` };

@@ -960,9 +960,14 @@ export const RULES: Rule[] = [
       // quiet, claims and starts it. The product is right: a start needs its claim shared first, and the race was the input. Only the
       // session record of that Item's start is excused; anything else it writes is checked as before.
       const raced = refusedBefore >= 5;
+      // A start whose claim's fetch brought in another machine's newer session or blocked line did not start (#337 step 2): the next tick
+      // decides again on what that fetch read, and may start the Item anew. That read is the input. (Not a blocker refusal: the filters
+      // hold that Item until a sync reads its blocker closed.)
+      const readBack = new Set(prev.events.filter((e) => e.kind === "orchestrator.claim_lost" && /does not start: it is out of date here: another machine's Scope Soup went on with it since/.test(String((e.data as { reason?: unknown }).reason ?? ""))).map((e) => e.subject));
       const startedFor = (e: { kind: string; data?: unknown }): string | undefined => {
-        const subject = raced && e.kind === "session.created" ? (e.data as { subject?: { host: string; kind: string; id: string } } | undefined)?.subject : undefined;
-        return subject ? `${subject.host}:${subject.kind}:${subject.id}` : undefined;
+        const subject = e.kind === "session.created" ? (e.data as { subject?: { host: string; kind: string; id: string } } | undefined)?.subject : undefined;
+        const key = subject ? `${subject.host}:${subject.kind}:${subject.id}` : undefined;
+        return key && (raced || readBack.has(key)) ? key : undefined;
       };
       const loud = o.events.find((e) => (wrote(e) || e.kind.startsWith("change.")) && !readAtClaim.has(e.subject) && !readAtClaim.has(startedFor(e)) && !readBySwap.has(e.subject ?? ""));
       if (loud) return `a tick right after a tick wrote ${loud.kind}${loud.subject ? ` about ${loud.subject.split(":").pop()}` : ""}`;
@@ -1307,8 +1312,9 @@ export const RULES: Rule[] = [
       const lost = o.git.deleted.slice(prev?.git.deleted.length ?? 0).find((d) => d.unmerged && d.madeBy?.scopesoup);
       if (!lost) return null;
       const i = o.items.find((each) => each.key === lost.madeBy?.item);
-      // A person closed the Item: its work is theirs to throw away.
-      if (i && o.ledger.closesAsked.has(i.key)) return null;
+      // A person closed the Item: its work is theirs to throw away. Their answer that closes it as a duplicate, on any machine's board, is a
+      // person's close too (#337).
+      if (i && (o.ledger.closesAsked.has(i.key) || o.ledger.duplicatesClosed.has(i.key))) return null;
       return `${lost.ref} was deleted with work on it that is not on main`;
     },
   },

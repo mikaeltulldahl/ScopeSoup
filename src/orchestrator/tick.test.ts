@@ -131,6 +131,8 @@ interface World {
   lines: string[];
   /** What the fake `claim` answers, and the actor id the fake host writes claims as. */
   claim: ClaimResult;
+  /** Run as the fake `claim` writes: what the claim's fetch of the remote brings into the store (another machine's lines, say). */
+  onClaim?: () => void;
   claimant?: string;
   /** Whether the fake host is one Scope Soup claims on (a shared meta branch, or GitHub with writes). */
   claims?: boolean;
@@ -259,6 +261,7 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
     },
     async claim(target, until) {
       calls.push(`claim ${target.id} until ${until}`);
+      out.onClaim?.();
       return out.claim;
     },
     async release(target, reason) {
@@ -1564,6 +1567,25 @@ test("a handed-over item gone from the store finishes too, and its built branch 
   assert.deepEqual(w.runner.deleted, []);
   assert.match(w.reasons("orchestrator.finished")[0] ?? "", /Its branch scopesoup\/1 is kept: it holds a built revision/);
   assert.equal(w.events("orchestrator.finished").length, 1);
+});
+
+// A triage-stage job keeps its branch with commits ahead of main when its Item is closed, but a person's close as a duplicate throws the
+// work away, as the closed-branch sweep does for an abandoned Item: the two agree (#337, multiplayer seed 32 with the long settings).
+test("a job closed at triage keeps a branch with commits ahead of main, unless a person closed the Item as a duplicate (#337)", async () => {
+  for (const duplicate of [false, true]) {
+    const w = world(config(), [item("1"), item("2")]);
+    w.claims = true;
+    w.claimant = "scopesoup@laptop-a";
+    w.runner.aheadOfRemote = true;
+    w.runner.commitsAhead = async () => 1;
+    saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, head: undefined, at: atStep("triage") }) });
+    w.store.put(item("1", { state: "abandoned", ...(duplicate ? { duplicateOf: ref("2") } : {}) }), "sync", new Date(w.clock.ms).toISOString());
+    await w.run();
+    assert.equal(w.job("1"), undefined);
+    assert.deepEqual(w.runner.deleted, duplicate ? ["scopesoup/1"] : [], duplicate ? "a duplicate" : "abandoned");
+    // Nothing of a duplicate's work is pushed first (decision 156).
+    if (duplicate) assert.deepEqual(w.runner.saved, [], "a duplicate");
+  }
 });
 
 test("a branch that cannot be deleted is logged and never keeps the job", async () => {
@@ -3334,6 +3356,91 @@ test("claims across machines: a park whose question is still to be posted is out
   assert.equal(w.lines.filter((line) => line.startsWith("1 question")).length, 0, "nothing is posted");
 });
 
+// Another machine's triage settled on the Item (its session line, its blockers, its release) while this machine took it after that
+// machine's claim had run out by this clock: the claim's fetch brings those lines in, so the second triage does not start (#337 step 2,
+// multiplayer seed 611).
+test("claims across machines: a start whose claim read-back finds another machine's newer session line, or a blocker, does not start (#337)", async () => {
+  const at = new Date(T0).toISOString();
+  const other = { who: "scopesoup", machine: "laptop-b", agent: true };
+  const settled: LogRecord[] = [
+    { at, by: other, kind: "blocked", fields: { on: ["2"], after: 0 } },
+    { at, by: other, kind: "released", fields: { reason: "blocked by 2" } },
+    { at, by: other, kind: "session", fields: { role: "triage", outcome: "succeeded", sessionId: "b1", ready: true } },
+  ];
+  for (const brings of ["lines", "blocker"] as const) {
+    const w = world(config(), [item("1"), item("2", { backlog: true })]);
+    w.claimant = "scopesoup@laptop-a";
+    w.claims = true;
+    // The other machine's lines, or only a person's blocker, arrive with the claim.
+    w.onClaim = () => {
+      w.store.put(item("1", brings === "lines" ? { log: settled, blockedBy: [ref("2")] } : { blockedBy: [ref("2")] }), "sync", new Date(w.clock.ms).toISOString());
+      w.onClaim = undefined;
+    };
+    await w.run();
+    assert.deepEqual(roles(w), [], brings);
+    assert.equal(w.job("1"), undefined, brings);
+    assert.match(w.reasons("orchestrator.claim_lost")[0] ?? "", brings === "lines" ? /does not start: it is out of date here: another machine's Scope Soup went on with it/ : /does not start: it is blocked by 2/, brings);
+    assert.deepEqual(w.calls.filter((call) => call.startsWith("release")), ["release 1"], brings);
+    assert.deepEqual(w.runner.released, [workspaceKey(ref("1"))], brings);
+  }
+});
+
+// A blocker the claim's fetch brings in holds work under way, as the dispatch's filter would: it keeps its claim and workspace, as a job the
+// filter holds does. A person's Triage pick on a blocked Item still runs (#243, #337 step 2).
+test("claims across machines: work under way whose claim read-back finds a blocker waits with its claim and workspace; a person's Triage pick still starts (#337)", async () => {
+  for (const picked of [false, true]) {
+    const w = world(config(), [item("1"), item("2", { backlog: true })]);
+    w.claimant = "scopesoup@laptop-a";
+    w.claims = true;
+    const job = picked
+      ? { ...pickedReview("1", { pick: { by: "Ada", to: "triage" }, head: undefined, at: atStep("triage") }), epoch: 0 }
+      : { ...pickedReview("1", { pick: undefined, head: undefined, triage: { ready: true, size: "small", paths: [], hidesDecision: false }, at: atStep("implement") }), epoch: 0 };
+    saveJobs(w.store, { [refKey(ref("1"))]: job });
+    w.onClaim = () => {
+      w.store.put(item("1", { blockedBy: [ref("2")] }), "sync", new Date(w.clock.ms).toISOString());
+      w.onClaim = undefined;
+    };
+    await w.run();
+    const label = picked ? "a person's Triage pick" : "work under way";
+    if (picked) {
+      assert.deepEqual(roles(w), ["triage"], label);
+      continue;
+    }
+    assert.deepEqual(roles(w), [], label);
+    assert.match(w.reasons("orchestrator.claim_lost")[0] ?? "", /does not start: it is blocked by 2/, label);
+    assert.ok(w.job("1"), label);
+    assert.deepEqual(w.calls.filter((call) => call.startsWith("release")), [], label);
+    assert.deepEqual(w.runner.released, [], label);
+  }
+});
+
+// A job here counts the lines other machines' Scope Soup wrote in its Item's log when it took the Item on; one more since (a session or
+// a `blocked` line) means another machine went on with it (#337 step 2). Its own lines never do, read back or not.
+test("claims across machines: a job waiting at a step is out of date once another machine wrote a session or blocked line since it took the Item on, never for its own lines (#337)", async () => {
+  const at = new Date(T0).toISOString();
+  for (const by of ["laptop-b", "laptop-a"] as const) {
+    for (const kind of ["session", "blocked"] as const) {
+      const w = world(config(), [item("1")]);
+      w.claimant = "scopesoup@laptop-a";
+      w.claims = true;
+      const before: LogRecord = { at, by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "session", fields: { role: "triage", outcome: "failed", sessionId: "b0" } };
+      saveJobs(w.store, { [refKey(ref("1"))]: { ...pickedReview("1", { pick: undefined, head: undefined, triage: { ready: true, size: "small", paths: [], hidesDecision: false }, at: atStep("implement") }), epoch: 1 } });
+      const line: LogRecord = { at, by: { who: "scopesoup", machine: by, agent: true }, kind, fields: kind === "session" ? { role: "triage", outcome: "succeeded", sessionId: "s9" } : { on: [], after: 0 } };
+      w.store.put(item("1", { log: [before, line] }), "sync", at);
+      await w.run();
+      const label = `${kind} by ${by}`;
+      if (by === "laptop-b") {
+        // Its implement step does not start; the Item is free here then, so this fake (no claim of laptop-b's) may triage it anew.
+        assert.ok(!roles(w).includes("implement"), label);
+        assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /^1 is out of date here: another machine's Scope Soup went on with it/, label);
+      } else {
+        assert.deepEqual(roles(w), ["implement"], label);
+        assert.equal(w.events("orchestrator.job_dropped").length, 0, label);
+      }
+    }
+  }
+});
+
 test("claims across machines: a claim lost on an owed hand-over is only reported, as for a change queued or handed over", async () => {
   const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
   const w = world(config({ level: 4, ...MERGES }), [item("1")]);
@@ -3628,6 +3735,19 @@ test("a closed Item's branches with no job here are cleared every 30 minutes, ke
   await w.run();
   assert.equal(asked.length, 2);
   assert.equal(w.events("orchestrator.branch_kept").length, 1, "said once while it stays so");
+});
+
+test("the closed-branch sweep throws away the branch of an Item a person closed as a duplicate, as the job's close does (#337)", async () => {
+  const w = world(config(), [item("1", { state: "abandoned", duplicateOf: ref("3") }), item("2", { state: "abandoned" }), item("3")]);
+  w.claims = true;
+  w.claimant = "scopesoup@laptop-a";
+  const asked: unknown[] = [];
+  w.runner.clearBranches = async (closed) => {
+    asked.push(...closed);
+    return { deleted: [], kept: [] };
+  };
+  await w.run();
+  assert.deepEqual(asked, [{ branch: "scopesoup/1", done: false, discard: true }, { branch: "scopesoup/2", done: false }]);
 });
 
 test("an answer to an escalation in a review round resumes the implementor in the same round with the answer, not triage; start over goes to triage", async () => {
@@ -4245,8 +4365,10 @@ const MINE = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: tru
 const heldHere = (w: World, id: string, over: Partial<WorkItem> = {}) =>
   w.store.put({ ...w.store.get<WorkItem>(ref(id))!, holder: { actor: MINE, until: new Date(w.clock.ms + 100 * 60_000).toISOString() }, ...over }, "sync", new Date(w.clock.ms).toISOString());
 
-test("an Item closed by another Item's answer while its triage runs on built work pushes the work only here first, or owes it (#288)", async () => {
-  for (const fails of [false, true]) {
+test("an Item closed by another Item's answer while its triage runs on built work pushes the work only here first, or owes it (#288); a duplicate close throws it away (#337)", async () => {
+  for (const close of ["abandoned", "abandoned, push fails", "duplicate", "duplicate, push fails"] as const) {
+    const fails = close.endsWith("push fails");
+    const duplicate = close.startsWith("duplicate");
     const w = world(config({ settings: { maxParallelSessions: { value: 2, reason: "test" } } }), [item("1", { title: "Tide units" }), item("2", { body: "Tide units too." })]);
     w.store.addUsageSample(usage(0.1, 0.1));
     w.claimant = MINE.id;
@@ -4261,21 +4383,28 @@ test("an Item closed by another Item's answer while its triage runs on built wor
     saveJobs(w.store, jobs);
     // Item 1's answer, settled first in the tick, closes item 2 (read back after its session line).
     w.readBack = async (target) => {
-      if (target.id === "1") w.store.put({ ...w.store.get<WorkItem>(ref("2"))!, state: "abandoned", duplicateOf: ref("1") }, "sync", new Date(w.clock.ms).toISOString());
+      if (target.id === "1") w.store.put({ ...w.store.get<WorkItem>(ref("2"))!, state: "abandoned", ...(duplicate ? { duplicateOf: ref("1") } : {}) }, "sync", new Date(w.clock.ms).toISOString());
     };
     w.runner.saveFails = fails;
     w.runner.end("1", "succeeded", TRIAGE_OK);
     w.runner.end("2", "succeeded", TRIAGE_OK);
     await w.run();
-    assert.equal(w.job("2"), undefined);
-    assert.match(w.reasons("orchestrator.result_dropped")[0] ?? "", /^2 was closed as a duplicate of 1 while its triage ran/);
-    assert.deepEqual(w.runner.deleted, [], "the branch is kept");
-    if (!fails) {
-      assert.deepEqual(w.runner.saved, [`commit ${workspaceKey(ref("2"))}`, "push scopesoup/2"]);
-      assert.deepEqual(readOwedPushes(w.store), []);
+    assert.equal(w.job("2"), undefined, close);
+    assert.match(w.reasons("orchestrator.result_dropped")[0] ?? "", duplicate ? /^2 was closed as a duplicate of 1 while its triage ran/ : /^2 was abandoned while its triage ran/, close);
+    if (duplicate) {
+      // A person's close as a duplicate (decision 156): nothing is pushed or owed, and the branch goes (here and on the remote).
+      assert.deepEqual(w.runner.saved, [], close);
+      assert.deepEqual(readOwedPushes(w.store), [], close);
+      assert.deepEqual(w.runner.deleted, ["scopesoup/2"], close);
       continue;
     }
-    assert.deepEqual(readOwedPushes(w.store).map((each) => [each.item, each.branch]), [[refKey(ref("2")), "scopesoup/2"]]);
+    assert.deepEqual(w.runner.deleted, [], `${close}: the branch is kept`);
+    if (!fails) {
+      assert.deepEqual(w.runner.saved, [`commit ${workspaceKey(ref("2"))}`, "push scopesoup/2"], close);
+      assert.deepEqual(readOwedPushes(w.store), [], close);
+      continue;
+    }
+    assert.deepEqual(readOwedPushes(w.store).map((each) => [each.item, each.branch]), [[refKey(ref("2")), "scopesoup/2"]], close);
   }
 });
 

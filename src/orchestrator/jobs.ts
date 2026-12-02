@@ -351,6 +351,13 @@ export interface Job {
   /** Work only here that waits to be pushed (#271); none: nothing of the job is only here, or it was never looked at. */
   unpushed?: Unpushed;
   /**
+   * How many `session` and `blocked` lines other machines' Scope Soup had written in the Item's log when this job took the Item on
+   * (`othersLines`); it does not move forward. A count, not a time, so clocks do not matter: lines are only added, so a greater count
+   * means another machine went on with the Item (`othersWentOn`, #337 step 2). Every job Scope Soup makes has one; a job written by hand
+   * (a test) without one is never out of date by it.
+   */
+  epoch?: number;
+  /**
    * The job was made by questions other Items' agents asked about this Item (`writeAboutOthers`), not by a person's pick. In Backlog its
    * triage does not run again with the answers (decision 121): the tick closes it, and the answers wait for the triage after a move to To do.
    */

@@ -767,6 +767,30 @@ test("closed Items' branches: a pushed head never fetched here is fetched before
   assert.notEqual(g(remote, "branch", "--list", "scopesoup/8"), "");
 });
 
+// The job's machine deleted the pushed branch when a person closed the Item as a duplicate (decision 156): this clone's copy holds work
+// found nowhere else, and still goes, as the person threw it away. Without that close it is kept.
+test("closed Items' branches: a branch a person threw away as a duplicate goes even with work found nowhere else (#337)", async () => {
+  const w = world("success");
+  const repo = join(w.dir, "repo");
+  const g = (cwd: string, ...args: string[]) => execFileSyncRetrying("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", ...args], { cwd, stdio: "pipe", encoding: "utf8" }).toString().trim();
+  const remote = join(w.dir, "remote.git");
+  g(w.dir, "clone", "-q", "--bare", repo, remote);
+  g(repo, "remote", "add", "origin", remote);
+  g(repo, "fetch", "-q", "origin");
+  for (const id of ["7", "8"]) {
+    g(repo, "checkout", "-q", "-b", `scopesoup/${id}`, "main");
+    writeFileSync(join(repo, `${id}.txt`), `${id}
+`);
+    g(repo, "add", ".");
+    g(repo, "commit", "-q", "-m", id);
+  }
+  g(repo, "checkout", "-q", "main");
+  const result = await w.runner.clearBranches!([{ branch: "scopesoup/7", done: false, discard: true }, { branch: "scopesoup/8", done: false }]);
+  assert.deepEqual(result, { deleted: ["scopesoup/7"], kept: ["scopesoup/8"] });
+  assert.equal(g(repo, "branch", "--list", "scopesoup/7"), "");
+  assert.notEqual(g(repo, "branch", "--list", "scopesoup/8"), "");
+});
+
 test("in a pool, work only in a clone that no holding names (the store was lost) is still found (#271)", async () => {
   const dir = mkdtempSync(join(tmpdir(), "scopesoup-pool-"));
   dirs.push(dir);

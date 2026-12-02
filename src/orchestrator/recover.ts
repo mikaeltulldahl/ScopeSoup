@@ -100,6 +100,18 @@ export function workLines(log: readonly { kind: string; by: { who: string; agent
 }
 
 /**
+ * How many `session` and `blocked` lines other machines' Scope Soup wrote in the Item's log: a line is another machine's when its writer
+ * and machine are not `claimant` (this machine's, as its claims name it). A job keeps the count it took the Item on with (`Job.epoch`):
+ * lines are only ever added, a merge of two machines' logs too, so a greater count means another machine went on with the Item since,
+ * wherever the clocks put its lines in the fold (#337 step 2). This machine's own lines, read back or not yet, never count. 0 without
+ * claims (one machine). Pure.
+ */
+export function othersLines(claimant: string | undefined, item: WorkItem | null | undefined): number {
+  if (!claimant || !item) return 0;
+  return (item.log ?? []).filter((line) => (line.kind === "session" || line.kind === "blocked") && isScopeSoup(line) && line.by.machine !== undefined && `${line.by.who}@${line.by.machine}` !== claimant).length;
+}
+
+/**
  * The park a question's set names (`<n>@<time>`, written by `parkSet`): the rebuilt job takes its number and time, so it is that park
  * again, and an answer given on this machine's board names that set (#271). A question without one keeps its own time.
  */
@@ -325,6 +337,8 @@ export function recoverFromLogs(ctx: Context, items: readonly WorkItem[]): strin
     }
     // Rebuilt on an Item in To do: seen there, so a move to Backlog on another machine gives it up (`readInBacklog`, decision 121).
     if (!item.backlog) job.seenInTodo = true;
+    // It takes the Item on with what its log says now, other machines' work in it too.
+    job.epoch = othersLines(claimant, item);
     ctx.jobs[key] = job;
     rebuilt.push(key);
     const parked = parkedOf(job);

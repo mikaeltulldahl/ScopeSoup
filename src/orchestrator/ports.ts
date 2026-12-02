@@ -122,7 +122,7 @@ export interface AgentRunner {
    * remote's branch or main, and, for a done Item, while its work is not on main. `unread` says why the remote could not be read (then
    * only Items with no local branch are looked at, and nothing pushed is deleted). Absent where nothing is pushed.
    */
-  clearBranches?(closed: readonly { branch: string; done: boolean }[]): Promise<{ deleted: string[]; kept: string[]; unread?: string }>;
+  clearBranches?(closed: readonly { branch: string; done: boolean; discard?: true }[]): Promise<{ deleted: string[]; kept: string[]; unread?: string }>;
   /** Names this runner, new at each start of Scope Soup: a hold kept by another one was cut off by a restart (#5). */
   instance?: string;
   /** Paths the branch changes against the main branch. */

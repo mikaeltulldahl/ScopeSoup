@@ -852,6 +852,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     return {
       item: work, job, lane, level, mergeQueueOn: mergeQueueOn(store), at: now().getTime(),
       ...(live ? { liveRole: live.role } : {}), ...(plan?.pickNeeds ? { needs: plan.pickNeeds() } : {}), ...(elsewhere ? { elsewhere } : {}),
+      ...(ownClaimant ? { claimant: ownClaimant } : {}),
     };
   }
 

@@ -46,7 +46,7 @@ import { workBranch, workspaceKey } from "./paths.ts";
 import { plural } from "../model/plural.ts";
 import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
-import { readAgain, restartedSince } from "./recover.ts";
+import { othersLines, readAgain, restartedSince } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 
 const SCOPESOUP_WHO = SCOPESOUP.who;
@@ -343,7 +343,8 @@ export async function dropOutOfDate(ctx: Context, job: Job, stale: string): Prom
  * Why the job, waiting here at a step, owing its hand-over, or parked with its questions still to be posted, is out of date, if it is:
  * questions another machine's Scope Soup posted on the Item are open (meta branch, where a question names its machine), so that machine
  * went on with the Item since this job last waited and now waits for a person's answers itself (#271); or, past triage, a person started
- * the Item again on a board since its last session (To do, Triage, Start over; `restartedSince`), so it starts again from there (#277).
+ * the Item again on a board since its last session (To do, Triage, Start over; `restartedSince`), so it starts again from there (#277);
+ * or another machine's Scope Soup wrote a session or blocked line since this job took the Item on (`othersWentOn`, #337 step 2).
  */
 export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | undefined {
   const at = job.at.kind;
@@ -360,6 +361,8 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | unde
   // restart ends it. A line this machine wrote but could not read back yet (`line.unread`, cleared by the tick once the store has it)
   // counts as written.
   const read = ctx.deps.store.get<WorkItem>(job.item) ?? item;
+  const went = othersWentOn(ctx, job, read);
+  if (went) return went;
   if (stepAt(job) !== "triage" && !(job.line && "unread" in job.line) && restartedSince(read)) return RESTARTED;
   return undefined;
 }
@@ -396,6 +399,16 @@ export function othersAsk(ctx: Context, item: WorkItem): string | undefined {
   const claimant = ctx.deps.actions.claimant;
   if (claimant && (item.openQuestions ?? []).some((question) => question.by.agent && question.by.who === SCOPESOUP_WHO && question.by.machine !== undefined && `${question.by.who}@${question.by.machine}` !== claimant)) return "another machine's Scope Soup went on with it and asks a person about it now";
   return undefined;
+}
+
+/**
+ * Why the Item is another machine's now, if it is: another machine's Scope Soup wrote a `session` or `blocked` line in its log since this
+ * job took it on (`othersLines` above `Job.epoch`), so that machine went on with it (#337 step 2): its claim here had run out by that
+ * machine's clock, say, and a triage settled there. Read by `outOfDate`, and by the claim read-back before a start.
+ */
+export function othersWentOn(ctx: Context, job: Job, item: WorkItem): string | undefined {
+  if (job.epoch === undefined || othersLines(ctx.deps.actions.claimant, item) <= job.epoch) return undefined;
+  return "another machine's Scope Soup went on with it since this job took it on (a session or blocked line in its log)";
 }
 
 /**
@@ -1487,12 +1500,15 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
   const now = ctx.deps.store.get<WorkItem>(job.item) ?? null;
   if (stepAt(job) === "triage" && (!now || !isOpenItem(now))) {
     endSession(job);
-    // What is only here goes first, as for any job that goes with its worktree (decision 139; `pushBeforeGoing`).
-    const failed = await pushBeforeGoing(ctx, job, `${job.item.id} was closed while its triage ran`);
+    // What is only here goes first, as for any job that goes with its worktree (decision 139; `pushBeforeGoing`), unless a person closed
+    // it as a duplicate: that work is thrown away (decision 156), and the branch goes here and on the remote.
+    const thrownAway = now?.state === "abandoned" && now.duplicateOf !== undefined;
+    if (thrownAway) forgetPush(ctx, key);
+    const failed = thrownAway ? null : await pushBeforeGoing(ctx, job, `${job.item.id} was closed while its triage ran`);
     delete ctx.jobs[key];
     // A triage again on work that was built (a recheck) keeps its branch: commits on it are not Scope Soup's to throw away. A push that
     // failed keeps it too: it is owed.
-    const kept = failed ? `its work could not be pushed (${failed.text}); the push is owed` : await keptBranch(ctx, job);
+    const kept = failed ? `its work could not be pushed (${failed.text}); the push is owed` : await keptBranch(ctx, job, now);
     ctx.commit("orchestrator.result_dropped", `${job.item.id} ${now ? `was ${now.duplicateOf ? `closed as a duplicate of ${now.duplicateOf.id}` : now.state}` : "left the store"} while its triage ran: the triage's result is dropped, nothing of it is written on ${job.item.id} or on other Items, and its job is closed.${kept ? ` Its branch ${job.branch} is kept: ${kept}.` : ""}`, key, { step: stepAt(job) });
     await ctx.act("remove the worktree", key, () => ctx.deps.runner.releaseWorkspace(job.workspace));
     if (!kept) await ctx.act("delete the branch", key, () => ctx.deps.runner.deleteBranch(job.branch));
@@ -2254,8 +2270,13 @@ function settledWords(settled: SettledRewrite): string {
 
 const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
 
-/** Why a job's branch is not deleted when its job closes, or null: it has a built revision (`head`), or commits ahead of main. */
-export async function keptBranch(ctx: Context, job: Job): Promise<string | null> {
+/**
+ * Why a job's branch is not deleted when its job closes, or null: it has a built revision (`head`), or commits ahead of main. Not when a
+ * person closed the Item as a duplicate (`item.duplicateOf`): its work goes, as the closed-branch sweep throws an abandoned Item's away
+ * (`clearClosedBranches`), so the two agree (#337). An Item gone from the store (`item` null) is no person's close: kept by the rule.
+ */
+export async function keptBranch(ctx: Context, job: Job, item: WorkItem | null): Promise<string | null> {
+  if (item?.state === "abandoned" && item.duplicateOf) return null;
   if (job.head) return `it holds a built revision (${job.head.slice(0, 7)})`;
   const count = ctx.deps.runner.commitsAhead;
   if (!count) return null;
@@ -2359,7 +2380,7 @@ export async function writeAboutOthers(ctx: Context): Promise<void> {
     const rewrite = changedRewrite([...entries].reverse().find((each) => each.rewrite)?.rewrite, item.body, item.verification) || original;
     // A job parked before gave back its workspace then; one between steps holds it still.
     const holds = existing !== undefined && !parkedOf(existing);
-    const job: Job = existing ?? { item: item.ref, workspace: workspaceKey(item.ref), branch: workBranch(item.ref), failures: 0, fixRounds: 0, startedAt: ctx.at, othersAsked: true, at: atStep("triage") };
+    const job: Job = existing ?? { item: item.ref, workspace: workspaceKey(item.ref), branch: workBranch(item.ref), failures: 0, fixRounds: 0, startedAt: ctx.at, othersAsked: true, epoch: othersLines(actions.claimant, item), at: atStep("triage") };
     // Work paused on it keeps its branch, its implementor's session and the findings it is to be told; what it was about to do
     // next waits until the triage has run again with the answers.
     toTriage(job);

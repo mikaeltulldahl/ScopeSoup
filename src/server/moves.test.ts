@@ -131,6 +131,24 @@ describe("the rules", () => {
     assert.deepEqual([pickedFor(owed[key], "todo"), owesHandOver(owed[key])], ["Ada", false]);
   });
 
+  test("a job a person's Triage move makes, or remakes, counts the other machines' lines in the log as it is now (#337)", () => {
+    const by = (machine: string) => ({ who: "scopesoup", machine, agent: true });
+    const log = [
+      { at: T0, by: by("laptop-b"), kind: "session", fields: { role: "triage", outcome: "succeeded" } },
+      { at: T0, by: by("laptop-b"), kind: "blocked", fields: { on: [], after: 0 } },
+      { at: T0, by: by("laptop-a"), kind: "session", fields: { role: "implement", outcome: "succeeded" } },
+    ];
+    const logged = { ...item, log };
+    // No job yet: the pick makes one.
+    const made: Record<string, Job> = {};
+    assert.ok(applyMove(made, key, "triage", input({ item: logged, job: undefined, level: 0, claimant: "scopesoup@laptop-a" }), "Ada", T0).ok);
+    assert.equal(made[key]!.epoch, 2);
+    // A job that took the Item on before another machine went on: the person looked at the board as it is now.
+    const old = { [key]: job({ epoch: 0 }) };
+    assert.ok(applyMove(old, key, "triage", input({ item: logged, job: old[key], claimant: "scopesoup@laptop-a" }), "Ada", T0).ok);
+    assert.equal(old[key]!.epoch, 2);
+  });
+
   test("a move that replaces the step that runs marks the job for the tick to end that session; In review and Merge queue are marked as a person's", () => {
     const drop = { [key]: job({ at: atStep("implement", { is: "running", session: "s" }) }) };
     const dropped = applyMove(drop, key, "todo", input({ job: drop[key] }), "Ada", T0);

@@ -593,6 +593,18 @@ Owner decisions of 2026-11-21 from epic GF-283, written down here with the docs 
 |---|---|---|
 | 154 | A park goes on exactly when its claim is kept for an answer (#337 step 1; `src/orchestrator/jobs.ts` `answeredInLog`, `src/orchestrator/cycle.ts` `followLog`) | `answeredInLog` is the one test of whether the Item's log answers the park a job waits on: the claim is kept on it (`releaseClaimsHeldForNothing`, #271) and `followLog` releases the park on it, for every kind of park. Before, `followLog` released a park whose question was never read back only for one question or a not-ready, so an escalation parked while log writes failed, and answered by its set while its push failed, kept its claim and never went on, and the person was asked again and again (multiplayer seed 664: H6, M9, B7; pinned, with a tick test). The release still waits while the work is only here or a wrap-up runs (decision 139, unchanged), and goes on at the first tick after the push. An answer line does not answer a park whose question was not read back when its post is owed (it reads back once posted), nor a rewrite or a restructuring, which their own requests settle; such a rewrite or restructuring now gives its claim back while it waits, as any unanswered park does. Implementor's choice; a person may overturn it. |
 
+## Made on 2026-12-01: a job is out of date when another machine went on in the log (#337 step 2)
+
+| # | Topic | Decision |
+|---|---|---|
+| 155 | A job counts other machines' lines in its Item's log; the claim read-back uses the count and the blockers (#337 step 2; `Job.epoch`, `recover.ts` `othersLines`, `cycle.ts` `othersWentOn`, `outOfDate`, `tick.ts`) | `epoch` is how many `session` and `blocked` lines other machines' Scope Soup had written in the Item's log when the job took the Item on. A count, not a time: lines are only added, so it grows exactly when another machine writes one, whatever the clocks. This machine's own lines never count, read back or not. A job is out of date once the count grew. The claim read-back before a start checks that and open blockers; a refused new Item gives back its claim and workspace (multiplayer seed 611). Implementor's choice; a person may overturn it. |
+
+## Made on 2026-12-02: a person's close as a duplicate throws the branch away (#337)
+
+| # | Topic | Decision |
+|---|---|---|
+| 156 | A person's close as a duplicate deletes the Item's branch, on the job's machine as on the others (#337; `src/orchestrator/cycle.ts` `keptBranch`, the job close in `src/orchestrator/tick.ts`) | The owner's decision. A job's close kept a triage-stage branch with commits ahead of main, while the closed-branch sweep on another machine deleted any abandoned Item's branch, so the two disagreed (multiplayer seed 32, long settings: I4). Now a job's close throws the work away too when a person closed the Item as a duplicate (the Item's `duplicateOf`): nothing is pushed or owed, and the branch goes here and on the remote (`deleteBranch`, as for any branch a close deletes). The closed-branch sweep on any other machine throws such a branch away too, even with work found nowhere else, so it holds whichever machine acts first. The simulator records a person's answer that closes an Item as a duplicate and counts it as a person's close. Other closes are unchanged. |
+
 ## Facts established by research (not decisions)
 
 - A program can read the subscription's usage: `claude -p --output-format stream-json` emits a `rate_limit_event` carrying the 5-hour and weekly windows with utilisation and reset time. Tested once, on CLI 2.1.327. See `docs/research/usage-and-headless.md`.
