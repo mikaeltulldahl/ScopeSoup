@@ -205,3 +205,22 @@ test("an Item whose item.md is in conflict still waits for a person with a line 
   const [bad] = withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store));
   assert.deepEqual([bad?.state, bad?.blockedBy, bad?.headerBlockedBy, bad?.log?.length], ["waiting", [], undefined, 1]);
 });
+
+test("a machine renamed while lines are owed keeps those not written under its new name, and lets go of those sent (#337 step 3)", async () => {
+  const s = setup();
+  s.state.readFails = true;
+  await writeLine(s.ctx(T0), ref("1"), "session", session("s1"), "A session ended.");
+  s.state.readFails = false;
+  s.state.fails = { kind: "blocked", error: new WriteLater("the remote did not answer") };
+  await writeLine(s.ctx(T0), ref("1"), "blocked", { on: ["2"], after: 0 }, "Found blocked.");
+  assert.deepEqual(s.owed(), ["session sent", "blocked"]);
+  // Renamed: laptop-a is laptop-c now.
+  const renamed = s.ctx(T1);
+  renamed.deps.actions.keepsLog = { writer: "scopesoup@laptop-c" };
+  await flushOutbox(renamed);
+  assert.equal(loadOutbox(s.store)[KEY]?.writer, "scopesoup@laptop-c");
+  assert.deepEqual(s.owed(), ["blocked"]);
+  assert.match(s.reasons("orchestrator.line_owed").at(-1) ?? "", /were owed by scopesoup@laptop-a, which is now scopesoup@laptop-c: 1 not written yet is owed under the new name, and those written already are not looked for/);
+  // Folded in under the new name, and still counted while the remote is down.
+  assert.deepEqual(withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store))[0]?.blockedBy.map((each) => each.id), ["2"]);
+});

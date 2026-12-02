@@ -194,13 +194,23 @@ export async function writeLine(ctx: Context, item: Ref, kind: string, fields: R
  */
 export async function flushOutbox(ctx: Context): Promise<void> {
   const { store, actions } = ctx.deps;
-  for (const box of Object.values(loadOutbox(store))) {
-    const { item, writer } = box;
+  for (const owed of Object.values(loadOutbox(store))) {
+    let box = owed;
+    const { item } = box;
     const work = store.get<WorkItem>(item);
-    if (!work || !isOpenItem(work) || actions.keepsLog?.writer !== writer) {
-      change(ctx, item, writer, () => [], "orchestrator.line_dropped", `${item.id}'s owed lines are not written: ${!actions.keepsLog ? "writes to its log are off" : actions.keepsLog.writer !== writer ? `they were owed by ${writer}` : work ? "it is closed" : "it is not known here"}.`, { lines: box.lines.map((each) => each.kind) });
+    if (!work || !isOpenItem(work) || !actions.keepsLog) {
+      change(ctx, item, box.writer, () => [], "orchestrator.line_dropped", `${item.id}'s owed lines are not written: ${!actions.keepsLog ? "writes to its log are off" : work ? "it is closed" : "it is not known here"}.`, { lines: box.lines.map((each) => each.kind) });
       continue;
     }
+    // This machine was renamed: the lines not written yet are its own under the new name, and those written under the old one are not
+    // read back by it (they are on the log already).
+    if (actions.keepsLog.writer !== box.writer) {
+      const was = box.writer;
+      const kept = box.lines.filter((each) => !each.sent);
+      change(ctx, item, actions.keepsLog.writer, () => kept, "orchestrator.line_owed", `${item.id}'s owed lines were owed by ${was}, which is now ${actions.keepsLog.writer}: ${kept.length} not written yet ${kept.length === 1 ? "is" : "are"} owed under the new name${box.lines.length > kept.length ? ", and those written already are not looked for" : ""}.`, { lines: kept.map((each) => each.kind) });
+      box = { ...box, writer: actions.keepsLog.writer, lines: kept };
+    }
+    const { writer } = box;
     for (const line of box.lines) {
       const now = store.get<WorkItem>(item);
       const data = { line: line.kind };
