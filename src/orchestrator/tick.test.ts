@@ -3296,6 +3296,8 @@ test("claims across machines: a wait for a person's answers holds no claim; the 
   }
 });
 
+// It still waits for the push because an escalation without `byStep` does not resume its step: its answer forgets the job, which waits for
+// the push it owes (`releaseIn`, #337 step 4).
 test("an escalation answered in the log by its set while its work could not be pushed keeps its claim and goes on once the work is pushed (#337)", async () => {
   const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
   const w = world(config(), [item("1")]);
@@ -3571,9 +3573,9 @@ test("a hold's end without a wrap-up (#5): no session to resume, or a restart, k
 
 // A person answered while a held implementor wrapped up, and a restart lost the wrap-up. The first tick ends the hold and goes on here with
 // the answer, also while the work's push fails: this machine keeps the claim and the worktree, and the push is still owed (#337 step 4,
-// multiplayer seeds 52 and 644).
+// multiplayer seeds 52 and 644). A push that cannot succeed by trying again (it conflicts with another machine's) keeps the wait.
 test("an answer given while a wrap-up ran goes on here at the first tick after a restart, also while the push fails (#337)", async () => {
-  for (const push of ["goes", "fails"] as const) {
+  for (const push of ["goes", "fails", "conflicts"] as const) {
     const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
     const w = world(config(), [item("1")]);
     w.claimant = mine.id;
@@ -3587,8 +3589,20 @@ test("an answer given while a wrap-up ran goes on here at the first tick after a
     w.store.put(item("1", { log: [answer], holder: { actor: mine, until: new Date(w.clock.ms + 50 * 60_000).toISOString() } }), "sync", at);
     w.runner.aheadOfRemote = true;
     w.runner.saveFails = push === "fails";
+    if (push === "conflicts") {
+      w.runner.pushBranch = async () => {
+        throw new MergeConflict("merging origin's scopesoup/1 conflicts");
+      };
+    }
     await w.run();
     assert.match(w.reasons("orchestrator.hold_ended")[0] ?? "", /could not wrap up/, push);
+    if (push === "conflicts") {
+      // The branch here split from the remote's: no implementor goes on with it; the answer waits until a person merged it by hand.
+      assert.equal(parkedOf(w.job("1"))?.as, "needs-decision", push);
+      assert.equal(w.runner.requests.length, 0, push);
+      assert.ok(w.job("1")?.unpushed, push);
+      continue;
+    }
     assert.equal(parkedOf(w.job("1")), undefined, `${push}: the answer in the log goes on at the first tick`);
     assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /^Ada answered: Metres\. \(read from the item's log\)/, push);
     const fresh = w.runner.requests.at(-1);

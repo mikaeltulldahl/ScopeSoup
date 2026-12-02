@@ -7,6 +7,7 @@ import { asOptions, asRestructuring, refKey } from "../model/types.ts";
 import { asLabelChange } from "../model/labels.ts";
 import type { Store } from "../store/store.ts";
 import { itemTextHash } from "../core/answerReuse.ts";
+import { pushStuck } from "../core/turns.ts";
 import type { ProposedDraft } from "./drafts.ts";
 import { resumesStep as phaseResumes } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
@@ -1087,9 +1088,13 @@ export function releaseIn(jobs: Jobs, key: string, actor: string, startOver = fa
   const keeps = keepsOf(job);
   if (keeps?.is === "wrapping") return null;
   const resumes = !startOver && resumesStep(job);
-  // Work only here does not hold back an answer that resumes the step: this machine keeps the claim and the worktree, and a push that
-  // fails only keeps it from letting go (#337 step 4). Any other answer (a hand-over again, or one that forgets the job) waits for the push.
-  if (job.unpushed && (was.retry === "hand-over" || !resumes)) return null;
+  // Work only here does not hold back an answer that resumes the step: this machine keeps the claim and the worktree, and a failing push
+  // only stops the claim from going (#337 step 4). Any other answer waits for the push: a hand-over tried again acts before it claims (it
+  // takes a clone, or takes a person's merge for done), and one that forgets the job would lose what it owes. So does an answer while the
+  // push cannot go through by trying again (the branch here conflicts with the remote's, or is checked out elsewhere): no implementor goes
+  // on with a branch a person must mend first.
+  const failing = pushFailing(job);
+  if (job.unpushed && (was.retry === "hand-over" || !resumes || (failing && pushStuck(failing.lastError)))) return null;
   if (was.retry === "hand-over") {
     // The work is done and reviewed: keep it, and let the next tick repeat only the hand-over.
     release(job, "hand-over");

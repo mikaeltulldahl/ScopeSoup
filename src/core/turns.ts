@@ -23,6 +23,11 @@ export const COMMIT_REFUSED = "The commit was refused:";
 export const MERGE_CONFLICTS = "Merging what another machine pushed conflicts:";
 export const CHECKED_OUT = "The branch is checked out in another worktree:";
 
+/** A push that fails so (`pushWork`'s words) does not go through by trying again: a person merges or frees the branch first. */
+export function pushStuck(error: string): boolean {
+  return error.startsWith(MERGE_CONFLICTS) || error.startsWith(CHECKED_OUT);
+}
+
 /** What a person does about a push that fails (#271), by how it failed (`pushWork`'s words), for `branch`. */
 export function pushAdvice(error: string, branch: string): string {
   if (error.startsWith(COMMIT_REFUSED)) return "Fix the files or the hook; Scope Soup tries again on its own";
