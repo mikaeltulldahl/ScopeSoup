@@ -4386,7 +4386,8 @@ test("an owed blocked line is dropped when another machine's blocked line came m
   await w.run();
   assert.deepEqual(w.blocked, []);
   assert.deepEqual(loadOutbox(w.store), {});
-  assert.deepEqual(w.reasons("orchestrator.line_dropped"), ["1's owed blocked line is not written: a newer blocked line came meanwhile."]);
+  // The triage's session line behind it goes too: another machine went on with 1 (#337 step 3).
+  assert.deepEqual(w.reasons("orchestrator.line_dropped"), ["1's owed blocked line is not written: a newer blocked line came meanwhile.", "1's owed session line is not written: another machine's Scope Soup went on with the Item since."]);
 });
 
 // A person's Triage pick over work an implementor began, and the triage after it finds the Item blocked: the job goes with its claim and

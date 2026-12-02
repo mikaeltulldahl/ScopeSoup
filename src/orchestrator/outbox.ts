@@ -15,17 +15,21 @@ import { isOpenItem } from "./aboutOthers.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import { SCOPESOUP } from "./hostActions.ts";
-import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
-import { restartedSince } from "./recover.ts";
+import { othersLines, restartedSince } from "./recover.ts";
 
 const KEY = "orchestrator.outbox";
 
-/** A line owed to an Item's log since `since` (its time in the log, unique among the Item's owed lines); `sent`: written then. */
+/**
+ * A line owed to an Item's log since `since` (its time in the log, unique among the Item's owed lines); `sent`: written then. `seen`: for
+ * a kind that counts them (`KINDS`), the store's count of a person's restart lines and of other machines' session and blocked lines
+ * (`othersLines`) when it was owed. Kept here, never written to the log.
+ */
 export interface OwedLine {
   kind: string;
   fields: Record<string, unknown>;
   since: string;
   sent?: string;
+  seen?: { restarts: number; others: number };
 }
 
 /** The Items' owed lines by Item key, oldest first, and the writer (`scopesoup@<machine>`, `Actions.keepsLog`) that owes them. */
@@ -33,25 +37,36 @@ export type Outbox = Record<string, { item: Ref; writer: string; lines: OwedLine
 
 /**
  * What each kind's owed line does beyond being written in order. `replaces`: a new line of the kind replaces one of the Item's not
- * written yet. `stale`: why an owed line not written yet is not to be written any more, read from the store's copy of the Item. `lasts`:
- * how long (ms) a line not written yet may wait; the flush drops it after that.
+ * written yet. `seen`: the line keeps the counts of `OwedLine.seen`. `stale`: why an owed line not written yet is not to be written any
+ * more, read from the store's copy of the Item (and this machine's writer); `at`, the tick's time, only at the flush, which may also
+ * read what lasts (a claim).
  */
-const KINDS: Record<string, { replaces?: true; lasts?: number; stale?: (line: OwedLine, work: WorkItem) => string | undefined }> = {
+const KINDS: Record<string, { replaces?: true; seen?: true; stale?: (line: OwedLine, work: WorkItem, writer: string, at?: string) => string | undefined }> = {
   // A blocked line goes when the log has one decided after reading as many blocked lines, or more: another machine's word came
   // meanwhile, and a late write never wins (#298).
   blocked: {
     replaces: true,
     stale: (line, work) => (blockedLines(work.log).some((each) => (each.fields.after as number) >= (line.fields.after as number)) ? "a newer blocked line came meanwhile" : undefined),
   },
-  // A session line ends a person's restart from before it (decision 140): owed, it counts as written. It goes when a restart that holds
-  // came after the time it was owed: that board could not have read it, so the person's word is newer, and the job goes as out of date.
-  // Not written within a claim's time, it goes: this machine's claim has run out by then, another machine may have gone on with the Item
-  // (decision 155 counts its lines), and a late line, back-dated, would make that machine's work out of date in turn.
+  // A session line ends a person's restart from before it (decision 140): owed, it counts as written. Counts, not clocks: it goes once a
+  // restart that holds arrived after it was owed (the store has more restart lines than then), as that board could not have counted it;
+  // the job then goes as out of date. It goes too once another machine went on with the Item (more of its session or blocked lines, or
+  // its live claim), or may have (this machine's claim ran out): the job here is out of date as well (decision 155), and the line,
+  // written late, would make that machine's out of date.
   session: {
-    lasts: CLAIM_EXPIRY_MINUTES * 60_000,
-    stale: (line, work) => {
-      const restart = restartedSince(work);
-      return restart && Date.parse(restart.at) > Date.parse(line.since) ? "a person started the Item again since, on a board that had not read it" : undefined;
+    seen: true,
+    stale: (line, work, writer, at) => {
+      if (!line.seen) return undefined;
+      if (restartedSince(work) && restartLines(work) > line.seen.restarts) return "a person started the Item again since, on a board that had not counted it";
+      if (othersLines(writer, work) > line.seen.others) return "another machine's Scope Soup went on with the Item since";
+      // At the flush, by the store's claim: another machine's live claim; or this machine's own, run out by this clock (the store may not
+      // have read what came after it yet, offline say: another machine may have claimed and gone on meanwhile).
+      const held = work.holder;
+      if (at === undefined || !held?.actor.bot || held.until === undefined) return undefined;
+      const live = Date.parse(held.until) > Date.parse(at);
+      if (held.actor.id !== writer && live) return `${held.actor.name} holds the Item now`;
+      if (held.actor.id === writer && !live) return "this machine's claim on the Item ran out, so another machine may have gone on with it";
+      return undefined;
     },
   },
 };
@@ -74,7 +89,10 @@ export const blockedLines = (log: WorkItem["log"]) =>
     return each.kind === "blocked" && typeof after === "number" && Number.isInteger(after) && after >= 0 && Array.isArray(on) && on.every((id) => typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(id));
   });
 
-const stale = (line: OwedLine, work: WorkItem): string | undefined => (line.sent ? undefined : KINDS[line.kind]?.stale?.(line, work));
+const stale = (line: OwedLine, work: WorkItem, writer: string, at?: string): string | undefined => (line.sent ? undefined : KINDS[line.kind]?.stale?.(line, work, writer, at));
+
+/** A person's restart lines in the store's copy of the log (To do, Triage, Start over; decision 140): only ever added. */
+const restartLines = (work: WorkItem): number => (work.log ?? []).filter((each) => each.kind === "edited" && !each.by.agent && (each.fields.restart === "todo" || each.fields.restart === "triage")).length;
 
 /** A line of the store's copy of the log is this machine's own: Scope Soup's, by `writer`. */
 const ownLine = (each: NonNullable<WorkItem["log"]>[number], writer: string): boolean => each.by.agent && `${each.by.who}@${each.by.machine}` === writer;
@@ -88,7 +106,7 @@ function readBack(line: OwedLine, writer: string, work: WorkItem | null): boolea
 /** The lines `work` is still owed, as every reader counts them: not read back yet, and not stale. */
 export function owedLines(outbox: Outbox, work: WorkItem): OwedLine[] {
   const box = outbox[refKey(work.ref)];
-  return (box?.lines ?? []).filter((line) => !readBack(line, box!.writer, work) && !stale(line, work));
+  return (box?.lines ?? []).filter((line) => !readBack(line, box!.writer, work) && !stale(line, work, box!.writer));
 }
 
 /**
@@ -179,11 +197,11 @@ export async function writeLine(ctx: Context, item: Ref, kind: string, fields: R
   const taken = new Set([...before.map((each) => Date.parse(each.since)), ...(work?.log ?? []).filter((each) => ownLine(each, writer)).map((each) => Date.parse(each.at))]);
   let ms = Date.parse(ctx.deps.now());
   while (taken.has(ms)) ms++;
-  const line: OwedLine = { kind, fields, since: new Date(ms).toISOString() };
+  const line: OwedLine = { kind, fields, since: new Date(ms).toISOString(), ...(KINDS[kind]?.seen ? { seen: { restarts: work ? restartLines(work) : 0, others: othersLines(writer, work) } } : {}) };
   const data = { line: kind };
   const keep = (lines: OwedLine[]): OwedLine[] => lines.filter((each) => !replaces(each));
   // A stale line ahead goes at the next flush: it does not hold this one back.
-  if (before.some((each) => !each.sent && !replaces(each) && !(work && stale(each, work)))) {
+  if (before.some((each) => !each.sent && !replaces(each) && !(work && stale(each, work, writer, ctx.at)))) {
     change(ctx, item, writer, (lines) => [...keep(lines), line], "orchestrator.line_owed", `${why} It waits for the lines ${item.id}'s log is owed before it.`, data);
     return;
   }
@@ -236,8 +254,7 @@ export async function flushOutbox(ctx: Context): Promise<void> {
         continue;
       }
       if (line.sent) continue;
-      const lasts = KINDS[line.kind]?.lasts;
-      const why = now ? stale(line, now) ?? (lasts !== undefined && Date.parse(ctx.at) - Date.parse(line.since) > lasts ? `it waited longer than a claim lasts (${Math.round(lasts / 60_000)} minutes), so another machine may have gone on with the Item` : undefined) : undefined;
+      const why = now ? stale(line, now, writer, ctx.at) : undefined;
       if (why) {
         drop("orchestrator.line_dropped", `${item.id}'s owed ${line.kind} line is not written: ${why}.`);
         continue;
