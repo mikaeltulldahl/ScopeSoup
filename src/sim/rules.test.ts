@@ -421,7 +421,11 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     // An owed line the tick before tried and lost to other machines' pushes 5 times, without a word, is written by this one (#337 step 3).
     const remote = (retries: number) => ({ refusedRewrites: 0, down: false, items: 0, retries });
     const written = { ...event(key("A-1"), "orchestrator", "orchestrator.line_written"), data: { reason: "A-1's session line is written." } };
-    assert.equal(fires("F3", obs({ action: tick, remote: remote(0) }), obs({ action: tick, remote: remote(5) }), obs({ action: tick, remote: remote(5), events: [written] })), null);
+    assert.equal(fires("F3", obs({ action: tick, remote: remote(0) }), obs({ action: tick, remote: remote(5), owing: [key("A-1")] }), obs({ action: tick, remote: remote(5), events: [written] })), null);
+    // A line not owed before, or another kind of the outbox's events (a new line owed), is still a tick's news.
+    assert.match(fires("F3", obs({ action: tick, remote: remote(0) }), obs({ action: tick, remote: remote(5) }), obs({ action: tick, remote: remote(5), events: [written] })) ?? "", /line_written/);
+    const owed = { ...event(key("A-1"), "orchestrator", "orchestrator.line_owed"), data: { reason: "A-1's session line is owed." } };
+    assert.match(fires("F3", obs({ action: tick, remote: remote(0) }), obs({ action: tick, remote: remote(5), owing: [key("A-1")] }), obs({ action: tick, remote: remote(5), events: [owed] })) ?? "", /line_owed/);
     assert.match(fires("F3", obs({ action: tick, remote: remote(0) }), obs({ action: tick, remote: remote(0) }), obs({ action: tick, remote: remote(0), events: [written] })) ?? "", /line_written/);
   });
   it("G1", "a switch is still started after a restart", () => {

@@ -119,6 +119,8 @@ export interface Observation {
   remote: { refusedRewrites: number; down: boolean; items: number; retries: number; refusing?: string[] };
   /** The pushes this machine owes for jobs that went (`orchestrator.owed_pushes`). */
   owed?: { branch: string; since: string; error?: string }[];
+  /** The Items this machine owes log lines (its outbox, #337 step 3), by key. */
+  owing?: string[];
   /** The host's Items as read at a version of the remote, so an unchanged remote is not read again; the last read while it is down. */
   hostRead?: { version: number; items: Map<string, WorkItem> };
   /** The board's lanes, in order (the Backlog and To do rules of #221 turn on when a To do lane is there). */
@@ -265,6 +267,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     requests: world.ledger.requests.slice(requestsBefore).filter((r) => r.step === world.step),
     remote: { refusedRewrites: world.remote.refusedRewrites.length, down: world.remote.down > 0 || world.wasDown, items: world.remote.files.size, retries: world.remote.retries, refusing: world.refusingNow() },
     owed: readOwedPushes(store).map(({ branch, since, error }) => ({ branch, since, error })),
+    owing: Object.keys(loadOutbox(store)),
     // While the host does not answer, the last read stands: Items are never removed from it, so what it had still exists (I1).
     ...(hostItems ? { hostRead: { version: world.remote.version, items: hostItems } } : previous?.hostRead ? { hostRead: previous.hostRead } : {}),
     lanes: board.lanes.map((lane) => lane.lane),

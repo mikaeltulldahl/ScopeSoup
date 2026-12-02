@@ -970,9 +970,9 @@ export const RULES: Rule[] = [
         const key = subject ? `${subject.host}:${subject.kind}:${subject.id}` : undefined;
         return key && (raced || readBack.has(key)) ? key : undefined;
       };
-      // So does a line the outbox owes (#337 step 3): the tick before tried it and lost the race without a word (the outbox says nothing
-      // of a line that still fails), and this one writes it.
-      const owedLine = (e: { kind: string }): boolean => raced && e.kind.startsWith("orchestrator.line_");
+      // So does a line the outbox owed already then (#337 step 3): the tick before tried it and lost the race without a word (the outbox
+      // says nothing of a line that still fails), and this one writes it or reads it back. A line owed anew is still news.
+      const owedLine = (e: { kind: string; subject?: string }): boolean => raced && (e.kind === "orchestrator.line_written" || e.kind === "orchestrator.line_read_back") && !!e.subject && (prev.owing ?? []).includes(e.subject);
       const loud = o.events.find((e) => (wrote(e) || e.kind.startsWith("change.")) && !owedLine(e) && !readAtClaim.has(e.subject) && !readAtClaim.has(startedFor(e)) && !readBySwap.has(e.subject ?? ""));
       if (loud) return `a tick right after a tick wrote ${loud.kind}${loud.subject ? ` about ${loud.subject.split(":").pop()}` : ""}`;
       const changed = o.items.find((i) => !readAtClaim.has(i.key) && !readBySwap.has(i.key) && JSON.stringify(i.job ?? null) !== JSON.stringify(prevOf(prev, i.key)?.job ?? null));
