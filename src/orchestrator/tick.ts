@@ -355,7 +355,8 @@ export async function clearClosedBranches(ctx: Context, items: readonly WorkItem
   if (closed.length === 0 || !runner.clearBranches) return;
   const byBranch = new Map(closed.map((item) => [workBranch(item.ref), item]));
   try {
-    const { kept, unread } = await runner.clearBranches(closed.map((item) => ({ branch: workBranch(item.ref), done: item.state === "done" })));
+    // A person's close as a duplicate throws the work away (decision 156), wherever it is: as the job's close does on its machine.
+    const { kept, unread } = await runner.clearBranches(closed.map((item) => ({ branch: workBranch(item.ref), done: item.state === "done", ...(item.state === "abandoned" && item.duplicateOf ? { discard: true as const } : {}) })));
     for (const branch of kept) {
       const item = byBranch.get(branch)!;
       ctx.say("orchestrator.branch_kept", `${item.ref.id} is ${item.state}, and ${branch} (here or pushed) holds work found nowhere else${item.state === "done" ? " or not on main" : ""}: it is kept.`, refKey(item.ref));

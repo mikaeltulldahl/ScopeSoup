@@ -2273,7 +2273,7 @@ const capital = (text: string): string => text.charAt(0).toUpperCase() + text.sl
 /**
  * Why a job's branch is not deleted when its job closes, or null: it has a built revision (`head`), or commits ahead of main. Not when a
  * person closed the Item as a duplicate (`item.duplicateOf`): its work goes, as the closed-branch sweep throws an abandoned Item's away
- * (`clearClosedBranches`), so the two agree (#337).
+ * (`clearClosedBranches`), so the two agree (#337). An Item gone from the store (`item` null) is no person's close: kept by the rule.
  */
 export async function keptBranch(ctx: Context, job: Job, item: WorkItem | null): Promise<string | null> {
   if (item?.state === "abandoned" && item.duplicateOf) return null;

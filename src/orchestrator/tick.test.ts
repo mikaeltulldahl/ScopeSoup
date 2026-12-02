@@ -3737,6 +3737,19 @@ test("a closed Item's branches with no job here are cleared every 30 minutes, ke
   assert.equal(w.events("orchestrator.branch_kept").length, 1, "said once while it stays so");
 });
 
+test("the closed-branch sweep throws away the branch of an Item a person closed as a duplicate, as the job's close does (#337)", async () => {
+  const w = world(config(), [item("1", { state: "abandoned", duplicateOf: ref("3") }), item("2", { state: "abandoned" }), item("3")]);
+  w.claims = true;
+  w.claimant = "scopesoup@laptop-a";
+  const asked: unknown[] = [];
+  w.runner.clearBranches = async (closed) => {
+    asked.push(...closed);
+    return { deleted: [], kept: [] };
+  };
+  await w.run();
+  assert.deepEqual(asked, [{ branch: "scopesoup/1", done: false, discard: true }, { branch: "scopesoup/2", done: false }]);
+});
+
 test("an answer to an escalation in a review round resumes the implementor in the same round with the answer, not triage; start over goes to triage", async () => {
   for (const startOver of [false, true]) {
     const w = world(config({ rules: { ...STAGE1 } }), [item("1")]);

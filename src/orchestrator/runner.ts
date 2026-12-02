@@ -732,7 +732,7 @@ export function createRunner(deps: RunnerDeps): Runner {
           }
         }
       }
-      for (const { branch, done } of closed) {
+      for (const { branch, done, discard } of closed) {
         try {
           const here = local.filter((each) => each.branches.has(branch));
           const there = pushed?.get(branch);
@@ -751,7 +751,8 @@ export function createRunner(deps: RunnerDeps): Runner {
             const repo = here[0]?.repo ?? repos[0]!;
             if ((await isAncestor(git, repo, there, await baseRef(git, repo, config.mainBranch, config.remote))) !== true) safe = false;
           }
-          if (!safe) {
+          // A person threw the work away (closed as a duplicate, decision 156): it goes, here and pushed, safe or not.
+          if (!safe && !discard) {
             kept.push(branch);
             continue;
           }
