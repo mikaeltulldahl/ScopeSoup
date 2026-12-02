@@ -24,7 +24,7 @@ import { workspaceKey } from "./paths.ts";
 import { WRAPPED_UP, keepsOf, answerQuestion, asImplement, asTriage, loadJobs, jobQuestions, releaseJob, resumesStep, saveJobs, settleRewrite, WRITING_WAIT_MS, stepAt, mergeApproved, owesHandOver, parkedOf, sessionIdOf, shouldRoundOf, writingOf, atStep, endSession, release, nextStep, toReview as pickReview, pick, pickedFor, askOf, rewriteOf, settledOf, rewritePosted, parkSet, pushFailing } from "./jobs.ts";
 import { restructuringOf } from "./restructure.ts";
 import { readProposedRewrites } from "./aboutOthers.ts";
-import { loadOwedBlocked } from "../store/blockers.ts";
+import { loadOutbox } from "./outbox.ts";
 import { WriteLater } from "../ports/host.ts";
 import { buildItemPage } from "../core/item-page.ts";
 import { addAnswer } from "../store/answers.ts";
@@ -286,24 +286,23 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
         throw out.logFails.error;
       }
       hostWrites.push(`appendLog ${target.id} ${kind} ${JSON.stringify(fields)}`);
+      // As the meta branch: a `blocked` line in the Item's log, kept apart and read back at once (the newest replaces those before).
+      if (kind === "blocked") {
+        out.blocked.push(`${target.id} <- ${(fields.on as string[]).join(",")}`);
+        const work = store.get<WorkItem>(target);
+        if (!work) return;
+        const header = work.headerBlockedBy ?? work.blockedBy;
+        const log = [...(work.log ?? []), { at: now(), by: { who: "scopesoup", agent: true }, kind: "blocked", fields }];
+        const own = (fields.on as string[]).filter((id) => !header.some((other) => other.id === id)).map((id) => ({ ...target, id }));
+        store.put({ ...work, log, headerBlockedBy: header, blockedBy: [...header, ...own] }, "sync", now());
+        return;
+      }
       // The progress lines are kept apart, so the tests of the other actions read as before.
       if (kind === "session" || kind === "question" || kind === "assumption") lines.push(`${target.id} ${kind} ${JSON.stringify(fields)}`);
       else calls.push(`appendLog ${target.id} ${kind} ${JSON.stringify(fields)}`);
     },
     readBack: (target) => (out.readBack ? out.readBack(target) : Promise.resolve()),
-    // As the meta branch: a `blocked` line in the Item's log, read back at once (Scope Soup's blockers replace those it wrote before).
-    async writeBlocked(target, blockers, after) {
-      if (out.logFails?.kind === "blocked") {
-        out.logFails.tries++;
-        throw out.logFails.error;
-      }
-      out.blocked.push(`${target.id} <- ${blockers.map((each) => each.id).join(",")}`);
-      const work = store.get<WorkItem>(target);
-      if (!work) return;
-      const header = work.headerBlockedBy ?? work.blockedBy;
-      const log = [...(work.log ?? []), { at: now(), by: { who: "scopesoup", agent: true }, kind: "blocked", fields: { on: blockers.map((each) => each.id), after } }];
-      store.put({ ...work, log, headerBlockedBy: header, blockedBy: [...header, ...blockers.filter((each) => !header.some((other) => other.id === each.id))] }, "sync", now());
-    },
+    keepsLog: true,
   };
   const source = "load" in cfg ? cfg : fixedConfig(cfg);
   const events = (prefix = "orchestrator.") => store.eventsAfter(0, 10_000).filter((event) => event.kind.startsWith(prefix));
@@ -4333,8 +4332,8 @@ test("a blocked line the log cannot take now is owed and written by a later tick
   await w.run();
   assert.equal(w.job("1"), undefined);
   assert.deepEqual(w.blocked, []);
-  assert.deepEqual(Object.values(loadOwedBlocked(w.store)).map((each) => each.on.map((ref) => ref.id)), [["2"]]);
-  assert.match(w.reasons("orchestrator.blocked_owed")[0] ?? "", /could not be written to 1's log \(the remote did not answer\): the next ticks write it again/);
+  assert.deepEqual(Object.values(loadOutbox(w.store)).map((each) => each.lines.map((line) => line.fields.on)), [[["2"]]]);
+  assert.match(w.reasons("orchestrator.line_owed")[0] ?? "", /could not be written to 1's log \(the remote did not answer\): the next ticks write it again/);
   // The store has none of it (no machine has it yet); this machine reads the owed line, so it does not start 1 again.
   assert.deepEqual(w.store.get<WorkItem>(ref("1"))?.blockedBy, []);
   // The remote answers again: the next tick writes the line before it reads its Items, so the Item waits in Blocked.
@@ -4342,8 +4341,8 @@ test("a blocked line the log cannot take now is owed and written by a later tick
   w.clock.ms += 60_000;
   await w.run();
   assert.deepEqual(w.blocked, ["1 <- 2"]);
-  assert.deepEqual(loadOwedBlocked(w.store), {});
-  assert.equal(w.reasons("orchestrator.blocked_written").length, 1);
+  assert.deepEqual(loadOutbox(w.store), {});
+  assert.equal(w.reasons("orchestrator.line_written").length, 1);
   assert.deepEqual(roles(w), ["triage"]);
   // Triaged again while the log still names 2 (here: the store read 1 as free), the triage finds no blocker, and clears it in the log.
   w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, blockedBy: [] }, "sync", new Date(w.clock.ms).toISOString());
@@ -4363,7 +4362,7 @@ test("an owed blocked line is dropped when another machine's blocked line came m
   w.logFails = { kind: "blocked", error: new WriteLater("the remote did not answer"), tries: 0 };
   w.runner.end("1", "succeeded", { ...TRIAGE, links: [{ type: "blockedBy", item: "2", reason: "Needs the harbour list." }] });
   await w.run();
-  assert.deepEqual(Object.values(loadOwedBlocked(w.store)).map((each) => each.after), [0]);
+  assert.deepEqual(Object.values(loadOutbox(w.store)).map((each) => each.lines.map((line) => line.fields.after)), [[0]]);
   // Meanwhile another machine's triage wrote its own word on 1, read here at a sync.
   const other = { at: new Date(w.clock.ms).toISOString(), by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "blocked", fields: { on: [], after: 0 } };
   w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, log: [other], headerBlockedBy: [] }, "sync", new Date(w.clock.ms).toISOString());
@@ -4371,8 +4370,8 @@ test("an owed blocked line is dropped when another machine's blocked line came m
   w.clock.ms += 60_000;
   await w.run();
   assert.deepEqual(w.blocked, []);
-  assert.deepEqual(loadOwedBlocked(w.store), {});
-  assert.deepEqual(w.reasons("orchestrator.blocked_dropped"), ["1's owed blocked line is not written: a newer blocked line came meanwhile."]);
+  assert.deepEqual(loadOutbox(w.store), {});
+  assert.deepEqual(w.reasons("orchestrator.line_dropped"), ["1's owed blocked line is not written: a newer blocked line came meanwhile."]);
 });
 
 // A person's Triage pick over work an implementor began, and the triage after it finds the Item blocked: the job goes with its claim and
@@ -4531,7 +4530,7 @@ async function githubWorld() {
   const deps = w.depsFor();
   deps.actions.addBlockers = real.addBlockers;
   // GitHub keeps no Scope Soup log: its blockers are issue dependencies.
-  delete deps.actions.writeBlocked;
+  delete deps.actions.keepsLog;
   await w.run();
   assert.deepEqual(roles(w), ["triage"]);
   fake.clear();
@@ -5008,7 +5007,7 @@ test("no hold is offered when the other Item already waits on this one, and a ho
   await step(w, "2", "succeeded", { ...TRIAGE, links: [conflict] });
   assert.equal(rewriteOf(w.job("2"))?.questions[1]?.stopsOn, "Hold 2 until 1 is done");
   // Meanwhile 1 is held until 2 is done.
-  await w.depsFor().actions.writeBlocked!(ref("1"), [ref("2")], 0);
+  await w.depsFor().actions.appendLog(ref("1"), "blocked", { on: ["2"], after: 0 });
   assert.deepEqual(answerRewrite(w, "2", ["Metric", "Hold 2 until 1 is done"]), { settled: "accepted" });
   await w.run();
   assert.equal(parkedOf(w.job("2"))?.as, "escalated");

@@ -611,6 +611,12 @@ Owner decisions of 2026-11-21 from epic GF-283, written down here with the docs 
 |---|---|---|
 | 157 | A hold's `keeps` sits beside its park; an answer resumes here while the push fails (#337 step 4; `src/orchestrator/jobs.ts` `JobAt`, `setKeeps`, `releaseIn`) | The owner's decision; it changes decision 139. `keeps` (holding, wrapping) moved out of the park, so a hold's end leaves the park as it was and the tick reads its answer at once, also after a restart lost the wrap-up. An answer that resumes the step goes on here while the work is only here: a failing push only stops the claim from going. An answer that tries a hand-over again (it acts before any claim) or forgets the job still waits for the push, as does any answer while the push conflicts or the branch is checked out elsewhere. Seeds 644, 52 (G1) and 299 (A5), pinned. |
 
+## Made on 2026-12-02: an outbox of owed log lines (#337 step 3, first slice)
+
+| # | Topic | Decision |
+|---|---|---|
+| 158 | Lines this machine owes an Item's log sit in one ordered outbox, folded into what it reads (#337 step 3; `src/orchestrator/outbox.ts` `writeLine`, `flushOutbox`, `withOutbox`) | One store key holds, per Item, the lines this machine owes its log, oldest first: not written yet, or written and not read back (`sent`). A line is written behind the ones owed before it; the tick writes them first, before it reads its Items. Every reader (tick, board, simulator) reads the log with the owed lines folded in, so a line counts as soon as it is owed. A line refused for good is said and dropped, an Item closed drops its lines. Scope Soup's `blocked` lines go through it, replacing `scopesoup.owedBlocked`; their `after` rules (decision 148) are unchanged. Session, question and answer lines follow in later slices. M14 now checks that no outbox is left at the end. Implementor's choice; a person may overturn it. |
+
 ## Facts established by research (not decisions)
 
 - A program can read the subscription's usage: `claude -p --output-format stream-json` emits a `rate_limit_event` carrying the 5-hour and weekly windows with utilisation and reset time. Tested once, on CLI 2.1.327. See `docs/research/usage-and-headless.md`.

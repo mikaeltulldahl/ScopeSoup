@@ -7,7 +7,7 @@
 // the single-machine rules that apply to one machine of several; the rules across machines (`multiRules.ts`) after every step and,
 // after all machines sync and stop, at the end.
 
-import { loadOwedBlocked, withOwedBlocked } from "../store/blockers.ts";
+import { loadOutbox, withOutbox } from "../orchestrator/outbox.ts";
 import { itemStamp } from "../core/item-page.ts";
 import { readRequests } from "../hosts/metaBranch/requests.ts";
 import { serializeLogLine } from "../hosts/metaBranch/serialize.ts";
@@ -408,8 +408,8 @@ export class MultiWorld {
         main: m.world.git.main,
         onlineTicks: m.onlineTicks,
         syncedAt: m.syncedAt,
-        blockers: Object.fromEntries(withOwedBlocked(m.world.items(), loadOwedBlocked(m.world.store)).map((item) => [refKey(item.ref), item.blockedBy.map((each) => each.id).sort()])),
-        owedBlocked: Object.keys(loadOwedBlocked(m.world.store)),
+        blockers: Object.fromEntries(withOutbox(m.world.items(), loadOutbox(m.world.store)).map((item) => [refKey(item.ref), item.blockedBy.map((each) => each.id).sort()])),
+        owing: Object.keys(loadOutbox(m.world.store)),
       })),
       remote: this.remote.files,
       requestLines: this.requestLines,

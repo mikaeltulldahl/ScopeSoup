@@ -44,8 +44,8 @@ export interface MachineObs {
   syncedAt: number;
   /** The blockers this machine's tick and board read (an owed line too), by Item key: blocker ids, sorted. */
   blockers: Record<string, string[]>;
-  /** The Items whose blockers line this machine still owes the meta remote (written again by its ticks). */
-  owedBlocked: string[];
+  /** The Items whose log this machine still owes lines, its outbox (written again by its ticks, #337 step 3). */
+  owing: string[];
 }
 
 export interface MultiObs {
@@ -544,16 +544,16 @@ export const MULTI_RULES: MultiRule[] = [
   },
   {
     id: "M14",
-    why: "Every machine reads the same blockers (#298): right after a machine synced, the blockers it reads for each Item are those the meta remote says (the header and the log), so nothing of Scope Soup's blockers is this machine's alone; and at the end no machine still owes the remote a blocker it found offline.",
+    why: "Every machine reads the same blockers (#298): right after a machine synced, the blockers it reads for each Item are those the meta remote says (the header and the log), so nothing of Scope Soup's blockers is this machine's alone; and at the end no machine still owes the remote a line (its outbox is empty).",
     check(o) {
       const remote = new Map(mapItems({ host: "metaBranch", target: "main", fallbackTime: new Date(0).toISOString() }, [...o.remote].map(([id, f]) => ({ id, itemMd: f.itemMd, log: f.log }))).works
         .map((work) => [refKey(work.ref), work.blockedBy.map((each) => each.id).sort()]));
       for (const m of o.machines) {
-        if (o.final && m.owedBlocked.length > 0) return `${m.name} still owes the meta remote the blockers of ${m.owedBlocked.map(idOf).join(", ")} at the end`;
+        if (o.final && m.owing.length > 0) return `${m.name} still owes the meta remote lines of ${m.owing.map(idOf).join(", ")} at the end`;
         if (m.syncedAt !== o.step || m.down) continue;
         for (const [key, theirs] of remote) {
           // A line this machine owes is its own until written: the end checks that none is left.
-          if (m.owedBlocked.includes(key)) continue;
+          if (m.owing.includes(key)) continue;
           const mine = m.blockers[key] ?? [];
           if (JSON.stringify(mine) !== JSON.stringify(theirs)) return `${m.name} synced and reads ${idOf(key)} blocked by ${JSON.stringify(mine)}, but the meta remote says ${JSON.stringify(theirs)}`;
         }

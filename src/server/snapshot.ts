@@ -1,6 +1,6 @@
 // Reads everything the board needs from the store in one go.
 
-import { loadOwedBlocked, withOwedBlocked } from "../store/blockers.ts";
+import { loadOutbox, withOutbox } from "../orchestrator/outbox.ts";
 import type { JobStage, Snapshot, RunnerState, SyncState } from "../core/snapshot.ts";
 import type { Batch, Change, CreatedPart, ProposedPart, Ref, Parked, ParkedQuestion, Run, Session, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
@@ -49,7 +49,7 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
     })(),
     ...(queue ? { queue } : {}),
     // Scope Soup's own blockers show as the host's do.
-    works: withVotes(withOwedBlocked(store.list<WorkItem>("work"), loadOwedBlocked(store)), loadVotes(store)),
+    works: withVotes(withOutbox(store.list<WorkItem>("work"), loadOutbox(store)), loadVotes(store)),
     changes: store.list<Change>("change"),
     runs: store.list<Run>("run"),
     batches: store.list<Batch>("batch"),
