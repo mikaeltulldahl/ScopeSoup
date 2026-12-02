@@ -128,3 +128,10 @@ it("seeds 644 and 52: an answer given while a wrap-up ran goes on here at the fi
 it("seed 40: a lane edit to Backlog writes its restart, so no other machine rebuilds the job at its hand-over (#337)", async () => {
   await holds150([40], ["B7"]);
 });
+
+// A failed hand-over rebuilt from the log, answered while its push was owed, was tried again before any claim, on an Item another
+// machine had taken over: it took that machine's work for merged (#337 step 4). A5 failed on seed 299 when the answer did not wait for
+// the push.
+it("seed 299: a failed hand-over answered while its push is owed waits for the push (#337)", async () => {
+  await holds150([299], ["A5"]);
+});
