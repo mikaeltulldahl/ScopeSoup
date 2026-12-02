@@ -10,6 +10,7 @@ import { validateConfig } from "../config/validate.ts";
 import type { DecisionOption, Ref, SessionStatus, WorkItem } from "../model/types.ts";
 import { optionText, refKey } from "../model/types.ts";
 import { createHostActions } from "../orchestrator/hostActions.ts";
+import { closeAnswer } from "../core/answerReuse.ts";
 import { keepsOf, loadJobs, owesHandOver, parkedOf, rewriteOf, sessionIdOf, stepAt } from "../orchestrator/jobs.ts";
 import type { QueueDriver, Notice, QueueSink } from "../orchestrator/queueDriver.ts";
 import type { TickReport } from "../orchestrator/tick.ts";
@@ -904,6 +905,12 @@ export class SimWorld {
       return { text: `My own answer ${v % 1000}` };
     };
     const pick = (q: { options?: DecisionOption[]; recommendation?: string }): string => choose(q).text;
+    // The option that closes this Item as a duplicate of another carries the stop label (`closeAnswer`, a rewrite question's `stopsOn`).
+    const closesThis = (label: string | undefined, stopsOn?: string): boolean =>
+      label !== undefined && (label === stopsOn || this.items().some((other) => other.ref.id !== id && label === closeAnswer(id, other.ref.id)));
+    const noteClose = (labels: (string | undefined)[], stops: (string | undefined)[] = []): void => {
+      if (labels.some((label, index) => closesThis(label, stops[index]))) this.ledger.duplicatesClosed.set(key, this.step);
+    };
     const fairCount = (): void => {
       if (this.fair) this.ledger.asksInFair.set(key, (this.ledger.asksInFair.get(key) ?? 0) + 1);
     };
@@ -912,9 +919,8 @@ export class SimWorld {
     if (parked?.rewrite && parkedAt) {
       const choices = parked.rewrite.questions.map((q) => choose(q));
       const answers = choices.map((choice) => choice.text);
-      // The duplicate questions this machine's job asks, by index: the option that closes the Item is the question's `stopsOn`.
+      // The questions this machine's job asks, by index, where it has the job: a duplicate question's `stopsOn` closes the Item.
       const decisions = rewriteOf(loadJobs(this.store)[key])?.questions ?? [];
-      const closesAsDuplicate = choices.some((choice, index) => decisions[index]?.duplicateOf !== undefined && choice.label !== undefined && choice.label === decisions[index]?.stopsOn);
       const roll = this.fair ? 0 : r.int(10);
       const action = roll < 5 ? "accept" : roll < 7 ? "edit" : "reject";
       const text = `Edited by a person, ${v % 1000}.`;
@@ -933,39 +939,45 @@ export class SimWorld {
         if (settled === "accepted" && !same && proposes) this.ledger.texts.set(key, { title: page.item.title, body: parked.rewrite.text.trim() });
         if (settled === "edited") this.ledger.texts.set(key, { title: page.item.title, body: text });
         answers.forEach((text) => this.ledger.answers.push({ step: this.step, item: key, text }));
-        if (closesAsDuplicate) this.ledger.duplicatesClosed.set(key, this.step);
+        noteClose(choices.map((choice) => choice.label), decisions.map((decision) => (decision.duplicateOf ? decision.stopsOn : undefined)));
       }
       return;
     }
     if (parked?.questions && parked.questions.some((q) => q.answer === undefined) && parkedAt) {
       const open = parked.questions.map((q, i) => ({ q, i })).filter((each) => each.q.answer === undefined);
       const chosen = this.fair || r.chance(0.7) ? open : [open[0]!];
-      const answers = chosen.map(({ q, i }) => ({ question: i, answer: pick(q) }));
+      const picked = chosen.map(({ q, i }) => ({ question: i, choice: choose(q) }));
+      const answers = picked.map(({ question, choice }) => ({ question, answer: choice.text }));
       fairCount();
       const got = await this.request("POST", "/api/answers", { ref: key, parkedAt, answers }, id);
       if (got.status === 200) {
         this.count("answered");
+        noteClose(picked.map(({ choice }) => choice.label));
         answers.forEach((each) => this.ledger.answers.push({ step: this.step, item: key, text: each.answer }));
       }
       return;
     }
     if (parked?.canAnswer) {
-      const text = parked.decision ? pick(parked.decision) : "Go on with it.";
+      const choice = parked.decision ? choose(parked.decision) : { text: "Go on with it." };
+      const text = choice.text;
       fairCount();
       const got = await this.request("POST", "/api/answer", { ref: key, answer: text, ...(parkedAt ? { parkedAt } : {}) }, id);
       if (got.status === 200) {
         this.count("answered");
+        noteClose([choice.label]);
         this.ledger.answers.push({ step: this.step, item: key, text });
       }
       return;
     }
     const question = page.questions?.[0];
     if (question) {
-      const text = pick(question);
+      const choice = choose(question);
+      const text = choice.text;
       fairCount();
       const got = await this.request("POST", "/api/answer", { ref: key, answer: text, to: question.at }, id);
       if (got.status === 200) {
         this.count("answered");
+        noteClose([choice.label]);
         this.ledger.answers.push({ step: this.step, item: key, text });
       }
       return;
