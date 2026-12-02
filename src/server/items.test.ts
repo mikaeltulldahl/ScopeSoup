@@ -197,6 +197,36 @@ test("a lane edit to Backlog that drops a job writes its restart to the Item's l
   assert.deepEqual([restart?.kind, restart?.restart, restart?.after, restart?.via], ["edited", "todo", 1, "Put back in Backlog"]);
 });
 
+// A restart the log does not take leaves the Item as it was: the job is not dropped, and the edit tried again writes it (#337).
+test("a lane edit to Backlog whose restart could not be written changes nothing, and a retry writes it (#337)", async () => {
+  const made = await post("/api/items", { title: "Tide almanac", todo: true });
+  const ref = made.body.ref as string;
+  const id = ref.split(":")[2]!;
+  await host.write!.appendLog!({ host: "metaBranch", kind: "work", id }, { kind: "session", by: { who: "scopesoup", agent: true }, fields: { role: "triage", sessionId: "s1", next: "implement" } });
+  await refresh();
+  const page = await getJson<ItemPage>(`/api/item?ref=${ref}`);
+  saveJobs(store, { ...loadJobs(store), [ref]: { item: page.item.ref, workspace: "w5", branch: `scopesoup/${id}`, failures: 0, fixRounds: 0, startedAt: "2026-11-18T09:00:00Z", at: atStep("review") } });
+  const write = host.write!;
+  const appendLog = write.appendLog!;
+  write.appendLog = async (...args) => {
+    if ((args[1].fields as { restart?: unknown }).restart !== undefined) throw new Error("the remote did not answer");
+    return appendLog(...args);
+  };
+  try {
+    const refused = await post("/api/item/edit", { ref, lane: "backlog" }, undefined, agentsBase);
+    assert.equal(refused.status, 502, JSON.stringify(refused.body));
+  } finally {
+    write.appendLog = appendLog;
+  }
+  assert.equal(pickedFor(loadJobs(store)[ref], "todo"), undefined, "the job is not dropped");
+  assert.notEqual((await getJson<ItemPage>(`/api/item?ref=${ref}`)).lane, "backlog");
+  const moved = await post("/api/item/edit", { ref, lane: "backlog" }, undefined, agentsBase);
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.equal(pickedFor(loadJobs(store)[ref], "todo"), "Ada");
+  const lines = repo.git(["cat-file", "-p", `refs/scopesoup/meta:items/${id}/log.jsonl`]).trim().split(/\r?\n/).map((text) => JSON.parse(text) as Record<string, unknown>);
+  assert.equal(lines.filter((line) => line.restart === "todo").length, 1);
+});
+
 test("Backlog and To do (decision 121): a new Item is in Backlog, Create in To do is not; Backlog drops the work; Implement anyway moves it to To do", async () => {
   const backlog = await post("/api/items", { title: "Tide graph" });
   const now = await post("/api/items", { title: "Tide graph now", todo: true });
