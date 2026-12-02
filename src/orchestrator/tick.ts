@@ -26,7 +26,7 @@ import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
 import { flushOutbox, loadOutbox, withOutbox } from "./outbox.ts";
-import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, dropOutOfDate, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
+import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
 import type { Store } from "../store/store.ts";
@@ -957,7 +957,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       if (!jobs[key]) continue;
       const elsewhere = lapsed ? othersAsk(ctx, store.get<WorkItem>(job.item) ?? item!) : undefined;
       if (elsewhere) {
-        await dropOutOfDate(ctx, job, elsewhere);
+        await dropForOther(ctx, job, `${job.item.id} is out of date here: ${elsewhere}`);
         continue;
       }
       // Before the job moves on (and frees its clone): the remote's main moved only fast-forward, whoever pushed.
@@ -976,7 +976,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // job here is out of date and goes, without acting.
     const stale = item && !over ? outOfDate(ctx, job, item) : undefined;
     if (item && stale) {
-      await dropOutOfDate(ctx, job, stale);
+      await dropForOther(ctx, job, `${job.item.id} is out of date here: ${stale}`);
       continue;
     }
     // A parked rewrite the description reads as now (another board's accept, or a person's edit) asks nothing any more (#285).
@@ -1131,7 +1131,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       continue;
     }
     const stale = outOfDate(ctx, job, read);
-    if (stale) await dropOutOfDate(ctx, job, stale);
+    if (stale) await dropForOther(ctx, job, `${job.item.id} is out of date here: ${stale}`);
   }
 
   // Level 4 merges through the merge queue: the queue is driven now that finished sessions are settled.
@@ -1543,7 +1543,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
           if (!entry.job) {
             await ctx.act("release the claim", key, () => deps.actions.release(job.item, reason));
             await ctx.act("free the workspace of an item that does not start", key, () => runner.releaseWorkspace(job.workspace, reason));
-          } else if (stale) await dropOutOfDate(ctx, job, stale);
+          } else if (stale) await dropForOther(ctx, job, `${job.item.id} is out of date here: ${stale}`);
           continue;
         }
       }

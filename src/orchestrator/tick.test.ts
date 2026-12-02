@@ -3502,6 +3502,28 @@ test("an implementer that stops with a question and options puts them to a perso
   assert.match(w.runner.requests[2]?.message ?? "", /^A person answered your question\./);
 });
 
+test("a hold's wrap-up line the log cannot take now is owed and written by a later tick, as a step's session line (#337 step 3)", async () => {
+  const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+  const w = world(config({ settings: { maxParallelSessions: { value: 1, reason: "" } } }), [item("1")]);
+  w.claimant = mine.id;
+  w.claims = true;
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  w.store.put(item("1", { holder: { actor: mine, until: new Date(w.clock.ms + 100 * 60_000).toISOString() } }), "sync", new Date(w.clock.ms).toISOString());
+  await step(w, "1", "succeeded", BLOCKED);
+  w.clock.ms = Date.parse(keepsOf(w.job("1"))!.until) + 1000;
+  await w.run();
+  w.logFails = { kind: "session", error: new WriteLater("the remote did not answer"), tries: 0 };
+  w.runner.end("1", "succeeded", { done: false, summary: "Half the parser done.", decision: ASKED });
+  await w.run();
+  assert.deepEqual(Object.values(loadOutbox(w.store)).flatMap((each) => each.lines.map((line) => line.fields.wrapUp)), [true]);
+  delete w.logFails;
+  w.clock.ms += 1000;
+  await w.run();
+  assert.deepEqual(loadOutbox(w.store), {});
+  assert.ok(w.lines.some((line) => line.startsWith("1 session") && line.includes('"wrapUp":true')));
+});
+
 test("a hold for a quick answer (#5): an implementor that asked keeps claim, worktree and slot; then wraps up, its work is pushed and the claim goes", async () => {
   const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
   const w = world(config({ settings: { maxParallelSessions: { value: 1, reason: "" } } }), [item("1"), item("2")]);

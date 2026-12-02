@@ -47,7 +47,7 @@ import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
 import { othersLines, readAgain, restartedSince } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
-import { countedBlocked, loadOutbox, refusedForGood, withOutbox, writeLine } from "./outbox.ts";
+import { countedBlocked, loadOutbox, withOutbox, writeLine } from "./outbox.ts";
 
 const SCOPESOUP_WHO = SCOPESOUP.who;
 
@@ -117,7 +117,10 @@ export async function endHold(ctx: Context, job: Job, summary: string, wrapped: 
   ctx.commit("orchestrator.hold_ended", wrapped
     ? `Nobody answered ${job.item.id}'s question within its hold: its implementor committed its work and wrapped up (${clipText(said, 300)}).`
     : `Nobody answered ${job.item.id}'s question within its hold, and its implementor could not wrap up: Scope Soup keeps its work as it is, with what it said when it asked.`, key, { wrapped });
-  await ctx.act("write the wrap-up to the item's log", key, () => ctx.deps.actions.appendLog(job.item, "session", { role: "implement", outcome: wrapped ? "succeeded" : "failed", summary: said, wrapUp: true }));
+  // A session line, as a step's (`writeSession`): owed in the outbox where Scope Soup keeps the log, a comment on an issue host.
+  const wrapUp = { role: "implement", outcome: wrapped ? "succeeded" : "failed", summary: said, wrapUp: true };
+  if (ctx.deps.actions.keepsLog) await writeLine(ctx, job.item, "session", wrapUp, `${job.item.id}'s hold ended${wrapped ? ", wrapped up" : ""}.`);
+  else await ctx.act("write the wrap-up to the item's log", key, () => ctx.deps.actions.appendLog(job.item, "session", wrapUp));
   if (job.unpushed && (await saveWork(ctx, job, `Work on ${job.item.id} so far: its implementor waits for a person's answer`))) return;
   await ctx.act("remove the worktree", key, () => ctx.deps.runner.releaseWorkspace(job.workspace));
 }
@@ -259,7 +262,7 @@ export async function holdFor(ctx: Context, job: Job): Promise<boolean> {
     const stale = read ? outOfDate(ctx, job, read) : undefined;
     if (!stale) return true;
     // The claim goes once the job does (`releaseClaimsHeldForNothing`), after what is only here is pushed.
-    await dropOutOfDate(ctx, job, stale);
+    await dropForOther(ctx, job, `${job.item.id} is out of date here: ${stale}`);
     return false;
   }
   ctx.say("orchestrator.claim_lost", `${job.item.id} waits: ${claimed.why}.`, key);
@@ -280,11 +283,6 @@ export async function goesOnElsewhere(ctx: Context, job: Job): Promise<boolean> 
 }
 
 const RESTARTED = "a person started it again on a board since its last session";
-
-/** A job `outOfDate` found out of date is dropped (`dropForOther`): what is only here is pushed first. */
-export async function dropOutOfDate(ctx: Context, job: Job, stale: string): Promise<void> {
-  await dropForOther(ctx, job, `${job.item.id} is out of date here: ${stale}`);
-}
 
 /**
  * Why the job, waiting here at a step, owing its hand-over, or parked with its questions still to be posted, is out of date, if it is:
