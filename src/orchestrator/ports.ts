@@ -233,9 +233,10 @@ export interface Actions {
   /**
    * Adds a line to the item's own log, on a host that keeps one (meta branch). On GitHub a `session`, `revision`, `review`,
    * `check` or `edited` line goes into the item's one log comment; a failed write there is `orchestrator.host_write_failed` and
-   * does not throw. Elsewhere nothing.
+   * does not throw. Elsewhere nothing. `at`: the line's time on the meta branch, when it is not the moment of the write (a line the
+   * outbox owed since then).
    */
-  appendLog(item: Ref, kind: string, fields: Record<string, unknown>): Promise<void>;
+  appendLog(item: Ref, kind: string, fields: Record<string, unknown>, at?: string): Promise<void>;
   /** Reads the item from its host into the store now (meta branch: after a `session` line, so the tick reads past a restart, #277). */
   readBack?(item: Ref): Promise<void>;
   /**

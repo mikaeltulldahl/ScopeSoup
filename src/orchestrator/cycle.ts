@@ -47,7 +47,7 @@ import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
 import { othersLines, readAgain, restartedSince } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
-import { blockedLines, loadOutbox, refusedForGood, withOutbox, writeLine } from "./outbox.ts";
+import { countedBlocked, loadOutbox, refusedForGood, withOutbox, writeLine } from "./outbox.ts";
 
 const SCOPESOUP_WHO = SCOPESOUP.who;
 
@@ -1833,32 +1833,22 @@ function linkQuestions(ctx: Context, job: Job, links: readonly ItemLinkAnswer[],
 }
 
 /**
- * Scope Soup's own blockers of an Item: the log's newest `blocked` line (the greatest `after`, fold order breaking ties; meta branch),
- * with the lines this machine owes the log folded in.
+ * Scope Soup's own blockers of an Item: those its log's newest `blocked` line names (meta branch), with the lines this machine owes the
+ * log folded in, beyond the header's (a person's).
  */
 function loggedBlockers(ctx: Context, work: WorkItem | null | undefined): Ref[] {
-  if (!work) return [];
-  const [read] = withOutbox([work], loadOutbox(ctx.deps.store));
-  let newest: { after: number; on: unknown } | undefined;
-  for (const line of blockedLines(read?.log)) {
-    const after = line.fields.after as number;
-    if (!newest || after >= newest.after) newest = { after, on: line.fields.on };
-  }
-  return Array.isArray(newest?.on) ? newest.on.filter((id): id is string => typeof id === "string").map((id): Ref => ({ ...work.ref, id })) : [];
+  const read = work ? withOutbox([work], loadOutbox(ctx.deps.store))[0] : undefined;
+  const header = read?.headerBlockedBy;
+  return read && header ? read.blockedBy.filter((each) => !header.some((other) => other.id === each.id)) : [];
 }
 
 /**
  * Scope Soup's own blockers of `item`, all of them, as a `blocked` line to its log (#298), through the outbox (`writeLine`): owed until
- * it is read back, and written again by the tick while it cannot be; it replaces a `blocked` line owed and not written.
+ * it is read back, and written again by the tick while it cannot be; it replaces a `blocked` line owed and not written. Its `after` is
+ * counted when the blockers are decided and kept, so a late write loses to a newer line another machine decided meanwhile.
  */
 async function writeOwnBlockers(ctx: Context, item: Ref, blockers: readonly Ref[], why: string): Promise<void> {
-  const { store } = ctx.deps;
-  const key = refKey(item);
-  const work = store.get<WorkItem>(item);
-  // Counted when the blockers were decided: the log as the store read it, with the lines owed here that are written already (not the
-  // one this replaces). An owed line keeps it, so a late write loses to a newer line another machine decided meanwhile.
-  const sent = { [key]: { item, lines: (loadOutbox(store)[key]?.lines ?? []).filter((line) => line.sent) } };
-  const after = blockedLines(work ? withOutbox([work], sent)[0]?.log : undefined).length;
+  const after = countedBlocked(ctx.deps.store, ctx.deps.store.get<WorkItem>(item));
   await writeLine(ctx, item, "blocked", { on: blockers.filter((each) => each.host === item.host).map((each) => each.id), after }, why);
 }
 

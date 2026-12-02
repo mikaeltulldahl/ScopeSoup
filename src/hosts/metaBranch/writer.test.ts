@@ -180,4 +180,16 @@ describe("a line with fields worked out from the log", { concurrency: 2 }, () =>
     await one.appendLog(id, { kind: "edited", by, fields: { restart: "todo" }, fieldsFrom: (log) => ((shape = log.find((line) => line.kind === "session")), { after: sessions(log) }) });
     assert.deepEqual(shape, { kind: "session", by: { who: "scopesoup", machine: "m1", agent: true }, fields: { role: "triage", sessionId: "s1" } });
   });
+
+  test("a line given its time is written at that time, and written again it is the same line, not a second one (#337 step 3)", async () => {
+    const repo = createTestRepo();
+    cleanups.push(() => repo.cleanup());
+    const git = gitIn(repo.dir);
+    const writer = createWriter({ git, network: git, repoDir: repo.dir, ref: REF, remote: null, person, machine: "m1", idPrefix: "A", now: () => "2026-01-01T00:05:00.000Z" });
+    const { id } = await writer.createItem({ title: "One", body: "x" });
+    const owed = { kind: "blocked", by: scopesoup, fields: { on: [], after: 0 }, at: "2026-01-01T00:01:00.123Z" };
+    await writer.appendLog(id, owed);
+    await writer.appendLog(id, owed);
+    assert.deepEqual((await logOf(git, id)).map((line) => line.at), ["2026-01-01T00:01:00.123Z"]);
+  });
 });

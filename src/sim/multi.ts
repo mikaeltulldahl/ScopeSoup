@@ -7,7 +7,7 @@
 // the single-machine rules that apply to one machine of several; the rules across machines (`multiRules.ts`) after every step and,
 // after all machines sync and stop, at the end.
 
-import { loadOutbox, withOutbox } from "../orchestrator/outbox.ts";
+import { loadOutbox, owedLines, withOutbox } from "../orchestrator/outbox.ts";
 import { itemStamp } from "../core/item-page.ts";
 import { readRequests } from "../hosts/metaBranch/requests.ts";
 import { serializeLogLine } from "../hosts/metaBranch/serialize.ts";
@@ -409,7 +409,7 @@ export class MultiWorld {
         onlineTicks: m.onlineTicks,
         syncedAt: m.syncedAt,
         blockers: Object.fromEntries(withOutbox(m.world.items(), loadOutbox(m.world.store)).map((item) => [refKey(item.ref), item.blockedBy.map((each) => each.id).sort()])),
-        owing: Object.keys(loadOutbox(m.world.store)),
+        owing: m.world.items().filter((item) => owedLines(loadOutbox(m.world.store), item).length > 0).map((item) => refKey(item.ref)),
       })),
       remote: this.remote.files,
       requestLines: this.requestLines,

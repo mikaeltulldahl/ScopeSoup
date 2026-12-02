@@ -437,7 +437,7 @@ function readInBacklog(job: Job, item: WorkItem): boolean {
 }
 
 /**
- * The open Items `item` waits for, as the dispatch reads them for work under way: its blockers (the host's and Scope Soup's own, a
+ * The open Items `item` waits for, as the dispatch reads them for work under way: its blockers (the host's and Scope Soup's own, with
  * the lines this machine owes its log folded in) that are known here and not closed. Read by the dispatch's filter and by the claim
  * read-back before a start (#337 step 2).
  */

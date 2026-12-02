@@ -472,14 +472,14 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       })()
       : {}),
 
-    async appendLog(item, kind, fields) {
+    async appendLog(item, kind, fields, at) {
       if (!mine(item)) return;
       // On GitHub the decisions are a comment of their own with the `scopesoup:assumption` label; a failure does not stop the step.
       if (kind === "assumption" && !write?.appendLog) return postAssumptions(item, fields);
       // On GitHub the line goes into the item's one log comment; a failure does not stop the step.
       if (!write?.appendLog) return logOnHost(item, kind, fields);
       // A line not shared yet goes with the meta ref's next push; the sharing report says why it waits.
-      await write.appendLog(item, { kind, by: SCOPESOUP, fields });
+      await write.appendLog(item, { kind, by: SCOPESOUP, fields, ...(at ? { at } : {}) });
     },
     // Meta branch only: a GitHub Item's record is read at the next sync, with no call of its own.
     async readBack(item) {

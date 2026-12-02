@@ -280,7 +280,7 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
       if (out.closeResult === "throw") throw new Error("GitHub refused: 403");
       return out.closeResult;
     },
-    async appendLog(target, kind, fields) {
+    async appendLog(target, kind, fields, at) {
       if (out.logFails?.kind === kind) {
         out.logFails.tries++;
         throw out.logFails.error;
@@ -292,7 +292,7 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
         const work = store.get<WorkItem>(target);
         if (!work) return;
         const header = work.headerBlockedBy ?? work.blockedBy;
-        const log = [...(work.log ?? []), { at: now(), by: { who: "scopesoup", agent: true }, kind: "blocked", fields }];
+        const log = [...(work.log ?? []), { at: at ?? now(), by: { who: "scopesoup", machine: "laptop-a", agent: true }, kind: "blocked", fields }];
         const own = (fields.on as string[]).filter((id) => !header.some((other) => other.id === id)).map((id) => ({ ...target, id }));
         store.put({ ...work, log, headerBlockedBy: header, blockedBy: [...header, ...own] }, "sync", now());
         return;
@@ -4344,8 +4344,8 @@ test("a blocked line the log cannot take now is owed and written by a later tick
   assert.deepEqual(loadOutbox(w.store), {});
   assert.equal(w.reasons("orchestrator.line_written").length, 1);
   assert.deepEqual(roles(w), ["triage"]);
-  // Triaged again while the log still names 2 (here: the store read 1 as free), the triage finds no blocker, and clears it in the log.
-  w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, blockedBy: [] }, "sync", new Date(w.clock.ms).toISOString());
+  // Triaged again once 2 is done, while the log still names it, the triage finds no blocker, and clears it in the log.
+  w.store.put(item("2", { title: "Harbour list", state: "done" }), "sync", new Date(w.clock.ms).toISOString());
   await w.run();
   assert.deepEqual(roles(w), ["triage", "triage"]);
   w.runner.end("1", "succeeded", { ...TRIAGE, links: [] });
@@ -4359,6 +4359,8 @@ test("an owed blocked line is dropped when another machine's blocked line came m
   const w = world(config(), [item("1"), item("2", { title: "Harbour list", holder: { actor: { id: "p", name: "Pat" } } })]);
   w.store.addUsageSample(usage(0.1, 0.1));
   await w.run();
+  // This machine is laptop-a: another machine's line of the same kind and time is not its own line read back (#337 step 3).
+  w.claimant = "scopesoup@laptop-a";
   w.logFails = { kind: "blocked", error: new WriteLater("the remote did not answer"), tries: 0 };
   w.runner.end("1", "succeeded", { ...TRIAGE, links: [{ type: "blockedBy", item: "2", reason: "Needs the harbour list." }] });
   await w.run();

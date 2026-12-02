@@ -158,61 +158,79 @@ export function toWork(scope: MetaScope, read: ReadItem, openChildren: number): 
     work = {
       ref: workRef(scope, read.id),
       title: fields.title,
-      state: picture.merged ? "done" : fields.state,
-      // The log's merging is this host's own record of done; the header is edited by hand and would read "todo".
-      hostState: picture.merged ? "done" : fields.state,
+      state: fields.state,
+      hostState: fields.state,
       labels: fields.labels,
-      // The header's blockers (a person's) and Scope Soup's own, from the log's newest `blocked` line.
-      blockedBy: [...new Set([...fields.blockedBy, ...(picture.blockedBy ?? [])])].map((id) => workRef(scope, id)),
+      // The header's blockers (a person's); `logFacts` adds Scope Soup's own, from the log's newest `blocked` line.
+      blockedBy: [...new Set(fields.blockedBy)].map((id) => workRef(scope, id)),
       openChildren,
       updatedAt,
     };
-    if (picture.blockedBy) work.headerBlockedBy = fields.blockedBy.map((id) => workRef(scope, id));
-    if (fields.lane === "backlog" && work.state === "todo") work.backlog = true;
+    if (fields.lane === "backlog" && work.state === "todo" && !picture.merged) work.backlog = true;
     if (fields.body) work.body = fields.body;
     if (fields.parent) work.parent = workRef(scope, fields.parent);
     if (fields.duplicateOf && fields.state === "abandoned") work.duplicateOf = workRef(scope, fields.duplicateOf);
     if (fields.verification) work.verification = fields.verification;
     if (fields.priority) work.priority = fields.priority;
     if (fields.vote) work.vote = fields.vote;
+    work = logFacts(work, picture);
   } else {
     // Shown, not dropped: a person must see it to fix it, and "waiting" keeps agents off it.
-    work = {
-      ref: workRef(scope, read.id),
-      title: `${read.id}: item.md cannot be read`,
-      state: "waiting",
-      hostState: clip(`malformed: ${read.item.problems.join("; ")}`),
-      labels: [],
-      blockedBy: [],
-      openChildren,
-      updatedAt,
-    };
+    const hostState = clip(`malformed: ${read.item.problems.join("; ")}`);
+    // Its log is read as any item's, but it stays waiting and its header (blockers included) is unknown.
+    const { headerBlockedBy: _header, ...logged } = logFacts({ ref: workRef(scope, read.id), title: `${read.id}: item.md cannot be read`, state: "waiting", hostState, labels: [], blockedBy: [], openChildren, updatedAt }, picture);
+    work = { ...logged, state: "waiting", hostState, blockedBy: [] };
+  }
+  if (read.conflicts.length > 0) {
+    // Both versions are kept; a person picks or merges them. Agents leave the item alone meanwhile.
+    work.needsDecision = true;
+    work.hostState = clip(`${work.hostState}${CONFLICT_NOTE}${read.conflicts.join(", ")}`);
+  }
+  return work;
+}
+
+/** What `toWork` adds to the host state of an item whose item.md was changed on two machines. */
+export const CONFLICT_NOTE = "; conflict: item.md was changed on two machines, the other version is in ";
+
+/**
+ * The facts an item's log gives, over `work` as its header gives it (the header's blockers, state and host state): its history and
+ * lines, Scope Soup's own blockers (the header's kept in `headerBlockedBy`), done once the newest revision merged (the log is mechanical,
+ * the header is edited by hand), its open questions (none once closed), its decisions and its holder. The one fold from a picture to the
+ * model, used by `toWork` and by the orchestrator's outbox, which folds the lines this machine owes into an item read before.
+ */
+export function logFacts(work: WorkItem, picture: LogPicture): WorkItem {
+  const out: WorkItem = { ...work };
+  const scope: MetaScope = { host: work.ref.host, target: "", fallbackTime: work.updatedAt };
+  if (picture.merged) {
+    out.state = "done";
+    out.hostState = "done";
+    delete out.backlog;
+  }
+  if (picture.blockedBy) {
+    out.headerBlockedBy = work.blockedBy;
+    out.blockedBy = [...work.blockedBy, ...picture.blockedBy.filter((id) => !work.blockedBy.some((each) => each.id === id)).map((id) => workRef(scope, id))];
   }
   if (picture.lines.length > 0) {
-    work.history = history(picture);
-    work.log = picture.lines.map((entry) => {
+    out.history = history(picture);
+    out.log = picture.lines.map((entry) => {
       const { at: _at, by: _by, kind: _kind, ...fields } = entry.data;
       return { at: entry.at, by: { ...entry.by }, kind: entry.kind, fields };
     });
   }
   // A closed Item asks nothing: closing it ended its open questions (the log's `edited` line with the state keeps them ended after a reopen).
-  if (isDone(read)) picture.openQuestions = [];
-  if (picture.openQuestions.length > 0) {
-    work.openQuestions = picture.openQuestions.map((line) => ({
+  const done = picture.merged !== undefined || work.state === "done" || work.state === "abandoned";
+  const open = done ? [] : picture.openQuestions;
+  if (open.length > 0) {
+    out.openQuestions = open.map((line) => ({
       at: line.at, by: { ...line.by }, question: line.question, options: line.options.map((option) => (typeof option === "string" ? option : { ...option })), ...(line.recommendation ? { recommendation: line.recommendation } : {}), ...(line.context ? { context: line.context } : {}), ...(line.multiSelect ? { multiSelect: true as const } : {}),
       ...(line.proposal ? { proposal: { ...line.proposal } } : {}), ...(line.set ? { set: line.set } : {}),
     }));
+    out.needsDecision = true;
   }
   const assumptions = assumptionsOf(picture.lines, scope);
-  if (assumptions.length > 0) work.assumptions = assumptions;
-  if (picture.holder) work.holder = picture.holder.until ? { actor: actorOf(picture.holder.by), until: picture.holder.until } : { actor: actorOf(picture.holder.by) };
-  if (picture.openQuestions.length > 0) work.needsDecision = true;
-  if (read.conflicts.length > 0) {
-    // Both versions are kept; a person picks or merges them. Agents leave the item alone meanwhile.
-    work.needsDecision = true;
-    work.hostState = clip(`${work.hostState}; conflict: item.md was changed on two machines, the other version is in ${read.conflicts.join(", ")}`);
-  }
-  return work;
+  if (assumptions.length > 0) out.assumptions = assumptions;
+  if (picture.holder) out.holder = picture.holder.until ? { actor: actorOf(picture.holder.by), until: picture.holder.until } : { actor: actorOf(picture.holder.by) };
+  return out;
 }
 
 /**

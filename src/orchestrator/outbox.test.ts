@@ -1,94 +1,177 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Ref, WorkItem } from "../model/types.ts";
-import { WriteLater } from "../ports/host.ts";
+import { WorkGone, WriteLater } from "../ports/host.ts";
 import { openStore } from "../store/store.ts";
 import type { Context } from "./context.ts";
 import { createLog } from "./context.ts";
-import { flushOutbox, loadOutbox, withOutbox, writeLine } from "./outbox.ts";
+import { flushOutbox, loadOutbox, owedLines, withOutbox, writeLine } from "./outbox.ts";
 import type { Actions } from "./ports.ts";
 import { readOnlyActions } from "./ports.ts";
 
 const T0 = "2026-12-02T09:00:00.000Z";
+const T1 = "2026-12-02T09:01:00.000Z";
+const T2 = "2026-12-02T09:02:00.000Z";
+const KEY = "metaBranch:work:1";
 const ref = (id: string): Ref => ({ host: "metaBranch", kind: "work", id });
 const work = (id: string, over: Partial<WorkItem> = {}): WorkItem => ({ ref: ref(id), title: id, state: "todo", hostState: "todo", labels: [], blockedBy: [], openChildren: 0, updatedAt: T0, ...over });
+const session = (id: string) => ({ role: "triage", outcome: "succeeded", summary: "Looked.", sessionId: id });
+type Logged = NonNullable<WorkItem["log"]>[number];
 
-/** A meta branch in miniature: written lines land in `remote`; a read back copies them into the store, unless `readFails`. */
+/**
+ * A meta branch in miniature for laptop-a: written lines land in `remote` at the time they name; a read back copies the Item's lines
+ * into the store, unless `readFails`. `fails` makes the write of a kind throw.
+ */
 function setup() {
   const store = openStore(":memory:");
   store.put(work("1"), "sync", T0);
-  store.put(work("2"), "sync", T0);
-  const remote: { item: string; kind: string; fields: Record<string, unknown>; at: string }[] = [];
-  const state = { down: false, readFails: false, at: T0 };
+  const remote: (Logged & { item: string })[] = [];
+  const state: { readFails: boolean; at: string; fails?: { kind: string; error: Error } } = { readFails: false, at: T0 };
   const actions: Actions = {
     ...readOnlyActions,
     keepsLog: true,
-    async appendLog(item, kind, fields) {
-      if (state.down) throw new WriteLater("the remote did not answer");
-      remote.push({ item: item.id, kind, fields, at: state.at });
+    claimant: "scopesoup@laptop-a",
+    async appendLog(item, kind, fields, at) {
+      if (state.fails?.kind === kind) throw state.fails.error;
+      remote.push({ item: item.id, at: at ?? state.at, by: { who: "scopesoup", machine: "laptop-a", agent: true }, kind, fields });
     },
     async readBack(item) {
       if (state.readFails) throw new Error("the read timed out");
-      const log = remote.filter((each) => each.item === item.id).map((each) => ({ at: each.at, by: { who: "scopesoup", machine: "laptop-a", agent: true }, kind: each.kind, fields: each.fields }));
-      store.put({ ...store.get<WorkItem>(item)!, log }, "sync", state.at);
+      sync(item.id);
     },
+  };
+  /** The store reads the remote's lines of the Item (another machine's too). */
+  const sync = (id: string): void => {
+    const log = remote.filter((each) => each.item === id).map(({ item: _item, ...line }) => line);
+    store.put({ ...store.get<WorkItem>(ref(id))!, log }, "sync", state.at);
   };
   const ctx = (at: string): Context => {
     state.at = at;
     return { deps: { store, actions, runner: {} as never, config: {} as never, now: () => at }, config: {} as never, at, jobs: {}, ...createLog(store, at, () => null), act: async (_what, _subject, run) => void (await run()) };
   };
   const reasons = (kind: string) => store.eventsAfter(0, 1000).filter((event) => event.kind === kind).map((event) => (event.data as { reason: string }).reason);
-  return { store, remote, state, ctx, reasons };
+  const owed = () => (loadOutbox(store)[KEY]?.lines ?? []).map((line) => `${line.kind}${line.sent ? " sent" : ""}`);
+  return { store, remote, state, ctx, reasons, owed, sync };
 }
 
-test("a line that cannot be written is owed and counts at once; later lines of the Item wait behind it, in order (#337 step 3)", async () => {
+test("a line that cannot be written is owed and counts at once; a later line of the Item waits behind it, in order (#337 step 3)", async () => {
   const s = setup();
-  s.state.down = true;
+  s.state.fails = { kind: "blocked", error: new WriteLater("the remote did not answer") };
   await writeLine(s.ctx(T0), ref("1"), "blocked", { on: ["2"], after: 0 }, "Found blocked.");
-  await writeLine(s.ctx(T0), ref("1"), "note", { text: "second" }, "A second line.");
-  assert.equal(s.remote.length, 0);
-  assert.deepEqual(loadOutbox(s.store)["metaBranch:work:1"]?.lines.map((line) => line.kind), ["blocked", "note"]);
+  s.state.fails = undefined;
+  await writeLine(s.ctx(T0), ref("1"), "session", session("s1"), "A session ended.");
+  assert.equal(s.remote.length, 0, "the session line is not written ahead of the blocked line");
+  assert.deepEqual(s.owed(), ["blocked", "session"]);
   assert.match(s.reasons("orchestrator.line_owed")[1] ?? "", /waits for the lines 1's log is owed before it/);
-  // Folded in, the owed lines are the log's: this machine reads 1 blocked by 2.
+  // Folded in, the owed lines are the log's, with every fact folded from it: this machine reads 1 blocked by 2.
   const [read] = withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store));
   assert.deepEqual(read?.blockedBy.map((each) => each.id), ["2"]);
-  assert.deepEqual(read?.log?.map((line) => line.kind), ["blocked", "note"]);
-  // The remote answers again: the next flush writes them in the order they were owed, and the outbox is empty once they are read back.
-  s.state.down = false;
-  await flushOutbox(s.ctx("2026-12-02T09:01:00.000Z"));
-  assert.deepEqual(s.remote.map((each) => each.kind), ["blocked", "note"]);
+  assert.deepEqual(read?.log?.map((line) => `${line.kind} ${line.by.machine}`), ["blocked laptop-a", "session laptop-a"]);
+  assert.deepEqual(read?.history?.map((line) => line.kind), ["blocked", "session"]);
+  // The next flush writes them in the order they were owed, each at the time it was owed, and reads them back.
+  await flushOutbox(s.ctx(T1));
+  assert.deepEqual(s.remote.map((each) => each.kind), ["blocked", "session"]);
+  assert.deepEqual(s.remote.map((each) => Date.parse(each.at) >= Date.parse(T0) && Date.parse(each.at) < Date.parse(T0) + 10), [true, true]);
+  assert.notEqual(s.remote[0]!.at, s.remote[1]!.at, "two lines owed in one tick have times of their own");
   assert.deepEqual(loadOutbox(s.store), {});
   assert.equal(s.reasons("orchestrator.line_written").length, 2);
 });
 
-test("a line written and not read back stays owed until the store has it, and is not written twice (#337 step 3)", async () => {
+test("a line refused for good is dropped and said, and the next line still goes (#337 step 3)", async () => {
   const s = setup();
-  s.state.readFails = true;
+  s.state.fails = { kind: "blocked", error: new WriteLater("the remote did not answer") };
   await writeLine(s.ctx(T0), ref("1"), "blocked", { on: ["2"], after: 0 }, "Found blocked.");
-  assert.equal(s.remote.length, 1);
-  assert.equal(loadOutbox(s.store)["metaBranch:work:1"]?.lines[0]?.sent, T0);
-  assert.deepEqual(withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store))[0]?.blockedBy.map((each) => each.id), ["2"]);
-  await flushOutbox(s.ctx("2026-12-02T09:01:00.000Z"));
-  assert.equal(s.remote.length, 1, "a sent line is not written again");
-  // The next sync (here: a read back that works) has it: the line is owed no more.
-  s.state.readFails = false;
-  await s.ctx("2026-12-02T09:02:00.000Z").deps.actions.readBack!(ref("1"));
-  await flushOutbox(s.ctx("2026-12-02T09:02:00.000Z"));
+  await writeLine(s.ctx(T0), ref("1"), "session", session("s1"), "A session ended.");
+  s.state.fails = { kind: "blocked", error: new WorkGone("1 was moved") };
+  await flushOutbox(s.ctx(T1));
+  assert.deepEqual(s.remote.map((each) => each.kind), ["session"]);
   assert.deepEqual(loadOutbox(s.store), {});
-  assert.equal(s.reasons("orchestrator.line_read_back").length, 1);
-  // A blocked line written after it counts the one read back.
-  await writeLine(s.ctx("2026-12-02T09:03:00.000Z"), ref("1"), "blocked", { on: [], after: 1 }, "No blocker any more.");
-  assert.deepEqual(s.store.get<WorkItem>(ref("1"))?.log?.map((line) => line.fields.after), [0, 1]);
+  assert.deepEqual(s.reasons("orchestrator.line_dropped"), ["1's owed blocked line was refused for good: 1 was moved"]);
+  assert.equal(s.reasons("orchestrator.host_write_failed").length, 1);
 });
 
-test("an Item closed meanwhile owes nothing: its lines are dropped (#337 step 3)", async () => {
+test("a line that fails again keeps the lines behind it from being written (#337 step 3)", async () => {
   const s = setup();
-  s.state.down = true;
+  s.state.fails = { kind: "blocked", error: new WriteLater("the remote did not answer") };
+  await writeLine(s.ctx(T0), ref("1"), "blocked", { on: ["2"], after: 0 }, "Found blocked.");
+  await writeLine(s.ctx(T0), ref("1"), "session", session("s1"), "A session ended.");
+  await flushOutbox(s.ctx(T1));
+  assert.equal(s.remote.length, 0);
+  assert.deepEqual(s.owed(), ["blocked", "session"]);
+});
+
+test("a new blocked line replaces one not written yet (#337 step 3)", async () => {
+  const s = setup();
+  s.state.fails = { kind: "blocked", error: new WriteLater("the remote did not answer") };
+  await writeLine(s.ctx(T0), ref("1"), "blocked", { on: ["2"], after: 0 }, "Found blocked.");
+  await writeLine(s.ctx(T1), ref("1"), "blocked", { on: ["3"], after: 0 }, "Found blocked again.");
+  assert.deepEqual(loadOutbox(s.store)[KEY]?.lines.map((line) => line.fields.on), [["3"]]);
+  s.state.fails = undefined;
+  await flushOutbox(s.ctx(T2));
+  assert.deepEqual(s.remote.map((each) => each.fields.on), [["3"]]);
+});
+
+test("a stale blocked line is dropped while not written, never once sent (#337 step 3)", async () => {
+  const s = setup();
+  const other = (after: number): Logged & { item: string } => ({ item: "1", at: T1, by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "blocked", fields: { on: [], after } });
+  // Not written: another machine's line decided after reading as many blocked lines drops it, and the fold leaves it out.
+  s.state.fails = { kind: "blocked", error: new WriteLater("the remote did not answer") };
+  await writeLine(s.ctx(T0), ref("1"), "blocked", { on: ["2"], after: 0 }, "Found blocked.");
+  s.remote.push(other(0));
+  s.sync("1");
+  assert.deepEqual(owedLines(loadOutbox(s.store), s.store.get<WorkItem>(ref("1"))!), []);
+  s.state.fails = undefined;
+  await flushOutbox(s.ctx(T1));
+  assert.deepEqual(s.reasons("orchestrator.line_dropped"), ["1's owed blocked line is not written: a newer blocked line came meanwhile."]);
+  assert.deepEqual(loadOutbox(s.store), {});
+  // Sent and not read back: it is on the remote already, so it stays owed whatever came meanwhile.
+  s.state.readFails = true;
+  await writeLine(s.ctx(T1), ref("1"), "blocked", { on: ["2"], after: 1 }, "Found blocked.");
+  assert.deepEqual(s.owed(), ["blocked sent"]);
+  s.remote.push(other(1));
+  s.state.readFails = false;
+  s.remote.splice(s.remote.findIndex((each) => each.by.machine === "laptop-a"), 1);
+  s.sync("1");
+  assert.equal(owedLines(loadOutbox(s.store), s.store.get<WorkItem>(ref("1"))!).length, 1);
+  await flushOutbox(s.ctx(T2));
+  assert.deepEqual(s.owed(), ["blocked sent"]);
+});
+
+test("a line written and not read back stays owed until the store has it from this machine, and is not written twice (#337 step 3)", async () => {
+  const s = setup();
+  s.state.readFails = true;
+  await writeLine(s.ctx(T0), ref("1"), "session", session("s1"), "A session ended.");
+  assert.equal(s.remote.length, 1);
+  assert.deepEqual(s.owed(), ["session sent"]);
+  // Another machine's line of that kind at that very time is not this one.
+  s.state.readFails = false;
+  const mine = s.remote.splice(0, 1)[0]!;
+  s.remote.push({ ...mine, by: { who: "scopesoup", machine: "laptop-b", agent: true } });
+  s.sync("1");
+  await flushOutbox(s.ctx(T1));
+  assert.equal(s.remote.length, 1, "a sent line is not written again");
+  assert.deepEqual(s.owed(), ["session sent"]);
+  // The next sync has this machine's line: owed no more.
+  s.remote.push(mine);
+  s.sync("1");
+  await flushOutbox(s.ctx(T2));
+  assert.deepEqual(loadOutbox(s.store), {});
+  assert.equal(s.reasons("orchestrator.line_read_back").length, 1);
+});
+
+test("an Item closed meanwhile owes nothing, and nothing is owed where writes to the log are off (#337 step 3)", async () => {
+  const s = setup();
+  s.state.fails = { kind: "blocked", error: new WriteLater("the remote did not answer") };
   await writeLine(s.ctx(T0), ref("1"), "blocked", { on: ["2"], after: 0 }, "Found blocked.");
   s.store.put(work("1", { state: "done" }), "sync", T0);
-  s.state.down = false;
-  await flushOutbox(s.ctx("2026-12-02T09:01:00.000Z"));
-  assert.deepEqual(s.remote, []);
+  s.state.fails = undefined;
+  await flushOutbox(s.ctx(T1));
+  assert.equal(s.remote.length, 0);
   assert.deepEqual(loadOutbox(s.store), {});
   assert.deepEqual(s.reasons("orchestrator.line_dropped"), ["1's owed lines are not written: it is closed."]);
+  const off = s.ctx(T2);
+  delete off.deps.actions.keepsLog;
+  await writeLine(off, ref("1"), "blocked", { on: ["2"], after: 0 }, "Found blocked.");
+  assert.equal(s.remote.length, 0);
+  assert.deepEqual(loadOutbox(s.store), {});
 });
