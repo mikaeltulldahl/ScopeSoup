@@ -4371,7 +4371,8 @@ test("an Item closed by another Item's answer while its triage runs on built wor
     await w.run();
     assert.equal(w.job("2"), undefined);
     assert.match(w.reasons("orchestrator.result_dropped")[0] ?? "", /^2 was closed as a duplicate of 1 while its triage ran/);
-    assert.deepEqual(w.runner.deleted, [], "the branch is kept");
+    // A person's close as a duplicate throws the branch here away once its work is pushed (decision 156); one whose push is owed stays.
+    assert.deepEqual(w.runner.deleted, fails ? [] : ["scopesoup/2"], fails ? "the branch owing its push is kept" : "the branch goes");
     if (!fails) {
       assert.deepEqual(w.runner.saved, [`commit ${workspaceKey(ref("2"))}`, "push scopesoup/2"]);
       assert.deepEqual(readOwedPushes(w.store), []);
