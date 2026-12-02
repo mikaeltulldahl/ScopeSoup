@@ -173,13 +173,10 @@ export function toWork(scope: MetaScope, read: ReadItem, openChildren: number): 
     if (fields.verification) work.verification = fields.verification;
     if (fields.priority) work.priority = fields.priority;
     if (fields.vote) work.vote = fields.vote;
-    work = logFacts(work, picture);
+    work = itemFacts(work, picture);
   } else {
     // Shown, not dropped: a person must see it to fix it, and "waiting" keeps agents off it.
-    const hostState = clip(`malformed: ${read.item.problems.join("; ")}`);
-    // Its log is read as any item's, but it stays waiting and its header (blockers included) is unknown.
-    const { headerBlockedBy: _header, ...logged } = logFacts({ ref: workRef(scope, read.id), title: `${read.id}: item.md cannot be read`, state: "waiting", hostState, labels: [], blockedBy: [], openChildren, updatedAt }, picture);
-    work = { ...logged, state: "waiting", hostState, blockedBy: [] };
+    work = itemFacts({ ref: workRef(scope, read.id), title: `${read.id}: item.md cannot be read`, state: "waiting", hostState: clip(`${MALFORMED}${read.item.problems.join("; ")}`), labels: [], blockedBy: [], openChildren, updatedAt }, picture);
   }
   if (read.conflicts.length > 0) {
     // Both versions are kept; a person picks or merges them. Agents leave the item alone meanwhile.
@@ -190,7 +187,22 @@ export function toWork(scope: MetaScope, read: ReadItem, openChildren: number): 
 }
 
 /** What `toWork` adds to the host state of an item whose item.md was changed on two machines. */
-export const CONFLICT_NOTE = "; conflict: item.md was changed on two machines, the other version is in ";
+const CONFLICT_NOTE = "; conflict: item.md was changed on two machines, the other version is in ";
+/** The host state of an item whose item.md cannot be read starts with this. */
+const MALFORMED = "malformed: ";
+
+/** The item's item.md was changed on two machines (`toWork` said so in its host state): it waits for a person, whatever its log says. */
+export const hasConflict = (work: WorkItem): boolean => work.hostState.includes(CONFLICT_NOTE);
+
+/**
+ * `logFacts` for an item as `toWork` makes it: one whose item.md cannot be read has its log read as any item's, but it stays waiting
+ * and its header (its blockers included) is unknown.
+ */
+export function itemFacts(work: WorkItem, picture: LogPicture): WorkItem {
+  if (!work.hostState.startsWith(MALFORMED)) return logFacts(work, picture);
+  const { headerBlockedBy: _header, ...logged } = logFacts(work, picture);
+  return { ...logged, state: "waiting", hostState: work.hostState, blockedBy: [] };
+}
 
 /**
  * The facts an item's log gives, over `work` as its header gives it (the header's blockers, state and host state): its history and
@@ -198,7 +210,7 @@ export const CONFLICT_NOTE = "; conflict: item.md was changed on two machines, t
  * the header is edited by hand), its open questions (none once closed), its decisions and its holder. The one fold from a picture to the
  * model, used by `toWork` and by the orchestrator's outbox, which folds the lines this machine owes into an item read before.
  */
-export function logFacts(work: WorkItem, picture: LogPicture): WorkItem {
+function logFacts(work: WorkItem, picture: LogPicture): WorkItem {
   const out: WorkItem = { ...work };
   const scope: MetaScope = { host: work.ref.host, target: "", fallbackTime: work.updatedAt };
   if (picture.merged) {

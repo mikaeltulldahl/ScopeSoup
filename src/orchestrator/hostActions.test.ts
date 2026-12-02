@@ -93,7 +93,7 @@ test("Scope Soup's blockers are a blocked line in the item's log where Scope Sou
   const lines: string[] = [];
   const current: WorkItem = { ...item, ref: ref("A-2"), blockedBy: [ref("A-1")] };
   const meta: Host = {
-    info: { id: "metaBranch", capabilities: new Set(["write"]), whoami: async () => ({ id: "me", name: "me" }) },
+    info: { id: "metaBranch", capabilities: new Set(["write"]), machine: "laptop-a", whoami: async () => ({ id: "me", name: "me" }) },
     work: { getWork: async () => current } as unknown as Host["work"],
     write: {
       async editWork(work, patch) { edits.push(patch); return { work, shared: "shared", conflict: false }; },
@@ -103,7 +103,7 @@ test("Scope Soup's blockers are a blocked line in the item's log where Scope Sou
   const store = openStore(":memory:");
   const actions = createHostActions({ host: meta, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => result.config, store });
   assert.equal(actions.addBlockers, undefined);
-  assert.equal(actions.keepsLog, true);
+  assert.deepEqual(actions.keepsLog, { writer: "scopesoup@laptop-a" });
   await actions.appendLog(ref("A-2"), "blocked", { on: ["A-1", "A-3"], after: 0 });
   await actions.appendLog(ref("A-2"), "blocked", { on: [], after: 1 });
   assert.deepEqual(edits, []);

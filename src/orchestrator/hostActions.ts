@@ -227,7 +227,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       }
       : {}),
     // Where Scope Soup keeps the item's log (meta branch), its own blockers are a `blocked` line there, written through the outbox.
-    ...(write?.appendLog ? { keepsLog: true as const } : {}),
+    ...(write?.appendLog && host.info.machine ? { keepsLog: { writer: `${SCOPESOUP.who}@${host.info.machine}` } } : {}),
     ...(write?.appendLog && write.editWork
       ? {
         // A person answered "close as a duplicate": abandoned, with `duplicateOf` in the header, and an `edited` line.

@@ -183,9 +183,10 @@ export interface Actions {
   addBlockers?(item: Ref, blockers: Ref[]): Promise<void>;
   /**
    * The host keeps the item's own log (meta branch, with writes on): Scope Soup's own blockers are a `blocked` line there, and a line
-   * this machine could not write yet is owed in its outbox (`orchestrator/outbox.ts`).
+   * this machine could not write yet is owed in its outbox (`orchestrator/outbox.ts`). `writer`: who this machine's own lines in the log
+   * are by (`scopesoup@<machine>`): the outbox reads its lines back by it.
    */
-  keepsLog?: true;
+  keepsLog?: { writer: string };
   /**
    * Replaces the item's description on its host with text a person accepted from the triage's rewrite, on a host whose
    * items are issues (GitHub, with writes on). Only the body changes. Throws when the host refuses; false when the item is not on

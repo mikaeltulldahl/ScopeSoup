@@ -302,7 +302,7 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
       else calls.push(`appendLog ${target.id} ${kind} ${JSON.stringify(fields)}`);
     },
     readBack: (target) => (out.readBack ? out.readBack(target) : Promise.resolve()),
-    keepsLog: true,
+    keepsLog: { writer: "scopesoup@laptop-a" },
   };
   const source = "load" in cfg ? cfg : fixedConfig(cfg);
   const events = (prefix = "orchestrator.") => store.eventsAfter(0, 10_000).filter((event) => event.kind.startsWith(prefix));
@@ -4359,8 +4359,6 @@ test("an owed blocked line is dropped when another machine's blocked line came m
   const w = world(config(), [item("1"), item("2", { title: "Harbour list", holder: { actor: { id: "p", name: "Pat" } } })]);
   w.store.addUsageSample(usage(0.1, 0.1));
   await w.run();
-  // This machine is laptop-a: another machine's line of the same kind and time is not its own line read back (#337 step 3).
-  w.claimant = "scopesoup@laptop-a";
   w.logFails = { kind: "blocked", error: new WriteLater("the remote did not answer"), tries: 0 };
   w.runner.end("1", "succeeded", { ...TRIAGE, links: [{ type: "blockedBy", item: "2", reason: "Needs the harbour list." }] });
   await w.run();

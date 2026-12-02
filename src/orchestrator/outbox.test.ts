@@ -29,8 +29,7 @@ function setup() {
   const state: { readFails: boolean; at: string; fails?: { kind: string; error: Error } } = { readFails: false, at: T0 };
   const actions: Actions = {
     ...readOnlyActions,
-    keepsLog: true,
-    claimant: "scopesoup@laptop-a",
+    keepsLog: { writer: "scopesoup@laptop-a" },
     async appendLog(item, kind, fields, at) {
       if (state.fails?.kind === kind) throw state.fails.error;
       remote.push({ item: item.id, at: at ?? state.at, by: { who: "scopesoup", machine: "laptop-a", agent: true }, kind, fields });
@@ -174,4 +173,35 @@ test("an Item closed meanwhile owes nothing, and nothing is owed where writes to
   await writeLine(off, ref("1"), "blocked", { on: ["2"], after: 0 }, "Found blocked.");
   assert.equal(s.remote.length, 0);
   assert.deepEqual(loadOutbox(s.store), {});
+});
+
+test("a second line of a kind in the same tick, after the first was written and read back, gets a time of its own and is written (#337 step 3)", async () => {
+  const s = setup();
+  await writeLine(s.ctx(T0), ref("1"), "blocked", { on: ["2"], after: 0 }, "Found blocked.");
+  assert.deepEqual(loadOutbox(s.store), {}, "written and read back, the first has left the outbox");
+  s.state.fails = { kind: "blocked", error: new WriteLater("the remote did not answer") };
+  await writeLine(s.ctx(T0), ref("1"), "blocked", { on: [], after: 1 }, "No blocker any more.");
+  // Owed, and counted: not taken for the first line read back.
+  assert.equal(owedLines(loadOutbox(s.store), s.store.get<WorkItem>(ref("1"))!).length, 1);
+  assert.deepEqual(withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store))[0]?.blockedBy, []);
+  s.state.fails = undefined;
+  await flushOutbox(s.ctx(T1));
+  assert.deepEqual(s.remote.map((each) => each.fields.on), [["2"], []]);
+  assert.notEqual(s.remote[0]!.at, s.remote[1]!.at);
+  assert.deepEqual(loadOutbox(s.store), {});
+});
+
+test("an Item whose item.md is in conflict still waits for a person with a line owed; a malformed one stays waiting (#337 step 3)", async () => {
+  const s = setup();
+  const conflicted = work("1", { hostState: "todo; conflict: item.md was changed on two machines, the other version is in item.conflict-1.md", needsDecision: true });
+  s.store.put(conflicted, "sync", T0);
+  s.state.fails = { kind: "blocked", error: new WriteLater("the remote did not answer") };
+  await writeLine(s.ctx(T0), ref("1"), "blocked", { on: ["2"], after: 0 }, "Found blocked.");
+  const [read] = withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store));
+  assert.equal(read?.needsDecision, true);
+  assert.deepEqual(read?.blockedBy.map((each) => each.id), ["2"]);
+  // Malformed: its log is read, but it waits and its blockers are unknown, as the host reads it.
+  s.store.put(work("1", { state: "waiting", hostState: "malformed: item.md is missing" }), "sync", T0);
+  const [bad] = withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store));
+  assert.deepEqual([bad?.state, bad?.blockedBy, bad?.headerBlockedBy, bad?.log?.length], ["waiting", [], undefined, 1]);
 });
