@@ -251,6 +251,8 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
   };
   const calls: string[] = [];
   const lines: string[] = [];
+  // Session lines written and not read back yet.
+  let unread: { id: string; line: LogRecord }[] = [];
   const hostWrites: string[] = [];
   const actions: Actions = {
     get claimant() {
@@ -297,11 +299,19 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
         store.put({ ...work, log, headerBlockedBy: header, blockedBy: [...header, ...own] }, "sync", now());
         return;
       }
+      // As the meta branch: a session line is the log's once it is read back (`readBack`, below), at the time it was owed.
+      if (kind === "session") unread.push({ id: target.id, line: { at: at ?? now(), by: { who: "scopesoup", machine: "laptop-a", agent: true }, kind, fields } });
       // The progress lines are kept apart, so the tests of the other actions read as before.
       if (kind === "session" || kind === "question" || kind === "assumption") lines.push(`${target.id} ${kind} ${JSON.stringify(fields)}`);
       else calls.push(`appendLog ${target.id} ${kind} ${JSON.stringify(fields)}`);
     },
-    readBack: (target) => (out.readBack ? out.readBack(target) : Promise.resolve()),
+    async readBack(target) {
+      if (out.readBack) return out.readBack(target);
+      const work = store.get<WorkItem>(target);
+      const read = unread.filter((each) => each.id === target.id);
+      unread = unread.filter((each) => each.id !== target.id);
+      if (work && read.length > 0) store.put({ ...work, log: [...(work.log ?? []), ...read.map((each) => each.line)] }, "sync", now());
+    },
     keepsLog: { writer: "scopesoup@laptop-a" },
   };
   const source = "load" in cfg ? cfg : fixedConfig(cfg);
@@ -1239,7 +1249,8 @@ test("two open questions from triage: the first answer leaves the item parked, t
   await w.run();
   assert.equal(w.runner.requests.length, 2);
   assert.equal(w.runner.requests[1]?.role, "triage");
-  assert.match(w.runner.requests[1]?.vars.itemBody ?? "", /Decided by a person.*Asked: Round up or down\?\n  Answered: Round down\.\n- Asked: Which currency\?\n  Answered: Swedish kronor\./s);
+  // The triage's session line is in the log: the answers given since it show in the earlier block (decision 112).
+  assert.match(w.runner.requests[1]?.vars.history ?? "", /A person answered "Round up or down\?": Round down\.\nA person answered "Which currency\?": Swedish kronor\./);
 });
 
 test("an implementer that stops for a decision is not retried", async () => {
@@ -3050,7 +3061,7 @@ test("claims across machines: a held item is renewed once less than half the tim
 });
 
 // #277: a person's restart in the log holds until a work line follows it; the tick's own session line ends it.
-describe("a restart and this machine's own session line (#277)", () => {
+describe("a restart and this machine's own session line (#277, #337 step 3)", () => {
   const scopesoup = { who: "scopesoup", machine: "laptop-a", agent: true };
   const at = new Date(T0 - 3600_000).toISOString();
   // A triage ran before; then a person put the Item back in To do on a board that had read that one session line.
@@ -3059,137 +3070,140 @@ describe("a restart and this machine's own session line (#277)", () => {
     { at, by: { who: "robin", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: 1, via: "Put back in To do" } },
     ...extra,
   ] });
+  const owedSessions = (w: World) => Object.values(loadOutbox(w.store)).flatMap((each) => each.lines.filter((line) => line.kind === "session").map((line) => `${line.fields.sessionId}${line.sent ? " sent" : ""}`));
+  const fullLog = (): Error => Object.assign(new Error("The log of 1 would be over 1048576 bytes; nothing more is appended to it."), { name: "RefusedWrite" });
 
-  test("its line written but not read back: the job is not dropped, and the mark goes once the store has the line", async () => {
+  test("its line owed: a restart before it does not drop the job, and the next ticks write it", async () => {
+    const w = world(config(), [restarted()]);
+    await w.run();
+    w.logFails = { kind: "session", error: new WriteLater("the remote did not answer"), tries: 0 };
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    assert.equal(w.events("orchestrator.job_dropped").length, 0);
+    assert.deepEqual(owedSessions(w), ["s1"]);
+    assert.deepEqual(roles(w), ["triage", "implement"]);
+    // Written once the log takes it, at the time it was owed, and read back.
+    const since = loadOutbox(w.store)[refKey(ref("1"))]!.lines[0]!.since;
+    delete w.logFails;
+    w.clock.ms += 1000;
+    await w.run();
+    assert.deepEqual(owedSessions(w), []);
+    assert.deepEqual(w.store.get<WorkItem>(ref("1"))?.log?.filter((line) => line.fields.sessionId === "s1").map((line) => line.at), [since]);
+    assert.equal(w.events("orchestrator.job_dropped").length, 0);
+  });
+
+  test("its line owed, then a restart that had not read it: the line is dropped, and the job goes as out of date", async () => {
+    const w = world(config(), [restarted()]);
+    w.store.setValue(KEYS.implement, "paused");
+    await w.run();
+    w.logFails = { kind: "session", error: new WriteLater("the remote did not answer"), tries: 0 };
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    assert.equal(stepAt(w.job("1")!), "implement");
+    assert.equal(w.events("orchestrator.job_dropped").length, 0);
+    // Another person's board, which had read the same one session line, put the Item back in To do after the line was owed.
+    w.clock.ms += 60_000;
+    w.store.put(restarted([{ at: new Date(w.clock.ms).toISOString(), by: { who: "mira", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: 1, via: "Put back in To do" } }]), "sync", new Date(w.clock.ms).toISOString());
+    await w.run();
+    assert.match(w.reasons("orchestrator.line_dropped").join(" "), /1's owed session line is not written: a person started the Item again since/);
+    assert.deepEqual(owedSessions(w), []);
+    assert.match(w.reasons("orchestrator.job_dropped").join(" "), /a person started it again on a board since its last session/);
+    assert.deepEqual(roles(w), ["triage", "triage"]);
+  });
+
+  test("its line written but not read back: it counts, and the job is not dropped", async () => {
     const w = world(config(), [restarted()]);
     w.readBack = async () => {
       throw new Error("the meta ref could not be read");
     };
     await w.run();
-    assert.deepEqual(roles(w), ["triage"]);
     await step(w, "1", "succeeded", TRIAGE_OK);
-    assert.match(w.reasons("orchestrator.action_failed").join(" "), /Could not read 1 back after its session line: the meta ref could not be read/);
     assert.equal(w.events("orchestrator.job_dropped").length, 0);
-    assert.deepEqual(w.job("1")?.line, { unread: "s1" });
+    assert.deepEqual(owedSessions(w), ["s1 sent"]);
     assert.deepEqual(roles(w), ["triage", "implement"]);
-    // The next sync reads the line: the mark goes.
+    // The next sync reads the line: it leaves the outbox, and is not written again.
     delete w.readBack;
-    w.store.put(restarted([{ at: new Date(w.clock.ms).toISOString(), by: scopesoup, kind: "session", fields: { role: "triage", sessionId: "s1", next: "implement" } }]), "sync", new Date(w.clock.ms).toISOString());
-    w.runner.end("1", "succeeded", IMPLEMENT_OK);
+    const written = w.lines.length;
+    const since = loadOutbox(w.store)[refKey(ref("1"))]!.lines[0]!.since;
+    w.store.put(restarted([{ at: since, by: scopesoup, kind: "session", fields: { role: "triage", sessionId: "s1", next: "implement" } }]), "sync", new Date(w.clock.ms).toISOString());
+    w.clock.ms += 1000;
     await w.run();
-    assert.equal(w.job("1")?.line, undefined);
+    assert.deepEqual(owedSessions(w), []);
+    assert.equal(w.lines.length, written);
   });
 
-  test("its line refused for good: tried once, said, and the job parked for a person rather than dropped and triaged again", async () => {
+  test("its line refused for good under a restart: said, and the job parked for a person once rather than triaged again for ever", async () => {
     const w = world(config(), [restarted()]);
-    const refused = new Error("The log of 1 would be over 1048576 bytes; nothing more is appended to it.");
-    refused.name = "RefusedWrite";
     await w.run();
-    w.logFails = { kind: "session", error: refused, tries: 0 };
+    w.logFails = { kind: "session", error: fullLog(), tries: 0 };
     await step(w, "1", "succeeded", TRIAGE_OK);
     assert.equal(w.logFails.tries, 1);
-    assert.match(w.reasons("orchestrator.action_failed").join(" "), /Could not write the session to the item's log: The log of 1 would be over/);
-    // The log at its size cap would refuse every triage's line in turn: the job waits for a person instead of a drop and a triage again.
+    assert.match(w.reasons("orchestrator.host_write_failed").join(" "), /It could not be written to 1's log: The log of 1 would be over/);
+    assert.deepEqual(owedSessions(w), []);
     assert.equal(parkedOf(w.job("1"))?.as, "escalated");
     assert.equal(parkedOf(w.job("1"))?.reason, "The Item's log is full (size cap): Scope Soup can't record more work on it. Close it (or move the work to a new Item).");
     assert.equal(w.events("orchestrator.job_dropped").length, 0);
     w.clock.ms += 60_000;
     await w.run();
     assert.deepEqual(roles(w), ["triage"]);
+    assert.equal(w.logFails.tries, 1);
   });
 
-  test("a first refusal of its line for the meta branch's format, or one with no restart in force: said, and nothing parks", async () => {
+  test("its owed line refused for good later: the restart drops the job once, and the step's next refused line parks it", async () => {
+    const w = world(config(), [restarted()]);
+    await w.run();
+    w.store.setValue(KEYS.implement, "paused");
+    w.logFails = { kind: "session", error: new WriteLater("the remote did not answer"), tries: 0 };
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    assert.deepEqual(owedSessions(w), ["s1"]);
+    // The next try is refused for good: the line goes, the restart before it holds, and the job goes as out of date and starts again.
+    w.logFails = { kind: "session", error: fullLog(), tries: 0 };
+    w.clock.ms += 1000;
+    await w.run();
+    assert.equal(w.events("orchestrator.job_dropped").length, 1);
+    assert.deepEqual(roles(w), ["triage", "triage"]);
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+    w.clock.ms += 60_000;
+    await w.run();
+    assert.equal(w.events("orchestrator.job_dropped").length, 1);
+    assert.deepEqual(roles(w), ["triage", "triage"]);
+  });
+
+  test("a refusal for the meta branch's format parks at once with the advice to upgrade; with no restart in force nothing parks", async () => {
     const format = new Error("The meta branch is format 9 and this Scope Soup knows formats 0 to 3: upgrade. It is read only here; nothing was written.");
     format.name = "RefusedWrite";
     const w = world(config(), [restarted()]);
     await w.run();
     w.logFails = { kind: "session", error: format, tries: 0 };
     await step(w, "1", "succeeded", TRIAGE_OK);
-    assert.equal(w.logFails.tries, 1);
-    assert.match(w.reasons("orchestrator.action_failed").join(" "), /Could not write the session to the item's log: The meta branch is format 9/);
-    assert.equal(parkedOf(w.job("1")), undefined);
+    assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+    assert.match(parkedOf(w.job("1"))?.reason ?? "", /upgrade Scope Soup on this machine/);
     // No restart in force: the log at its size cap is said and the work goes on to the step the triage named.
-    const full = new Error("The log of 1 would be over 1048576 bytes; nothing more is appended to it.");
-    full.name = "RefusedWrite";
     const plain = world(config(), [item("1")]);
     await plain.run();
-    plain.logFails = { kind: "session", error: full, tries: 0 };
+    plain.logFails = { kind: "session", error: fullLog(), tries: 0 };
     await step(plain, "1", "succeeded", TRIAGE_OK);
     assert.equal(parkedOf(plain.job("1")), undefined);
     assert.deepEqual(roles(plain), ["triage", "implement"]);
   });
 
-  test("its line not written for a reason that can pass: the job is dropped and its step redone once, then parked for a person (#282)", async () => {
-    const w = world(config(), [restarted()]);
-    await w.run();
-    w.logFails = { kind: "session", error: new Error("the remote did not answer"), tries: 0 };
-    await step(w, "1", "succeeded", TRIAGE_OK);
-    // The restart before the unwritten line stands: dropped, rebuilt from the log, and the triage runs again.
-    assert.equal(w.events("orchestrator.job_dropped").length, 1);
-    assert.equal(w.events("orchestrator.redo_counted").length, 1);
-    assert.deepEqual(roles(w), ["triage", "triage"]);
-    await step(w, "1", "succeeded", TRIAGE_OK);
-    // Again: not dropped and redone a second time, but parked with why.
-    assert.equal(w.events("orchestrator.job_dropped").length, 1);
-    assert.equal(parkedOf(w.job("1"))?.as, "escalated");
-    assert.match(parkedOf(w.job("1"))?.reason ?? "", /could not be written to 1's log twice under the same person's restart \(the last error: the remote did not answer\).*check that this machine can push the meta branch/);
-    assert.deepEqual(roles(w), ["triage", "triage"]);
-  });
-
-  test("the bound is the restart's: a newer restart is redone once again; a format refusal parks with the advice to upgrade (#282)", async () => {
-    const w = world(config(), [restarted()]);
-    await w.run();
-    w.logFails = { kind: "session", error: new Error("the remote did not answer"), tries: 0 };
-    await step(w, "1", "succeeded", TRIAGE_OK);
-    assert.equal(w.events("orchestrator.redo_counted").length, 1);
-    // Another person's restart since (after a work line another machine wrote): the next drop is the first under it.
-    w.store.put(restarted([
-      { at: new Date(w.clock.ms).toISOString(), by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "session", fields: { role: "triage", outcome: "succeeded", sessionId: "b1", next: "implement" } },
-      { at: new Date(w.clock.ms).toISOString(), by: { who: "mira", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: 2, via: "Put back in To do" } },
-    ]), "sync", new Date(w.clock.ms).toISOString());
-    await step(w, "1", "succeeded", TRIAGE_OK);
-    assert.equal(w.events("orchestrator.redo_counted").length, 2);
-    assert.equal(parkedOf(w.job("1")), undefined);
-    assert.deepEqual(roles(w), ["triage", "triage", "triage"]);
-    // Under that same restart the meta branch's format refuses the line: parked, with the advice for a format.
-    const format = new Error("The meta branch is format 9 and this Scope Soup knows formats 0 to 3: upgrade. It is read only here; nothing was written.");
-    format.name = "RefusedWrite";
-    w.logFails = { kind: "session", error: format, tries: 0 };
-    await step(w, "1", "succeeded", TRIAGE_OK);
-    assert.equal(parkedOf(w.job("1"))?.as, "escalated");
-    assert.match(parkedOf(w.job("1"))?.reason ?? "", /upgrade Scope Soup on this machine/);
-  });
-
-  test("a job owing its hand-over, out of date under a restart redone once already, is dropped as before: it cannot park (#282)", async () => {
+  test("a job owing its hand-over whose line is refused for good under a restart is dropped as out of date: it cannot park", async () => {
     const w = world(config({ level: 4, ...MERGES }), [restarted()]);
     w.queue = fakeQueue();
     w.store.addUsageSample(usage(0.1, 0.1));
-    // The lines are written but never read back here, so the restart does not drop the job on its way to review.
-    w.readBack = async () => {
-      throw new Error("the meta ref could not be read");
-    };
     await w.run();
     await step(w, "1", "succeeded", TRIAGE_OK);
     await step(w, "1", "succeeded", IMPLEMENT_OK);
     assert.deepEqual(roles(w), ["triage", "implement", "review"]);
-    // The restart's job was dropped and redone once already, and the approving review's line is not written: the job, owing its hand-over,
-    // is out of date and dropped, never parked (a park of a hand-over throws).
-    const restart = restarted().log!.find((line) => line.kind === "edited")!;
-    w.store.setValue("orchestrator.restart_redos", JSON.stringify({ [refKey(ref("1"))]: `todo@${restart.at}` }));
-    w.logFails = { kind: "session", error: new Error("the remote did not answer"), tries: 0 };
+    // While the review runs, a person puts the Item back in To do on a board that had read every session line so far.
+    const read = w.store.get<WorkItem>(ref("1"))!;
+    const after = (read.log ?? []).filter((line) => line.kind === "session" && line.by.who === "scopesoup").length;
+    w.store.put({ ...read, log: [...(read.log ?? []), { at: new Date(w.clock.ms).toISOString(), by: { who: "mira", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after, via: "Put back in To do" } }] }, "sync", new Date(w.clock.ms).toISOString());
     // The merge queue is paused, so the approved change owes its hand-over when the tick looks at it.
+    w.logFails = { kind: "session", error: fullLog(), tries: 0 };
     w.store.setValue(KEYS.mergeQueue, "paused");
     await step(w, "1", "succeeded", REVIEW_OK);
-    assert.equal(w.events("orchestrator.redo_stopped").length, 0);
+    assert.equal(parkedOf(w.job("1")), undefined);
     assert.match(w.reasons("orchestrator.job_dropped").join(" "), /a person started it again on a board since its last session/);
-  });
-
-  test("its line refused once for a reason that can pass: tried again at once", async () => {
-    const w = world(config(), [restarted()]);
-    await w.run();
-    w.logFails = { kind: "session", error: new Error("the meta ref moved"), tries: 0 };
-    await step(w, "1", "succeeded", TRIAGE_OK);
-    assert.equal(w.logFails.tries, 2);
   });
 });
 
@@ -4181,7 +4195,7 @@ test("another answer runs the triage again with the answer in its prompt, round 
   await w.run();
   assert.deepEqual(roles(w), ["triage", "triage"]);
   const prompt = w.runner.requests[1]!.vars.itemBody!;
-  assert.match(prompt, /Asked: Metric or imperial\?\n {2}Answered: Imperial/);
+  assert.match(w.runner.requests[1]!.vars.history!, /A person answered "Metric or imperial\?": Imperial/);
   // The second round asks a new question and writes a new rewrite.
   await step(w, "1", "succeeded", { ...TRIAGE, questions: [{ question: "Round to tenths?", options: [{ label: "Yes", description: "" }, { label: "No", description: "" }], recommendation: "Yes" }], rewrite: "Show the tide table in feet, to tenths." });
   assert.equal(rewriteOf(w.job("1"))?.round, 2);
@@ -4332,7 +4346,8 @@ test("a blocked line the log cannot take now is owed and written by a later tick
   await w.run();
   assert.equal(w.job("1"), undefined);
   assert.deepEqual(w.blocked, []);
-  assert.deepEqual(Object.values(loadOutbox(w.store)).map((each) => each.lines.map((line) => line.fields.on)), [[["2"]]]);
+  // The triage's session line waits behind it.
+  assert.deepEqual(Object.values(loadOutbox(w.store)).map((each) => each.lines.map((line) => line.kind === "blocked" ? line.fields.on : line.kind)), [[["2"], "session"]]);
   assert.match(w.reasons("orchestrator.line_owed")[0] ?? "", /could not be written to 1's log \(the remote did not answer\): the next ticks write it again/);
   // The store has none of it (no machine has it yet); this machine reads the owed line, so it does not start 1 again.
   assert.deepEqual(w.store.get<WorkItem>(ref("1"))?.blockedBy, []);
@@ -4342,7 +4357,7 @@ test("a blocked line the log cannot take now is owed and written by a later tick
   await w.run();
   assert.deepEqual(w.blocked, ["1 <- 2"]);
   assert.deepEqual(loadOutbox(w.store), {});
-  assert.equal(w.reasons("orchestrator.line_written").length, 1);
+  assert.equal(w.reasons("orchestrator.line_written").length, 2);
   assert.deepEqual(roles(w), ["triage"]);
   // Triaged again once 2 is done, while the log still names it, the triage finds no blocker, and clears it in the log.
   w.store.put(item("2", { title: "Harbour list", state: "done" }), "sync", new Date(w.clock.ms).toISOString());
@@ -4351,7 +4366,7 @@ test("a blocked line the log cannot take now is owed and written by a later tick
   w.runner.end("1", "succeeded", { ...TRIAGE, links: [] });
   await w.run();
   assert.deepEqual(w.blocked, ["1 <- 2", "1 <- "]);
-  assert.deepEqual(w.store.get<WorkItem>(ref("1"))?.log?.at(-1)?.fields, { on: [], after: 1 });
+  assert.deepEqual(w.store.get<WorkItem>(ref("1"))?.log?.filter((line) => line.kind === "blocked").at(-1)?.fields, { on: [], after: 1 });
   assert.deepEqual(w.store.get<WorkItem>(ref("1"))?.blockedBy, []);
 });
 
@@ -4362,7 +4377,7 @@ test("an owed blocked line is dropped when another machine's blocked line came m
   w.logFails = { kind: "blocked", error: new WriteLater("the remote did not answer"), tries: 0 };
   w.runner.end("1", "succeeded", { ...TRIAGE, links: [{ type: "blockedBy", item: "2", reason: "Needs the harbour list." }] });
   await w.run();
-  assert.deepEqual(Object.values(loadOutbox(w.store)).map((each) => each.lines.map((line) => line.fields.after)), [[0]]);
+  assert.deepEqual(Object.values(loadOutbox(w.store)).map((each) => each.lines.map((line) => line.kind === "blocked" ? line.fields.after : line.kind)), [[0, "session"]]);
   // Meanwhile another machine's triage wrote its own word on 1, read here at a sync.
   const other = { at: new Date(w.clock.ms).toISOString(), by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "blocked", fields: { on: [], after: 0 } };
   w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, log: [other], headerBlockedBy: [] }, "sync", new Date(w.clock.ms).toISOString());

@@ -443,9 +443,9 @@ export const RULES: Rule[] = [
     check(o, prev, memo) {
       // The session that last started on each input, and the step it started at: session ids start again with a new store.
       const seen = (memo.inputs ??= {}) as Record<string, { session: string; step: number }>;
-      // The step each Item's job was last dropped at (a person's move, or out of date here: decision 140 drops a job whose session line
-      // could not be written while a person's restart is the log's newest word), read from the events: the tick that drops it may
-      // rebuild it from the log at once, so the step before never shows it gone (#282). Each drop excuses one repeat only.
+      // The step each Item's job was last dropped at (a person's move, or out of date here: a person's restart that came after its owed
+      // session line drops the line and the job, decision 159), read from the events: the tick that drops it may rebuild it from the log
+      // at once, so the step before never shows it gone (#282). Each drop excuses one repeat only.
       const drops = (memo.drops ??= {}) as Record<string, number>;
       for (const e of o.events) if (e.kind === "orchestrator.job_dropped" && e.subject) drops[e.subject] = o.step;
       for (const s of o.started) {
@@ -911,9 +911,10 @@ export const RULES: Rule[] = [
     why: "Every request the server accepted has an event naming the person.",
     check(o, prev) {
       const switched = (r: { path: string }): boolean => !/^\/api\/(pause|resume|stop)$/.test(r.path) || JSON.stringify(o.switches) !== JSON.stringify(prev?.switches);
-      // A request that changed nothing (a second claim of an Item one holds) writes nothing at all, rightly.
-      if (o.events.length === 0) return null;
-      const quiet = o.requests.find((r) => r.status === 200 && switched(r) && !(r.response as { unchanged?: boolean } | null)?.unchanged && !o.events.some((e) => e.actor === "Ada" || JSON.stringify(e.data).includes("Ada")));
+      // A request that changed nothing (a second claim of an Item one holds) writes nothing at all, rightly. The store's copy of other
+      // Items, which the request's read of the host may bring in (a change another machine's line made), is not its writing.
+      const its = (r: { item?: string }) => o.events.filter((e) => !(r.item && e.subject && /^(work|change)\./.test(e.kind) && !e.subject.endsWith(`:${r.item}`)));
+      const quiet = o.requests.find((r) => r.status === 200 && switched(r) && !(r.response as { unchanged?: boolean } | null)?.unchanged && its(r).length > 0 && !its(r).some((e) => e.actor === "Ada" || JSON.stringify(e.data).includes("Ada")));
       return quiet ? `${quiet.path} on ${quiet.item ?? "-"} was accepted with no event naming the person` : null;
     },
   },
@@ -969,7 +970,10 @@ export const RULES: Rule[] = [
         const key = subject ? `${subject.host}:${subject.kind}:${subject.id}` : undefined;
         return key && (raced || readBack.has(key)) ? key : undefined;
       };
-      const loud = o.events.find((e) => (wrote(e) || e.kind.startsWith("change.")) && !readAtClaim.has(e.subject) && !readAtClaim.has(startedFor(e)) && !readBySwap.has(e.subject ?? ""));
+      // So does a line the outbox owes (#337 step 3): the tick before tried it and lost the race without a word (the outbox says nothing
+      // of a line that still fails), and this one writes it.
+      const owedLine = (e: { kind: string }): boolean => raced && e.kind.startsWith("orchestrator.line_");
+      const loud = o.events.find((e) => (wrote(e) || e.kind.startsWith("change.")) && !owedLine(e) && !readAtClaim.has(e.subject) && !readAtClaim.has(startedFor(e)) && !readBySwap.has(e.subject ?? ""));
       if (loud) return `a tick right after a tick wrote ${loud.kind}${loud.subject ? ` about ${loud.subject.split(":").pop()}` : ""}`;
       const changed = o.items.find((i) => !readAtClaim.has(i.key) && !readBySwap.has(i.key) && JSON.stringify(i.job ?? null) !== JSON.stringify(prevOf(prev, i.key)?.job ?? null));
       return changed ? `a tick right after a tick changed ${changed.id}'s job` : null;

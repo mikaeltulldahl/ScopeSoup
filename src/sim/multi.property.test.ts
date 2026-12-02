@@ -134,3 +134,10 @@ it("seed 40: a lane edit to Backlog writes its restart, so no other machine rebu
 it("seed 299: a failed hand-over answered while its push is owed waits for the push (#337)", async () => {
   await holds150([299], ["A5"]);
 });
+
+// A session line owed while its machine was offline for hours, written once it came back, back-dated to when it was owed: another
+// machine had taken the Item over meanwhile, parked and been answered at its implement step, and the late line made that job out of date,
+// so the answer went to a triage (#337 step 3). B8 failed on seed 107 when an owed session line waited for longer than a claim lasts.
+it("seed 107: a session line owed for longer than a claim lasts is dropped, not written late over another machine's work (#337)", async () => {
+  await holds150([107], ["B8"]);
+});
