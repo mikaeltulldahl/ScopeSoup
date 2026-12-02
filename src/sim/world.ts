@@ -10,7 +10,7 @@ import { validateConfig } from "../config/validate.ts";
 import type { DecisionOption, Ref, SessionStatus, WorkItem } from "../model/types.ts";
 import { optionText, refKey } from "../model/types.ts";
 import { createHostActions } from "../orchestrator/hostActions.ts";
-import { keepsOf, loadJobs, owesHandOver, parkedOf, sessionIdOf, stepAt } from "../orchestrator/jobs.ts";
+import { keepsOf, loadJobs, owesHandOver, parkedOf, rewriteOf, sessionIdOf, stepAt } from "../orchestrator/jobs.ts";
 import type { QueueDriver, Notice, QueueSink } from "../orchestrator/queueDriver.ts";
 import type { TickReport } from "../orchestrator/tick.ts";
 import { tick, WRAP_UP } from "../orchestrator/tick.ts";
@@ -86,6 +86,8 @@ export interface Ledger {
   requests: Request[];
   /** Items a person asked to close (done or abandoned), by key, with the step. */
   closesAsked: Map<string, number>;
+  /** Items a person closed as a duplicate by answering its duplicate question with the answer that closes it (`stopsOn`), by step (#337). */
+  duplicatesClosed: Map<string, number>;
   /** The last text a person wrote or accepted, by key. */
   texts: Map<string, { title: string; body: string }>;
   /** Each session the simulator ended: what it returned. */
@@ -230,7 +232,7 @@ export class SimWorld {
   readonly ageing: boolean;
   /** The tick threw: the rules read it (G2). */
   tickError: string | null = null;
-  ledger: Ledger = { requests: [], closesAsked: new Map(), texts: new Map(), ended: [], answers: [], asksInFair: new Map(), skipped: 0, seen: new Map() };
+  ledger: Ledger = { requests: [], closesAsked: new Map(), duplicatesClosed: new Map(), texts: new Map(), ended: [], answers: [], asksInFair: new Map(), skipped: 0, seen: new Map() };
   restarts = 0;
   /** The host did not answer during the last tick. */
   wasDown = false;
@@ -892,20 +894,27 @@ export class SimWorld {
     const r = random(v);
     const key = this.key(id);
     const stale = !this.fair && r.chance(0.05);
-    const pick = (q: { options?: DecisionOption[]; recommendation?: string }): string => {
-      if (!q.options || q.options.length === 0) return `My own answer ${v % 1000}`;
+    // The option a person chose, by its label, with the answer's text (none: their own words).
+    const choose = (q: { options?: DecisionOption[]; recommendation?: string }): { text: string; label?: string } => {
+      const chosen = (o: DecisionOption): { text: string; label: string } => ({ text: optionText(o), label: typeof o === "string" ? o : o.label });
+      if (!q.options || q.options.length === 0) return { text: `My own answer ${v % 1000}` };
       const rec = q.options.find((o) => (typeof o === "string" ? o : o.label) === q.recommendation);
-      if (this.fair || r.chance(0.5)) return rec ? optionText(rec) : optionText(q.options[0]!);
-      if (r.chance(0.7)) return optionText(r.pick(q.options)!);
-      return `My own answer ${v % 1000}`;
+      if (this.fair || r.chance(0.5)) return chosen(rec ?? q.options[0]!);
+      if (r.chance(0.7)) return chosen(r.pick(q.options)!);
+      return { text: `My own answer ${v % 1000}` };
     };
+    const pick = (q: { options?: DecisionOption[]; recommendation?: string }): string => choose(q).text;
     const fairCount = (): void => {
       if (this.fair) this.ledger.asksInFair.set(key, (this.ledger.asksInFair.get(key) ?? 0) + 1);
     };
     const parkedAt = stale ? "2026-01-01T00:00:00.000Z" : page.parked?.at;
     const parked = page.parked;
     if (parked?.rewrite && parkedAt) {
-      const answers = parked.rewrite.questions.map((q) => pick(q));
+      const choices = parked.rewrite.questions.map((q) => choose(q));
+      const answers = choices.map((choice) => choice.text);
+      // The duplicate questions this machine's job asks, by index: the option that closes the Item is the question's `stopsOn`.
+      const decisions = rewriteOf(loadJobs(this.store)[key])?.questions ?? [];
+      const closesAsDuplicate = choices.some((choice, index) => decisions[index]?.duplicateOf !== undefined && choice.label !== undefined && choice.label === decisions[index]?.stopsOn);
       const roll = this.fair ? 0 : r.int(10);
       const action = roll < 5 ? "accept" : roll < 7 ? "edit" : "reject";
       const text = `Edited by a person, ${v % 1000}.`;
@@ -924,6 +933,7 @@ export class SimWorld {
         if (settled === "accepted" && !same && proposes) this.ledger.texts.set(key, { title: page.item.title, body: parked.rewrite.text.trim() });
         if (settled === "edited") this.ledger.texts.set(key, { title: page.item.title, body: text });
         answers.forEach((text) => this.ledger.answers.push({ step: this.step, item: key, text }));
+        if (closesAsDuplicate) this.ledger.duplicatesClosed.set(key, this.step);
       }
       return;
     }
