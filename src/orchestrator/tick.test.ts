@@ -1574,12 +1574,17 @@ test("a handed-over item gone from the store finishes too, and its built branch 
 test("a job closed at triage keeps a branch with commits ahead of main, unless a person closed the Item as a duplicate (#337)", async () => {
   for (const duplicate of [false, true]) {
     const w = world(config(), [item("1"), item("2")]);
+    w.claims = true;
+    w.claimant = "scopesoup@laptop-a";
+    w.runner.aheadOfRemote = true;
     w.runner.commitsAhead = async () => 1;
     saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, head: undefined, at: atStep("triage") }) });
     w.store.put(item("1", { state: "abandoned", ...(duplicate ? { duplicateOf: ref("2") } : {}) }), "sync", new Date(w.clock.ms).toISOString());
     await w.run();
     assert.equal(w.job("1"), undefined);
     assert.deepEqual(w.runner.deleted, duplicate ? ["scopesoup/1"] : [], duplicate ? "a duplicate" : "abandoned");
+    // Nothing of a duplicate's work is pushed first (decision 156).
+    if (duplicate) assert.deepEqual(w.runner.saved, [], "a duplicate");
   }
 });
 
@@ -4347,8 +4352,10 @@ const MINE = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: tru
 const heldHere = (w: World, id: string, over: Partial<WorkItem> = {}) =>
   w.store.put({ ...w.store.get<WorkItem>(ref(id))!, holder: { actor: MINE, until: new Date(w.clock.ms + 100 * 60_000).toISOString() }, ...over }, "sync", new Date(w.clock.ms).toISOString());
 
-test("an Item closed by another Item's answer while its triage runs on built work pushes the work only here first, or owes it (#288)", async () => {
-  for (const fails of [false, true]) {
+test("an Item closed by another Item's answer while its triage runs on built work pushes the work only here first, or owes it (#288); a duplicate close throws it away (#337)", async () => {
+  for (const close of ["abandoned", "abandoned, push fails", "duplicate", "duplicate, push fails"] as const) {
+    const fails = close.endsWith("push fails");
+    const duplicate = close.startsWith("duplicate");
     const w = world(config({ settings: { maxParallelSessions: { value: 2, reason: "test" } } }), [item("1", { title: "Tide units" }), item("2", { body: "Tide units too." })]);
     w.store.addUsageSample(usage(0.1, 0.1));
     w.claimant = MINE.id;
@@ -4363,22 +4370,28 @@ test("an Item closed by another Item's answer while its triage runs on built wor
     saveJobs(w.store, jobs);
     // Item 1's answer, settled first in the tick, closes item 2 (read back after its session line).
     w.readBack = async (target) => {
-      if (target.id === "1") w.store.put({ ...w.store.get<WorkItem>(ref("2"))!, state: "abandoned", duplicateOf: ref("1") }, "sync", new Date(w.clock.ms).toISOString());
+      if (target.id === "1") w.store.put({ ...w.store.get<WorkItem>(ref("2"))!, state: "abandoned", ...(duplicate ? { duplicateOf: ref("1") } : {}) }, "sync", new Date(w.clock.ms).toISOString());
     };
     w.runner.saveFails = fails;
     w.runner.end("1", "succeeded", TRIAGE_OK);
     w.runner.end("2", "succeeded", TRIAGE_OK);
     await w.run();
-    assert.equal(w.job("2"), undefined);
-    assert.match(w.reasons("orchestrator.result_dropped")[0] ?? "", /^2 was closed as a duplicate of 1 while its triage ran/);
-    // A person's close as a duplicate throws the branch here away once its work is pushed (decision 156); one whose push is owed stays.
-    assert.deepEqual(w.runner.deleted, fails ? [] : ["scopesoup/2"], fails ? "the branch owing its push is kept" : "the branch goes");
-    if (!fails) {
-      assert.deepEqual(w.runner.saved, [`commit ${workspaceKey(ref("2"))}`, "push scopesoup/2"]);
-      assert.deepEqual(readOwedPushes(w.store), []);
+    assert.equal(w.job("2"), undefined, close);
+    assert.match(w.reasons("orchestrator.result_dropped")[0] ?? "", duplicate ? /^2 was closed as a duplicate of 1 while its triage ran/ : /^2 was abandoned while its triage ran/, close);
+    if (duplicate) {
+      // A person's close as a duplicate (decision 156): nothing is pushed or owed, and the branch goes (here and on the remote).
+      assert.deepEqual(w.runner.saved, [], close);
+      assert.deepEqual(readOwedPushes(w.store), [], close);
+      assert.deepEqual(w.runner.deleted, ["scopesoup/2"], close);
       continue;
     }
-    assert.deepEqual(readOwedPushes(w.store).map((each) => [each.item, each.branch]), [[refKey(ref("2")), "scopesoup/2"]]);
+    assert.deepEqual(w.runner.deleted, [], `${close}: the branch is kept`);
+    if (!fails) {
+      assert.deepEqual(w.runner.saved, [`commit ${workspaceKey(ref("2"))}`, "push scopesoup/2"], close);
+      assert.deepEqual(readOwedPushes(w.store), [], close);
+      continue;
+    }
+    assert.deepEqual(readOwedPushes(w.store).map((each) => [each.item, each.branch]), [[refKey(ref("2")), "scopesoup/2"]], close);
   }
 });
 

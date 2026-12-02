@@ -1500,8 +1500,11 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
   const now = ctx.deps.store.get<WorkItem>(job.item) ?? null;
   if (stepAt(job) === "triage" && (!now || !isOpenItem(now))) {
     endSession(job);
-    // What is only here goes first, as for any job that goes with its worktree (decision 139; `pushBeforeGoing`).
-    const failed = await pushBeforeGoing(ctx, job, `${job.item.id} was closed while its triage ran`);
+    // What is only here goes first, as for any job that goes with its worktree (decision 139; `pushBeforeGoing`), unless a person closed
+    // it as a duplicate: that work is thrown away (decision 156), and the branch goes here and on the remote.
+    const thrownAway = now?.state === "abandoned" && now.duplicateOf !== undefined;
+    if (thrownAway) forgetPush(ctx, key);
+    const failed = thrownAway ? null : await pushBeforeGoing(ctx, job, `${job.item.id} was closed while its triage ran`);
     delete ctx.jobs[key];
     // A triage again on work that was built (a recheck) keeps its branch: commits on it are not Scope Soup's to throw away. A push that
     // failed keeps it too: it is owed.

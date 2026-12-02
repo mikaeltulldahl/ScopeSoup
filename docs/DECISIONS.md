@@ -603,7 +603,7 @@ Owner decisions of 2026-11-21 from epic GF-283, written down here with the docs 
 
 | # | Topic | Decision |
 |---|---|---|
-| 156 | A person's close as a duplicate deletes the Item's branch, on the job's machine as on the others (#337; `src/orchestrator/cycle.ts` `keptBranch`) | The owner's decision. A job's close kept a triage-stage branch with commits ahead of main, while the closed-branch sweep on another machine deleted any abandoned Item's branch, so the two disagreed (multiplayer seed 32, long settings: I4). Now a job's close deletes the branch too when a person closed the Item as a duplicate (the Item's `duplicateOf`), and the simulator counts a person's duplicate answer as a person's close. Other closes are unchanged. |
+| 156 | A person's close as a duplicate deletes the Item's branch, on the job's machine as on the others (#337; `src/orchestrator/cycle.ts` `keptBranch`, the job close in `src/orchestrator/tick.ts`) | The owner's decision. A job's close kept a triage-stage branch with commits ahead of main, while the closed-branch sweep on another machine deleted any abandoned Item's branch, so the two disagreed (multiplayer seed 32, long settings: I4). Now a job's close throws the work away too when a person closed the Item as a duplicate (the Item's `duplicateOf`): nothing is pushed or owed, and the branch goes here and on the remote (`deleteBranch`, as for any branch a close deletes). The simulator records a person's answer that closes an Item as a duplicate and counts it as a person's close. Other closes are unchanged. |
 
 ## Facts established by research (not decisions)
 

@@ -1078,7 +1078,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       const keepsBranch = !item || stepAt(job) === "triage";
       // A change still in the merge queue leaves it with the close (`driveQueue`, #299): it is not merged, so it counts as done by hand.
       const doneByHand = item?.state === "done" && (!finished || phaseOf(job).at === "queued");
-      const failed = ctx.deps.actions.claims && (keepsBranch || doneByHand) && (job.unpushed || (await hasLocalWork(ctx, job))) ? await pushWork(ctx, job, `Work on ${job.item.id} so far, kept when it was closed`) : null;
+      // A person's close as a duplicate throws the work away (decision 156): nothing is pushed, and the branch goes here and on the remote.
+      const thrownAway = item?.state === "abandoned" && item.duplicateOf !== undefined;
+      const failed = ctx.deps.actions.claims && !thrownAway && (keepsBranch || doneByHand) && (job.unpushed || (await hasLocalWork(ctx, job))) ? await pushWork(ctx, job, `Work on ${job.item.id} so far, kept when it was closed`) : null;
       delete jobs[key];
       forgetPush(ctx, key);
       // The worktree goes first (what it had uncommitted is kept in its patch), so the branch it had checked out may be judged or deleted.
