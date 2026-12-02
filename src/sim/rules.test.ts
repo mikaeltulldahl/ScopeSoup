@@ -481,7 +481,7 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
   });
   it("H6", "a hold for a quick answer outlives its end, or its wrap-up, with nothing running (#5)", () => {
     const ask: W = { kind: "person", why: "answer", n: 1 };
-    const held = (hold: { until: string; wrapUp?: string }) => job("A-1", { at: { kind: "parked", step: "implement", parked: { as: "needs-decision", reason: "Metres?", at: AT, byStep: true, keeps: hold.wrapUp ? { is: "wrapping", session: hold.wrapUp } : { is: "holding", until: hold.until } } } });
+    const held = (hold: { until: string; wrapUp?: string }) => job("A-1", { at: { kind: "parked", step: "implement", parked: { as: "needs-decision", reason: "Metres?", at: AT, byStep: true }, keeps: hold.wrapUp ? { is: "wrapping", session: hold.wrapUp } : { is: "holding", until: hold.until } } });
     const until = "2026-11-18T10:04:00.000Z";
     const before = obs({ items: [item("A-1", ask, { job: held({ until }) })] });
     const late = obs({ action: tick, at: "2026-11-18T10:05:00.000Z", items: [item("A-1", ask, { job: held({ until }) })] });

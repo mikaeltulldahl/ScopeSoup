@@ -9,7 +9,7 @@ import { REQUEST_TTL_MS, readRequests } from "../hosts/metaBranch/requests.ts";
 import type { RecordedAnswer, ScopeSoupEvent, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
-import { answeredInLog, askOf, parkedOf } from "../orchestrator/jobs.ts";
+import { answeredInLog, askOf, keepsOf, parkedOf } from "../orchestrator/jobs.ts";
 import type { SessionRequest } from "../orchestrator/ports.ts";
 import { WRAP_UP } from "../orchestrator/tick.ts";
 import type { MetaFiles } from "./metaHost.ts";
@@ -306,7 +306,7 @@ export const MULTI_RULES: MultiRule[] = [
           // Holding for a quick answer, or wrapping up, it keeps the claim (#5): it has what no other machine can reach. So does work not
           // pushed yet, but only while this machine's remote is down or a person was told it keeps failing: a claim kept on it otherwise
           // is a claim kept for good.
-          const keeps = parked?.keeps;
+          const keeps = keepsOf(job);
           const excused = keeps?.is === "holding" || keeps?.is === "wrapping" || !!job.unpushed;
           const waits = !!parked && parked.as !== "queued" && parked.as !== "handed-over" && parked.retry !== "post" && !excused;
           const files = o.remote.get(idOf(key));

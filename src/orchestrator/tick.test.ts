@@ -3296,6 +3296,8 @@ test("claims across machines: a wait for a person's answers holds no claim; the 
   }
 });
 
+// It still waits for the push because an escalation without `byStep` does not resume its step: its answer forgets the job, which waits for
+// the push it owes (`releaseIn`, #337 step 4).
 test("an escalation answered in the log by its set while its work could not be pushed keeps its claim and goes on once the work is pushed (#337)", async () => {
   const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
   const w = world(config(), [item("1")]);
@@ -3536,8 +3538,9 @@ test("a hold's end without a wrap-up (#5): no session to resume, or a restart, k
     w.claimant = "scopesoup@laptop-a";
     w.claims = true;
     const at = new Date(T0).toISOString();
-    const parked = { as: "needs-decision" as const, reason: "Metres?", at, byStep: true as const, keeps: { is: "holding" as const, until: new Date(T0 + 4 * 60_000).toISOString(), instance: how === "restart" ? "run-0" : "run-1" } };
-    saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, head: undefined, implement: { done: false, summary: "Asked about metres." }, ...(how === "no session" ? {} : { agentSession: "agent-s1" }), triage: { ready: true, size: "small", paths: [], hidesDecision: false }, at: { kind: "parked", step: "implement", parked } }) });
+    const parked = { as: "needs-decision" as const, reason: "Metres?", at, byStep: true as const };
+    const keeps = { is: "holding" as const, until: new Date(T0 + 4 * 60_000).toISOString(), instance: how === "restart" ? "run-0" : "run-1" };
+    saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, head: undefined, implement: { done: false, summary: "Asked about metres." }, ...(how === "no session" ? {} : { agentSession: "agent-s1" }), triage: { ready: true, size: "small", paths: [], hidesDecision: false }, at: { kind: "parked", step: "implement", parked, keeps } }) });
     if (how === "push fails") {
       w.runner.saveFails = true;
       w.clock.ms = T0 + 5 * 60_000;
@@ -3565,6 +3568,48 @@ test("a hold's end without a wrap-up (#5): no session to resume, or a restart, k
     assert.match(w.reasons("orchestrator.hold_ended")[0] ?? "", /could not wrap up/);
     assert.equal(w.job("1")?.resumeWith, `${WRAPPED_UP} Asked about metres.`);
     assert.deepEqual(w.runner.saved, [`commit ${workspaceKey(ref("1"))}`, "push scopesoup/1"]);
+  }
+});
+
+// A person answered while a held implementor wrapped up, and a restart lost the wrap-up. The first tick ends the hold and goes on here with
+// the answer, also while the work's push fails: this machine keeps the claim and the worktree, and the push is still owed (#337 step 4,
+// multiplayer seeds 52 and 644). A push that cannot succeed by trying again (it conflicts with another machine's) keeps the wait.
+test("an answer given while a wrap-up ran goes on here at the first tick after a restart, also while the push fails (#337)", async () => {
+  for (const push of ["goes", "fails", "conflicts"] as const) {
+    const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+    const w = world(config(), [item("1")]);
+    w.claimant = mine.id;
+    w.claims = true;
+    const at = new Date(T0).toISOString();
+    // The wrap-up session s9 was this machine's earlier run: no session of it is left.
+    const parked = { as: "needs-decision" as const, reason: "Metres?", at, byStep: true as const };
+    const job = pickedReview("1", { pick: undefined, head: undefined, implement: { done: false, summary: "Asked about metres." }, triage: { ready: true, size: "small", paths: [], hidesDecision: false }, at: { kind: "parked", step: "implement", parked, keeps: { is: "wrapping", session: "s9" } } });
+    saveJobs(w.store, { [refKey(ref("1"))]: job });
+    const answer: LogRecord = { at, by: { who: "Ada", agent: false }, kind: "answer", fields: { answer: "Metres.", toSet: parkSet(job as Job) } };
+    w.store.put(item("1", { log: [answer], holder: { actor: mine, until: new Date(w.clock.ms + 50 * 60_000).toISOString() } }), "sync", at);
+    w.runner.aheadOfRemote = true;
+    w.runner.saveFails = push === "fails";
+    if (push === "conflicts") {
+      w.runner.pushBranch = async () => {
+        throw new MergeConflict("merging origin's scopesoup/1 conflicts");
+      };
+    }
+    await w.run();
+    assert.match(w.reasons("orchestrator.hold_ended")[0] ?? "", /could not wrap up/, push);
+    if (push === "conflicts") {
+      // The branch here split from the remote's: no implementor goes on with it; the answer waits until a person merged it by hand.
+      assert.equal(parkedOf(w.job("1"))?.as, "needs-decision", push);
+      assert.equal(w.runner.requests.length, 0, push);
+      assert.ok(w.job("1")?.unpushed, push);
+      continue;
+    }
+    assert.equal(parkedOf(w.job("1")), undefined, `${push}: the answer in the log goes on at the first tick`);
+    assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /^Ada answered: Metres\. \(read from the item's log\)/, push);
+    const fresh = w.runner.requests.at(-1);
+    assert.deepEqual([fresh?.subject.id, fresh?.role, fresh?.resume], ["1", "implement", undefined], push);
+    assert.match(fresh?.message ?? "", /Asked about metres\./, push);
+    assert.equal(w.calls.some((call) => call.startsWith("release 1")), false, `${push}: the claim stays`);
+    assert.equal(!!w.job("1")?.unpushed, push === "fails", `${push}: the push is still owed while it fails`);
   }
 });
 

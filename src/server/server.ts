@@ -38,7 +38,7 @@ import { cleanVote } from "../model/vote.ts";
 import { isSha } from "../orchestrator/history.ts";
 import { readMergeQueueNote } from "../orchestrator/mergeQueueLease.ts";
 import { parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
-import { workLines } from "../orchestrator/recover.ts";
+import { restartedSince, workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { applyMove, isMove, MOVES, moveWhys, ROLE_WORDS, runningRole } from "./moves.ts";
 import { voteToPlace } from "./place.ts";
@@ -2229,12 +2229,27 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const lane = buildItemPage(loadSnapshot(store, snapshotNow(), ownClaimant), key, now())?.lane ?? null;
       const at = now().toISOString();
       const who = by().who;
-      // As a move: the open questions are answered first, and a log that does not take them leaves the Item where it is (#230).
+      // As a move (`moveItem`): tried on a copy of the jobs first, then the open questions are answered and the restart written, and only
+      // then is the job dropped, so a log that does not take them leaves everything as it was (#230, #337).
       const before = loadJobs(store)[key];
-      const offered = before && !pickedFor(before, "todo") ? moveWhys({ ...moveInput(current, lane), job: before }).todo : undefined;
+      const dropping = !!before && !pickedFor(before, "todo");
+      if (dropping) {
+        const trial = structuredClone(loadJobs(store));
+        const tried = applyMove(trial, key, "todo", { ...moveInput(current, lane), job: trial[key] }, who, at);
+        if (!tried.ok) return sendError(response, 409, "REFUSED", `${current.ref.id} cannot go to Backlog: ${tried.why}.`);
+      }
+      const offered = dropping ? moveWhys({ ...moveInput(current, lane), job: before }).todo : undefined;
       if (offered && !offered.why) {
         const problem = await answerByMove(current, "Put back in Backlog");
         if (problem) return sendError(response, 502, "WRITE_REFUSED", `${current.ref.id} is not moved to Backlog: its open question could not be answered in its log (${problem}). Try again.`);
+      }
+      // As a To do move, the log says the Item starts again, so a machine that rebuilds the job from it starts there too (#277, #337). Also
+      // with no job here (another machine's, or none; a reopen into Backlog too): Backlog is no work, wherever it ran. Not when the log's
+      // newest word is a To do restart already (a pick's To do step wrote it).
+      const read = store.get<WorkItem>(current.ref) ?? current;
+      if (restartedSince(read)?.to !== "todo") {
+        const problem = await logRestart(read, "todo", "Put back in Backlog");
+        if (problem) return sendError(response, 502, "WRITE_REFUSED", `${current.ref.id} is not moved to Backlog: the restart could not be written to its log (${problem}). Try again.`);
       }
       const dropped = store.tx(() => {
         const jobs = loadJobs(store);

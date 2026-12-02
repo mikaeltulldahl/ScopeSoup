@@ -115,3 +115,22 @@ it("seed 32 (long settings): a person's close as a duplicate throws the Item's b
   const failed = result.failures.filter((failure) => failure.rule === "I4");
   assert.deepEqual(failed.map((failure) => failure.message), [], result.reports.get("I4"));
 });
+
+// A person answered while a wrap-up ran, and a restart lost the wrap-up: the first tick ends the hold and goes on here with the answer,
+// pushed or not (#337 step 4). G1 failed on seeds 644 (the push refused) and 52 (pushed).
+it("seeds 644 and 52: an answer given while a wrap-up ran goes on here at the first tick after a restart, pushed or not (#337)", async () => {
+  await holds150([644, 52], ["G1"]);
+});
+
+// A lane edit to Backlog dropped laptop-a's job without writing a restart to the log, so laptop-b rebuilt A-1 as owing its hand-over, on
+// a machine without the branch, and the person was asked again and again (#337). B7 failed on seed 40.
+it("seed 40: a lane edit to Backlog writes its restart, so no other machine rebuilds the job at its hand-over (#337)", async () => {
+  await holds150([40], ["B7"]);
+});
+
+// A failed hand-over rebuilt from the log, answered while its push was owed, was tried again before any claim, on an Item another
+// machine had taken over: it took that machine's work for merged (#337 step 4). A5 failed on seed 299 when the answer did not wait for
+// the push.
+it("seed 299: a failed hand-over answered while its push is owed waits for the push (#337)", async () => {
+  await holds150([299], ["A5"]);
+});

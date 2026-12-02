@@ -52,7 +52,7 @@ function parkedPhase(step: JobStep, parked: JobParked, asks: JobAsk | undefined)
  */
 export function waitsForAnswer(job: Job): boolean {
   // Holding for a quick answer, or with work not pushed yet: this machine has what no other can reach, and keeps the claim (#5).
-  if (job.unpushed || (job.at.kind === "parked" && job.at.parked.keeps)) return false;
+  if (job.unpushed || (job.at.kind === "parked" && job.at.keeps)) return false;
   const phase = phaseOf(job);
   return (phase.at === "asked" && !phase.posting) || phase.at === "not-ready" || phase.at === "stuck";
 }
