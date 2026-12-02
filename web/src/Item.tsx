@@ -5,7 +5,7 @@ import { ORIGINAL_FATES, PART_GOES, restructuringProblem } from "../../src/model
 import type { BoardView, DiffFile, DiffView, ItemPage, RoundRow, SessionDetailsView } from "./api.ts";
 import { Fragment } from "preact";
 import type { ComponentChildren } from "preact";
-import { useEffect, useId, useState } from "preact/hooks";
+import { useEffect, useId, useRef, useState } from "preact/hooks";
 import { fetchChat, fetchDiff, fetchItem, fetchItemBranch, fetchItems, fetchSession, postAnswers, postChat, postRewrite, postEdit, postHandBack, postOpenDiff, postProposal, postProposedRewrite, postRelease, postResolve, postStartOver, postClaim, postMediaDelete, useNow, usePerson, useView } from "./api.ts";
 import { actorClass, actorWords, Mention, VoteButtons } from "./Card.tsx";
 import { placeText, statusText } from "./cardText.ts";
@@ -29,6 +29,7 @@ import type { DiffRow } from "./textDiff.ts";
 import { rememberViewed } from "./ItemList.tsx";
 import { itemHref } from "./route.ts";
 import type { Held } from "./heldAnswers.ts";
+import { stepsOnLeave, stepsOnPick } from "./stepper.ts";
 import { answerText, isAnswered, browserStorage, clearHeld, dropOther, loadHeld, pick, pickOther, saveHeld } from "./heldAnswers.ts";
 
 /** A session's details behind its row: what its stream shows, and the way to its chat. Loaded when opened. */
@@ -435,12 +436,16 @@ interface PanelQuestion {
  * question takes several. Without canAnswer the options are only shown. Text only: nothing in it is set as HTML. The counter
  * and the arrows to the other questions are the Stepper's around it.
  */
-function QuestionCard({ question, held, canAnswer, busy, onChange }: { question: PanelQuestion; held: Held | undefined; canAnswer: boolean; busy: boolean; onChange: (held: Held) => void }) {
+function QuestionCard({ question, held, canAnswer, busy, onChange, onDone }: { question: PanelQuestion; held: Held | undefined; canAnswer: boolean; busy: boolean; onChange: (held: Held) => void; onDone: () => void }) {
   const rows = optionRows(question.options, question.recommendation);
   const unmatched = unmatchedRecommendation(rows, question.recommendation);
   const multi = question.multiSelect === true;
   const otherOn = held?.other !== null && held?.other !== undefined;
   const id = useId();
+  const options = sendOf(question, "answer");
+  const wasAnswered = question.answered !== undefined || isAnswered(held, options);
+  // Whether the Other box was empty of an answer when the person entered it: only then does leaving it step on.
+  const otherWasOpen = useRef(false);
   return (
     <div class="parked-question">
       <p class="question"><AgentText text={question.question} /></p>
@@ -465,7 +470,7 @@ function QuestionCard({ question, held, canAnswer, busy, onChange }: { question:
             const pictured = `${row.label} ${row.description ?? ""}`;
             return (
               <Fragment key={row.label}>
-                <button type="button" class={picked ? "choice choice-picked" : "choice"} role={multi ? "checkbox" : "radio"} aria-checked={picked} disabled={!canAnswer || busy} onClick={() => onChange(pick(held, row.label, multi))}>
+                <button type="button" class={picked ? "choice choice-picked" : "choice"} role={multi ? "checkbox" : "radio"} aria-checked={picked} disabled={!canAnswer || busy} onClick={() => { onChange(pick(held, row.label, multi)); otherWasOpen.current = false; if (stepsOnPick(wasAnswered, multi)) onDone(); }}>
                   <span class="choice-mark" aria-hidden="true">{multi ? (picked ? "☑" : "☐") : picked ? "●" : "○"}</span>
                   <span class="choice-text">
                     <span class="choice-label">{withoutImages(row.label)}{row.recommended ? " (Recommended)" : ""}</span>
@@ -483,7 +488,7 @@ function QuestionCard({ question, held, canAnswer, busy, onChange }: { question:
               </button>
               <span class="choice-text">
                 <span class="choice-label">Other</span>
-                <textarea rows={2} placeholder="Your answer in your own words" value={held?.other ?? ""} onFocus={() => !otherOn && onChange(pickOther(held, "", multi))} onInput={(event) => onChange(pickOther(held, (event.target as HTMLTextAreaElement).value, multi))} disabled={busy} />
+                <textarea rows={2} placeholder="Your answer in your own words" value={held?.other ?? ""} onFocus={() => { otherWasOpen.current = !wasAnswered; if (!otherOn) onChange(pickOther(held, "", multi)); }} onBlur={() => { const open = otherWasOpen.current; otherWasOpen.current = false; if (stepsOnLeave(!open, multi, held?.other ?? "")) onDone(); }} onInput={(event) => onChange(pickOther(held, (event.target as HTMLTextAreaElement).value, multi))} disabled={busy} />
               </span>
             </div>
           )}
@@ -503,13 +508,21 @@ const answeredOf = (questions: readonly PanelQuestion[], held: Record<string, He
 
 /** Questions one at a time, each answered as in QuestionCard. */
 function QuestionSteps({ questions, held, send, canAnswer, busy, change }: { questions: readonly PanelQuestion[]; held: Record<string, Held>; send: "answer" | "label"; canAnswer: boolean; busy: boolean; change: (id: string, held: Held) => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  // A short pause, so the pick is seen first; then the next open question shows, or after the last Send is brought into view.
+  const done = (next: () => boolean) =>
+    setTimeout(() => {
+      if (!next()) box.current?.closest("section")?.querySelector(".answer")?.scrollIntoView({ block: "nearest" });
+    }, 300);
   return (
-    <Stepper noun="Question" answered={answeredOf(questions, held, send)}>
-      {(index) => {
-        const question = questions[index]!;
-        return <QuestionCard key={question.id} question={question} held={held[question.id]} canAnswer={canAnswer} busy={busy} onChange={(next) => change(question.id, next)} />;
-      }}
-    </Stepper>
+    <div ref={box}>
+      <Stepper noun="Question" answered={answeredOf(questions, held, send)}>
+        {(index, next) => {
+          const question = questions[index]!;
+          return <QuestionCard key={question.id} question={question} held={held[question.id]} canAnswer={canAnswer} busy={busy} onChange={(picked) => change(question.id, picked)} onDone={() => done(next)} />;
+        }}
+      </Stepper>
+    </div>
   );
 }
 

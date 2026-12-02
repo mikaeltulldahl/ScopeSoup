@@ -20,6 +20,15 @@ export function nextOpen(answered: readonly boolean[], from: number): number | n
 }
 
 /**
+ * Whether a pick on a question moves on to the next: only a single-choice question that had no answer yet. A multi-select
+ * one takes several picks, and one already answered is being changed (after going back), which must not pull anyone forward.
+ */
+export const stepsOnPick = (wasAnswered: boolean, multiSelect: boolean): boolean => !multiSelect && !wasAnswered;
+
+/** Leaving the "Other" box: it steps on like a pick, but only with words in it (an empty box is no answer). */
+export const stepsOnLeave = (wasAnswered: boolean, multiSelect: boolean, text: string): boolean => stepsOnPick(wasAnswered, multiSelect) && text.trim() !== "";
+
+/**
  * The step a key press makes: ArrowLeft back, ArrowRight on, anything else none (0). Not while a person types in a text
  * box (the arrows move the caret there) or with a modifier held (the browser's own shortcuts).
  */
