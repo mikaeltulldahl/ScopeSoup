@@ -11,7 +11,7 @@ import { optionText, refKey, restructuringWords } from "../model/types.ts";
 import { closeAnswer, conflictQuestion, duplicatePair, duplicateQuestion, GO_ON_WITH_BOTH, KEEP_BOTH, heldUntil, holdAnswer, pairAnswer, reusableAnswer } from "../core/answerReuse.ts";
 import { loadOwedBlocked, oweBlocked, settleOwedBlocked } from "../store/blockers.ts";
 import { answersText, knownAnswers } from "../store/answers.ts";
-import { CHECKED_OUT, COMMIT_REFUSED, MERGE_CONFLICTS } from "../core/turns.ts";
+import { CHECKED_OUT, COMMIT_REFUSED, MERGE_CONFLICTS, pushStuck } from "../core/turns.ts";
 import { CheckedOutElsewhere, CommitRefused, MergeConflict } from "./worktree.ts";
 import { readOwedPushes, writeOwedPushes } from "./owedPushes.ts";
 import type { OwedPush } from "./owedPushes.ts";
@@ -169,9 +169,9 @@ export async function pushWork(ctx: Context, job: Job, message: string): Promise
     await runner.pushBranch?.(job.branch, job.workspace);
     return null;
   } catch (error) {
-    if (error instanceof MergeConflict) return { text: `${MERGE_CONFLICTS} ${errorText(error)}`, final: true };
-    if (error instanceof CheckedOutElsewhere) return { text: `${CHECKED_OUT} ${errorText(error)}`, final: true };
-    return { text: errorText(error), final: false };
+    const text = error instanceof MergeConflict ? `${MERGE_CONFLICTS} ${errorText(error)}` : error instanceof CheckedOutElsewhere ? `${CHECKED_OUT} ${errorText(error)}` : errorText(error);
+    // Final as its words say (`pushStuck`), the one test, which a job's stored `lastError` is read with too (`releaseIn`).
+    return { text, final: pushStuck(text) };
   }
 }
 

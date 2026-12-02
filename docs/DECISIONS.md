@@ -609,7 +609,7 @@ Owner decisions of 2026-11-21 from epic GF-283, written down here with the docs 
 
 | # | Topic | Decision |
 |---|---|---|
-| 157 | A hold's `keeps` sits beside its park; an answer resumes here while the push fails (#337 step 4; `src/orchestrator/jobs.ts` `JobAt`, `setKeeps`, `releaseIn`) | The owner's decision; it changes decision 139. `keeps` (holding, wrapping) moved out of the park, so a hold's end leaves the park as it was and the tick reads its answer at once, also after a restart lost the wrap-up. An answer that resumes the step goes on here while the work is only here: a failing push only stops the claim from going. A hand-over tried again still waits for the push, as it acts before any claim, and so does any answer while the push conflicts or the branch is checked out elsewhere. Seeds 644, 52 (G1) and 299 (A5), pinned. |
+| 157 | A hold's `keeps` sits beside its park; an answer resumes here while the push fails (#337 step 4; `src/orchestrator/jobs.ts` `JobAt`, `setKeeps`, `releaseIn`) | The owner's decision; it changes decision 139. `keeps` (holding, wrapping) moved out of the park, so a hold's end leaves the park as it was and the tick reads its answer at once, also after a restart lost the wrap-up. An answer that resumes the step goes on here while the work is only here: a failing push only stops the claim from going. An answer that tries a hand-over again (it acts before any claim) or forgets the job still waits for the push, as does any answer while the push conflicts or the branch is checked out elsewhere. Seeds 644, 52 (G1) and 299 (A5), pinned. |
 
 ## Facts established by research (not decisions)
 
