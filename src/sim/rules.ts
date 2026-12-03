@@ -137,7 +137,7 @@ function productDiffers(i: ItemObs): string | null {
   if (!p || c.kind === "session") return null;
   const said = (): string => `${i.id}: the product's waitsFor says ${p.kind === "start" ? `start(${p.role}, ${p.cause})` : p.kind === "person" ? `person(${p.why}${p.n !== undefined ? ` ${p.n}` : ""})` : p.kind}, the checker's W is ${wText(c)}`;
   if (p.kind !== c.kind) return said();
-  if (p.kind === "start" && c.kind === "start") return p.cause === c.cause || (p.role === "hand-over" && p.cause === "next") ? null : said();
+  if (p.kind === "start" && c.kind === "start") return p.cause === c.cause || (p.role === "hand-over" && (p.cause === "next" || p.cause === "elsewhere")) ? null : said();
   if (p.kind === "person" && c.kind === "person") return p.why === c.why && (p.n ?? 1) === (c.n ?? 1) ? null : said();
   if (p.kind === "blocker" && c.kind === "blocker") return [...p.on].sort().join() === [...c.on].sort().join() ? null : said();
   return null;

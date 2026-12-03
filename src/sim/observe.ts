@@ -207,6 +207,16 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     });
     return [...busy, ...counted].filter((each) => each.key !== refKey(item.ref));
   };
+  // Where claims are shared, a job's work that neither this clone nor the remote has is on another machine and not pushed yet (#344): the
+  // revision its log names, or for an owed hand-over with none, its branch. Read from git as it is now.
+  const workElsewhere = (job: Job | undefined): boolean => {
+    if (!job || !world.claims) return false;
+    const local = world.git.branches.get(job.branch);
+    const there = world.git.remoteBranches.get(job.branch);
+    if (job.head === undefined) return job.at.kind === "hand-over" && local === undefined && there === undefined;
+    const holds = (sha: string | undefined): boolean => sha !== undefined && world.git.contains(job.head!, sha) === true;
+    return !holds(local) && !holds(there);
+  };
   const itemObs: ItemObs[] = [];
   for (const item of items) {
     const key = refKey(item.ref);
@@ -219,6 +229,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const w = waitsFor({
       item, job, live: mine.map((each) => each.role), settling: !!ended && mine.length === 0, ...(settlingRole ? { settlingRole } : {}), open, switches, level: world.configNow.level, usageReserve, now: at,
       workCapped: waiting >= caps.work, paceHolds: live.length === 0 && kickBlocked, liveCount: live.length, slots: world.configNow.settings.maxParallelSessions.value, busy: busyFor(item), claimant,
+      workElsewhere: workElsewhere(job),
     });
     const blockers = [...new Set(item.blockedBy.map(refKey))].filter((each) => open.has(each));
     const others = busyFor(item);
@@ -232,6 +243,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
         now: at, switches, level: world.configNow.level, usageReserve, paceHolds: live.length === 0 && kickBlocked, workCapped: waiting >= caps.work,
         sameFiles: others.filter((other) => other.paths.some((p) => paths.includes(p)) || conflicts.includes(other.key.split(":").pop()!) || other.conflicts.includes(item.ref.id)).map((other) => other.key),
         claimedElsewhere: !!holder && holder.actor.bot === true && holder.actor.id !== claimant && (!holder.until || holder.until > at),
+        workElsewhere: workElsewhere(job),
       },
     }) : undefined;
     // The served page is read for an Item that waits for a person, at ticks only (it is the costly part of a step).
