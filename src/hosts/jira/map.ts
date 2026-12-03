@@ -22,7 +22,7 @@ export const DEFAULT_ABANDONED_RESOLUTIONS: readonly string[] = ["Won't Do", "Wo
 export const DEFAULT_BLOCKS_LINK = "Blocks";
 
 /** The fields every listing and get asks for. */
-export const ISSUE_FIELDS = ["summary", "description", "status", "resolution", "priority", "labels", "issuetype", "parent", "subtasks", "issuelinks", "assignee", "updated"];
+export const ISSUE_FIELDS = ["summary", "description", "status", "resolution", "priority", "labels", "issuetype", "parent", "subtasks", "issuelinks", "assignee", "updated", "resolutiondate"];
 
 export interface JiraScope {
   /** The host id in refs: "jira". */
@@ -114,6 +114,7 @@ export function issueToWork(scope: JiraScope, issue: JiraIssue): { item: WorkIte
     openChildren: subtasks.filter((stub) => !isDone(stub)).length,
     updatedAt: isoTime(fields.updated),
   };
+  if ((item.state === "done" || item.state === "abandoned") && fields.resolutiondate) item.closedAt = isoTime(fields.resolutiondate);
   if (item.state === "todo" && (fields.status?.name ?? "").toLowerCase() === (scope.backlogStatus ?? DEFAULT_BACKLOG_STATUS).toLowerCase()) item.backlog = true;
   if (subtasks.length > 0) item.children = subtasks.length;
   const priority = priorityOf(scope, fields.priority?.name);

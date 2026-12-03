@@ -270,6 +270,7 @@ export function routeWrite(state: FakeWriteState, method: string, rest: string, 
       issue.fields.status = FAKE_STATUSES[chosen.to]!;
       // Leaving Done clears the resolution, as Jira's default workflows do.
       issue.fields.resolution = chosen.resolution ? { name: resolution! } : null;
+      issue.fields.resolutiondate = chosen.resolution ? stamp(state.now()) : null;
       touch(issue);
       // The parent's sub-task stub follows.
       const parent = issue.fields.parent ? state.issues.get(issue.fields.parent.key) : undefined;

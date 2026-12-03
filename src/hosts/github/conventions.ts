@@ -1,6 +1,7 @@
 // Scope Soup's own conventions on GitHub, a layer on top of the plain adapter (docs/github-mapping.md).
 // Comment markers, the trust rule, and Qn:/An: replies. Nothing here writes to GitHub; the adapter posts the bodies built here.
 
+import { branchAsked } from "../../model/branchQuestion.ts";
 import { asLabelChange, changeText, isEmptyChange } from "../../model/labels.ts";
 import type { Actor, Assumption, AssumptionSettled, DecisionOption, HostRewrite, LabelChange, HostRecord, LogRecord, OpenQuestion, OriginalFate, PartGoes, RecordedAnswer, ProposedPart, Ref, WorkItem } from "../../model/types.ts";
 import { asOptions, asRestructuringRecord, optionText } from "../../model/types.ts";
@@ -176,6 +177,7 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
     if (target) {
       record.to = String(target.id);
       record.question = target.question.question;
+      record.askedAt = target.question.at;
     } else if (extra.question) record.question = extra.question;
     const options = extra.options ?? target?.optionTexts ?? [];
     if (options.length > 0) record.options = options;
@@ -650,9 +652,13 @@ export function applyThread(item: WorkItem, thread: Thread, bodyKnown: (sha: str
     // Backlog is only for an Item in state todo (decision 121).
     delete item.backlog;
   }
-  if (thread.openQuestions.length > 0) item.openQuestions = thread.openQuestions;
+  // The question whether to delete a closed Item's branch (#342) asks only while the Item is closed, and only for its latest close: it
+  // asks nothing on the issue opened again, nor after a later close (the issue keeps the comment, and the label, until it is answered).
+  const closed = item.state === "done" || item.state === "abandoned";
+  const asks = thread.openQuestions.filter((question) => branchAsked(question.question) === null || (closed && (item.closedAt === undefined || Date.parse(question.at) >= Date.parse(item.closedAt))));
+  if (asks.length > 0) item.openQuestions = asks;
   // The label's rule: an open question, or a triage rewrite waiting for Accept, Edit or Reject.
-  if (waitsForAnswer(thread)) item.needsDecision = true;
+  if (waitsForAnswer({ ...thread, openQuestions: asks })) item.needsDecision = true;
   if (thread.answers.length > 0) item.answers = thread.answers;
   if (thread.log || thread.rewrites.length > 0) item.hostRecord = hostRecordOf(thread, bodyKnown);
   if (thread.merged) item.merged = { ...thread.merged };

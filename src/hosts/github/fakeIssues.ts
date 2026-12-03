@@ -124,7 +124,7 @@ export function fakeIssues(repo: string, numbers: number[], others: { repo: stri
     timeline: new Map(),
     reopen(number) {
       const issue = issues.get(String(number))!;
-      Object.assign(issue, { state: "open", state_reason: "reopened", updated_at: tick() });
+      Object.assign(issue, { state: "open", state_reason: "reopened", updated_at: tick(), closed_at: null });
       event(number, "reopened");
     },
     deleteComment(id) {
@@ -220,6 +220,7 @@ export function fakeIssues(repo: string, numbers: number[], others: { repo: stri
         const was = own.state;
         for (const field of ["title", "body", "state", "state_reason"] as const) if (body?.[field] !== undefined) Object.assign(own, { [field]: body[field] });
         own.updated_at = tick();
+        if (own.state !== was) own.closed_at = own.state === "closed" ? own.updated_at : null;
         if (own.state !== was) event(own.number, own.state === "open" ? "reopened" : "closed");
         answer = [200, structuredClone(own)];
       } else if (method === "POST" && path === R.slice(0, -1)) {

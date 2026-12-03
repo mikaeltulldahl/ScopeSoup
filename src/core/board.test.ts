@@ -312,3 +312,17 @@ test("the item page lists the implementor's decisions oldest first, open and ans
   const page = buildItemPage(snapshot({ works: [item] }), ref("work", 1), now)!;
   assert.deepEqual(page.assumptions.map((each) => each.id), ["old-1", "old-2", "old-3", "new-a", "new-b"]);
 });
+
+test("an abandoned Item that asks whether to throw its branch away is in Your turn, on no lane; its page asks the question (#342)", () => {
+  const asked = { at: T0, by: { who: "scopesoup", machine: "a", agent: true }, question: "Delete the work on scopesoup/1 (2 commits not on main), or keep it?", options: ["Delete", "Keep"] };
+  const snap = snapshot({ works: [work(1, { state: "abandoned", hostState: "abandoned", openQuestions: [asked], needsDecision: true }), work(2, { state: "abandoned", hostState: "abandoned" })] });
+  const board = buildBoard(snap, now);
+  assert.deepEqual(board.yourTurn.map((card) => [card.label, card.lane, card.actor, card.waits]), [["#1", null, "anyone", "1 question"]]);
+  assert.match(board.yourTurn[0]!.reason, /^Pick an option: Delete the work on scopesoup\/1/);
+  assert.ok(board.lanes.every((lane) => lane.cards.every((card) => card.label !== "#1" && card.label !== "#2")));
+  const page = buildItemPage(snap, "demo:work:1", now)!;
+  assert.deepEqual([page.actor, page.questions.length], ["anyone", 1]);
+  // Any other question left on a closed Item (GitHub keeps open question comments) is not asked.
+  const other = buildBoard(snapshot({ works: [work(3, { state: "abandoned", hostState: "abandoned", openQuestions: [{ ...asked, question: "Which table?" }] })] }), now);
+  assert.deepEqual(other.yourTurn, []);
+});
