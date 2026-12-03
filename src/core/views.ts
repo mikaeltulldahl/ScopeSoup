@@ -331,6 +331,8 @@ export interface BoardView {
   project?: ProjectView;
   /** Work of jobs that went (their Item closed, or another machine went on) that this machine could not push yet (#271), one notice each. Absent when none. */
   owedPushes?: { id: string; branch: string; error: string; since: string; advice: string }[];
+  /** This machine cannot write the meta branch, since when and the last error (decision 160): one notice, not one per Item. Absent when writes work. */
+  writesFailing?: { machine: string; since: string; error: string };
 }
 
 /**

@@ -225,5 +225,6 @@ export function buildBoard(snapshot: Snapshot, now: Date, planned?: string[], se
     queue,
     status: buildStatusLine(index, queue, now),
     ...(snapshot.owedPushes?.length ? { owedPushes: snapshot.owedPushes.map((owed) => ({ ...owed, advice: pushAdvice(owed.error, owed.branch) })) } : {}),
+    ...(snapshot.writesFailing ? { writesFailing: snapshot.writesFailing } : {}),
   };
 }
