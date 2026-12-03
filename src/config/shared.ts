@@ -11,6 +11,7 @@
 import { readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import type { SettingChange } from "../hosts/metaBranch/settings.ts";
+import type { SharingReport } from "../hosts/metaBranch/writer.ts";
 import { META_REF, SETTINGS_FILE, settingChanges, settingsText } from "../hosts/metaBranch/settings.ts";
 import { migrateConfig } from "./migrate.ts";
 import { type ConfigResult, validateConfig } from "./validate.ts";
@@ -170,8 +171,8 @@ export interface SharedSettings {
   save?(request: SaveRequest): Promise<SaveResult>;
   /** The settings' log, newest first. */
   log?(repoPath: string): SettingsLogEntry[];
-  /** Shares what waits on the meta ref now (the switch to multiplayer): whether anything was pushed, and how it went. */
-  share?(repoPath: string, remote: string, machine: string): Promise<{ pushed: boolean; state: "local" | "shared" | "pending"; problem?: string }>;
+  /** Shares what waits on the meta ref now (the switch to multiplayer): whether anything was pushed, and how it went (`sharing`: the round's report). */
+  share?(repoPath: string, remote: string, machine: string): Promise<{ pushed: boolean; state: "local" | "shared" | "pending"; problem?: string; sharing?: SharingReport }>;
   /**
    * The remote's shared settings, fetched without touching this clone's meta ref: what a switch to multiplayer would join (decision
    * 95). `raw` null: the remote has no meta ref (or no settings on it).

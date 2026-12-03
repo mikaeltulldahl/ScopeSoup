@@ -74,6 +74,7 @@ import { openInDiffTool } from "./orchestrator/diffTool.ts";
 import { commitView, projectHistory } from "./orchestrator/history.ts";
 import { loadSnapshot } from "./server/snapshot.ts";
 import type { ShareState } from "./core/snapshot.ts";
+import type { SharingReport } from "./hosts/metaBranch/writer.ts";
 import { desktopNotify, answerWaitTickHook } from "./orchestrator/answerWait.ts";
 import { realGit, realProcesses } from "./orchestrator/process.ts";
 import { createCheckRunner } from "./orchestrator/checkRunner.ts";
@@ -159,7 +160,7 @@ async function main(): Promise<void> {
     if (!repository?.machine) return;
     const report = await shared.fetch(repository.repoPath, repository.remote, repository.machine, repository.multiplayer);
     try {
-      shareState = recordShare(store, shareState, report, iso(), repository.machine);
+      shareState = recordShare(store, report, iso(), repository.machine);
     } catch {
       // Only for the board; the next round sets it again.
     }
@@ -517,6 +518,9 @@ async function main(): Promise<void> {
           configFile,
           onConfigChanged: () => loop?.refresh(),
           sharedSettings: shared,
+          recordShare: (report: SharingReport, machine: string) => {
+            shareState = recordShare(store, report, iso(), machine);
+          },
           settingsLog: () => {
             const loaded = config.load().config;
             return loaded ? shared.log(loaded.repoPath) : [];
