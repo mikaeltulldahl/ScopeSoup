@@ -235,10 +235,12 @@ describe("M15: work on another machine is waited for (#344)", () => {
     assert.match(firesOf("M15", obs([m(undefined)], [revision])) ?? "", /at nothing/);
   });
 
-  it("holds when the branch or main has it, or a person's restart came after it", () => {
+  it("holds when the branch or main has it, or a person's restart, a close or a reopen came after it", () => {
     assert.equal(firesOf("M15", obs([m("a2")], [revision])), null);
     assert.equal(firesOf("M15", obs([m("b1")], [restart])), null, "no revision named");
     assert.equal(firesOf("M15", obs([m("b1")], [revision, restart])), null);
+    const reopened = JSON.stringify({ at: iso(3), by: { who: "robin", machine: "laptop-b", agent: false }, kind: "edited", state: "todo" });
+    assert.equal(firesOf("M15", obs([m("b1")], [revision, reopened])), null, "a reopen after it");
     assert.equal(firesOf("M15", obs([machine("laptop-b", { started: [implement(5)], contains: () => true, main: "main" })], [revision])), null);
   });
 });

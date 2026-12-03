@@ -111,12 +111,14 @@ export interface AgentRunner {
    */
   pushBranch?(branch: string, workspace?: string): Promise<void>;
   /**
-   * Where the Item's work is (#344): `here` when the local branch is there and holds `head` (when given). Otherwise the remote's branch
-   * is fetched, and when it holds the work the local branch is made from it, or moved up to it when it is behind and not checked out:
-   * `here` then, or `remote` when the local branch could not be moved. `missing` when the remote does not have it either. Throws
+   * Where the revision `head` of the Item's work is (#344): `here` when the local branch holds it, `remote` when the remote's branch or
+   * main does, `missing` when neither. With `bring` (a hand-over reads the branch here) a local branch found lacking is made at `head` or
+   * moved up to it when it is behind and not checked out, and then it is `here`; without it nothing local is made or moved. Throws
    * `RemoteUnread` when the remote cannot be read. Absent where nothing is pushed.
    */
-  fetchWork?(branch: string, head?: string): Promise<"here" | "remote" | "missing">;
+  fetchWork?(branch: string, head: string, bring: boolean): Promise<"here" | "remote" | "missing">;
+  /** Renames the local branch to `as` wherever this machine has it (#344): work kept, out of the Item branch's way. Throws when it cannot. */
+  keepBranch?(branch: string, as: string): Promise<void>;
   /**
    * Whether this machine has work on the Item that no other can reach (#271): commits on the local branch that neither the remote's branch
    * of that name nor its main has, or, given the job's `workspace`, edits there that Scope Soup would commit. Throws when the remote cannot

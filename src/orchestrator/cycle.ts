@@ -2153,40 +2153,45 @@ export async function keptBranch(ctx: Context, job: Job, item: WorkItem | null):
 }
 
 /**
- * Why the job's work is not where this machine can go on with it (#344), or null when it is. Where claims are shared, the revision its log
- * names (`head`), when another machine's Scope Soup made it, must be on the branch here. Not here, the remote's branch is fetched and the
- * branch here made from it or moved up to it (`runner.fetchWork`); a hand-over (`local`) reads the branch here, so for it the remote's
- * alone is not enough. Found nowhere, the work is on another machine and not pushed yet: the job waits, says so once (`Job.elsewhere`,
- * which the board shows) and asks nobody. It goes on once the work is on the remote, or a person moves the Item to To do to start over
- * (the job goes, and the Item starts again at triage).
+ * Whether a line of an Item's log starts its work again, so a revision before it is not the work any more (#344): a person's restart (To
+ * do, Triage, Start over) or a state line (a close, or a reopen: an abandon clears the Item's branches). Pure.
  */
-export async function workHere(ctx: Context, job: Job, local: boolean): Promise<string | null> {
+export function resetsWork(line: { kind: string; by: { agent: boolean }; fields: Record<string, unknown> }): boolean {
+  return line.kind === "edited" && (typeof line.fields.state === "string" || (!line.by.agent && (line.fields.restart === "todo" || line.fields.restart === "triage")));
+}
+
+/**
+ * Why the job's work is not where this machine can go on with it (#344), or null when it is. Where claims are shared, the revision its
+ * log names (`head`) must be on the branch here, on the remote's branch, or on main: one that only another machine has is on that machine,
+ * not pushed yet. Not here, the remote is read (`runner.fetchWork`); a hand-over (`bring`) reads the branch here, so the branch here is
+ * made at the revision or moved up to it. Found nowhere, the job waits, says so once (`Job.elsewhere`, which the board shows) and asks
+ * nobody; it goes on once the work is on the remote, or a person moves the Item to To do to start over. A revision a later restart, close
+ * or reopen in the log set aside is not waited for.
+ */
+export async function workHere(ctx: Context, job: Job, bring: boolean): Promise<string | null> {
   const { runner, actions, store } = ctx.deps;
   const head = job.head;
-  if (!actions.claims || !actions.claimant || !runner.fetchWork || head === undefined) return null;
-  // Only a revision another machine's Scope Soup made can be on another machine: one this machine made and lost is not waited for.
-  const madeBy = (store.get<WorkItem>(job.item)?.log ?? []).find((line) => line.kind === "revision" && line.fields.sha === head && line.by.agent && line.by.who === SCOPESOUP_WHO)?.by;
-  if (!madeBy?.machine || `${madeBy.who}@${madeBy.machine}` === actions.claimant) return null;
+  if (!actions.claims || !runner.fetchWork || head === undefined) return null;
+  const log = store.get<WorkItem>(job.item)?.log ?? [];
+  const named = log.findLastIndex((line) => (line.kind === "revision" || line.kind === "review") && line.fields.sha === head);
+  if (named < 0 || log.slice(named + 1).some(resetsWork)) return null;
   const key = refKey(job.item);
   let found: "here" | "remote" | "missing";
   try {
-    found = await runner.fetchWork(job.branch, head);
+    found = await runner.fetchWork(job.branch, head, bring);
   } catch (error) {
     ctx.say("orchestrator.remote_wait", `${job.item.id} waits: ${errorText(error)}.`, key);
     return errorText(error);
   }
   const what = `its work (revision ${head.slice(0, 7)} on ${job.branch})`;
-  if (found === "here" || (found === "remote" && !local)) {
+  // `remote` for a hand-over: the branch here could not be moved up (it is checked out, or has other commits); the hand-over reads it as
+  // it is, and its catch-up merges the remote's in, as before.
+  if (found !== "missing") {
     if (job.elsewhere) {
       delete job.elsewhere;
       ctx.commit("orchestrator.work_arrived", `${capital(what)} is on ${ctx.config.remote} now: ${job.item.id} goes on.`, key);
     }
     return null;
-  }
-  if (found === "remote") {
-    const why = `${what} is on ${ctx.config.remote}, but ${job.branch} here could not be moved up to it (it is checked out, or has other commits)`;
-    ctx.say("orchestrator.remote_wait", `${job.item.id} waits: ${why}.`, key);
-    return why;
   }
   if (!job.elsewhere) {
     job.elsewhere = { head, since: ctx.at };
@@ -2353,10 +2358,43 @@ async function parkFresh(ctx: Context, job: Job, reason: string, asks: Ask): Pro
 export function owePush(ctx: Context, job: Job, error: string, why: string): void {
   const { store } = ctx.deps;
   const owed = readOwedPushes(store).filter((each) => each.branch !== job.branch);
+  const restarts = restartLines(store.get<WorkItem>(job.item));
   store.tx(() => {
-    writeOwedPushes(store, [...owed, { item: refKey(job.item), branch: job.branch, error, since: pushFailing(job)?.since ?? ctx.at }]);
+    writeOwedPushes(store, [...owed, { item: refKey(job.item), branch: job.branch, error, since: pushFailing(job)?.since ?? ctx.at, restarts }]);
     ctx.commit("orchestrator.push_owed", `${why}: ${error} The branch stays here, and the push is tried again every 30 minutes.`, refKey(job.item), { branch: job.branch });
   });
+}
+
+/** How many of a person's restart lines (To do, Triage, Start over) the Item's log has. Pure. */
+export function restartLines(item: WorkItem | null | undefined): number {
+  return (item?.log ?? []).filter((line) => line.kind === "edited" && !line.by.agent && (line.fields.restart === "todo" || line.fields.restart === "triage")).length;
+}
+
+/**
+ * A person started the Item again after this machine came to owe a push of its work (#344; more restart lines than when it was owed):
+ * that work is of the attempt the person set aside, so it is not pushed into the restarted branch, and it is never thrown away either.
+ * The branch here is renamed `<branch>-before-restart-<n>`, the push is no longer owed (so the claim kept for it goes), and an event on
+ * the Item says where the work is. A rename that fails is said, and tried again by the next tick.
+ */
+export async function setAsideRestarted(ctx: Context, items: readonly WorkItem[]): Promise<void> {
+  const { store, runner } = ctx.deps;
+  const byKey = new Map(items.map((item) => [refKey(item.ref), item]));
+  for (const each of readOwedPushes(store)) {
+    const item = byKey.get(each.item);
+    const count = restartLines(item);
+    if (!item || count <= each.restarts) continue;
+    const kept = `${each.branch}-before-restart-${count}`;
+    try {
+      await runner.keepBranch?.(each.branch, kept);
+    } catch (error) {
+      ctx.say("orchestrator.push_set_aside", `A person started ${item.ref.id} again, but the work on ${each.branch} that could not be pushed could not be set aside as ${kept}: ${errorText(error)} It is not pushed; tried again at the next tick.`, each.item);
+      continue;
+    }
+    store.tx(() => {
+      writeOwedPushes(store, readOwedPushes(store).filter((other) => other.branch !== each.branch));
+      ctx.commit("orchestrator.push_set_aside", `A person started ${item.ref.id} again after its work on ${each.branch} could not be pushed: that work is not pushed into the restarted Item. Nothing is deleted: it is kept on this machine as the branch ${kept}, and this machine's claim kept for the push goes.`, each.item, { branch: each.branch, kept });
+    });
+  }
 }
 
 /** When each owed push was last tried by this run of Scope Soup, by store and branch (`retryOwedPushes`). */

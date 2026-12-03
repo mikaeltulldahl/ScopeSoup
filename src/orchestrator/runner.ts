@@ -794,11 +794,22 @@ export function createRunner(deps: RunnerDeps): Runner {
       await pushBranch(git, repo, config.remote, branch);
     },
 
-    async fetchWork(branch, head) {
+    async fetchWork(branch, head, bring) {
       const config = deps.config();
+      // In a pool with no clone that has the branch, the first clone reads the remote; a branch is made there only for a hand-over.
       const repo = (await repoWithBranch(config, branch)) ?? (config.workspaces.kind === "pool" ? poolRepos(config)[0] ?? null : config.repoPath);
       if (repo === null) return "missing";
-      return fetchWork(git, repo, config.remote, branch, head);
+      return fetchWork(git, repo, config.remote, config.mainBranch, branch, head, bring);
+    },
+
+    async keepBranch(branch, as) {
+      const config = deps.config();
+      const repos = config.workspaces.kind === "pool" ? poolRepos(config) : [config.repoPath];
+      for (const repo of repos) {
+        if (!(await localBranches(git, repo, branch)).has(branch)) continue;
+        const moved = await git(["branch", "-m", branch, as], repo);
+        if (moved.code !== 0) throw new Error(`git branch -m ${branch} ${as} failed in ${repo}: ${moved.stderr.trim()}`);
+      }
     },
 
     instance: randomUUID(),

@@ -47,6 +47,11 @@ export interface MoveInput {
   elsewhere?: string;
   /** This machine's claimant, as its agents' claims name it: a job a move makes counts the other machines' lines from it (`othersLines`). */
   claimant?: string;
+  /**
+   * This machine owes a push of the Item's work and keeps its claim for it, with no job here (#344): To do and Triage start it over, and
+   * the work that could not be pushed is set aside on a branch of its own.
+   */
+  owesPush?: true;
 }
 
 /** Each move, with why it cannot be made now; absent where the move does nothing for this Item (the page uses another action). */
@@ -68,7 +73,7 @@ function busy(input: MoveInput): { why: string; person?: string } | undefined {
   const { item, job, at } = input;
   const holder = item.holder;
   if (holder && holdStands(holder, at)) {
-    if (holder.actor.bot && !job && !input.elsewhere) return { why: `an agent on ${holder.actor.name} is on it` };
+    if (holder.actor.bot && !job && !input.elsewhere && !input.owesPush) return { why: `an agent on ${holder.actor.name} is on it` };
     if (!holder.actor.bot) return { why: `held by ${holder.actor.name}`, person: holder.actor.name };
   }
   return undefined;
@@ -115,7 +120,7 @@ export function moveWhys(input: MoveInput): MoveWhys {
       : running === "triage" ? "the triage is on it now"
       // From level 1 Scope Soup triages Items in To do itself; at level 0, or in Backlog (which nothing triages on its own, decision
       // 120), a person's pick makes the job (decision 104).
-      : !job ? (level >= 1 && !item.backlog ? "in line for triage already" : undefined)
+      : !job ? (level >= 1 && !item.backlog && !input.owesPush ? "in line for triage already" : undefined)
       : pickedFor(job, "todo") ? "back to To do already"
       : phase?.at === "triage" && !running ? "next for triage already"
       : queued ? queuedWhy
@@ -123,6 +128,7 @@ export function moveWhys(input: MoveInput): MoveWhys {
   );
 
   // Back to To do: the job is dropped (its branch stays), so the agents start it again from triage.
+  if (!closed && !job && input.owesPush) result.todo = why(off && !off.person ? off.why : undefined);
   if (!closed && job) result.todo = why(off && !off.person ? off.why : pickedFor(job, "todo") ? "back to To do already" : queued ? queuedWhy : undefined);
 
   // The review step now: needs a revision on the Item's branch and the agent program, at any level (decision 104).
@@ -175,6 +181,8 @@ export function applyMove(jobs: Jobs, key: string, move: Move, input: MoveInput,
     return { ok: true, reason: `${by} set ${id} to triage: its triage runs next${input.item.backlog ? "; it stays in Backlog, and nothing more starts until a person moves it to To do" : ""}.` };
   }
   const job = jobs[key];
+  // Only a push this machine owes holds the Item: the tick sets that work aside and lets the claim go, once the restart is in the log.
+  if (!job && !input.elsewhere && input.owesPush && move === "todo") return { ok: true, reason: `${by} put ${id} back in To do: the work this machine could not push is set aside on a branch of its own (nothing is deleted), and the agents start it again from triage.` };
   if (!job || input.elsewhere) return { ok: false, why: `its work runs on ${input.elsewhere ?? "another machine"}; pick it on the Item page, which asks that machine` };
   // The step that runs is replaced: the tick ends its session at once and does not settle it (`interrupted` in the tick).
   // A held implementor's wrap-up that runs (#5) is that job's session: it stays named on the job until the tick has ended it, so nothing

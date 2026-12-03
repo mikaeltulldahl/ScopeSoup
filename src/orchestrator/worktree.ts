@@ -94,20 +94,34 @@ export async function remoteBranch(git: Git, repoPath: string, remote: string, b
 }
 
 /**
- * Where an Item's work is (#344): `here` when the local branch is there and holds `head` (when given). Otherwise the remote's branch is
- * fetched (`remoteBranch`), and when it holds the work the local branch is made from it, or moved up to it when it is behind (`git branch
- * -f` refuses a branch checked out in a worktree): `here` then, or `remote` when it could not be moved. `missing` when the remote does not
- * have it either. Throws `RemoteUnread` when the remote cannot be read.
+ * Where the revision `head` of an Item's work is (#344): `here` when the local branch holds it. Otherwise the remote's branch is fetched
+ * into its tracking ref (`remoteBranch`), and the remote's main too when that branch lacks it (a person merged it by hand, and the branch
+ * was deleted on merge): found there, it is `remote`. With `bring` (a hand-over, which reads the branch here) the local branch is then
+ * made at `head`, or moved up to it when it is behind (`git branch -f` refuses a branch checked out in a worktree): `here`, or `remote`
+ * when it could not be. Without `bring` no local branch is made or moved. `missing` when neither has it. Throws `RemoteUnread` when the
+ * remote cannot be read.
  */
-export async function fetchWork(git: Git, repoPath: string, remote: string, branch: string, head?: string): Promise<"here" | "remote" | "missing"> {
-  const holds = async (ref: string): Promise<boolean> => head === undefined || (await isAncestor(git, repoPath, head, ref)) === true;
-  const local = (await git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`], repoPath)).code === 0;
-  if (local && (await holds(`refs/heads/${branch}`))) return "here";
+export async function fetchWork(git: Git, repoPath: string, remote: string, mainBranch: string, branch: string, head: string, bring: boolean): Promise<"here" | "remote" | "missing"> {
+  const holds = async (ref: string): Promise<boolean> => (await isAncestor(git, repoPath, head, ref)) === true;
+  const localRef = `refs/heads/${branch}`;
+  const local = (await git(["rev-parse", "--verify", "--quiet", `${localRef}^{commit}`], repoPath)).code === 0;
+  if (local && (await holds(localRef))) return "here";
   const fetched = await remoteBranch(git, repoPath, remote, branch);
-  if (fetched === null || !(await holds(fetched))) return "missing";
-  if (!local) return (await git(["branch", branch, fetched], repoPath)).code === 0 ? "here" : "remote";
-  if ((await isAncestor(git, repoPath, `refs/heads/${branch}`, fetched)) !== true) return "remote";
-  return (await git(["branch", "-f", branch, fetched], repoPath)).code === 0 ? "here" : "remote";
+  let found = fetched !== null && (await holds(fetched));
+  if (!found) {
+    let main: string | null = null;
+    try {
+      main = await fetchMain(git, repoPath, mainBranch, remote);
+    } catch {
+      // Main not read: not found there.
+    }
+    found = main !== null && (await holds(main));
+  }
+  if (!found) return "missing";
+  if (!bring) return "remote";
+  if (!local) return (await git(["branch", branch, head], repoPath)).code === 0 ? "here" : "remote";
+  if ((await isAncestor(git, repoPath, localRef, head)) !== true) return "remote";
+  return (await git(["branch", "-f", branch, head], repoPath)).code === 0 ? "here" : "remote";
 }
 
 /** Operations a person may have paused in the repository; the file or folder each leaves under the git directory. */

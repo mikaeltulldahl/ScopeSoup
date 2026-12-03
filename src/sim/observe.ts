@@ -207,16 +207,17 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     });
     return [...busy, ...counted].filter((each) => each.key !== refKey(item.ref));
   };
-  // Where claims are shared, a job's work that neither this clone nor the remote has is on another machine and not pushed yet (#344): the
-  // revision its log names, when another machine's Scope Soup wrote it. Read from git as it is now.
+  // Where claims are shared, a job's work that neither this clone, the remote's branch nor main has is on another machine and not pushed
+  // yet (#344): the revision its log names, unless a person's restart or a state line (a close, a reopen) came after it there. Read from
+  // git as it is now.
   const workElsewhere = (job: Job | undefined, item: WorkItem): boolean => {
     if (!job?.head || !world.claims) return false;
-    const by = (item.log ?? []).find((line) => line.kind === "revision" && line.fields.sha === job.head && line.by.agent)?.by;
-    if (!by?.machine || by.machine === world.machine) return false;
-    const local = world.git.branches.get(job.branch);
-    const there = world.git.remoteBranches.get(job.branch);
+    const log = item.log ?? [];
+    const named = log.findLastIndex((line) => (line.kind === "revision" || line.kind === "review") && line.fields.sha === job.head);
+    const reset = log.slice(named + 1).some((line) => line.kind === "edited" && (typeof line.fields.state === "string" || (!line.by.agent && (line.fields.restart === "todo" || line.fields.restart === "triage"))));
+    if (named < 0 || reset) return false;
     const holds = (sha: string | undefined): boolean => sha !== undefined && world.git.contains(job.head!, sha) === true;
-    return !holds(local) && !holds(there);
+    return !holds(world.git.branches.get(job.branch)) && !holds(world.git.remoteBranches.get(job.branch)) && !holds(world.git.main);
   };
   const itemObs: ItemObs[] = [];
   for (const item of items) {

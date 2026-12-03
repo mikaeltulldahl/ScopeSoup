@@ -168,23 +168,32 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
       }
       return { deleted, kept, ...(down ? { unread: "the remote did not answer" } : {}) };
     },
-    async fetchWork(branch, head) {
-      const holds = (sha: string | undefined): boolean => sha !== undefined && (head === undefined || git.containsHere(head, sha) === true);
+    async fetchWork(branch, head, bring) {
       const local = git.branches.get(branch);
-      if (holds(local)) return "here";
+      if (local !== undefined && git.containsHere(head, local) === true) return "here";
       if (ctx.failWrites?.()) throw new RemoteUnread("the remote could not be read");
       git.fetchBranch(branch);
+      git.fetchBranch("main");
       const there = git.remoteBranches.get(branch);
-      if (!holds(there)) return "missing";
+      if (!(there !== undefined && git.contains(head, there) === true) && git.contains(head, git.main) !== true) return "missing";
+      if (!bring) return "remote";
       const checkedOut = [...git.worktrees.values()].some((tree) => tree.branch === branch && !tree.detached);
       if (local === undefined) {
-        git.branches.set(branch, there!);
+        git.branches.set(branch, head);
         git.owners.set(`refs/heads/${branch}`, { item: `metaBranch:work:${branch.replace(/^scopesoup\//, "")}`, scopesoup: true });
         return "here";
       }
-      if (checkedOut || git.contains(local, there!) !== true) return "remote";
-      git.branches.set(branch, there!);
+      if (checkedOut || git.contains(local, head) !== true) return "remote";
+      git.branches.set(branch, head);
       return "here";
+    },
+    async keepBranch(branch, as) {
+      const sha = git.branches.get(branch);
+      if (sha === undefined) return;
+      if ([...git.worktrees.values()].some((tree) => tree.branch === branch && !tree.detached)) throw new Error(`${branch} is checked out`);
+      git.branches.set(as, sha);
+      git.owners.set(`refs/heads/${as}`, git.owners.get(`refs/heads/${branch}`) ?? { scopesoup: true });
+      git.branches.delete(branch);
     },
     instance: `runner-${firstId}`,
     async changedPaths(branch) {

@@ -1,6 +1,6 @@
 // Pushes a branch still owes on this machine (#271): a job went (its Item closed, or another machine went on with it) after one try to
 // push what was only here failed. The job is gone; the branch stays here, on this list, until `retryOwedPushes` pushes it, finds nothing
-// only here any more, or its Item is set abandoned. The board shows each as a notice for the project, except while a job here owns it.
+// only here any more, its Item is set abandoned, or a person starts the Item again (the work is then kept here on a branch of its own). The board shows each as a notice for the project, except while a job here owns it.
 
 import type { Store } from "../store/store.ts";
 
@@ -13,6 +13,11 @@ export interface OwedPush {
   /** What the last push said, and when the first failed. */
   error: string;
   since: string;
+  /**
+   * How many of a person's restart lines (To do, Triage, Start over) the Item's log had when the push was owed (#344): a count, not a
+   * time, so clocks do not matter. One more means a person started the Item again since, and the work is set aside, not pushed.
+   */
+  restarts: number;
 }
 
 /** The pushes owed on this machine, oldest first. */

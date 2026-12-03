@@ -51,7 +51,7 @@ import { KEYS } from "../store/keys.ts";
 import { QUEUE_KEY, readQueueHealth, requestQueueResume } from "./queueHealth.ts";
 import { defaultConfig, initialState, step as queueStep } from "../queue/index.ts";
 import type { Job, JobFields, JobParked } from "./jobs.ts";
-import { applyMove } from "../server/moves.ts";
+import { applyMove, moveWhys } from "../server/moves.ts";
 
 /** The sha of the job's change on main, once it merged. */
 const shaOf = (job: Job | null | undefined): string | undefined => (job?.at.kind === "merged" ? job.at.sha : undefined);
@@ -7095,9 +7095,9 @@ test("owed pushes: one a tick, each every 30 minutes; gone when nothing is only 
   w.claimant = "scopesoup@laptop-a";
   const at = new Date(T0).toISOString();
   writeOwedPushes(w.store, [
-    { item: refKey(ref("1")), branch: "scopesoup/1", error: "the remote did not answer", since: at },
-    { item: refKey(ref("2")), branch: "scopesoup/2", error: "the remote did not answer", since: at },
-    { item: refKey(ref("3")), branch: "scopesoup/3", error: "the remote did not answer", since: at },
+    { item: refKey(ref("1")), branch: "scopesoup/1", error: "the remote did not answer", since: at, restarts: 0 },
+    { item: refKey(ref("2")), branch: "scopesoup/2", error: "the remote did not answer", since: at, restarts: 0 },
+    { item: refKey(ref("3")), branch: "scopesoup/3", error: "the remote did not answer", since: at, restarts: 0 },
   ]);
   saveJobs(w.store, { [refKey(ref("3"))]: pickedReview("3", { head: HEAD, at: atStep("implement") }) });
   const pushed: string[] = [];
@@ -7128,11 +7128,11 @@ test("the board shows an owed push as a notice, not while a job here owns its br
   const store = openStore(":memory:");
   const at = new Date(T0).toISOString();
   store.put(item("1", { state: "done" }), "sync", at);
-  writeOwedPushes(store, [{ item: refKey(ref("1")), branch: "scopesoup/1", error: "the remote did not answer", since: at }]);
+  writeOwedPushes(store, [{ item: refKey(ref("1")), branch: "scopesoup/1", error: "the remote did not answer", since: at, restarts: 0 }]);
   saveJobs(store, { [refKey(ref("1"))]: pickedReview("1", { head: HEAD, at: atStep("implement") }) });
   assert.equal(loadSnapshot(store, at).owedPushes, undefined, "the job here pushes it");
   saveJobs(store, {});
-  assert.deepEqual(loadSnapshot(store, at).owedPushes, [{ id: "1", branch: "scopesoup/1", error: "the remote did not answer", since: at }]);
+  assert.deepEqual(loadSnapshot(store, at).owedPushes, [{ id: "1", branch: "scopesoup/1", error: "the remote did not answer", since: at, restarts: 0 }]);
 });
 
 // --- work on another machine (#344) ---
@@ -7251,7 +7251,7 @@ test("a push owed keeps this machine's claim on the open Item, renewed, and lets
   const w = world(config(), [item("1", { holder: { actor: MINE, until } })]);
   w.claims = true;
   w.claimant = "scopesoup@laptop-a";
-  writeOwedPushes(w.store, [{ item: refKey(ref("1")), branch: "scopesoup/1", error: "the remote did not answer", since: new Date(T0).toISOString() }]);
+  writeOwedPushes(w.store, [{ item: refKey(ref("1")), branch: "scopesoup/1", error: "the remote did not answer", since: new Date(T0).toISOString(), restarts: 0 }]);
   w.runner.saveFails = true;
   await w.run();
   assert.equal(w.calls.filter((call) => call.startsWith("release 1")).length, 0, "the claim stays");
@@ -7273,7 +7273,7 @@ test("a push owed keeps this machine's claim on the open Item, renewed, and lets
   const done = world(config(), [item("2", { state: "done", holder: { actor: MINE, until } })]);
   done.claims = true;
   done.claimant = "scopesoup@laptop-a";
-  writeOwedPushes(done.store, [{ item: refKey(ref("2")), branch: "scopesoup/2", error: "the remote did not answer", since: new Date(T0).toISOString() }]);
+  writeOwedPushes(done.store, [{ item: refKey(ref("2")), branch: "scopesoup/2", error: "the remote did not answer", since: new Date(T0).toISOString(), restarts: 0 }]);
   done.runner.saveFails = true;
   await done.run();
   assert.ok(done.calls.some((call) => call.startsWith("release 2")));
@@ -7292,4 +7292,44 @@ test("a triage that finds its Item blocked keeps the claim while the push of its
   assert.equal(w.job("1"), undefined);
   assert.deepEqual(readOwedPushes(w.store).map((each) => each.branch), ["scopesoup/1"]);
   assert.equal(w.calls.filter((call) => call.startsWith("release 1")).length, 0, "the claim stays while the push is owed");
+});
+
+test("start over while only an owed push holds the claim: To do and Triage are offered, and the tick sets the work aside, keeps it on a branch of its own and lets the claim go (#344)", async () => {
+  const until = new Date(T0 + 100 * 60_000).toISOString();
+  const session = { at: new Date(T0 - 60_000).toISOString(), by: { who: "scopesoup", machine: "laptop-a", agent: true }, kind: "session", fields: { role: "triage", outcome: "failed" } };
+  const held = item("1", { holder: { actor: MINE, until }, log: [session] });
+  // The board: with no job here and only the owed push holding the Item, both moves are offered; To do needs no job.
+  const input = { item: held, lane: "in-progress" as const, level: 2, mergeQueueOn: true, at: T0, claimant: "scopesoup@laptop-a" };
+  assert.equal(moveWhys(input).todo, undefined, "without an owed push nothing is under way to drop");
+  assert.match(moveWhys(input).triage?.why ?? "", /an agent on scopesoup on laptop-a is on it/);
+  const offered = moveWhys({ ...input, owesPush: true });
+  assert.deepEqual([offered.todo, offered.triage], [{}, {}]);
+  assert.ok(applyMove({}, refKey(ref("1")), "todo", { ...input, owesPush: true }, "Robin", new Date(T0).toISOString()).ok);
+  // The tick: the push was owed before the restart.
+  const w = world(config(), [held]);
+  w.claims = true;
+  w.claimant = "scopesoup@laptop-a";
+  writeOwedPushes(w.store, [{ item: refKey(ref("1")), branch: "scopesoup/1", error: "the remote did not answer", since: new Date(T0).toISOString(), restarts: 0 }]);
+  const kept: string[] = [];
+  w.runner.keepBranch = async (branch, as) => {
+    kept.push(`${branch} -> ${as}`);
+  };
+  setRolesForTest(w.store, "paused");
+  w.runner.saveFails = true;
+  await w.run();
+  assert.deepEqual(kept, [], "no restart yet: the push stays owed");
+  assert.equal(readOwedPushes(w.store).length, 1);
+  const restart = { at: new Date(T0 + 1000).toISOString(), by: { who: "robin", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: 1 } };
+  w.store.put({ ...held, log: [session, restart] }, "sync", new Date(w.clock.ms).toISOString());
+  w.clock.ms += 1000;
+  await w.run();
+  assert.deepEqual(kept, ["scopesoup/1 -> scopesoup/1-before-restart-1"]);
+  assert.deepEqual(readOwedPushes(w.store), []);
+  assert.match(w.reasons("orchestrator.push_set_aside")[0] ?? "", /kept on this machine as the branch scopesoup\/1-before-restart-1/);
+  assert.ok(w.calls.some((call) => call.startsWith("release 1")), "the claim goes");
+  // The push is not tried again, even once the remote takes pushes.
+  w.runner.saveFails = false;
+  w.clock.ms += 31 * 60_000;
+  await w.run();
+  assert.equal(w.runner.saved.filter((each) => each.startsWith("push")).length, 0, "never pushed into the restarted Item");
 });

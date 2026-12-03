@@ -37,6 +37,7 @@ import { setVote, voteInStore } from "../store/votes.ts";
 import { cleanVote } from "../model/vote.ts";
 import { isSha } from "../orchestrator/history.ts";
 import { readMergeQueueNote } from "../orchestrator/mergeQueueLease.ts";
+import { readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
 import { restartedSince, workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
@@ -853,6 +854,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       item: work, job, lane, level, mergeQueueOn: mergeQueueOn(store), at: now().getTime(),
       ...(live ? { liveRole: live.role } : {}), ...(plan?.pickNeeds ? { needs: plan.pickNeeds() } : {}), ...(elsewhere ? { elsewhere } : {}),
       ...(ownClaimant ? { claimant: ownClaimant } : {}),
+      ...(!job && readOwedPushes(store).some((each) => each.item === key) ? { owesPush: true as const } : {}),
     };
   }
 

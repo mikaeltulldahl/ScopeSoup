@@ -563,7 +563,7 @@ export const MULTI_RULES: MultiRule[] = [
   },
   {
     id: "M15",
-    why: "Work on another machine is waited for, not started over by accident (#344): an implement or review session starts on a branch that holds the newest revision the Item's log names (on the meta remote, as of that step), unless main holds it, or a person's restart (To do, Triage, Start over) was written after it.",
+    why: "Work on another machine is waited for, not started over by accident (#344): an implement or review session starts on a branch that holds the newest revision the Item's log names (on the meta remote, as of that step), unless main holds it, or a person's restart (To do, Triage, Start over) or a close or reopen was written after it.",
     check(o, memo) {
       const done = (memo.started ??= {}) as Record<string, number>;
       for (const m of o.machines) {
@@ -574,7 +574,8 @@ export const MULTI_RULES: MultiRule[] = [
           let named: string | undefined;
           for (const entry of parseLog(o.remote.get(s.request.subject.id)?.log ?? "").entries) {
             if (entry.kind === "revision" && typeof entry.data.sha === "string") named = entry.data.sha;
-            else if (entry.kind === "edited" && !entry.by.agent && (entry.data.restart === "todo" || entry.data.restart === "triage")) named = undefined;
+            // A person's restart, or a state line (a close, a reopen), sets the work before it aside.
+            else if (entry.kind === "edited" && (typeof entry.data.state === "string" || (!entry.by.agent && (entry.data.restart === "todo" || entry.data.restart === "triage")))) named = undefined;
           }
           if (!named || m.contains(named, m.main) === true) continue;
           const head = m.branches.get(s.request.branch);
