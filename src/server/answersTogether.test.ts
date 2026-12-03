@@ -129,7 +129,6 @@ describe("answers sent together on GitHub", () => {
           ask: { is: "rewrite", rewrite: { original: fake.issues.get("3")!.body ?? "", text: "Show the tides in metres.", questions: [question], round: 1 }, posted: { id: rewrite!.id, questions: asked!.ids } },
         },
         triage: { ready: true, size: "small", paths: [], hidesDecision: true, decisions: [question], rewrite: "Show the tides in metres." },
-        rewriteRounds: 1,
       })),
     });
     fake.clear();

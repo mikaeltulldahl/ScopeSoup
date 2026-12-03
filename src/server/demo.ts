@@ -293,7 +293,6 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
     step("t-41", 41, "triage", "opus", 40, 4);
     job(41, {
       triage: { ready: true, size: "small", paths: ["src/week"], hidesDecision: true, decision: REWRITE_QUESTION, decisions: [REWRITE_QUESTION], rewrite: REWRITE_TEXT },
-      rewriteRounds: 1,
       at: {
         kind: "parked", step: "triage", parked: { as: "needs-decision", reason: `Triage, round 1: a rewrite of the description and 1 question wait for an answer: 1. ${REWRITE_QUESTION.question}`, at: at(-36) },
         ask: { is: "rewrite", rewrite: { original: REWRITE_ORIGINAL, text: REWRITE_TEXT, questions: [REWRITE_QUESTION], round: 1 } },

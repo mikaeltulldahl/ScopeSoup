@@ -112,6 +112,21 @@ export function othersLines(claimant: string | undefined, item: WorkItem | null 
 }
 
 /**
+ * How many triage rewrite rounds the Item has had: the highest round Scope Soup's question lines in its log name (`rewrite`, meta branch),
+ * or its rewrite comments on an issue host (GitHub, Jira). A new rewrite is the round after it. Read from the Item, never kept on the job
+ * (#337 step 5), so rounds count on across jobs: a person's restart does not number them from 1 again. Pure.
+ */
+export function rewriteRounds(item: WorkItem | null | undefined): number {
+  const record = item?.hostRecord;
+  let most = record ? Math.max(record.rewriteRounds, record.rewrite?.round ?? 0) : 0;
+  for (const line of item?.log ?? []) {
+    const round = line.kind === "question" && isScopeSoup(line) ? line.fields.rewrite : undefined;
+    if (typeof round === "number" && Number.isInteger(round) && round > most) most = round;
+  }
+  return most;
+}
+
+/**
  * The park a question's set names (`<n>@<time>`, written by `parkSet`): the rebuilt job takes its number and time, so it is that park
  * again, and an answer given on this machine's board names that set (#271). A question without one keeps its own time.
  */
@@ -150,8 +165,6 @@ export function jobFromHost(item: WorkItem): Job | null {
       rewrite: { original: (item.body ?? "").trim(), text: rewrite.text, questions, round: rewrite.round, ...(rewrite.labels ? { labels: rewrite.labels } : {}) },
       posted: { id: rewrite.id, questions: ids, ...(askedAt ? { askedAt } : {}) },
     };
-    // The rounds so far are the rewrite comments.
-    job.rewriteRounds = Math.max(record!.rewriteRounds, rewrite.round);
     const said = questions.length > 0
       ? `Triage, round ${rewrite.round}: a rewrite of the description and ${questions.length === 1 ? "1 question waits" : `${questions.length} questions wait`} for an answer: ${questions.map((each, index) => `${index + 1}. ${each.question}`).join(" ")}`
       : `Triage, round ${rewrite.round}: a rewrite of the description waits for a person to accept, edit or reject.`;
