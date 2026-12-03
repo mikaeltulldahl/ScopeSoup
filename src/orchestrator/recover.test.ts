@@ -54,17 +54,24 @@ const TRIAGE_OK = { ready: true, size: "small", paths: ["src/a.ts"], hidesDecisi
 const IMPLEMENT_OK = { done: true, summary: "Added the parser.", risk: "low", riskReason: "plain code" };
 const REVIEW_OK = { verdict: "approve", findings: [], risk: "low", riskReason: "plain code" };
 
+/**
+ * One clock per project, read by its host's writes and by every laptop's ticks, as on one machine: each read is a millisecond later. A
+ * line a tick owes carries the tick's time, so the two must agree for the log's order (#337 step 3).
+ */
+const clocks = new Map<MetaBranchHost, { ms: number }>();
+
 /** A meta branch with one item, written by a meta branch host with writes on. */
 async function project(): Promise<{ host: MetaBranchHost; item: Ref }> {
   const repo = createTestRepo();
   repos.push(repo);
   repo.commit("refs/heads/main", { "README.md": "The project.\n" }, "2026-11-17T08:00:00Z");
-  let n = 0;
+  const clock = { ms: Date.parse("2026-11-18T09:00:00Z") };
   const host = createMetaBranchHost({
     repoDir: repo.dir, allowWrites: true, remote: null, person: { name: "Test Person", email: "test.person@example.invalid" }, machine: "laptop-a", idPrefix: "A",
-    now: () => new Date(Date.parse("2026-11-18T09:00:00Z") + 1000 * n++).toISOString(),
+    now: () => new Date(clock.ms++).toISOString(),
   });
   hosts.push(host);
+  clocks.set(host, clock);
   const made = await host.write!.createWork!({ title: "Write the parser", lane: "todo" });
   return { host, item: made.work };
 }
@@ -86,8 +93,9 @@ function start(host: MetaBranchHost): Laptop {
   setRolesForTest(store, "started");
   store.setValue(KEYS.mergeQueue, "started");
   const sync = createSync({ store, hosts: [host], intervalMs: 60_000, useWatch: false });
-  const clock = { ms: Date.parse("2026-11-18T10:00:00Z") };
-  const now = (): string => new Date(clock.ms).toISOString();
+  const clock = clocks.get(host)!;
+  clock.ms = Math.max(clock.ms, Date.parse("2026-11-18T10:00:00Z"));
+  const now = (): string => new Date(clock.ms++).toISOString();
   const requests: SessionRequest[] = [];
   let running: Session | null = null;
   let count = 0;

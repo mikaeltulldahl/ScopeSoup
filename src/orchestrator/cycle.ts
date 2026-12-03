@@ -47,7 +47,7 @@ import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
 import { othersLines, readAgain, restartedSince } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
-import { countedBlocked, loadOutbox, refusedForGood, withOutbox, writeLine } from "./outbox.ts";
+import { countedBlocked, loadOutbox, withOutbox, writeLine } from "./outbox.ts";
 
 const SCOPESOUP_WHO = SCOPESOUP.who;
 
@@ -117,7 +117,10 @@ export async function endHold(ctx: Context, job: Job, summary: string, wrapped: 
   ctx.commit("orchestrator.hold_ended", wrapped
     ? `Nobody answered ${job.item.id}'s question within its hold: its implementor committed its work and wrapped up (${clipText(said, 300)}).`
     : `Nobody answered ${job.item.id}'s question within its hold, and its implementor could not wrap up: Scope Soup keeps its work as it is, with what it said when it asked.`, key, { wrapped });
-  await ctx.act("write the wrap-up to the item's log", key, () => ctx.deps.actions.appendLog(job.item, "session", { role: "implement", outcome: wrapped ? "succeeded" : "failed", summary: said, wrapUp: true }));
+  // A session line, as a step's (`writeSession`): owed in the outbox where Scope Soup keeps the log, a comment on an issue host.
+  const wrapUp = { role: "implement", outcome: wrapped ? "succeeded" : "failed", summary: said, wrapUp: true };
+  if (ctx.deps.actions.keepsLog) await writeLine(ctx, job.item, "session", wrapUp, `${job.item.id}'s hold ended${wrapped ? ", wrapped up" : ""}.`);
+  else await ctx.act("write the wrap-up to the item's log", key, () => ctx.deps.actions.appendLog(job.item, "session", wrapUp));
   if (job.unpushed && (await saveWork(ctx, job, `Work on ${job.item.id} so far: its implementor waits for a person's answer`))) return;
   await ctx.act("remove the worktree", key, () => ctx.deps.runner.releaseWorkspace(job.workspace));
 }
@@ -259,7 +262,7 @@ export async function holdFor(ctx: Context, job: Job): Promise<boolean> {
     const stale = read ? outOfDate(ctx, job, read) : undefined;
     if (!stale) return true;
     // The claim goes once the job does (`releaseClaimsHeldForNothing`), after what is only here is pushed.
-    await dropOutOfDate(ctx, job, stale);
+    await dropForOther(ctx, job, `${job.item.id} is out of date here: ${stale}`);
     return false;
   }
   ctx.say("orchestrator.claim_lost", `${job.item.id} waits: ${claimed.why}.`, key);
@@ -282,63 +285,6 @@ export async function goesOnElsewhere(ctx: Context, job: Job): Promise<boolean> 
 const RESTARTED = "a person started it again on a board since its last session";
 
 /**
- * Per Item, the person's restart (`<to>@<at>`) whose job was dropped and redone once already because its own session line could not be
- * written (`dropOutOfDate`). Items no longer open are pruned on each write.
- */
-const REDOS_KEY = "orchestrator.restart_redos";
-const readRedos = (store: Context["deps"]["store"]): Record<string, string> => {
-  try {
-    const value: unknown = JSON.parse(store.getValue(REDOS_KEY) ?? "{}");
-    return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, string>) : {};
-  } catch {
-    return {};
-  }
-};
-
-/**
- * A job `outOfDate` found out of date is dropped (`dropForOther`). One at a step (triage, implement, review) that is out of date only
- * because its own last session line could not be written (`line`) while a person's restart is the log's newest word is dropped and its
- * step redone once for that restart; dropped again under the same restart, it is parked for a person instead, as a line refused for good
- * is: writes to the Item's log keep failing while reads work (#282). A newer restart is redone once again. A job owing its hand-over is
- * dropped as before (it cannot park).
- */
-export async function dropOutOfDate(ctx: Context, job: Job, stale: string): Promise<void> {
-  const { store } = ctx.deps;
-  const key = refKey(job.item);
-  const failed = job.line && !("unread" in job.line) ? job.line : undefined;
-  const read = store.get<WorkItem>(job.item);
-  const restart = read ? restartedSince(read) : undefined;
-  const atStep = job.at.kind === "triage" || job.at.kind === "implement" || job.at.kind === "review";
-  if (stale === RESTARTED && failed && restart && atStep) {
-    const id = `${restart.to}@${restart.at}`;
-    const redos = readRedos(store);
-    for (const each of Object.keys(redos)) {
-      const work = store.list<WorkItem>("work").find((candidate) => refKey(candidate.ref) === each);
-      if (!work || !isOpenItem(work)) delete redos[each];
-    }
-    const error = "unwritten" in failed ? failed.unwritten : failed.formatRefused;
-    if (redos[key] === id) {
-      store.tx(() => {
-        delete redos[key];
-        store.setValue(REDOS_KEY, JSON.stringify(redos));
-        ctx.commit("orchestrator.redo_stopped", `${job.item.id}'s session line could not be written again under the same restart: its work is not dropped and redone a second time.`, key, { restart: id });
-      });
-      const advice = "formatRefused" in failed
-        ? "The meta branch's format refuses this Scope Soup's writes: upgrade Scope Soup on this machine, then answer."
-        : "Writes to the log fail while reads work (a credential that may read but not push the meta branch, say): check that this machine can push the meta branch, then answer.";
-      await park(ctx, job, "escalated", `Scope Soup's session lines could not be written to ${job.item.id}'s log twice under the same person's restart (the last error: ${error}): the work was dropped and redone once already. ${advice}`);
-      return;
-    }
-    store.tx(() => {
-      redos[key] = id;
-      store.setValue(REDOS_KEY, JSON.stringify(redos));
-      ctx.commit("orchestrator.redo_counted", `${job.item.id} is dropped and its step redone: its session line could not be written (${error}), so a person's restart before it stands.`, key, { restart: id });
-    });
-  }
-  await dropForOther(ctx, job, `${job.item.id} is out of date here: ${stale}`);
-}
-
-/**
  * Why the job, waiting here at a step, owing its hand-over, or parked with its questions still to be posted, is out of date, if it is:
  * questions another machine's Scope Soup posted on the Item are open (meta branch, where a question names its machine), so that machine
  * went on with the Item since this job last waited and now waits for a person's answers itself (#271); or, past triage, a person started
@@ -356,13 +302,14 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | unde
   if (!here || pickedFor(job, "todo") !== undefined) return undefined;
   const others = othersAsk(ctx, item);
   if (others) return others;
-  // Read from the store's copy, which has the session line this tick just wrote (read back after it): a session line written since the
-  // restart ends it. A line this machine wrote but could not read back yet (`line.unread`, cleared by the tick once the store has it)
-  // counts as written.
-  const read = ctx.deps.store.get<WorkItem>(job.item) ?? item;
+  // Read from the store's copy, which has the session line this tick just wrote (read back after it), with the lines this machine owes
+  // folded in: a session line written or owed since the restart ends it. One owed when a restart that had not read it came is dropped
+  // (the outbox's `session` kind), so that restart holds and the job goes (#337 step 3).
+  const stored = ctx.deps.store.get<WorkItem>(job.item);
+  const read = stored ? withOutbox([stored], loadOutbox(ctx.deps.store))[0]! : item;
   const went = othersWentOn(ctx, job, read);
   if (went) return went;
-  if (stepAt(job) !== "triage" && !(job.line && "unread" in job.line) && restartedSince(read)) return RESTARTED;
+  if (stepAt(job) !== "triage" && restartedSince(read)) return RESTARTED;
   return undefined;
 }
 
@@ -1339,56 +1286,27 @@ async function writeSession(ctx: Context, job: Job, session: Session, record: Se
   if (paths.length > 0) fields.paths = paths;
   if (after && stepOf(phaseOf(after)) !== null) fields.next = stepAt(after);
   if (output.size === "small" || output.size === "medium" || output.size === "large") fields.size = output.size;
-  // A person's restart before it holds until a session line follows it (#277): a failure that can pass is tried once more at once; one
-  // that always repeats (the log at its size cap, no such Item, a moved id) is not. A line not written is said, and nothing holds off a
-  // restart for it: the job is like any work the log does not show, dropped and redone, but once per restart only (`dropOutOfDate`, #282).
-  // One refused for good while a person's restart is in force parks the job for a person at once: otherwise each triage's line is refused
-  // in turn, the restart drops the job, and the Item is triaged again for ever. A refusal for the meta branch's format (newer here, or
-  // waiting for its migration) passes with an upgrade, so it does not park at once: it counts as a line not written, redone once.
+  // A person's restart before it holds until a session line follows it (#277). Where Scope Soup keeps the log (meta branch) the line goes
+  // through the outbox: owed until it is read back, and counted meanwhile, so the restart does not drop the job; a restart that came after
+  // it was owed drops the line, and the job goes as out of date (#337 step 3). On an issue host the line is a comment, written directly.
   const key = refKey(job.item);
-  const write = () => ctx.deps.actions.appendLog(job.item, "session", fields);
-  let written = false;
-  let refused: unknown;
-  let lastWriteError: string | undefined;
-  await ctx.act("write the session to the item's log", key, async () => {
-    await write().catch((error: unknown) => {
-      lastWriteError = errorText(error);
-      if (!refusedForGood(error)) return write().catch((again: unknown) => {
-        lastWriteError = errorText(again);
-        throw again;
-      });
-      refused = error;
-      throw error;
-    });
-    written = true;
-  });
+  if (!ctx.deps.actions.keepsLog) {
+    await ctx.act("write the session to the item's log", key, () => ctx.deps.actions.appendLog(job.item, "session", fields));
+    return;
+  }
+  const written = await writeLine(ctx, job.item, "session", fields, `${job.item.id}'s ${session.role} session ended (${session.status}).`);
+  // One the host refuses for good while a person's restart is in force parks the job for a person at once: otherwise the restart drops
+  // the job, the step runs again, its line is refused in turn, and so on for ever. With no restart in force the work goes on without it.
   const parkable = ctx.jobs[key];
-  // A line not written (for a reason that can pass, or the meta branch's format) is marked on the job, so a restart it leaves in force is
-  // redone at most once for that restart (`dropOutOfDate`); a line written clears the mark.
-  if (parkable && !written) {
-    const error = lastWriteError ?? "the write failed";
-    if (refused === undefined) parkable.line = { unwritten: error };
-    else if (formatRefusal(refused)) parkable.line = { formatRefused: error };
-  }
-  if (parkable && written) delete parkable.line;
-  const read = ctx.deps.store.get<WorkItem>(job.item);
-  if (refused !== undefined && !formatRefusal(refused) && read && restartedSince(read) && parkable && (parkable.at.kind === "triage" || parkable.at.kind === "implement" || parkable.at.kind === "review") && !sessionIdOf(parkable)) {
-    const reason = logFull(refused)
-      ? "The Item's log is full (size cap): Scope Soup can't record more work on it. Close it (or move the work to a new Item)."
-      : `Scope Soup's session line could not be written to ${job.item.id}'s log: ${errorText(refused)} The work does not go on until a person looks at the log.`;
-    await park(ctx, parkable, "escalated", reason);
-  }
-  // Read back into the store at once, so the tick that wrote it reads past a restart before it. If that fails, the job is marked until
-  // the store reads the line (`line.unread`), so it is not dropped for a restart the line ends.
-  const readBack = ctx.deps.actions.readBack;
-  if (!written || !readBack) return;
-  try {
-    await readBack(job.item);
-  } catch (error) {
-    const now = ctx.jobs[key];
-    if (now) now.line = { unread: session.ref.id };
-    ctx.commit("orchestrator.action_failed", `Could not read ${job.item.id} back after its session line: ${errorText(error)}. The line is written; the next sync reads it.`, key, thrownData(error));
-  }
+  if (!written || !parkable || !(parkable.at.kind === "triage" || parkable.at.kind === "implement" || parkable.at.kind === "review") || sessionIdOf(parkable)) return;
+  const stored = ctx.deps.store.get<WorkItem>(job.item);
+  const read = stored ? withOutbox([stored], loadOutbox(ctx.deps.store))[0] : undefined;
+  if (!read || !restartedSince(read)) return;
+  const refused = written.refused;
+  const reason = logFull(refused) ? "The Item's log is full (size cap): Scope Soup can't record more work on it. Close it (or move the work to a new Item)."
+    : formatRefusal(refused) ? `The meta branch's format refuses this Scope Soup's writes (${errorText(refused)}): upgrade Scope Soup on this machine, then answer.`
+    : `Scope Soup's session line could not be written to ${job.item.id}'s log: ${errorText(refused)} The work does not go on until a person looks at the log.`;
+  await park(ctx, parkable, "escalated", reason);
 }
 
 /** The meta branch's format refuses the write (newer than this Scope Soup's, or waiting for its migration): an upgrade passes it. */

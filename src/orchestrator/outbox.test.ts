@@ -8,6 +8,7 @@ import { createLog } from "./context.ts";
 import { flushOutbox, loadOutbox, owedLines, withOutbox, writeLine } from "./outbox.ts";
 import type { Actions } from "./ports.ts";
 import { readOnlyActions } from "./ports.ts";
+import { restartedSince } from "./recover.ts";
 
 const T0 = "2026-12-02T09:00:00.000Z";
 const T1 = "2026-12-02T09:01:00.000Z";
@@ -223,4 +224,121 @@ test("a machine renamed while lines are owed keeps those not written under its n
   assert.match(s.reasons("orchestrator.line_owed").at(-1) ?? "", /were owed by scopesoup@laptop-a, which is now scopesoup@laptop-c: 1 not written yet is owed under the new name, and those written already are not looked for/);
   // Folded in under the new name, and still counted while the remote is down.
   assert.deepEqual(withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store))[0]?.blockedBy.map((each) => each.id), ["2"]);
+});
+
+test("an owed session line is written at its owed time, and counts meanwhile: a restart from before it does not hold (#337 step 3)", async () => {
+  const s = setup();
+  // A person's restart on a board that had read no session line, before the line was owed.
+  s.remote.push({ item: "1", at: "2026-12-02T08:59:00.000Z", by: { who: "robin", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: 0 } });
+  s.sync("1");
+  assert.equal(restartedSince(s.store.get<WorkItem>(ref("1"))!)?.to, "todo");
+  s.state.fails = { kind: "session", error: new WriteLater("the remote did not answer") };
+  await writeLine(s.ctx(T0), ref("1"), "session", session("s1"), "A session ended.");
+  assert.deepEqual(s.owed(), ["session"]);
+  assert.equal(restartedSince(withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store))[0]!), undefined);
+  s.state.fails = undefined;
+  await flushOutbox(s.ctx(T2));
+  assert.deepEqual(s.remote.filter((each) => each.kind === "session").map((each) => each.at), [T0]);
+  assert.deepEqual(loadOutbox(s.store), {});
+  assert.equal(restartedSince(s.store.get<WorkItem>(ref("1"))!), undefined);
+});
+
+test("an owed session line goes once a restart that had not read it came, and that restart holds (#337 step 3)", async () => {
+  const s = setup();
+  s.state.fails = { kind: "session", error: new WriteLater("the remote did not answer") };
+  await writeLine(s.ctx(T0), ref("1"), "session", session("s1"), "A session ended.");
+  // After the line was owed, a board that could not have read it (it counts no session line) restarts the Item.
+  s.remote.push({ item: "1", at: T1, by: { who: "robin", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: 0 } });
+  s.sync("1");
+  assert.deepEqual(owedLines(loadOutbox(s.store), s.store.get<WorkItem>(ref("1"))!), []);
+  assert.equal(restartedSince(withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store))[0]!)?.to, "todo");
+  s.state.fails = undefined;
+  await flushOutbox(s.ctx(T2));
+  assert.equal(s.remote.filter((each) => each.kind === "session").length, 0);
+  assert.deepEqual(s.reasons("orchestrator.line_dropped"), ["1's owed session line is not written: a person started the Item again since, on a board that had not counted it."]);
+  assert.deepEqual(loadOutbox(s.store), {});
+});
+
+test("a line refused for good is returned to the writer, and not owed (#337 step 3)", async () => {
+  const s = setup();
+  s.state.fails = { kind: "session", error: new WorkGone("1 was moved") };
+  const written = await writeLine(s.ctx(T0), ref("1"), "session", session("s1"), "A session ended.");
+  assert.ok(written?.refused instanceof WorkGone);
+  assert.deepEqual(loadOutbox(s.store), {});
+  s.state.fails = undefined;
+  assert.equal(await writeLine(s.ctx(T1), ref("1"), "session", session("s2"), "A session ended."), undefined);
+});
+
+test("a restart that did not count an owed session line drops it, whatever the board's clock says (#337 step 3)", async () => {
+  const s = setup();
+  s.state.fails = { kind: "session", error: new WriteLater("the remote did not answer") };
+  await writeLine(s.ctx(T0), ref("1"), "session", session("s1"), "A session ended.");
+  // After the line was owed, a board whose clock is 2 minutes behind restarts the Item: its time is before the line's.
+  s.remote.push({ item: "1", at: "2026-12-02T08:58:00.000Z", by: { who: "robin", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: 0 } });
+  s.sync("1");
+  assert.deepEqual(owedLines(loadOutbox(s.store), s.store.get<WorkItem>(ref("1"))!), []);
+  s.state.fails = undefined;
+  await flushOutbox(s.ctx(T1));
+  assert.equal(s.remote.filter((each) => each.kind === "session").length, 0);
+  assert.match(s.reasons("orchestrator.line_dropped")[0] ?? "", /a person started the Item again since, on a board that had not counted it/);
+});
+
+test("an owed session line goes once another machine went on with the Item, and is written late otherwise (#337 step 3)", async () => {
+  const other = (kind: string, fields: Record<string, unknown>, at = T1): Logged & { item: string } => ({ item: "1", at, by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind, fields });
+  // Another machine's session line came after the line was owed.
+  const s = setup();
+  s.state.fails = { kind: "session", error: new WriteLater("the remote did not answer") };
+  await writeLine(s.ctx(T0), ref("1"), "session", session("s1"), "A session ended.");
+  s.remote.push(other("session", session("b1")));
+  s.sync("1");
+  assert.deepEqual(owedLines(loadOutbox(s.store), s.store.get<WorkItem>(ref("1"))!), []);
+  s.state.fails = undefined;
+  await flushOutbox(s.ctx(T2));
+  assert.deepEqual(s.remote.filter((each) => each.by.machine === "laptop-a"), []);
+  assert.match(s.reasons("orchestrator.line_dropped")[0] ?? "", /another machine's Scope Soup went on with the Item since/);
+  // Another machine's live claim, read at a sync, 90 minutes on.
+  const c = setup();
+  c.state.fails = { kind: "session", error: new WriteLater("the remote did not answer") };
+  await writeLine(c.ctx(T0), ref("1"), "session", session("s1"), "A session ended.");
+  c.store.put({ ...c.store.get<WorkItem>(ref("1"))!, holder: { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until: "2026-12-02T12:00:00.000Z" } }, "sync", T1);
+  c.state.fails = undefined;
+  await flushOutbox(c.ctx("2026-12-02T10:30:00.000Z"));
+  assert.equal(c.remote.length, 0);
+  assert.match(c.reasons("orchestrator.line_dropped")[0] ?? "", /scopesoup on laptop-b holds the Item now/);
+  // This machine's own claim, renewed at 09:59 for two hours, then the remote went down (a laptop asleep); the line was owed at 11:00 and
+  // the remote is back at 12:30. The claim ran out at 11:59: the line waits, still owed and counted, for the tick's renewal.
+  const mineUntil = (until: string) => ({ actor: { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true }, until });
+  const asleep = async () => {
+    const t = setup();
+    t.store.put({ ...t.store.get<WorkItem>(ref("1"))!, holder: mineUntil("2026-12-02T11:59:00.000Z") }, "sync", T0);
+    t.state.fails = { kind: "session", error: new WriteLater("the remote did not answer") };
+    await writeLine(t.ctx("2026-12-02T11:00:00.000Z"), ref("1"), "session", session("s1"), "A session ended.");
+    await writeLine(t.ctx("2026-12-02T11:00:00.000Z"), ref("1"), "session", session("s2"), "Another session ended.");
+    t.state.fails = undefined;
+    await flushOutbox(t.ctx("2026-12-02T12:30:00.000Z"));
+    assert.equal(t.remote.length, 0);
+    assert.deepEqual(t.owed(), ["session", "session"], "held, the line behind it too");
+    assert.equal(owedLines(loadOutbox(t.store), t.store.get<WorkItem>(ref("1"))!).length, 2);
+    return t;
+  };
+  // Nobody went on: the renewal wins the claim back, and the next flush writes both at their owed times.
+  const won = await asleep();
+  won.store.put({ ...won.store.get<WorkItem>(ref("1"))!, holder: mineUntil("2026-12-02T14:30:00.000Z") }, "sync", "2026-12-02T12:30:00.000Z");
+  await flushOutbox(won.ctx("2026-12-02T12:31:00.000Z"));
+  assert.deepEqual(won.remote.map((each) => [each.fields.sessionId, each.at]), [["s1", "2026-12-02T11:00:00.000Z"], ["s2", "2026-12-02T11:00:00.001Z"]]);
+  assert.deepEqual(loadOutbox(won.store), {});
+  // Another machine claimed meanwhile (read at the tick's sync): the next flush drops the lines.
+  const lost = await asleep();
+  lost.store.put({ ...lost.store.get<WorkItem>(ref("1"))!, holder: { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until: "2026-12-02T14:00:00.000Z" } }, "sync", "2026-12-02T12:30:00.000Z");
+  await flushOutbox(lost.ctx("2026-12-02T12:31:00.000Z"));
+  assert.equal(lost.remote.length, 0);
+  assert.deepEqual(loadOutbox(lost.store), {});
+  assert.match(lost.reasons("orchestrator.line_dropped")[0] ?? "", /scopesoup on laptop-b holds the Item now/);
+  // Nobody went on: written however late, at its owed time.
+  const late = setup();
+  late.state.fails = { kind: "session", error: new WriteLater("the remote did not answer") };
+  await writeLine(late.ctx(T0), ref("1"), "session", session("s1"), "A session ended.");
+  late.state.fails = undefined;
+  await flushOutbox(late.ctx("2026-12-02T12:30:00.000Z"));
+  assert.deepEqual(late.remote.map((each) => each.at), [T0]);
 });

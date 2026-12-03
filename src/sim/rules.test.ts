@@ -210,7 +210,7 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const picked = obs({ ledger: reviewed, items: [item("A-1", SLOT, { job: job("A-1", { at: atStep("review"), pick: { by: "Ada", to: "in-review" as const } }) })] });
     assert.equal(fires("B7", obs({ started: [started("A-1", "review")] }), picked, obs({ ledger: reviewed, started: [started("A-1", "review")] })), null);
     assert.match(fires("B7", obs({ started: [started("A-1", "review")] }), obs({ ledger: reviewed, started: [started("A-1", "review")] })) ?? "", /same input/);
-    // The job was dropped since (out of date for a person's restart its unwritten session line left in force, decision 140) and rebuilt in
+    // The job was dropped since (out of date for a person's restart that came after its owed session line, decision 159) and rebuilt in
     // the same tick: the step starts anew (#282).
     const dropped = obs({ step: 2, ledger: done, events: [event(key("A-1"), "orchestrator", "orchestrator.job_dropped")] });
     assert.equal(fires("B7", obs({ started: [started("A-1", "triage")] }), dropped, obs({ step: 3, ledger: done, started: [started("A-1", "triage")] })), null);
@@ -407,6 +407,10 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
   it("F2", "an accepted request with no event naming the person", () => {
     const o = obs({ events: [event(key("A-1"), "sync", "work.updated")], requests: [{ step: 1, path: "/api/item/edit", body: {}, status: 200, response: {}, item: "A-1" }] });
     assert.match(fires("F2", o) ?? "", /no event naming the person/);
+    // A claim of an Item one holds writes nothing; the store's read of another Item's change at that moment is not its writing (#337).
+    const claim = { step: 1, path: "/api/item/claim", body: {}, status: 200, response: {}, item: "C-1" };
+    assert.equal(fires("F2", obs({ events: [event("metaBranch:change:A-2", "sync", "change.created")], requests: [claim] })), null);
+    assert.match(fires("F2", obs({ events: [event("metaBranch:work:C-1", "sync", "work.updated")], requests: [claim] })) ?? "", /no event naming the person/);
   });
   it("F3", "a tick right after a tick writes an event", () => {
     assert.match(fires("F3", obs({ action: tick }), obs({ action: tick, events: [event(undefined, "orchestrator", "orchestrator.step")] })) ?? "", /orchestrator.step/);
@@ -414,6 +418,15 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const said = (reason: string): ScopeSoupEvent => ({ ...event(undefined, "orchestrator", "orchestrator.idle"), data: { reason } });
     assert.equal(fires("F3", obs({ action: tick }), obs({ action: tick, events: [said("2 sessions are running")] })), null);
     assert.match(fires("F3", obs({ action: tick, events: [said("2 sessions are running")] }), obs({ action: tick }), obs({ action: tick, events: [said("2 sessions are running")] })) ?? "", /orchestrator.idle/);
+    // An owed line the tick before tried and lost to other machines' pushes 5 times, without a word, is written by this one (#337 step 3).
+    const remote = (retries: number) => ({ refusedRewrites: 0, down: false, items: 0, retries });
+    const written = { ...event(key("A-1"), "orchestrator", "orchestrator.line_written"), data: { reason: "A-1's session line is written." } };
+    assert.equal(fires("F3", obs({ action: tick, remote: remote(0) }), obs({ action: tick, remote: remote(5), owing: [key("A-1")] }), obs({ action: tick, remote: remote(5), events: [written] })), null);
+    // A line not owed before, or another kind of the outbox's events (a new line owed), is still a tick's news.
+    assert.match(fires("F3", obs({ action: tick, remote: remote(0) }), obs({ action: tick, remote: remote(5) }), obs({ action: tick, remote: remote(5), events: [written] })) ?? "", /line_written/);
+    const owed = { ...event(key("A-1"), "orchestrator", "orchestrator.line_owed"), data: { reason: "A-1's session line is owed." } };
+    assert.match(fires("F3", obs({ action: tick, remote: remote(0) }), obs({ action: tick, remote: remote(5), owing: [key("A-1")] }), obs({ action: tick, remote: remote(5), events: [owed] })) ?? "", /line_owed/);
+    assert.match(fires("F3", obs({ action: tick, remote: remote(0) }), obs({ action: tick, remote: remote(0) }), obs({ action: tick, remote: remote(0), events: [written] })) ?? "", /line_written/);
   });
   it("G1", "a switch is still started after a restart", () => {
     assert.match(fires("G1", obs(), obs({ action: { kind: "restart" } })) ?? "", /switch is started/);
