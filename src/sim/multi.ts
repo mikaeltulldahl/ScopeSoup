@@ -7,7 +7,7 @@
 // the single-machine rules that apply to one machine of several; the rules across machines (`multiRules.ts`) after every step and,
 // after all machines sync and stop, at the end.
 
-import { loadOutbox, owedLines, withOutbox } from "../orchestrator/outbox.ts";
+import { loadOutbox, owedJobLine, owedLines, withOutbox } from "../orchestrator/outbox.ts";
 import { itemStamp } from "../core/item-page.ts";
 import { readRequests } from "../hosts/metaBranch/requests.ts";
 import { serializeLogLine } from "../hosts/metaBranch/serialize.ts";
@@ -408,8 +408,9 @@ export class MultiWorld {
         main: m.world.git.main,
         onlineTicks: m.onlineTicks,
         syncedAt: m.syncedAt,
-        blockers: Object.fromEntries(withOutbox(m.world.items(), loadOutbox(m.world.store)).map((item) => [refKey(item.ref), item.blockedBy.map((each) => each.id).sort()])),
-        owing: m.world.items().filter((item) => owedLines(loadOutbox(m.world.store), item).length > 0).map((item) => refKey(item.ref)),
+        blockers: Object.fromEntries(withOutbox(m.world.items(), loadOutbox(m.world.store), m.world.jobs()).map((item) => [refKey(item.ref), item.blockedBy.map((each) => each.id).sort()])),
+        owing: m.world.items().filter((item) => owedLines(loadOutbox(m.world.store), item, m.world.jobs()).length > 0).map((item) => refKey(item.ref)),
+        owesJobLines: m.world.items().filter((item) => owedJobLine(m.world.store, item.ref) !== undefined).map((item) => refKey(item.ref)),
       })),
       remote: this.remote.files,
       requestLines: this.requestLines,

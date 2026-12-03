@@ -6,6 +6,8 @@ import { openStore } from "../store/store.ts";
 import type { Context } from "./context.ts";
 import { createLog } from "./context.ts";
 import { flushOutbox, loadOutbox, owedLines, withOutbox, writeLine } from "./outbox.ts";
+import type { Job } from "./jobs.ts";
+import { parkSet } from "./jobs.ts";
 import type { Actions } from "./ports.ts";
 import { readOnlyActions } from "./ports.ts";
 import { restartedSince } from "./recover.ts";
@@ -18,6 +20,8 @@ const ref = (id: string): Ref => ({ host: "metaBranch", kind: "work", id });
 const work = (id: string, over: Partial<WorkItem> = {}): WorkItem => ({ ref: ref(id), title: id, state: "todo", hostState: "todo", labels: [], blockedBy: [], openChildren: 0, updatedAt: T0, ...over });
 const session = (id: string) => ({ role: "triage", outcome: "succeeded", summary: "Looked.", sessionId: id });
 type Logged = NonNullable<WorkItem["log"]>[number];
+/** No job here: the kinds these tests write are no park's. */
+const JOBS = {};
 
 /**
  * A meta branch in miniature for laptop-a: written lines land in `remote` at the time they name; a read back copies the Item's lines
@@ -64,7 +68,7 @@ test("a line that cannot be written is owed and counts at once; a later line of 
   assert.deepEqual(s.owed(), ["blocked", "session"]);
   assert.match(s.reasons("orchestrator.line_owed")[1] ?? "", /waits for the lines 1's log is owed before it/);
   // Folded in, the owed lines are the log's, with every fact folded from it: this machine reads 1 blocked by 2.
-  const [read] = withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store));
+  const [read] = withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store), JOBS);
   assert.deepEqual(read?.blockedBy.map((each) => each.id), ["2"]);
   assert.deepEqual(read?.log?.map((line) => `${line.kind} ${line.by.machine}`), ["blocked laptop-a", "session laptop-a"]);
   assert.deepEqual(read?.history?.map((line) => line.kind), ["blocked", "session"]);
@@ -119,7 +123,7 @@ test("a stale blocked line is dropped while not written, never once sent (#337 s
   await writeLine(s.ctx(T0), ref("1"), "blocked", { on: ["2"], after: 0 }, "Found blocked.");
   s.remote.push(other(0));
   s.sync("1");
-  assert.deepEqual(owedLines(loadOutbox(s.store), s.store.get<WorkItem>(ref("1"))!), []);
+  assert.deepEqual(owedLines(loadOutbox(s.store), s.store.get<WorkItem>(ref("1"))!, JOBS), []);
   s.state.fails = undefined;
   await flushOutbox(s.ctx(T1));
   assert.deepEqual(s.reasons("orchestrator.line_dropped"), ["1's owed blocked line is not written: a newer blocked line came meanwhile."]);
@@ -132,7 +136,7 @@ test("a stale blocked line is dropped while not written, never once sent (#337 s
   s.state.readFails = false;
   s.remote.splice(s.remote.findIndex((each) => each.by.machine === "laptop-a"), 1);
   s.sync("1");
-  assert.equal(owedLines(loadOutbox(s.store), s.store.get<WorkItem>(ref("1"))!).length, 1);
+  assert.equal(owedLines(loadOutbox(s.store), s.store.get<WorkItem>(ref("1"))!, JOBS).length, 1);
   await flushOutbox(s.ctx(T2));
   assert.deepEqual(s.owed(), ["blocked sent"]);
 });
@@ -183,8 +187,8 @@ test("a second line of a kind in the same tick, after the first was written and 
   s.state.fails = { kind: "blocked", error: new WriteLater("the remote did not answer") };
   await writeLine(s.ctx(T0), ref("1"), "blocked", { on: [], after: 1 }, "No blocker any more.");
   // Owed, and counted: not taken for the first line read back.
-  assert.equal(owedLines(loadOutbox(s.store), s.store.get<WorkItem>(ref("1"))!).length, 1);
-  assert.deepEqual(withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store))[0]?.blockedBy, []);
+  assert.equal(owedLines(loadOutbox(s.store), s.store.get<WorkItem>(ref("1"))!, JOBS).length, 1);
+  assert.deepEqual(withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store), JOBS)[0]?.blockedBy, []);
   s.state.fails = undefined;
   await flushOutbox(s.ctx(T1));
   assert.deepEqual(s.remote.map((each) => each.fields.on), [["2"], []]);
@@ -198,12 +202,12 @@ test("an Item whose item.md is in conflict still waits for a person with a line 
   s.store.put(conflicted, "sync", T0);
   s.state.fails = { kind: "blocked", error: new WriteLater("the remote did not answer") };
   await writeLine(s.ctx(T0), ref("1"), "blocked", { on: ["2"], after: 0 }, "Found blocked.");
-  const [read] = withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store));
+  const [read] = withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store), JOBS);
   assert.equal(read?.needsDecision, true);
   assert.deepEqual(read?.blockedBy.map((each) => each.id), ["2"]);
   // Malformed: its log is read, but it waits and its blockers are unknown, as the host reads it.
   s.store.put(work("1", { state: "waiting", hostState: "malformed: item.md is missing" }), "sync", T0);
-  const [bad] = withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store));
+  const [bad] = withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store), JOBS);
   assert.deepEqual([bad?.state, bad?.blockedBy, bad?.headerBlockedBy, bad?.log?.length], ["waiting", [], undefined, 1]);
 });
 
@@ -223,7 +227,7 @@ test("a machine renamed while lines are owed keeps those not written under its n
   assert.deepEqual(s.owed(), ["blocked"]);
   assert.match(s.reasons("orchestrator.line_owed").at(-1) ?? "", /were owed by scopesoup@laptop-a, which is now scopesoup@laptop-c: 1 not written yet is owed under the new name, and those written already are not looked for/);
   // Folded in under the new name, and still counted while the remote is down.
-  assert.deepEqual(withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store))[0]?.blockedBy.map((each) => each.id), ["2"]);
+  assert.deepEqual(withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store), JOBS)[0]?.blockedBy.map((each) => each.id), ["2"]);
 });
 
 test("an owed session line is written at its owed time, and counts meanwhile: a restart from before it does not hold (#337 step 3)", async () => {
@@ -235,7 +239,7 @@ test("an owed session line is written at its owed time, and counts meanwhile: a 
   s.state.fails = { kind: "session", error: new WriteLater("the remote did not answer") };
   await writeLine(s.ctx(T0), ref("1"), "session", session("s1"), "A session ended.");
   assert.deepEqual(s.owed(), ["session"]);
-  assert.equal(restartedSince(withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store))[0]!), undefined);
+  assert.equal(restartedSince(withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store), JOBS)[0]!), undefined);
   s.state.fails = undefined;
   await flushOutbox(s.ctx(T2));
   assert.deepEqual(s.remote.filter((each) => each.kind === "session").map((each) => each.at), [T0]);
@@ -250,8 +254,8 @@ test("an owed session line goes once a restart that had not read it came, and th
   // After the line was owed, a board that could not have read it (it counts no session line) restarts the Item.
   s.remote.push({ item: "1", at: T1, by: { who: "robin", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: 0 } });
   s.sync("1");
-  assert.deepEqual(owedLines(loadOutbox(s.store), s.store.get<WorkItem>(ref("1"))!), []);
-  assert.equal(restartedSince(withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store))[0]!)?.to, "todo");
+  assert.deepEqual(owedLines(loadOutbox(s.store), s.store.get<WorkItem>(ref("1"))!, JOBS), []);
+  assert.equal(restartedSince(withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store), JOBS)[0]!)?.to, "todo");
   s.state.fails = undefined;
   await flushOutbox(s.ctx(T2));
   assert.equal(s.remote.filter((each) => each.kind === "session").length, 0);
@@ -276,7 +280,7 @@ test("a restart that did not count an owed session line drops it, whatever the b
   // After the line was owed, a board whose clock is 2 minutes behind restarts the Item: its time is before the line's.
   s.remote.push({ item: "1", at: "2026-12-02T08:58:00.000Z", by: { who: "robin", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: 0 } });
   s.sync("1");
-  assert.deepEqual(owedLines(loadOutbox(s.store), s.store.get<WorkItem>(ref("1"))!), []);
+  assert.deepEqual(owedLines(loadOutbox(s.store), s.store.get<WorkItem>(ref("1"))!, JOBS), []);
   s.state.fails = undefined;
   await flushOutbox(s.ctx(T1));
   assert.equal(s.remote.filter((each) => each.kind === "session").length, 0);
@@ -291,7 +295,7 @@ test("an owed session line goes once another machine went on with the Item, and 
   await writeLine(s.ctx(T0), ref("1"), "session", session("s1"), "A session ended.");
   s.remote.push(other("session", session("b1")));
   s.sync("1");
-  assert.deepEqual(owedLines(loadOutbox(s.store), s.store.get<WorkItem>(ref("1"))!), []);
+  assert.deepEqual(owedLines(loadOutbox(s.store), s.store.get<WorkItem>(ref("1"))!, JOBS), []);
   s.state.fails = undefined;
   await flushOutbox(s.ctx(T2));
   assert.deepEqual(s.remote.filter((each) => each.by.machine === "laptop-a"), []);
@@ -318,7 +322,7 @@ test("an owed session line goes once another machine went on with the Item, and 
     await flushOutbox(t.ctx("2026-12-02T12:30:00.000Z"));
     assert.equal(t.remote.length, 0);
     assert.deepEqual(t.owed(), ["session", "session"], "held, the line behind it too");
-    assert.equal(owedLines(loadOutbox(t.store), t.store.get<WorkItem>(ref("1"))!).length, 2);
+    assert.equal(owedLines(loadOutbox(t.store), t.store.get<WorkItem>(ref("1"))!, JOBS).length, 2);
     return t;
   };
   // Nobody went on: the renewal wins the claim back, and the next flush writes both at their owed times.
@@ -341,4 +345,40 @@ test("an owed session line goes once another machine went on with the Item, and 
   late.state.fails = undefined;
   await flushOutbox(late.ctx("2026-12-02T12:30:00.000Z"));
   assert.deepEqual(late.remote.map((each) => each.at), [T0]);
+});
+
+test("an owed question waits where a session line would go, never written late, and counts only while a job here waits on its park (decision 163)", async () => {
+  const s = setup();
+  const parked: Job = { item: ref("1"), workspace: "w1", branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: T0, parks: 1, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Metres?", at: T0 } } };
+  const set = parkSet(parked);
+  const ctx = (at: string, jobs: Context["jobs"]): Context => ({ ...s.ctx(at), jobs });
+  s.state.fails = { kind: "question", error: new WriteLater("the remote did not answer") };
+  await writeLine(ctx(T0, { [KEY]: parked }), ref("1"), "question", { question: "Metres?", options: [], parked: "needs-decision", set }, "1 asks a person.");
+  // Owed, it is asked: the fold holds it open at its owed time.
+  const owedAt = loadOutbox(s.store)[KEY]!.lines[0]!.since;
+  const [read] = withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store), { [KEY]: parked });
+  assert.deepEqual(read?.openQuestions?.map((each) => [each.question, each.at, each.set]), [["Metres?", owedAt, set]]);
+  // Another machine went on with the Item: the line waits, still owed and asked here, while the job is out of date.
+  s.remote.push({ item: "1", at: T1, by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "session", fields: session("b1") });
+  s.sync("1");
+  s.state.fails = undefined;
+  await flushOutbox(ctx(T2, { [KEY]: parked }));
+  assert.deepEqual(s.remote.filter((each) => each.by.machine === "laptop-a"), []);
+  assert.deepEqual(s.owed(), ["question"]);
+  // The job here went: at once it asks nothing for any reader here, and the flush drops the line, not written.
+  assert.equal(withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store), {})[0]?.openQuestions, undefined);
+  assert.equal(withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store), { [KEY]: { ...parked, parks: 2 } })[0]?.openQuestions, undefined, "nor once it parks on another set");
+  await flushOutbox(ctx(T2, {}));
+  assert.deepEqual(s.owed(), []);
+  assert.deepEqual(s.remote.filter((each) => each.by.machine === "laptop-a"), []);
+  assert.match(s.reasons("orchestrator.line_dropped")[0] ?? "", /1's owed question line is not written: no job here waits on the park that asked it any more/);
+  // With the job still parked on it and nobody else on the Item, it is written at its owed time.
+  const w = setup();
+  w.state.fails = { kind: "question", error: new WriteLater("the remote did not answer") };
+  await writeLine({ ...w.ctx(T0), jobs: { [KEY]: parked } }, ref("1"), "question", { question: "Metres?", options: [], parked: "needs-decision", set }, "1 asks a person.");
+  const since = loadOutbox(w.store)[KEY]!.lines[0]!.since;
+  w.state.fails = undefined;
+  await flushOutbox({ ...w.ctx(T2), jobs: { [KEY]: parked } });
+  assert.deepEqual(w.remote.map((each) => [each.kind, each.at]), [["question", since]]);
+  assert.deepEqual(w.owed(), []);
 });

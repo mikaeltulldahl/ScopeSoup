@@ -22,10 +22,12 @@ import { readPacing } from "./pacing.ts";
 import type { MergeQueue } from "./mergeQueue.ts";
 import { createLoop } from "./loop.ts";
 import { workspaceKey } from "./paths.ts";
-import { WRAPPED_UP, keepsOf, answerQuestion, asImplement, asTriage, loadJobs, jobQuestions, releaseJob, resumesStep, saveJobs, settleRewrite, WRITING_WAIT_MS, stepAt, mergeApproved, owesHandOver, parkedOf, sessionIdOf, shouldRoundOf, writingOf, atStep, endSession, release, nextStep, toReview as pickReview, pick, pickedFor, askOf, rewriteOf, settledOf, rewritePosted, parkSet, pushFailing } from "./jobs.ts";
+import { WRAPPED_UP, keepsOf, answerQuestion, asImplement, asTriage, loadJobs, jobQuestions, releaseJob, resumesStep, saveJobs, settleRewrite, WRITING_WAIT_MS, stepAt, mergeApproved, owesHandOver, parkedOf, sessionIdOf, shouldRoundOf, writingOf, atStep, endSession, release, nextStep, toReview as pickReview, pick, pickedFor, askOf, rewriteOf, settledOf, rewritePosted, parkSet, pushFailing, answeredInLog } from "./jobs.ts";
 import { restructuringOf } from "./restructure.ts";
 import { readProposedRewrites } from "./aboutOthers.ts";
-import { loadOutbox } from "./outbox.ts";
+import { loadOutbox, withOutbox } from "./outbox.ts";
+import { foldLog, parseLog } from "../hosts/metaBranch/log.ts";
+import { itemFacts } from "../hosts/metaBranch/map.ts";
 import { WriteLater } from "../ports/host.ts";
 import { buildItemPage } from "../core/item-page.ts";
 import { addAnswer } from "../store/answers.ts";
@@ -301,7 +303,8 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
         return;
       }
       // As the meta branch: a session line is the log's once it is read back (`readBack`, below), at the time it was owed.
-      if (kind === "session") unread.push({ id: target.id, line: { at: at ?? now(), by: { who: "scopesoup", machine: "laptop-a", agent: true }, kind, fields } });
+      // So is a question line, which the log's fold then holds open (#337 step 3).
+      if (kind === "session" || kind === "question") unread.push({ id: target.id, line: { at: at ?? now(), by: { who: "scopesoup", machine: "laptop-a", agent: true }, kind, fields } });
       // The progress lines are kept apart, so the tests of the other actions read as before.
       if (kind === "session" || kind === "question" || kind === "assumption") lines.push(`${target.id} ${kind} ${JSON.stringify(fields)}`);
       else calls.push(`appendLog ${target.id} ${kind} ${JSON.stringify(fields)}`);
@@ -311,7 +314,10 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
       const work = store.get<WorkItem>(target);
       const read = unread.filter((each) => each.id === target.id);
       unread = unread.filter((each) => each.id !== target.id);
-      if (work && read.length > 0) store.put({ ...work, log: [...(work.log ?? []), ...read.map((each) => each.line)] }, "sync", now());
+      if (!work || read.length === 0) return;
+      const log = [...(work.log ?? []), ...read.map((each) => each.line)];
+      // The open questions as the meta branch's fold reads them, once a question line is read back.
+      store.put(read.some((each) => each.line.kind === "question") ? foldQuestions(work, log) : { ...work, log }, "sync", now());
     },
     keepsLog: { writer: "scopesoup@laptop-a" },
   };
@@ -340,6 +346,24 @@ const REVIEW_OK = { verdict: "approve", findings: [] };
 const REVIEW_CHANGES = { verdict: "changes", findings: [{ severity: "must", file: "src/a.ts", text: "Off by one." }] };
 
 /** Ends the item's session, moves past the continuation delay and ticks. */
+/** The Item with `log`, and its open questions as the meta branch's fold reads them from it. */
+function foldQuestions(work: WorkItem, log: LogRecord[]): WorkItem {
+  const facts = itemFacts({ ...work, log: undefined, openQuestions: undefined }, foldLog(parseLog(log.map((line) => JSON.stringify({ at: line.at, by: line.by, kind: line.kind, ...line.fields })).join("\n"))));
+  const { openQuestions: _open, needsDecision: _needs, ...rest } = work;
+  return { ...rest, log, ...(facts.openQuestions ? { openQuestions: facts.openQuestions, needsDecision: true } : {}) };
+}
+
+/**
+ * As a board writes a person's answer on the meta branch beside the store's (`releaseJob`, `answerQuestion`, `settleRewrite`): an answer
+ * line naming each question the Item's log holds open (or only the one asking `only`), so it asks nothing any more.
+ */
+function answerInLog(w: World, id: string, answer = "Answered.", only?: string): void {
+  const work = w.store.get<WorkItem>(ref(id))!;
+  const at = new Date(w.clock.ms).toISOString();
+  const lines: LogRecord[] = (work.openQuestions ?? []).filter((asked) => only === undefined || asked.question === only).map((asked) => ({ at, by: { who: "Ada", agent: false }, kind: "answer", fields: { answer, to: asked.at, toBy: asked.by, toQuestion: asked.question, ...(asked.set ? { toSet: asked.set } : {}) } }));
+  w.store.put(foldQuestions(work, [...(work.log ?? []), ...lines]), "sync", at);
+}
+
 async function step(w: World, id: string, status: SessionStatus, output?: unknown, extra?: Parameters<FakeRunner["end"]>[3]) {
   w.runner.end(id, status, output, extra);
   await w.run();
@@ -1155,6 +1179,7 @@ test("a released failed hand-over starts over when the branch is gone", async ()
     throw new Error("unknown revision");
   };
   releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "Try again.");
+  answerInLog(w, "1", "Try again.");
   await w.run();
   assert.equal(w.runner.requests.at(-1)?.role, "triage");
   assert.equal(stepAt(w.job("1")!), "triage");
@@ -1247,12 +1272,15 @@ test("two open questions from triage: the first answer leaves the item parked, t
       return answerQuestion(w.store, ref("1"), index, text, "Ada", at);
     });
   };
+  w.clock.ms += 1000;
   assert.deepEqual(answer(0, "Round down."), { released: false, open: 1 });
+  answerInLog(w, "1", "Round down.", "Round up or down?");
   w.clock.ms += 60_000;
   await w.run();
   assert.equal(parkedOf(w.job("1"))?.as, "needs-decision", "still waits for the second answer");
   assert.equal(w.runner.requests.length, 1, "no session starts on one answer");
   assert.deepEqual(answer(1, "Swedish kronor."), { released: true, open: 0 });
+  answerInLog(w, "1", "Swedish kronor.");
   w.clock.ms += 60_000;
   await w.run();
   assert.equal(w.runner.requests.length, 2);
@@ -3375,7 +3403,7 @@ test("claims across machines: a park whose question is still to be posted is out
   w.claimant = "scopesoup@laptop-a";
   w.claims = true;
   const at = new Date(T0).toISOString();
-  const parked = { as: "escalated" as const, reason: "metaBranch could not be written.", at, byStep: true as const, retry: "post" as const, postingAs: "needs-decision" as const, posting: "Nothing to change?" };
+  const parked = { as: "escalated" as const, reason: "metaBranch could not be written.", at, byStep: true as const, retry: "post" as const, posting: "Nothing to change?" };
   saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, head: undefined, triage: { ready: true, size: "small", paths: [], hidesDecision: false }, at: { kind: "parked", step: "implement", parked } }) });
   const asked = { at, by: { who: "scopesoup", machine: "laptop-b", agent: true }, question: "Nothing to change?", options: [], set: `1@${at}` };
   w.store.put(item("1", { openQuestions: [asked], needsDecision: true }), "sync", at);
@@ -3577,11 +3605,171 @@ test("a hold's wrap-up line the log cannot take now is owed and written by a lat
   w.runner.end("1", "succeeded", { done: false, summary: "Half the parser done.", decision: ASKED });
   await w.run();
   assert.deepEqual(Object.values(loadOutbox(w.store)).flatMap((each) => each.lines.map((line) => line.fields.wrapUp)), [true]);
+  // The claim is written again first (decision 163): the line is written under a claim that read the remote since it was owed.
   delete w.logFails;
+  w.onClaim = () => {
+    w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, holder: { actor: mine, until: new Date(w.clock.ms + 120 * 60_000).toISOString() } }, "sync", new Date(w.clock.ms).toISOString());
+  };
+  w.clock.ms += 1000;
+  await w.run();
   w.clock.ms += 1000;
   await w.run();
   assert.deepEqual(loadOutbox(w.store), {});
   assert.ok(w.lines.some((line) => line.startsWith("1 session") && line.includes('"wrapUp":true')));
+});
+
+// On the meta branch a park's question lines go through the outbox (#337 step 3): owed, they count as asked.
+describe("a park's question lines in the outbox (#337 step 3)", () => {
+  const scopesoup = { who: "scopesoup", machine: "laptop-a", agent: true };
+  const owedQuestions = (w: World) => Object.values(loadOutbox(w.store)).flatMap((each) => each.lines.filter((line) => line.kind === "question"));
+  const asked = (w: World) => w.lines.filter((line) => line.startsWith("1 question"));
+  const folded = (w: World) => withOutbox([w.store.get<WorkItem>(ref("1"))!], loadOutbox(w.store), loadJobs(w.store))[0]!;
+  const addLines = (w: World, ...lines: LogRecord[]) => {
+    const stored = w.store.get<WorkItem>(ref("1"))!;
+    w.store.put({ ...stored, log: [...(stored.log ?? []), ...lines] }, "sync", new Date(w.clock.ms).toISOString());
+  };
+
+  test("a question the log cannot take now counts as asked, is written later at its owed time, and an answer naming it is matched", async () => {
+    const w = world(config(), [item("1")]);
+    await w.run();
+    w.logFails = { kind: "question", error: new WriteLater("the remote did not answer"), tries: 0 };
+    await step(w, "1", "succeeded", ASKS);
+    const job = w.job("1")!;
+    assert.equal(parkedOf(job)?.as, "needs-decision", "a person's question, not an escalation about the log");
+    assert.equal(parkedOf(job)?.retry, undefined);
+    assert.equal(jobQuestions(job).length, 0);
+    const [owed, ...more] = owedQuestions(w);
+    assert.equal(more.length, 0);
+    assert.deepEqual([owed?.fields.question, owed?.fields.set], ["Round up or down?", parkSet(job)]);
+    // Every reader here reads it asked, at the time it was owed.
+    assert.deepEqual(folded(w).openQuestions?.map((each) => [each.question, each.at, each.set]), [["Round up or down?", owed!.since, parkSet(job)]]);
+    assert.equal(answeredInLog(job, folded(w)), false);
+    // A person answers on a board, naming the question line by its time, its writer and its set.
+    addLines(w, { at: new Date(w.clock.ms).toISOString(), by: { who: "Ada", agent: false }, kind: "answer", fields: { answer: "down", to: owed!.since, toBy: scopesoup, toQuestion: "Round up or down?", toSet: parkSet(job) } });
+    assert.equal(answeredInLog(job, folded(w)), true);
+    // The log takes it again: written once, at the time it was owed, and the answer releases the job.
+    const ats: (string | undefined)[] = [];
+    const actions = w.depsFor().actions;
+    const append = actions.appendLog.bind(actions);
+    actions.appendLog = async (target, kind, fields, at) => {
+      if (kind === "question") ats.push(at);
+      return append(target, kind, fields, at);
+    };
+    delete w.logFails;
+    w.clock.ms += 1000;
+    await w.run();
+    assert.deepEqual(ats, [owed!.since]);
+    assert.equal(parkedOf(w.job("1")), undefined);
+    assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /^Ada answered: down/);
+  });
+
+  test("nothing is asked twice: each question of a park is written once, in order, behind the lines owed before it", async () => {
+    const w = world(config(), [item("1")]);
+    await w.run();
+    w.logFails = { kind: "question", error: new WriteLater("the remote did not answer"), tries: 0 };
+    await step(w, "1", "succeeded", TWO_QUESTIONS);
+    assert.deepEqual(owedQuestions(w).map((line) => line.fields.question), ["Round up or down?", "Which unit?"]);
+    assert.equal(new Set(owedQuestions(w).map((line) => line.since)).size, 2, "each line has a time of its own");
+    assert.deepEqual(asked(w), []);
+    assert.equal(w.calls.filter((call) => call.startsWith("answerTurn 1")).length, 1);
+    delete w.logFails;
+    for (let i = 0; i < 3; i++) {
+      w.clock.ms += 1000;
+      await w.run();
+    }
+    assert.deepEqual(asked(w).map((line) => JSON.parse(line.slice("1 question ".length)).question), ["Round up or down?", "Which unit?"]);
+    assert.equal(w.calls.filter((call) => call.startsWith("answerTurn 1")).length, 1, "the person's list is told once");
+    assert.equal(w.events("orchestrator.host_write_failed").length, 0);
+    assert.equal(parkedOf(w.job("1"))?.as, "needs-decision");
+  });
+
+  test("an owed question keeps the claim and is written only under it: the renewal reads a close made elsewhere first, and nothing is asked", async () => {
+    for (const closed of [false, true]) for (const claim of ["live", "run out", "gone"] as const) {
+      const label = `${closed ? "closed" : "open"}, claim ${claim}`;
+      const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+      const w = world(config(), [item("1")]);
+      w.claimant = mine.id;
+      w.claims = true;
+      const hold = (ms: number) => w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, holder: { actor: mine, until: new Date(ms + 120 * 60_000).toISOString() } }, "sync", new Date(ms).toISOString());
+      await w.run();
+      hold(w.clock.ms);
+      w.clock.ms += 1000;
+      w.logFails = { kind: "question", error: new WriteLater("the remote did not answer"), tries: 0 };
+      await step(w, "1", "succeeded", ASKS);
+      assert.equal(owedQuestions(w).length, 1, label);
+      assert.deepEqual(w.calls.filter((call) => call.startsWith("release 1")), [], `${label}: the claim stays while the question is owed`);
+      // The remote is back with the claim still live (written before the line was owed), run out, or gone (a release that went through).
+      // The claim, written again first, reads what another machine did meanwhile.
+      delete w.logFails;
+      w.clock.ms += claim === "run out" ? 3 * 60 * 60_000 : 60_000;
+      if (claim === "gone") w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, holder: undefined }, "sync", new Date(w.clock.ms).toISOString());
+      let before = -1;
+      w.onClaim = () => {
+        before = asked(w).length;
+        if (closed) w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, state: "abandoned" }, "sync", new Date(w.clock.ms).toISOString());
+        else hold(w.clock.ms);
+        w.onClaim = undefined;
+      };
+      await w.run();
+      assert.equal(before, 0, `${label}: the claim is written again, before anything is asked`);
+      // In the same tick: the line goes, or is written under the claim (so a quiet tick after it writes nothing).
+      if (closed) {
+        assert.deepEqual(asked(w), [], `${label}: the question is never asked`);
+        assert.deepEqual(owedQuestions(w), [], label);
+      } else {
+        assert.equal(asked(w).length, 1, `${label}: under the claim it is written`);
+        assert.deepEqual(w.calls.filter((call) => call.startsWith("release 1")).length, 1, `${label}: then the claim goes, as for any unanswered park`);
+      }
+    }
+  });
+
+  test("an owed question whose Item a person moved to Backlog elsewhere, read by the claim written again, is never asked nor ended", async () => {
+    const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+    const w = world(config(), [item("1")]);
+    w.claimant = mine.id;
+    w.claims = true;
+    await w.run();
+    w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, holder: { actor: mine, until: new Date(w.clock.ms + 120 * 60_000).toISOString() } }, "sync", new Date(w.clock.ms).toISOString());
+    w.clock.ms += 1000;
+    w.logFails = { kind: "question", error: new WriteLater("the remote did not answer"), tries: 0 };
+    await step(w, "1", "succeeded", ASKS);
+    assert.equal(owedQuestions(w).length, 1);
+    // The remote is back; a person on another machine's board moved the Item to Backlog meanwhile, which the claim's fetch reads.
+    delete w.logFails;
+    w.clock.ms += 60_000;
+    w.onClaim = () => {
+      w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, backlog: true, holder: { actor: mine, until: new Date(w.clock.ms + 120 * 60_000).toISOString() } }, "sync", new Date(w.clock.ms).toISOString());
+      w.onClaim = undefined;
+    };
+    await w.run();
+    w.clock.ms += 1000;
+    await w.run();
+    assert.equal(w.job("1"), undefined, "the job here is given up");
+    assert.deepEqual(asked(w), [], "the question is never written");
+    assert.deepEqual(w.calls.filter((call) => call.startsWith("appendLog 1 answer")), [], "so nothing ends it with an answer line");
+    assert.deepEqual(owedQuestions(w), []);
+  });
+
+  test("an owed question goes once another machine went on with the Item: the job here goes as out of date, and nothing is asked", async () => {
+    const w = world(config(), [item("1")]);
+    w.claimant = "scopesoup@laptop-a";
+    w.claims = true;
+    await w.run();
+    w.logFails = { kind: "question", error: new WriteLater("the remote did not answer"), tries: 0 };
+    await step(w, "1", "succeeded", ASKS);
+    assert.equal(owedQuestions(w).length, 1);
+    // laptop-b read the Item as triaged here and waiting at its next step (the question never reached it), took it and went on.
+    w.clock.ms += 60_000;
+    addLines(w, { at: new Date(w.clock.ms).toISOString(), by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "session", fields: { role: "implement", outcome: "succeeded", sessionId: "b1", summary: "Did it." } });
+    delete w.logFails;
+    await w.run();
+    assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /^1 is out of date here: another machine's Scope Soup went on with it/);
+    w.clock.ms += 1000;
+    await w.run();
+    assert.deepEqual(owedQuestions(w), []);
+    assert.match(w.reasons("orchestrator.line_dropped").join(" "), /1's owed question line is not written/);
+    assert.deepEqual(asked(w), [], "the question is never asked");
+  });
 });
 
 test("a hold for a quick answer (#5): an implementor that asked keeps claim, worktree and slot; then wraps up, its work is pushed and the claim goes", async () => {
@@ -4020,6 +4208,7 @@ test("an answer to an escalation in a review round resumes the implementor in th
     const at = new Date(w.clock.ms).toISOString();
     addAnswer(w.store, { subject: ref("1"), answer: "Use git commit -F.", by: "Ada", at, question: "The implementer could not finish." });
     assert.ok(releaseJob(w.store, ref("1"), "Ada", at, "answered", startOver));
+    answerInLog(w, "1", "Use git commit -F.");
     w.clock.ms += 60_000;
     await w.run();
     const last = w.runner.requests[w.runner.requests.length - 1];
@@ -4187,6 +4376,7 @@ async function answeredRun(changeText: boolean) {
   const at = new Date(w.clock.ms).toISOString();
   addAnswer(w.store, { subject: ref("1"), answer: "Down.", by: "Ada", at, question: "Round up or down?", options: ["up", "down"], textHash: itemTextHash(item("1", { body: "Round the amounts." })) });
   assert.ok(releaseJob(w.store, ref("1"), "Ada", at, "answered"));
+  answerInLog(w, "1", "Down.");
   if (changeText) w.store.put(item("1", { body: "Round the amounts, per line." }), "sync", at);
   w.clock.ms += 1000;
   await w.run();
@@ -5130,6 +5320,7 @@ test("holding for a conflict keeps the rewrite and makes the Item blocked by the
   w.runner.end("1", "succeeded", { ...TRIAGE, links: [CONFLICT] });
   await tick(deps);
   assert.deepEqual(answerRewrite(w, "1", ["Metric", "Hold 1 until 2 is done"]), { settled: "accepted" });
+  answerInLog(w, "1", "Hold 1 until 2 is done");
   await tick(deps);
   assert.deepEqual(w.blocked, ["1 <- 2"]);
   assert.equal(w.job("1"), undefined);
@@ -5214,12 +5405,14 @@ test("no hold is offered when the other Item already waits on this one, and a ho
   // Meanwhile 1 is held until 2 is done.
   await w.depsFor().actions.appendLog(ref("1"), "blocked", { on: ["2"], after: 0 });
   assert.deepEqual(answerRewrite(w, "2", ["Metric", "Hold 2 until 1 is done"]), { settled: "accepted" });
+  answerInLog(w, "2", "Hold 2 until 1 is done");
   await w.run();
   assert.equal(parkedOf(w.job("2"))?.as, "escalated");
   assert.match(parkedOf(w.job("2"))?.reason ?? "", /1 already waits on 2 \(directly or through other Items\)/);
   assert.deepEqual(w.store.get<WorkItem>(ref("2"))?.blockedBy, []);
   // Triaged again, it asks nothing about 1 (the hold is not applied, and none is offered), so both go on.
   assert.ok(releaseJob(w.store, ref("2"), "Ada", new Date(w.clock.ms).toISOString(), "Look again."));
+  answerInLog(w, "2", "Look again.");
   await w.run();
   await step(w, "2", "succeeded", { ...TRIAGE, questions: [], rewrite: "", links: [conflict] });
   w.clock.ms += 1000;
@@ -6223,6 +6416,7 @@ test("a question about another Item that is open there, or a person answered the
   const at = new Date(w.clock.ms).toISOString();
   addAnswer(w.store, { subject: ref("2"), answer: "Yes: every file that uses m.", by: "Ada", at, question: parked.reason, textHash: itemTextHash(w.store.get<WorkItem>(ref("2"))!) });
   assert.ok(releaseJob(w.store, ref("2"), "Ada", at, "Yes: every file that uses m."));
+  answerInLog(w, "2", "Yes: every file that uses m.");
   await w.run();
   // Triage of 1, another asker, asks the same: it is not asked again, and Item 2 is not parked again.
   assert.equal(w.runner.requests.map((request) => `${request.role} ${request.subject.id}`).at(-1), "triage 1");

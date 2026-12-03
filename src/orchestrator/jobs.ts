@@ -221,14 +221,12 @@ export interface JobParked {
   as: ParkedAs; reason: string; at: string;
   /**
    * "hand-over": the work is finished; only the hand-over failed and is retried when a person answers. "post": the parked state's
-   * questions or rewrite could not be posted on the host for a reason that can change (down, a 5xx, a rate limit); each tick posts
-   * them again by itself.
+   * questions or rewrite could not be posted on an issue host (GitHub) for a reason that can change (down, a 5xx, a rate limit); each
+   * tick posts them again by itself. On the meta branch the log's question lines are owed in the outbox instead (decision 163).
    */
   retry?: "hand-over" | "post";
   /** With `retry: "post"`, the parked state's own reason, which it shows again once the post is through. */
   posting?: string;
-  /** With `retry: "post"`, the parked state's own kind when it was not a question set (a log line that could not be written; #230). */
-  postingAs?: ParkedAs;
   /** Parked "not-ready" by triage's verdict (not ready, or too large): a person may overrule it with Implement anyway. */
   verdict?: true;
   /** The implement step itself was parked here (a question, a refused tool, failed attempts), not the hand-over, merging or a person closing the change. Only such a parked Item is resumed by an answer. */
