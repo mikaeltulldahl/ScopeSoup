@@ -89,8 +89,6 @@ export interface Snapshot {
   queue?: QueueHealth;
   /** Work of jobs that went that this machine could not push yet (#271), not while a job here owns the branch: a notice each. Absent when none. */
   owedPushes?: { id: string; branch: string; error: string; since: string }[];
-  /** This machine's writes to the meta branch have failed for a while (decision 160): one notice for the machine. Absent when they work. */
-  writesFailing?: { machine: string; since: string; error: string };
   /** Rewrites of open Items' descriptions that another Item's triage gave with no question, for a person (decision 110). Absent when none. */
   proposedRewrites?: ProposedRewriteView[];
 }

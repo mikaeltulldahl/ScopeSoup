@@ -148,12 +148,6 @@ function App() {
           Work of {owed.id} on {owed.branch} could not be pushed: {owed.error} {owed.advice}. Scope Soup retries every 30 minutes.
         </p>
       ))}
-      {/* This machine cannot write the meta branch (decision 160): one notice for the machine, not one per Item. */}
-      {board?.writesFailing && (
-        <p class="notice notice-bad" role="status">
-          {board.writesFailing.machine} cannot write to the meta branch: writes have failed since {board.writesFailing.since}. Last error: {board.writesFailing.error} Other machines do not see its progress until a write goes through.
-        </p>
-      )}
       <main>
         {board && route.view !== "settings" && route.view !== "stop" && route.view !== "activity" && route.view !== "commits" && route.view !== "usage" && route.view !== "items" && <StatusLine status={board.status} />}
         {!board && !error && route.view !== "settings" && route.view !== "stop" && route.view !== "activity" && route.view !== "commits" && route.view !== "usage" && route.view !== "items" && <p class="empty">Loading…</p>}

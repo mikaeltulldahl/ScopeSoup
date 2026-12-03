@@ -1,6 +1,6 @@
 // Reads everything the board needs from the store in one go.
 
-import { loadOutbox, withOutbox, writesFailing } from "../orchestrator/outbox.ts";
+import { loadOutbox, withOutbox } from "../orchestrator/outbox.ts";
 import type { JobStage, Snapshot, RunnerState, SyncState } from "../core/snapshot.ts";
 import type { Batch, Change, CreatedPart, ProposedPart, Ref, Parked, ParkedQuestion, Run, Session, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
@@ -46,10 +46,6 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
       const jobs = loadJobs(store);
       const owed = readOwedPushes(store).filter((each) => !jobs[each.item]).map(({ item, branch, error, since }) => ({ id: item.split(":").pop() ?? item, branch, error, since }));
       return owed.length > 0 ? { owedPushes: owed } : {};
-    })(),
-    ...(() => {
-      const failing = writesFailing(store, now);
-      return failing ? { writesFailing: failing } : {};
     })(),
     ...(queue ? { queue } : {}),
     // Scope Soup's own blockers show as the host's do.

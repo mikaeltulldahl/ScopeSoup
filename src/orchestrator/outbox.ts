@@ -18,17 +18,6 @@ import { SCOPESOUP } from "./hostActions.ts";
 import { othersLines, restartedSince } from "./recover.ts";
 
 const KEY = "orchestrator.outbox";
-const FAILING_KEY = "orchestrator.write_failing";
-
-/** How long writes to the meta branch have failed before the board says so (decision 160): as long as an owed push waits to be retried. */
-export const WRITES_FAILING_MS = 30 * 60_000;
-
-/** This machine's writes to the meta branch, failing since `since`, the last error `error`: one value for the machine, cleared by the first write that goes through. */
-interface Failing {
-  machine: string;
-  since: string;
-  error: string;
-}
 
 /**
  * A line owed to an Item's log since `since` (its time in the log, unique among the Item's owed lines); `sent`: written then. `seen`: for
@@ -90,49 +79,6 @@ export function loadOutbox(store: Store): Outbox {
   } catch {
     return {};
   }
-}
-
-function readFailing(store: Store): Failing | undefined {
-  try {
-    const value = JSON.parse(store.getValue(FAILING_KEY) ?? "null") as Partial<Failing> | null;
-    return value && typeof value.since === "string" && typeof value.error === "string" && typeof value.machine === "string" ? (value as Failing) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** A write to the log failed to go through (not one refused for good): the first failure starts the clock, a later one only keeps the newest error. */
-function noteFailed(ctx: Context, writer: string, error: unknown): void {
-  const { store } = ctx.deps;
-  const machine = writer.slice(writer.indexOf("@") + 1);
-  const text = errorText(error);
-  const was = readFailing(store);
-  if (was && was.error === text && was.machine === machine) return;
-  store.tx(() => {
-    store.setValue(FAILING_KEY, JSON.stringify({ machine, since: was?.since ?? ctx.at, error: text } satisfies Failing));
-    store.appendEvent({ kind: "orchestrator.writes_failing", subject: "machine", actor: ACTOR, data: { reason: `Writes to the meta branch fail on ${machine} since ${was?.since ?? ctx.at}: ${text}` } }, ctx.at);
-  });
-}
-
-/** A write went through: writes work on this machine again. */
-function noteWritten(ctx: Context): void {
-  const { store } = ctx.deps;
-  const was = readFailing(store);
-  if (!was) return;
-  store.tx(() => {
-    store.setValue(FAILING_KEY, "null");
-    store.appendEvent({ kind: "orchestrator.writes_recovered", subject: "machine", actor: ACTOR, data: { reason: `Writes to the meta branch work on ${was.machine} again (they had failed since ${was.since}).` } }, ctx.at);
-  });
-}
-
-/**
- * The one notice for this machine, for the board: its writes to the meta branch have failed for `WRITES_FAILING_MS`, and a line is still
- * owed that was not written. Derived from the outbox and the one stored value; it shows too while the remote is offline altogether.
- */
-export function writesFailing(store: Store, at: string): Failing | undefined {
-  const failing = readFailing(store);
-  if (!failing || Date.parse(at) - Date.parse(failing.since) < WRITES_FAILING_MS) return undefined;
-  return Object.values(loadOutbox(store)).some((box) => box.lines.some((line) => !line.sent)) ? failing : undefined;
 }
 
 /** The `blocked` lines of a log, as the fold takes them (metaBranch/log.ts): a whole `after` and an `on` that lists ids. */
@@ -220,7 +166,6 @@ const same = (a: OwedLine) => (b: OwedLine): boolean => a.kind === b.kind && a.s
 async function send(ctx: Context, item: Ref, writer: string, line: OwedLine): Promise<boolean> {
   const { actions, store } = ctx.deps;
   await actions.appendLog(item, line.kind, line.fields, line.since);
-  noteWritten(ctx);
   try {
     await actions.readBack?.(item);
   } catch {
@@ -272,7 +217,6 @@ export async function writeLine(ctx: Context, item: Ref, kind: string, fields: R
       return { refused: error };
     }
     change(ctx, item, writer, (lines) => [...keep(lines), line], "orchestrator.line_owed", `${why} It could not be written to ${item.id}'s log (${errorText(error)}): the next ticks write it again.`, data);
-    noteFailed(ctx, writer, error);
   }
 }
 
@@ -320,10 +264,7 @@ export async function flushOutbox(ctx: Context): Promise<void> {
         if (await send(ctx, item, writer, line)) drop("orchestrator.line_written", `${written}.`);
         else change(ctx, item, writer, (lines) => lines.map((each) => (same(line)(each) ? { ...each, sent: ctx.at } : each)), "orchestrator.line_written", `${written}; it counts as owed until it is read back.`, data);
       } catch (error) {
-        if (!refusedForGood(error)) {
-          noteFailed(ctx, writer, error);
-          break;
-        }
+        if (!refusedForGood(error)) break;
         drop("orchestrator.line_dropped", `${item.id}'s owed ${line.kind} line was refused for good: ${errorText(error)}`);
         ctx.commit("orchestrator.host_write_failed", `${item.id}'s ${line.kind} line could not be written to its log: ${errorText(error)}`, refKey(item), thrownData(error));
       }

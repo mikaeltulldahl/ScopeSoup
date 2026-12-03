@@ -5,11 +5,9 @@ import { WorkGone, WriteLater } from "../ports/host.ts";
 import { openStore } from "../store/store.ts";
 import type { Context } from "./context.ts";
 import { createLog } from "./context.ts";
-import { flushOutbox, loadOutbox, owedLines, withOutbox, writeLine, writesFailing } from "./outbox.ts";
+import { flushOutbox, loadOutbox, owedLines, withOutbox, writeLine } from "./outbox.ts";
 import type { Actions } from "./ports.ts";
 import { readOnlyActions } from "./ports.ts";
-import { buildBoard } from "../core/board.ts";
-import { loadSnapshot } from "../server/snapshot.ts";
 import { restartedSince } from "./recover.ts";
 
 const T0 = "2026-12-02T09:00:00.000Z";
@@ -343,40 +341,4 @@ test("an owed session line goes once another machine went on with the Item, and 
   late.state.fails = undefined;
   await flushOutbox(late.ctx("2026-12-02T12:30:00.000Z"));
   assert.deepEqual(late.remote.map((each) => each.at), [T0]);
-});
-
-test("writes that failed for 30 minutes are one notice for the machine, naming it, the time and the last error; the first write that goes through clears it (#347)", async () => {
-  const s = setup();
-  s.store.put(work("2"), "sync", T0);
-  const later = (minutes: number) => new Date(Date.parse(T0) + minutes * 60_000).toISOString();
-  s.state.fails = { kind: "blocked", error: new WriteLater("the remote did not answer") };
-  await writeLine(s.ctx(T0), ref("1"), "blocked", { on: ["3"], after: 0 }, "Found blocked.");
-  await writeLine(s.ctx(T0), ref("2"), "blocked", { on: ["3"], after: 0 }, "Found blocked.");
-  assert.equal(writesFailing(s.store, later(29)), undefined, "not yet");
-  s.state.fails = { kind: "blocked", error: new WriteLater("the token was refused") };
-  await flushOutbox(s.ctx(later(10)));
-  assert.deepEqual(writesFailing(s.store, later(30)), { machine: "laptop-a", since: T0, error: "the token was refused" }, "one notice for two Items, with the last error");
-  const board = buildBoard(loadSnapshot(s.store, later(30)), new Date(later(30)));
-  assert.deepEqual(board.writesFailing, { machine: "laptop-a", since: T0, error: "the token was refused" });
-  // A failing write does not move the time it began.
-  await flushOutbox(s.ctx(later(40)));
-  assert.equal(writesFailing(s.store, later(41))?.since, T0);
-  s.state.fails = undefined;
-  await flushOutbox(s.ctx(later(50)));
-  assert.equal(writesFailing(s.store, later(51)), undefined);
-  assert.equal(s.reasons("orchestrator.writes_recovered").length, 1);
-});
-
-test("no notice without a line owed, or for a line refused for good (#347)", async () => {
-  const s = setup();
-  s.state.fails = { kind: "blocked", error: new WorkGone("1 was moved") };
-  await writeLine(s.ctx(T0), ref("1"), "blocked", { on: ["2"], after: 0 }, "Found blocked.");
-  assert.equal(writesFailing(s.store, "2026-12-03T09:00:00.000Z"), undefined);
-  s.state.fails = { kind: "blocked", error: new WriteLater("the remote did not answer") };
-  await writeLine(s.ctx(T0), ref("1"), "blocked", { on: ["2"], after: 0 }, "Found blocked.");
-  assert.ok(writesFailing(s.store, "2026-12-03T09:00:00.000Z"));
-  // The Item closes: nothing is owed, so nothing is left to tell.
-  s.store.put(work("1", { state: "done", hostState: "done" }), "sync", T1);
-  await flushOutbox(s.ctx(T1));
-  assert.equal(writesFailing(s.store, "2026-12-03T09:00:00.000Z"), undefined);
 });
