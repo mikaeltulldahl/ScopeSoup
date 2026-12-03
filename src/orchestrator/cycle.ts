@@ -48,7 +48,7 @@ import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
 import { othersLines, readAgain, restartedSince } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
-import { countedBlocked, loadOutbox, withOutbox, writeLine } from "./outbox.ts";
+import { countedBlocked, loadOutbox, owesUnwritten, withOutbox, writeLine } from "./outbox.ts";
 
 const SCOPESOUP_WHO = SCOPESOUP.who;
 
@@ -311,9 +311,10 @@ const RESTARTED = "a person started it again on a board since its last session";
  */
 export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | undefined {
   const at = job.at.kind;
-  // A park whose questions are still to be posted (`retry: "post"`) never reached the log: to every other machine the job still waits at
-  // its step, so another may have taken the Item and gone on meanwhile (#284).
-  const posting = at === "parked" && parkedOf(job)?.retry === "post";
+  // A park whose questions are still to be posted (`retry: "post"` on an issue host, or owed in the outbox and not written yet) never
+  // reached the log: to every other machine the job still waits at its step, so another may have taken the Item and gone on meanwhile
+  // (#284, decision 162).
+  const posting = at === "parked" && (parkedOf(job)?.retry === "post" || owesUnwritten(ctx.deps.store, job.item, "question"));
   const here = posting || at === "hand-over" || ((at === "triage" || at === "implement" || at === "review") && !sessionIdOf(job));
   // A job a person put back in To do here goes by `dropAsked`, which keeps it while its push fails: dropped as out of date (its own
   // restart line), it would go with its work never pushed, and another machine would start the Item without it (#291, M10).
@@ -327,7 +328,8 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | unde
   const read = stored ? withOutbox([stored], loadOutbox(ctx.deps.store))[0]! : item;
   const went = othersWentOn(ctx, job, read);
   if (went) return went;
-  if (stepAt(job) !== "triage" && restartedSince(read)) return RESTARTED;
+  // A triage park whose question never reached the log goes too: the board that restarted the Item could not have read it.
+  if ((posting || stepAt(job) !== "triage") && restartedSince(read)) return RESTARTED;
   return undefined;
 }
 
@@ -416,13 +418,14 @@ export async function dropForOther(ctx: Context, job: Job, why: string, data: Re
 }
 
 /**
- * The questions or the rewrite of a parked Item could not be posted for a reason that can change (GitHub down, a 5xx, a rate limit):
+ * The questions or the rewrite of a parked Item could not be posted on an issue host for a reason that can change (GitHub down, a 5xx, a
+ * rate limit; on the meta branch the log's lines are owed in the outbox instead, decision 162):
  * each tick posts them again by itself, until they are through (the parked Item is a person's question again) or refused for good (it
  * stays escalated). What GitHub took before it failed is found by the host and not posted twice.
  */
 export async function retryPost(ctx: Context, job: Job): Promise<void> {
   const parked = parkedOf(job)!;
-  await tellPeople(ctx, job, parked.postingAs ?? "needs-decision", parked.posting ?? parked.reason, "decision");
+  await tellPeople(ctx, job, "needs-decision", parked.posting ?? parked.reason, "decision");
   // Through at last: the parked Item went from an escalation (the host could not be written) to a person's question, which is a change.
   const posted = parkedOf(job);
   if (posted && posted.retry !== "post") {
@@ -470,13 +473,18 @@ async function tellPeople(ctx: Context, job: Job, as: ParkedAs, reason: string, 
     if (rewriting) fields.rewrite = rewriting.round;
     if (retry) fields.retry = retry;
     if (questions.length === 0) lines.push(fields);
-    try {
-      for (const line of lines) await actions.appendLog(job.item, "question", line);
-    } catch (error) {
-      // Not in the log, the question is asked nowhere: the parked state says so, and each tick writes it again (`retryPost`) (#230).
-      editParked(job, { ...parkedOf(job)!, postingAs: parkedOf(job)!.retry === "post" ? parkedOf(job)!.postingAs : as });
-      await hostFailed(ctx, job, `the question${lines.length > 1 ? "s" : ""} in the item's log`, new WriteLater(errorText(error)), `The question${lines.length > 1 ? "s were" : " was"}: ${lines.map((each) => String(each.question).trim()).join(" ")}`);
-      return;
+    // Where Scope Soup keeps the log (meta branch) each line goes through the outbox: owed until it is read back, and asked meanwhile, for
+    // every reader here (decision 162). One the log refuses for good parks the job as an escalation that says so.
+    for (const line of lines) {
+      if (!actions.keepsLog) {
+        await ctx.act("write the question to the item's log", key, () => actions.appendLog(job.item, "question", line));
+        continue;
+      }
+      const written = await writeLine(ctx, job.item, "question", line, `${job.item.id} asks a person: ${clipText(String(line.question), 300)}`);
+      if (written) {
+        await hostFailed(ctx, job, `the question${lines.length > 1 ? "s" : ""} in the item's log`, written.refused, `The question${lines.length > 1 ? "s were" : " was"}: ${lines.map((each) => String(each.question).trim()).join(" ")}`);
+        return;
+      }
     }
     if (parkedOf(job)?.retry === "post" && !posted) editParked(job, postedParked(parkedOf(job)!));
   }
@@ -485,8 +493,8 @@ async function tellPeople(ctx: Context, job: Job, as: ParkedAs, reason: string, 
 /** The parked state once its questions are posted: a post that was retried shows the parked state's own reason again. */
 function postedParked(parked: JobParked): JobParked {
   if (parked.retry !== "post") return parked;
-  const { retry: _retry, posting, postingAs, ...rest } = parked;
-  return { ...rest, as: postingAs ?? "needs-decision", reason: posting ?? rest.reason };
+  const { retry: _retry, posting, ...rest } = parked;
+  return { ...rest, as: "needs-decision", reason: posting ?? rest.reason };
 }
 
 /** What was posted, in order: each question's text and its number on the host. */

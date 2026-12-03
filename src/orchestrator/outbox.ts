@@ -15,6 +15,7 @@ import { isOpenItem } from "./aboutOthers.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import { SCOPESOUP } from "./hostActions.ts";
+import { parkedOf, parkSet } from "./jobs.ts";
 import { othersLines, restartedSince } from "./recover.ts";
 
 const KEY = "orchestrator.outbox";
@@ -39,36 +40,47 @@ export type Outbox = Record<string, { item: Ref; writer: string; lines: OwedLine
  * What each kind's owed line does beyond being written in order. `replaces`: a new line of the kind replaces one of the Item's not
  * written yet. `seen`: the line keeps the counts of `OwedLine.seen`. `stale`: why an owed line not written yet is not to be written any
  * more, read from the store's copy of the Item (and this machine's writer); `at`, the tick's time, only at the flush, which may also
- * read what lasts (a claim). `waits`: at the flush, whether the line (and those behind it) is held back this time, still owed.
+ * read what lasts (a claim). `waits`: at the flush, whether the line (and those behind it) is held back this time, still owed. `park`: a
+ * park's line, which names it (`set`): at the flush it goes, not written yet, once this machine's job no longer waits on that park.
  */
-const KINDS: Record<string, { replaces?: true; seen?: true; stale?: (line: OwedLine, work: WorkItem, writer: string, at?: string) => string | undefined; waits?: (work: WorkItem, writer: string, at: string) => boolean }> = {
+const KINDS: Record<string, { replaces?: true; seen?: true; park?: true; stale?: (line: OwedLine, work: WorkItem, writer: string, at?: string) => string | undefined; waits?: (line: OwedLine, work: WorkItem, writer: string, at: string) => boolean }> = {
   // A blocked line goes when the log has one decided after reading as many blocked lines, or more: another machine's word came
   // meanwhile, and a late write never wins (#298).
   blocked: {
     replaces: true,
     stale: (line, work) => (blockedLines(work.log).some((each) => (each.fields.after as number) >= (line.fields.after as number)) ? "a newer blocked line came meanwhile" : undefined),
   },
-  // A session line ends a person's restart from before it (decision 140): owed, it counts as written. Counts, not clocks: it goes once a
-  // restart that holds arrived after it was owed (the store has more restart lines than then), as that board could not have counted it;
-  // the job then goes as out of date. It goes too once another machine went on with the Item (more of its session or blocked lines, or
-  // its live claim): the job here is out of date as well (decision 155), and the line, written late, would make that machine's out of
-  // date. While this machine's own claim has run out (a laptop asleep, say), the line waits, still owed: the tick's sync and renewal come
-  // after the flush, and the next flush writes it once the claim is won back, or drops it once another machine went on.
-  session: {
-    seen: true,
-    stale: (line, work, writer, at) => {
-      if (!line.seen) return undefined;
-      if (restartedSince(work) && restartLines(work) > line.seen.restarts) return "a person started the Item again since, on a board that had not counted it";
-      if (othersLines(writer, work) > line.seen.others) return "another machine's Scope Soup went on with the Item since";
-      // At the flush, by the store's claim: another machine's live claim.
-      const held = work.holder;
-      if (at === undefined || !held?.actor.bot || held.actor.id === writer || held.until === undefined) return undefined;
-      return Date.parse(held.until) > Date.parse(at) ? `${held.actor.name} holds the Item now` : undefined;
-    },
-    // This machine's own claim, run out by this clock.
-    waits: (work, writer, at) => !!work.holder?.actor.bot && work.holder.actor.id === writer && work.holder.until !== undefined && Date.parse(work.holder.until) <= Date.parse(at),
-  },
+  // A session line ends a person's restart from before it (decision 140): owed, it counts as written. It goes once the Item went on
+  // without it (`wentOn`): the job then goes as out of date. While this machine's own claim has run out (a laptop asleep, say), the line
+  // waits, still owed: the tick's sync and renewal come after the flush, and the next flush writes it once the claim is won back, or
+  // drops it once another machine went on.
+  session: { seen: true, stale: wentOn, waits: (_line, work, writer, at) => ownClaimLapsed(work, writer, at) },
+  // A park's question (decision 162): owed, it counts as asked. Where a session line would go, it waits instead, so it is never written
+  // late; the job that asked it is out of date then (`outOfDate`), and once it is gone, or waits on another park, the line goes (`park`).
+  question: { seen: true, park: true, waits: (line, work, writer, at) => ownClaimLapsed(work, writer, at) || wentOn(line, work, writer, at) !== undefined },
 };
+
+/**
+ * Why the Item went on without a line owed since `line.seen` was counted (decision 159). Counts, not clocks: a person's restart that
+ * holds arrived after it was owed (the store has more restart lines than then), as that board could not have counted it; or another
+ * machine went on with the Item (more of its session or blocked lines, decision 155), or, at the flush, holds it now by a live claim.
+ */
+function wentOn(line: OwedLine, work: WorkItem, writer: string, at?: string): string | undefined {
+  if (!line.seen) return undefined;
+  if (restartedSince(work) && restartLines(work) > line.seen.restarts) return "a person started the Item again since, on a board that had not counted it";
+  if (othersLines(writer, work) > line.seen.others) return "another machine's Scope Soup went on with the Item since";
+  const held = work.holder;
+  if (at === undefined || !held?.actor.bot || held.actor.id === writer || held.until === undefined) return undefined;
+  return Date.parse(held.until) > Date.parse(at) ? `${held.actor.name} holds the Item now` : undefined;
+}
+
+/** This machine's own claim on the Item, run out by this clock. */
+const ownClaimLapsed = (work: WorkItem, writer: string, at: string): boolean => !!work.holder?.actor.bot && work.holder.actor.id === writer && work.holder.until !== undefined && Date.parse(work.holder.until) <= Date.parse(at);
+
+/** The outbox holds a line of `kind` for the Item that is not written yet. */
+export function owesUnwritten(store: Store, item: Ref, kind: string): boolean {
+  return (loadOutbox(store)[refKey(item)]?.lines ?? []).some((line) => line.kind === kind && !line.sent);
+}
 
 const plain = (ref: Ref): Ref => ({ host: ref.host, kind: ref.kind, id: ref.id });
 
@@ -253,12 +265,17 @@ export async function flushOutbox(ctx: Context): Promise<void> {
         continue;
       }
       if (line.sent) continue;
+      const job = ctx.jobs[refKey(item)];
+      if (KINDS[line.kind]?.park && !(job && parkedOf(job) && parkSet(job) === line.fields.set)) {
+        drop("orchestrator.line_dropped", `${item.id}'s owed ${line.kind} line is not written: no job here waits on the park that asked it any more.`);
+        continue;
+      }
       const why = now ? stale(line, now, writer, ctx.at) : undefined;
       if (why) {
         drop("orchestrator.line_dropped", `${item.id}'s owed ${line.kind} line is not written: ${why}.`);
         continue;
       }
-      if (now && KINDS[line.kind]?.waits?.(now, writer, ctx.at)) break;
+      if (now && KINDS[line.kind]?.waits?.(line, now, writer, ctx.at)) break;
       try {
         const written = `${item.id}'s ${line.kind} line, owed since ${line.since}, is written to its log`;
         if (await send(ctx, item, writer, line)) drop("orchestrator.line_written", `${written}.`);

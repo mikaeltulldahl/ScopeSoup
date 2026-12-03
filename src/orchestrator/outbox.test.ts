@@ -6,6 +6,8 @@ import { openStore } from "../store/store.ts";
 import type { Context } from "./context.ts";
 import { createLog } from "./context.ts";
 import { flushOutbox, loadOutbox, owedLines, withOutbox, writeLine } from "./outbox.ts";
+import type { Job } from "./jobs.ts";
+import { parkSet } from "./jobs.ts";
 import type { Actions } from "./ports.ts";
 import { readOnlyActions } from "./ports.ts";
 import { restartedSince } from "./recover.ts";
@@ -341,4 +343,38 @@ test("an owed session line goes once another machine went on with the Item, and 
   late.state.fails = undefined;
   await flushOutbox(late.ctx("2026-12-02T12:30:00.000Z"));
   assert.deepEqual(late.remote.map((each) => each.at), [T0]);
+});
+
+test("an owed question waits where a session line would go, never written late, and goes once no job here waits on its park (decision 162)", async () => {
+  const s = setup();
+  const parked: Job = { item: ref("1"), workspace: "w1", branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: T0, parks: 1, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Metres?", at: T0 } } };
+  const set = parkSet(parked);
+  const ctx = (at: string, jobs: Context["jobs"]): Context => ({ ...s.ctx(at), jobs });
+  s.state.fails = { kind: "question", error: new WriteLater("the remote did not answer") };
+  await writeLine(ctx(T0, { [KEY]: parked }), ref("1"), "question", { question: "Metres?", options: [], parked: "needs-decision", set }, "1 asks a person.");
+  // Owed, it is asked: the fold holds it open at its owed time.
+  const owedAt = loadOutbox(s.store)[KEY]!.lines[0]!.since;
+  const [read] = withOutbox([s.store.get<WorkItem>(ref("1"))!], loadOutbox(s.store));
+  assert.deepEqual(read?.openQuestions?.map((each) => [each.question, each.at, each.set]), [["Metres?", owedAt, set]]);
+  // Another machine went on with the Item: the line waits, still owed and asked here, while the job is out of date.
+  s.remote.push({ item: "1", at: T1, by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "session", fields: session("b1") });
+  s.sync("1");
+  s.state.fails = undefined;
+  await flushOutbox(ctx(T2, { [KEY]: parked }));
+  assert.deepEqual(s.remote.filter((each) => each.by.machine === "laptop-a"), []);
+  assert.deepEqual(s.owed(), ["question"]);
+  // The job here went: the line goes, not written.
+  await flushOutbox(ctx(T2, {}));
+  assert.deepEqual(s.owed(), []);
+  assert.deepEqual(s.remote.filter((each) => each.by.machine === "laptop-a"), []);
+  assert.match(s.reasons("orchestrator.line_dropped")[0] ?? "", /1's owed question line is not written: no job here waits on the park that asked it any more/);
+  // With the job still parked on it and nobody else on the Item, it is written at its owed time.
+  const w = setup();
+  w.state.fails = { kind: "question", error: new WriteLater("the remote did not answer") };
+  await writeLine({ ...w.ctx(T0), jobs: { [KEY]: parked } }, ref("1"), "question", { question: "Metres?", options: [], parked: "needs-decision", set }, "1 asks a person.");
+  const since = loadOutbox(w.store)[KEY]!.lines[0]!.since;
+  w.state.fails = undefined;
+  await flushOutbox({ ...w.ctx(T2), jobs: { [KEY]: parked } });
+  assert.deepEqual(w.remote.map((each) => [each.kind, each.at]), [["question", since]]);
+  assert.deepEqual(w.owed(), []);
 });
