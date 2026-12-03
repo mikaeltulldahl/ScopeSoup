@@ -73,7 +73,8 @@ function busy(input: MoveInput): { why: string; person?: string } | undefined {
   const { item, job, at } = input;
   const holder = item.holder;
   if (holder && holdStands(holder, at)) {
-    if (holder.actor.bot && !job && !input.elsewhere && !input.owesPush) return { why: `an agent on ${holder.actor.name} is on it` };
+    // Only this machine's own claim, kept for a push it owes, is no agent on it (#344).
+    if (holder.actor.bot && !job && !input.elsewhere && !(input.owesPush && holder.actor.id === input.claimant)) return { why: `an agent on ${holder.actor.name} is on it` };
     if (!holder.actor.bot) return { why: `held by ${holder.actor.name}`, person: holder.actor.name };
   }
   return undefined;

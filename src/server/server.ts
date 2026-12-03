@@ -857,7 +857,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       item: work, job, lane, level, mergeQueueOn: mergeQueueOn(store), at: now().getTime(),
       ...(live ? { liveRole: live.role } : {}), ...(plan?.pickNeeds ? { needs: plan.pickNeeds() } : {}), ...(elsewhere ? { elsewhere } : {}),
       ...(ownClaimant ? { claimant: ownClaimant } : {}),
-      ...(!job && readOwedPushes(store).some((each) => each.item === key) ? { owesPush: true as const } : {}),
+      ...(!job && readOwedPushes(store).some((each) => each.item === key && !each.letGo) ? { owesPush: true as const } : {}),
     };
   }
 

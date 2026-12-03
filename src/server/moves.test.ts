@@ -589,4 +589,13 @@ describe("a start over on the machine that keeps its claim only for a push it ow
     assert.equal(moveWhys(input({ item: theirs, job: undefined })).todo?.why, "an agent on scopesoup on laptop-b is on it");
     assert.equal(moveWhys(input({ item, job: undefined })).todo, undefined, "with nothing held and nothing here, there is nothing to drop");
   });
+
+  test("a push owed here does not let To do or Triage pass another machine's claim: both are refused, naming the holder", () => {
+    const theirs = { ...item, holder: { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until: "2099-01-01T00:00:00Z" } };
+    const whys = moveWhys(input({ item: theirs, job: undefined, owesPush: true, claimant: "scopesoup@laptop-a", level: 2 }));
+    assert.equal(whys.todo?.why, "an agent on scopesoup on laptop-b is on it");
+    assert.equal(whys.triage?.why, "an agent on scopesoup on laptop-b is on it");
+    const own = moveWhys(input({ item: { ...item, holder: { actor: { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true }, until: "2099-01-01T00:00:00Z" } }, job: undefined, owesPush: true, claimant: "scopesoup@laptop-a", level: 2 }));
+    assert.deepEqual([own.todo, own.triage], [{}, {}], "its own claim kept for the push");
+  });
 });

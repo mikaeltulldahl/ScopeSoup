@@ -145,7 +145,10 @@ function App() {
       {/* Work of jobs that went (closed, or another machine went on) that this machine could not push yet (#271): tried every 30 minutes. */}
       {(board?.owedPushes ?? []).map((owed) => (
         <p class="notice notice-bad" role="status" key={owed.branch}>
-          Work of {owed.id} on {owed.branch} could not be pushed: {owed.error} {owed.advice}. Scope Soup retries every 30 minutes. Until the push is through this machine keeps {owed.id} claimed (not while another machine asks a person about it). To start over, move it to To do: this machine then lets the Item go, and its unpushed work is pushed into the branch when it can be. Or close it.
+          Work of {owed.id} on {owed.branch} could not be pushed: {owed.error} {owed.advice}. Scope Soup retries every 30 minutes.{" "}
+          {owed.letGo
+            ? `${owed.id} was let go for a start over; its unpushed work is pushed into the branch when it can be.`
+            : `Until the push is through this machine keeps ${owed.id} claimed (not while another machine asks a person about it). To start over, move it to To do: this machine then lets the Item go, and its unpushed work is pushed into the branch when it can be. Or close it.`}
         </p>
       ))}
       {board?.unshared && <UnsharedNotice notice={board.unshared} />}

@@ -90,7 +90,8 @@ export interface Snapshot {
   /** The merge queue's health. Absent when no queue has run. */
   queue?: QueueHealth;
   /** Work of jobs that went that this machine could not push yet (#271), not while a job here owns the branch: a notice each. Absent when none. */
-  owedPushes?: { id: string; branch: string; error: string; since: string }[];
+  /** `letGo`: a person's start over let go of the claim kept for it (#344). */
+  owedPushes?: { id: string; branch: string; error: string; since: string; letGo?: true }[];
   /** Rewrites of open Items' descriptions that another Item's triage gave with no question, for a person (decision 110). Absent when none. */
   proposedRewrites?: ProposedRewriteView[];
 }

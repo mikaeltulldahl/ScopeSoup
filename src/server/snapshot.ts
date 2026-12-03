@@ -44,7 +44,7 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
     ...(() => {
       // Not while a job here owns the branch: that job pushes it, and the entry waits.
       const jobs = loadJobs(store);
-      const owed = readOwedPushes(store).filter((each) => !jobs[each.item]).map(({ item, branch, error, since }) => ({ id: item.split(":").pop() ?? item, branch, error, since }));
+      const owed = readOwedPushes(store).filter((each) => !jobs[each.item]).map(({ item, branch, error, since, letGo }) => ({ id: item.split(":").pop() ?? item, branch, error, since, ...(letGo ? { letGo } : {}) }));
       return owed.length > 0 ? { owedPushes: owed } : {};
     })(),
     ...(queue ? { queue } : {}),

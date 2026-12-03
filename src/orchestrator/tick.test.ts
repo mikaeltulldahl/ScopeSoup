@@ -7177,6 +7177,10 @@ test("the board shows an owed push as a notice, not while a job here owns its br
   assert.equal(loadSnapshot(store, at).owedPushes, undefined, "the job here pushes it");
   saveJobs(store, {});
   assert.deepEqual(loadSnapshot(store, at).owedPushes, [{ id: "1", branch: "scopesoup/1", error: "the remote did not answer", since: at }]);
+  // A start over let its claim go (#344): the notice says so.
+  letGoOwedClaim(store, refKey(ref("1")), "Robin", at);
+  assert.equal(loadSnapshot(store, at).owedPushes?.[0]?.letGo, true);
+  assert.equal(buildBoard(loadSnapshot(store, at), new Date(T0)).owedPushes?.[0]?.letGo, true);
 });
 
 // --- work on another machine (#344) ---
