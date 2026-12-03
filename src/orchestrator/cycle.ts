@@ -1803,13 +1803,14 @@ async function writeBlocksLinks(ctx: Context, subject: Ref, links: readonly Item
 
 /**
  * The Item is blocked (its blockers written): the claim and the worktree go, the job closes, and it waits in Blocked. Work only here (a
- * person's Triage pick over work begun earlier) is pushed first, or its push owed (#284).
+ * person's Triage pick over work begun earlier) is pushed first, or its push owed (#284), which keeps the claim until it is through (#344).
  */
 async function waitBlocked(ctx: Context, job: Job, blockers: readonly Ref[], said: string): Promise<void> {
   const { actions, runner } = ctx.deps;
   const key = refKey(job.item);
-  await pushBeforeGoing(ctx, job, `${job.item.id} is blocked by ${blockers.map((each) => each.id).join(", ")}`);
-  if (actions.claims) await ctx.act("release the claim", key, () => actions.release(job.item, `blocked by ${blockers.map((each) => each.id).join(", ")}`));
+  const failed = await pushBeforeGoing(ctx, job, `${job.item.id} is blocked by ${blockers.map((each) => each.id).join(", ")}`);
+  // A push it owes keeps the claim until it goes through (#344, `releaseClaimsHeldForNothing`).
+  if (actions.claims && !failed) await ctx.act("release the claim", key, () => actions.release(job.item, `blocked by ${blockers.map((each) => each.id).join(", ")}`));
   await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
   delete ctx.jobs[key];
   ctx.commit("orchestrator.blocked", said, key, { blockedBy: blockers.map(refKey) });
@@ -2149,6 +2150,44 @@ export async function keptBranch(ctx: Context, job: Job, item: WorkItem | null):
     return `its commits over ${ctx.config.mainBranch} could not be counted (${errorText(error)})`;
   }
   return ahead > 0 ? `it has ${plural(ahead, "commit")} ahead of ${ctx.config.mainBranch}` : null;
+}
+
+/**
+ * Whether the job's work is where this machine can go on with it (#344), where claims are shared: the revision its log names (`head`) on
+ * its branch here, and for a hand-over (`local`) at least the branch here, which it reads. Not here, the remote's branch is fetched and
+ * the branch here made from it or moved up to it (`runner.fetchWork`). Found nowhere, the work is on another machine and not pushed yet:
+ * the job waits, says so once (`Job.elsewhere`, which the board shows) and asks nobody. It goes on once the work is on the remote, or a
+ * person moves the Item to To do to start over (the job goes, and the Item starts again at triage).
+ */
+export async function workHere(ctx: Context, job: Job, local: boolean): Promise<string | null> {
+  const { runner, actions } = ctx.deps;
+  if (!actions.claims || !runner.fetchWork || (job.head === undefined && !local)) return null;
+  const key = refKey(job.item);
+  let found: "here" | "remote" | "missing";
+  try {
+    found = await runner.fetchWork(job.branch, job.head);
+  } catch (error) {
+    ctx.say("orchestrator.remote_wait", `${job.item.id} waits: ${errorText(error)}.`, key);
+    return errorText(error);
+  }
+  const what = job.head ? `its work (revision ${job.head.slice(0, 7)} on ${job.branch})` : `its branch ${job.branch}`;
+  if (found === "here" || (found === "remote" && !local)) {
+    if (job.elsewhere) {
+      delete job.elsewhere;
+      ctx.commit("orchestrator.work_arrived", `${capital(what)} is on ${ctx.config.remote} now: ${job.item.id} goes on.`, key);
+    }
+    return null;
+  }
+  if (found === "remote") {
+    const why = `${what} is on ${ctx.config.remote}, but ${job.branch} here could not be moved up to it (it is checked out, or has other commits)`;
+    ctx.say("orchestrator.remote_wait", `${job.item.id} waits: ${why}.`, key);
+    return why;
+  }
+  if (!job.elsewhere) {
+    job.elsewhere = { ...(job.head ? { head: job.head } : {}), since: ctx.at };
+    ctx.commit("orchestrator.work_elsewhere", `${job.item.id} waits: ${what} is on another machine and not pushed yet, and nobody is asked. It goes on once that revision is on ${ctx.config.remote}, or a person moves it to To do to start over.`, key);
+  }
+  return `${what} is on another machine and not pushed yet`;
 }
 
 /** A person said "try again" after a failed hand-over: repeat it without a session, if the branch is still there. */

@@ -222,6 +222,27 @@ describe("M13: an Accept never writes over a description changed since the rewri
   });
 });
 
+describe("M15: work on another machine is waited for (#344)", () => {
+  const commits: Record<string, string[]> = { main: [], a1: ["main"], b1: ["main"], a2: ["a1"] };
+  const contains = (ancestor: string, descendant: string): boolean => ancestor === descendant || (commits[descendant] ?? []).some((parent) => contains(ancestor, parent));
+  const implement = (step: number) => ({ step, request: { role: "implement" as const, subject: ref, attempt: 1, workspace: "w", branch: "scopesoup/A-1", vars: {} } });
+  const m = (head: string | undefined): MachineObs => machine("laptop-b", { started: [implement(5)], contains, main: "main", branches: new Map(head ? [["scopesoup/A-1", head]] : []) });
+  const revision = line(1, "laptop-a", "revision", { sha: "a1", branch: "scopesoup/A-1" });
+  const restart = JSON.stringify({ at: iso(2), by: { who: "robin", machine: "laptop-b", agent: false }, kind: "edited", restart: "todo", after: 1 });
+
+  it("fires when a session starts on a branch without the revision the log names", () => {
+    assert.match(firesOf("M15", obs([m("b1")], [revision])) ?? "", /laptop-b at step 5 starts on scopesoup\/A-1 at b1, which does not hold a1, the revision the Item's log names/);
+    assert.match(firesOf("M15", obs([m(undefined)], [revision])) ?? "", /at nothing/);
+  });
+
+  it("holds when the branch or main has it, or a person's restart came after it", () => {
+    assert.equal(firesOf("M15", obs([m("a2")], [revision])), null);
+    assert.equal(firesOf("M15", obs([m("b1")], [restart])), null, "no revision named");
+    assert.equal(firesOf("M15", obs([m("b1")], [revision, restart])), null);
+    assert.equal(firesOf("M15", obs([machine("laptop-b", { started: [implement(5)], contains: () => true, main: "main" })], [revision])), null);
+  });
+});
+
 describe("M14: every machine reads the same blockers (#298)", () => {
   const md = "---\nid: A-1\ntitle: Item 1\nstate: todo\n---\n\nText.\n";
   const at = (machines: MachineObs[], log: string[], final = false): MultiObs => ({ ...obs(machines, [], 3), final, remote: new Map([["A-1", { itemMd: md, log: log.map((each) => `${each}\n`).join("") }]]) });

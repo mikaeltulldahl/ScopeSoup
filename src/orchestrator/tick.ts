@@ -26,7 +26,7 @@ import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
 import { flushOutbox, loadOutbox, withOutbox } from "./outbox.ts";
-import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, writeAboutOthers } from "./cycle.ts";
+import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
 import type { Store } from "../store/store.ts";
@@ -226,6 +226,7 @@ async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkIte
   const { actions, store } = ctx.deps;
   if (!actions.claims || !actions.claimant) return;
   const live = new Set(store.list<Session>("session").filter((each) => !OVER.includes(each.status) && !each.finishedAt).map((each) => refKey(each.subject)));
+  const owed = new Set(readOwedPushes(store).map((each) => each.item));
   for (const listed of items) {
     // Read again: a job closed earlier in this tick released its claim already.
     const item = store.get<WorkItem>(listed.ref) ?? listed;
@@ -238,6 +239,11 @@ async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkIte
     // A wait whose answer is in the log already goes on at the next tick, here: it keeps the claim (the answer came while its questions
     // or its work could not be pushed yet, #271).
     const holds = !!job && phaseOf(job).at !== "merged" && (!waitsForAnswer(job) || answeredInLog(job, item));
+    // Work of the Item that this machine owes a push of keeps the claim while the Item is open (#344): no other machine starts it without
+    // that work meanwhile. It goes once the push went through (or nothing is only here any more), or a person closed the Item. Not when
+    // another machine went on with the Item already and asks a person about it now: the claim would keep that machine from going on.
+    const owes = item.state !== "done" && item.state !== "abandoned" && owed.has(key) && !othersAsk(ctx, item);
+    if (owes) continue;
     if (!holder || holder.actor.id !== actions.claimant || holds || live.has(key)) continue;
     // A wait names its park (`parkSet`): the meta log's fold drops a line identical to an earlier one, so the release after a second
     // park in the same second as the first must not be the first park's line again.
@@ -580,6 +586,19 @@ async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Prom
       if (!renewed.won) await lost(job, item, key, renewed.why);
     } catch (error) {
       ctx.say("orchestrator.claim_lost", `The claim on ${item.ref.id} could not be renewed: ${errorText(error)}.`, key, thrownData(error));
+    }
+  }
+  // A push this machine owes keeps the claim on its open Item (#344), with no job here: renewed as a job's is, and lost only said.
+  for (const each of readOwedPushes(store)) {
+    const item = itemByKey.get(each.item);
+    if (ctx.jobs[each.item] || !item || item.state === "done" || item.state === "abandoned" || othersAsk(ctx, item)) continue;
+    const holder = item.holder;
+    if (!holder || holder.actor.id !== actions.claimant || !holder.until || Date.parse(holder.until) - Date.parse(ctx.at) >= period / 2) continue;
+    try {
+      const renewed = await actions.claim(item.ref, new Date(Date.parse(ctx.at) + period).toISOString(), ctx.at);
+      if (!renewed.won) ctx.say("orchestrator.claim_lost", `The claim on ${item.ref.id}, kept while its push is owed, was lost: ${renewed.why}.`, each.item);
+    } catch (error) {
+      ctx.say("orchestrator.claim_lost", `The claim on ${item.ref.id}, kept while its push is owed, could not be renewed: ${errorText(error)}.`, each.item, thrownData(error));
     }
   }
   return freed;
@@ -991,6 +1010,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     }
     // Below level 2 nothing is built, so nothing is handed over either: the hand-over waits for the level to come back.
     if (phaseOf(job).at === "hand-over" && merging && config.level >= 2 && item && item.state !== "done" && item.state !== "abandoned") {
+      // Its branch is read here: one only on the remote is fetched first; one nowhere waits, and nobody is asked (#344).
+      if ((await workHere(ctx, job, true)) !== null) continue;
       // The item holds no clone: it was parked for a person and the clone was freed (a failed hand-over a person retries), or the record was rebuilt from
       // the log and says nothing. A clone is taken again before the hand-over, so the branch can be read; with none free the hand-over waits.
       // Rebuilt from the log with no record of the item's clone: the clone that holds its newest revision is found first.
@@ -1291,6 +1312,12 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       // A step that follows within a moment keeps its slot, so work under way is finished before new work starts.
       if (Date.parse(notBefore) - Date.parse(at) <= KEEP_SLOT_MS) reserved++;
       if (!report.wakeAt || notBefore < report.wakeAt) report.wakeAt = notBefore;
+      continue;
+    }
+    // The revision its log names must be here or on the remote: work on another machine, not pushed yet, waits for it (#344).
+    const away = await workHere(ctx, job, false);
+    if (away !== null) {
+      reasons.push(`${item.ref.id} waits: ${away}`);
       continue;
     }
     waiting.push({ item, job });

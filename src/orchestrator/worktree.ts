@@ -93,6 +93,23 @@ export async function remoteBranch(git: Git, repoPath: string, remote: string, b
   return `refs/remotes/${remote}/${branch}`;
 }
 
+/**
+ * Where an Item's work is (#344): `here` when the local branch is there and holds `head` (when given). Otherwise the remote's branch is
+ * fetched (`remoteBranch`), and when it holds the work the local branch is made from it, or moved up to it when it is behind (`git branch
+ * -f` refuses a branch checked out in a worktree): `here` then, or `remote` when it could not be moved. `missing` when the remote does not
+ * have it either. Throws `RemoteUnread` when the remote cannot be read.
+ */
+export async function fetchWork(git: Git, repoPath: string, remote: string, branch: string, head?: string): Promise<"here" | "remote" | "missing"> {
+  const holds = async (ref: string): Promise<boolean> => head === undefined || (await isAncestor(git, repoPath, head, ref)) === true;
+  const local = (await git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`], repoPath)).code === 0;
+  if (local && (await holds(`refs/heads/${branch}`))) return "here";
+  const fetched = await remoteBranch(git, repoPath, remote, branch);
+  if (fetched === null || !(await holds(fetched))) return "missing";
+  if (!local) return (await git(["branch", branch, fetched], repoPath)).code === 0 ? "here" : "remote";
+  if ((await isAncestor(git, repoPath, `refs/heads/${branch}`, fetched)) !== true) return "remote";
+  return (await git(["branch", "-f", branch, fetched], repoPath)).code === 0 ? "here" : "remote";
+}
+
 /** Operations a person may have paused in the repository; the file or folder each leaves under the git directory. */
 const OPERATIONS: [file: string, what: string][] = [
   ["rebase-merge", "a rebase"], ["rebase-apply", "a rebase or a mailbox apply"], ["MERGE_HEAD", "a merge"],

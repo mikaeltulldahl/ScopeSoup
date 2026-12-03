@@ -9,7 +9,7 @@ import { after, test } from "node:test";
 import { execFileSyncRetrying } from "../hosts/spawnRetry.ts";
 import { isolateGitConfig } from "./fixtures/git-env.ts";
 import { realGit } from "./process.ts";
-import { COMMIT_FILE_MAX, catchUpBranch, catchUpDetached, commitAll, deleteRemoteBranch, hasUncommitted, localBranches, pushBranch, pushedBranches, RemoteUnread, remoteBranch, startOf } from "./worktree.ts";
+import { COMMIT_FILE_MAX, catchUpBranch, catchUpDetached, commitAll, deleteRemoteBranch, fetchWork, hasUncommitted, localBranches, pushBranch, pushedBranches, RemoteUnread, remoteBranch, startOf } from "./worktree.ts";
 
 const restoreGitConfig = isolateGitConfig();
 const dirs: string[] = [];
@@ -195,4 +195,35 @@ test("what a crash leaves does not stick: a scratch worktree is cleared first, a
   await pushBranch(realGit, a, "origin", branch);
   await assert.rejects(deleteRemoteBranch(realGit, b, "origin", branch, true, checked), /--delete scopesoup\/7 failed/);
   assert.notEqual(git(remote, "branch", "--list", branch), "");
+});
+
+test("work found where it is: here, fetched from the remote into a new or a behind branch, or missing; never over a checkout (#344)", async () => {
+  const { a, b } = machines();
+  const branch = "scopesoup/9";
+  git(a, "checkout", "-q", "-b", branch);
+  writeFileSync(join(a, "one.txt"), "one\n");
+  const first = await commitAll(realGit, a, branch, "one");
+  assert.ok(first);
+  // Not pushed yet: b has it nowhere, a has it here.
+  assert.equal(await fetchWork(realGit, b, "origin", branch, first), "missing");
+  assert.equal(await fetchWork(realGit, a, "origin", branch, first), "here");
+  await pushBranch(realGit, a, "origin", branch);
+  // Pushed: b makes its branch from the remote's.
+  assert.equal(await fetchWork(realGit, b, "origin", branch, first), "here");
+  assert.equal(git(b, "rev-parse", `refs/heads/${branch}`), first);
+  // a goes on and pushes; b's branch is behind and not checked out: moved up to it.
+  writeFileSync(join(a, "two.txt"), "two\n");
+  const second = await commitAll(realGit, a, branch, "two");
+  await pushBranch(realGit, a, "origin", branch);
+  assert.equal(await fetchWork(realGit, b, "origin", branch, second!), "here");
+  assert.equal(git(b, "rev-parse", `refs/heads/${branch}`), second);
+  // Checked out on b: the remote has the work, but b's branch is not moved under its checkout.
+  git(b, "checkout", "-q", branch);
+  writeFileSync(join(a, "three.txt"), "three\n");
+  const third = await commitAll(realGit, a, branch, "three");
+  await pushBranch(realGit, a, "origin", branch);
+  assert.equal(await fetchWork(realGit, b, "origin", branch, third!), "remote");
+  assert.equal(git(b, "rev-parse", `refs/heads/${branch}`), second);
+  // No revision named: the branch is enough.
+  assert.equal(await fetchWork(realGit, b, "origin", "scopesoup/10"), "missing");
 });

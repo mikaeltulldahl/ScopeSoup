@@ -561,6 +561,30 @@ export const MULTI_RULES: MultiRule[] = [
       return null;
     },
   },
+  {
+    id: "M15",
+    why: "Work on another machine is waited for, not started over by accident (#344): an implement or review session starts on a branch that holds the newest revision the Item's log names (on the meta remote, as of that step), unless main holds it, or a person's restart (To do, Triage, Start over) was written after it.",
+    check(o, memo) {
+      const done = (memo.started ??= {}) as Record<string, number>;
+      for (const m of o.machines) {
+        const from = done[m.name] ?? 0;
+        done[m.name] = m.started.length;
+        for (const s of m.started.slice(from)) {
+          if (s.request.role === "triage" || wrapUp(s.request)) continue;
+          let named: string | undefined;
+          for (const entry of parseLog(o.remote.get(s.request.subject.id)?.log ?? "").entries) {
+            if (entry.kind === "revision" && typeof entry.data.sha === "string") named = entry.data.sha;
+            else if (entry.kind === "edited" && !entry.by.agent && (entry.data.restart === "todo" || entry.data.restart === "triage")) named = undefined;
+          }
+          if (!named || m.contains(named, m.main) === true) continue;
+          const head = m.branches.get(s.request.branch);
+          if (head !== undefined && m.contains(named, head) === true) continue;
+          return `${s.request.subject.id}: the ${s.request.role} session on ${m.name} at step ${s.step} starts on ${s.request.branch} at ${head?.slice(-7) ?? "nothing"}, which does not hold ${named.slice(-7)}, the revision the Item's log names`;
+        }
+      }
+      return null;
+    },
+  },
 ];
 
 /**

@@ -109,6 +109,8 @@ export interface JobStage {
   picked?: true;
   /** Its work could not be pushed for a while (#271): since when, and the last error. A person's turn on the board until it goes through. */
   push?: { since: string; error: string };
+  /** Its work is on another machine and not pushed yet, as the tick last looked (#344): the revision, when one is named, and since when. */
+  elsewhere?: { head?: string; since: string };
   /** How many times the job parked: a question line of a lower park number is one it settled already (`earlierPark`). */
   parks?: number;
 }
