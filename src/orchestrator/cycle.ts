@@ -2502,8 +2502,9 @@ export async function writeAboutOthers(ctx: Context): Promise<void> {
     // A job parked before gave back its workspace then; one between steps holds it still.
     const holds = existing !== undefined && !parkedOf(existing);
     const job: Job = existing ?? { item: item.ref, workspace: workspaceKey(item.ref), branch: workBranch(item.ref), failures: 0, fixRounds: 0, startedAt: ctx.at, othersAsked: true, epoch: othersLines(actions.claimant, item), at: atStep("triage") };
-    // Read with the lines owed here, before the job leaves where it is.
-    const round = nextRewriteRound(job, withOutbox([item], loadOutbox(store), ctx.jobs)[0]!);
+    // Read as the claim left the store (another machine's rewrite that came with it counts) with the lines owed here, before the job
+    // leaves where it is.
+    const round = nextRewriteRound(job, withOutbox([store.get<WorkItem>(item.ref) ?? item], loadOutbox(store), ctx.jobs)[0]!);
     // Work paused on it keeps its branch, its implementor's session and the findings it is to be told; what it was about to do
     // next waits until the triage has run again with the answers.
     toTriage(job);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createGitHubHost } from "./adapter.ts";
-import { answerBody, answersBody, applyThread, claimBody, liveClaims, readMarker, readReplies, readReply, readThread, withMarker, writeMarker } from "./conventions.ts";
+import { answerBody, answersBody, applyThread, claimBody, hostRecordOf, liveClaims, readMarker, readReplies, readReply, readThread, rewriteBody, withMarker, writeMarker } from "./conventions.ts";
 import { FAKE_API, fakeGitHub } from "./fakeFetch.ts";
 import { R, REPO, issue } from "./fixtures.ts";
 import type { RestComment } from "./rest.ts";
@@ -238,4 +238,11 @@ test("the question whether to delete a closed Item's branch asks nothing once th
   assert.deepEqual(asked.openQuestions?.map((each) => each.id), ["5"]);
   const later = applyThread({ ...item, state: "abandoned" as const, hostState: "closed:not_planned", closedAt: "2026-11-27T09:30:00Z" }, { ...thread, openQuestions: [branch] }, () => false, at);
   assert.equal(later.openQuestions, undefined);
+});
+
+test("the rounds so far are the highest rewrite round, so a deleted earlier rewrite comment does not lower the next one (#337 step 5)", () => {
+  // Rounds 1 and 2 were posted; a person deleted round 1's comment.
+  const thread = readThread(SUBJECT, [comment(rewriteBody(2, "Show the tides in metres.", "a".repeat(64)), { id: 802 })], SELF);
+  assert.equal(thread.rewrites.length, 1);
+  assert.equal(hostRecordOf(thread, () => true).rewriteRounds, 2);
 });
