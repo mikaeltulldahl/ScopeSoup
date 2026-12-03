@@ -1155,6 +1155,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
 
   // A session a lost claim stopped, and that is over, no longer takes a slot (the count above was made before the renewal).
   running -= await renewClaims(ctx, itemByKey);
+  // Lines a job owes are written under a claim written since they were owed (decision 162): one the renewal just wrote lets them go now.
+  if (Object.values(ctx.jobs).some((job) => owedJobLine(store, job.item) !== undefined)) await flushOutbox(ctx);
   // A renewal reads the Item from the host: one it found moved to Backlog on another machine is given up in this tick, as step 1b gives
   // up one the tick read so at its start (#243), so the next tick does not do it with nothing new read. So is one another machine went
   // on with while this machine's claim had run out (#282: it claimed, asked a person and let go, and the renewal won the claim back):

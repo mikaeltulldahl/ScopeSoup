@@ -3689,16 +3689,16 @@ describe("a park's question lines in the outbox (#337 step 3)", () => {
       delete w.logFails;
       w.clock.ms += claim === "run out" ? 3 * 60 * 60_000 : 60_000;
       if (claim === "gone") w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, holder: undefined }, "sync", new Date(w.clock.ms).toISOString());
+      let before = -1;
       w.onClaim = () => {
+        before = asked(w).length;
         if (closed) w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, state: "abandoned" }, "sync", new Date(w.clock.ms).toISOString());
         else hold(w.clock.ms);
         w.onClaim = undefined;
       };
       await w.run();
-      assert.deepEqual(asked(w), [], `${label}: nothing is written before the claim`);
-      assert.equal(w.calls.filter((call) => call.startsWith("claim 1")).length >= 2, true, `${label}: the claim is written again`);
-      w.clock.ms += 1000;
-      await w.run();
+      assert.equal(before, 0, `${label}: the claim is written again, before anything is asked`);
+      // In the same tick: the line goes, or is written under the claim (so a quiet tick after it writes nothing).
       if (closed) {
         assert.deepEqual(asked(w), [], `${label}: the question is never asked`);
         assert.deepEqual(owedQuestions(w), [], label);
