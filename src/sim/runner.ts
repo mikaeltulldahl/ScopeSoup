@@ -116,14 +116,14 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
       const sessions = [...live.values()].map((each) => ({ item: refKey(each.session.subject), branch: each.request.branch }));
       await sweepLeftovers({ store, git: git.refGit(), at: now(), live: [...work, ...sessions] });
     },
-    async deleteBranch(branch) {
+    async deleteBranch(branch, only) {
       if (branch === "main" || !branch.startsWith("scopesoup/")) {
         runner.refusedDeletes.push(branch);
         throw new Error(`refused to delete ${branch}`);
       }
       for (const [workspace, tree] of git.worktrees) if (tree.branch === branch) git.removeWorktree(workspace);
       git.deleteBranch(branch);
-      git.deleteRemoteBranch(branch);
+      if (!only?.localOnly) git.deleteRemoteBranch(branch);
     },
     async commitWork(workspace, _branch, message) {
       if (ctx.failWrites?.()) throw new WriteLater("the remote did not answer");

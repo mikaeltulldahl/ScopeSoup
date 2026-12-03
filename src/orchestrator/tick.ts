@@ -1126,7 +1126,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       ctx.commit(finished ? "orchestrator.finished" : "orchestrator.job_closed", why, key);
       const { actions } = ctx.deps;
       if (actions.claims && actions.claimant && item?.holder?.actor.id === actions.claimant) await ctx.act("release the claim", key, () => actions.release(job.item, why));
-      if (!kept && !judged.deleted) await ctx.act("delete the branch", key, () => runner.deleteBranch(job.branch));
+      if (!kept && !judged.deleted) await ctx.act("delete the branch", key, () => runner.deleteBranch(job.branch, "localOnly" in judged && judged.localOnly ? { localOnly: true } : undefined));
       await sweep(ctx, key);
       continue;
     }

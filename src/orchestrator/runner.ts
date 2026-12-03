@@ -676,7 +676,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       await sweepLeftovers({ store, git: gitRefs(git, config.repoPath, config.remote, config.mainBranch), at: iso(now()), live: [...work, ...sessions] });
     },
 
-    async deleteBranch(branch) {
+    async deleteBranch(branch, only) {
       const config = deps.config();
       if (branch === config.mainBranch || !branch.startsWith(BRANCH_PREFIX) || branch.length === BRANCH_PREFIX.length) {
         throw new Error(`Refusing to delete ${branch}: only item branches (${BRANCH_PREFIX}...) are deleted, never the main branch.`);
@@ -686,7 +686,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       if (config.workspaces.kind === "pool") await deleteBranchInPool(poolDeps(config), branch);
       else await deleteBranch(git, config.repoPath, branch);
       // The work branch pushed while the Item waited for a person (#271) goes with it.
-      if (repo !== null) await deleteRemoteBranch(git, repo, config.remote, branch, deps.sharedWork?.() === true);
+      if (repo !== null && !only?.localOnly) await deleteRemoteBranch(git, repo, config.remote, branch, deps.sharedWork?.() === true);
     },
 
     async commitWork(workspace, branch, message) {

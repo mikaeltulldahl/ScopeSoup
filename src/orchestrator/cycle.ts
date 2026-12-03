@@ -1444,7 +1444,7 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     const kept = judged.kept;
     ctx.commit("orchestrator.result_dropped", `${job.item.id} ${now ? `was ${now.duplicateOf ? `closed as a duplicate of ${now.duplicateOf.id}` : now.state}` : "left the store"} while its triage ran: the triage's result is dropped, nothing of it is written on ${job.item.id} or on other Items, and its job is closed.${kept ? ` Its branch ${job.branch} is kept: ${kept}.` : ""}`, key, { step: stepAt(job) });
     await ctx.act("remove the worktree", key, () => ctx.deps.runner.releaseWorkspace(job.workspace));
-    if (!kept && !judged.deleted) await ctx.act("delete the branch", key, () => ctx.deps.runner.deleteBranch(job.branch));
+    if (!kept && !judged.deleted) await ctx.act("delete the branch", key, () => ctx.deps.runner.deleteBranch(job.branch, "localOnly" in judged && judged.localOnly ? { localOnly: true } : undefined));
     return;
   }
 
@@ -2172,9 +2172,9 @@ export async function keptBranch(ctx: Context, job: Job): Promise<string | null>
  * 162). The Item's log says what a person answered about it (`branchAnswer`): Delete lets it go, Keep keeps it, and a question not
  * answered yet keeps it. Not asked yet, it goes when it has no commits that main does not, here or pushed (judged as the closed-branch
  * sweep judges, `runner.clearBranches`; by the commits here when the remote cannot be read), and is asked about otherwise (`askAboutBranch`).
- * `deleted`: the judgement deleted it already.
+ * `deleted`: the judgement deleted it already. `localOnly`: only the branch here goes, as its pushed head was not judged.
  */
-export async function closedBranch(ctx: Context, item: WorkItem, branch: string): Promise<{ kept: string | null; deleted?: true }> {
+export async function closedBranch(ctx: Context, item: WorkItem, branch: string): Promise<{ kept: string | null; deleted?: true; localOnly?: true }> {
   const said = branchAnswer(item, branch);
   if (said === "delete") return { kept: null };
   if (said === "keep") return { kept: "a person said to keep it" };
@@ -2198,16 +2198,16 @@ export async function closedBranch(ctx: Context, item: WorkItem, branch: string)
     } else if (!judged.unread) return { kept: null, deleted: true };
     else unread = true;
   }
-  // The remote could not be read (or nothing pushes): the commits here decide. None lets the branch go here; its pushed copy is deleted
-  // only where it can be read then, and is judged by a later look at closed branches otherwise.
+  // The remote could not be read (or nothing pushes): the commits here decide. None lets the branch go here only; its pushed copy, never
+  // judged, is left to a later look at closed branches, which judges it.
   if (unread) {
-    if (!runner.commitsAhead) return { kept: null };
+    if (!runner.commitsAhead) return { kept: null, localOnly: true };
     try {
       commits = await runner.commitsAhead(branch);
     } catch (error) {
       return { kept: `its commits over ${ctx.config.mainBranch} could not be counted (${errorText(error)})` };
     }
-    if (commits === 0) return { kept: null };
+    if (commits === 0) return { kept: null, localOnly: true };
   }
   if (commits === undefined) return { kept: notOnMain };
   await askAboutBranch(ctx, item, branch, commits);

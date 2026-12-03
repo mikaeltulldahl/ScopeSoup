@@ -59,6 +59,9 @@ test("branch question: on an issue host only what came after the Item's latest c
   assert.equal(branchAnswer({ closedAt: T(5), openQuestions: [open] }, "scopesoup/7"), null);
   assert.equal(openBranchQuestion({ closedAt: T(5), openQuestions: [open] }), undefined);
   assert.equal(branchAnswer({ closedAt: T(5), openQuestions: [{ ...open, at: T(6) }] }, "scopesoup/7"), "asked");
+  // An answer after the latest close to a question left from an earlier close: it was about that close.
+  assert.equal(branchAnswer({ closedAt: T(5), answers: [{ ...deleted, askedAt: T(1), at: T(6) }] }, "scopesoup/7"), null);
+  assert.equal(branchAnswer({ closedAt: T(5), answers: [{ ...deleted, askedAt: T(6), at: T(7) }] }, "scopesoup/7"), "delete");
   // Not known when it was closed: a Delete is not trusted, and keeps the branch.
   assert.equal(branchAnswer({ answers: [deleted] }, "scopesoup/7"), "keep");
 });

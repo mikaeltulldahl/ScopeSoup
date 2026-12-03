@@ -797,6 +797,23 @@ test("closed Items' branches: a branch a person said to delete goes even with wo
   assert.notEqual(g(repo, "branch", "--list", "scopesoup/8"), "");
 });
 
+// A branch whose pushed head was never judged (the remote could not be read then) goes here only, even when the remote answers by the time
+// of the delete: the pushed copy is left for the closed-branch sweep, which judges it (#342).
+test("deleting an Item branch here only leaves the remote's branch alone (#342)", async () => {
+  const w = world("success");
+  const repo = join(w.dir, "repo");
+  const g = (cwd: string, ...args: string[]) => execFileSyncRetrying("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", ...args], { cwd, stdio: "pipe", encoding: "utf8" }).toString().trim();
+  const remote = join(w.dir, "remote.git");
+  g(w.dir, "clone", "-q", "--bare", repo, remote);
+  g(repo, "remote", "add", "origin", remote);
+  g(repo, "fetch", "-q", "origin");
+  g(repo, "branch", "scopesoup/7", "main");
+  g(repo, "push", "-q", "origin", "scopesoup/7");
+  await w.runner.deleteBranch("scopesoup/7", { localOnly: true });
+  assert.equal(g(repo, "branch", "--list", "scopesoup/7"), "");
+  assert.notEqual(g(remote, "branch", "--list", "scopesoup/7"), "");
+});
+
 test("in a pool, work only in a clone that no holding names (the store was lost) is still found (#271)", async () => {
   const dir = mkdtempSync(join(tmpdir(), "scopesoup-pool-"));
   dirs.push(dir);

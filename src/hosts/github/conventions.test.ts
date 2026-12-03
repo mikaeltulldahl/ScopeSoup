@@ -112,8 +112,8 @@ test("answers: a marker from a collaborator, An: by number, a bare A: for the ne
   ], SELF);
   assert.deepEqual(thread.openQuestions.map((each) => each.question), ["Second?"]);
   assert.deepEqual(thread.answers, [
-    { subject: SUBJECT, answer: "SQLite", by: "robin", at: "2026-11-10T08:00:00Z", to: "1", question: "First?", options: ["SQLite: one file", "JSON files"], textHash: "abc" },
-    { subject: SUBJECT, answer: "the newest", by: "kim", at: "2026-11-10T08:00:00Z", to: "3", question: "Third?", options: ["SQLite: one file", "JSON files"] },
+    { subject: SUBJECT, answer: "SQLite", by: "robin", at: "2026-11-10T08:00:00Z", to: "1", question: "First?", askedAt: "2026-11-10T08:00:00Z", options: ["SQLite: one file", "JSON files"], textHash: "abc" },
+    { subject: SUBJECT, answer: "the newest", by: "kim", at: "2026-11-10T08:00:00Z", to: "3", question: "Third?", askedAt: "2026-11-10T08:00:00Z", options: ["SQLite: one file", "JSON files"] },
   ]);
 });
 

@@ -222,8 +222,8 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
     async releaseWorkspace(workspace) {
       runner.released.push(workspace);
     },
-    async deleteBranch(branch) {
-      runner.deleted.push(branch);
+    async deleteBranch(branch, only) {
+      runner.deleted.push(only?.localOnly ? `${branch} (here only)` : branch);
     },
     async changedPaths() {
       return runner.paths;
@@ -3984,14 +3984,15 @@ test("an abandoned Item's close without shared claims keeps a branch whose pushe
   assert.deepEqual(judged.slice(0, 1), [{ branch: "scopesoup/1", done: false }]);
   assert.deepEqual(w.runner.deleted, []);
   assert.equal(w.lines.filter((line) => line.startsWith("1 question ")).length, 1);
-  // The remote cannot be read: the commits here decide, and none here lets the branch go (its pushed copy is not deleted unread).
+  // The remote cannot be read: the commits here decide, and none here lets the branch go here only: its pushed copy, never judged, is left
+  // to a later look at closed branches, also when the remote answers by the time of the delete.
   const unread = world(config(), [item("1")]);
   unread.runner.commitsAhead = async () => 0;
   unread.runner.clearBranches = async () => ({ deleted: [], kept: [], unread: "the remote did not answer" });
   saveJobs(unread.store, { [refKey(ref("1"))]: pickedReview("1", { head: HEAD, at: atStep("review") }) });
   unread.store.put(item("1", { state: "abandoned" }), "sync", new Date(unread.clock.ms).toISOString());
   await unread.run();
-  assert.deepEqual(unread.runner.deleted, ["scopesoup/1"]);
+  assert.deepEqual(unread.runner.deleted, ["scopesoup/1 (here only)"]);
 });
 
 test("without shared claims the sweep carries out only a person's Delete about an abandoned Item's branch (#342)", async () => {
@@ -5077,7 +5078,8 @@ test("a dropped triage of an abandoned Item deletes a branch with nothing beyond
     return { deleted: w.runner.deleted, said: w.reasons("orchestrator.job_closed")[0] ?? "", asked: w.lines.filter((line) => line.startsWith("1 question ")) };
   };
   const plain = await drop(0);
-  assert.deepEqual(plain.deleted, ["scopesoup/1"]);
+  // This fake pushes nothing (no `clearBranches`): only the branch here is judged, so only it goes.
+  assert.deepEqual(plain.deleted, ["scopesoup/1 (here only)"]);
   assert.deepEqual(plain.asked, []);
   const ahead = await drop(2);
   assert.deepEqual(ahead.deleted, []);

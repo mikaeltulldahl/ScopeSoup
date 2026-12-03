@@ -45,8 +45,8 @@ const closedState = (state: unknown): boolean => state === "done" || state === "
 /**
  * Where the question about `branch` stands on the Item, or null when it was never asked. On the meta branch, from the log: Scope Soup's
  * question lines naming the branch (`branch`) since the last reopen, and the first person's answer naming one of them (`to`). On an issue
- * host (GitHub, Jira), from the answers kept on the host and the open questions, by the question's text, counting only those since the
- * Item's latest close (`closedAt`), as the host has no line for a reopen; not knowing that time, a Delete is not trusted and keeps the
+ * host (GitHub, Jira), from the answers kept on the host and the open questions, by the question's text, counting only questions asked
+ * since the Item's latest close (`closedAt`), and answers to them, as the host has no line for a reopen; not knowing that time, a Delete is not trusted and keeps the
  * branch. Any answer but Delete keeps the branch.
  */
 export function branchAnswer(item: Pick<WorkItem, "log" | "openQuestions" | "answers" | "closedAt">, branch: string): BranchAnswer | null {
@@ -68,7 +68,7 @@ export function branchAnswer(item: Pick<WorkItem, "log" | "openQuestions" | "ans
     if (answer !== undefined) return said(answer);
     if (asked.length > 0) return "asked";
   }
-  const given = (item.answers ?? []).filter((each) => each.question !== undefined && branchAsked(each.question) === branch && sinceClose(item, each.at)).pop();
+  const given = (item.answers ?? []).filter((each) => each.question !== undefined && branchAsked(each.question) === branch && sinceClose(item, each.askedAt ?? each.at)).pop();
   if (given) return item.closedAt === undefined ? "keep" : said(given.answer);
   return (item.openQuestions ?? []).some((question) => question.by.agent && branchAsked(question.question) === branch && sinceClose(item, question.at)) ? "asked" : null;
 }

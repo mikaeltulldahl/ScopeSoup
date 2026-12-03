@@ -94,9 +94,9 @@ export interface AgentRunner {
   /**
    * Deletes an item's local branch (and any worktree still holding it), and the remote's branch of that name when there is one (a
    * work branch pushed while it waited for a person, #271). A branch that is not there is no error; the main branch and branches outside
-   * the item prefix are refused.
+   * the item prefix are refused. `localOnly`: the remote's branch is left alone (its head was never judged, #342).
    */
-  deleteBranch(branch: string): Promise<void>;
+  deleteBranch(branch: string, only?: { localOnly?: true }): Promise<void>;
   /**
    * Commits what the workspace has not committed on its branch (tracked changes and untracked files git does not ignore), with
    * `message`, running the repository's hooks. Returns the new head, or null when there was nothing to commit (or the workspace holds

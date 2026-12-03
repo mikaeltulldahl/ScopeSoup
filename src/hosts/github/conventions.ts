@@ -177,6 +177,7 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
     if (target) {
       record.to = String(target.id);
       record.question = target.question.question;
+      record.askedAt = target.question.at;
     } else if (extra.question) record.question = extra.question;
     const options = extra.options ?? target?.optionTexts ?? [];
     if (options.length > 0) record.options = options;
