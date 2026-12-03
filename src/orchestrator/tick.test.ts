@@ -1578,7 +1578,8 @@ test("a finished item closes its job", async () => {
   await w.run();
   assert.equal(w.job("1"), undefined);
   assert.equal(w.events("orchestrator.job_closed").length, 1);
-  assert.deepEqual(w.runner.deleted, ["scopesoup/1"]);
+  // This fake pushes nothing (no `clearBranches`): only the branch here is judged, so only it goes (#352).
+  assert.deepEqual(w.runner.deleted, ["scopesoup/1 (here only)"]);
 });
 
 /** An item the session handed over as a pull request: its job parked as "handed-over" until the host calls the item done. */
@@ -1600,7 +1601,7 @@ test("a handed-over item stays put until the host calls it done; then it finishe
   w.store.put(item("1", { state: "done" }), "sync", new Date(w.clock.ms).toISOString());
   await w.run();
   assert.equal(w.job("1"), undefined);
-  assert.deepEqual(w.runner.deleted, ["scopesoup/1"]);
+  assert.deepEqual(w.runner.deleted, ["scopesoup/1 (here only)"]);
   assert.equal(w.events("orchestrator.finished").length, 1);
   assert.equal(w.events("orchestrator.job_closed").length, 0);
 });
@@ -4065,6 +4066,101 @@ test("a closed Item's branches with no job here are cleared every 30 minutes, ke
   assert.equal(w.events("orchestrator.branch_kept").length, 1, "said once while it stays so");
 });
 
+// Multiplayer seed 9 (150 steps, I4): another machine pushed its own commits to the branch, and the merge took a head without them (#352).
+test("a merged Item's close keeps the pushed branch when its head has a commit beyond the merged revision, and deletes it otherwise (#352)", async () => {
+  const PUSHED = "4".repeat(40);
+  const merged = { kind: "merged" as const, step: "review" as const, sha: MAIN_MERGED, parked: { as: "queued" as const, reason: "Merged.", at: new Date(T0).toISOString() } };
+  // Through the queue (it builds its own commits, so the head it took is the merged revision), and squash-merged by the session.
+  const cases = [{ how: "queue", job: { queued: HEAD } }, { how: "squash", job: { base: MAIN_START } }];
+  for (const { how, job } of cases) {
+    for (const remote of [PUSHED, HEAD]) {
+      const w = world(config(), [item("1", { state: "done" })]);
+      w.claims = true;
+      w.claimant = "scopesoup@laptop-a";
+      w.runner.squashed = async (_branch, commit, base, head) => (how === "squash" && commit === MAIN_MERGED && base === MAIN_START && head === HEAD ? MAIN_MERGED : null);
+      const judged: unknown[] = [];
+      // As the runner judges: the pushed head goes only when it is on main or within a revision that merged.
+      w.runner.clearBranches = async (closed) => {
+        judged.push(...closed);
+        const landed = closed.filter((each) => each.merged?.includes(remote));
+        return { deleted: landed.map((each) => each.branch), kept: closed.filter((each) => !landed.includes(each)).map((each) => each.branch) };
+      };
+      saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, at: merged, ...job }) });
+      await w.run();
+      assert.equal(w.job("1"), undefined, how);
+      assert.deepEqual(judged.slice(0, 1), [{ branch: "scopesoup/1", done: true, merged: [HEAD] }], how);
+      assert.deepEqual(w.runner.deleted, [], `${how}: clearBranches deleted it, or kept it`);
+      const why = w.reasons("orchestrator.finished")[0] ?? "";
+      if (remote === PUSHED) assert.match(why, /Its branch scopesoup\/1 is kept: it holds work that is not on main nor in what merged \(3333333\) \(here or pushed\)\./, how);
+      else assert.doesNotMatch(why, /kept/, how);
+    }
+  }
+});
+
+// A pull request handed to a person (level 3) and squash-merged on the host: its head is on no main, but the host says it merged (#352).
+test("a handed-over Item squash-merged on the host deletes its branch, and keeps it with a commit pushed beyond the pull request's head (#352)", async () => {
+  const PUSHED = "4".repeat(40);
+  // A pull request merged into another branch (a stacked one) has not landed: its head does not count, and the branch is kept.
+  for (const [remote, target] of [[HEAD, "main"], [PUSHED, "main"], [HEAD, "feature/stack"]] as const) {
+    const w = await handedOver();
+    const judged: unknown[] = [];
+    w.runner.clearBranches = async (closed) => {
+      judged.push(...closed);
+      const landed = closed.filter((each) => each.merged?.includes(remote));
+      return { deleted: landed.map((each) => each.branch), kept: closed.filter((each) => !landed.includes(each)).map((each) => each.branch) };
+    };
+    const at = new Date(w.clock.ms).toISOString();
+    w.store.put({ ref: { host: "fake", kind: "change", id: "c1" }, title: "1", author: { id: "ada", name: "ada" }, state: "merged", draft: false, target, branch: "scopesoup/1", revisions: [{ id: "r1", sha: HEAD, createdAt: at }], verdicts: [], labels: [], works: [ref("1")], updatedAt: at } as Change, "sync", at);
+    w.store.put(item("1", { state: "done" }), "sync", at);
+    await w.run();
+    assert.equal(w.job("1"), undefined);
+    const why = w.reasons("orchestrator.finished")[0] ?? "";
+    if (target !== "main") {
+      assert.deepEqual(judged.slice(0, 1), [{ branch: "scopesoup/1", done: true }]);
+      assert.match(why, /is kept: it holds work that is not on main \(here or pushed\)/);
+      continue;
+    }
+    assert.deepEqual(judged.slice(0, 1), [{ branch: "scopesoup/1", done: true, merged: [HEAD] }]);
+    if (remote === PUSHED) assert.match(why, /is kept: it holds work that is not on main nor in what merged \(3333333\)/);
+    else assert.doesNotMatch(why, /kept/);
+  }
+});
+
+// A done branch kept at its close (the remote could not be read then) is judged again by the sweep with the merged change's head (#352).
+test("the closed-branch sweep counts a done Item's pull request merged into main as landed (#352)", async () => {
+  const w = world(config(), [item("1", { state: "done" })]);
+  w.claims = true;
+  w.claimant = "scopesoup@laptop-a";
+  const at = new Date(w.clock.ms).toISOString();
+  w.store.put({ ref: { host: "fake", kind: "change", id: "c1" }, title: "1", author: { id: "ada", name: "ada" }, state: "merged", draft: false, target: "main", branch: "scopesoup/1", revisions: [{ id: "r1", sha: HEAD, createdAt: at }], verdicts: [], labels: [], works: [ref("1")], updatedAt: at } as Change, "sync", at);
+  const judged: unknown[] = [];
+  w.runner.clearBranches = async (closed) => {
+    judged.push(...closed);
+    return { deleted: closed.map((each) => each.branch), kept: [] };
+  };
+  await w.run();
+  assert.deepEqual(judged, [{ branch: "scopesoup/1", done: true, merged: [HEAD] }]);
+});
+
+// A done Item closed while its job waits at triage is judged as any done Item's, here and pushed, not by its commits here alone (#352).
+test("a done Item's close at a triage step judges its pushed branch too, and keeps one with work not on main (#352)", async () => {
+  const w = world(config(), [item("1", { state: "done" })]);
+  w.claims = true;
+  w.claimant = "scopesoup@laptop-a";
+  w.runner.commitsAhead = async () => 0;
+  const judged: unknown[] = [];
+  w.runner.clearBranches = async (closed) => {
+    judged.push(...closed);
+    return { deleted: [], kept: closed.map((each) => each.branch) };
+  };
+  saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, head: undefined, at: atStep("triage") }) });
+  await w.run();
+  assert.equal(w.job("1"), undefined);
+  assert.deepEqual(judged.slice(0, 1), [{ branch: "scopesoup/1", done: true }]);
+  assert.deepEqual(w.runner.deleted, []);
+  assert.match(w.reasons("orchestrator.job_closed")[0] ?? "", /Its branch scopesoup\/1 is kept: it holds work that is not on main \(here or pushed\)\./);
+});
+
 test("the closed-branch sweep follows a person's answer about an abandoned Item's branch, and asks once about one with work not on main (#342)", async () => {
   const w = world(config(), [
     item("1", { state: "abandoned", log: branchLog("1", "Delete: The branch goes.") }),
@@ -5994,7 +6090,7 @@ test("while a person's chat turn runs on an item, the cycle starts nothing on it
   assert.deepEqual(next.started.map((each) => each.item), [refKey(ref("1"))]);
   assert.equal(w.runner.requests.at(-1)?.resume, "agent-1");
   assert.equal(w.job("3"), undefined);
-  assert.deepEqual(w.runner.deleted, ["scopesoup/3"]);
+  assert.deepEqual(w.runner.deleted, ["scopesoup/3 (here only)"]);
 });
 
 test("a chat turn a person starts while the tick prepares the item's step keeps the item: the step is not started", async () => {

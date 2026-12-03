@@ -53,7 +53,7 @@ export interface GitObs {
   owners: Map<string, { item?: string; scopesoup: boolean }>;
   deleted: { ref: string; madeBy?: { item?: string; scopesoup: boolean }; unmerged: boolean }[];
   /** The remote's branches this machine deleted, with whether their head was not on main then (#342). */
-  remoteDeleted: { branch: string; unmerged: boolean }[];
+  remoteDeleted: { branch: string; sha: string; unmerged: boolean }[];
   mainMoves: { sha: string; how: string; item?: string }[];
   contains(ancestor: string, descendant: string): boolean | null;
   commit(sha: string): Commit | undefined;
