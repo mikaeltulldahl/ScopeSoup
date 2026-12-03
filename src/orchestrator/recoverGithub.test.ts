@@ -18,7 +18,7 @@ import { createLog } from "./context.ts";
 import { createHostActions } from "./hostActions.ts";
 import type { Jobs } from "./jobs.ts";
 import { loadJobs, saveJobs, stepAt, parkedOf, rewriteOf, rewritePosted } from "./jobs.ts";
-import { recoverFromLogs } from "./recover.ts";
+import { recoverFromLogs, rewriteRounds } from "./recover.ts";
 
 const at = "2026-11-22T09:00:00Z";
 const R = "/repos/harbour/tides/issues";
@@ -184,7 +184,7 @@ describe("recovery from GitHub", () => {
     const comments = fake.comments.get("5")!;
     const rewriteId = String(comments.filter((comment) => readMarker(comment.body)?.kind === "rewrite").at(-1)!.id);
     assert.equal(stepAt(job), "triage");
-    assert.equal(job.rewriteRounds, 2);
+    assert.equal(rewriteRounds(store.get<WorkItem>(job.item)), 2);
     assert.deepEqual(rewriteOf(job), { original: "Show the tides.", text: REWRITE, questions: [QUESTION], round: 2 });
     assert.equal(parkedOf(job)?.as, "needs-decision");
     assert.equal(rewritePosted(job)?.id, rewriteId);

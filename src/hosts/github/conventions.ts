@@ -511,7 +511,7 @@ export function logBody(lines: readonly LogLine[], dropped: number, keep: LogKee
 /** The item's record for `recover.ts`. `bodyKnown` says whether the issue's body is the one whose sha256 a rewrite names. */
 export function hostRecordOf(thread: Thread, bodyKnown: (sha: string) => boolean): HostRecord {
   const record: HostRecord = {
-    log: thread.log?.lines ?? [], dropped: thread.log?.dropped ?? 0, rewriteRounds: thread.rewrites.length,
+    log: thread.log?.lines ?? [], dropped: thread.log?.dropped ?? 0, rewriteRounds: Math.max(0, ...thread.rewrites.map((rewrite) => rewrite.round)),
     rewriteQuestions: thread.rewrites.flatMap((rewrite) => rewrite.questions.flatMap((each) => (each.question.id ? [each.question.id] : []))),
   };
   if (thread.log && thread.log.deleted.length > 0) record.deletedQuestions = thread.log.deleted.map((each) => each.question);

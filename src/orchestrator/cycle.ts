@@ -18,7 +18,7 @@ import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import type { Ask, AskedText, Decision, ItemLinkAnswer, Job, JobParked, Keeps, Rewrite, SettledRewrite, JobStep, ParkedAs, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
-import { ASK_PERSON, answerIn, answeredInLog, askedInLog, jobQuestions, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, askOf, answeredOf, takeSettled, settleAsked, adoptWritten, rewritePosted, notePosted, sessionIdOf, WRAPPED_UP, keepsOf, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
+import { ASK_PERSON, answerIn, answeredInLog, askedInLog, jobQuestions, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, adoptWritten, rewritePosted, notePosted, sessionIdOf, WRAPPED_UP, keepsOf, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
@@ -47,7 +47,7 @@ import { plural } from "../model/plural.ts";
 import { branchAnswer, branchQuestion } from "../model/branchQuestion.ts";
 import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
-import { othersLines, readAgain, restartedSince } from "./recover.ts";
+import { othersLines, readAgain, restartedSince, rewriteRounds } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 import { countedBlocked, loadOutbox, owesQuestion, withOutbox, writeLine } from "./outbox.ts";
 
@@ -1959,10 +1959,17 @@ async function triage(ctx: Context, job: Job, answer: TriageAnswer, item: WorkIt
   const { change: labels, dropped } = await proposedLabels(ctx, job, answer, item);
   const droppedNote = dropped.length > 0 ? ` The triage named label${dropped.length > 1 ? "s" : ""} the repository does not have, dropped: ${dropped.join(", ")}.` : "";
   if (questions.length === 0 && rewrite === "" && isEmptyChange(labels)) return afterTriage(ctx, job, answer, ` The rewrite keeps the description as it is.${droppedNote}`);
-  const round = (job.rewriteRounds ?? 0) + 1;
-  job.rewriteRounds = round;
+  const round = nextRewriteRound(job, item);
   const asks: Ask = { is: "rewrite", rewrite: { original, text: rewrite || original, questions, round, ...(!isEmptyChange(labels) ? { labels } : {}), ...(dropped.length > 0 ? { droppedLabels: dropped } : {}) } };
   return park(ctx, job, "needs-decision", rewriteReason(asks.rewrite), "decision", undefined, { asks });
+}
+
+/**
+ * The round of a new triage rewrite: one past the rounds the Item had (`rewriteRounds`, read from `item` as the tick reads it, with the
+ * lines owed here) and past the rewrite the job waits on, which an issue host's record may not show yet.
+ */
+function nextRewriteRound(job: Job, item: WorkItem | null): number {
+  return Math.max(rewriteRounds(item), rewriteOf(job)?.round ?? 0) + 1;
 }
 
 /** The parked reason of a triage's rewrite and its questions. */
@@ -2495,13 +2502,14 @@ export async function writeAboutOthers(ctx: Context): Promise<void> {
     // A job parked before gave back its workspace then; one between steps holds it still.
     const holds = existing !== undefined && !parkedOf(existing);
     const job: Job = existing ?? { item: item.ref, workspace: workspaceKey(item.ref), branch: workBranch(item.ref), failures: 0, fixRounds: 0, startedAt: ctx.at, othersAsked: true, epoch: othersLines(actions.claimant, item), at: atStep("triage") };
+    // Read as the claim left the store (another machine's rewrite that came with it counts) with the lines owed here, before the job
+    // leaves where it is.
+    const round = nextRewriteRound(job, withOutbox([store.get<WorkItem>(item.ref) ?? item], loadOutbox(store), ctx.jobs)[0]!);
     // Work paused on it keeps its branch, its implementor's session and the findings it is to be told; what it was about to do
     // next waits until the triage has run again with the answers.
     toTriage(job);
     job.failures = 0;
     for (const field of ["triaging", "answerArrived"] as const) delete job[field];
-    const round = (job.rewriteRounds ?? 0) + 1;
-    job.rewriteRounds = round;
     const asks: Ask = { is: "rewrite", rewrite: { original, text: rewrite, questions, round, askedBy } };
     const reason = questions.length > 0
       ? `Asked by ${askedBy.join(" and ")}: ${rewrite !== original ? "a rewrite of the description and " : ""}${plural(questions.length, "question")} about ${item.ref.id} ${questions.length === 1 ? "waits" : "wait"} for an answer: ${questions.map((each, index) => `${index + 1}. ${each.question}`).join(" ")}`

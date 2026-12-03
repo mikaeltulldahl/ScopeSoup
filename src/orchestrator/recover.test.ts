@@ -26,7 +26,7 @@ import { askOf, jobQuestions, loadJobs, owesHandOver, parkedOf, stepAt } from ".
 import type { Job } from "./jobs.ts";
 import { restructuringOf } from "./restructure.ts";
 import type { AgentRunner, SessionRequest } from "./ports.ts";
-import { jobFromLog, restartedSince } from "./recover.ts";
+import { jobFromLog, restartedSince, rewriteRounds } from "./recover.ts";
 import { sessionResultKey } from "./runner.ts";
 import { tick } from "./tick.ts";
 
@@ -387,6 +387,18 @@ test("a person's To do or Triage move since the last work is read back: the item
   const reviewed = [...ran, line("review", { sha: SHA1, verdict: "pass", findings: [] }, "2026-11-18T09:15:00.000Z"), line("session", { role: "review", outcome: "succeeded", summary: "approve" }, "2026-11-18T09:15:00.000Z")];
   assert.equal(owesHandOver(jobFromLog(workItem(reviewed))), true);
   assert.equal(jobFromLog(workItem([...reviewed, restart("todo", 3)])), null);
+});
+
+test("the rewrite rounds are read from the Item: the highest round its question lines or host record name, across jobs (#337 step 5)", () => {
+  assert.equal(rewriteRounds(workItem([])), 0);
+  // Meta branch: each rewrite's question line names its round; a person's question line or a round that is not a number does not count.
+  const rounds = [line("question", { question: "Triage, round 1.", parked: "needs-decision", set: "1@x", rewrite: 1 }), line("question", { question: "Triage, round 2.", parked: "needs-decision", set: "2@x", rewrite: 2 }), line("question", { question: "Not ready.", parked: "not-ready", set: "3@x" })];
+  assert.equal(rewriteRounds(workItem(rounds)), 2);
+  assert.equal(rewriteRounds(workItem([...rounds, { ...line("question", { question: "?", rewrite: 9 }), by: { who: "robin", agent: false } }, line("question", { question: "?", rewrite: "7" })])), 2);
+  // An issue host: its rewrite comments, or the waiting one's round.
+  const record = { log: [], dropped: 0, rewriteRounds: 2, rewriteQuestions: [] };
+  assert.equal(rewriteRounds({ ...workItem([]), hostRecord: record }), 2);
+  assert.equal(rewriteRounds({ ...workItem([]), hostRecord: { ...record, rewrite: { id: "c", round: 3, at: "2026-11-18T09:00:00.000Z", text: "T.", bodyKnown: true, questions: [] } } }), 3);
 });
 
 test("of several restart lines any that holds counts, not only the one that folds last; the newest that holds says where (#277)", () => {

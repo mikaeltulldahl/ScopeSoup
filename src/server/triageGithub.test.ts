@@ -87,7 +87,6 @@ async function rewriteParked(id: string): Promise<{ rewrite: string; question: s
       ask: { is: "rewrite", rewrite: { original: "Show the tides.", text: REWRITE, questions: [QUESTION], round: 1 }, posted: { id: rewrite!.id, questions: asked!.ids } },
     },
     triage: { ready: true, size: "small", paths: [], hidesDecision: true, decisions: [QUESTION], rewrite: REWRITE },
-    rewriteRounds: 1,
   }));
   saveJobs(store, { ...loadJobs(store), [key(id)]: job });
   return { rewrite: rewrite!.id, question: asked!.ids[0]! };
@@ -282,7 +281,6 @@ describe("label changes in a triage rewrite on GitHub", () => {
         ask: { is: "rewrite", rewrite: { original: "Show the tides.", text: REWRITE, questions: [], round: 1, labels: CHANGE }, posted: { id: rewrite!.id, questions: [] } },
       },
       triage: { ready: true, size: "small", paths: [], hidesDecision: false, rewrite: REWRITE },
-      rewriteRounds: 1,
     })) });
     return rewrite!.id;
   }
@@ -393,7 +391,6 @@ describe("scopesoup:needs-decision while a triage rewrite waits for an answer", 
         ask: { is: "rewrite", rewrite: { original: "Show the tides.", text: REWRITE, questions, round: 1 }, posted: { id: rewrite!.id, questions: asked?.ids ?? [] } },
       },
       triage: { ready: true, size: "small", paths: [], hidesDecision: questions.length > 0, decisions: questions, rewrite: REWRITE },
-      rewriteRounds: 1,
     })) });
     return asked?.ids ?? [];
   }

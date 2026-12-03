@@ -133,7 +133,7 @@ export interface HostRecord {
   log: LogRecord[];
   /** How many older lines the log comment dropped to stay under the comment limit. */
   dropped: number;
-  /** How many triage rewrite comments the issue has: the rounds so far. */
+  /** The highest round of the issue's triage rewrite comments: the rounds so far, also when an earlier comment was deleted. */
   rewriteRounds: number;
   /** The ids of the question comments that belong to a rewrite (they do not park the Item on their own). */
   rewriteQuestions: string[];

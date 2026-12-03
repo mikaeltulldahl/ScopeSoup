@@ -312,8 +312,6 @@ export interface Job {
   triage?: TriageAnswer;
   /** How many times a recorded answer was reused for a question an implementer or fixer asked again (capped, so a step cannot loop). */
   reusedAnswers?: number;
-  /** Rounds of the rewrite loop so far on this job: each new rewrite counts up from it. */
-  rewriteRounds?: number;
   implement?: ImplementAnswer;
   /** Every decision the implementor recorded on this job so far, oldest first: the reviewer is shown them. */
   taken?: TakenDecision[];
