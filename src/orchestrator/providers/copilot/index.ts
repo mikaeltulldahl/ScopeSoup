@@ -48,6 +48,9 @@ export const copilotProvider: AgentProvider = {
   program: (config) => copilotConfig(config).path,
   advice: ADVICE,
   keyEnv: TOKEN_ENV,
+  // Copilot offers no choice of cache lifetime; with Claude models it is about 5 minutes (github/copilot-cli#5220, #3808, #4724), so
+  // the setting does not apply here.
+  cacheMinutes: () => 5,
 
   launch: (request) => buildLaunch({
     config: request.config, role: request.role, prompt: request.prompt, env: request.env,

@@ -375,9 +375,15 @@ function testTurn(situation: Situation, ctx: TurnContext): Draft {
  * or what an item needs before it can start) is everyone's turn until someone answers it. A hand-over or an escalation on
  * an item a person holds or handed back is that person's turn; otherwise everyone's.
  */
-function parkedTurn(parked: Parked, situation: Situation): Draft {
+function parkedTurn(parked: Parked, situation: Situation, now: Date): Draft {
   const person = parked.as === "needs-decision" || parked.as === "not-ready" ? undefined : personOf(situation);
   const base = { ...(person ? { actor: "person" as const, person } : { actor: "anyone" as const }), tone: "yours" as const, since: parked.at };
+  if (parked.as === "needs-decision" && parked.decision && parked.holdUntil) {
+    // An implementor holding the Item for a quick answer (#5, #338): how long its session still waits, warm, for the answer.
+    const left = Date.parse(parked.holdUntil) - now.getTime();
+    const hold = left > 0 ? `its session waits ${durationWords(left)} more for a quick answer, then sums up and stops` : "its session's wait for a quick answer is over; it sums up and stops";
+    return { ...base, waits: "1 question", reason: `${parked.decision.options.length > 0 ? "Pick an option" : "Answer the question"}: ${parked.decision.question} (${hold})` };
+  }
   if (parked.as === "needs-decision") {
     const count = (n: number): string => `${n} question${n === 1 ? "" : "s"}`;
     if (parked.proposal) return { ...base, waits: "a restructuring to accept", reason: `Accept, edit or reject the proposed restructuring: ${parked.proposal.reason}` };
@@ -431,7 +437,7 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
     if (item.openChildren > 0) return umbrellaTurn(item);
     if ((item.children ?? 0) > 0) return allPartsDoneTurn(item);
   }
-  if (parked && parked.as !== "queued") return parkedTurn(parked, situation);
+  if (parked && parked.as !== "queued") return parkedTurn(parked, situation, ctx.now);
   // An open question in the item's own record does not take the turn from a session that works on the Item, nor from a step that waits
   // for the description a person's answer wrote: the store reads the Item as it was before that answer, its question too (#268).
   if (item.needsDecision && !(situation.session && isLive(situation.session)) && !waitsForWrittenText(situation, ctx) && !settledAsks(situation, ctx)) return { actor: "anyone", tone: "yours", waits: "1 question", reason: "Answer the question: the item needs a decision" };

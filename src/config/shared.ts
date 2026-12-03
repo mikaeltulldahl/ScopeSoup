@@ -11,6 +11,7 @@
 import { readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import type { SettingChange } from "../hosts/metaBranch/settings.ts";
+import type { SharingReport } from "../hosts/metaBranch/writer.ts";
 import { META_REF, SETTINGS_FILE, settingChanges, settingsText } from "../hosts/metaBranch/settings.ts";
 import { migrateConfig } from "./migrate.ts";
 import { type ConfigResult, validateConfig } from "./validate.ts";
@@ -28,17 +29,17 @@ export const PRIVATE_KEYS: readonly string[] = [
 /** Top-level keys of the shared settings. */
 export const SHARED_KEYS: readonly string[] = [
   "project", "host", "mainBranch", "level", "checkCommand", "rerunFilesCommand", "setupCommand", "setupWatch", "mergeQueue", "bugLabels",
-  "roles", "settings", "sharedResources", "media", "review", "labels",
+  "roles", "settings", "sharedResources", "media", "review", "labels", "promptCacheTtl",
 ];
 /** What this machine may spend, and how often it looks: in the private file's `settings`. */
 export const PRIVATE_SETTINGS: readonly string[] = ["maxParallelSessions", "budgetFiveHour", "budgetSevenDay", "tickSeconds"];
 /** The rule-like numbers: in the shared settings' `settings`. */
 export const SHARED_SETTINGS: readonly string[] = [
   "stallTimeoutMinutes", "sessionTimeoutMinutes", "persistence", "retryBackoffCapSeconds", "checkTimeoutMinutes", "queueMinBatch",
-  "queueMaxBatch", "queueRerunCost", "queueMinOutcomes", "waitingCapTriage", "waitingCapWork", "retriageShare", "questionHoldMinutes",
+  "queueMaxBatch", "queueRerunCost", "queueMinOutcomes", "waitingCapTriage", "waitingCapWork", "retriageShare",
 ];
 /** Shared settings no Scope Soup reads any more: ignored where the shared settings still have them (they are not versioned). */
-export const RETIRED_SHARED_SETTINGS: readonly string[] = ["triageMaxAgeDays"];
+export const RETIRED_SHARED_SETTINGS: readonly string[] = ["triageMaxAgeDays", "questionHoldMinutes"];
 /** A meta branch host's keys that belong to one machine or person: in the private file as `meta.<key>`, never in the shared `host`. */
 export const META_KEYS: readonly string[] = ["authorName", "authorEmail", "prefix"];
 /** A Jira host's keys that belong to one person: in the private file as `jira.<key>`. The Cloud account's email is personal. */
@@ -170,8 +171,8 @@ export interface SharedSettings {
   save?(request: SaveRequest): Promise<SaveResult>;
   /** The settings' log, newest first. */
   log?(repoPath: string): SettingsLogEntry[];
-  /** Shares what waits on the meta ref now (the switch to multiplayer): whether anything was pushed, and how it went. */
-  share?(repoPath: string, remote: string, machine: string): Promise<{ pushed: boolean; state: "local" | "shared" | "pending"; problem?: string }>;
+  /** Shares what waits on the meta ref now (the switch to multiplayer): whether anything was pushed, and how it went (`sharing`: the round's report). */
+  share?(repoPath: string, remote: string, machine: string): Promise<{ pushed: boolean; state: "local" | "shared" | "pending"; problem?: string; sharing?: SharingReport }>;
   /**
    * The remote's shared settings, fetched without touching this clone's meta ref: what a switch to multiplayer would join (decision
    * 95). `raw` null: the remote has no meta ref (or no settings on it).

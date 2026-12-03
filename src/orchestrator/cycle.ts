@@ -38,6 +38,7 @@ import { restructuringId } from "./restructure.ts";
 import { findingKey, noProgress, shouldDraft } from "./progress.ts";
 import type { ProposedDraft } from "./drafts.ts";
 import { fileDrafts } from "./drafts.ts";
+import type { ProjectConfig } from "../config/types.ts";
 import { reviewSettings } from "../config/types.ts";
 import { busyWhy, duplicateAsked, duplicatePairSettled, workingWhy, isOpenItem, keepAboutOthers, linkedItem as namedItem, proposeRewrite, readWaitingAbouts, reportedDuplicates, writeWaitingAbouts } from "./aboutOthers.ts";
 import type { WaitingAbout } from "./aboutOthers.ts";
@@ -72,16 +73,33 @@ export function backoffMs(failures: number, capMs: number): number {
   return Math.min(BACKOFF_BASE_MS * 2 ** (failures - 1), capMs);
 }
 
+/** The session's last request is taken to have started at most this long before its last event: the cache's timer runs from there. */
+export const LAST_REQUEST_MS = 60_000;
+/** A hold ends this long before the session's prompt cache would go cold, so an answer read at the next tick still finds it warm (with `tickSeconds` at most 60). */
+export const COLD_LEAD_MS = 60_000;
+
+/**
+ * When a held implementor's hold ends (#338, decision 139): 1 minute before its session's prompt cache would go cold. The cache's timer
+ * runs from the start of the session's last request, which is not known; it is taken to be at most `LAST_REQUEST_MS` before the
+ * session's last event (`stopped`). So a 1-hour cache holds 58 minutes from the session's stop, and a 5-minute one 3 minutes. The
+ * 1-minute lead assumes `tickSeconds` is at most 60: a longer tick may read an answer, or end the hold, after the cache went cold.
+ */
+export function holdUntil(config: ProjectConfig, stopped: string): string {
+  const cacheMs = providerFor(config, "implement").cacheMinutes(config) * 60_000;
+  return later(stopped, Math.max(0, cacheMs - LAST_REQUEST_MS - COLD_LEAD_MS));
+}
+
 /**
  * Ends the cycle for now. `ask` puts the item on everyone's list (or the person's whose hand-back it is); `marks.asks` is what a park on
  * a decision asks (none: its reason is the question).
  */
-export async function park(ctx: Context, job: Job, as: ParkedAs, reason: string, ask?: Parameters<Actions["answerTurn"]>[1], retry?: "hand-over", marks: { byStep?: true; verdict?: true; asks?: Ask; hold?: true } = {}): Promise<void> {
+export async function park(ctx: Context, job: Job, as: ParkedAs, reason: string, ask?: Parameters<Actions["answerTurn"]>[1], retry?: "hand-over", marks: { byStep?: true; verdict?: true; asks?: Ask; hold?: string } = {}): Promise<void> {
   const key = refKey(job.item);
   // An implementor that stopped to ask holds the Item for a quick answer (#5): claim, worktree, slot and its session stay here. Any other
   // wait with work only here keeps the claim until that work is pushed (`saveWork`), also across a restart before the push (#271).
-  const keeps: Keeps | undefined = marks.hold
-    ? { is: "holding", until: new Date(Date.parse(ctx.at) + ctx.config.settings.questionHoldMinutes.value * 60_000).toISOString(), ...(ctx.deps.runner.instance ? { instance: ctx.deps.runner.instance } : {}) }
+  // `marks.hold` is when the session that asked stopped: the hold lasts while its prompt cache stays warm (`holdUntil`, #338).
+  const keeps: Keeps | undefined = marks.hold !== undefined
+    ? { is: "holding", until: holdUntil(ctx.config, marks.hold), ...(ctx.deps.runner.instance ? { instance: ctx.deps.runner.instance } : {}) }
     : undefined;
   if (!keeps && !job.unpushed && as !== "queued" && as !== "handed-over" && (await hasLocalWork(ctx, job))) job.unpushed = { owed: true };
   parkJob(job, { as, reason, at: ctx.at, ...(retry ? { retry } : {}), ...(marks.byStep ? { byStep: true } : {}), ...(marks.verdict ? { verdict: true } : {}) }, marks.asks, keeps);
@@ -744,7 +762,7 @@ const MAX_REUSED = 3;
  * answered from the record and the same step runs again; any other is parked for a person, with the options on the item page.
  * Scope Soup never takes a recommended option itself: whatever the risk, a person decides.
  */
-async function ask(ctx: Context, job: Job, who: string, decision: Decision | undefined, fallback: string, item: WorkItem | null): Promise<void> {
+async function ask(ctx: Context, job: Job, who: string, decision: Decision | undefined, fallback: string, item: WorkItem | null, stopped: string): Promise<void> {
   const question = decision?.question.trim() ? decision : undefined;
   if (question && (job.reusedAnswers ?? 0) < MAX_REUSED && (await reuseAnswer(ctx, job, item, question, who))) {
     job.reusedAnswers = (job.reusedAnswers ?? 0) + 1;
@@ -754,7 +772,7 @@ async function ask(ctx: Context, job: Job, who: string, decision: Decision | und
     ? `${question.question} Options: ${question.options.map(optionText).join(" | ") || "none given"}. Recommended: ${question.recommendation || "nothing"}.`
     : `The ${who} stopped: ${fallback || "no reason given"}`;
   // The implementor's own question holds the Item for a quick answer (#5); one stopped without a question is a plain wait.
-  if (who === "implementer" && question) return park(ctx, job, "needs-decision", text, "decision", undefined, { byStep: true, asks: { is: "question", decision: question }, hold: true });
+  if (who === "implementer" && question) return park(ctx, job, "needs-decision", text, "decision", undefined, { byStep: true, asks: { is: "question", decision: question }, hold: stopped });
   return parkByStep(ctx, job, "needs-decision", text, "decision", question ? { is: "question", decision: question } : undefined);
 }
 
@@ -1487,7 +1505,7 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     if (answer.decisions?.length) await recordDecisions(ctx, job, answer.decisions);
     // Stopped without a question after a command was refused: a setting for a person, not a question.
     if (!answer.done && !answer.decision && record.denied?.length) return parkTools(ctx, job, "implementer", record.denied[0]!);
-    if (!answer.done) return ask(ctx, job, "implementer", answer.decision, answer.summary, item);
+    if (!answer.done) return ask(ctx, job, "implementer", answer.decision, answer.summary, item, session.lastEventAt ?? session.finishedAt ?? ctx.at);
     // Level 2, or level 3 after the approval: the session merged it itself (or opened a pull request), so its branch may have no
     // commits over main any more. The hand-over looks at what it did.
     const merging = ctx.config.level === 2 || (ctx.config.level === 3 && mergeApproved(job));

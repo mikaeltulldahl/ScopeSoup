@@ -22,6 +22,7 @@ import { buildItemList, parseListQuery } from "../core/item-list.ts";
 import { buildItemPage, busyWords, itemStamp } from "../core/item-page.ts";
 import { buildIndex } from "../core/snapshot.ts";
 import type { ShareState } from "../core/snapshot.ts";
+import type { SharingReport } from "../hosts/metaBranch/writer.ts";
 import { toStatusView } from "../core/status.ts";
 import { PRIORITIES, isPriority } from "../model/priority.ts";
 import type { CommitView, DiffView, HistoryView, ItemBranchState, ItemPage } from "../core/views.ts";
@@ -144,6 +145,8 @@ export interface ServerOptions {
   /** The orchestrator's labels, which order the backlog column. Defaults to bug label "bug". */
   /** How sharing the meta ref with the remote stands (kept in memory by main.ts); absent in singleplayer. */
   shareState?: () => ShareState | undefined;
+  /** Takes the result of a share started here (Settings), as main.ts takes each round's, so a good one clears the notice at once. */
+  recordShare?: (report: SharingReport, machine: string) => void;
   /** Why nothing is written to the project's host, decided once at start; the board's status line says it. Absent while writes are on. */
   readOnly?: string;
   planning?: () => { bugLabels: string[]; plannedSessions?: number; level?: number; resources?: ResourceConfig[]; budget?: Record<UsageWindowKind, number>; allowances?: AllowancePlan[]; pickNeeds?: () => { triage?: string; review?: string; implement?: string } };
@@ -2392,6 +2395,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (multiplayer) {
       if (!options.sharedSettings?.share) return undefined;
       const done = await options.sharedSettings.share(config.repoPath, config.remote, config.machineName);
+      if (done.sharing) options.recordShare?.(done.sharing, config.machineName);
       if (done.state === "local") return "Multiplayer: the repository has no remote, so nothing is shared yet.";
       if (done.state === "pending") return `Multiplayer: not pushed yet: ${done.problem ?? "it goes with the next push"}`;
       return done.pushed ? "Shared: your Items and settings are pushed to the remote." : "Nothing new to share: the remote is up to date.";

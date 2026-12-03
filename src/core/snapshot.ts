@@ -12,10 +12,12 @@ export interface RunnerState extends Runner {
 
 /** How sharing the meta ref with the remote went (the writer's rounds, once a minute). */
 export interface ShareState {
-  /** When a round last ended with the remote having everything. */
+  /** This machine's name. */
+  machine: string;
+  /** When a round last ended with the remote having everything. Absent while rounds fail. */
   lastOkAt?: string;
-  /** The last round that failed: when, why, and how many local writes wait to be shared. */
-  failed?: { at: string; reason: string; waiting: number };
+  /** The last round failed: since when this machine's state is not shared (kept across a restart), why, and how many local writes wait. */
+  failed?: { since: string; reason: string; waiting: number };
 }
 
 export interface SyncState {

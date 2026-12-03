@@ -17,7 +17,7 @@ import { StopUsing } from "./StopUsing.tsx";
 import { BranchProtectionNote, UpgradeNote, VersionFooter } from "./Version.tsx";
 import { MachineSetupNote } from "./Connect.tsx";
 import { useRoute } from "./route.ts";
-import { StatusLine } from "./StatusLine.tsx";
+import { StatusLine, UnsharedNotice } from "./StatusLine.tsx";
 import { Toasts } from "./Pending.tsx";
 import { allPaused, pausedSwitches, pausedText, switchesAt, switchPath } from "./switches.ts";
 import { mergeLane, queueShown } from "./mergeLane.ts";
@@ -148,8 +148,9 @@ function App() {
           Work of {owed.id} on {owed.branch} could not be pushed: {owed.error} {owed.advice}. Scope Soup retries every 30 minutes. Until the push is through this machine keeps {owed.id} claimed (not while another machine asks a person about it). To start over, move it to To do: the work is then kept here on a branch of its own. Or close it.
         </p>
       ))}
+      {board?.unshared && <UnsharedNotice notice={board.unshared} />}
       <main>
-        {board && route.view !== "settings" && route.view !== "stop" && route.view !== "activity" && route.view !== "commits" && route.view !== "usage" && route.view !== "items" && <StatusLine status={board.status} />}
+        {board && route.view !== "settings" && route.view !== "stop" && route.view !== "activity" && route.view !== "commits" && route.view !== "usage" && route.view !== "items" && <StatusLine status={board.status} unshared={board.unshared !== undefined} />}
         {!board && !error && route.view !== "settings" && route.view !== "stop" && route.view !== "activity" && route.view !== "commits" && route.view !== "usage" && route.view !== "items" && <p class="empty">Loading…</p>}
         {board && route.view === "overview" && <Overview board={board} busy={busy} onSwitch={act} />}
         {board && route.view === "queue" && <Queue board={board} />}

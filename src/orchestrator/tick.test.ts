@@ -3502,6 +3502,50 @@ test("an implementer that stops with a question and options puts them to a perso
   assert.match(w.runner.requests[2]?.message ?? "", /^A person answered your question\./);
 });
 
+// #338: the hold lasts while the session's prompt cache stays warm: until 1 minute before it would go cold, its last request taken to be
+// at most 1 minute before the session's last event. 1h: 58 minutes from that event (59 from the request); 5m: 3 minutes (4).
+for (const ttl of ["1h", "5m"] as const) {
+  for (const answered of ["within", "after"] as const) {
+    test(`a hold with promptCacheTtl ${ttl} lasts ${ttl === "1h" ? 58 : 3} minutes from the session's last event; an answer ${answered} the hold ${answered === "within" ? "resumes the session that asked" : "goes to a fresh implementor after the wrap-up"} (#338)`, async () => {
+      const w = world(config(ttl === "5m" ? { promptCacheTtl: "5m" } : {}), [item("1")]);
+      await w.run();
+      await step(w, "1", "succeeded", TRIAGE_OK);
+      w.runner.end("1", "succeeded", BLOCKED);
+      // Its last event came 30 s before its process ended, and the tick reads it 20 s after that: the hold runs from the last event.
+      const session = w.store.get<Session>({ host: "scopesoup", kind: "session", id: "s2" })!;
+      const last = Date.parse(session.finishedAt!) - 30_000;
+      w.store.put<Session>({ ...session, lastEventAt: new Date(last).toISOString() }, "test", new Date(w.clock.ms).toISOString());
+      w.clock.ms += 20_000;
+      await w.run();
+      const hold = keepsOf(w.job("1"));
+      assert.ok(hold?.is === "holding");
+      assert.equal(Date.parse(hold.until) - last, (ttl === "1h" ? 58 : 3) * 60_000);
+      w.clock.ms = Date.parse(hold.until) + (answered === "within" ? -1000 : 1000);
+      await w.run();
+      if (answered === "within") {
+        assert.equal(keepsOf(w.job("1"))?.is, "holding");
+        assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "answered"));
+        await w.run();
+        const resumed = w.runner.requests.at(-1)!;
+        assert.deepEqual([resumed.role, resumed.resume], ["implement", "agent-s2"]);
+        assert.match(resumed.message ?? "", /^A person answered your question\./);
+        return;
+      }
+      // The hold is over: the session is resumed once, to wrap up, and an answer now does not go to it.
+      assert.equal(w.runner.requests.at(-1)?.message, WRAP_UP);
+      assert.equal(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "answered"), false);
+      w.runner.end("1", "succeeded", { done: false, summary: "Half done.", decision: ASKED });
+      await w.run();
+      assert.equal(keepsOf(w.job("1")), undefined);
+      assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "answered"));
+      w.clock.ms += 1000;
+      await w.run();
+      const fresh = w.runner.requests.at(-1)!;
+      assert.deepEqual([fresh.role, fresh.resume], ["implement", undefined]);
+    });
+  }
+}
+
 test("a hold's wrap-up line the log cannot take now is owed and written by a later tick, as a step's session line (#337 step 3)", async () => {
   const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
   const w = world(config({ settings: { maxParallelSessions: { value: 1, reason: "" } } }), [item("1")]);

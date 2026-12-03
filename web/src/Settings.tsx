@@ -72,6 +72,8 @@ interface Draft {
   multiplayer: boolean;
   /** What a reviewer's `should` findings on an approved change do (decision 95). */
   shouldFindings: "fix" | "draft";
+  /** How long the sessions' prompt cache stays warm, which a held implementor's hold for a quick answer follows (#338). */
+  promptCacheTtl: "5m" | "1h";
   /** The label on Items an AI made or rewrote ("" for none). */
   aiLabel: string;
   /** A Jira host's filter ("" for none) and the components of new Items, comma separated. */
@@ -131,7 +133,7 @@ function draftOf(config: ProjectConfig, raw: unknown, mergeQueue: { remoteUrl?: 
   // The command as the shared file holds it, with {{ownClone}} unexpanded (the configuration in use has this machine's path in it).
   const command = (raw as { setupCommand?: unknown } | null)?.setupCommand;
   const setup = { command: Array.isArray(command) ? commandText(command as string[]) : config.setupCommand ? commandText(config.setupCommand) : "", watch: (config.setupWatch ?? []).join("\n") };
-  return { level: config.level, settings: { maxParallelSessions: setting("maxParallelSessions"), budgetFiveHour: setting("budgetFiveHour"), budgetSevenDay: setting("budgetSevenDay"), waitingCapTriage: setting("waitingCapTriage"), waitingCapWork: setting("waitingCapWork"), retriageShare: setting("retriageShare") }, roles, mergeQueue: asked, setup, resources: resourceDrafts(config), media: { push: config.media?.push ?? false, keepDays: config.media?.keepDaysAfterClose === null || config.media?.keepDaysAfterClose === undefined ? "" : String(config.media.keepDaysAfterClose), keepMode: config.media?.keepDaysAfterClose === null || config.media?.keepDaysAfterClose === undefined ? "never" : "after" }, multiplayer: config.multiplayer, shouldFindings: config.review?.shouldFindings ?? "fix", aiLabel: config.labels?.aiGenerated || "", jira: { filter: config.host?.kind === "jira" ? config.host.filter ?? "" : "", components: config.host?.kind === "jira" ? (config.host.components ?? []).join(", ") : "" } };
+  return { level: config.level, settings: { maxParallelSessions: setting("maxParallelSessions"), budgetFiveHour: setting("budgetFiveHour"), budgetSevenDay: setting("budgetSevenDay"), waitingCapTriage: setting("waitingCapTriage"), waitingCapWork: setting("waitingCapWork"), retriageShare: setting("retriageShare") }, roles, mergeQueue: asked, setup, resources: resourceDrafts(config), media: { push: config.media?.push ?? false, keepDays: config.media?.keepDaysAfterClose === null || config.media?.keepDaysAfterClose === undefined ? "" : String(config.media.keepDaysAfterClose), keepMode: config.media?.keepDaysAfterClose === null || config.media?.keepDaysAfterClose === undefined ? "never" : "after" }, multiplayer: config.multiplayer, shouldFindings: config.review?.shouldFindings ?? "fix", promptCacheTtl: config.promptCacheTtl ?? "1h", aiLabel: config.labels?.aiGenerated || "", jira: { filter: config.host?.kind === "jira" ? config.host.filter ?? "" : "", components: config.host?.kind === "jira" ? (config.host.components ?? []).join(", ") : "" } };
 }
 
 /** Component names as typed: comma separated, blanks dropped. */
@@ -749,6 +751,19 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
             </select>
             <span class="muted">A project setting. A draft waits in Your turn for Approve or Deny.</span>
             <Marked k="should" />
+          </label>
+        </div>
+
+        <h4>Prompt cache</h4>
+        <div class="settings-grid">
+          <label>
+            <b>How long a session's prompt cache stays warm</b>
+            <select value={draft.promptCacheTtl} onChange={(event) => { const promptCacheTtl = (event.target as HTMLSelectElement).value as Draft["promptCacheTtl"]; update({ promptCacheTtl }); submit({ key: "cache", change: { promptCacheTtl }, undo: (b) => ({ promptCacheTtl: b.promptCacheTtl }) }); }}>
+              <option value="1h">1 hour</option>
+              <option value="5m">5 minutes</option>
+            </select>
+            <span class="muted">A project setting, for every Claude session Scope Soup starts. An implementor that asks holds its Item for a quick answer until a minute before the cache goes cold: about 58 or 3 minutes. 1 hour costs nothing extra within a subscription's plan usage; on usage credits or an API key a 1-hour cache write costs 2x the input price (5 minutes: 1.25x). Copilot keeps about 5 minutes whatever this says.</span>
+            <Marked k="cache" />
           </label>
         </div>
 

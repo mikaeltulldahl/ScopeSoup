@@ -6,8 +6,8 @@ import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SessionRole } from "../model/types.ts";
 import { COPILOT_DEFAULT_AUTO_TIER, COPILOT_DEFAULT_MODEL, defaultClaude, defaultCopilot, defaultRoles, defaultSettings, expandScopesoup, MACHINE_NAME } from "./defaults.ts";
-import type { LabelsConfig, Level, McpServer, ProjectConfig, ProviderName, RoleConfig, SettingName, Settings, TaskSize } from "./types.ts";
-import { AI_LABEL_DEFAULT, EFFORT_LEVELS, LEVELS, mcpToolEntry, PROVIDER_NAMES, ROLES, TASK_SIZES } from "./types.ts";
+import type { LabelsConfig, Level, McpServer, ProjectConfig, PromptCacheTtl, ProviderName, RoleConfig, SettingName, Settings, TaskSize } from "./types.ts";
+import { AI_LABEL_DEFAULT, EFFORT_LEVELS, LEVELS, mcpToolEntry, PROMPT_CACHE_TTLS, PROVIDER_NAMES, ROLES, TASK_SIZES } from "./types.ts";
 import { CHECK_ROLES, withCheckRules } from "./checkRule.ts";
 import { proposeCheckCommand } from "./mergeQueue.ts";
 import { migrateConfig } from "./migrate.ts";
@@ -45,7 +45,6 @@ const SETTING_RANGES: Record<SettingName, { min: number; max: number; whole: boo
   retriageShare: { min: 0, max: 0.5, whole: false },
   persistence: { min: 1, max: 5, whole: true },
   retryBackoffCapSeconds: { min: 10, max: 86400, whole: true },
-  questionHoldMinutes: { min: 0, max: 60, whole: false },
   checkTimeoutMinutes: { min: 1, max: 1440, whole: false },
   queueMinBatch: { min: 1, max: 100, whole: true },
   queueMaxBatch: { min: 1, max: 100, whole: true },
@@ -57,6 +56,7 @@ const TOP_KEYS = [
   "workspaces", "remoteUrl", "checkCommand", "rerunFilesCommand", "setupCommand", "setupWatch",
   "version", "project", "repoPath", "ownClone", "mainBranch", "remote", "realPaths", "level", "keepAwake", "multiplayer", "machineName", "workspacesDir",
   "streamsDir", "promptsDir", "bugLabels", "claude", "copilot", "settings", "roles", "host", "mergeQueue", "resources", "sharedResources", "media", "review", "labels",
+  "promptCacheTtl",
 ];
 
 function isObj(value: unknown): value is Obj {
@@ -175,6 +175,11 @@ export function validateConfig(given: unknown, baseDir: string): ConfigResult {
       if (!SHOULD_FINDINGS.includes(given.shouldFindings as ReviewConfig["shouldFindings"])) err(`review.shouldFindings must be one of ${SHOULD_FINDINGS.map((each) => `"${each}"`).join(", ")}.`);
       else review = { shouldFindings: given.shouldFindings as ReviewConfig["shouldFindings"] };
     }
+  }
+  let promptCacheTtl: PromptCacheTtl | undefined;
+  if (raw.promptCacheTtl !== undefined) {
+    if (!PROMPT_CACHE_TTLS.includes(raw.promptCacheTtl as PromptCacheTtl)) err(`promptCacheTtl must be one of ${PROMPT_CACHE_TTLS.map((each) => `"${each}"`).join(", ")}: how long the prompt cache of the sessions Scope Soup starts stays warm.`);
+    else promptCacheTtl = raw.promptCacheTtl as PromptCacheTtl;
   }
   let labels: LabelsConfig | undefined;
   if (raw.labels !== undefined) {
@@ -408,6 +413,7 @@ export function validateConfig(given: unknown, baseDir: string): ConfigResult {
       ...(media === undefined ? {} : { media }),
       ...(review === undefined ? {} : { review }),
       ...(labels === undefined ? {} : { labels }),
+      ...(promptCacheTtl === undefined ? {} : { promptCacheTtl }),
       ...(resources.length > 0 ? { resources } : {}),
       claude, copilot, settings, roles,
     },
