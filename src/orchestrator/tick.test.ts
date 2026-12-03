@@ -303,8 +303,8 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
         return;
       }
       // As the meta branch: a session line is the log's once it is read back (`readBack`, below), at the time it was owed.
-      // So is a question line, which the log's fold then holds open (#337 step 3).
-      if (kind === "session" || kind === "question") unread.push({ id: target.id, line: { at: at ?? now(), by: { who: "scopesoup", machine: "laptop-a", agent: true }, kind, fields } });
+      // So is a question line, which the log's fold then holds open (#337 step 3), and a revision, review, check or merged line (3d).
+      if (["session", "question", "revision", "review", "check", "merged"].includes(kind)) unread.push({ id: target.id, line: { at: at ?? now(), by: { who: "scopesoup", machine: "laptop-a", agent: true }, kind, fields } });
       // The progress lines are kept apart, so the tests of the other actions read as before.
       if (kind === "session" || kind === "question" || kind === "assumption") lines.push(`${target.id} ${kind} ${JSON.stringify(fields)}`);
       else calls.push(`appendLog ${target.id} ${kind} ${JSON.stringify(fields)}`);
@@ -476,6 +476,23 @@ test("level 2 (Implement): triage and implement start, a stated size skips triag
   const stated = world(config({ level: 2 }), [item("1", STATED_EARLY)]);
   await stated.run();
   assert.deepEqual(roles(stated), ["implement"]);
+});
+
+test("a merged line written and not read back still closes the Item, and the job goes within a tick (#337 step 3d)", async () => {
+  const w = world(config({ level: 2, ...MERGES }), [item("1")]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  // From here no read-back reaches the store: the lines written stay owed (sent), and every reader here folds them in.
+  w.readBack = async () => {
+    throw new Error("the read timed out");
+  };
+  await step(w, "1", "succeeded", IMPLEMENT_OK);
+  assert.match(w.reasons("orchestrator.merged")[0] ?? "", /The implementing session merged it/);
+  assert.equal(w.closes.length, 1, "the Item is closed as merged");
+  assert.ok((loadOutbox(w.store)[refKey(ref("1"))]?.lines ?? []).some((line) => line.kind === "merged" && line.sent), "its merged line is written, not read back");
+  if (w.job("1")) await w.run();
+  assert.equal(w.job("1"), undefined, "the job goes");
 });
 
 test("level 3 (Review): triage, implement and review start; an approved change goes back to the implementor to merge, and Scope Soup merges nothing", async () => {

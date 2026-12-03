@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Ref, WorkItem } from "../model/types.ts";
 import { WorkGone, WriteLater } from "../ports/host.ts";
+import { foldLog, parseLog } from "../hosts/metaBranch/log.ts";
 import { openStore } from "../store/store.ts";
 import type { Context } from "./context.ts";
 import { createLog } from "./context.ts";
-import { flushOutbox, loadOutbox, owedLines, withOutbox, writeLine } from "./outbox.ts";
+import { flushOutbox, loadOutbox, owedJobLine, owedLines, withOutbox, writeLine } from "./outbox.ts";
 import type { Job } from "./jobs.ts";
 import { parkSet } from "./jobs.ts";
 import type { Actions } from "./ports.ts";
@@ -381,4 +382,74 @@ test("an owed question waits where a session line would go, never written late, 
   await flushOutbox({ ...w.ctx(T2), jobs: { [KEY]: parked } });
   assert.deepEqual(w.remote.map((each) => [each.kind, each.at]), [["question", since]]);
   assert.deepEqual(w.owed(), []);
+});
+
+test("an owed revision or review line keeps the job's claim, and goes once a restart that had not read it came (#337 step 3d)", async () => {
+  const s = setup();
+  s.state.fails = { kind: "revision", error: new WriteLater("the remote did not answer") };
+  await writeLine(s.ctx(T0), ref("1"), "revision", { sha: "a".repeat(40), branch: "scopesoup/1" }, "A new revision.");
+  await writeLine(s.ctx(T0), ref("1"), "review", { sha: "a".repeat(40), verdict: "pass", findings: [] }, "The review passed.");
+  assert.deepEqual(s.owed(), ["revision", "review"]);
+  assert.notEqual(owedJobLine(s.store, ref("1")), undefined, "the job keeps its claim to write them");
+  // A board that had read neither restarts the Item: the work they name was set aside, so they are never written late.
+  s.remote.push({ item: "1", at: T1, by: { who: "robin", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: 0 } });
+  s.sync("1");
+  s.state.fails = undefined;
+  await flushOutbox(s.ctx(T2));
+  assert.equal(s.remote.filter((each) => each.kind === "revision" || each.kind === "review").length, 0);
+  assert.deepEqual(loadOutbox(s.store), {});
+});
+
+test("an owed merged or check line is written to a closed Item's log; the Item's other owed lines go (#337 step 3d)", async () => {
+  const s = setup();
+  s.state.fails = { kind: "session", error: new WriteLater("the remote did not answer") };
+  await writeLine(s.ctx(T0), ref("1"), "session", session("s1"), "A session ended.");
+  await writeLine(s.ctx(T0), ref("1"), "check", { sha: "b".repeat(40), verdict: "pass", command: "check" }, "The check passed.");
+  await writeLine(s.ctx(T0), ref("1"), "merged", { sha: "b".repeat(40), target: "main" }, "Merged.");
+  assert.deepEqual(s.owed(), ["session", "check", "merged"]);
+  assert.equal(owedJobLine(s.store, ref("1")) !== undefined, true);
+  // The merge closed the Item, its close read before the lines went.
+  s.store.put({ ...s.store.get<WorkItem>(ref("1"))!, state: "done" }, "sync", T1);
+  await flushOutbox(s.ctx(T1));
+  assert.deepEqual(s.remote.map((each) => each.kind), ["check", "merged"]);
+  assert.deepEqual(s.reasons("orchestrator.line_dropped"), ["1's owed lines are not written: it is closed; what happened to its commits still is (check, merged)."]);
+});
+
+test("an owed revision that an owed merge names goes with the merge, in order, also once the Item closed or was restarted (#337 step 3d)", async () => {
+  for (const after of ["closed", "restarted"] as const) {
+    const s = setup();
+    const sha = "c".repeat(40);
+    s.state.fails = { kind: "revision", error: new WriteLater("the remote did not answer") };
+    await writeLine(s.ctx(T0), ref("1"), "revision", { sha, branch: "scopesoup/1" }, "A new revision.");
+    await writeLine(s.ctx(T0), ref("1"), "merged", { sha, target: "main" }, "Merged.");
+    assert.deepEqual(s.owed(), ["revision", "merged"]);
+    if (after === "closed") s.store.put({ ...s.store.get<WorkItem>(ref("1"))!, state: "done" }, "sync", T1);
+    else {
+      s.remote.push({ item: "1", at: T1, by: { who: "robin", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: 0 } });
+      s.sync("1");
+    }
+    s.state.fails = undefined;
+    await flushOutbox(s.ctx(T2));
+    assert.deepEqual(s.remote.filter((each) => each.kind !== "edited").map((each) => each.kind), ["revision", "merged"], after);
+    // The meta branch's fold reads the change merged: the merge names the newest revision.
+    const lines = s.remote.map(({ item: _item, ...line }) => ({ at: line.at, by: line.by, kind: line.kind, ...line.fields }));
+    assert.equal(foldLog(parseLog(lines.map((line) => JSON.stringify(line)).join(String.fromCharCode(10)))).merged?.sha, sha, after);
+  }
+});
+
+test("a merge owed after its revision went stale still waits behind it, and both land in order; that revision keeps no claim (#337 step 3d)", async () => {
+  const s = setup();
+  const sha = "d".repeat(40);
+  s.state.fails = { kind: "revision", error: new WriteLater("the remote did not answer") };
+  await writeLine(s.ctx(T0), ref("1"), "revision", { sha, branch: "scopesoup/1" }, "A new revision.");
+  // A restart the revision's board had not counted: the revision alone would go at the next flush.
+  s.remote.push({ item: "1", at: T1, by: { who: "robin", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: 0 } });
+  s.sync("1");
+  s.state.fails = undefined;
+  // Main is found to hold it (reviewedOnMain, a person's merge): the merge names that revision.
+  await writeLine(s.ctx(T1), ref("1"), "merged", { sha, target: "main" }, "Merged.");
+  assert.deepEqual(s.owed(), ["revision", "merged"], "the merge waits behind its revision");
+  assert.equal(owedJobLine(s.store, ref("1")), undefined, "a revision that goes with a merge is a fact, not a job line");
+  await flushOutbox(s.ctx(T2));
+  assert.deepEqual(s.remote.filter((each) => each.kind !== "edited").map((each) => each.kind), ["revision", "merged"]);
 });

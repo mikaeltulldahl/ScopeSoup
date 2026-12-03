@@ -49,7 +49,7 @@ import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
 import { othersLines, readAgain, restartedSince, rewriteRounds } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
-import { countedBlocked, loadOutbox, owesQuestion, withOutbox, writeLine } from "./outbox.ts";
+import { countedBlocked, loadOutbox, logLine, owesQuestion, withOutbox, writeLine } from "./outbox.ts";
 
 const SCOPESOUP_WHO = SCOPESOUP.who;
 
@@ -1040,7 +1040,7 @@ async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?:
  */
 async function reviewedOnMain(ctx: Context, job: Job): Promise<boolean> {
   if (!job.reviewedHead || job.review?.verdict !== "approve") return false;
-  const { runner, actions } = ctx.deps;
+  const { runner } = ctx.deps;
   const main = ctx.config.mainBranch;
   let tip: string;
   try {
@@ -1055,7 +1055,7 @@ async function reviewedOnMain(ctx: Context, job: Job): Promise<boolean> {
   const key = refKey(job.item);
   markMerged(job, head);
   ctx.commit("orchestrator.merged", `${job.branch} is on ${main} of ${ctx.config.remote} as ${head.slice(0, 7)} already, the revision the reviewer approved: it is merged, and not handed over again.`, key, { sha: head, main: tip, by: "found" });
-  await ctx.act("write the merge to the item's log", key, () => actions.appendLog(job.item, "merged", { sha: head, target: main }));
+  await logLine(ctx, job.item, "merged", { sha: head, target: main }, `${job.branch} merged to ${main} as ${head.slice(0, 7)}.`);
   await closeMerged(ctx, job, head);
   return true;
 }
@@ -1106,7 +1106,7 @@ async function mergedUnderEarlierLevel(ctx: Context, job: Job, item: WorkItem | 
 /** `late`: only finish the Item when main holds the merge; otherwise return false and write nothing. */
 async function settleSessionMerge(ctx: Context, job: Job, item: WorkItem | null, askedBy: string | undefined, mode: false | "allowed" | "forbidden"): Promise<boolean> {
   const late = mode !== false;
-  const { runner, actions } = ctx.deps;
+  const { runner } = ctx.deps;
   const key = refKey(job.item);
   const main = ctx.config.mainBranch;
   const name = `${ctx.config.remote}/${main}`;
@@ -1184,7 +1184,7 @@ async function settleSessionMerge(ctx: Context, job: Job, item: WorkItem | null,
       `${job.branch} is merged: ${how}. The implementing session merged it${late ? ` under the level its session started with (started at level ${job.sessionStart?.level ?? "?"}, the level is now ${ctx.config.level})` : ""}${said ? ` (it says: ${clipText(said, 200)})` : ""}.`,
       key, { sha: merged, main: tip, by: "session", ...(contains === true ? {} : { squashed: head }) },
     );
-    await ctx.act("write the merge to the item's log", key, () => actions.appendLog(job.item, "merged", { sha: merged, target: main }));
+    await logLine(ctx, job.item, "merged", { sha: merged, target: main }, `${job.branch} merged to ${main} as ${merged.slice(0, 7)}.`);
     await park(ctx, job, "queued", `Merged to ${main} by the implementing session: ${name} contains ${merged.slice(0, 7)}.`);
     await closeMerged(ctx, job, merged);
     return true;
@@ -1277,25 +1277,25 @@ export async function sendBack(ctx: Context, job: Job, finding: string, what: st
 
 const clipText = (text: string, chars: number): string => (text.length > chars ? `${text.slice(0, chars - 3)}...` : text);
 
-/** A `revision` line when the branch has a new head (meta branch). Needs the runner's `head`. */
+/** A `revision` line when the branch has a new head, through the outbox where Scope Soup keeps the log (`logLine`). Needs the runner's `head`. */
 async function writeRevision(ctx: Context, job: Job): Promise<void> {
-  const { runner, actions } = ctx.deps;
+  const { runner } = ctx.deps;
   await ctx.act("write the revision to the item's log", refKey(job.item), async () => {
     const sha = await runner.head(job.branch);
     if (sha === job.head) return;
     job.head = sha;
-    await actions.appendLog(job.item, "revision", { sha, branch: job.branch });
+    await logLine(ctx, job.item, "revision", { sha, branch: job.branch }, `${job.branch} is at a new revision, ${sha.slice(0, 7)}.`);
   });
 }
 
-/** A `review` line on the head the reviewer saw. */
+/** A `review` line on the head the reviewer saw, as `writeRevision`. */
 async function writeReview(ctx: Context, job: Job, answer: ReviewAnswer): Promise<void> {
-  const { runner, actions } = ctx.deps;
+  const { runner } = ctx.deps;
   await ctx.act("write the review to the item's log", refKey(job.item), async () => {
     const sha = job.head ?? (await runner.head(job.branch));
     const pass = answer.verdict === "approve" && !answer.findings.some((finding) => finding.severity === "must");
     const findings = answer.findings.slice(0, 20).map((finding) => clipText(`[${finding.severity}]${finding.file ? ` ${finding.file}:` : ""} ${finding.text}`, 600));
-    await actions.appendLog(job.item, "review", { sha, verdict: pass ? "pass" : "fail", findings, model: ctx.config.roles.review.model });
+    await logLine(ctx, job.item, "review", { sha, verdict: pass ? "pass" : "fail", findings, model: ctx.config.roles.review.model }, `The review of ${sha.slice(0, 7)} ${pass ? "passed" : "asks for changes"}.`);
   });
 }
 
