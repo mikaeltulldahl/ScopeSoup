@@ -44,7 +44,7 @@ describe("not shared with the remote", { concurrency: 2 }, () => {
       const save = (level: number) => settings.save({ repoPath: a, remote: "origin", machine: "laptop-a", by: "Ada", update: () => ({ project: "tides", level }) });
       try {
         assert.ok((await save(1)).ok);
-        let share = recordShare(store, undefined, await settings.fetch(a, "origin", "laptop-a"), T0, "laptop-a");
+        let share = recordShare(store, await settings.fetch(a, "origin", "laptop-a"), T0, "laptop-a");
         assert.deepEqual(share, { machine: "laptop-a", lastOkAt: T0 });
 
         const moved = join(dir, "moved.git");
@@ -53,21 +53,22 @@ describe("not shared with the remote", { concurrency: 2 }, () => {
         // The write commits to the local ref and is read back; only sharing it fails.
         const saved = await save(2);
         assert.ok(saved.ok && saved.sharing.state === "pending");
-        share = recordShare(store, share, await settings.fetch(a, "origin", "laptop-a"), later(5), "laptop-a");
-        assert.equal(share?.failed?.since, T0);
-        assert.equal(unshared(share, later(29)), undefined);
-        share = recordShare(store, share, await settings.fetch(a, "origin", "laptop-a"), later(30), "laptop-a");
-        const notice = unshared(share, later(30));
+        share = recordShare(store, await settings.fetch(a, "origin", "laptop-a"), later(5), "laptop-a");
+        assert.equal(share?.failed?.since, later(5), "since the first failed round");
+        assert.equal(unshared(share, later(34)), undefined);
+        share = recordShare(store, await settings.fetch(a, "origin", "laptop-a"), later(35), "laptop-a");
+        const notice = unshared(share, later(35));
         assert.equal(notice?.machine, "laptop-a");
-        assert.equal(notice?.since, T0);
+        assert.equal(notice?.since, later(5));
         assert.ok(notice?.error, "the last error is given");
+        assert.equal(notice?.waiting, 1, "the save waits to be shared");
         if (kind === "refuses pushes") assert.match(notice!.error, /refused|rejected|hook/i);
 
         if (kind === "refuses pushes") rmSync(join(origin, "hooks", "pre-receive"));
         else renameSync(moved, origin);
-        share = recordShare(store, share, await settings.fetch(a, "origin", "laptop-a"), later(31), "laptop-a");
-        assert.deepEqual(share, { machine: "laptop-a", lastOkAt: later(31) });
-        assert.equal(unshared(share, later(31)), undefined);
+        share = recordShare(store, await settings.fetch(a, "origin", "laptop-a"), later(36), "laptop-a");
+        assert.deepEqual(share, { machine: "laptop-a", lastOkAt: later(36) });
+        assert.equal(unshared(share, later(36)), undefined);
         assert.equal(git(origin, "rev-parse", "refs/scopesoup/meta"), git(a, "rev-parse", "refs/scopesoup/meta"));
       } finally {
         await settings.stop();

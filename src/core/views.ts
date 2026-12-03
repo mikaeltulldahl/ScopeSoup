@@ -332,7 +332,7 @@ export interface BoardView {
   /** Work of jobs that went (their Item closed, or another machine went on) that this machine could not push yet (#271), one notice each. Absent when none. */
   owedPushes?: { id: string; branch: string; error: string; since: string; advice: string }[];
   /** This machine has not shared its state with the remote for `UNSHARED_NOTICE_MS` (decision 160): one notice, on this machine's board only. */
-  unshared?: { machine: string; since: string; error: string };
+  unshared?: { machine: string; since: string; error: string; waiting: number };
 }
 
 /**

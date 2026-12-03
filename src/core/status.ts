@@ -13,16 +13,17 @@ import { LANES, isLive, laneOf } from "./lanes.ts";
 export const UNSHARED_NOTICE_MS = 30 * 60_000;
 
 /** The one notice for this machine once its state has not been shared with the remote for `UNSHARED_NOTICE_MS`, else undefined. */
-export function unsharedNotice(share: ShareState | undefined, now: Date): { machine: string; since: string; error: string } | undefined {
+export function unsharedNotice(share: ShareState | undefined, now: Date): { machine: string; since: string; error: string; waiting: number } | undefined {
   const failed = share?.failed;
   if (!share || !failed || now.getTime() - (ms(failed.since) ?? now.getTime()) < UNSHARED_NOTICE_MS) return undefined;
-  return { machine: share.machine, since: failed.since, error: failed.reason };
+  return { machine: share.machine, since: failed.since, error: failed.reason, waiting: failed.waiting };
 }
 
 /** The notice's words; `when` is the time as the reader's clock shows it and how long ago, as "14:05 (40 min ago)". */
-export function unsharedWords(notice: { machine: string; error: string }, when: string): string {
+export function unsharedWords(notice: { machine: string; error: string; waiting: number }, when: string): string {
   const error = notice.error.trim();
-  return `${notice.machine} has not shared its state with the remote since ${when}. Last error: ${/[.!?]$/.test(error) ? error : `${error}.`} Other machines do not see its progress until it does.`;
+  const waits = notice.waiting === 1 ? " 1 write waits; other machines do not see it until it does." : notice.waiting > 1 ? ` ${notice.waiting} writes wait; other machines do not see them until it does.` : "";
+  return `${notice.machine} cannot reach the remote since ${when}. Last error: ${/[.!?]$/.test(error) ? error : `${error}.`}${waits}`;
 }
 
 function runnerView(runner: RunnerState, index: Index, now: Date): RunnerView {
