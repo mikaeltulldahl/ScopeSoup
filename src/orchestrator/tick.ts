@@ -25,7 +25,7 @@ import type { Context, TickDeps } from "./context.ts";
 import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
-import { flushOutbox, loadOutbox, withOutbox } from "./outbox.ts";
+import { claimedAt, flushOutbox, loadOutbox, owedJobLine, withOutbox } from "./outbox.ts";
 import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
@@ -239,7 +239,8 @@ async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkIte
     const job = ctx.jobs[key];
     // A wait whose answer is in the log already goes on at the next tick, here: it keeps the claim (the answer came while its questions
     // or its work could not be pushed yet, #271).
-    const holds = !!job && phaseOf(job).at !== "merged" && (!waitsForAnswer(job) || answeredInLog(job, item));
+    // A job whose session or question lines are owed keeps it too: they are written only under its live claim (decision 162).
+    const holds = !!job && phaseOf(job).at !== "merged" && (!waitsForAnswer(job) || answeredInLog(job, item) || owedJobLine(store, job.item) !== undefined);
     // Work of the Item that this machine owes a push of keeps the claim while the Item is open (#344): no other machine starts it without
     // that work meanwhile. It goes once the push went through (or nothing is only here any more), or a person closed the Item or moved it
     // to To do or Triage here (the push stays owed). Not when
@@ -571,9 +572,23 @@ async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Prom
   for (const [key, job] of Object.entries(ctx.jobs)) {
     const item = itemByKey.get(key);
     if (!item || item.state === "done" || item.state === "abandoned") continue;
-    // Merged, or only waiting for a person's answers: nothing is held for it (`releaseClaimsHeldForNothing`).
-    if (job.at.kind === "merged" || waitsForAnswer(job)) continue;
+    // Merged, or only waiting for a person's answers: nothing is held for it (`releaseClaimsHeldForNothing`). A wait whose session or
+    // question lines are owed keeps and renews it: those lines are written only under a live claim written since they were owed, which
+    // read the remote first (decision 162). So the claim is written again at once, or taken again when nobody holds it.
+    const owed = owedJobLine(store, job.item);
+    if (job.at.kind === "merged" || (waitsForAnswer(job) && owed === undefined)) continue;
     const holder = item.holder;
+    const free = !holder || (holder.actor.id !== actions.claimant && holder.actor.bot && holder.until !== undefined && Date.parse(holder.until) <= Date.parse(ctx.at));
+    const mine = holder?.actor.id === actions.claimant;
+    if (owed !== undefined && (free || (mine && (claimedAt(item, actions.claimant, ctx.at) ?? Number.NEGATIVE_INFINITY) < owed))) {
+      try {
+        const claimed = await actions.claim(job.item, new Date(Date.parse(ctx.at) + period).toISOString(), ctx.at);
+        if (!claimed.won) ctx.say("orchestrator.claim_lost", `${item.ref.id} waits to write what it owes its log: ${claimed.why}.`, key);
+      } catch (error) {
+        ctx.say("orchestrator.claim_lost", `${item.ref.id} waits to write what it owes its log: the claim could not be written: ${errorText(error)}.`, key, thrownData(error));
+      }
+      continue;
+    }
     // A job waiting to start its next step (a slot, a timer, a paused switch) keeps its claim too (#243): let go between steps, another
     // machine could take the Item and work on it beside this one.
     if (holder && holder.actor.id !== actions.claimant && holder.actor.id.startsWith(`${actions.claimant.split("@")[0]}@`) && !parkedOf(job) && sessionIdOf(job) && (!holder.until || Date.parse(holder.until) > Date.parse(ctx.at))) {

@@ -48,7 +48,7 @@ import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
 import { othersLines, readAgain, restartedSince } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
-import { countedBlocked, loadOutbox, owesUnwritten, withOutbox, writeLine } from "./outbox.ts";
+import { countedBlocked, dropParkLines, loadOutbox, owesUnwritten, withOutbox, writeLine } from "./outbox.ts";
 
 const SCOPESOUP_WHO = SCOPESOUP.who;
 
@@ -413,6 +413,7 @@ export async function dropForOther(ctx: Context, job: Job, why: string, data: Re
     readAgain(store, key);
     ctx.commit("orchestrator.job_dropped", `${why}: the job here is dropped without acting (the branch stays), and the Item's log is read again once it is free.`, key, data);
   });
+  dropParkLines(ctx, job.item, "the job that asked it went");
   await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
   return true;
 }

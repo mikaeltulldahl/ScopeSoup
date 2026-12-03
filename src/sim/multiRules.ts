@@ -46,6 +46,8 @@ export interface MachineObs {
   blockers: Record<string, string[]>;
   /** The Items whose log this machine still owes lines, its outbox (written again by its ticks, #337 step 3). */
   owing: string[];
+  /** Items whose job here owes session or question lines not written yet: it keeps its claim for them (decision 162). */
+  owesJobLines: string[];
 }
 
 export interface MultiObs {
@@ -307,7 +309,8 @@ export const MULTI_RULES: MultiRule[] = [
           // pushed yet, but only while this machine's remote is down or a person was told it keeps failing: a claim kept on it otherwise
           // is a claim kept for good.
           const keeps = keepsOf(job);
-          const excused = keeps?.is === "holding" || keeps?.is === "wrapping" || !!job.unpushed;
+          // So does a job whose session or question lines are owed: they are written only under its claim (decision 162).
+          const excused = keeps?.is === "holding" || keeps?.is === "wrapping" || !!job.unpushed || m.owesJobLines.includes(key);
           const waits = !!parked && parked.as !== "queued" && parked.as !== "handed-over" && parked.retry !== "post" && !excused;
           const files = o.remote.get(idOf(key));
           const holder = files ? foldLog(parseLog(files.log)).holder : undefined;

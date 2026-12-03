@@ -3591,7 +3591,13 @@ test("a hold's wrap-up line the log cannot take now is owed and written by a lat
   w.runner.end("1", "succeeded", { done: false, summary: "Half the parser done.", decision: ASKED });
   await w.run();
   assert.deepEqual(Object.values(loadOutbox(w.store)).flatMap((each) => each.lines.map((line) => line.fields.wrapUp)), [true]);
+  // The claim is written again first (decision 162): the line is written under a claim that read the remote since it was owed.
   delete w.logFails;
+  w.onClaim = () => {
+    w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, holder: { actor: mine, until: new Date(w.clock.ms + 120 * 60_000).toISOString() } }, "sync", new Date(w.clock.ms).toISOString());
+  };
+  w.clock.ms += 1000;
+  await w.run();
   w.clock.ms += 1000;
   await w.run();
   assert.deepEqual(loadOutbox(w.store), {});
@@ -3661,6 +3667,46 @@ describe("a park's question lines in the outbox (#337 step 3)", () => {
     assert.equal(w.calls.filter((call) => call.startsWith("answerTurn 1")).length, 1, "the person's list is told once");
     assert.equal(w.events("orchestrator.host_write_failed").length, 0);
     assert.equal(parkedOf(w.job("1"))?.as, "needs-decision");
+  });
+
+  test("an owed question keeps the claim and is written only under it: the renewal reads a close made elsewhere first, and nothing is asked", async () => {
+    for (const closed of [false, true]) for (const claim of ["live", "run out", "gone"] as const) {
+      const label = `${closed ? "closed" : "open"}, claim ${claim}`;
+      const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+      const w = world(config(), [item("1")]);
+      w.claimant = mine.id;
+      w.claims = true;
+      const hold = (ms: number) => w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, holder: { actor: mine, until: new Date(ms + 120 * 60_000).toISOString() } }, "sync", new Date(ms).toISOString());
+      await w.run();
+      hold(w.clock.ms);
+      w.clock.ms += 1000;
+      w.logFails = { kind: "question", error: new WriteLater("the remote did not answer"), tries: 0 };
+      await step(w, "1", "succeeded", ASKS);
+      assert.equal(owedQuestions(w).length, 1, label);
+      assert.deepEqual(w.calls.filter((call) => call.startsWith("release 1")), [], `${label}: the claim stays while the question is owed`);
+      // The remote is back with the claim still live (written before the line was owed), run out, or gone (a release that went through).
+      // The claim, written again first, reads what another machine did meanwhile.
+      delete w.logFails;
+      w.clock.ms += claim === "run out" ? 3 * 60 * 60_000 : 60_000;
+      if (claim === "gone") w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, holder: undefined }, "sync", new Date(w.clock.ms).toISOString());
+      w.onClaim = () => {
+        if (closed) w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, state: "abandoned" }, "sync", new Date(w.clock.ms).toISOString());
+        else hold(w.clock.ms);
+        w.onClaim = undefined;
+      };
+      await w.run();
+      assert.deepEqual(asked(w), [], `${label}: nothing is written before the claim`);
+      assert.equal(w.calls.filter((call) => call.startsWith("claim 1")).length >= 2, true, `${label}: the claim is written again`);
+      w.clock.ms += 1000;
+      await w.run();
+      if (closed) {
+        assert.deepEqual(asked(w), [], `${label}: the question is never asked`);
+        assert.deepEqual(owedQuestions(w), [], label);
+      } else {
+        assert.equal(asked(w).length, 1, `${label}: under the claim it is written`);
+        assert.deepEqual(w.calls.filter((call) => call.startsWith("release 1")).length, 1, `${label}: then the claim goes, as for any unanswered park`);
+      }
+    }
   });
 
   test("an owed question goes once another machine went on with the Item: the job here goes as out of date, and nothing is asked", async () => {

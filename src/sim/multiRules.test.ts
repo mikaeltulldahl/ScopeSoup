@@ -28,7 +28,7 @@ const parked: Job = {
 const waiting: Job = { ...parked, at: atStep("implement") };
 
 function machine(name: string, over: Partial<MachineObs> = {}): MachineObs {
-  return { name, items: [item], answers: [], live: [], events: [], ledger: ledger(), started: [], now: T0 + 2 * 60_000, down: false, jobs: {}, onlineTicks: 0, branches: new Map(), contains: (a, d) => a === d, main: "m".repeat(40), syncedAt: 0, blockers: {}, owing: [], ...over };
+  return { name, items: [item], answers: [], live: [], events: [], ledger: ledger(), started: [], now: T0 + 2 * 60_000, down: false, jobs: {}, onlineTicks: 0, branches: new Map(), contains: (a, d) => a === d, main: "m".repeat(40), syncedAt: 0, blockers: {}, owing: [], owesJobLines: [], ...over };
 }
 
 const line = (minutes: number, machine: string, kind: string, fields: Record<string, unknown> = {}): string =>

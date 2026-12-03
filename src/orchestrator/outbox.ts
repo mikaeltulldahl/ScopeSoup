@@ -15,6 +15,7 @@ import { isOpenItem } from "./aboutOthers.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import { SCOPESOUP } from "./hostActions.ts";
+import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { parkedOf, parkSet } from "./jobs.ts";
 import { othersLines, restartedSince } from "./recover.ts";
 
@@ -40,10 +41,13 @@ export type Outbox = Record<string, { item: Ref; writer: string; lines: OwedLine
  * What each kind's owed line does beyond being written in order. `replaces`: a new line of the kind replaces one of the Item's not
  * written yet. `seen`: the line keeps the counts of `OwedLine.seen`. `stale`: why an owed line not written yet is not to be written any
  * more, read from the store's copy of the Item (and this machine's writer); `at`, the tick's time, only at the flush, which may also
- * read what lasts (a claim). `waits`: at the flush, whether the line (and those behind it) is held back this time, still owed. `park`: a
- * park's line, which names it (`set`): at the flush it goes, not written yet, once this machine's job no longer waits on that park.
+ * read what lasts (a claim). `waits`: at the flush, whether the line (and those behind it) is held back this time, still owed; `held`:
+ * where claims are shared and this machine has a job on the Item, which then keeps its claim while the line is owed and writes it again
+ * once the line is owed (`owedJobLine`).
+ * `park`: a park's line, which names it (`set`): at the flush it goes, not written yet, once this machine's job no longer waits on that
+ * park.
  */
-const KINDS: Record<string, { replaces?: true; seen?: true; park?: true; stale?: (line: OwedLine, work: WorkItem, writer: string, at?: string) => string | undefined; waits?: (line: OwedLine, work: WorkItem, writer: string, at: string) => boolean }> = {
+const KINDS: Record<string, { replaces?: true; seen?: true; park?: true; stale?: (line: OwedLine, work: WorkItem, writer: string, at?: string) => string | undefined; waits?: (line: OwedLine, work: WorkItem, writer: string, at: string, held: boolean) => boolean }> = {
   // A blocked line goes when the log has one decided after reading as many blocked lines, or more: another machine's word came
   // meanwhile, and a late write never wins (#298).
   blocked: {
@@ -51,13 +55,14 @@ const KINDS: Record<string, { replaces?: true; seen?: true; park?: true; stale?:
     stale: (line, work) => (blockedLines(work.log).some((each) => (each.fields.after as number) >= (line.fields.after as number)) ? "a newer blocked line came meanwhile" : undefined),
   },
   // A session line ends a person's restart from before it (decision 140): owed, it counts as written. It goes once the Item went on
-  // without it (`wentOn`): the job then goes as out of date. While this machine's own claim has run out (a laptop asleep, say), the line
-  // waits, still owed: the tick's sync and renewal come after the flush, and the next flush writes it once the claim is won back, or
-  // drops it once another machine went on.
-  session: { seen: true, stale: wentOn, waits: (_line, work, writer, at) => ownClaimLapsed(work, writer, at) },
-  // A park's question (decision 162): owed, it counts as asked. Where a session line would go, it waits instead, so it is never written
-  // late; the job that asked it is out of date then (`outOfDate`), and once it is gone, or waits on another park, the line goes (`park`).
-  question: { seen: true, park: true, waits: (line, work, writer, at) => ownClaimLapsed(work, writer, at) || wentOn(line, work, writer, at) !== undefined },
+  // without it (`wentOn`): the job then goes as out of date. A job's line is written only under a live claim written since it was owed
+  // (decision 162): that claim read the remote first, so the line never lands after a close or a restart made elsewhere that this machine
+  // had not read. With no job here (or no claims) it waits only while this machine's own claim has run out (a laptop asleep, say).
+  session: { seen: true, stale: wentOn, waits: (line, work, writer, at, held) => (held ? !claimedSince(line, work, writer, at) : ownClaimLapsed(work, writer, at)) },
+  // A park's question (decision 162): owed, it counts as asked, and is written only under the job's claim, as a session line. Where it
+  // would go stale, it waits instead, so it is never written late; the job that asked it is out of date then (`outOfDate`), and once
+  // it is gone, or waits on another park, the line goes (`park`).
+  question: { seen: true, park: true, waits: (line, work, writer, at, held) => (held ? !claimedSince(line, work, writer, at) : ownClaimLapsed(work, writer, at)) || wentOn(line, work, writer, at) !== undefined },
 };
 
 /**
@@ -76,6 +81,35 @@ function wentOn(line: OwedLine, work: WorkItem, writer: string, at?: string): st
 
 /** This machine's own claim on the Item, run out by this clock. */
 const ownClaimLapsed = (work: WorkItem, writer: string, at: string): boolean => !!work.holder?.actor.bot && work.holder.actor.id === writer && work.holder.until !== undefined && Date.parse(work.holder.until) <= Date.parse(at);
+
+/** When this machine's live claim on the Item was written (a claim lasts `CLAIM_EXPIRY_MINUTES` from its line), if it holds one. */
+export function claimedAt(work: WorkItem, writer: string, at: string): number | undefined {
+  const until = work.holder?.actor.bot && work.holder.actor.id === writer ? work.holder.until : undefined;
+  return until !== undefined && Date.parse(until) > Date.parse(at) ? Date.parse(until) - CLAIM_EXPIRY_MINUTES * 60_000 : undefined;
+}
+
+/** This machine holds the Item by a live claim written since the line was owed. */
+const claimedSince = (line: OwedLine, work: WorkItem, writer: string, at: string): boolean => (claimedAt(work, writer, at) ?? Number.NEGATIVE_INFINITY) >= Date.parse(line.since);
+
+/**
+ * The oldest of the job's session and question lines the outbox holds not written yet, by when it was owed: the job keeps its claim
+ * while one is, and writes it again once it is owed, so the line is written under a claim that read the remote (decision 162).
+ */
+export function owedJobLine(store: Store, item: Ref): number | undefined {
+  const owed = (loadOutbox(store)[refKey(item)]?.lines ?? []).filter((line) => (line.kind === "session" || line.kind === "question") && !line.sent);
+  return owed.length === 0 ? undefined : Math.min(...owed.map((line) => Date.parse(line.since)));
+}
+
+/**
+ * A job that goes here takes the park lines it owes with it, not written (`park` kinds): otherwise they would count as asked, folded into
+ * what this machine reads, until the next flush drops them.
+ */
+export function dropParkLines(ctx: Context, item: Ref, why: string): void {
+  const box = loadOutbox(ctx.deps.store)[refKey(item)];
+  const parks = (box?.lines ?? []).filter((line) => KINDS[line.kind]?.park && !line.sent);
+  if (!box || parks.length === 0) return;
+  change(ctx, item, box.writer, (lines) => lines.filter((line) => !parks.some((each) => same(each)(line))), "orchestrator.line_dropped", `${item.id}'s owed ${parks.map((line) => line.kind).join(", ")} line${parks.length > 1 ? "s are" : " is"} not written: ${why}.`, { lines: parks.map((line) => line.kind) });
+}
 
 /** The outbox holds a line of `kind` for the Item that is not written yet. */
 export function owesUnwritten(store: Store, item: Ref, kind: string): boolean {
@@ -275,7 +309,7 @@ export async function flushOutbox(ctx: Context): Promise<void> {
         drop("orchestrator.line_dropped", `${item.id}'s owed ${line.kind} line is not written: ${why}.`);
         continue;
       }
-      if (now && KINDS[line.kind]?.waits?.(line, now, writer, ctx.at)) break;
+      if (now && KINDS[line.kind]?.waits?.(line, now, writer, ctx.at, !!actions.claims && !!actions.claimant && !!ctx.jobs[refKey(item)])) break;
       try {
         const written = `${item.id}'s ${line.kind} line, owed since ${line.since}, is written to its log`;
         if (await send(ctx, item, writer, line)) drop("orchestrator.line_written", `${written}.`);
