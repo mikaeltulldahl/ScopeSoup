@@ -92,8 +92,11 @@ export function claimedAt(work: WorkItem, writer: string, at: string): number | 
   return until !== undefined && Date.parse(until) > Date.parse(at) ? Math.floor((Date.parse(until) - CLAIM_EXPIRY_MINUTES * 60_000) / 1000) * 1000 : undefined;
 }
 
-/** This machine holds the Item by a live claim written since the line was owed. */
-const claimedSince = (line: OwedLine, work: WorkItem, writer: string, at: string): boolean => (claimedAt(work, writer, at) ?? Number.NEGATIVE_INFINITY) > Date.parse(line.since);
+/**
+ * This machine holds the Item by a live claim written since the line was owed, in the same whole second or later: a claim cannot be told
+ * apart within its second, and one written in it read the remote within it too, as the line was owed.
+ */
+const claimedSince = (line: OwedLine, work: WorkItem, writer: string, at: string): boolean => (claimedAt(work, writer, at) ?? Number.NEGATIVE_INFINITY) >= Date.parse(line.since);
 
 /**
  * The oldest of the job's session and question lines the outbox holds not written yet, by when it was owed: the job keeps its claim
