@@ -25,6 +25,8 @@ export const claudeProvider: AgentProvider = {
     const env = { ...request.env };
     // Sessions draw from the subscription, not from an API key that happens to be set.
     if (request.config.claude.dropApiKeyEnv) delete env.ANTHROPIC_API_KEY;
+    // It would override the lifetime below for every session.
+    delete env.FORCE_PROMPT_CACHING_5M;
     // The cache lifetime the setting names, so the hold for a quick answer knows it (#338): "5m" or "1h", the only values the variable
     // takes (Claude Code 2.1.242 or newer). An explicit value also keeps 1 hour when a subscription draws on usage credits.
     env.CLAUDE_CODE_PROMPT_CACHE_TTL = promptCacheTtl(request.config);

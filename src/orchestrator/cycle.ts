@@ -75,13 +75,14 @@ export function backoffMs(failures: number, capMs: number): number {
 
 /** The session's last request is taken to have started at most this long before its last event: the cache's timer runs from there. */
 export const LAST_REQUEST_MS = 60_000;
-/** A hold ends this long before the session's prompt cache would go cold, so an answer read at the next tick still finds it warm. */
+/** A hold ends this long before the session's prompt cache would go cold, so an answer read at the next tick still finds it warm (with `tickSeconds` at most 60). */
 export const COLD_LEAD_MS = 60_000;
 
 /**
  * When a held implementor's hold ends (#338, decision 139): 1 minute before its session's prompt cache would go cold. The cache's timer
  * runs from the start of the session's last request, which is not known; it is taken to be at most `LAST_REQUEST_MS` before the
- * session's last event (`stopped`). So a 1-hour cache holds 58 minutes from the session's stop, and a 5-minute one 3 minutes.
+ * session's last event (`stopped`). So a 1-hour cache holds 58 minutes from the session's stop, and a 5-minute one 3 minutes. The
+ * 1-minute lead assumes `tickSeconds` is at most 60: a longer tick may read an answer, or end the hold, after the cache went cold.
  */
 export function holdUntil(config: ProjectConfig, stopped: string): string {
   const cacheMs = providerFor(config, "implement").cacheMinutes(config) * 60_000;

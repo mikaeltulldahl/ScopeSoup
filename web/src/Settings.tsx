@@ -762,7 +762,7 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
               <option value="1h">1 hour</option>
               <option value="5m">5 minutes</option>
             </select>
-            <span class="muted">A project setting. An implementor that asks holds its Item for a quick answer until a minute before the cache goes cold: about 58 or 3 minutes. On API-key billing a 1-hour cache write costs 2x the input price, a 5-minute one 1.25x. Copilot keeps about 5 minutes whatever this says.</span>
+            <span class="muted">A project setting, for every Claude session Scope Soup starts. An implementor that asks holds its Item for a quick answer until a minute before the cache goes cold: about 58 or 3 minutes. 1 hour costs nothing extra within a subscription's plan usage; on usage credits or an API key a 1-hour cache write costs 2x the input price (5 minutes: 1.25x). Copilot keeps about 5 minutes whatever this says.</span>
             <Marked k="cache" />
           </label>
         </div>

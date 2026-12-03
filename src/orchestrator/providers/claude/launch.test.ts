@@ -1,4 +1,4 @@
-// A session's environment: the prompt cache lifetime the project's setting names, and no API key (#338).
+// A session's environment: the prompt cache lifetime the project's setting names, nothing that overrides it, and no API key (#338).
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -16,9 +16,10 @@ test("a session runs with CLAUDE_CODE_PROMPT_CACHE_TTL set to the setting: 1h by
   for (const [given, value, minutes] of [[undefined, "1h", 60], ["1h", "1h", 60], ["5m", "5m", 5]] as const) {
     const c = config(given ? { promptCacheTtl: given } : {});
     for (const resume of [undefined, "agent-s1"]) {
-      const launch = claudeProvider.launch({ config: c, role: "implement", prompt: "Go.", partial: false, env: { PATH: "/bin", ANTHROPIC_API_KEY: "k", CLAUDE_CODE_PROMPT_CACHE_TTL: "other" }, ...(resume ? { resume } : {}) });
+      const launch = claudeProvider.launch({ config: c, role: "implement", prompt: "Go.", partial: false, env: { PATH: "/bin", ANTHROPIC_API_KEY: "k", CLAUDE_CODE_PROMPT_CACHE_TTL: "other", FORCE_PROMPT_CACHING_5M: "1" }, ...(resume ? { resume } : {}) });
       assert.equal(launch.env.CLAUDE_CODE_PROMPT_CACHE_TTL, value, `${given} ${resume}`);
       assert.equal(launch.env.ANTHROPIC_API_KEY, undefined);
+      assert.equal(launch.env.FORCE_PROMPT_CACHING_5M, undefined);
       assert.equal(launch.env.PATH, "/bin");
     }
     assert.equal(claudeProvider.cacheMinutes(c), minutes);
