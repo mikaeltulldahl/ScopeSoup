@@ -7132,7 +7132,7 @@ test("the board shows an owed push as a notice, not while a job here owns its br
   saveJobs(store, { [refKey(ref("1"))]: pickedReview("1", { head: HEAD, at: atStep("implement") }) });
   assert.equal(loadSnapshot(store, at).owedPushes, undefined, "the job here pushes it");
   saveJobs(store, {});
-  assert.deepEqual(loadSnapshot(store, at).owedPushes, [{ id: "1", branch: "scopesoup/1", error: "the remote did not answer", since: at, restarts: 0 }]);
+  assert.deepEqual(loadSnapshot(store, at).owedPushes, [{ id: "1", branch: "scopesoup/1", error: "the remote did not answer", since: at }]);
 });
 
 // --- work on another machine (#344) ---
