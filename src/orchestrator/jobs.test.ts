@@ -200,6 +200,18 @@ test("an answer for a park whose questions were never posted does not release a 
   assert.equal(asked?.[0]?.answer, undefined, "the old answer releases the later park");
 });
 
+test("the next park counts on from the job's own count when its last park left no line in the log (#337 step 5)", () => {
+  // A queued or handed-over park writes no question line, and a park's unwritten owed lines go with it: the job's count still holds them.
+  const counted: Job = { ...parkedJob(false), parks: 5 };
+  assert.equal(nextPark(counted, [question(decisions[0]!.question, `3@${ASKED_AT}`)]), 6);
+  // Without its own count, the log's highest set or answered set decides.
+  const fresh: Job = { ...parkedJob(false), parks: undefined };
+  assert.equal(nextPark(fresh, [question(decisions[0]!.question, `3@${ASKED_AT}`), answer("yes", { toSet: `4@${ASKED_AT}` })]), 5);
+  // Another park's line with the job's number but another time is not this park's: the full set is read here.
+  const other = question(decisions[0]!.question, `2@2026-11-18T09:00:00.000Z`);
+  assert.equal(askedInLog(parkedJob(false), { log: [other], openQuestions: [open(other)] }), null);
+});
+
 test("each move builds the case it goes to, keeping what that case carries and nothing else", () => {
   const base = { item: { host: "meta", kind: "work" as const, id: "A-1" }, workspace: "w", branch: "scopesoup/A-1", failures: 0, fixRounds: 0, startedAt: "2026-01-01T00:00:00Z" };
   const parked: JobParked = { as: "escalated", reason: "r", at: "t", byStep: true };
