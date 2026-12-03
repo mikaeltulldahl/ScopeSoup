@@ -48,7 +48,7 @@ import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
 import { othersLines, readAgain, restartedSince } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
-import { countedBlocked, dropParkLines, loadOutbox, owesUnwritten, withOutbox, writeLine } from "./outbox.ts";
+import { countedBlocked, loadOutbox, owesQuestion, withOutbox, writeLine } from "./outbox.ts";
 
 const SCOPESOUP_WHO = SCOPESOUP.who;
 
@@ -314,7 +314,7 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | unde
   // A park whose questions are still to be posted (`retry: "post"` on an issue host, or owed in the outbox and not written yet) never
   // reached the log: to every other machine the job still waits at its step, so another may have taken the Item and gone on meanwhile
   // (#284, decision 162).
-  const posting = at === "parked" && (parkedOf(job)?.retry === "post" || owesUnwritten(ctx.deps.store, job.item, "question"));
+  const posting = at === "parked" && (parkedOf(job)?.retry === "post" || owesQuestion(ctx.deps.store, job));
   const here = posting || at === "hand-over" || ((at === "triage" || at === "implement" || at === "review") && !sessionIdOf(job));
   // A job a person put back in To do here goes by `dropAsked`, which keeps it while its push fails: dropped as out of date (its own
   // restart line), it would go with its work never pushed, and another machine would start the Item without it (#291, M10).
@@ -325,7 +325,7 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | unde
   // folded in: a session line written or owed since the restart ends it. One owed when a restart that had not read it came is dropped
   // (the outbox's `session` kind), so that restart holds and the job goes (#337 step 3).
   const stored = ctx.deps.store.get<WorkItem>(job.item);
-  const read = stored ? withOutbox([stored], loadOutbox(ctx.deps.store))[0]! : item;
+  const read = stored ? withOutbox([stored], loadOutbox(ctx.deps.store), ctx.jobs)[0]! : item;
   const went = othersWentOn(ctx, job, read);
   if (went) return went;
   // A triage park whose question never reached the log goes too: the board that restarted the Item could not have read it.
@@ -413,7 +413,6 @@ export async function dropForOther(ctx: Context, job: Job, why: string, data: Re
     readAgain(store, key);
     ctx.commit("orchestrator.job_dropped", `${why}: the job here is dropped without acting (the branch stays), and the Item's log is read again once it is free.`, key, data);
   });
-  dropParkLines(ctx, job.item, "the job that asked it went");
   await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
   return true;
 }
@@ -1327,7 +1326,7 @@ async function writeSession(ctx: Context, job: Job, session: Session, record: Se
   const parkable = ctx.jobs[key];
   if (!written || !parkable || !(parkable.at.kind === "triage" || parkable.at.kind === "implement" || parkable.at.kind === "review") || sessionIdOf(parkable)) return;
   const stored = ctx.deps.store.get<WorkItem>(job.item);
-  const read = stored ? withOutbox([stored], loadOutbox(ctx.deps.store))[0] : undefined;
+  const read = stored ? withOutbox([stored], loadOutbox(ctx.deps.store), ctx.jobs)[0] : undefined;
   if (!read || !restartedSince(read)) return;
   const refused = written.refused;
   const reason = logFull(refused) ? "The Item's log is full (size cap): Scope Soup can't record more work on it. Close it (or move the work to a new Item)."
@@ -1782,7 +1781,7 @@ function linkQuestions(ctx: Context, job: Job, links: readonly ItemLinkAnswer[],
  * log folded in, beyond the header's (a person's).
  */
 function loggedBlockers(ctx: Context, work: WorkItem | null | undefined): Ref[] {
-  const read = work ? withOutbox([work], loadOutbox(ctx.deps.store))[0] : undefined;
+  const read = work ? withOutbox([work], loadOutbox(ctx.deps.store), ctx.jobs)[0] : undefined;
   const header = read?.headerBlockedBy;
   return read && header ? read.blockedBy.filter((each) => !header.some((other) => other.id === each.id)) : [];
 }

@@ -16,6 +16,7 @@ import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
+import type { Job, Jobs } from "./jobs.ts";
 import { parkedOf, parkSet } from "./jobs.ts";
 import { othersLines, restartedSince } from "./recover.ts";
 
@@ -44,8 +45,8 @@ export type Outbox = Record<string, { item: Ref; writer: string; lines: OwedLine
  * read what lasts (a claim). `waits`: at the flush, whether the line (and those behind it) is held back this time, still owed; `held`:
  * where claims are shared and this machine has a job on the Item, which then keeps its claim while the line is owed and writes it again
  * once the line is owed (`owedJobLine`).
- * `park`: a park's line, which names it (`set`): at the flush it goes, not written yet, once this machine's job no longer waits on that
- * park.
+ * `park`: a park's line, which names it (`set`): not written yet, it counts only while this machine's job waits on that park
+ * (`asked`), and the flush drops it otherwise.
  */
 const KINDS: Record<string, { replaces?: true; seen?: true; park?: true; stale?: (line: OwedLine, work: WorkItem, writer: string, at?: string) => string | undefined; waits?: (line: OwedLine, work: WorkItem, writer: string, at: string, held: boolean) => boolean }> = {
   // A blocked line goes when the log has one decided after reading as many blocked lines, or more: another machine's word came
@@ -82,14 +83,17 @@ function wentOn(line: OwedLine, work: WorkItem, writer: string, at?: string): st
 /** This machine's own claim on the Item, run out by this clock. */
 const ownClaimLapsed = (work: WorkItem, writer: string, at: string): boolean => !!work.holder?.actor.bot && work.holder.actor.id === writer && work.holder.until !== undefined && Date.parse(work.holder.until) <= Date.parse(at);
 
-/** When this machine's live claim on the Item was written (a claim lasts `CLAIM_EXPIRY_MINUTES` from its line), if it holds one. */
+/**
+ * When this machine's live claim on the Item was written (a claim lasts `CLAIM_EXPIRY_MINUTES` from its line), to the whole second
+ * below, if it holds one.
+ */
 export function claimedAt(work: WorkItem, writer: string, at: string): number | undefined {
   const until = work.holder?.actor.bot && work.holder.actor.id === writer ? work.holder.until : undefined;
-  return until !== undefined && Date.parse(until) > Date.parse(at) ? Date.parse(until) - CLAIM_EXPIRY_MINUTES * 60_000 : undefined;
+  return until !== undefined && Date.parse(until) > Date.parse(at) ? Math.floor((Date.parse(until) - CLAIM_EXPIRY_MINUTES * 60_000) / 1000) * 1000 : undefined;
 }
 
 /** This machine holds the Item by a live claim written since the line was owed. */
-const claimedSince = (line: OwedLine, work: WorkItem, writer: string, at: string): boolean => (claimedAt(work, writer, at) ?? Number.NEGATIVE_INFINITY) >= Date.parse(line.since);
+const claimedSince = (line: OwedLine, work: WorkItem, writer: string, at: string): boolean => (claimedAt(work, writer, at) ?? Number.NEGATIVE_INFINITY) > Date.parse(line.since);
 
 /**
  * The oldest of the job's session and question lines the outbox holds not written yet, by when it was owed: the job keeps its claim
@@ -100,20 +104,19 @@ export function owedJobLine(store: Store, item: Ref): number | undefined {
   return owed.length === 0 ? undefined : Math.min(...owed.map((line) => Date.parse(line.since)));
 }
 
-/**
- * A job that goes here takes the park lines it owes with it, not written (`park` kinds): otherwise they would count as asked, folded into
- * what this machine reads, until the next flush drops them.
- */
-export function dropParkLines(ctx: Context, item: Ref, why: string): void {
-  const box = loadOutbox(ctx.deps.store)[refKey(item)];
-  const parks = (box?.lines ?? []).filter((line) => KINDS[line.kind]?.park && !line.sent);
-  if (!box || parks.length === 0) return;
-  change(ctx, item, box.writer, (lines) => lines.filter((line) => !parks.some((each) => same(each)(line))), "orchestrator.line_dropped", `${item.id}'s owed ${parks.map((line) => line.kind).join(", ")} line${parks.length > 1 ? "s are" : " is"} not written: ${why}.`, { lines: parks.map((line) => line.kind) });
-}
+/** The job waits on the park its question lines name (`set`), here: only then does an unwritten one count (`asked`). */
+const parksOn = (job: Job | undefined, line: OwedLine): boolean => !!job && !!parkedOf(job) && parkSet(job) === line.fields.set;
 
-/** The outbox holds a line of `kind` for the Item that is not written yet. */
-export function owesUnwritten(store: Store, item: Ref, kind: string): boolean {
-  return (loadOutbox(store)[refKey(item)]?.lines ?? []).some((line) => line.kind === kind && !line.sent);
+/**
+ * Whether an owed line counts: a park's line not written yet only while this machine's job waits on that park (decision 162). A job
+ * that went (out of date, closed, a person's move or pick) or parks on another set takes it with it at once, for every reader; the flush
+ * then drops it.
+ */
+const asked = (line: OwedLine, job: Job | undefined): boolean => !KINDS[line.kind]?.park || !!line.sent || parksOn(job, line);
+
+/** The job's park owes question lines not written yet: it never reached the log, so to other machines the job waits at its step. */
+export function owesQuestion(store: Store, job: Job): boolean {
+  return (loadOutbox(store)[refKey(job.item)]?.lines ?? []).some((line) => line.kind === "question" && !line.sent && parksOn(job, line));
 }
 
 const plain = (ref: Ref): Ref => ({ host: ref.host, kind: ref.kind, id: ref.id });
@@ -148,20 +151,21 @@ function readBack(line: OwedLine, writer: string, work: WorkItem | null): boolea
   return (work?.log ?? []).some((each) => each.kind === line.kind && ownLine(each, writer) && Date.parse(each.at) === at);
 }
 
-/** The lines `work` is still owed, as every reader counts them: not read back yet, and not stale. */
-export function owedLines(outbox: Outbox, work: WorkItem): OwedLine[] {
-  const box = outbox[refKey(work.ref)];
-  return (box?.lines ?? []).filter((line) => !readBack(line, box!.writer, work) && !stale(line, work, box!.writer));
+/** The lines `work` is still owed, as every reader counts them: not read back yet, not stale, and asked by a job here (`jobs`). */
+export function owedLines(outbox: Outbox, work: WorkItem, jobs: Readonly<Jobs>): OwedLine[] {
+  const key = refKey(work.ref);
+  const box = outbox[key];
+  return (box?.lines ?? []).filter((line) => !readBack(line, box!.writer, work) && !stale(line, work, box!.writer) && asked(line, jobs[key]));
 }
 
 /**
  * The items with the lines this machine owes their logs folded in, as the log will read once they are written: their log and every
  * fact folded from it (`itemFacts`). Items owing nothing are returned as they are.
  */
-export function withOutbox(items: WorkItem[], outbox: Outbox): WorkItem[] {
+export function withOutbox(items: WorkItem[], outbox: Outbox, jobs: Readonly<Jobs>): WorkItem[] {
   if (Object.keys(outbox).length === 0) return items;
   return items.map((item) => {
-    const owed = owedLines(outbox, item);
+    const owed = owedLines(outbox, item, jobs);
     return owed.length === 0 ? item : folded(item, owed, outbox[refKey(item.ref)]!.writer);
   });
 }
@@ -246,7 +250,7 @@ export async function writeLine(ctx: Context, item: Ref, kind: string, fields: R
   const data = { line: kind };
   const keep = (lines: OwedLine[]): OwedLine[] => lines.filter((each) => !replaces(each));
   // A stale line ahead goes at the next flush: it does not hold this one back.
-  if (before.some((each) => !each.sent && !replaces(each) && !(work && stale(each, work, writer, ctx.at)))) {
+  if (before.some((each) => !each.sent && !replaces(each) && asked(each, ctx.jobs[key]) && !(work && stale(each, work, writer, ctx.at)))) {
     change(ctx, item, writer, (lines) => [...keep(lines), line], "orchestrator.line_owed", `${why} It waits for the lines ${item.id}'s log is owed before it.`, data);
     return;
   }
@@ -299,8 +303,7 @@ export async function flushOutbox(ctx: Context): Promise<void> {
         continue;
       }
       if (line.sent) continue;
-      const job = ctx.jobs[refKey(item)];
-      if (KINDS[line.kind]?.park && !(job && parkedOf(job) && parkSet(job) === line.fields.set)) {
+      if (!asked(line, ctx.jobs[refKey(item)])) {
         drop("orchestrator.line_dropped", `${item.id}'s owed ${line.kind} line is not written: no job here waits on the park that asked it any more.`);
         continue;
       }

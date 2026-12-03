@@ -451,7 +451,8 @@ function readInBacklog(job: Job, item: WorkItem): boolean {
  * read-back before a start (#337 step 2).
  */
 function openBlockersOf(store: Store, item: WorkItem, owed = loadOutbox(store)): Ref[] {
-  const [read] = withOutbox([item], owed);
+  // Only its blockers are read: the jobs that ask questions do not change them.
+  const [read] = withOutbox([item], owed, {});
   return (read?.blockedBy ?? []).filter((blocker) => {
     const other = store.get<WorkItem>(blocker);
     return other !== null && other.state !== "done" && other.state !== "abandoned";
@@ -465,7 +466,7 @@ function openBlockersOf(store: Store, item: WorkItem, owed = loadOutbox(store)):
  */
 function noteBlockersChanged(ctx: Context, since: number): void {
   const { store } = ctx.deps;
-  const items = withOutbox(store.list<WorkItem>("work"), loadOutbox(store));
+  const items = withOutbox(store.list<WorkItem>("work"), loadOutbox(store), ctx.jobs);
   const itemByKey = new Map(items.map((item) => [refKey(item.ref), item]));
   let before: Record<string, string[]> = {};
   const known = (store.getValue(KEYS.waitingOn) ?? null) !== null;
@@ -580,7 +581,7 @@ async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Prom
     const holder = item.holder;
     const free = !holder || (holder.actor.id !== actions.claimant && holder.actor.bot && holder.until !== undefined && Date.parse(holder.until) <= Date.parse(ctx.at));
     const mine = holder?.actor.id === actions.claimant;
-    if (owed !== undefined && (free || (mine && (claimedAt(item, actions.claimant, ctx.at) ?? Number.NEGATIVE_INFINITY) < owed))) {
+    if (owed !== undefined && (free || (mine && (claimedAt(item, actions.claimant, ctx.at) ?? Number.NEGATIVE_INFINITY) <= owed))) {
       try {
         const claimed = await actions.claim(job.item, new Date(Date.parse(ctx.at) + period).toISOString(), ctx.at);
         if (!claimed.won) ctx.say("orchestrator.claim_lost", `${item.ref.id} waits to write what it owes its log: ${claimed.why}.`, key);
@@ -860,7 +861,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
 
   // The lines this machine owes its Items' logs are written first, so the Items read below have them (#298, #337 step 3).
   await flushOutbox(ctx);
-  const items = withVotes(withOutbox(store.list<WorkItem>("work"), loadOutbox(store)), loadVotes(store));
+  const items = withVotes(withOutbox(store.list<WorkItem>("work"), loadOutbox(store), jobs), loadVotes(store));
   const itemByKey = new Map(items.map((item) => [refKey(item.ref), item]));
   // An Item that waited for blockers and now waits for fewer, or none, says so: what an Item waits for changed.
   noteBlockersChanged(ctx, seq0);
@@ -1155,8 +1156,6 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
 
   // A session a lost claim stopped, and that is over, no longer takes a slot (the count above was made before the renewal).
   running -= await renewClaims(ctx, itemByKey);
-  // Lines a job owes are written under a claim written since they were owed (decision 162): one the renewal just wrote lets them go now.
-  if (Object.values(ctx.jobs).some((job) => owedJobLine(store, job.item) !== undefined)) await flushOutbox(ctx);
   // A renewal reads the Item from the host: one it found moved to Backlog on another machine is given up in this tick, as step 1b gives
   // up one the tick read so at its start (#243), so the next tick does not do it with nothing new read. So is one another machine went
   // on with while this machine's claim had run out (#282: it claimed, asked a person and let go, and the renewal won the claim back):
@@ -1173,6 +1172,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     const stale = outOfDate(ctx, job, read);
     if (stale) await dropForOther(ctx, job, `${job.item.id} is out of date here: ${stale}`);
   }
+  // Lines a job owes are written under a claim written since they were owed (decision 162): one the renewal just wrote lets them go now,
+  // after the jobs it found moved to Backlog or out of date went, which takes their questions with them.
+  if (Object.values(ctx.jobs).some((job) => owedJobLine(store, job.item) !== undefined)) await flushOutbox(ctx);
 
   // Level 4 merges through the merge queue: the queue is driven now that finished sessions are settled.
   if (config.level >= 4) await driveQueue(ctx, items);
@@ -1349,7 +1351,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   const others = foreignChanges(changes);
   // Blockers a triage found in this tick hold their item back at once: Scope Soup's record, or on GitHub the re-read
   // after the dependency was written, so the store's items are read again.
-  const readiness = readyItems(withVotes(withOutbox(store.list<WorkItem>("work"), loadOutbox(store)), loadVotes(store)), others, jobs, at);
+  const readiness = readyItems(withVotes(withOutbox(store.list<WorkItem>("work"), loadOutbox(store), jobs), loadVotes(store)), others, jobs, at);
   // An item a person handed back that is not taken on yet (its branch is not here, agents are not started) is not started as new.
   const fresh = level === 0 ? [] : readiness.ready.filter((each) => !handbacksWaiting.has(refKey(each.ref))).sort(compare);
   // Agents start only from To do (decision 121): with it empty they are idle, and the status line says so.

@@ -309,8 +309,14 @@ export const MULTI_RULES: MultiRule[] = [
           // pushed yet, but only while this machine's remote is down or a person was told it keeps failing: a claim kept on it otherwise
           // is a claim kept for good.
           const keeps = keepsOf(job);
-          // So does a job whose session or question lines are owed: they are written only under its claim (decision 162).
-          const excused = keeps?.is === "holding" || keeps?.is === "wrapping" || !!job.unpushed || m.owesJobLines.includes(key);
+          // So does a job whose session or question lines are owed: they are written only under a claim written since (decision 162). Online,
+          // the next tick's renewal writes that claim and the lines in the same tick, so at most 3 ticks online, as for an answered park
+          // below (a tick whose swaps other machines' pushes got in ahead of leaves them to the next): a claim kept longer is kept for good.
+          const owedFrom = (memo.owedFrom ??= {}) as Record<string, number>;
+          if (m.owesJobLines.includes(key)) owedFrom[id] ??= m.onlineTicks;
+          else delete owedFrom[id];
+          const owes = owedFrom[id] !== undefined && m.onlineTicks <= owedFrom[id]! + 3;
+          const excused = keeps?.is === "holding" || keeps?.is === "wrapping" || !!job.unpushed || owes;
           const waits = !!parked && parked.as !== "queued" && parked.as !== "handed-over" && parked.retry !== "post" && !excused;
           const files = o.remote.get(idOf(key));
           const holder = files ? foldLog(parseLog(files.log)).holder : undefined;

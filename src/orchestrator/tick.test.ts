@@ -3609,7 +3609,7 @@ describe("a park's question lines in the outbox (#337 step 3)", () => {
   const scopesoup = { who: "scopesoup", machine: "laptop-a", agent: true };
   const owedQuestions = (w: World) => Object.values(loadOutbox(w.store)).flatMap((each) => each.lines.filter((line) => line.kind === "question"));
   const asked = (w: World) => w.lines.filter((line) => line.startsWith("1 question"));
-  const folded = (w: World) => withOutbox([w.store.get<WorkItem>(ref("1"))!], loadOutbox(w.store))[0]!;
+  const folded = (w: World) => withOutbox([w.store.get<WorkItem>(ref("1"))!], loadOutbox(w.store), loadJobs(w.store))[0]!;
   const addLines = (w: World, ...lines: LogRecord[]) => {
     const stored = w.store.get<WorkItem>(ref("1"))!;
     w.store.put({ ...stored, log: [...(stored.log ?? []), ...lines] }, "sync", new Date(w.clock.ms).toISOString());
@@ -3707,6 +3707,33 @@ describe("a park's question lines in the outbox (#337 step 3)", () => {
         assert.deepEqual(w.calls.filter((call) => call.startsWith("release 1")).length, 1, `${label}: then the claim goes, as for any unanswered park`);
       }
     }
+  });
+
+  test("an owed question whose Item a person moved to Backlog elsewhere, read by the claim written again, is never asked nor ended", async () => {
+    const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
+    const w = world(config(), [item("1")]);
+    w.claimant = mine.id;
+    w.claims = true;
+    await w.run();
+    w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, holder: { actor: mine, until: new Date(w.clock.ms + 120 * 60_000).toISOString() } }, "sync", new Date(w.clock.ms).toISOString());
+    w.clock.ms += 1000;
+    w.logFails = { kind: "question", error: new WriteLater("the remote did not answer"), tries: 0 };
+    await step(w, "1", "succeeded", ASKS);
+    assert.equal(owedQuestions(w).length, 1);
+    // The remote is back; a person on another machine's board moved the Item to Backlog meanwhile, which the claim's fetch reads.
+    delete w.logFails;
+    w.clock.ms += 60_000;
+    w.onClaim = () => {
+      w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, backlog: true, holder: { actor: mine, until: new Date(w.clock.ms + 120 * 60_000).toISOString() } }, "sync", new Date(w.clock.ms).toISOString());
+      w.onClaim = undefined;
+    };
+    await w.run();
+    w.clock.ms += 1000;
+    await w.run();
+    assert.equal(w.job("1"), undefined, "the job here is given up");
+    assert.deepEqual(asked(w), [], "the question is never written");
+    assert.deepEqual(w.calls.filter((call) => call.startsWith("appendLog 1 answer")), [], "so nothing ends it with an answer line");
+    assert.deepEqual(owedQuestions(w), []);
   });
 
   test("an owed question goes once another machine went on with the Item: the job here goes as out of date, and nothing is asked", async () => {
