@@ -320,7 +320,7 @@ async function keepHold(ctx: Context, key: string, job: Job, item: WorkItem): Pr
   }
   if (started) {
     setKeeps(job, { is: "wrapping", session: started });
-    ctx.commit("orchestrator.wrap_up", `${restarted ? `Scope Soup restarted while ${item.ref.id} held for a quick answer` : `Nobody answered ${item.ref.id}'s question within ${config.settings.questionHoldMinutes.value} minutes`}: its implementor's session ${started} is resumed to commit its work and sum up.`, key, { session: started });
+    ctx.commit("orchestrator.wrap_up", `${restarted ? `Scope Soup restarted while ${item.ref.id} held for a quick answer` : `Nobody answered ${item.ref.id}'s question while its session's prompt cache stayed warm (until ${hold.until})`}: its implementor's session ${started} is resumed to commit its work and sum up.`, key, { session: started });
     return "wrapping";
   }
   await endHold(ctx, job, job.implement?.summary ?? "", false);

@@ -270,6 +270,14 @@ describe("the config format", { concurrency: 4 }, () => {
     assert.equal(result.config.settings.retriageShare.value, 0.05);
   });
 
+  test("settings.questionHoldMinutes is gone (#338): a shared file that still has it loads, the key ignored, and the hold follows promptCacheTtl", () => {
+    const shared = { ...SHARED_RAW, promptCacheTtl: "5m", settings: { ...((SHARED_RAW.settings as Obj | undefined) ?? {}), questionHoldMinutes: { value: 4, reason: "" } } };
+    const result = validateFiles(JSON.parse(NEW_OWN), shared, FIXTURES);
+    if (!result.ok) return assert.fail(result.errors.join("\n"));
+    assert.equal(Object.hasOwn(result.config.settings, "questionHoldMinutes"), false);
+    assert.equal(result.config.promptCacheTtl, "5m");
+  });
+
   test("the repository's own config and the example file are the current format and load without a notice", () => {
     // The example with its shared settings; this repository's own file with a plain project's (its own are on its meta ref).
     const root = join(import.meta.dirname, "..", "..");

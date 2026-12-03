@@ -55,6 +55,8 @@ const SAFE: Record<string, true | ((value: unknown, err: (message: string) => vo
   review: true,
   // The label on Items an AI made or rewrote: false, true or a name (decision 97).
   labels: true,
+  // The prompt cache lifetime of the sessions Scope Soup starts: "5m" or "1h" (#338).
+  promptCacheTtl: true,
   // Singleplayer (false) or multiplayer (true): this machine's, in its private file (decision 93).
   multiplayer: true,
   // A Jira host's filter and the components of new Items (#141); null or empty removes one. Everything else of the host changes

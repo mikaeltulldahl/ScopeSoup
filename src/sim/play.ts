@@ -189,6 +189,9 @@ export function fairRound(world: SimWorld, round: number): Action[] {
   const holding = world.items().filter((i) => keepsOf(jobs[`metaBranch:work:${i.ref.id}`])?.is === "holding").map((i) => i.ref.id);
   if (holding.some((id) => Number(id.slice(2)) % 3 === 0)) out.push({ kind: "restart" }, { kind: "fair" });
   for (const id of holding.filter((each) => Number(each.slice(2)) % 3 === 1)) out.push({ kind: "lane", item: id, to: "backlog" }, { kind: "lane", item: id, to: "todo" });
+  // A hold that runs out (#338): with the default 1-hour prompt cache a hold lasts about an hour, longer than the round's own steps of
+  // the clock, so for half the Items that would be answered within it the clock first runs past it (the answer then meets the wrap-up).
+  if (holding.some((id) => Number(id.slice(2)) % 6 === 2)) out.push({ kind: "clock", ms: 61 * 60_000 }, { kind: "tick" });
   for (const item of world.items()) {
     if (item.state === "done" || item.state === "abandoned") continue;
     const id = item.ref.id;

@@ -65,7 +65,7 @@ Words on the board come from a theme (the picker offers "Default", "Plain" and "
 - **Start over** — on an Item parked on a question, drops the work so far and begins at triage instead of answering. `evidence: web/src/Item.tsx`
 - **Questions about other Items** — an agent's question or rewrite about another Item is written on that Item by Scope Soup once nothing runs on it and nobody holds it. `evidence: src/orchestrator/aboutOthers.ts`
 - **Answers reused** — a reworded question about the same decision on an unchanged Item reuses the earlier answer. `evidence: src/core/answerReuse.ts`
-- **Hold for a quick answer** — an implementor that asked keeps its place for 4 minutes (config `questionHoldMinutes`); after that its session wraps up, pushes the work and releases the Item. `evidence: src/config/defaults.ts`
+- **Hold for a quick answer** — an implementor that asked keeps its place while its session's prompt cache stays warm: about 58 minutes with the default 1-hour cache, 3 with 5 minutes (setting `promptCacheTtl`, passed to each session); the card says how long is left. After that its session wraps up, pushes the work and releases the Item. `evidence: src/orchestrator/cycle.ts`
 - **New triage waits from / New work waits from** (Settings) — no new triage starts while 2, and no new work while 5, things wait for a person (defaults); work under way and your answers' steps go on. `evidence: src/core/waitingCaps.ts`
 - **Cards ordered by a score** — To do goes by priority, bug label, how much it unblocks, already started, size and age; "Vote up" and "Vote down" or a drag changes an Item's place. `evidence: src/orchestrator/score.ts`
 
