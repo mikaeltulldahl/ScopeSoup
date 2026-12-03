@@ -303,8 +303,8 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
         return;
       }
       // As the meta branch: a session line is the log's once it is read back (`readBack`, below), at the time it was owed.
-      // So is a question line, which the log's fold then holds open (#337 step 3).
-      if (kind === "session" || kind === "question") unread.push({ id: target.id, line: { at: at ?? now(), by: { who: "scopesoup", machine: "laptop-a", agent: true }, kind, fields } });
+      // So is a question line, which the log's fold then holds open (#337 step 3), and a revision, review, check or merged line (3d).
+      if (["session", "question", "revision", "review", "check", "merged"].includes(kind)) unread.push({ id: target.id, line: { at: at ?? now(), by: { who: "scopesoup", machine: "laptop-a", agent: true }, kind, fields } });
       // The progress lines are kept apart, so the tests of the other actions read as before.
       if (kind === "session" || kind === "question" || kind === "assumption") lines.push(`${target.id} ${kind} ${JSON.stringify(fields)}`);
       else calls.push(`appendLog ${target.id} ${kind} ${JSON.stringify(fields)}`);

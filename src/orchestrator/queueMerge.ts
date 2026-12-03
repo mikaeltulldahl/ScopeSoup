@@ -18,6 +18,7 @@ import { giveLease, takeLease } from "./mergeQueueLease.ts";
 import { clearResumeRequest, recordFlakyTests, recordQueueNote, resumeRequestedBy, shortExcerpt } from "./queueHealth.ts";
 import { phaseOf } from "./phase.ts";
 import { markMerged, parkedOf, release, toReview } from "./jobs.ts";
+import { logLine } from "./outbox.ts";
 
 /** Hands a reviewed change to the queue and lets the item be parked as "queued". */
 export async function handOverToQueue(ctx: Context, job: Job): Promise<void> {
@@ -100,7 +101,6 @@ function sendBackText(ctx: Context, reason: SendBackReason, command: string): { 
 
 /** Applies what the queue decided about one change; false when the notice was not for a waiting item. */
 async function apply(ctx: Context, notice: Notice): Promise<void> {
-  const { actions } = ctx.deps;
   const config = ctx.config;
   const main = config.mainBranch;
   const command = mergeQueueCi(config) === "github" ? "every check on GitHub" : (config.checkCommand ?? []).join(" ");
@@ -120,12 +120,12 @@ async function apply(ctx: Context, notice: Notice): Promise<void> {
         }
         if (merged === undefined) markMerged(job, member.sha);
         ctx.commit("orchestrator.merged", `${job.branch} merged through the queue (batch ${notice.batch}): ${member.sha.slice(0, 7)} is on ${main} of ${config.remote}${notice.outside ? " (the main branch was moved to it by someone else; the queue did not test it)" : `; ${command} passed on ${(notice.tested ?? member.sha).slice(0, 7)}, the tip of the tested chain`}.`, key, { sha: member.sha, batch: notice.batch });
-        await ctx.act("write the revision to the item's log", key, () => actions.appendLog(job.item, "revision", { sha: member.sha, branch: job.branch }));
+        await logLine(ctx, job.item, "revision", { sha: member.sha, branch: job.branch }, `${job.branch} merged as ${member.sha.slice(0, 7)}, a revision of its own.`);
         // The check that let it merge (not when someone else moved the main branch: the queue tested nothing then).
         if (!notice.outside && isFullSha(member.sha)) {
-          await ctx.act("write the check to the item's log", key, () => actions.appendLog(job.item, "check", { sha: member.sha, verdict: "pass", command, batch: notice.batch }));
+          await logLine(ctx, job.item, "check", { sha: member.sha, verdict: "pass", command, batch: notice.batch }, `The check passed on ${member.sha.slice(0, 7)} in batch ${notice.batch}.`);
         }
-        await ctx.act("write the merge to the item's log", key, () => actions.appendLog(job.item, "merged", { sha: member.sha, target: main, batch: notice.batch }));
+        await logLine(ctx, job.item, "merged", { sha: member.sha, target: main, batch: notice.batch }, `${job.branch} merged to ${main} as ${member.sha.slice(0, 7)} in batch ${notice.batch}.`);
         await park(ctx, job, "queued", `Merged on ${main} as ${member.sha.slice(0, 7)} in batch ${notice.batch}.`);
         await closeMerged(ctx, job, member.sha, notice.batch);
       }
@@ -138,7 +138,7 @@ async function apply(ctx: Context, notice: Notice): Promise<void> {
       // A red batch is a failed check on this change's commit; a conflict is not a check and has no line.
       if (notice.reason.kind === "culprit" && isFullSha(notice.sha)) {
         const failing = clip(notice.reason.excerpt.trim() || (notice.reason.files.length > 0 ? `Failed in ${notice.reason.files.join(", ")}.` : "No output."), FINDING_CHARS);
-        await ctx.act("write the check to the item's log", key, () => actions.appendLog(job.item, "check", { sha: notice.sha, verdict: "fail", command, findings: [failing], ...(notice.batch !== undefined ? { batch: notice.batch } : {}) }));
+        await logLine(ctx, job.item, "check", { sha: notice.sha, verdict: "fail", command, findings: [failing], ...(notice.batch !== undefined ? { batch: notice.batch } : {}) }, `The check failed on ${notice.sha.slice(0, 7)}.`);
       }
       release(job);
       // The revision the queue found red or conflicting: it is not handed over again until the implementor made a new one.

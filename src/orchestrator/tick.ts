@@ -25,7 +25,7 @@ import type { Context, TickDeps } from "./context.ts";
 import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
-import { claimedAt, flushOutbox, loadOutbox, owedJobLine, withOutbox } from "./outbox.ts";
+import { claimedAt, flushOutbox, loadOutbox, logLine, owedJobLine, withOutbox } from "./outbox.ts";
 import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
@@ -284,7 +284,7 @@ async function mergedMeanwhile(ctx: Context, key: string): Promise<void> {
   }
   markMerged(job, head);
   ctx.commit("orchestrator.merged", `${job.branch} is on ${ctx.config.mainBranch} of ${ctx.config.remote} as ${head.slice(0, 7)}: it merged while no store here knew.`, key, { sha: head, main: tip, by: "recovered" });
-  await ctx.act("write the merge to the item's log", key, () => actions.appendLog(job.item, "merged", { sha: head, target: ctx.config.mainBranch }));
+  await logLine(ctx, job.item, "merged", { sha: head, target: ctx.config.mainBranch }, `${job.branch} merged to ${ctx.config.mainBranch} as ${head.slice(0, 7)}.`);
   await closeMerged(ctx, job, head);
 }
 
@@ -1081,7 +1081,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         if (ownWork && (await runner.contains(job.branch, head, tip)) === true && (!handOverStuck || (await claimHere(job)))) {
           markMerged(job, head);
           ctx.commit("orchestrator.merged", `${job.branch} is on ${config.mainBranch} of ${config.remote} as ${head.slice(0, 7)}: a person merged it.`, key, { sha: head, main: tip, by: "person" });
-          await ctx.act("write the merge to the item's log", key, () => ctx.deps.actions.appendLog(job.item, "merged", { sha: head, target: config.mainBranch }));
+          await logLine(ctx, job.item, "merged", { sha: head, target: config.mainBranch }, `${job.branch} merged to ${config.mainBranch} as ${head.slice(0, 7)}.`);
           await closeMerged(ctx, job, head);
         }
       } catch (error) {
