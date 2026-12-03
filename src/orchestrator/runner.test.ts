@@ -773,6 +773,39 @@ test("closed Items' branches: a pushed head never fetched here is fetched before
   assert.equal(g(remote, "branch", "--list", "scopesoup/9"), "");
 });
 
+// A done Item merged by a queue that builds its own commits: the branch head is on no main, but it is the revision that merged (#352).
+test("closed Items' branches: a done Item's head within a revision that merged goes; one pushed beyond it stays (#352)", async () => {
+  const w = world("success");
+  const repo = join(w.dir, "repo");
+  const g = (cwd: string, ...args: string[]) => execFileSyncRetrying("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", ...args], { cwd, stdio: "pipe", encoding: "utf8" }).toString().trim();
+  const remote = join(w.dir, "remote.git");
+  g(w.dir, "clone", "-q", "--bare", repo, remote);
+  g(repo, "remote", "add", "origin", remote);
+  g(repo, "fetch", "-q", "origin");
+  const heads: Record<string, string> = {};
+  for (const id of ["5", "6"]) {
+    g(repo, "checkout", "-q", "-b", `scopesoup/${id}`, "main");
+    writeFileSync(join(repo, `${id}.txt`), `${id}\n`);
+    g(repo, "add", ".");
+    g(repo, "commit", "-q", "-m", id);
+    g(repo, "push", "-q", "origin", `scopesoup/${id}`);
+    heads[id] = g(repo, "rev-parse", "HEAD");
+  }
+  g(repo, "checkout", "-q", "main");
+  // Another machine pushes its own commit on 6 after the merged revision was taken.
+  const other = join(w.dir, "other");
+  g(w.dir, "clone", "-q", remote, other);
+  g(other, "checkout", "-q", "scopesoup/6");
+  writeFileSync(join(other, "6b.txt"), "6\n");
+  g(other, "add", ".");
+  g(other, "commit", "-q", "-m", "6 more");
+  g(other, "push", "-q", "origin", "scopesoup/6");
+  const result = await w.runner.clearBranches!([{ branch: "scopesoup/5", done: true, merged: [heads["5"]!] }, { branch: "scopesoup/6", done: true, merged: [heads["6"]!] }]);
+  assert.deepEqual(result, { deleted: ["scopesoup/5"], kept: ["scopesoup/6"] });
+  assert.equal(g(remote, "branch", "--list", "scopesoup/5"), "");
+  assert.notEqual(g(remote, "branch", "--list", "scopesoup/6"), "");
+});
+
 // A person answered Delete about the branch (decision 162): this clone's copy holds work found nowhere else, and still goes. Without that
 // answer it is kept, and its commits beyond main counted for the question.
 test("closed Items' branches: a branch a person said to delete goes even with work found nowhere else (#337, #342)", async () => {

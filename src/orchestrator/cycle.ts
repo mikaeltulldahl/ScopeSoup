@@ -5,7 +5,7 @@
 // reviewed change through the merge queue; no change waits for a person's approval.
 // Every other end parks the Item with a reason: needs a decision, not ready, escalated.
 
-import type { LabelChange, RecordedAnswer, Ref, RepoLabel, Session, WorkItem } from "../model/types.ts";
+import type { Change, LabelChange, RecordedAnswer, Ref, RepoLabel, Session, WorkItem } from "../model/types.ts";
 import { changeText, isEmptyChange, keepProposal } from "../model/labels.ts";
 import { optionText, refKey, restructuringWords } from "../model/types.ts";
 import { closeAnswer, conflictQuestion, duplicatePair, duplicateQuestion, GO_ON_WITH_BOTH, KEEP_BOTH, heldUntil, holdAnswer, pairAnswer, reusableAnswer } from "../core/answerReuse.ts";
@@ -1470,7 +1470,7 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     delete ctx.jobs[key];
     // A triage again on work that was built (a recheck) keeps its branch: commits on it are not Scope Soup's to throw away. A push that
     // failed keeps it too: it is owed. An abandoned Item's branch with work not on main is kept until a person says (decision 162).
-    const judged = failed ? { kept: `its work could not be pushed (${failed.text}); the push is owed` } : now?.state === "abandoned" ? await closedBranch(ctx, now, job.branch) : { kept: await keptBranch(ctx, job) };
+    const judged = failed ? { kept: `its work could not be pushed (${failed.text}); the push is owed` } : now?.state === "abandoned" ? await closedBranch(ctx, now, job.branch) : now?.state === "done" ? await keptDone(ctx, job, await mergedHeads(ctx, job)) : { kept: await keptBranch(ctx, job) };
     const kept = judged.kept;
     ctx.commit("orchestrator.result_dropped", `${job.item.id} ${now ? `was ${now.duplicateOf ? `closed as a duplicate of ${now.duplicateOf.id}` : now.state}` : "left the store"} while its triage ran: the triage's result is dropped, nothing of it is written on ${job.item.id} or on other Items, and its job is closed.${kept ? ` Its branch ${job.branch} is kept: ${kept}.` : ""}`, key, { step: stepAt(job) });
     await ctx.act("remove the worktree", key, () => ctx.deps.runner.releaseWorkspace(job.workspace));
@@ -2195,6 +2195,75 @@ export async function keptBranch(ctx: Context, job: Job): Promise<string | null>
     return `its commits over ${ctx.config.mainBranch} could not be counted (${errorText(error)})`;
   }
   return ahead > 0 ? `it has ${plural(ahead, "commit")} ahead of ${ctx.config.mainBranch}` : null;
+}
+
+/**
+ * Why a done Item's branch is kept at its job's close, merged by Scope Soup or closed as done by a person (#271, #352), or null when it
+ * goes. Every head, here and pushed, must be on main or within a revision that merged (`merged`, from `mergedHeads`), judged as the
+ * closed-branch sweep judges (`runner.clearBranches`, the pushed branch deleted with a lease); such as a commit pushed beyond the merged
+ * revision keeps it (`branch_kept`). When the remote cannot be read, or nothing is pushed, the branch here decides, as for an abandoned
+ * Item's (`closedBranch`): with no commits beyond main and what merged it goes here only (`localOnly`), its pushed copy left to the sweep.
+ */
+export async function keptDone(ctx: Context, job: Job, merged: string[]): Promise<{ kept: string | null; deleted?: true; localOnly?: true }> {
+  const { runner } = ctx.deps;
+  const key = refKey(job.item);
+  const main = ctx.config.mainBranch;
+  const what = `${main}${merged.length > 0 ? ` nor in what merged (${merged.map((sha) => sha.slice(0, 7)).join(", ")})` : ""}`;
+  const keep = (kept: string): { kept: string } => {
+    ctx.commit("orchestrator.branch_kept", `${job.item.id} is done, and ${job.branch} is kept: ${kept}. It stays until the Item is set abandoned.`, key);
+    return { kept };
+  };
+  let unread: string | undefined;
+  if (runner.clearBranches) {
+    let judged: Awaited<ReturnType<NonNullable<typeof runner.clearBranches>>>;
+    try {
+      judged = await runner.clearBranches([{ branch: job.branch, done: true, ...(merged.length > 0 ? { merged } : {}) }]);
+    } catch (error) {
+      return keep(`whether it holds work that is not on ${main} could not be told (${errorText(error)})`);
+    }
+    if (judged.deleted.includes(job.branch)) return { kept: null, deleted: true };
+    if (judged.kept.includes(job.branch)) return keep(`it holds work that is not on ${what} (here or pushed)`);
+    if (!judged.unread) return { kept: null };
+    unread = judged.unread;
+  }
+  // The remote could not be read (or nothing pushes): the branch here decides, and only it may go.
+  try {
+    if (!runner.commitsAhead || (await runner.commitsAhead(job.branch)) === 0) return { kept: null, localOnly: true };
+    const head = await runner.head(job.branch);
+    for (const sha of merged) if ((await runner.contains(job.branch, head, sha)) === true) return { kept: null, localOnly: true };
+  } catch (error) {
+    return keep(`its commits over ${main} could not be counted (${errorText(error)})`);
+  }
+  return keep(`it has commits here that are not on ${what}${unread ? `, and the remote could not be read (${unread})` : ""}`);
+}
+
+/**
+ * The heads of the changes the host says merged from `branch` into the main branch (#352): a person's squash or rebase of a pull request
+ * lands its head's work on main without its commits. A change merged into another branch (a stacked one) has not landed.
+ */
+export function mergedChangeHeads(ctx: Context, branch: string): string[] {
+  return ctx.deps.store.list<Change>("change").filter((change) => change.state === "merged" && change.branch === branch && change.target === ctx.config.mainBranch).map((change) => change.revisions[change.revisions.length - 1]!.sha);
+}
+
+/**
+ * The branch revisions a done Item's merge took, besides main (#352): the heads of changes the host says merged into main
+ * (`mergedChangeHeads`), and for a merge of Scope Soup's the head handed to the queue, which builds its own commits, and
+ * the head a session squash-merged (as `squashedOnMain` judged it at the merge).
+ */
+export async function mergedHeads(ctx: Context, job: Job): Promise<string[]> {
+  const heads = mergedChangeHeads(ctx, job.branch);
+  if (job.at.kind !== "merged") return heads;
+  const { sha } = job.at;
+  if (job.queued !== undefined) heads.push(job.queued);
+  const base = job.base ?? job.roundBase;
+  if (job.head !== undefined && job.head !== sha && base !== undefined && ctx.deps.runner.squashed) {
+    try {
+      if ((await ctx.deps.runner.squashed(job.branch, sha, base, job.head, sha)) !== null) heads.push(job.head);
+    } catch {
+      // Not counted: the pushed branch is kept rather than lost.
+    }
+  }
+  return heads;
 }
 
 /**
