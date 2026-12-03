@@ -1773,6 +1773,11 @@ test("a first build with nothing committed is \"nothing to change\" for a person
   assert.deepEqual(roles(), ["triage", "implement", "implement"], "no review of an empty branch");
   assert.equal(stepAt(w.job("1")!), "implement");
   assert.match(w.reasons("orchestrator.back_to_implement")[0] ?? "", /^review for 1 "Item 1" does not start: The branch scopesoup\/1 has no commits over main, so there is no change to review or merge\. Nothing is reviewed or merged; next: implement\.$/);
+  // #337 step 5 (pinned): the work is gone, so the job names no revision, although the Item's log still names the one before. A head
+  // read from the log would make the next start wait for work nobody has (`workHere`).
+  assert.equal(w.job("1")!.head, undefined);
+  assert.ok((w.store.get<WorkItem>(ref("1"))?.log ?? []).some((line) => line.kind === "revision"), "the log still names a revision");
+  assert.equal(w.job("1")!.elsewhere, undefined);
   ahead = 1;
   w.clock.ms += 1000;
   await w.run();
