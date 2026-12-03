@@ -7682,6 +7682,31 @@ test("a hand-over whose branch here is at a newer main, and cannot be moved to t
   assert.equal(w.job("1")?.head, HEAD);
 });
 
+test("a change with a person whose branch here is at a newer main is no person's merge; main holding the logged revision is (#354)", async () => {
+  // The log named HEAD, which left main at MAIN_START; the branch here was made at a newer main (MAIN_MERGED), which main contains.
+  const w = world(config({ level: 2 }), [item("1")]);
+  w.closesItself = true;
+  w.store.addUsageSample(usage(0.1, 0.1));
+  commitGraph(w, { [HEAD]: [MAIN_START], [MAIN_MERGED]: [MAIN_START] });
+  w.runner.main = MAIN_MERGED;
+  w.runner.headSha = MAIN_MERGED;
+  const key = refKey(ref("1"));
+  saveJobs(w.store, { [key]: {
+    item: ref("1"), workspace: workspaceKey(ref("1")), branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: new Date(T0).toISOString(), head: HEAD,
+    at: { kind: "parked", step: "implement", parked: { as: "handed-over", reason: "Merge pull request 7.", at: new Date(T0).toISOString() } },
+  } });
+  await w.run();
+  assert.equal(w.events("orchestrator.merged").length, 0, "the branch here is not the work");
+  assert.equal(w.closes.length, 0);
+  // A person merges the work: main holds HEAD, and the Item closes with it, not with the branch here.
+  const merged = "8".repeat(40);
+  commitGraph(w, { [HEAD]: [MAIN_START], [MAIN_MERGED]: [MAIN_START], [merged]: [MAIN_MERGED, HEAD] });
+  w.runner.main = merged;
+  w.clock.ms += 60_000;
+  await w.run();
+  assert.deepEqual(w.closes, [`1 ${HEAD} -`]);
+});
+
 test("a hand-over with a base whose branch was rebased, and main has the rebased head, is merged as before: the logged revision is not asked for (#354)", async () => {
   // R left main at MAIN_START; main moved on (M1) and the branch was rebased onto it (H), which main has now. The log named R.
   const R = "5".repeat(40);
