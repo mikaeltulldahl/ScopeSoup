@@ -148,6 +148,11 @@ export interface AgentProvider {
   readonly models?: readonly string[];
   /** Environment variables that carry the provider's API key: never passed to a project's setup command (`setup.ts`). */
   readonly keyEnv: readonly string[];
+  /**
+   * How long, in minutes, a session's prompt cache stays warm after its last request: the setting (`promptCacheTtl`) when the
+   * provider passes it to its sessions (`launch`), else the CLI's own fixed lifetime. A held implementor's hold is sized by it (#338).
+   */
+  cacheMinutes(config: ProjectConfig): number;
 
   // --- Starting and resuming ---
   /** The command line for one session, or one more turn of a session (`resume`). */

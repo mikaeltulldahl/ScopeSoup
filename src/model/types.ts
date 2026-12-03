@@ -495,6 +495,8 @@ export interface Parked {
   questions?: ParkedQuestion[];
   /** The triage's rewrite of the description, with its questions (recommendations pre-selected on the Item page). */
   rewrite?: ParkedRewrite;
+  /** An implementor that asked holds the Item for a quick answer until then (#5, #338): an answer before it resumes its session. */
+  holdUntil?: string;
 }
 
 /** How the triage says an Item relates to another. */

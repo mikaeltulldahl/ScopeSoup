@@ -17,7 +17,6 @@ const NUMBERS: Record<string, [string, string]> = {
   sessionTimeoutMinutes: ["Session timeout", "min"],
   persistence: ["Persistence", ""],
   retryBackoffCapSeconds: ["Longest wait between retries", "s"],
-  questionHoldMinutes: ["Hold for a quick answer", "min"],
   checkTimeoutMinutes: ["Check timeout", "min"],
   queueMinBatch: ["Smallest merge queue batch", ""],
   queueMaxBatch: ["Largest merge queue batch", ""],
@@ -44,6 +43,7 @@ const TOP: Record<string, string> = {
   resources: "This machine's resources",
   remoteUrl: "Remote URL",
   keepAwake: "Keep the machine awake",
+  promptCacheTtl: "Prompt cache lifetime",
 };
 
 /** "rerunFilesCommand" → "rerun files command". */

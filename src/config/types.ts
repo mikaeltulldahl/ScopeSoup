@@ -35,11 +35,6 @@ export interface Settings {
   /** Slider 1 to 5 over the failed attempts of one step and the review-and-fix rounds before the item goes to a person; see persistence.ts. */
   persistence: NumberSetting;
   retryBackoffCapSeconds: NumberSetting;
-  /**
-   * How long an implementor that stopped to ask keeps its claim, worktree, slot and session for a quick answer (#5, #271); then its
-   * session wraps up, the work is pushed and the claim goes.
-   */
-  questionHoldMinutes: NumberSetting;
   /** The most the check command may run at merging before it is stopped and counts as failed. */
   checkTimeoutMinutes: NumberSetting;
   /** The merge queue's smallest batch: at least this many ready changes are tried together once the queue has the outcomes to size by (level 4). */
@@ -283,6 +278,20 @@ export function aiLabelOf(config: Pick<ProjectConfig, "labels">): string | undef
   return config.labels?.aiGenerated || undefined;
 }
 
+/**
+ * How long the prompt cache of the sessions Scope Soup starts stays warm after their last request (#338). A project setting, which
+ * each provider passes on to its sessions as it can (`AgentProvider.cacheMinutes`). An implementor that stopped to ask holds its Item
+ * for a quick answer until shortly before its cache would go cold (decision 139). On API-key billing a 1-hour cache write costs 2x the
+ * input price, a 5-minute one 1.25x.
+ */
+export const PROMPT_CACHE_TTLS = ["5m", "1h"] as const;
+export type PromptCacheTtl = (typeof PROMPT_CACHE_TTLS)[number];
+
+/** The prompt cache lifetime in use: 1 hour when the settings say nothing. */
+export function promptCacheTtl(config: Pick<ProjectConfig, "promptCacheTtl">): PromptCacheTtl {
+  return config.promptCacheTtl ?? "1h";
+}
+
 /** Whether this machine pushes agents' images: `media.push`, in multiplayer only. */
 export function mediaShared(config: Pick<ProjectConfig, "media" | "multiplayer">): boolean {
   return mediaSettings(config).push && config.multiplayer;
@@ -396,6 +405,8 @@ export interface ProjectConfig {
   review?: ReviewConfig;
   /** The label on Items an AI made or rewrote. Absent: none (`aiLabelOf`). */
   labels?: LabelsConfig;
+  /** The prompt cache lifetime of the sessions Scope Soup starts. Absent: `promptCacheTtl`'s default. */
+  promptCacheTtl?: PromptCacheTtl;
   /** This machine's resources (`resources`) and the shared ones (`sharedResources`), in that order. Absent: none. */
   resources?: ResourceConfig[];
   claude: ClaudeConfig;

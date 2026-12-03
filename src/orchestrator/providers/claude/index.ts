@@ -1,6 +1,7 @@
 // The Claude Code provider: `claude -p` with stream-json output. The only place that knows the `claude` CLI, its flags and its
 // event format (a test checks it, `providers/boundary.test.ts`). Its fake for tests is `fake-claude.ts`.
 
+import { promptCacheTtl } from "../../../config/types.ts";
 import type { AgentProvider } from "../../agent.ts";
 import { buildCommand } from "./command.ts";
 import { allowedCommandsText, allowedProgramIn } from "./commands.ts";
@@ -17,12 +18,16 @@ export const claudeProvider: AgentProvider = {
   },
   models: ["haiku", "sonnet", "opus"],
   keyEnv: ["ANTHROPIC_API_KEY"],
+  cacheMinutes: (config) => (promptCacheTtl(config) === "1h" ? 60 : 5),
 
   launch(request) {
     const built = buildCommand(request.config, { role: request.role, ...(request.schema ? { schema: request.schema } : {}) }, request.prompt, request.resume, request.partial);
     const env = { ...request.env };
     // Sessions draw from the subscription, not from an API key that happens to be set.
     if (request.config.claude.dropApiKeyEnv) delete env.ANTHROPIC_API_KEY;
+    // The cache lifetime the setting names, so the hold for a quick answer knows it (#338): "5m" or "1h", the only values the variable
+    // takes (Claude Code 2.1.242 or newer). An explicit value also keeps 1 hour when a subscription draws on usage credits.
+    env.CLAUDE_CODE_PROMPT_CACHE_TTL = promptCacheTtl(request.config);
     return { ...built, env };
   },
   reader: (now, root) => createStreamParser(now, root),

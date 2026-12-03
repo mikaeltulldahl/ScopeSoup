@@ -268,6 +268,10 @@ test("every kind of parked Item for people starts with what to do, and nothing a
   const option = { label: "A", description: "a" };
   const decision = { question: "Which?", options: [option], recommendation: "A" };
   assert.match(reasonOf(parked("needs-decision", { decision })), /^Pick an option: Which\?/);
+  // An implementor holding the Item for a quick answer (#338): how long its session still waits for one.
+  const holdUntil = new Date(Date.parse(T0) + 42 * 60_000).toISOString();
+  assert.equal(reasonOf(parked("needs-decision", { decision, holdUntil })), "Pick an option: Which? (its session waits 42 min more for a quick answer, then sums up and stops)");
+  assert.match(reasonOf(parked("needs-decision", { decision, holdUntil: T0 })), /^Pick an option: Which\? \(its session's wait for a quick answer is over/);
   // Several open questions: how many are still open, and the first of those.
   const questions = [{ ...decision, question: "First?", answer: "a" }, { ...decision, question: "Second?" }, { ...decision, question: "Third?" }];
   assert.match(reasonOf(parked("needs-decision", { decision, questions })), /^Answer 2 of 3 questions: Second\?/);
