@@ -7654,6 +7654,77 @@ test("a hand-over rebuilt where its branch is only on the remote fetches it and 
   assert.equal(w.events("orchestrator.merged").length, 1);
 });
 
+test("a hand-over whose branch here is at a newer main, and cannot be moved to the work, closes nothing and writes no revision from it (#354)", async () => {
+  // laptop-b's work HEAD left main at MAIN_START. This machine made the branch at a newer main (MAIN_MERGED) for a triage of its own;
+  // it is checked out in a worktree, so the hand-over cannot move it: on main, but not the work.
+  const log: LogRecord[] = [
+    { at: atB(1), by: LAPTOP_B, kind: "session", fields: { role: "triage", outcome: "succeeded", next: "implement" } },
+    { at: atB(2), by: LAPTOP_B, kind: "revision", fields: { sha: HEAD, branch: "scopesoup/1" } },
+    { at: atB(3), by: LAPTOP_B, kind: "session", fields: { role: "implement", outcome: "succeeded" } },
+  ];
+  const w = world(config({ level: 2 }), [item("1", { log })]);
+  w.claims = true;
+  w.claimant = "scopesoup@laptop-a";
+  w.closesItself = true;
+  w.store.addUsageSample(usage(0.1, 0.1));
+  commitGraph(w, { [HEAD]: [MAIN_START], [MAIN_MERGED]: [MAIN_START] });
+  w.runner.main = MAIN_MERGED;
+  w.runner.headSha = MAIN_MERGED;
+  w.runner.fetchWork = async () => "remote";
+  const key = refKey(ref("1"));
+  saveJobs(w.store, { [key]: { item: ref("1"), workspace: workspaceKey(ref("1")), branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: atB(1), head: HEAD, at: { kind: "hand-over", step: "implement" } } });
+  await w.run();
+  assert.equal(w.events("orchestrator.merged").length, 0, "not merged");
+  assert.equal(w.closes.length, 0);
+  assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+  assert.match(parkedOf(w.job("1"))?.reason ?? "", /does not hold its work, revision 3333333/);
+  assert.ok(!w.calls.some((call) => call.startsWith("appendLog 1 revision")), w.calls.join("\n"));
+  assert.equal(w.job("1")?.head, HEAD);
+});
+
+test("a change with a person whose branch here is at a newer main is no person's merge; main holding the logged revision is (#354)", async () => {
+  // The log named HEAD, which left main at MAIN_START; the branch here was made at a newer main (MAIN_MERGED), which main contains.
+  const w = world(config({ level: 2 }), [item("1")]);
+  w.closesItself = true;
+  w.store.addUsageSample(usage(0.1, 0.1));
+  commitGraph(w, { [HEAD]: [MAIN_START], [MAIN_MERGED]: [MAIN_START] });
+  w.runner.main = MAIN_MERGED;
+  w.runner.headSha = MAIN_MERGED;
+  const key = refKey(ref("1"));
+  saveJobs(w.store, { [key]: {
+    item: ref("1"), workspace: workspaceKey(ref("1")), branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: new Date(T0).toISOString(), head: HEAD,
+    at: { kind: "parked", step: "implement", parked: { as: "handed-over", reason: "Merge pull request 7.", at: new Date(T0).toISOString() } },
+  } });
+  await w.run();
+  assert.equal(w.events("orchestrator.merged").length, 0, "the branch here is not the work");
+  assert.equal(w.closes.length, 0);
+  // A person merges the work: main holds HEAD, and the Item closes with it, not with the branch here.
+  const merged = "8".repeat(40);
+  commitGraph(w, { [HEAD]: [MAIN_START], [MAIN_MERGED]: [MAIN_START], [merged]: [MAIN_MERGED, HEAD] });
+  w.runner.main = merged;
+  w.clock.ms += 60_000;
+  await w.run();
+  assert.deepEqual(w.closes, [`1 ${HEAD} -`]);
+});
+
+test("a hand-over with a base whose branch was rebased, and main has the rebased head, is merged as before: the logged revision is not asked for (#354)", async () => {
+  // R left main at MAIN_START; main moved on (M1) and the branch was rebased onto it (H), which main has now. The log named R.
+  const R = "5".repeat(40);
+  const M1 = "6".repeat(40);
+  const H = "7".repeat(40);
+  const w = world(config({ level: 2 }), [item("1")]);
+  w.closesItself = true;
+  w.store.addUsageSample(usage(0.1, 0.1));
+  commitGraph(w, { [R]: [MAIN_START], [M1]: [MAIN_START], [H]: [M1] });
+  w.runner.main = H;
+  w.runner.headSha = H;
+  const key = refKey(ref("1"));
+  saveJobs(w.store, { [key]: { item: ref("1"), workspace: workspaceKey(ref("1")), branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: new Date(T0).toISOString(), base: MAIN_START, head: R, at: { kind: "hand-over", step: "implement" } } });
+  await w.run();
+  assert.equal(w.events("orchestrator.merged").length, 1);
+  assert.deepEqual(w.closes, [`1 ${H} -`]);
+});
+
 test("a hand-over whose branch is nowhere waits and asks nobody, on every tick, until the work is on the remote (#344)", async () => {
   const w = world(config(), [reviewedOnB()]);
   w.claims = true;

@@ -97,9 +97,9 @@ export async function remoteBranch(git: Git, repoPath: string, remote: string, b
  * Where the revision `head` of an Item's work is (#344): `here` when the local branch holds it. Otherwise the remote's branch is fetched
  * into its tracking ref (`remoteBranch`), and the remote's main too when that branch lacks it (a person merged it by hand, and the branch
  * was deleted on merge): found there, it is `remote`. With `bring` (a hand-over, which reads the branch here) the local branch is then
- * made at `head`, or moved up to it when it is behind (`git branch -f` refuses a branch checked out in a worktree): `here`, or `remote`
- * when it could not be. Without `bring` no local branch is made or moved. `missing` when neither has it. Throws `RemoteUnread` when the
- * remote cannot be read.
+ * made at `head`, or moved to it when it is behind or holds nothing main lacks (`git branch -f` refuses a branch checked out in a
+ * worktree): `here`, or `remote` when it could not be. Without `bring` no local branch is made or moved. `missing` when neither has it.
+ * Throws `RemoteUnread` when the remote cannot be read.
  */
 export async function fetchWork(git: Git, repoPath: string, remote: string, mainBranch: string, branch: string, head: string, bring: boolean): Promise<"here" | "remote" | "missing"> {
   const holds = async (ref: string): Promise<boolean> => (await isAncestor(git, repoPath, head, ref)) === true;
@@ -120,8 +120,18 @@ export async function fetchWork(git: Git, repoPath: string, remote: string, main
   if (!found) return "missing";
   if (!bring) return "remote";
   if (!local) return (await git(["branch", branch, head], repoPath)).code === 0 ? "here" : "remote";
-  if ((await isAncestor(git, repoPath, localRef, head)) !== true) return "remote";
+  // Behind the work, or holding nothing main lacks (made at a newer main for a step here, #354): moving it to the work loses nothing.
+  if ((await isAncestor(git, repoPath, localRef, head)) !== true && !(await onMain(git, repoPath, remote, mainBranch, localRef))) return "remote";
   return (await git(["branch", "-f", branch, head], repoPath)).code === 0 ? "here" : "remote";
+}
+
+/** Whether the remote's main (as last fetched) contains `ref`; false when it cannot be told. */
+async function onMain(git: Git, repoPath: string, remote: string, mainBranch: string, ref: string): Promise<boolean> {
+  try {
+    return (await isAncestor(git, repoPath, ref, await fetchMain(git, repoPath, mainBranch, remote))) === true;
+  } catch {
+    return false;
+  }
 }
 
 /** Operations a person may have paused in the repository; the file or folder each leaves under the git directory. */

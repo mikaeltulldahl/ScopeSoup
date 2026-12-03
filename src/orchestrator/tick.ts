@@ -1068,7 +1068,11 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     if (item && ctx.deps.actions.closesItself && (handing === "with-person" || handOverWaits || handOverStuck) && item.state === "todo") {
       try {
         const tip = (await runner.fetchMain(job.branch)).main;
-        const head = await runner.head(job.branch);
+        let head = await runner.head(job.branch);
+        // Without a base or an approved revision, the revision the log names is the work: a branch here that does not hold it (one made
+        // at a newer main for a step of this machine's) is not, and only main holding that revision is the merge (#354).
+        const named = job.base === undefined && job.reviewedHead === undefined ? job.head : undefined;
+        if (named !== undefined && named !== head && (await runner.contains(job.branch, named, head)) !== true) head = named;
         // A head that is still the base, or in it, is no work done, not a person's merge: an escalated hand-over whose check failed
         // before the base was compared (#268), or a job rebuilt from the log on a machine whose branch lacks the work, which is only on
         // the machine that made it (#299). Without a base, only the revision the reviewer approved counts.
