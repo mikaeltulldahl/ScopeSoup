@@ -230,8 +230,9 @@ function logFacts(work: WorkItem, picture: LogPicture): WorkItem {
     });
   }
   // A closed Item asks nothing: closing it ended its open questions (the log's `edited` line with the state keeps them ended after a reopen).
+  // Only the question about its branch is asked because it is closed (#342), and stays.
   const done = picture.merged !== undefined || work.state === "done" || work.state === "abandoned";
-  const open = done ? [] : picture.openQuestions;
+  const open = done ? picture.openQuestions.filter((line) => line.branch !== undefined) : picture.openQuestions;
   if (open.length > 0) {
     out.openQuestions = open.map((line) => ({
       at: line.at, by: { ...line.by }, question: line.question, options: line.options.map((option) => (typeof option === "string" ? option : { ...option })), ...(line.recommendation ? { recommendation: line.recommendation } : {}), ...(line.context ? { context: line.context } : {}), ...(line.multiSelect ? { multiSelect: true as const } : {}),

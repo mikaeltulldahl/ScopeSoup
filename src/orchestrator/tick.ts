@@ -26,7 +26,7 @@ import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
 import { claimedAt, flushOutbox, loadOutbox, owedJobLine, withOutbox } from "./outbox.ts";
-import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
+import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
 import type { Store } from "../store/store.ts";
@@ -52,6 +52,7 @@ import { setupPromptLine } from "./setup.ts";
 import { pacer, runningByRole, usageBudget, waitingCaps, waitingForPerson, writePacing } from "./pacing.ts";
 import { waitingCapWait } from "../core/waitingCaps.ts";
 import { plural } from "../model/plural.ts";
+import { branchAnswer } from "../model/branchQuestion.ts";
 import { firstImplement, waitingStep } from "../core/phase.ts";
 import { phaseOf, waitsForAnswer } from "./phase.ts";
 
@@ -239,7 +240,7 @@ async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkIte
     const job = ctx.jobs[key];
     // A wait whose answer is in the log already goes on at the next tick, here: it keeps the claim (the answer came while its questions
     // or its work could not be pushed yet, #271).
-    // A job whose session or question lines are owed keeps it too: they are written only under its live claim (decision 162).
+    // A job whose session or question lines are owed keeps it too: they are written only under its live claim (decision 163).
     const holds = !!job && phaseOf(job).at !== "merged" && (!waitsForAnswer(job) || answeredInLog(job, item) || owedJobLine(store, job.item) !== undefined);
     // Work of the Item that this machine owes a push of keeps the claim while the Item is open (#344): no other machine starts it without
     // that work meanwhile. It goes once the push went through (or nothing is only here any more), or a person closed the Item or moved it
@@ -350,24 +351,37 @@ const CLEAR_EVERY_MS = 30 * 60_000;
  * A closed Item with no job here may still have its branch on this machine (it worked on it before another machine went on with it and
  * closed it, #271), and the work branch pushed while it waited. Both go, as the job's close would have taken them, unless work is lost by
  * it (`clearBranches`). What exists is read each time (one read of the remote's Item branches for all closed Items, every 30 minutes),
- * so nothing is remembered per Item: a branch that went is not there to look at again.
+ * so nothing is remembered per Item: a branch that went is not there to look at again. An abandoned Item's branch follows what a person
+ * answered in its log (decision 162, `branchAnswer`), as the job's close does (`closedBranch`): Delete throws it away wherever it is, Keep
+ * or a question not answered yet leaves it alone, and one with work not on main that nobody was asked about is asked about
+ * (`askAboutBranch`) and kept. Without shared claims only a Delete is carried out: the job's close here judged the rest.
  */
 export async function clearClosedBranches(ctx: Context, items: readonly WorkItem[]): Promise<void> {
   const { runner, store } = ctx.deps;
-  if (!ctx.deps.actions.claims) return;
+  const claims = ctx.deps.actions.claims;
   const last = store.getValue(CLEARED_AT_KEY);
   if (last !== null && last !== undefined && Date.parse(ctx.at) - Date.parse(last) < CLEAR_EVERY_MS && Date.parse(ctx.at) >= Date.parse(last)) return;
-  store.setValue(CLEARED_AT_KEY, ctx.at);
   // A branch that still owes a push (`retryOwedPushes`) is never cleared.
   const owed = new Set(readOwedPushes(store).map((each) => each.branch));
   const closed = items.filter((item) => (item.state === "done" || item.state === "abandoned") && !ctx.jobs[refKey(item.ref)] && !owed.has(workBranch(item.ref)));
-  if (closed.length === 0 || !runner.clearBranches) return;
-  const byBranch = new Map(closed.map((item) => [workBranch(item.ref), item]));
+  const judged = closed.flatMap((item): { item: WorkItem; branch: string; done: boolean; discard?: true }[] => {
+    const branch = workBranch(item.ref);
+    if (item.state === "done") return claims ? [{ item, branch, done: true }] : [];
+    const said = branchAnswer(item, branch);
+    if (said === "delete") return [{ item, branch, done: false, discard: true }];
+    return said === null && claims ? [{ item, branch, done: false }] : [];
+  });
+  if (!runner.clearBranches || (!claims && judged.length === 0)) return;
+  store.setValue(CLEARED_AT_KEY, ctx.at);
+  if (judged.length === 0) return;
+  const byBranch = new Map(judged.map((each) => [each.branch, each.item]));
   try {
-    // A person's close as a duplicate throws the work away (decision 156), wherever it is: as the job's close does on its machine.
-    const { kept, unread } = await runner.clearBranches(closed.map((item) => ({ branch: workBranch(item.ref), done: item.state === "done", ...(item.state === "abandoned" && item.duplicateOf ? { discard: true as const } : {}) })));
+    const { kept, unread, ahead } = await runner.clearBranches(judged.map(({ branch, done, discard }) => ({ branch, done, ...(discard ? { discard } : {}) })));
     for (const branch of kept) {
       const item = byBranch.get(branch)!;
+      const commits = ahead?.[branch];
+      // Work that main does not have, on a branch nobody was asked about: a person is asked, once, and it stays until then.
+      if (item.state === "abandoned" && commits !== undefined && commits > 0 && (await askAboutBranch(ctx, item, branch, commits))) continue;
       ctx.say("orchestrator.branch_kept", `${item.ref.id} is ${item.state}, and ${branch} (here or pushed) holds work found nowhere else${item.state === "done" ? " or not on main" : ""}: it is kept.`, refKey(item.ref));
     }
     if (unread) ctx.say("orchestrator.branch_unread", `Which closed Items' pushed branches may go could not be told: ${unread}. They are looked at again later.`);
@@ -575,7 +589,7 @@ async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Prom
     if (!item || item.state === "done" || item.state === "abandoned") continue;
     // Merged, or only waiting for a person's answers: nothing is held for it (`releaseClaimsHeldForNothing`). A wait whose session or
     // question lines are owed keeps and renews it: those lines are written only under a live claim written since they were owed, which
-    // read the remote first (decision 162). So the claim is written again at once, or taken again when nobody holds it.
+    // read the remote first (decision 163). So the claim is written again at once, or taken again when nobody holds it.
     const owed = owedJobLine(store, job.item);
     if (job.at.kind === "merged" || (waitsForAnswer(job) && owed === undefined)) continue;
     const holder = item.holder;
@@ -1115,21 +1129,20 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       const keepsBranch = !item || stepAt(job) === "triage";
       // A change still in the merge queue leaves it with the close (`driveQueue`, #299): it is not merged, so it counts as done by hand.
       const doneByHand = item?.state === "done" && (!finished || phaseOf(job).at === "queued");
-      // A person's close as a duplicate throws the work away (decision 156): nothing is pushed, and the branch goes here and on the remote.
-      const thrownAway = item?.state === "abandoned" && item.duplicateOf !== undefined;
-      const failed = ctx.deps.actions.claims && !thrownAway && (keepsBranch || doneByHand) && (job.unpushed || (await hasLocalWork(ctx, job))) ? await pushWork(ctx, job, `Work on ${job.item.id} so far, kept when it was closed`) : null;
+      const failed = ctx.deps.actions.claims && (keepsBranch || doneByHand) && (job.unpushed || (await hasLocalWork(ctx, job))) ? await pushWork(ctx, job, `Work on ${job.item.id} so far, kept when it was closed`) : null;
       delete jobs[key];
       forgetPush(ctx, key);
       // The worktree goes first (what it had uncommitted is kept in its patch), so the branch it had checked out may be judged or deleted.
       await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
       if (failed) owePush(ctx, job, failed.text, `${job.item.id} is ${item?.state ?? "gone from the store"}, and its work on ${job.branch} could not be pushed`);
-      const judged = failed ? { kept: `its work could not be pushed (${failed.text}); the push is tried again every 30 minutes` } : keepsBranch ? { kept: await keptBranch(ctx, job, item ?? null) } : doneByHand ? await keptDone(ctx, job) : { kept: null };
+      // An abandoned Item's branch with work not on main stays until a person answers whether to delete it (decision 162).
+      const judged = failed ? { kept: `its work could not be pushed (${failed.text}); the push is tried again every 30 minutes` } : item?.state === "abandoned" ? await closedBranch(ctx, item, job.branch) : keepsBranch ? { kept: await keptBranch(ctx, job) } : doneByHand ? await keptDone(ctx, job) : { kept: null };
       const kept = judged.kept;
       const why = `${item ? `The item is ${item.state}; its job is closed.` : "The item is no longer in the store; its job is closed."}${kept ? ` Its branch ${job.branch} is kept: ${kept}.` : ""}`;
       ctx.commit(finished ? "orchestrator.finished" : "orchestrator.job_closed", why, key);
       const { actions } = ctx.deps;
       if (actions.claims && actions.claimant && item?.holder?.actor.id === actions.claimant) await ctx.act("release the claim", key, () => actions.release(job.item, why));
-      if (!kept && !judged.deleted) await ctx.act("delete the branch", key, () => runner.deleteBranch(job.branch));
+      if (!kept && !judged.deleted) await ctx.act("delete the branch", key, () => runner.deleteBranch(job.branch, "localOnly" in judged && judged.localOnly ? { localOnly: true } : undefined));
       await sweep(ctx, key);
       continue;
     }
@@ -1172,7 +1185,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     const stale = outOfDate(ctx, job, read);
     if (stale) await dropForOther(ctx, job, `${job.item.id} is out of date here: ${stale}`);
   }
-  // Lines a job owes are written under a claim written since they were owed (decision 162): one the renewal just wrote lets them go now,
+  // Lines a job owes are written under a claim written since they were owed (decision 163): one the renewal just wrote lets them go now,
   // after the jobs it found moved to Backlog or out of date went, which takes their questions with them.
   if (Object.values(ctx.jobs).some((job) => owedJobLine(store, job.item) !== undefined)) await flushOutbox(ctx);
 

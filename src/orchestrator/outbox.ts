@@ -57,10 +57,10 @@ const KINDS: Record<string, { replaces?: true; seen?: true; park?: true; stale?:
   },
   // A session line ends a person's restart from before it (decision 140): owed, it counts as written. It goes once the Item went on
   // without it (`wentOn`): the job then goes as out of date. A job's line is written only under a live claim written since it was owed
-  // (decision 162): that claim read the remote first, so the line never lands after a close or a restart made elsewhere that this machine
+  // (decision 163): that claim read the remote first, so the line never lands after a close or a restart made elsewhere that this machine
   // had not read. With no job here (or no claims) it waits only while this machine's own claim has run out (a laptop asleep, say).
   session: { seen: true, stale: wentOn, waits: (line, work, writer, at, held) => (held ? !claimedSince(line, work, writer, at) : ownClaimLapsed(work, writer, at)) },
-  // A park's question (decision 162): owed, it counts as asked, and is written only under the job's claim, as a session line. Where it
+  // A park's question (decision 163): owed, it counts as asked, and is written only under the job's claim, as a session line. Where it
   // would go stale, it waits instead, so it is never written late; the job that asked it is out of date then (`outOfDate`), and once
   // it is gone, or waits on another park, the line goes (`park`).
   question: { seen: true, park: true, waits: (line, work, writer, at, held) => (held ? !claimedSince(line, work, writer, at) : ownClaimLapsed(work, writer, at)) || wentOn(line, work, writer, at) !== undefined },
@@ -100,7 +100,7 @@ const claimedSince = (line: OwedLine, work: WorkItem, writer: string, at: string
 
 /**
  * The oldest of the job's session and question lines the outbox holds not written yet, by when it was owed: the job keeps its claim
- * while one is, and writes it again once it is owed, so the line is written under a claim that read the remote (decision 162).
+ * while one is, and writes it again once it is owed, so the line is written under a claim that read the remote (decision 163).
  */
 export function owedJobLine(store: Store, item: Ref): number | undefined {
   const owed = (loadOutbox(store)[refKey(item)]?.lines ?? []).filter((line) => (line.kind === "session" || line.kind === "question") && !line.sent);
@@ -111,7 +111,7 @@ export function owedJobLine(store: Store, item: Ref): number | undefined {
 const parksOn = (job: Job | undefined, line: OwedLine): boolean => !!job && !!parkedOf(job) && parkSet(job) === line.fields.set;
 
 /**
- * Whether an owed line counts: a park's line not written yet only while this machine's job waits on that park (decision 162). A job
+ * Whether an owed line counts: a park's line not written yet only while this machine's job waits on that park (decision 163). A job
  * that went (out of date, closed, a person's move or pick) or parks on another set takes it with it at once, for every reader; the flush
  * then drops it.
  */

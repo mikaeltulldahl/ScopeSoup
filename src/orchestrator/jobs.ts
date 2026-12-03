@@ -222,7 +222,7 @@ export interface JobParked {
   /**
    * "hand-over": the work is finished; only the hand-over failed and is retried when a person answers. "post": the parked state's
    * questions or rewrite could not be posted on an issue host (GitHub) for a reason that can change (down, a 5xx, a rate limit); each
-   * tick posts them again by itself. On the meta branch the log's question lines are owed in the outbox instead (decision 162).
+   * tick posts them again by itself. On the meta branch the log's question lines are owed in the outbox instead (decision 163).
    */
   retry?: "hand-over" | "post";
   /** With `retry: "post"`, the parked state's own reason, which it shows again once the post is through. */

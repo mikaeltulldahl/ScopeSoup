@@ -733,7 +733,7 @@ test("deleteBranch removes an item branch and its worktree, tolerates a missing 
 });
 });
 
-test("closed Items' branches: a pushed head never fetched here is fetched before it is judged; a done Item's work not on main is kept (#271)", async () => {
+test("closed Items' branches: a pushed head never fetched here is fetched before it is judged; work not on main is kept, and an abandoned Item's counted (#271, #342)", async () => {
   const w = world("success");
   const repo = join(w.dir, "repo");
   const g = (cwd: string, ...args: string[]) => execFileSyncRetrying("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", ...args], { cwd, stdio: "pipe", encoding: "utf8" }).toString().trim();
@@ -759,17 +759,23 @@ test("closed Items' branches: a pushed head never fetched here is fetched before
     g(other, "commit", "-q", "-m", `${id} more`);
     g(other, "push", "-q", "origin", `scopesoup/${id}`);
   }
-  const result = await w.runner.clearBranches!([{ branch: "scopesoup/7", done: false }, { branch: "scopesoup/8", done: true }]);
-  // 7 (abandoned): everything here is on the pushed branch once it is fetched, so both go. 8 (done): its work is on no main, so it stays.
-  assert.deepEqual(result, { deleted: ["scopesoup/7"], kept: ["scopesoup/8"] });
-  assert.equal(g(repo, "branch", "--list", "scopesoup/7"), "");
-  assert.equal(g(remote, "branch", "--list", "scopesoup/7"), "");
+  // 9: an abandoned Item's branch with nothing beyond main, pushed.
+  g(repo, "branch", "scopesoup/9", "main");
+  g(repo, "push", "-q", "origin", "scopesoup/9");
+  const result = await w.runner.clearBranches!([{ branch: "scopesoup/7", done: false }, { branch: "scopesoup/8", done: true }, { branch: "scopesoup/9", done: false }]);
+  // 7 (abandoned): its work is on no main, here or pushed, so it stays, with the most commits any head has beyond main (the pushed one's
+  // 2, fetched first). 8 (done): its work is on no main, so it stays. 9: nothing beyond main, so it goes, here and pushed.
+  assert.deepEqual(result, { deleted: ["scopesoup/9"], kept: ["scopesoup/7", "scopesoup/8"], ahead: { "scopesoup/7": 2 } });
+  assert.notEqual(g(repo, "branch", "--list", "scopesoup/7"), "");
+  assert.notEqual(g(remote, "branch", "--list", "scopesoup/7"), "");
   assert.notEqual(g(remote, "branch", "--list", "scopesoup/8"), "");
+  assert.equal(g(repo, "branch", "--list", "scopesoup/9"), "");
+  assert.equal(g(remote, "branch", "--list", "scopesoup/9"), "");
 });
 
-// The job's machine deleted the pushed branch when a person closed the Item as a duplicate (decision 156): this clone's copy holds work
-// found nowhere else, and still goes, as the person threw it away. Without that close it is kept.
-test("closed Items' branches: a branch a person threw away as a duplicate goes even with work found nowhere else (#337)", async () => {
+// A person answered Delete about the branch (decision 162): this clone's copy holds work found nowhere else, and still goes. Without that
+// answer it is kept, and its commits beyond main counted for the question.
+test("closed Items' branches: a branch a person said to delete goes even with work found nowhere else (#337, #342)", async () => {
   const w = world("success");
   const repo = join(w.dir, "repo");
   const g = (cwd: string, ...args: string[]) => execFileSyncRetrying("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", ...args], { cwd, stdio: "pipe", encoding: "utf8" }).toString().trim();
@@ -786,9 +792,26 @@ test("closed Items' branches: a branch a person threw away as a duplicate goes e
   }
   g(repo, "checkout", "-q", "main");
   const result = await w.runner.clearBranches!([{ branch: "scopesoup/7", done: false, discard: true }, { branch: "scopesoup/8", done: false }]);
-  assert.deepEqual(result, { deleted: ["scopesoup/7"], kept: ["scopesoup/8"] });
+  assert.deepEqual(result, { deleted: ["scopesoup/7"], kept: ["scopesoup/8"], ahead: { "scopesoup/8": 1 } });
   assert.equal(g(repo, "branch", "--list", "scopesoup/7"), "");
   assert.notEqual(g(repo, "branch", "--list", "scopesoup/8"), "");
+});
+
+// A branch whose pushed head was never judged (the remote could not be read then) goes here only, even when the remote answers by the time
+// of the delete: the pushed copy is left for the closed-branch sweep, which judges it (#342).
+test("deleting an Item branch here only leaves the remote's branch alone (#342)", async () => {
+  const w = world("success");
+  const repo = join(w.dir, "repo");
+  const g = (cwd: string, ...args: string[]) => execFileSyncRetrying("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", ...args], { cwd, stdio: "pipe", encoding: "utf8" }).toString().trim();
+  const remote = join(w.dir, "remote.git");
+  g(w.dir, "clone", "-q", "--bare", repo, remote);
+  g(repo, "remote", "add", "origin", remote);
+  g(repo, "fetch", "-q", "origin");
+  g(repo, "branch", "scopesoup/7", "main");
+  g(repo, "push", "-q", "origin", "scopesoup/7");
+  await w.runner.deleteBranch("scopesoup/7", { localOnly: true });
+  assert.equal(g(repo, "branch", "--list", "scopesoup/7"), "");
+  assert.notEqual(g(remote, "branch", "--list", "scopesoup/7"), "");
 });
 
 test("in a pool, work only in a clone that no holding names (the store was lost) is still found (#271)", async () => {

@@ -26,7 +26,7 @@ export function phaseOf(job: Job): Phase {
 function parkedPhase(step: JobStep, parked: JobParked, asks: JobAsk | undefined): Phase {
   const from: From = step === "triage" ? "triage" : parked.byStep && step === "implement" ? "implement" : step === "review" ? "review" : "change";
   if (parked.retry === "hand-over") return { at: "stuck", from: "hand-over" };
-  // Questions an issue host could not take yet are asked all the same (`retry: "post"`, decision 162).
+  // Questions an issue host could not take yet are asked all the same (`retry: "post"`, decision 163).
   if (parked.retry === "post") {
     return { at: "asked", from, ask: askPhase(asks), posting: true };
   }

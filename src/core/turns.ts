@@ -16,6 +16,7 @@ import { itemTextHash } from "./answerReuse.ts";
 import { parkedForAnswer, waitingRun } from "./phase.ts";
 import { STEP_LEVEL, WRITING_WAIT_MS } from "./waits.ts";
 import { earlierPark } from "./questions.ts";
+import { openBranchQuestion } from "../model/branchQuestion.ts";
 
 /** How a failure of Scope Soup's own commit of what was left starts (`pushWork`): the board advises on the files or the hook then. */
 export const COMMIT_REFUSED = "The commit was refused:";
@@ -409,7 +410,12 @@ function parkedTurn(parked: Parked, situation: Situation, now: Date): Draft {
  */
 function draft(situation: Situation, ctx: TurnContext): Draft {
   const { item, lane, change, session } = situation;
-  if (lane === null) return { actor: "nobody", tone: "done", reason: item.duplicateOf ? `duplicate of ${refLabel(item.duplicateOf)}` : "abandoned" };
+  if (lane === null) {
+    // Scope Soup asks before it throws a closed Item's work away (#342): everyone's turn, though the Item is on no lane.
+    const asked = openBranchQuestion(item);
+    if (asked) return { actor: "anyone", tone: "yours", since: asked.at, waits: "1 question", reason: `Pick an option: ${asked.question}` };
+    return { actor: "nobody", tone: "done", reason: item.duplicateOf ? `duplicate of ${refLabel(item.duplicateOf)}` : "abandoned" };
+  }
   if (lane === "done") {
     return { actor: "nobody", tone: "done", reason: item.state === "done" ? "done" : "its change is merged; waiting for the host to close the item" };
   }
@@ -476,10 +482,13 @@ export function assess(situation: Situation, ctx: TurnContext): Assessment {
   return { situation, turn, tone: result.tone };
 }
 
-/** Every item on the board with its turn, in snapshot order. Abandoned items are left out. */
+/**
+ * Every item on the board with its turn, in snapshot order. Abandoned items are left out, but for one that asks a person whether to throw
+ * its branch away (#342): it has no lane, and is in Your turn only.
+ */
 export function assessAll(index: Index, now: Date, notTriaged?: ReadonlySet<string>): Assessment[] {
   const ctx = turnContext(index, now, notTriaged);
-  return index.snapshot.works.map((item) => assess(situate(item, index), ctx)).filter((assessment) => assessment.situation.lane !== null);
+  return index.snapshot.works.map((item) => assess(situate(item, index), ctx)).filter((assessment) => assessment.situation.lane !== null || assessment.turn.actor === "anyone");
 }
 
 /**

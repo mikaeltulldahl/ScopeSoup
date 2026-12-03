@@ -113,7 +113,8 @@ export interface SessionDetailsView {
 }
 
 export interface CardView extends ItemLink {
-  lane: Lane;
+  /** Null for an abandoned Item that asks whether to throw its branch away (#342): it is in Your turn only. */
+  lane: Lane | null;
   /** Whose turn it is. */
   actor: TurnActor;
   /** For actor "person": the person's name, and whether it is this board's person (then it is in `yourTurn`). */

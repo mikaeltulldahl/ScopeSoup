@@ -94,9 +94,9 @@ export interface AgentRunner {
   /**
    * Deletes an item's local branch (and any worktree still holding it), and the remote's branch of that name when there is one (a
    * work branch pushed while it waited for a person, #271). A branch that is not there is no error; the main branch and branches outside
-   * the item prefix are refused.
+   * the item prefix are refused. `localOnly`: the remote's branch is left alone (its head was never judged, #342).
    */
-  deleteBranch(branch: string): Promise<void>;
+  deleteBranch(branch: string, only?: { localOnly?: true }): Promise<void>;
   /**
    * Commits what the workspace has not committed on its branch (tracked changes and untracked files git does not ignore), with
    * `message`, running the repository's hooks. Returns the new head, or null when there was nothing to commit (or the workspace holds
@@ -125,11 +125,13 @@ export interface AgentRunner {
   unpushed?(branch: string, workspace?: string): Promise<boolean>;
   /**
    * The local and pushed Item branches of closed Items with no job here go, unless that loses work (#271): one read of the remote's
-   * Item branches for all of them, and only branches that exist are touched. A branch is kept while its local commits are not on the
-   * remote's branch or main, and, for a done Item, while its work is not on main. `unread` says why the remote could not be read (then
-   * only Items with no local branch are looked at, and nothing pushed is deleted). Absent where nothing is pushed.
+   * Item branches for all of them, and only branches that exist are touched. A done Item's branch is kept while its local commits are not
+   * on the remote's branch or main, or its pushed work is not on main. An abandoned Item's is kept while any of its heads, here or pushed,
+   * is not on main (#342), and `ahead` counts that work: the most commits any head has that main does not, where they could be counted.
+   * `discard` (a person said to delete it) deletes it, here and pushed, whatever it holds. `unread` says why the remote could not be read
+   * (then only Items with no local branch, or to discard, are looked at, and nothing pushed is deleted). Absent where nothing is pushed.
    */
-  clearBranches?(closed: readonly { branch: string; done: boolean; discard?: true }[]): Promise<{ deleted: string[]; kept: string[]; unread?: string }>;
+  clearBranches?(closed: readonly { branch: string; done: boolean; discard?: true }[]): Promise<{ deleted: string[]; kept: string[]; unread?: string; ahead?: Record<string, number> }>;
   /** Names this runner, new at each start of Scope Soup: a hold kept by another one was cut off by a restart (#5). */
   instance?: string;
   /** Paths the branch changes against the main branch. */

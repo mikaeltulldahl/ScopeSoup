@@ -133,7 +133,7 @@ export function Card({ card, showLane = false }: { card: CardView; showLane?: bo
       )}
       <div class="tags">
         {actorWords(card) && !(showLane && yoursAnyway(card)) && <span class={`tag ${actorClass(card)}`}>{actorWords(card)}</span>}
-        {showLane && <span class="tag">{laneLabel(card.lane)}</span>}
+        {showLane && <span class="tag">{card.lane ? laneLabel(card.lane) : words().abandoned}</span>}
         {card.openDecisions && <span class="tag tag-decisions">{card.openDecisions} {card.openDecisions === 1 ? "decision" : "decisions"} to look at</span>}
         {unsent && <span class="tag">{unsent}</span>}
         {card.session && sessionShown(card.session) && <SessionChip session={card.session} />}

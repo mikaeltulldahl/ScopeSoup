@@ -116,14 +116,14 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
       const sessions = [...live.values()].map((each) => ({ item: refKey(each.session.subject), branch: each.request.branch }));
       await sweepLeftovers({ store, git: git.refGit(), at: now(), live: [...work, ...sessions] });
     },
-    async deleteBranch(branch) {
+    async deleteBranch(branch, only) {
       if (branch === "main" || !branch.startsWith("scopesoup/")) {
         runner.refusedDeletes.push(branch);
         throw new Error(`refused to delete ${branch}`);
       }
       for (const [workspace, tree] of git.worktrees) if (tree.branch === branch) git.removeWorktree(workspace);
       git.deleteBranch(branch);
-      git.remoteBranches.delete(branch);
+      if (!only?.localOnly) git.deleteRemoteBranch(branch);
     },
     async commitWork(workspace, _branch, message) {
       if (ctx.failWrites?.()) throw new WriteLater("the remote did not answer");
@@ -145,28 +145,31 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
     async clearBranches(closed) {
       const deleted: string[] = [];
       const kept: string[] = [];
+      const ahead: Record<string, number> = {};
       const down = ctx.failWrites?.() === true;
-      for (const { branch, done } of closed) {
+      for (const { branch, done, discard } of closed) {
         const head = git.branches.get(branch);
         const there = down ? undefined : git.remoteBranches.get(branch);
         if (head === undefined && there === undefined) continue;
-        if (head !== undefined && down) continue;
+        if (head !== undefined && down && !discard) continue;
         // Fetched first, as the real runner does: a head this clone never fetched cannot be told apart from lost work.
         if (there !== undefined) git.fetchBranch(branch);
         git.fetchBranch("main");
         const known = (ancestor: string, descendant: string): boolean => git.containsHere(ancestor, descendant) === true;
-        const safeHere = head === undefined || known(head, git.main) || (there !== undefined && known(head, there));
-        const loses = !safeHere || (done && there !== undefined && !known(there, git.main));
-        if (loses) {
+        // A done Item's work may be on its pushed branch; an abandoned Item's must be on main, here and pushed (#342).
+        const safeHere = head === undefined || known(head, git.main) || (done && there !== undefined && known(head, there));
+        const loses = !safeHere || (there !== undefined && !known(there, git.main));
+        if (loses && !discard) {
           kept.push(branch);
+          if (!done) ahead[branch] = Math.max(...[head, there].filter((sha): sha is string => sha !== undefined).map((sha) => git.between(git.main, sha).length));
           continue;
         }
         for (const [workspace, tree] of git.worktrees) if (tree.branch === branch) git.removeWorktree(workspace);
         git.deleteBranch(branch);
-        git.remoteBranches.delete(branch);
+        if (there !== undefined) git.deleteRemoteBranch(branch);
         deleted.push(branch);
       }
-      return { deleted, kept, ...(down ? { unread: "the remote did not answer" } : {}) };
+      return { deleted, kept, ...(down ? { unread: "the remote did not answer" } : {}), ...(Object.keys(ahead).length > 0 ? { ahead } : {}) };
     },
     async fetchWork(branch, head, bring) {
       const local = git.branches.get(branch);

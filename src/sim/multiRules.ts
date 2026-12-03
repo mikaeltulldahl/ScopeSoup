@@ -46,7 +46,7 @@ export interface MachineObs {
   blockers: Record<string, string[]>;
   /** The Items whose log this machine still owes lines, its outbox (written again by its ticks, #337 step 3). */
   owing: string[];
-  /** Items whose job here owes session or question lines not written yet: it keeps its claim for them (decision 162). */
+  /** Items whose job here owes session or question lines not written yet: it keeps its claim for them (decision 163). */
   owesJobLines: string[];
 }
 
@@ -309,7 +309,7 @@ export const MULTI_RULES: MultiRule[] = [
           // pushed yet, but only while this machine's remote is down or a person was told it keeps failing: a claim kept on it otherwise
           // is a claim kept for good.
           const keeps = keepsOf(job);
-          // So does a job whose session or question lines are owed: they are written only under a claim written since (decision 162). Online,
+          // So does a job whose session or question lines are owed: they are written only under a claim written since (decision 163). Online,
           // the next tick's renewal writes that claim and the lines in the same tick, so at most 3 ticks online, as for an answered park
           // below (a tick whose swaps other machines' pushes got in ahead of leaves them to the next): a claim kept longer is kept for good.
           const owedFrom = (memo.owedFrom ??= {}) as Record<string, number>;

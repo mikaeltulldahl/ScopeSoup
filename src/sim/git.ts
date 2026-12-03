@@ -53,6 +53,8 @@ export class GitOrigin {
   commits = new Map<string, Commit>();
   /** The remote's branches other than main (a work branch pushed while it waits for a person, #271): name to head. */
   remoteBranches = new Map<string, string>();
+  /** The remote's branches deleted, with whether their head was not on main then (rule I4, #342). */
+  remoteDeleted: { branch: string; unmerged: boolean; machine: string }[] = [];
   /** The newest commit an agent made on each Item branch, on any machine, and the machine: work that must not be lost (rule M10). */
   newest = new Map<string, string>();
   newestOn = new Map<string, string>();
@@ -332,6 +334,14 @@ export class FakeGit {
     const there = this.remoteBranches.get(branch);
     if (there !== undefined && this.contains(there, head) !== true) throw new Error(`the remote's ${branch} has commits this one lacks`);
     this.remoteBranches.set(branch, head);
+  }
+
+  /** Deletes the remote's branch, if it has one, and records it. */
+  deleteRemoteBranch(branch: string): void {
+    const sha = this.remoteBranches.get(branch);
+    if (sha === undefined) return;
+    this.origin.remoteDeleted.push({ branch, unmerged: this.contains(sha, this.main) === false, machine: this.machine });
+    this.remoteBranches.delete(branch);
   }
 
   deleteBranch(branch: string): void {

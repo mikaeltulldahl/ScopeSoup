@@ -24,7 +24,7 @@ const key = (id: string): string => `metaBranch:work:${id}`;
 function gitObs(g: FakeGit = new FakeGit()): GitObs {
   return {
     main: g.main, branches: new Map(g.branches), tags: new Map(g.tags), stash: [...g.stash], unique: uniqueLeftovers(g), worktrees: [...g.worktrees.values()], owners: new Map(g.owners),
-    deleted: [...g.deleted], mainMoves: [...g.mainMoves], contains: (a, d) => g.contains(a, d), commit: (sha) => g.commits.get(sha), touching: (since, until, paths) => touchingCount(g, since, until, paths),
+    deleted: [...g.deleted], remoteDeleted: g.origin.remoteDeleted.filter((each) => each.machine === g.machine), mainMoves: [...g.mainMoves], contains: (a, d) => g.contains(a, d), commit: (sha) => g.commits.get(sha), touching: (since, until, paths) => touchingCount(g, since, until, paths),
   };
 }
 
@@ -305,6 +305,18 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const o = obs({ action: tick, items: [item("A-1", NOTHING, { item: workItem("A-1", { state: "abandoned" }), job: job("A-1"), live: [{ id: "s1", role: "triage" }] })] });
     assert.match(fires("C3", o, o, o, o) ?? "", /still has a job, a live session/);
   });
+  it("C3", "a closed Item keeps an open question other than whether to delete its branch (#342)", () => {
+    const asked = (question: string) => ({ at: AT, by: { who: "scopesoup", machine: "laptop-a", agent: true }, question, options: ["Delete", "Keep"] });
+    const closed = (question: string) => { const work = workItem("A-1", { state: "abandoned", openQuestions: [asked(question)] }); return obs({ action: tick, items: [item("A-1", NOTHING, { item: work, host: work })] }); };
+    const other = closed("Which table?");
+    assert.match(fires("C3", other, other, other, other) ?? "", /still has an open question/);
+    const branch = closed("Delete the work on scopesoup/A-1 (2 commits not on main), or keep it?");
+    assert.equal(fires("C3", branch, branch, branch, branch), null);
+    // Only an abandoned Item asks it: on a done one it is left behind.
+    const done = workItem("A-1", { state: "done", openQuestions: [asked("Delete the work on scopesoup/A-1 (2 commits not on main), or keep it?")] });
+    const leftOn = obs({ action: tick, items: [item("A-1", NOTHING, { item: done, host: done })] });
+    assert.match(fires("C3", leftOn, leftOn, leftOn, leftOn) ?? "", /still has an open question/);
+  });
   it("D1", "more live sessions than the limit", () => {
     assert.match(fires("D1", obs({ liveCount: 3, started: [{ ...started("A-1", "triage"), limitAtStart: 2 }] })) ?? "", /over the limit/);
   });
@@ -562,6 +574,28 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("I4", obs({ git: gitObs(g) })) ?? "", /deleted with work/);
     // Judged when it happens: a deletion seen before (after a person's close) does not fire again later, after a reopen (#229).
     assert.equal(rule("I4").check(obs({ git: gitObs(g) }), obs({ git: gitObs(g) }), {}), null);
+  });
+  it("I4", "an abandoned Item's branch with work not on main is deleted, here or on the remote, without a person's Delete (#342)", () => {
+    const g = new FakeGit();
+    g.ensureWorktree("w-A-1", "scopesoup/A-1", key("A-1"));
+    g.branches.set("scopesoup/A-1", g.commit([g.main], ["src/a.ts"], "work", "agent"));
+    g.push("scopesoup/A-1");
+    g.deleteBranch("scopesoup/A-1");
+    g.deleteRemoteBranch("scopesoup/A-1");
+    const at = "2026-11-18T09:00:00.000Z";
+    const asked = { at, by: { who: "scopesoup", machine: "laptop-a", agent: true }, kind: "question", fields: { question: "Delete the work on scopesoup/A-1 (1 commit not on main), or keep it?", branch: "scopesoup/A-1" } };
+    const abandoned = (log: WorkItem["log"]) => [item("A-1", { kind: "not-started" }, { item: { ...workItem("A-1"), state: "abandoned", log } })];
+    // A person's close no longer excuses it: only their Delete does.
+    const closed = ledger({ closesAsked: new Map([[key("A-1"), 1]]) });
+    assert.match(fires("I4", obs({ git: gitObs(g), items: abandoned([asked]), ledger: closed })) ?? "", /no person answered Delete/);
+    assert.match(fires("I4", obs({ git: gitObs(g), items: abandoned([asked, { at, by: { who: "ada", agent: false }, kind: "answer", fields: { answer: "Keep", to: at } }]) })) ?? "", /no person answered Delete/);
+    assert.equal(fires("I4", obs({ git: gitObs(g), items: abandoned([asked, { at, by: { who: "ada", agent: false }, kind: "answer", fields: { answer: "Delete", to: at } }]) })), null);
+    // The remote's branch alone counts too.
+    const h = new FakeGit();
+    h.branches.set("scopesoup/A-1", h.commit([h.main], ["src/a.ts"], "work", "agent"));
+    h.push("scopesoup/A-1");
+    h.deleteRemoteBranch("scopesoup/A-1");
+    assert.match(fires("I4", obs({ git: gitObs(h), items: abandoned([asked]) })) ?? "", /the remote's scopesoup\/A-1 was deleted/);
   });
   it("I5", "a session starts in a worktree with another Item's files", () => {
     const g = new FakeGit();

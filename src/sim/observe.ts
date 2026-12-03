@@ -52,6 +52,8 @@ export interface GitObs {
   unique: Set<string>;
   owners: Map<string, { item?: string; scopesoup: boolean }>;
   deleted: { ref: string; madeBy?: { item?: string; scopesoup: boolean }; unmerged: boolean }[];
+  /** The remote's branches this machine deleted, with whether their head was not on main then (#342). */
+  remoteDeleted: { branch: string; unmerged: boolean }[];
   mainMoves: { sha: string; how: string; item?: string }[];
   contains(ancestor: string, descendant: string): boolean | null;
   commit(sha: string): Commit | undefined;
@@ -274,7 +276,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     answers: knownAnswers(store), tick: action.kind === "tick" || action.kind === "inside-tick" ? world.lastTick : null, tickError: world.tickError,
     git: {
       main: git.main, branches: new Map(git.branches), tags: new Map(git.tags), stash: git.stash.map((entry) => ({ ...entry })), unique: uniqueLeftovers(git), worktrees: [...git.worktrees.values()].map((t) => ({ ...t, dirty: [...t.dirty], untracked: [...t.untracked] })),
-      owners: new Map(git.owners), deleted: [...git.deleted], mainMoves: [...git.mainMoves],
+      owners: new Map(git.owners), deleted: [...git.deleted], remoteDeleted: git.origin.remoteDeleted.filter((each) => each.machine === git.machine), mainMoves: [...git.mainMoves],
       contains: (a, d) => git.contains(a, d), commit: (sha) => git.commits.get(sha), touching: (since, until, paths) => touchingCount(git, since, until, paths),
     },
     ledger: world.ledger,

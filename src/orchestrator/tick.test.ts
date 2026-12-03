@@ -10,6 +10,7 @@ import type { ProjectConfig } from "../config/types.ts";
 import { validateConfig } from "../config/validate.ts";
 import type { Change, LogRecord, ScopeSoupEvent, Ref, Session, SessionStatus, UsageSample, WorkItem } from "../model/types.ts";
 import { optionText, refKey } from "../model/types.ts";
+import { branchQuestion } from "../model/branchQuestion.ts";
 import { buildBoard } from "../core/board.ts";
 import { loadSnapshot } from "../server/snapshot.ts";
 import { openStore } from "../store/store.ts";
@@ -223,8 +224,8 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
     async releaseWorkspace(workspace) {
       runner.released.push(workspace);
     },
-    async deleteBranch(branch) {
-      runner.deleted.push(branch);
+    async deleteBranch(branch, only) {
+      runner.deleted.push(only?.localOnly ? `${branch} (here only)` : branch);
     },
     async changedPaths() {
       return runner.paths;
@@ -330,6 +331,13 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
     job: (id) => loadJobs(store)[refKey(ref(id))],
   };
   return out;
+}
+
+/** An abandoned Item's log with Scope Soup's question about its branch (#342), and a person's answer when given. */
+function branchLog(id: string, answer?: string): LogRecord[] {
+  const at = "2026-11-18T09:00:00.000Z";
+  const asked: LogRecord = { at, by: { who: "scopesoup", machine: "laptop-a", agent: true }, kind: "question", fields: { ...branchQuestion(`scopesoup/${id}`, 2, "main"), branch: `scopesoup/${id}` } };
+  return answer === undefined ? [asked] : [asked, { at: "2026-11-18T09:05:00.000Z", by: { who: "ada", agent: false }, kind: "answer", fields: { answer, to: at } }];
 }
 
 const TRIAGE_OK = { ready: true, size: "small", questions: [], blockers: [], paths: ["src/a.ts"] };
@@ -1607,22 +1615,28 @@ test("a handed-over item gone from the store finishes too, and its built branch 
   assert.equal(w.events("orchestrator.finished").length, 1);
 });
 
-// A triage-stage job keeps its branch with commits ahead of main when its Item is closed, but a person's close as a duplicate throws the
-// work away, as the closed-branch sweep does for an abandoned Item: the two agree (#337, multiplayer seed 32 with the long settings).
-test("a job closed at triage keeps a branch with commits ahead of main, unless a person closed the Item as a duplicate (#337)", async () => {
+// A job's close keeps an abandoned Item's branch with commits that main does not have, whether it was abandoned or closed as a duplicate,
+// and asks a person once whether to delete it (#342, decision 162; this replaces decision 156's "deleted at once" for a duplicate).
+test("a job closed at triage keeps an abandoned Item's branch with commits not on main and asks once, also for a duplicate (#342)", async () => {
   for (const duplicate of [false, true]) {
     const w = world(config(), [item("1"), item("2")]);
     w.claims = true;
     w.claimant = "scopesoup@laptop-a";
     w.runner.aheadOfRemote = true;
-    w.runner.commitsAhead = async () => 1;
+    w.runner.commitsAhead = async () => 2;
     saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, head: undefined, at: atStep("triage") }) });
     w.store.put(item("1", { state: "abandoned", ...(duplicate ? { duplicateOf: ref("2") } : {}) }), "sync", new Date(w.clock.ms).toISOString());
     await w.run();
-    assert.equal(w.job("1"), undefined);
-    assert.deepEqual(w.runner.deleted, duplicate ? ["scopesoup/1"] : [], duplicate ? "a duplicate" : "abandoned");
-    // Nothing of a duplicate's work is pushed first (decision 156).
-    if (duplicate) assert.deepEqual(w.runner.saved, [], "a duplicate");
+    const label = duplicate ? "a duplicate" : "abandoned";
+    assert.equal(w.job("1"), undefined, label);
+    assert.deepEqual(w.runner.deleted, [], label);
+    // What is only here is pushed first, as for any close of a triage-stage job.
+    assert.ok(w.runner.saved.includes("push scopesoup/1"), label);
+    const asked = w.lines.filter((line) => line.startsWith("1 question "));
+    assert.equal(asked.length, 1, label);
+    assert.match(asked[0]!, /"question":"Delete the work on scopesoup\/1 \(2 commits not on main\), or keep it\?"/, label);
+    assert.match(asked[0]!, /"branch":"scopesoup\/1"/, label);
+    assert.match([...w.reasons("orchestrator.job_closed"), ...w.reasons("orchestrator.finished")][0] ?? "", /Its branch scopesoup\/1 is kept: it has 2 commits not on main, and a person is asked whether to delete it\./, label);
   }
 });
 
@@ -3591,7 +3605,7 @@ test("a hold's wrap-up line the log cannot take now is owed and written by a lat
   w.runner.end("1", "succeeded", { done: false, summary: "Half the parser done.", decision: ASKED });
   await w.run();
   assert.deepEqual(Object.values(loadOutbox(w.store)).flatMap((each) => each.lines.map((line) => line.fields.wrapUp)), [true]);
-  // The claim is written again first (decision 162): the line is written under a claim that read the remote since it was owed.
+  // The claim is written again first (decision 163): the line is written under a claim that read the remote since it was owed.
   delete w.logFails;
   w.onClaim = () => {
     w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, holder: { actor: mine, until: new Date(w.clock.ms + 120 * 60_000).toISOString() } }, "sync", new Date(w.clock.ms).toISOString());
@@ -4051,17 +4065,133 @@ test("a closed Item's branches with no job here are cleared every 30 minutes, ke
   assert.equal(w.events("orchestrator.branch_kept").length, 1, "said once while it stays so");
 });
 
-test("the closed-branch sweep throws away the branch of an Item a person closed as a duplicate, as the job's close does (#337)", async () => {
-  const w = world(config(), [item("1", { state: "abandoned", duplicateOf: ref("3") }), item("2", { state: "abandoned" }), item("3")]);
+test("the closed-branch sweep follows a person's answer about an abandoned Item's branch, and asks once about one with work not on main (#342)", async () => {
+  const w = world(config(), [
+    item("1", { state: "abandoned", log: branchLog("1", "Delete: The branch goes.") }),
+    item("2", { state: "abandoned", log: branchLog("2", "Keep") }),
+    item("3", { state: "abandoned", log: branchLog("3") }),
+    item("4", { state: "abandoned", duplicateOf: ref("5") }),
+    item("5"),
+    item("6", { state: "abandoned" }),
+  ]);
   w.claims = true;
   w.claimant = "scopesoup@laptop-a";
   const asked: unknown[] = [];
   w.runner.clearBranches = async (closed) => {
     asked.push(...closed);
-    return { deleted: [], kept: [] };
+    return { deleted: ["scopesoup/1", "scopesoup/6"], kept: ["scopesoup/4"], ahead: { "scopesoup/4": 3 } };
   };
   await w.run();
-  assert.deepEqual(asked, [{ branch: "scopesoup/1", done: false, discard: true }, { branch: "scopesoup/2", done: false }]);
+  // Delete: thrown away wherever it is. Keep, and a question not answered yet: left alone. Not asked yet: judged.
+  assert.deepEqual(asked, [{ branch: "scopesoup/1", done: false, discard: true }, { branch: "scopesoup/4", done: false }, { branch: "scopesoup/6", done: false }]);
+  // 4 holds work main does not have: claimed, asked once, and the claim goes back.
+  assert.deepEqual(w.lines.filter((line) => / question /.test(line)).map((line) => line.split(" ")[0]), ["4"]);
+  assert.ok(w.calls.some((call) => call.startsWith("claim 4 ")));
+  assert.ok(w.calls.includes("release 4"));
+  assert.match(w.reasons("orchestrator.branch_asked")[0] ?? "", /^4 is closed as a duplicate of 5, and scopesoup\/4 has 3 commits not on main: a person is asked whether to delete it or keep it\./);
+  assert.deepEqual(w.reasons("orchestrator.branch_kept"), []);
+});
+
+// Two machines: only one asks, and both follow the answer (#342).
+test("the closed-branch sweep asks nothing when another machine asked first or holds the claim, and both carry out the answer (#342)", async () => {
+  const sweep = (claim: ClaimResult, onClaim?: (w: World) => void): World => {
+    const w = world(config(), [item("4", { state: "abandoned" })]);
+    w.claims = true;
+    w.claimant = "scopesoup@laptop-b";
+    w.claim = claim;
+    if (onClaim) w.onClaim = () => onClaim(w);
+    w.runner.clearBranches = async () => ({ deleted: [], kept: ["scopesoup/4"], ahead: { "scopesoup/4": 1 } });
+    return w;
+  };
+  // The other machine holds the claim (it asks now): nothing is asked here, and the branch stays.
+  const lost = sweep({ won: false, why: "held by scopesoup on laptop-a" });
+  await lost.run();
+  assert.deepEqual(lost.lines, []);
+  assert.deepEqual(lost.runner.deleted, []);
+  // The claim's read brings in the other machine's question: nothing is asked here either.
+  const late = sweep({ won: true }, (w) => w.store.put(item("4", { state: "abandoned", log: branchLog("4") }), "sync", new Date(w.clock.ms).toISOString()));
+  await late.run();
+  assert.deepEqual(late.lines, []);
+  assert.ok(late.calls.includes("release 4"), "the claim taken for the ask goes back");
+  // Both machines read the answer from the log and throw the branch away.
+  for (const machine of ["laptop-a", "laptop-b"]) {
+    const w = world(config(), [item("4", { state: "abandoned", log: branchLog("4", "Delete") })]);
+    w.claims = true;
+    w.claimant = `scopesoup@${machine}`;
+    const judged: unknown[] = [];
+    w.runner.clearBranches = async (closed) => {
+      judged.push(...closed);
+      return { deleted: ["scopesoup/4"], kept: [] };
+    };
+    await w.run();
+    assert.deepEqual(judged, [{ branch: "scopesoup/4", done: false, discard: true }], machine);
+    assert.deepEqual(w.lines, [], machine);
+  }
+});
+
+// GitHub keeps the question and its answer as comments, with no line for a reopen: only what came after the latest close counts (#342).
+test("on an issue host a Delete given before a reopen does not count after the next close: the job's close asks again and keeps the branch (#342)", async () => {
+  const question = branchQuestion("scopesoup/1", 2, "main").question;
+  // Abandoned, asked, answered Delete; then reopened, worked on, and abandoned again at 10:00 (the latest close).
+  const answered = { answers: [{ subject: ref("1"), question, answer: "Delete", by: "ada", at: "2026-11-18T09:05:00.000Z" }], closedAt: "2026-11-18T10:00:00.000Z" };
+  const w = world(config(), [item("1"), item("2")]);
+  w.claims = true;
+  w.claimant = "scopesoup@laptop-a";
+  w.runner.commitsAhead = async () => 2;
+  saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { head: HEAD, at: atStep("review") }) });
+  w.store.put(item("1", { state: "abandoned", ...answered }), "sync", new Date(w.clock.ms).toISOString());
+  await w.run();
+  assert.equal(w.job("1"), undefined);
+  assert.deepEqual(w.runner.deleted, []);
+  assert.equal(w.lines.filter((line) => line.startsWith("1 question ")).length, 1);
+  // The sweep does not carry out the old Delete either.
+  const swept = world(config(), [item("1", { state: "abandoned", ...answered })]);
+  swept.claims = true;
+  swept.claimant = "scopesoup@laptop-a";
+  const judged: unknown[] = [];
+  swept.runner.clearBranches = async (closed) => {
+    judged.push(...closed);
+    return { deleted: [], kept: [] };
+  };
+  await swept.run();
+  assert.deepEqual(judged, [{ branch: "scopesoup/1", done: false }]);
+});
+
+// Where claims are not shared the job's close judges the pushed branch too (#342): commits only on the remote are asked about.
+test("an abandoned Item's close without shared claims keeps a branch whose pushed head has work not on main, and asks (#342)", async () => {
+  const w = world(config(), [item("1")]);
+  w.runner.commitsAhead = async () => 0;
+  const judged: unknown[] = [];
+  w.runner.clearBranches = async (closed) => {
+    judged.push(...closed);
+    return { deleted: [], kept: ["scopesoup/1"], ahead: { "scopesoup/1": 1 } };
+  };
+  saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { head: HEAD, at: atStep("review") }) });
+  w.store.put(item("1", { state: "abandoned" }), "sync", new Date(w.clock.ms).toISOString());
+  await w.run();
+  assert.deepEqual(judged.slice(0, 1), [{ branch: "scopesoup/1", done: false }]);
+  assert.deepEqual(w.runner.deleted, []);
+  assert.equal(w.lines.filter((line) => line.startsWith("1 question ")).length, 1);
+  // The remote cannot be read: the commits here decide, and none here lets the branch go here only: its pushed copy, never judged, is left
+  // to a later look at closed branches, also when the remote answers by the time of the delete.
+  const unread = world(config(), [item("1")]);
+  unread.runner.commitsAhead = async () => 0;
+  unread.runner.clearBranches = async () => ({ deleted: [], kept: [], unread: "the remote did not answer" });
+  saveJobs(unread.store, { [refKey(ref("1"))]: pickedReview("1", { head: HEAD, at: atStep("review") }) });
+  unread.store.put(item("1", { state: "abandoned" }), "sync", new Date(unread.clock.ms).toISOString());
+  await unread.run();
+  assert.deepEqual(unread.runner.deleted, ["scopesoup/1 (here only)"]);
+});
+
+test("without shared claims the sweep carries out only a person's Delete about an abandoned Item's branch (#342)", async () => {
+  const w = world(config(), [item("1", { state: "abandoned", log: branchLog("1", "Delete") }), item("2", { state: "abandoned" }), item("3", { state: "done" })]);
+  const judged: unknown[] = [];
+  w.runner.clearBranches = async (closed) => {
+    judged.push(...closed);
+    return { deleted: ["scopesoup/1"], kept: [] };
+  };
+  await w.run();
+  assert.deepEqual(judged, [{ branch: "scopesoup/1", done: false, discard: true }]);
 });
 
 test("an answer to an escalation in a review round resumes the implementor in the same round with the answer, not triage; start over goes to triage", async () => {
@@ -4683,7 +4813,7 @@ const MINE = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: tru
 const heldHere = (w: World, id: string, over: Partial<WorkItem> = {}) =>
   w.store.put({ ...w.store.get<WorkItem>(ref(id))!, holder: { actor: MINE, until: new Date(w.clock.ms + 100 * 60_000).toISOString() }, ...over }, "sync", new Date(w.clock.ms).toISOString());
 
-test("an Item closed by another Item's answer while its triage runs on built work pushes the work only here first, or owes it (#288); a duplicate close throws it away (#337)", async () => {
+test("an Item closed by another Item's answer while its triage runs on built work pushes the work only here first, or owes it (#288), and asks about its branch (#342)", async () => {
   for (const close of ["abandoned", "abandoned, push fails", "duplicate", "duplicate, push fails"] as const) {
     const fails = close.endsWith("push fails");
     const duplicate = close.startsWith("duplicate");
@@ -4692,6 +4822,7 @@ test("an Item closed by another Item's answer while its triage runs on built wor
     w.claimant = MINE.id;
     w.claims = true;
     w.runner.aheadOfRemote = true;
+    w.runner.commitsAhead = async () => 1;
     await w.run();
     heldHere(w, "1");
     heldHere(w, "2");
@@ -4709,19 +4840,17 @@ test("an Item closed by another Item's answer while its triage runs on built wor
     await w.run();
     assert.equal(w.job("2"), undefined, close);
     assert.match(w.reasons("orchestrator.result_dropped")[0] ?? "", duplicate ? /^2 was closed as a duplicate of 1 while its triage ran/ : /^2 was abandoned while its triage ran/, close);
-    if (duplicate) {
-      // A person's close as a duplicate (decision 156): nothing is pushed or owed, and the branch goes (here and on the remote).
-      assert.deepEqual(w.runner.saved, [], close);
-      assert.deepEqual(readOwedPushes(w.store), [], close);
-      assert.deepEqual(w.runner.deleted, ["scopesoup/2"], close);
-      continue;
-    }
+    // Abandoned or a duplicate alike (decision 162): the work is pushed first, and its branch kept.
     assert.deepEqual(w.runner.deleted, [], `${close}: the branch is kept`);
+    const asked = w.lines.filter((line) => line.startsWith("2 question ") && line.includes('"branch":"scopesoup/2"'));
     if (!fails) {
       assert.deepEqual(w.runner.saved, [`commit ${workspaceKey(ref("2"))}`, "push scopesoup/2"], close);
       assert.deepEqual(readOwedPushes(w.store), [], close);
+      assert.equal(asked.length, 1, `${close}: a person is asked about the branch`);
       continue;
     }
+    // The push is owed: the branch stays on its list, and the sweep asks once it went through.
+    assert.deepEqual(asked, [], close);
     assert.deepEqual(readOwedPushes(w.store).map((each) => [each.item, each.branch]), [[refKey(ref("2")), "scopesoup/2"]], close);
   }
 });
@@ -5128,32 +5257,24 @@ test("an implementor whose Item was closed as a duplicate is not taken from (dec
   assert.equal(openDrafts(done.store).length, 1);
 });
 
-test("a dropped triage keeps its job's branch when it holds a built revision or commits ahead of main", async () => {
-  const drop = async (prepare: (w: World) => void) => {
+test("a dropped triage of an abandoned Item deletes a branch with nothing beyond main, and keeps and asks about one with commits (#342)", async () => {
+  const drop = async (ahead: number) => {
     const w = world(config(), [item("1")]);
     w.store.addUsageSample(usage(0.1, 0.1));
     await w.run();
-    prepare(w);
+    w.runner.commitsAhead = async () => ahead;
     w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, state: "abandoned" }, "sync", new Date(w.clock.ms).toISOString());
     await step(w, "1", "succeeded", TRIAGE_OK);
-    return { deleted: w.runner.deleted, said: w.reasons("orchestrator.job_closed")[0] ?? "" };
+    return { deleted: w.runner.deleted, said: w.reasons("orchestrator.job_closed")[0] ?? "", asked: w.lines.filter((line) => line.startsWith("1 question ")) };
   };
-  const plain = await drop((w) => {
-    w.runner.commitsAhead = async () => 0;
-  });
-  assert.deepEqual(plain.deleted, ["scopesoup/1"]);
-  const built = await drop((w) => {
-    const jobs = loadJobs(w.store);
-    jobs[refKey(ref("1"))]!.head = "a".repeat(40);
-    saveJobs(w.store, jobs);
-  });
-  assert.deepEqual(built.deleted, []);
-  assert.match(built.said, /Its branch scopesoup\/1 is kept: it holds a built revision \(aaaaaaa\)\.$/);
-  const ahead = await drop((w) => {
-    w.runner.commitsAhead = async () => 2;
-  });
+  const plain = await drop(0);
+  // This fake pushes nothing (no `clearBranches`): only the branch here is judged, so only it goes.
+  assert.deepEqual(plain.deleted, ["scopesoup/1 (here only)"]);
+  assert.deepEqual(plain.asked, []);
+  const ahead = await drop(2);
   assert.deepEqual(ahead.deleted, []);
-  assert.match(ahead.said, /it has 2 commits ahead of main\.$/);
+  assert.equal(ahead.asked.length, 1);
+  assert.match(ahead.said, /it has 2 commits not on main, and a person is asked whether to delete it\.$/);
 });
 
 const CONFLICT = { type: "conflictsWith" as const, item: "2", reason: "Both change the tide table." };
@@ -7187,7 +7308,11 @@ test("a closed Item keeps no job, claim or worktree: a failed push at close is o
     const judged: string[] = [];
     w.runner.clearBranches = async (closed) => {
       judged.push(...closed.map((each) => each.branch));
-      return { deleted: [], kept: closed.map((each) => each.branch) };
+      return { deleted: [], kept: closed.map((each) => each.branch), ...(state === "abandoned" ? { ahead: Object.fromEntries(closed.map((each) => [each.branch, 2])) } : {}) };
+    };
+    // The question is read back into the store, as on the meta branch: the closed-branch sweep later in the tick does not ask again.
+    w.readBack = async (target) => {
+      if (target.id === "1" && state === "abandoned") w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, log: branchLog("1") }, "sync", new Date(w.clock.ms).toISOString());
     };
     w.runner.saveFails = true;
     await w.run();
@@ -7196,8 +7321,10 @@ test("a closed Item keeps no job, claim or worktree: a failed push at close is o
     assert.ok(w.calls.some((call) => call.startsWith("release 1")), "the claim goes");
     assert.ok(w.runner.released.some((each) => each.startsWith(workspaceKey(ref("1")))), "the worktree goes");
     if (state === "abandoned") {
-      assert.deepEqual(w.runner.deleted, ["scopesoup/1"], "thrown away on purpose");
+      // Nothing of an abandoned Item's is pushed; its branch with work not on main is kept and asked about (decision 162).
+      assert.deepEqual(w.runner.deleted, [], "kept until a person answers");
       assert.deepEqual(readOwedPushes(w.store), []);
+      assert.equal(w.lines.filter((line) => line.startsWith("1 question ")).length, 1);
       continue;
     }
     // Done, and the push failed: the branch stays here, owed on the list, which the board shows; it is not judged or cleared.

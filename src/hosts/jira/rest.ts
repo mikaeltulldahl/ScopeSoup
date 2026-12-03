@@ -52,6 +52,8 @@ export interface JiraIssueFields {
   /** `2026-11-20T10:15:30.000+0000`. */
   updated?: string;
   created?: string;
+  /** When the resolution was set (the issue was last done); null while it has none. */
+  resolutiondate?: string | null;
 }
 
 export interface JiraIssue {
