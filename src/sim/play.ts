@@ -13,6 +13,7 @@ import { SimWorld } from "./world.ts";
 import { keepsOf, owesHandOver, parkedOf, pickedFor } from "../orchestrator/jobs.ts";
 import { readProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { mergeQueueOn, switchState } from "../store/control.ts";
+import { openBranchQuestion } from "../model/branchQuestion.ts";
 
 export type Profile = "calm" | "normal" | "rough";
 
@@ -107,7 +108,8 @@ export function draw(world: SimWorld, rnd: Rng, options: RunOptions): Action {
   const owedOverSession = !world.shared && options.long === true && open.some((i) => owesHandOver(jobs[`metaBranch:work:${i.ref.id}`]) && live.includes(i.ref.id));
   if (owedOverSession && rnd.chance(0.8)) return { kind: "tick" };
   const kind = rnd.weighted(weights);
-  const asking = open.filter((i) => parkedOf(jobs[`metaBranch:work:${i.ref.id}`]) || (i.openQuestions ?? []).length > 0).map((i) => i.ref.id);
+  // An abandoned Item asks whether to throw its branch away (#342): its question is answered as any other.
+  const asking = [...open.filter((i) => parkedOf(jobs[`metaBranch:work:${i.ref.id}`]) || (i.openQuestions ?? []).length > 0), ...items.filter((i) => i.state === "abandoned" && openBranchQuestion(i))].map((i) => i.ref.id);
   const person = (): Action => {
     const roll = rnd.int(16);
     const id = rnd.pick(open.length > 0 ? open.map((i) => i.ref.id) : ids) ?? "A-1";
@@ -193,6 +195,8 @@ export function fairRound(world: SimWorld, round: number): Action[] {
   // the clock, so for half the Items that would be answered within it the clock first runs past it (the answer then meets the wrap-up).
   if (holding.some((id) => Number(id.slice(2)) % 6 === 2)) out.push({ kind: "clock", ms: 61 * 60_000 }, { kind: "tick" });
   for (const item of world.items()) {
+    // An abandoned Item's question about its branch (#342) is answered too.
+    if (item.state === "abandoned" && openBranchQuestion(item)) out.push({ kind: "answer", item: item.ref.id, v: round });
     if (item.state === "done" || item.state === "abandoned") continue;
     const id = item.ref.id;
     const job = jobs[`metaBranch:work:${id}`];

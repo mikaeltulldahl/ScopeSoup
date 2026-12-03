@@ -161,6 +161,8 @@ export interface QuestionLine {
   proposal?: { id: string; reason: string; original: OriginalFate; parts: ProposedPart[]; carried?: string };
   /** The park that asked it: a question of another set by the same writer replaces it. */
   set?: string;
+  /** The Item branch a closed Item's question asks about (#342): it is asked while the Item is closed, and stays open until answered or reopened. */
+  branch?: string;
 }
 
 /** An item's current picture, as far as its log tells it. */
@@ -381,6 +383,8 @@ export function foldLog(log: ParsedLog): LogPicture {
         if (data.multiSelect === true) line.multiSelect = true;
         const set = text(data.set);
         if (set) line.set = set;
+        const branch = text(data.branch);
+        if (branch && by.agent) line.branch = branch;
         const proposed = data.proposal;
         if (typeof proposed === "object" && proposed !== null && !Array.isArray(proposed)) {
           const fields = proposed as Record<string, unknown>;
@@ -404,7 +408,7 @@ export function foldLog(log: ParsedLog): LogPicture {
         // The same question of the same set written again (a write retried after it was taken): one question, open or answered.
         if (set && picture.openQuestions.some((open) => open.set === set && open.question === question && sameActor(open.by, by))) break;
         if (answered.has(answeredKey(line) ?? "")) break;
-        if (entry.line < closeLine) {
+        if (entry.line < closeLine && !line.branch) {
           markAnswered(line);
           break;
         }
@@ -420,7 +424,8 @@ export function foldLog(log: ParsedLog): LogPicture {
         // the file with no reopen between them: the close was in the log it was appended to, or written at once with it, so its park read
         // the Item before the close too (#304). Another machine's question before the close in the file that folds after it only by its
         // clock is ended by `closeLine`, or by a close of its own instant (`closes`).
-        if (closedBy && (sameWriter(by, closedBy.by) || entry.line > closedBy.entry.line) && askedWhileClosed(entry.line)) whileClosed.push({ question: line, line: entry.line });
+        // A question about a closed Item's branch (#342) is asked because it is closed: it stays open.
+        if (!line.branch && closedBy && (sameWriter(by, closedBy.by) || entry.line > closedBy.entry.line) && askedWhileClosed(entry.line)) whileClosed.push({ question: line, line: entry.line });
         picture.openQuestions.push(line);
         break;
       }
@@ -490,7 +495,12 @@ export function foldLog(log: ParsedLog): LogPicture {
           closes.push({ at: Date.parse(at), by });
           closedBy = { by, entry };
           closeLine = Math.max(closeLine, entry.line);
-        } else if (typeof data.state === "string") closedBy = undefined;
+        } else if (typeof data.state === "string") {
+          closedBy = undefined;
+          // A reopen ends a question about the closed Item's branch (#342): the branch is the Item's work again.
+          for (const question of picture.openQuestions.filter((open) => open.branch)) markAnswered(question);
+          picture.openQuestions = picture.openQuestions.filter((open) => !open.branch);
+        }
         break;
       case "blocked": {
         // Scope Soup's own blockers (a triage's, or a person's hold): the newest line says them all, and an empty `on` clears them.

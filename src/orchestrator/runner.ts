@@ -167,6 +167,22 @@ export function createRunner(deps: RunnerDeps): Runner {
     });
   };
 
+  /** The most commits any of the heads has that main does not (the base the prompts name), or null when one cannot be counted (#342). */
+  async function workNotOnMain(config: ProjectConfig, heads: readonly { repo: string; head: string }[]): Promise<number | null> {
+    let most = 0;
+    try {
+      for (const { repo, head } of heads) {
+        const base = await baseRef(git, repo, config.mainBranch, config.remote);
+        const result = await git(["rev-list", "--count", `${base}..${head}`], repo);
+        if (result.code !== 0) return null;
+        most = Math.max(most, Number(result.stdout.trim()));
+      }
+    } catch {
+      return null;
+    }
+    return most;
+  }
+
   function save(entry: Live): void {
     entry.lastWriteMs = now();
     store.put(entry.session, ACTOR, iso(now()));
@@ -732,28 +748,34 @@ export function createRunner(deps: RunnerDeps): Runner {
           }
         }
       }
+      const ahead: Record<string, number> = {};
       for (const { branch, done, discard } of closed) {
         try {
           const here = local.filter((each) => each.branches.has(branch));
           const there = pushed?.get(branch);
           if (here.length === 0 && there === undefined) continue;
-          // Not known what the remote has: a local branch is left for a later look.
-          if (here.length > 0 && pushed === null) continue;
-          // Safe when known to be on main or on what is pushed; not known (an object never fetched) is not safe.
+          // Not known what the remote has: a local branch is left for a later look, unless a person said to delete it.
+          if (here.length > 0 && pushed === null && !discard) continue;
+          // Safe when known to be on main or, for a done Item, on what is pushed; not known (an object never fetched) is not safe.
           let safe = true;
           for (const { repo, branches } of here) {
             const head = branches.get(branch)!;
             const main = await baseRef(git, repo, config.mainBranch, config.remote);
-            if ((await isAncestor(git, repo, head, main)) !== true && (there === undefined || (await isAncestor(git, repo, head, there)) !== true)) safe = false;
+            if ((await isAncestor(git, repo, head, main)) !== true && (!done || there === undefined || (await isAncestor(git, repo, head, there)) !== true)) safe = false;
           }
-          // A done Item's pushed work not on main (a person closed it by hand): it stays where it can be found.
-          if (safe && done && there !== undefined) {
+          // Pushed work not on main: a done Item's (a person closed it by hand) stays where it can be found, and an abandoned Item's is
+          // asked about first (#342).
+          if (safe && there !== undefined) {
             const repo = here[0]?.repo ?? repos[0]!;
             if ((await isAncestor(git, repo, there, await baseRef(git, repo, config.mainBranch, config.remote))) !== true) safe = false;
           }
-          // A person threw the work away (closed as a duplicate, decision 156): it goes, here and pushed, safe or not.
+          // A person threw the work away (said Delete, decision 162): it goes, here and pushed, safe or not.
           if (!safe && !discard) {
             kept.push(branch);
+            if (!done) {
+              const counted = await workNotOnMain(config, [...here.map(({ repo, branches }) => ({ repo, head: branches.get(branch)! })), ...(there !== undefined ? [{ repo: here[0]?.repo ?? repos[0]!, head: there }] : [])]);
+              if (counted !== null) ahead[branch] = counted;
+            }
             continue;
           }
           if (config.workspaces.kind === "pool") await deleteBranchInPool(poolDeps(config), branch);
@@ -765,7 +787,7 @@ export function createRunner(deps: RunnerDeps): Runner {
           kept.push(branch);
         }
       }
-      return { deleted, kept, ...(unread ? { unread } : {}) };
+      return { deleted, kept, ...(unread ? { unread } : {}), ...(Object.keys(ahead).length > 0 ? { ahead } : {}) };
     },
 
     async pushBranch(branch, workspace) {

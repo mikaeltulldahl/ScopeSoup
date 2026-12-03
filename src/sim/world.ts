@@ -981,6 +981,8 @@ export class SimWorld {
       const got = await this.request("POST", "/api/answer", { ref: key, answer: text, to: question.at }, id);
       if (got.status === 200) {
         this.count("answered");
+        // An abandoned Item's question about its branch (#342), by the answer's kind.
+        if (page.item.state === "abandoned") this.count(/^Delete/.test(text) ? "branch-delete" : "branch-keep");
         noteClose([choice.label]);
         this.ledger.answers.push({ step: this.step, item: key, text });
       }

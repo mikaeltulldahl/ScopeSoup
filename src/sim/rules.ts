@@ -9,6 +9,7 @@ import type { ItemObs, Observation } from "./observe.ts";
 import type { W } from "./waits.ts";
 import { implementBegun, isBusy, newWork, personHolds, stageLane, wText } from "./waits.ts";
 import { CHECKED_OUT, MERGE_CONFLICTS } from "../core/turns.ts";
+import { branchAnswer } from "../model/branchQuestion.ts";
 import { answeredInLog, askOf, keepsOf, pushFailing, parkedOf, pickedFor, sessionIdOf, stepAt, STEP_PICK, waitingOf, writingOf } from "../orchestrator/jobs.ts";
 import type { Job, JobStep } from "../orchestrator/jobs.ts";
 
@@ -1306,23 +1307,36 @@ export const RULES: Rule[] = [
     check(o) {
       const hostOpen = [...(o.hostRead?.items.values() ?? [])].filter((w) => w.state !== "done" && w.state !== "abandoned").length;
       const open = Math.max(hostOpen, o.items.filter((i) => !isClosed(i)).length);
-      const ours = [...o.git.branches.keys()].filter((b) => b.startsWith("scopesoup/")).length + o.git.worktrees.length;
+      // An abandoned Item's branch a person said to keep, or is asked about, stays by their choice (#342): not Scope Soup's footprint.
+      const kept = (branch: string): boolean => {
+        const i = o.items.find((each) => `scopesoup/${each.id}` === branch);
+        const said = i?.item.state === "abandoned" ? branchAnswer(i.item, branch) : null;
+        return said === "keep" || said === "asked";
+      };
+      const ours = [...o.git.branches.keys()].filter((b) => b.startsWith("scopesoup/") && !kept(b)).length + o.git.worktrees.length;
       const bound = 3 * open + 2 * o.slots + 4;
       return ours > bound ? `${ours} branches and worktrees of Scope Soup's for ${open} open Items (bound ${bound})` : null;
     },
   },
   {
     id: "I4",
-    why: "Merged is the host's word, not ancestry: a branch with work that did not land is never deleted.",
+    why: "Merged is the host's word, not ancestry: a branch with work that did not land is never deleted; an abandoned Item's own branch, here or on the remote, only after a person answered Delete to Scope Soup's question about it (#342).",
     check(o, prev) {
-      // Judged when it happens: a reopen later does not undo the person's close the deletion followed.
-      const lost = o.git.deleted.slice(prev?.git.deleted.length ?? 0).find((d) => d.unmerged && d.madeBy?.scopesoup);
-      if (!lost) return null;
-      const i = o.items.find((each) => each.key === lost.madeBy?.item);
-      // A person closed the Item: its work is theirs to throw away. Their answer that closes it as a duplicate, on any machine's board, is a
-      // person's close too (#337).
-      if (i && (o.ledger.closesAsked.has(i.key) || o.ledger.duplicatesClosed.has(i.key))) return null;
-      return `${lost.ref} was deleted with work on it that is not on main`;
+      // Judged when it happens: a reopen later does not undo the person's answer or close the deletion followed.
+      const here = o.git.deleted.slice(prev?.git.deleted.length ?? 0).filter((d) => d.unmerged && d.madeBy?.scopesoup).map((d) => ({ ref: d.ref, item: o.items.find((each) => each.key === d.madeBy?.item), own: d.ref === `refs/heads/scopesoup/${d.madeBy?.item?.split(":").pop() ?? ""}` }));
+      const there = o.git.remoteDeleted.slice(prev?.git.remoteDeleted.length ?? 0).filter((d) => d.unmerged).map((d) => ({ ref: `the remote's ${d.branch}`, item: o.items.find((each) => `scopesoup/${each.id}` === d.branch), own: true }));
+      for (const lost of [...here, ...there]) {
+        const i = lost.item;
+        if (i && lost.own && i.item.state === "abandoned") {
+          if (branchAnswer(i.item, `scopesoup/${i.id}`) === "delete") continue;
+          return `${lost.ref} was deleted with work on it that is not on main, and no person answered Delete about it`;
+        }
+        // A person closed the Item: its work is theirs to throw away. Their answer that closes it as a duplicate, on any machine's board, is a
+        // person's close too (#337).
+        if (i && (o.ledger.closesAsked.has(i.key) || o.ledger.duplicatesClosed.has(i.key))) continue;
+        return `${lost.ref} was deleted with work on it that is not on main`;
+      }
+      return null;
     },
   },
   {

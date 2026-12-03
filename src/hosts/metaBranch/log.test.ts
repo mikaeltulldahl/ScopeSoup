@@ -460,3 +460,15 @@ test("fold: Scope Soup's blockers are the blocked line with the greatest `after`
   assert.deepEqual(fold(jsonl(first, { at: at(1), by: b, kind: "blocked", on: ["A-4"], after: 0 })).blockedBy, ["A-4"]);
   assert.equal(fold(jsonl({ at: at(0), by: a, kind: "blocked", on: ["A-2"] })).malformed.length, 1, "`after` is required");
 });
+
+test("log: Scope Soup's question about a closed Item's branch stays open while it is closed, until answered or reopened (#342)", () => {
+  const soup = { who: "scopesoup", machine: "laptop-a", agent: true };
+  const close = { at: "2026-11-18T10:00:00Z", by: robin, kind: "edited", changed: ["state"], state: "abandoned" };
+  const asked = { at: "2026-11-18T10:00:05Z", by: soup, kind: "question", question: "Delete the work on scopesoup/A-1 (2 commits not on main), or keep it?", options: ["Delete", "Keep"], branch: "scopesoup/A-1" };
+  const open = fold(jsonl(close, asked));
+  assert.deepEqual(open.openQuestions.map((line) => line.branch), ["scopesoup/A-1"]);
+  assert.equal(fold(jsonl(close, asked, { at: "2026-11-18T10:01:00Z", by: robin, kind: "answer", answer: "Keep", to: asked.at })).openQuestions.length, 0);
+  assert.equal(fold(jsonl(close, asked, { at: "2026-11-18T10:01:00Z", by: robin, kind: "edited", changed: ["state"], state: "todo" })).openQuestions.length, 0);
+  // `branch` counts only on Scope Soup's own line: a person's question naming one is an ordinary question, ended by the close.
+  assert.equal(fold(jsonl(close, { ...asked, by: robin })).openQuestions.length, 0);
+});

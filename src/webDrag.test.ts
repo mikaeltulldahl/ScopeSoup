@@ -68,7 +68,7 @@ test("drag: a drop lands above the card under the pointer, skipping cards outsid
   assert.equal(placeText("A-5", "To do"), "above A-5");
 });
 
-const lane = (name: CardView["lane"], cards: CardView[]): LaneView => ({ lane: name, title: name, total: cards.length, cards });
+const lane = (name: LaneView["lane"], cards: CardView[]): LaneView => ({ lane: name, title: name, total: cards.length, cards });
 
 test("drag: a move that waits shows on the board already, and nothing else moves", () => {
   const lanes = [lane("backlog", [card("x", "backlog"), card("y", "backlog")]), lane("todo", [card("a", "todo", 1), card("b", "todo", 2)])];

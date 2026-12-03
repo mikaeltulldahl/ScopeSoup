@@ -44,6 +44,7 @@ import { busyWhy, duplicateAsked, duplicatePairSettled, workingWhy, isOpenItem, 
 import type { WaitingAbout } from "./aboutOthers.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 import { plural } from "../model/plural.ts";
+import { branchAnswer, branchQuestion } from "../model/branchQuestion.ts";
 import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
 import { othersLines, readAgain, restartedSince } from "./recover.ts";
@@ -1434,18 +1435,16 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
   const now = ctx.deps.store.get<WorkItem>(job.item) ?? null;
   if (stepAt(job) === "triage" && (!now || !isOpenItem(now))) {
     endSession(job);
-    // What is only here goes first, as for any job that goes with its worktree (decision 139; `pushBeforeGoing`), unless a person closed
-    // it as a duplicate: that work is thrown away (decision 156), and the branch goes here and on the remote.
-    const thrownAway = now?.state === "abandoned" && now.duplicateOf !== undefined;
-    if (thrownAway) forgetPush(ctx, key);
-    const failed = thrownAway ? null : await pushBeforeGoing(ctx, job, `${job.item.id} was closed while its triage ran`);
+    // What is only here goes first, as for any job that goes with its worktree (decision 139; `pushBeforeGoing`).
+    const failed = await pushBeforeGoing(ctx, job, `${job.item.id} was closed while its triage ran`);
     delete ctx.jobs[key];
     // A triage again on work that was built (a recheck) keeps its branch: commits on it are not Scope Soup's to throw away. A push that
-    // failed keeps it too: it is owed.
-    const kept = failed ? `its work could not be pushed (${failed.text}); the push is owed` : await keptBranch(ctx, job, now);
+    // failed keeps it too: it is owed. An abandoned Item's branch with work not on main is kept until a person says (decision 162).
+    const judged = failed ? { kept: `its work could not be pushed (${failed.text}); the push is owed` } : now?.state === "abandoned" ? await closedBranch(ctx, now, job.branch) : { kept: await keptBranch(ctx, job) };
+    const kept = judged.kept;
     ctx.commit("orchestrator.result_dropped", `${job.item.id} ${now ? `was ${now.duplicateOf ? `closed as a duplicate of ${now.duplicateOf.id}` : now.state}` : "left the store"} while its triage ran: the triage's result is dropped, nothing of it is written on ${job.item.id} or on other Items, and its job is closed.${kept ? ` Its branch ${job.branch} is kept: ${kept}.` : ""}`, key, { step: stepAt(job) });
     await ctx.act("remove the worktree", key, () => ctx.deps.runner.releaseWorkspace(job.workspace));
-    if (!kept) await ctx.act("delete the branch", key, () => ctx.deps.runner.deleteBranch(job.branch));
+    if (!kept && !judged.deleted) await ctx.act("delete the branch", key, () => ctx.deps.runner.deleteBranch(job.branch));
     return;
   }
 
@@ -2151,12 +2150,10 @@ function settledWords(settled: SettledRewrite): string {
 const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
 
 /**
- * Why a job's branch is not deleted when its job closes, or null: it has a built revision (`head`), or commits ahead of main. Not when a
- * person closed the Item as a duplicate (`item.duplicateOf`): its work goes, as the closed-branch sweep throws an abandoned Item's away
- * (`clearClosedBranches`), so the two agree (#337). An Item gone from the store (`item` null) is no person's close: kept by the rule.
+ * Why a job's branch is not deleted when its job closes, or null: it has a built revision (`head`), or commits ahead of main. So for an
+ * Item gone from the store (no person closed it) or a triage again on work that was built. An abandoned Item follows `closedBranch` instead.
  */
-export async function keptBranch(ctx: Context, job: Job, item: WorkItem | null): Promise<string | null> {
-  if (item?.state === "abandoned" && item.duplicateOf) return null;
+export async function keptBranch(ctx: Context, job: Job): Promise<string | null> {
   if (job.head) return `it holds a built revision (${job.head.slice(0, 7)})`;
   const count = ctx.deps.runner.commitsAhead;
   if (!count) return null;
@@ -2168,6 +2165,88 @@ export async function keptBranch(ctx: Context, job: Job, item: WorkItem | null):
     return `its commits over ${ctx.config.mainBranch} could not be counted (${errorText(error)})`;
   }
   return ahead > 0 ? `it has ${plural(ahead, "commit")} ahead of ${ctx.config.mainBranch}` : null;
+}
+
+/**
+ * Why an abandoned Item's branch is kept at its job's close (abandoned, or closed as a duplicate), or null when it goes (#342, decision
+ * 162). The Item's log says what a person answered about it (`branchAnswer`): Delete lets it go, Keep keeps it, and a question not
+ * answered yet keeps it. Not asked yet, it goes when it has no commits that main does not, here or pushed (judged as the closed-branch
+ * sweep judges, `runner.clearBranches`, where claims are shared; else by the commits here), and is asked about otherwise (`askAboutBranch`).
+ * `deleted`: the judgement deleted it already.
+ */
+export async function closedBranch(ctx: Context, item: WorkItem, branch: string): Promise<{ kept: string | null; deleted?: true }> {
+  const said = branchAnswer(item, branch);
+  if (said === "delete") return { kept: null };
+  if (said === "keep") return { kept: "a person said to keep it" };
+  if (said === "asked") return { kept: "a person is asked whether to delete it" };
+  const { runner, actions } = ctx.deps;
+  let commits: number;
+  if (actions.claims && runner.clearBranches) {
+    let judged: Awaited<ReturnType<NonNullable<typeof runner.clearBranches>>>;
+    try {
+      judged = await runner.clearBranches([{ branch, done: false }]);
+    } catch (error) {
+      return { kept: `whether it holds work that is not on ${ctx.config.mainBranch} could not be told (${errorText(error)})` };
+    }
+    if (judged.deleted.includes(branch)) return { kept: null, deleted: true };
+    if (!judged.kept.includes(branch)) return judged.unread ? { kept: `whether it holds work that is not on ${ctx.config.mainBranch} could not be told (the remote could not be read: ${judged.unread})` } : { kept: null, deleted: true };
+    const ahead = judged.ahead?.[branch];
+    if (ahead === undefined) return { kept: `whether it holds work that is not on ${ctx.config.mainBranch} could not be told` };
+    commits = ahead;
+  } else {
+    if (!runner.commitsAhead) return { kept: null };
+    try {
+      commits = await runner.commitsAhead(branch);
+    } catch (error) {
+      return { kept: `its commits over ${ctx.config.mainBranch} could not be counted (${errorText(error)})` };
+    }
+    if (commits === 0) return { kept: null };
+  }
+  await askAboutBranch(ctx, item, branch, commits);
+  return { kept: `it has ${plural(commits, "commit")} not on ${ctx.config.mainBranch}, and a person is asked whether to delete it` };
+}
+
+/**
+ * Asks once, on a closed Item, whether to delete the work on its branch or keep it (#342, decision 162): a question on the Item's host
+ * (GitHub: a comment) or in its log (the meta branch, with `branch` naming it), which the board shows in Your turn. Where claims are shared,
+ * the Item is claimed for the ask (unless this machine holds it already) and its log read again: a machine that finds the question there
+ * already, or loses the claim, asks nothing. True when it asked.
+ */
+export async function askAboutBranch(ctx: Context, item: WorkItem, branch: string, commits: number): Promise<boolean> {
+  const { actions, store } = ctx.deps;
+  const key = refKey(item.ref);
+  const held = actions.claimant !== undefined && item.holder?.actor.id === actions.claimant;
+  let claimed = false;
+  if (actions.claims && !held) {
+    const until = new Date(Date.parse(ctx.at) + CLAIM_EXPIRY_MINUTES * 60_000).toISOString();
+    let result: ClaimResult;
+    try {
+      result = await actions.claim(item.ref, until, ctx.at);
+    } catch (error) {
+      result = { won: false, why: `the claim could not be written: ${errorText(error)}` };
+    }
+    // Another machine asks, or its claim stands: the next look at closed branches reads its question.
+    if (!result.won) return false;
+    claimed = true;
+  }
+  try {
+    const read = store.get<WorkItem>(item.ref) ?? item;
+    if (read.state !== "abandoned" || branchAnswer(read, branch) !== null) return false;
+    const ask = branchQuestion(branch, commits, ctx.config.mainBranch);
+    const posted = actions.askQuestions ? await actions.askQuestions(item.ref, [{ ...ask, parked: "branch", step: "closed" }]) : null;
+    if (!posted) {
+      await actions.appendLog(item.ref, "question", { ...ask, branch, commits });
+      // Read back at once (meta branch), so a look at closed branches later in this tick finds the question asked.
+      await actions.readBack?.(item.ref).catch(() => undefined);
+    }
+    ctx.commit("orchestrator.branch_asked", `${item.ref.id} is ${read.duplicateOf ? `closed as a duplicate of ${read.duplicateOf.id}` : "abandoned"}, and ${branch} has ${plural(commits, "commit")} not on ${ctx.config.mainBranch}: a person is asked whether to delete it or keep it. Until then it stays, on every machine.`, key, { branch, commits });
+    return true;
+  } catch (error) {
+    ctx.say("orchestrator.branch_unread", `Whether to delete ${branch} could not be asked on ${item.ref.id}: ${errorText(error)}. It is kept, and asked later.`, key);
+    return false;
+  } finally {
+    if (claimed) await ctx.act("release the claim", key, () => actions.release(item.ref, `asked whether to delete ${branch}`));
+  }
 }
 
 /**

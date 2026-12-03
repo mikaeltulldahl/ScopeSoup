@@ -68,7 +68,7 @@ export function cardView(assessment: Assessment, parkedFor?: Map<string, Parked>
     key: refKey(item.ref),
     label: refLabel(item.ref),
     title: item.title,
-    lane: situation.lane as Lane,
+    lane: situation.lane,
     actor: turn.actor,
     reason: turn.reason,
     ...(turn.waits ? { waits: turn.waits } : {}),
