@@ -186,7 +186,8 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
         git.owners.set(`refs/heads/${branch}`, { item: `metaBranch:work:${branch.replace(/^scopesoup\//, "")}`, scopesoup: true });
         return "here";
       }
-      if (checkedOut || git.contains(local, head) !== true) return "remote";
+      // Behind the work, or holding nothing main lacks (made at a newer main for a step here, #354): moved to the work.
+      if (checkedOut || (git.contains(local, head) !== true && git.contains(local, git.main) !== true)) return "remote";
       git.branches.set(branch, head);
       return "here";
     },

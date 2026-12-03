@@ -235,3 +235,33 @@ test("work found where it is: here, on the remote's branch or main, or missing; 
   git(b, "branch", "-q", "-D", branch);
   assert.equal(await look(b, third, false), "remote");
 });
+
+test("a hand-over moves a branch that holds nothing main lacks to the revision, though the work left main earlier (#354)", async () => {
+  const { a, b } = machines();
+  const branch = "scopesoup/11";
+  const look = (clone: string, head: string, bring: boolean) => fetchWork(realGit, clone, "origin", "main", branch, head, bring);
+  // a's work leaves main at its start and is pushed.
+  git(a, "checkout", "-q", "-b", branch);
+  writeFileSync(join(a, "work.txt"), "work\n");
+  const work = (await commitAll(realGit, a, branch, "work"))!;
+  await pushBranch(realGit, a, "origin", branch);
+  // main goes on; b made the branch at that newer main for a step of its own, and committed nothing: it is on main, not behind the work.
+  git(a, "checkout", "-q", "main");
+  writeFileSync(join(a, "other.txt"), "other\n");
+  git(a, "add", ".");
+  git(a, "commit", "-q", "-m", "other");
+  git(a, "push", "-q", "origin", "main");
+  git(b, "pull", "-q", "origin", "main");
+  git(b, "branch", "-q", branch, "main");
+  // Read as it is, b's branch is on main and would count as merged: it is moved to the work, which loses nothing.
+  assert.equal(await look(b, work, true), "here");
+  assert.equal(git(b, "rev-parse", `refs/heads/${branch}`), work);
+  // With a commit main lacks, it is not moved.
+  git(b, "branch", "-q", "-f", branch, "main");
+  git(b, "checkout", "-q", branch);
+  writeFileSync(join(b, "mine.txt"), "mine\n");
+  const mine = (await commitAll(realGit, b, branch, "mine"))!;
+  git(b, "checkout", "-q", "main");
+  assert.equal(await look(b, work, true), "remote");
+  assert.equal(git(b, "rev-parse", `refs/heads/${branch}`), mine);
+});
