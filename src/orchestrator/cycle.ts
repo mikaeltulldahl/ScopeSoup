@@ -2171,7 +2171,7 @@ export async function keptBranch(ctx: Context, job: Job): Promise<string | null>
  * Why an abandoned Item's branch is kept at its job's close (abandoned, or closed as a duplicate), or null when it goes (#342, decision
  * 162). The Item's log says what a person answered about it (`branchAnswer`): Delete lets it go, Keep keeps it, and a question not
  * answered yet keeps it. Not asked yet, it goes when it has no commits that main does not, here or pushed (judged as the closed-branch
- * sweep judges, `runner.clearBranches`, where claims are shared; else by the commits here), and is asked about otherwise (`askAboutBranch`).
+ * sweep judges, `runner.clearBranches`; by the commits here when the remote cannot be read), and is asked about otherwise (`askAboutBranch`).
  * `deleted`: the judgement deleted it already.
  */
 export async function closedBranch(ctx: Context, item: WorkItem, branch: string): Promise<{ kept: string | null; deleted?: true }> {
@@ -2179,21 +2179,28 @@ export async function closedBranch(ctx: Context, item: WorkItem, branch: string)
   if (said === "delete") return { kept: null };
   if (said === "keep") return { kept: "a person said to keep it" };
   if (said === "asked") return { kept: "a person is asked whether to delete it" };
-  const { runner, actions } = ctx.deps;
-  let commits: number;
-  if (actions.claims && runner.clearBranches) {
+  const { runner } = ctx.deps;
+  const notOnMain = `whether it holds work that is not on ${ctx.config.mainBranch} could not be told`;
+  let commits: number | undefined;
+  // Every head, here and pushed, judged against main; a head another machine pushed counts as much as this one's.
+  let unread = !runner.clearBranches;
+  if (runner.clearBranches) {
     let judged: Awaited<ReturnType<NonNullable<typeof runner.clearBranches>>>;
     try {
       judged = await runner.clearBranches([{ branch, done: false }]);
     } catch (error) {
-      return { kept: `whether it holds work that is not on ${ctx.config.mainBranch} could not be told (${errorText(error)})` };
+      return { kept: `${notOnMain} (${errorText(error)})` };
     }
     if (judged.deleted.includes(branch)) return { kept: null, deleted: true };
-    if (!judged.kept.includes(branch)) return judged.unread ? { kept: `whether it holds work that is not on ${ctx.config.mainBranch} could not be told (the remote could not be read: ${judged.unread})` } : { kept: null, deleted: true };
-    const ahead = judged.ahead?.[branch];
-    if (ahead === undefined) return { kept: `whether it holds work that is not on ${ctx.config.mainBranch} could not be told` };
-    commits = ahead;
-  } else {
+    if (judged.kept.includes(branch)) {
+      commits = judged.ahead?.[branch];
+      if (commits === undefined) return { kept: notOnMain };
+    } else if (!judged.unread) return { kept: null, deleted: true };
+    else unread = true;
+  }
+  // The remote could not be read (or nothing pushes): the commits here decide. None lets the branch go here; its pushed copy is deleted
+  // only where it can be read then, and is judged by a later look at closed branches otherwise.
+  if (unread) {
     if (!runner.commitsAhead) return { kept: null };
     try {
       commits = await runner.commitsAhead(branch);
@@ -2202,6 +2209,7 @@ export async function closedBranch(ctx: Context, item: WorkItem, branch: string)
     }
     if (commits === 0) return { kept: null };
   }
+  if (commits === undefined) return { kept: notOnMain };
   await askAboutBranch(ctx, item, branch, commits);
   return { kept: `it has ${plural(commits, "commit")} not on ${ctx.config.mainBranch}, and a person is asked whether to delete it` };
 }
@@ -2487,7 +2495,7 @@ export async function retryOwedPushes(ctx: Context, items: readonly WorkItem[]):
     });
   };
   const id = (each: OwedPush): string => each.item.split(":").pop() ?? each.item;
-  for (const each of owed.filter((one) => state.get(one.item) === "abandoned")) drop(each, "orchestrator.push_dropped", `${id(each)} was set abandoned: the push of ${each.branch} it owed is not tried any more, and the branch may be cleared.`);
+  for (const each of owed.filter((one) => state.get(one.item) === "abandoned")) drop(each, "orchestrator.push_dropped", `${id(each)} was set abandoned: the push of ${each.branch} it owed is not tried any more. The branch stays here; holding work that main does not have, it is kept until a person answers whether to delete it.`);
   const due = readOwedPushes(store).find((each) => !ctx.jobs[each.item] && (tries.get(each.branch) === undefined || now - tries.get(each.branch)! >= OWED_EVERY_MS || tries.get(each.branch)! > now));
   if (!due || !runner.pushBranch) return;
   tries.set(due.branch, now);

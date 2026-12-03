@@ -28,9 +28,12 @@ export function branchAsked(text: string): string | null {
   return QUESTION.exec(text.trim())?.[1] ?? null;
 }
 
+/** Asked or answered at `at`, after the Item's latest close when the host gives it (`closedAt`): it is about this close. */
+const sinceClose = (item: Pick<WorkItem, "closedAt">, at: string): boolean => item.closedAt === undefined || Date.parse(at) >= Date.parse(item.closedAt);
+
 /** An open branch question of Scope Soup's on the Item, if any: it is a person's turn even on a closed Item. */
-export function openBranchQuestion(item: Pick<WorkItem, "openQuestions">): OpenQuestion | undefined {
-  return (item.openQuestions ?? []).find((question) => question.by.agent && branchAsked(question.question) !== null);
+export function openBranchQuestion(item: Pick<WorkItem, "openQuestions" | "closedAt">): OpenQuestion | undefined {
+  return (item.openQuestions ?? []).find((question) => question.by.agent && branchAsked(question.question) !== null && sinceClose(item, question.at));
 }
 
 /** Where the branch question stands: asked and not answered yet, or answered "delete" or "keep". */
@@ -41,10 +44,12 @@ const closedState = (state: unknown): boolean => state === "done" || state === "
 
 /**
  * Where the question about `branch` stands on the Item, or null when it was never asked. On the meta branch, from the log: Scope Soup's
- * question lines naming the branch (`branch`) since the last reopen, and the first person's answer naming one of them (`to`). On GitHub,
- * from the answers kept on the host and the open questions, by the question's text. Any answer but Delete keeps the branch.
+ * question lines naming the branch (`branch`) since the last reopen, and the first person's answer naming one of them (`to`). On an issue
+ * host (GitHub, Jira), from the answers kept on the host and the open questions, by the question's text, counting only those since the
+ * Item's latest close (`closedAt`), as the host has no line for a reopen; not knowing that time, a Delete is not trusted and keeps the
+ * branch. Any answer but Delete keeps the branch.
  */
-export function branchAnswer(item: Pick<WorkItem, "log" | "openQuestions" | "answers">, branch: string): BranchAnswer | null {
+export function branchAnswer(item: Pick<WorkItem, "log" | "openQuestions" | "answers" | "closedAt">, branch: string): BranchAnswer | null {
   if (item.log) {
     let asked: string[] = [];
     let answer: string | undefined;
@@ -63,7 +68,7 @@ export function branchAnswer(item: Pick<WorkItem, "log" | "openQuestions" | "ans
     if (answer !== undefined) return said(answer);
     if (asked.length > 0) return "asked";
   }
-  const given = (item.answers ?? []).filter((each) => each.question !== undefined && branchAsked(each.question) === branch).pop();
-  if (given) return said(given.answer);
-  return (item.openQuestions ?? []).some((question) => question.by.agent && branchAsked(question.question) === branch) ? "asked" : null;
+  const given = (item.answers ?? []).filter((each) => each.question !== undefined && branchAsked(each.question) === branch && sinceClose(item, each.at)).pop();
+  if (given) return item.closedAt === undefined ? "keep" : said(given.answer);
+  return (item.openQuestions ?? []).some((question) => question.by.agent && branchAsked(question.question) === branch && sinceClose(item, question.at)) ? "asked" : null;
 }

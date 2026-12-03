@@ -3941,6 +3941,59 @@ test("the closed-branch sweep asks nothing when another machine asked first or h
   }
 });
 
+// GitHub keeps the question and its answer as comments, with no line for a reopen: only what came after the latest close counts (#342).
+test("on an issue host a Delete given before a reopen does not count after the next close: the job's close asks again and keeps the branch (#342)", async () => {
+  const question = branchQuestion("scopesoup/1", 2, "main").question;
+  // Abandoned, asked, answered Delete; then reopened, worked on, and abandoned again at 10:00 (the latest close).
+  const answered = { answers: [{ subject: ref("1"), question, answer: "Delete", by: "ada", at: "2026-11-18T09:05:00.000Z" }], closedAt: "2026-11-18T10:00:00.000Z" };
+  const w = world(config(), [item("1"), item("2")]);
+  w.claims = true;
+  w.claimant = "scopesoup@laptop-a";
+  w.runner.commitsAhead = async () => 2;
+  saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { head: HEAD, at: atStep("review") }) });
+  w.store.put(item("1", { state: "abandoned", ...answered }), "sync", new Date(w.clock.ms).toISOString());
+  await w.run();
+  assert.equal(w.job("1"), undefined);
+  assert.deepEqual(w.runner.deleted, []);
+  assert.equal(w.lines.filter((line) => line.startsWith("1 question ")).length, 1);
+  // The sweep does not carry out the old Delete either.
+  const swept = world(config(), [item("1", { state: "abandoned", ...answered })]);
+  swept.claims = true;
+  swept.claimant = "scopesoup@laptop-a";
+  const judged: unknown[] = [];
+  swept.runner.clearBranches = async (closed) => {
+    judged.push(...closed);
+    return { deleted: [], kept: [] };
+  };
+  await swept.run();
+  assert.deepEqual(judged, [{ branch: "scopesoup/1", done: false }]);
+});
+
+// Where claims are not shared the job's close judges the pushed branch too (#342): commits only on the remote are asked about.
+test("an abandoned Item's close without shared claims keeps a branch whose pushed head has work not on main, and asks (#342)", async () => {
+  const w = world(config(), [item("1")]);
+  w.runner.commitsAhead = async () => 0;
+  const judged: unknown[] = [];
+  w.runner.clearBranches = async (closed) => {
+    judged.push(...closed);
+    return { deleted: [], kept: ["scopesoup/1"], ahead: { "scopesoup/1": 1 } };
+  };
+  saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { head: HEAD, at: atStep("review") }) });
+  w.store.put(item("1", { state: "abandoned" }), "sync", new Date(w.clock.ms).toISOString());
+  await w.run();
+  assert.deepEqual(judged.slice(0, 1), [{ branch: "scopesoup/1", done: false }]);
+  assert.deepEqual(w.runner.deleted, []);
+  assert.equal(w.lines.filter((line) => line.startsWith("1 question ")).length, 1);
+  // The remote cannot be read: the commits here decide, and none here lets the branch go (its pushed copy is not deleted unread).
+  const unread = world(config(), [item("1")]);
+  unread.runner.commitsAhead = async () => 0;
+  unread.runner.clearBranches = async () => ({ deleted: [], kept: [], unread: "the remote did not answer" });
+  saveJobs(unread.store, { [refKey(ref("1"))]: pickedReview("1", { head: HEAD, at: atStep("review") }) });
+  unread.store.put(item("1", { state: "abandoned" }), "sync", new Date(unread.clock.ms).toISOString());
+  await unread.run();
+  assert.deepEqual(unread.runner.deleted, ["scopesoup/1"]);
+});
+
 test("without shared claims the sweep carries out only a person's Delete about an abandoned Item's branch (#342)", async () => {
   const w = world(config(), [item("1", { state: "abandoned", log: branchLog("1", "Delete") }), item("2", { state: "abandoned" }), item("3", { state: "done" })]);
   const judged: unknown[] = [];

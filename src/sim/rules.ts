@@ -655,8 +655,8 @@ export const RULES: Rule[] = [
       return first(o.items, (i) => {
         // An open question on an Item the host shows open again (reopened on another machine, not read here yet) is that Item's.
         const reopened = !!i.host && i.host.state !== "done" && i.host.state !== "abandoned";
-        // The question whether to delete an abandoned Item's branch is asked because it is closed (decision 162).
-        const asks = (i.host?.openQuestions ?? []).some((question) => branchAsked(question.question) === null);
+        // The question whether to delete an abandoned Item's branch is asked because it is abandoned (decision 162).
+        const asks = (i.host?.openQuestions ?? []).some((question) => branchAsked(question.question) === null || i.item.state !== "abandoned");
         const left = [i.job ? "a job" : "", asks && !reopened ? "an open question" : "", i.live.length > 0 ? "a live session" : "", i.item.holder?.actor.id === OWN ? "Scope Soup's claim" : ""].filter(Boolean);
         // A tick while the host does not answer cannot give the claim back: it does not count.
         const n = ticksSince(memo, `C3|${i.key}`, isClosed(i) && left.length > 0, o, isTick(o) && !o.remote.down);

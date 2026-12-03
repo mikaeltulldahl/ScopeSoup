@@ -312,6 +312,10 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("C3", other, other, other, other) ?? "", /still has an open question/);
     const branch = closed("Delete the work on scopesoup/A-1 (2 commits not on main), or keep it?");
     assert.equal(fires("C3", branch, branch, branch, branch), null);
+    // Only an abandoned Item asks it: on a done one it is left behind.
+    const done = workItem("A-1", { state: "done", openQuestions: [asked("Delete the work on scopesoup/A-1 (2 commits not on main), or keep it?")] });
+    const leftOn = obs({ action: tick, items: [item("A-1", NOTHING, { item: done, host: done })] });
+    assert.match(fires("C3", leftOn, leftOn, leftOn, leftOn) ?? "", /still has an open question/);
   });
   it("D1", "more live sessions than the limit", () => {
     assert.match(fires("D1", obs({ liveCount: 3, started: [{ ...started("A-1", "triage"), limitAtStart: 2 }] })) ?? "", /over the limit/);

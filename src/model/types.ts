@@ -80,6 +80,11 @@ export interface WorkItem {
    * written. `reopened`: the time of a `reopened` event newer than the marker, which undoes it (the Item is work again).
    */
   merged?: { sha: string; target: string; batch?: number; at: string; reopened?: string };
+  /**
+   * When a closed Item was last closed, on a host with no log line for a reopen (GitHub's `closed_at`, Jira's `resolutiondate`): a
+   * question and an answer from before it belong to an earlier close (#342).
+   */
+  closedAt?: string;
   /** The Item was closed as a duplicate of this one (GitHub: the `duplicate` line in Scope Soup's log comment). */
   duplicateOf?: Ref;
   /**

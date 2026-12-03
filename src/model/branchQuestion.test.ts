@@ -43,6 +43,22 @@ test("branch question: on a host without a log (GitHub), from the answers and op
   assert.equal(openBranchQuestion({ openQuestions: [open] }), open);
   assert.equal(openBranchQuestion({ openQuestions: [{ ...open, question: "Something else?" }] }), undefined);
   const subject = { host: "github", kind: "work" as const, id: "7" };
-  assert.equal(branchAnswer({ answers: [{ subject, question, answer: "Delete", by: "ada", at: T(2) }] }, "scopesoup/7"), "delete");
-  assert.equal(branchAnswer({ answers: [{ subject, question, answer: "Keep", by: "ada", at: T(2) }] }, "scopesoup/7"), "keep");
+  assert.equal(branchAnswer({ closedAt: T(0), answers: [{ subject, question, answer: "Delete", by: "ada", at: T(2) }] }, "scopesoup/7"), "delete");
+  assert.equal(branchAnswer({ closedAt: T(0), answers: [{ subject, question, answer: "Keep", by: "ada", at: T(2) }] }, "scopesoup/7"), "keep");
+});
+
+test("branch question: on an issue host only what came after the Item's latest close counts, so a reopen sets an old Delete aside (#342)", () => {
+  const question = branchQuestion("scopesoup/7", 2, "main").question;
+  const subject = { host: "github", kind: "work" as const, id: "7" };
+  const deleted = { subject, question, answer: "Delete", by: "ada", at: T(2) };
+  // Closed at 1, asked and answered Delete at 2: it counts.
+  assert.equal(branchAnswer({ closedAt: T(1), answers: [deleted] }, "scopesoup/7"), "delete");
+  // Reopened, new work, closed again at 5: the Delete of 2 was about the earlier close.
+  assert.equal(branchAnswer({ closedAt: T(5), answers: [deleted] }, "scopesoup/7"), null);
+  const open = { at: T(2), by: { who: "scopesoup", agent: true }, question, options: [] };
+  assert.equal(branchAnswer({ closedAt: T(5), openQuestions: [open] }, "scopesoup/7"), null);
+  assert.equal(openBranchQuestion({ closedAt: T(5), openQuestions: [open] }), undefined);
+  assert.equal(branchAnswer({ closedAt: T(5), openQuestions: [{ ...open, at: T(6) }] }, "scopesoup/7"), "asked");
+  // Not known when it was closed: a Delete is not trusted, and keeps the branch.
+  assert.equal(branchAnswer({ answers: [deleted] }, "scopesoup/7"), "keep");
 });

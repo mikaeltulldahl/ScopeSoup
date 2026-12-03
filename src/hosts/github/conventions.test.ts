@@ -220,3 +220,22 @@ test("a question marked multi-select says so and reads back so", () => {
   const thread = readThread(SUBJECT, [comment(withMarker("**Q1: Which?**", "question", { n: 1, question: "Which?", options: ["a", "b"], multiSelect: true }), { id: 701 })], SELF);
   assert.equal(thread.openQuestions[0]!.multiSelect, true);
 });
+
+test("the question whether to delete a closed Item's branch asks nothing once the issue is open again, nor after a later close (#342)", () => {
+  const branch = { id: "5", at: "2026-11-27T09:00:00Z", by: { who: "scopesoup", agent: true }, question: "Delete the work on scopesoup/7 (2 commits not on main), or keep it?", options: [] };
+  const other = { ...branch, id: "6", question: "Which unit?" };
+  const thread = { openQuestions: [branch, other], answers: [], rewrites: [], log: null, waiting: null, merged: null, claims: [], assumptions: [] };
+  const item = { ref: { host: "github", kind: "work" as const, id: "7" }, title: "Tide graph", labels: [], blockedBy: [], openChildren: 0, updatedAt: "2026-11-27T10:00:00Z" };
+  const at = Date.parse("2026-11-27T10:00:00Z");
+  // Open again: only the other question is open, and that one alone needs a decision.
+  const open = applyThread({ ...item, state: "todo" as const, hostState: "open" }, { ...thread }, () => false, at);
+  assert.deepEqual(open.openQuestions?.map((each) => each.id), ["6"]);
+  const reopened = applyThread({ ...item, state: "todo" as const, hostState: "open" }, { ...thread, openQuestions: [branch] }, () => false, at);
+  assert.equal(reopened.openQuestions, undefined);
+  assert.equal(reopened.needsDecision, undefined);
+  // Closed after it was asked: open. Closed again later: it was about the earlier close.
+  const asked = applyThread({ ...item, state: "abandoned" as const, hostState: "closed:not_planned", closedAt: "2026-11-27T08:00:00Z" }, { ...thread, openQuestions: [branch] }, () => false, at);
+  assert.deepEqual(asked.openQuestions?.map((each) => each.id), ["5"]);
+  const later = applyThread({ ...item, state: "abandoned" as const, hostState: "closed:not_planned", closedAt: "2026-11-27T09:30:00Z" }, { ...thread, openQuestions: [branch] }, () => false, at);
+  assert.equal(later.openQuestions, undefined);
+});

@@ -134,6 +134,7 @@ export function issueToWork(scope: Scope, issue: RestIssue, blockedBy: Ref[] = [
     openChildren: Math.max(0, (issue.sub_issues_summary?.total ?? 0) - (issue.sub_issues_summary?.completed ?? 0)),
     updatedAt: issue.updated_at,
   };
+  if (closed && issue.closed_at) item.closedAt = issue.closed_at;
   if (item.state === "todo" && !hasLabel(labels, TODO_LABEL)) item.backlog = true;
   if (issue.sub_issues_summary?.total) item.children = issue.sub_issues_summary.total;
   const priority = priorityFromLabels(item.labels);

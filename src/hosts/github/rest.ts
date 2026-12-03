@@ -24,6 +24,8 @@ export interface RestIssue {
   repository_url?: string;
   parent_issue_url?: string | null;
   updated_at: string;
+  /** When it was last closed; null while open. */
+  closed_at?: string | null;
   issue_dependencies_summary?: { blocked_by?: number; total_blocked_by?: number };
   sub_issues_summary?: { total?: number; completed?: number };
   /** How many comments the issue has. */
