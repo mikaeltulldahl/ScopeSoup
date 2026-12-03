@@ -26,7 +26,7 @@ import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
 import { flushOutbox, loadOutbox, withOutbox } from "./outbox.ts";
-import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
+import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
 import type { Store } from "../store/store.ts";
@@ -363,9 +363,11 @@ export async function clearClosedBranches(ctx: Context, items: readonly WorkItem
   // A branch that still owes a push (`retryOwedPushes`) is never cleared.
   const owed = new Set(readOwedPushes(store).map((each) => each.branch));
   const closed = items.filter((item) => (item.state === "done" || item.state === "abandoned") && !ctx.jobs[refKey(item.ref)] && !owed.has(workBranch(item.ref)));
-  const judged = closed.flatMap((item): { item: WorkItem; branch: string; done: boolean; discard?: true }[] => {
+  const judged = closed.flatMap((item): { item: WorkItem; branch: string; done: boolean; discard?: true; merged?: string[] }[] => {
     const branch = workBranch(item.ref);
-    if (item.state === "done") return claims ? [{ item, branch, done: true }] : [];
+    // A done Item's pull request squash- or rebase-merged on the host: its head counts as on main (#352).
+    const merged = item.state === "done" ? mergedChangeHeads(ctx, branch) : [];
+    if (item.state === "done") return claims ? [{ item, branch, done: true, ...(merged.length > 0 ? { merged } : {}) }] : [];
     const said = branchAnswer(item, branch);
     if (said === "delete") return [{ item, branch, done: false, discard: true }];
     return said === null && claims ? [{ item, branch, done: false }] : [];
@@ -375,7 +377,7 @@ export async function clearClosedBranches(ctx: Context, items: readonly WorkItem
   if (judged.length === 0) return;
   const byBranch = new Map(judged.map((each) => [each.branch, each.item]));
   try {
-    const { kept, unread, ahead } = await runner.clearBranches(judged.map(({ branch, done, discard }) => ({ branch, done, ...(discard ? { discard } : {}) })));
+    const { kept, unread, ahead } = await runner.clearBranches(judged.map(({ branch, done, discard, merged }) => ({ branch, done, ...(discard ? { discard } : {}), ...(merged ? { merged } : {}) })));
     for (const branch of kept) {
       const item = byBranch.get(branch)!;
       const commits = ahead?.[branch];

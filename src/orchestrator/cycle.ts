@@ -2208,12 +2208,20 @@ export async function keptDone(ctx: Context, job: Job, merged: string[]): Promis
 }
 
 /**
- * The branch revisions a done Item's merge took, besides main (#352): the head of a change the host says merged on this branch (a person's
- * squash or rebase of a pull request), and for a merge of Scope Soup's the head handed to the queue, which builds its own commits, and
+ * The heads of the changes the host says merged from `branch` into the main branch (#352): a person's squash or rebase of a pull request
+ * lands its head's work on main without its commits. A change merged into another branch (a stacked one) has not landed.
+ */
+export function mergedChangeHeads(ctx: Context, branch: string): string[] {
+  return ctx.deps.store.list<Change>("change").filter((change) => change.state === "merged" && change.branch === branch && change.target === ctx.config.mainBranch).map((change) => change.revisions[change.revisions.length - 1]!.sha);
+}
+
+/**
+ * The branch revisions a done Item's merge took, besides main (#352): the heads of changes the host says merged into main
+ * (`mergedChangeHeads`), and for a merge of Scope Soup's the head handed to the queue, which builds its own commits, and
  * the head a session squash-merged (as `squashedOnMain` judged it at the merge).
  */
 export async function mergedHeads(ctx: Context, job: Job): Promise<string[]> {
-  const heads = ctx.deps.store.list<Change>("change").filter((change) => change.state === "merged" && change.branch === job.branch).map((change) => change.revisions[change.revisions.length - 1]!.sha);
+  const heads = mergedChangeHeads(ctx, job.branch);
   if (job.at.kind !== "merged") return heads;
   const { sha } = job.at;
   if (job.queued !== undefined) heads.push(job.queued);
