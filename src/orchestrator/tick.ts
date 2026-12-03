@@ -26,7 +26,7 @@ import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
 import { flushOutbox, loadOutbox, withOutbox } from "./outbox.ts";
-import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, setAsideRestarted, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
+import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
 import type { Store } from "../store/store.ts";
@@ -226,7 +226,8 @@ async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkIte
   const { actions, store } = ctx.deps;
   if (!actions.claims || !actions.claimant) return;
   const live = new Set(store.list<Session>("session").filter((each) => !OVER.includes(each.status) && !each.finishedAt).map((each) => refKey(each.subject)));
-  const owed = new Set(readOwedPushes(store).map((each) => each.item));
+  // A push a person's To do or Triage move here let go of keeps no claim (`letGoOwedClaim`).
+  const owed = new Set(readOwedPushes(store).filter((each) => !each.letGo).map((each) => each.item));
   for (const listed of items) {
     // Read again: a job closed earlier in this tick released its claim already.
     const item = store.get<WorkItem>(listed.ref) ?? listed;
@@ -240,7 +241,8 @@ async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkIte
     // or its work could not be pushed yet, #271).
     const holds = !!job && phaseOf(job).at !== "merged" && (!waitsForAnswer(job) || answeredInLog(job, item));
     // Work of the Item that this machine owes a push of keeps the claim while the Item is open (#344): no other machine starts it without
-    // that work meanwhile. It goes once the push went through (or nothing is only here any more), or a person closed the Item. Not when
+    // that work meanwhile. It goes once the push went through (or nothing is only here any more), or a person closed the Item or moved it
+    // to To do or Triage here (the push stays owed). Not when
     // another machine went on with the Item already and asks a person about it now: the claim would keep that machine from going on.
     const owes = item.state !== "done" && item.state !== "abandoned" && owed.has(key) && !othersAsk(ctx, item);
     if (owes) continue;
@@ -591,7 +593,7 @@ async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Prom
   // A push this machine owes keeps the claim on its open Item (#344), with no job here: renewed as a job's is, and lost only said.
   for (const each of readOwedPushes(store)) {
     const item = itemByKey.get(each.item);
-    if (ctx.jobs[each.item] || !item || item.state === "done" || item.state === "abandoned" || othersAsk(ctx, item)) continue;
+    if (each.letGo || ctx.jobs[each.item] || !item || item.state === "done" || item.state === "abandoned" || othersAsk(ctx, item)) continue;
     const holder = item.holder;
     if (!holder || holder.actor.id !== actions.claimant || !holder.until || Date.parse(holder.until) - Date.parse(ctx.at) >= period / 2) continue;
     try {
@@ -1160,8 +1162,6 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
 
   // This machine's claim on an Item it has no work under way for goes back: its job closed, the store was lost, or it parked on
   // questions in this tick (step 1b, the questions about other Items, a lost claim, the queue) and only waits for a person (#271).
-  // A push owed for work a person's restart set aside is not made: the work is kept on a branch of its own, and the claim may go (#344).
-  await setAsideRestarted(ctx, store.list<WorkItem>("work"));
   await releaseClaimsHeldForNothing(ctx, items);
   // The pushes this machine owes for jobs that went: one a tick, whether or not claims are shared now.
   await retryOwedPushes(ctx, items);

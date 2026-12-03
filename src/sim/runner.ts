@@ -187,14 +187,6 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
       git.branches.set(branch, head);
       return "here";
     },
-    async keepBranch(branch, as) {
-      const sha = git.branches.get(branch);
-      if (sha === undefined) return;
-      if ([...git.worktrees.values()].some((tree) => tree.branch === branch && !tree.detached)) throw new Error(`${branch} is checked out`);
-      git.branches.set(as, sha);
-      git.owners.set(`refs/heads/${as}`, git.owners.get(`refs/heads/${branch}`) ?? { scopesoup: true });
-      git.branches.delete(branch);
-    },
     instance: `runner-${firstId}`,
     async changedPaths(branch) {
       const head = git.branches.get(branch);

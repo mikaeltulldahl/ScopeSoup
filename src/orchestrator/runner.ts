@@ -802,16 +802,6 @@ export function createRunner(deps: RunnerDeps): Runner {
       return fetchWork(git, repo, config.remote, config.mainBranch, branch, head, bring);
     },
 
-    async keepBranch(branch, as) {
-      const config = deps.config();
-      const repos = config.workspaces.kind === "pool" ? poolRepos(config) : [config.repoPath];
-      for (const repo of repos) {
-        if (!(await localBranches(git, repo, branch)).has(branch)) continue;
-        const moved = await git(["branch", "-m", branch, as], repo);
-        if (moved.code !== 0) throw new Error(`git branch -m ${branch} ${as} failed in ${repo}: ${moved.stderr.trim()}`);
-      }
-    },
-
     instance: randomUUID(),
 
     async changedPaths(branch) {

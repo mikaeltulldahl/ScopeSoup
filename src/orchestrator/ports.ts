@@ -117,8 +117,6 @@ export interface AgentRunner {
    * `RemoteUnread` when the remote cannot be read. Absent where nothing is pushed.
    */
   fetchWork?(branch: string, head: string, bring: boolean): Promise<"here" | "remote" | "missing">;
-  /** Renames the local branch to `as` wherever this machine has it (#344): work kept, out of the Item branch's way. Throws when it cannot. */
-  keepBranch?(branch: string, as: string): Promise<void>;
   /**
    * Whether this machine has work on the Item that no other can reach (#271): commits on the local branch that neither the remote's branch
    * of that name nor its main has, or, given the job's `workspace`, edits there that Scope Soup would commit. Throws when the remote cannot

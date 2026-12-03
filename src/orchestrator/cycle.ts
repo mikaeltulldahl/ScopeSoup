@@ -2376,43 +2376,10 @@ async function parkFresh(ctx: Context, job: Job, reason: string, asks: Ask): Pro
 export function owePush(ctx: Context, job: Job, error: string, why: string): void {
   const { store } = ctx.deps;
   const owed = readOwedPushes(store).filter((each) => each.branch !== job.branch);
-  const restarts = restartLines(store.get<WorkItem>(job.item));
   store.tx(() => {
-    writeOwedPushes(store, [...owed, { item: refKey(job.item), branch: job.branch, error, since: pushFailing(job)?.since ?? ctx.at, restarts }]);
+    writeOwedPushes(store, [...owed, { item: refKey(job.item), branch: job.branch, error, since: pushFailing(job)?.since ?? ctx.at }]);
     ctx.commit("orchestrator.push_owed", `${why}: ${error} The branch stays here, and the push is tried again every 30 minutes.`, refKey(job.item), { branch: job.branch });
   });
-}
-
-/** How many of a person's restart lines (To do, Triage, Start over) the Item's log has. Pure. */
-export function restartLines(item: WorkItem | null | undefined): number {
-  return (item?.log ?? []).filter((line) => line.kind === "edited" && !line.by.agent && (line.fields.restart === "todo" || line.fields.restart === "triage")).length;
-}
-
-/**
- * A person started the Item again after this machine came to owe a push of its work (#344; more restart lines than when it was owed):
- * that work is of the attempt the person set aside, so it is not pushed into the restarted branch, and it is never thrown away either.
- * The branch here is renamed `<branch>-before-restart-<n>`, the push is no longer owed (so the claim kept for it goes), and an event on
- * the Item says where the work is. A rename that fails is said, and tried again by the next tick.
- */
-export async function setAsideRestarted(ctx: Context, items: readonly WorkItem[]): Promise<void> {
-  const { store, runner } = ctx.deps;
-  const byKey = new Map(items.map((item) => [refKey(item.ref), item]));
-  for (const each of readOwedPushes(store)) {
-    const item = byKey.get(each.item);
-    const count = restartLines(item);
-    if (!item || count <= each.restarts) continue;
-    const kept = `${each.branch}-before-restart-${count}`;
-    try {
-      await runner.keepBranch?.(each.branch, kept);
-    } catch (error) {
-      ctx.say("orchestrator.push_set_aside", `A person started ${item.ref.id} again, but the work on ${each.branch} that could not be pushed could not be set aside as ${kept}: ${errorText(error)} It is not pushed; tried again at the next tick.`, each.item);
-      continue;
-    }
-    store.tx(() => {
-      writeOwedPushes(store, readOwedPushes(store).filter((other) => other.branch !== each.branch));
-      ctx.commit("orchestrator.push_set_aside", `A person started ${item.ref.id} again after its work on ${each.branch} could not be pushed: that work is not pushed into the restarted Item. Nothing is deleted: it is kept on this machine as the branch ${kept}, and this machine's claim kept for the push goes.`, each.item, { branch: each.branch, kept });
-    });
-  }
 }
 
 /** When each owed push was last tried by this run of Scope Soup, by store and branch (`retryOwedPushes`). */

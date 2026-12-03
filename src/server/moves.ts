@@ -49,7 +49,7 @@ export interface MoveInput {
   claimant?: string;
   /**
    * This machine owes a push of the Item's work and keeps its claim for it, with no job here (#344): To do and Triage start it over, and
-   * the work that could not be pushed is set aside on a branch of its own.
+   * this machine lets the Item go (the push stays owed, and goes into the branch when it can).
    */
   owesPush?: true;
 }
@@ -129,6 +129,9 @@ export function moveWhys(input: MoveInput): MoveWhys {
 
   // Back to To do: the job is dropped (its branch stays), so the agents start it again from triage.
   if (!closed && !job && input.owesPush) result.todo = why(off && !off.person ? off.why : undefined);
+  // Another machine's agent holds it and no request reaches that machine (an issue host): To do is refused with who holds it, not as nothing
+  // under way. Once that claim lapses there is nothing here to drop.
+  else if (!closed && !job && off && !off.person) result.todo = why(off.why);
   if (!closed && job) result.todo = why(off && !off.person ? off.why : pickedFor(job, "todo") ? "back to To do already" : queued ? queuedWhy : undefined);
 
   // The review step now: needs a revision on the Item's branch and the agent program, at any level (decision 104).
@@ -181,8 +184,8 @@ export function applyMove(jobs: Jobs, key: string, move: Move, input: MoveInput,
     return { ok: true, reason: `${by} set ${id} to triage: its triage runs next${input.item.backlog ? "; it stays in Backlog, and nothing more starts until a person moves it to To do" : ""}.` };
   }
   const job = jobs[key];
-  // Only a push this machine owes holds the Item: the tick sets that work aside and lets the claim go, once the restart is in the log.
-  if (!job && !input.elsewhere && input.owesPush && move === "todo") return { ok: true, reason: `${by} put ${id} back in To do: the work this machine could not push is set aside on a branch of its own (nothing is deleted), and the agents start it again from triage.` };
+  // Only a push this machine owes holds the Item: the server marks it let go (`letGoOwedClaim`), and the tick lets the claim go.
+  if (!job && !input.elsewhere && input.owesPush && move === "todo") return { ok: true, reason: `${by} put ${id} back in To do: this machine then lets the Item go, and its unpushed work is pushed into the branch when it can be. The agents start it again from triage.` };
   if (!job || input.elsewhere) return { ok: false, why: `its work runs on ${input.elsewhere ?? "another machine"}; pick it on the Item page, which asks that machine` };
   // The step that runs is replaced: the tick ends its session at once and does not settle it (`interrupted` in the tick).
   // A held implementor's wrap-up that runs (#5) is that job's session: it stays named on the job until the tick has ended it, so nothing
