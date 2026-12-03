@@ -26,7 +26,7 @@ import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
 import { flushOutbox, loadOutbox, withOutbox } from "./outbox.ts";
-import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
+import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
 import type { Store } from "../store/store.ts";
@@ -387,49 +387,6 @@ export async function clearClosedBranches(ctx: Context, items: readonly WorkItem
   } catch (error) {
     ctx.say("orchestrator.branch_unread", `Closed Items' branches could not be cleared: ${errorText(error)}. They are looked at again later.`);
   }
-}
-
-/**
- * A done Item's branch, merged by Scope Soup or closed as done by a person (#271, #352), goes only where its work is shown to be on main
- * or in what merged (`merged`), here and pushed, judged as `clearClosedBranches` judges (`runner.clearBranches`, the pushed branch deleted
- * with a lease); what cannot be shown so is kept (`branch_kept`), such as commits pushed beyond the merged revision. Work only here on an
- * Item a person closed was pushed before.
- */
-async function keptDone(ctx: Context, job: Job, merged: string[]): Promise<{ kept: string | null; deleted?: true }> {
-  const { actions, runner } = ctx.deps;
-  if (!actions.claims) return { kept: null };
-  const key = refKey(job.item);
-  let judged: { deleted: string[]; kept: string[]; unread?: string } | null = null;
-  try {
-    judged = (await runner.clearBranches?.([{ branch: job.branch, done: true, ...(merged.length > 0 ? { merged } : {}) }])) ?? null;
-  } catch (error) {
-    ctx.commit("orchestrator.branch_kept", `${job.item.id} is done, and whether ${job.branch} holds work that is not on main could not be told (${errorText(error)}): it is kept.`, key);
-    return { kept: "whether its work is on main could not be told" };
-  }
-  if (judged?.deleted.includes(job.branch)) return { kept: null, deleted: true };
-  if (judged && !judged.kept.includes(job.branch) && !judged.unread) return { kept: null };
-  const kept = !judged ? "whether its work is on main cannot be told here" : judged.kept.includes(job.branch) ? `it holds work that is not on main${job.at.kind === "merged" ? ` nor in what merged (${job.at.sha.slice(0, 7)})` : ""} (here or pushed)` : `whether its work is on main cannot be told (the remote could not be read: ${judged.unread})`;
-  ctx.commit("orchestrator.branch_kept", `${job.item.id} is done, and ${job.branch} is kept: ${kept}. It stays until the Item is set abandoned.`, key);
-  return { kept };
-}
-
-/**
- * The branch revisions a merged job's merge took, besides its sha on main (#352): the head handed to the queue, which builds its own
- * commits, and the head a session squash-merged (as `squashedOnMain` judged it at the merge).
- */
-async function mergedHeads(ctx: Context, job: Job): Promise<string[]> {
-  if (job.at.kind !== "merged") return [];
-  const { sha } = job.at;
-  const heads = job.queued !== undefined ? [job.queued] : [];
-  const base = job.base ?? job.roundBase;
-  if (job.head !== undefined && job.head !== sha && base !== undefined && ctx.deps.runner.squashed) {
-    try {
-      if ((await ctx.deps.runner.squashed(job.branch, sha, base, job.head, sha)) !== null) heads.push(job.head);
-    } catch {
-      // Not counted: the pushed branch is kept rather than lost.
-    }
-  }
-  return heads;
 }
 
 /** Removes, or reports, what agents of closed Items left in Scope Soup's clone; the work under way here is left alone. */
@@ -1141,7 +1098,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
       if (failed) owePush(ctx, job, failed.text, `${job.item.id} is ${item?.state ?? "gone from the store"}, and its work on ${job.branch} could not be pushed`);
       // An abandoned Item's branch with work not on main stays until a person answers whether to delete it (decision 162).
-      const judged = failed ? { kept: `its work could not be pushed (${failed.text}); the push is tried again every 30 minutes` } : item?.state === "abandoned" ? await closedBranch(ctx, item, job.branch) : keepsBranch ? { kept: await keptBranch(ctx, job) } : item?.state === "done" ? await keptDone(ctx, job, doneByHand ? [] : await mergedHeads(ctx, job)) : { kept: null };
+      const judged = failed ? { kept: `its work could not be pushed (${failed.text}); the push is tried again every 30 minutes` } : item?.state === "abandoned" ? await closedBranch(ctx, item, job.branch) : item?.state === "done" ? await keptDone(ctx, job, await mergedHeads(ctx, job)) : keepsBranch ? { kept: await keptBranch(ctx, job) } : { kept: null };
       const kept = judged.kept;
       const why = `${item ? `The item is ${item.state}; its job is closed.` : "The item is no longer in the store; its job is closed."}${kept ? ` Its branch ${job.branch} is kept: ${kept}.` : ""}`;
       ctx.commit(finished ? "orchestrator.finished" : "orchestrator.job_closed", why, key);

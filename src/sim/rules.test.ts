@@ -603,7 +603,10 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     g.push("scopesoup/A-1");
     g.deleteRemoteBranch("scopesoup/A-1");
     const done = [item("A-1", { kind: "not-started" }, { item: { ...workItem("A-1"), state: "done" } })];
-    assert.match(fires("I4", obs({ git: gitObs(g), items: done })) ?? "", /deleted at A-1's close as done, with its head not on main/);
+    assert.match(fires("I4", obs({ git: gitObs(g), items: done })) ?? "", /deleted at A-1's close as done, with its head neither on main nor within a revision that merged/);
+    // Within a revision the Item's log says merged (a queue that builds its own commits, a squash): it goes.
+    const merged = [item("A-1", { kind: "not-started" }, { item: { ...workItem("A-1"), state: "done", log: [{ at: "2026-11-18T09:00:00.000Z", by: { who: "scopesoup", machine: "laptop-a", agent: true }, kind: "merged", fields: { sha: g.origin.remoteDeleted[0]!.sha, target: "main" } }] } })];
+    assert.equal(fires("I4", obs({ git: gitObs(g), items: merged })), null);
     // Merged first: its head is on main, and it goes.
     const h = new FakeGit();
     const head = h.commit([h.main], ["src/a.ts"], "work", "agent");
