@@ -114,7 +114,9 @@ const claimedSince = (line: OwedLine, work: WorkItem, writer: string, at: string
  * while one is, and writes it again once it is owed, so the line is written under a claim that read the remote (decision 163).
  */
 export function owedJobLine(store: Store, item: Ref): number | undefined {
-  const owed = (loadOutbox(store)[refKey(item)]?.lines ?? []).filter((line) => KINDS[line.kind]?.job && !line.sent);
+  const lines = loadOutbox(store)[refKey(item)]?.lines ?? [];
+  const isFact = factOf(lines);
+  const owed = lines.filter((line) => KINDS[line.kind]?.job && !isFact(line) && !line.sent);
   return owed.length === 0 ? undefined : Math.min(...owed.map((line) => Date.parse(line.since)));
 }
 
@@ -264,8 +266,9 @@ export async function writeLine(ctx: Context, item: Ref, kind: string, fields: R
   const line: OwedLine = { kind, fields, since: new Date(ms).toISOString(), ...(KINDS[kind]?.seen ? { seen: { restarts: work ? restartLines(work) : 0, others: othersLines(writer, work) } } : {}) };
   const data = { line: kind };
   const keep = (lines: OwedLine[]): OwedLine[] => lines.filter((each) => !replaces(each));
-  // A stale line ahead goes at the next flush: it does not hold this one back.
-  if (before.some((each) => !each.sent && !replaces(each) && asked(each, ctx.jobs[key]) && !(work && stale(each, work, writer, ctx.at)))) {
+  // A stale line ahead goes at the next flush: it does not hold this one back. A revision this line's merge names is not stale (`factOf`).
+  const isFact = factOf([...before, line]);
+  if (before.some((each) => !each.sent && !replaces(each) && asked(each, ctx.jobs[key]) && (isFact(each) || !(work && stale(each, work, writer, ctx.at))))) {
     change(ctx, item, writer, (lines) => [...keep(lines), line], "orchestrator.line_owed", `${why} It waits for the lines ${item.id}'s log is owed before it.`, data);
     return;
   }

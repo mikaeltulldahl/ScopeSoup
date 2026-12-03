@@ -436,3 +436,20 @@ test("an owed revision that an owed merge names goes with the merge, in order, a
     assert.equal(foldLog(parseLog(lines.map((line) => JSON.stringify(line)).join(String.fromCharCode(10)))).merged?.sha, sha, after);
   }
 });
+
+test("a merge owed after its revision went stale still waits behind it, and both land in order; that revision keeps no claim (#337 step 3d)", async () => {
+  const s = setup();
+  const sha = "d".repeat(40);
+  s.state.fails = { kind: "revision", error: new WriteLater("the remote did not answer") };
+  await writeLine(s.ctx(T0), ref("1"), "revision", { sha, branch: "scopesoup/1" }, "A new revision.");
+  // A restart the revision's board had not counted: the revision alone would go at the next flush.
+  s.remote.push({ item: "1", at: T1, by: { who: "robin", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: 0 } });
+  s.sync("1");
+  s.state.fails = undefined;
+  // Main is found to hold it (reviewedOnMain, a person's merge): the merge names that revision.
+  await writeLine(s.ctx(T1), ref("1"), "merged", { sha, target: "main" }, "Merged.");
+  assert.deepEqual(s.owed(), ["revision", "merged"], "the merge waits behind its revision");
+  assert.equal(owedJobLine(s.store, ref("1")), undefined, "a revision that goes with a merge is a fact, not a job line");
+  await flushOutbox(s.ctx(T2));
+  assert.deepEqual(s.remote.filter((each) => each.kind !== "edited").map((each) => each.kind), ["revision", "merged"]);
+});
