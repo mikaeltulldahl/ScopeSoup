@@ -9,7 +9,7 @@ import type { ItemObs, Observation } from "./observe.ts";
 import type { W } from "./waits.ts";
 import { implementBegun, isBusy, newWork, personHolds, stageLane, wText } from "./waits.ts";
 import { CHECKED_OUT, MERGE_CONFLICTS } from "../core/turns.ts";
-import { branchAnswer } from "../model/branchQuestion.ts";
+import { branchAnswer, branchAsked } from "../model/branchQuestion.ts";
 import { answeredInLog, askOf, keepsOf, pushFailing, parkedOf, pickedFor, sessionIdOf, stepAt, STEP_PICK, waitingOf, writingOf } from "../orchestrator/jobs.ts";
 import type { Job, JobStep } from "../orchestrator/jobs.ts";
 
@@ -650,12 +650,14 @@ export const RULES: Rule[] = [
   },
   {
     id: "C3",
-    why: "A closed Item leaves nothing behind within 2 ticks: no job, no open question, no live session (decision 5), no claim of Scope Soup's.",
+    why: "A closed Item leaves nothing behind within 2 ticks: no job, no open question but whether to delete its branch (#342), no live session (decision 5), no claim of Scope Soup's.",
     check(o, _prev, memo) {
       return first(o.items, (i) => {
         // An open question on an Item the host shows open again (reopened on another machine, not read here yet) is that Item's.
         const reopened = !!i.host && i.host.state !== "done" && i.host.state !== "abandoned";
-        const left = [i.job ? "a job" : "", (i.host?.openQuestions ?? []).length > 0 && !reopened ? "an open question" : "", i.live.length > 0 ? "a live session" : "", i.item.holder?.actor.id === OWN ? "Scope Soup's claim" : ""].filter(Boolean);
+        // The question whether to delete an abandoned Item's branch is asked because it is closed (decision 162).
+        const asks = (i.host?.openQuestions ?? []).some((question) => branchAsked(question.question) === null);
+        const left = [i.job ? "a job" : "", asks && !reopened ? "an open question" : "", i.live.length > 0 ? "a live session" : "", i.item.holder?.actor.id === OWN ? "Scope Soup's claim" : ""].filter(Boolean);
         // A tick while the host does not answer cannot give the claim back: it does not count.
         const n = ticksSince(memo, `C3|${i.key}`, isClosed(i) && left.length > 0, o, isTick(o) && !o.remote.down);
         return n > 2 ? `${i.id} is ${i.item.state} but still has ${left.join(", ")} after ${n} ticks` : null;
@@ -1324,7 +1326,8 @@ export const RULES: Rule[] = [
     check(o, prev) {
       // Judged when it happens: a reopen later does not undo the person's answer or close the deletion followed.
       const here = o.git.deleted.slice(prev?.git.deleted.length ?? 0).filter((d) => d.unmerged && d.madeBy?.scopesoup).map((d) => ({ ref: d.ref, item: o.items.find((each) => each.key === d.madeBy?.item), own: d.ref === `refs/heads/scopesoup/${d.madeBy?.item?.split(":").pop() ?? ""}` }));
-      const there = o.git.remoteDeleted.slice(prev?.git.remoteDeleted.length ?? 0).filter((d) => d.unmerged).map((d) => ({ ref: `the remote's ${d.branch}`, item: o.items.find((each) => `scopesoup/${each.id}` === d.branch), own: true }));
+      // The remote's branch is watched for an abandoned Item only (#342): a merged Item's close deletes its pushed branch as the host's word.
+      const there = o.git.remoteDeleted.slice(prev?.git.remoteDeleted.length ?? 0).filter((d) => d.unmerged).map((d) => ({ ref: `the remote's ${d.branch}`, item: o.items.find((each) => `scopesoup/${each.id}` === d.branch), own: true })).filter((d) => d.item?.item.state === "abandoned");
       for (const lost of [...here, ...there]) {
         const i = lost.item;
         if (i && lost.own && i.item.state === "abandoned") {

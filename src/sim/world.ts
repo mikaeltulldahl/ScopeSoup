@@ -975,14 +975,16 @@ export class SimWorld {
     }
     const question = page.questions?.[0];
     if (question) {
-      const choice = choose(question);
+      // Under Fair a person answers about half of the abandoned Items' branch questions Delete (#342), so both answers are played.
+      const deletes = this.fair && page.item.state === "abandoned" && Number(id.replace(/\D/g, "")) % 2 === 1;
+      const choice = deletes ? { text: optionText(question.options.find((o) => (typeof o === "string" ? o : o.label) === "Delete") ?? "Delete") } : choose(question);
       const text = choice.text;
       fairCount();
       const got = await this.request("POST", "/api/answer", { ref: key, answer: text, to: question.at }, id);
       if (got.status === 200) {
         this.count("answered");
         // An abandoned Item's question about its branch (#342), by the answer's kind.
-        if (page.item.state === "abandoned") this.count(/^Delete/.test(text) ? "branch-delete" : "branch-keep");
+        if (page.item.state === "abandoned") this.count(/^Delete\b/.test(text) ? "branch-delete" : "branch-keep");
         noteClose([choice.label]);
         this.ledger.answers.push({ step: this.step, item: key, text });
       }

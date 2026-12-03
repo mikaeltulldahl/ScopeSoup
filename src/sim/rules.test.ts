@@ -305,6 +305,14 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const o = obs({ action: tick, items: [item("A-1", NOTHING, { item: workItem("A-1", { state: "abandoned" }), job: job("A-1"), live: [{ id: "s1", role: "triage" }] })] });
     assert.match(fires("C3", o, o, o, o) ?? "", /still has a job, a live session/);
   });
+  it("C3", "a closed Item keeps an open question other than whether to delete its branch (#342)", () => {
+    const asked = (question: string) => ({ at: AT, by: { who: "scopesoup", machine: "laptop-a", agent: true }, question, options: ["Delete", "Keep"] });
+    const closed = (question: string) => { const work = workItem("A-1", { state: "abandoned", openQuestions: [asked(question)] }); return obs({ action: tick, items: [item("A-1", NOTHING, { item: work, host: work })] }); };
+    const other = closed("Which table?");
+    assert.match(fires("C3", other, other, other, other) ?? "", /still has an open question/);
+    const branch = closed("Delete the work on scopesoup/A-1 (2 commits not on main), or keep it?");
+    assert.equal(fires("C3", branch, branch, branch, branch), null);
+  });
   it("D1", "more live sessions than the limit", () => {
     assert.match(fires("D1", obs({ liveCount: 3, started: [{ ...started("A-1", "triage"), limitAtStart: 2 }] })) ?? "", /over the limit/);
   });
