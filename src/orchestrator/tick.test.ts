@@ -7586,6 +7586,24 @@ test("a hand-over whose branch here is at a newer main, and cannot be moved to t
   assert.equal(w.job("1")?.head, HEAD);
 });
 
+test("a hand-over with a base whose branch was rebased, and main has the rebased head, is merged as before: the logged revision is not asked for (#354)", async () => {
+  // R left main at MAIN_START; main moved on (M1) and the branch was rebased onto it (H), which main has now. The log named R.
+  const R = "5".repeat(40);
+  const M1 = "6".repeat(40);
+  const H = "7".repeat(40);
+  const w = world(config({ level: 2 }), [item("1")]);
+  w.closesItself = true;
+  w.store.addUsageSample(usage(0.1, 0.1));
+  commitGraph(w, { [R]: [MAIN_START], [M1]: [MAIN_START], [H]: [M1] });
+  w.runner.main = H;
+  w.runner.headSha = H;
+  const key = refKey(ref("1"));
+  saveJobs(w.store, { [key]: { item: ref("1"), workspace: workspaceKey(ref("1")), branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: new Date(T0).toISOString(), base: MAIN_START, head: R, at: { kind: "hand-over", step: "implement" } } });
+  await w.run();
+  assert.equal(w.events("orchestrator.merged").length, 1);
+  assert.deepEqual(w.closes, [`1 ${H} -`]);
+});
+
 test("a hand-over whose branch is nowhere waits and asks nobody, on every tick, until the work is on the remote (#344)", async () => {
   const w = world(config(), [reviewedOnB()]);
   w.claims = true;

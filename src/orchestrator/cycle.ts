@@ -1116,7 +1116,8 @@ async function settleSessionMerge(ctx: Context, job: Job, item: WorkItem | null,
   let contains: boolean | null;
   let onBase: boolean | null = false;
   let squash: string | null = null;
-  // The branch here lacks the revision the log names (`job.head`), and main lacks it too: the branch here is not the work (#354).
+  // Without a base or an approved revision: the branch here lacks the revision the log names (`job.head`), and main lacks it too, so the
+  // branch here is not the work (#354).
   let lacks = false;
   // The branch here lacks it, but main has it: the named revision is the head read.
   let stale = false;
@@ -1126,7 +1127,8 @@ async function settleSessionMerge(ctx: Context, job: Job, item: WorkItem | null,
     tip = (await runner.fetchMain(job.branch)).main;
     head = await runner.head(job.branch);
     contains = await runner.contains(job.branch, head, tip);
-    const named = job.head;
+    // Only where nothing else tells the job's work: no base (which a rebased head is compared against) and no approved revision.
+    const named = base === undefined && job.reviewedHead === undefined ? job.head : undefined;
     if (named !== undefined && named !== head && (await runner.contains(job.branch, named, head)) !== true) {
       // Main has the named revision: that is the merge, whatever the branch here holds (no revision is written from the branch here).
       if ((await runner.contains(job.branch, named, tip)) === true) {
