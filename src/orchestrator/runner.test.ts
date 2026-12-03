@@ -823,6 +823,41 @@ test("in a pool, work only in a clone that no holding names (the store was lost)
   assert.equal(await w.runner.unpushed!(branch), false, "pushed: nothing only here");
 });
 
+test("in a pool where no clone has the branch, a step reads the remote and makes no branch in any clone; a hand-over makes it at the revision (#344)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "scopesoup-pool-"));
+  dirs.push(dir);
+  const g = (cwd: string, ...args: string[]) => execFileSyncRetrying("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", ...args], { cwd, stdio: "pipe", encoding: "utf8" }).toString().trim();
+  const seed = join(dir, "seed");
+  mkdirSync(seed);
+  g(seed, "init", "-q", "-b", "main");
+  writeFileSync(join(seed, "README.md"), "synthetic\n");
+  g(seed, "add", ".");
+  g(seed, "commit", "-q", "-m", "first");
+  const remote = join(dir, "remote.git");
+  g(dir, "clone", "-q", "--bare", seed, remote);
+  const branch = workBranch(ITEM);
+  // Another machine pushed the Item's work.
+  const other = join(dir, "other");
+  g(dir, "clone", "-q", remote, other);
+  g(other, "checkout", "-q", "-b", branch);
+  writeFileSync(join(other, "work.txt"), "work\n");
+  g(other, "add", ".");
+  g(other, "commit", "-q", "-m", "work");
+  g(other, "push", "-q", "origin", branch);
+  const head = g(other, "rev-parse", "HEAD");
+  const one = join(dir, "pool", "one");
+  const two = join(dir, "pool", "two");
+  mkdirSync(join(dir, "pool"));
+  g(dir, "clone", "-q", remote, one);
+  g(dir, "clone", "-q", remote, two);
+  const w = world("success", { raw: { workspaces: { kind: "pool", paths: [one, two] } } });
+  const has = (clone: string): boolean => g(clone, "branch", "--list", branch) !== "";
+  assert.equal(await w.runner.fetchWork!(branch, head, false), "remote");
+  assert.deepEqual([has(one), has(two)], [false, false], "a step makes no branch, so takeClone refuses no clone for it");
+  assert.equal(await w.runner.fetchWork!(branch, head, true), "here");
+  assert.equal(g(one, "rev-parse", branch), head, "a hand-over's branch, at the revision");
+});
+
 test("a push behind another machine's: PushBehind, then merged in a scratch worktree and pushed, never in the person's checkout; a conflict is a MergeConflict; a checkout elsewhere is refused (#271)", async () => {
   const w = world("success");
   const repo = join(w.dir, "repo");

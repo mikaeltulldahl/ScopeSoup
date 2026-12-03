@@ -8,7 +8,7 @@ import { askOf, mergeApproved, parkedOf, pickedFor, sessionIdOf, stepAt, STEP_PI
 
 export type Role = "triage" | "implement" | "review";
 export type PersonWait = "answer" | "rewrite" | "restructuring" | "not-ready" | "escalated" | "merge" | "holds";
-export type StartCause = "backlog" | "switch" | "level" | "usage" | "pace" | "timer" | "text" | "same-files" | "claim" | "cap" | "slot";
+export type StartCause = "backlog" | "switch" | "level" | "usage" | "pace" | "timer" | "text" | "same-files" | "claim" | "elsewhere" | "cap" | "slot";
 
 export type W =
   | { kind: "nothing" }
@@ -45,6 +45,8 @@ export interface WaitInput {
   busy: { key: string; paths: string[]; conflicts: string[] }[];
   /** This machine's claimant id. */
   claimant: string;
+  /** Where claims are shared: the revision its log names, made by another machine, is in neither this clone nor the remote (#344). */
+  workElsewhere?: boolean;
 }
 
 const STEP_LEVEL: Record<Role, number> = { triage: 1, implement: 2, review: 3 };
@@ -111,6 +113,8 @@ export function waitsFor(input: WaitInput): W {
   if (notBefore && notBefore > input.now) return start("timer");
   const holder = item.holder;
   if (holder && holder.actor.bot === true && holder.actor.id !== input.claimant && (!holder.until || holder.until > input.now)) return start("claim");
+  // Its work is on another machine and not pushed yet: it waits for that, not for a slot (#344).
+  if (input.workElsewhere) return start("elsewhere");
   // New work waits while too much waits for a person; a person's pick does not (decision 133).
   if (input.workCapped && newWork(job) && !pickedFor(job, "implement")) return start("cap");
   return start("slot");

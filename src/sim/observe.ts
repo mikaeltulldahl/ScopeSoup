@@ -207,6 +207,18 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     });
     return [...busy, ...counted].filter((each) => each.key !== refKey(item.ref));
   };
+  // Where claims are shared, a job's work that neither this clone, the remote's branch nor main has is on another machine and not pushed
+  // yet (#344): the revision its log names, unless a person's restart or a state line (a close, a reopen) came after it there. Read from
+  // git as it is now.
+  const workElsewhere = (job: Job | undefined, item: WorkItem): boolean => {
+    if (!job?.head || !world.claims) return false;
+    const log = item.log ?? [];
+    const named = log.findLastIndex((line) => (line.kind === "revision" || line.kind === "review") && line.fields.sha === job.head);
+    const reset = log.slice(named + 1).some((line) => line.kind === "edited" && (typeof line.fields.state === "string" || (!line.by.agent && (line.fields.restart === "todo" || line.fields.restart === "triage"))));
+    if (named < 0 || reset) return false;
+    const holds = (sha: string | undefined): boolean => sha !== undefined && world.git.contains(job.head!, sha) === true;
+    return !holds(world.git.branches.get(job.branch)) && !holds(world.git.remoteBranches.get(job.branch)) && !holds(world.git.main);
+  };
   const itemObs: ItemObs[] = [];
   for (const item of items) {
     const key = refKey(item.ref);
@@ -219,6 +231,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const w = waitsFor({
       item, job, live: mine.map((each) => each.role), settling: !!ended && mine.length === 0, ...(settlingRole ? { settlingRole } : {}), open, switches, level: world.configNow.level, usageReserve, now: at,
       workCapped: waiting >= caps.work, paceHolds: live.length === 0 && kickBlocked, liveCount: live.length, slots: world.configNow.settings.maxParallelSessions.value, busy: busyFor(item), claimant,
+      workElsewhere: workElsewhere(job, item),
     });
     const blockers = [...new Set(item.blockedBy.map(refKey))].filter((each) => open.has(each));
     const others = busyFor(item);
@@ -232,6 +245,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
         now: at, switches, level: world.configNow.level, usageReserve, paceHolds: live.length === 0 && kickBlocked, workCapped: waiting >= caps.work,
         sameFiles: others.filter((other) => other.paths.some((p) => paths.includes(p)) || conflicts.includes(other.key.split(":").pop()!) || other.conflicts.includes(item.ref.id)).map((other) => other.key),
         claimedElsewhere: !!holder && holder.actor.bot === true && holder.actor.id !== claimant && (!holder.until || holder.until > at),
+        workElsewhere: workElsewhere(job, item),
       },
     }) : undefined;
     // The served page is read for an Item that waits for a person, at ticks only (it is the costly part of a step).

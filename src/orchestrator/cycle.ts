@@ -1829,13 +1829,14 @@ async function writeBlocksLinks(ctx: Context, subject: Ref, links: readonly Item
 
 /**
  * The Item is blocked (its blockers written): the claim and the worktree go, the job closes, and it waits in Blocked. Work only here (a
- * person's Triage pick over work begun earlier) is pushed first, or its push owed (#284).
+ * person's Triage pick over work begun earlier) is pushed first, or its push owed (#284), which keeps the claim until it is through (#344).
  */
 async function waitBlocked(ctx: Context, job: Job, blockers: readonly Ref[], said: string): Promise<void> {
   const { actions, runner } = ctx.deps;
   const key = refKey(job.item);
-  await pushBeforeGoing(ctx, job, `${job.item.id} is blocked by ${blockers.map((each) => each.id).join(", ")}`);
-  if (actions.claims) await ctx.act("release the claim", key, () => actions.release(job.item, `blocked by ${blockers.map((each) => each.id).join(", ")}`));
+  const failed = await pushBeforeGoing(ctx, job, `${job.item.id} is blocked by ${blockers.map((each) => each.id).join(", ")}`);
+  // A push it owes keeps the claim until it goes through (#344, `releaseClaimsHeldForNothing`).
+  if (actions.claims && !failed) await ctx.act("release the claim", key, () => actions.release(job.item, `blocked by ${blockers.map((each) => each.id).join(", ")}`));
   await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
   delete ctx.jobs[key];
   ctx.commit("orchestrator.blocked", said, key, { blockedBy: blockers.map(refKey) });
@@ -2175,6 +2176,54 @@ export async function keptBranch(ctx: Context, job: Job, item: WorkItem | null):
     return `its commits over ${ctx.config.mainBranch} could not be counted (${errorText(error)})`;
   }
   return ahead > 0 ? `it has ${plural(ahead, "commit")} ahead of ${ctx.config.mainBranch}` : null;
+}
+
+/**
+ * Whether a line of an Item's log starts its work again, so a revision before it is not the work any more (#344): a person's restart (To
+ * do, Triage, Start over) or a state line (a close, or a reopen: an abandon clears the Item's branches). Pure.
+ */
+export function resetsWork(line: { kind: string; by: { agent: boolean }; fields: Record<string, unknown> }): boolean {
+  return line.kind === "edited" && (typeof line.fields.state === "string" || (!line.by.agent && (line.fields.restart === "todo" || line.fields.restart === "triage")));
+}
+
+/**
+ * Why the job's work is not where this machine can go on with it (#344), or null when it is. Where claims are shared, the revision its
+ * log names (`head`) must be on the branch here, on the remote's branch, or on main: one that only another machine has is on that machine,
+ * not pushed yet. Not here, the remote is read (`runner.fetchWork`); a hand-over (`bring`) reads the branch here, so the branch here is
+ * made at the revision or moved up to it. Found nowhere, the job waits, says so once (`Job.elsewhere`, which the board shows) and asks
+ * nobody; it goes on once the work is on the remote, or a person moves the Item to To do to start over. A revision a later restart, close
+ * or reopen in the log set aside is not waited for.
+ */
+export async function workHere(ctx: Context, job: Job, bring: boolean): Promise<string | null> {
+  const { runner, actions, store } = ctx.deps;
+  const head = job.head;
+  if (!actions.claims || !runner.fetchWork || head === undefined) return null;
+  const log = store.get<WorkItem>(job.item)?.log ?? [];
+  const named = log.findLastIndex((line) => (line.kind === "revision" || line.kind === "review") && line.fields.sha === head);
+  if (named < 0 || log.slice(named + 1).some(resetsWork)) return null;
+  const key = refKey(job.item);
+  let found: "here" | "remote" | "missing";
+  try {
+    found = await runner.fetchWork(job.branch, head, bring);
+  } catch (error) {
+    ctx.say("orchestrator.remote_wait", `${job.item.id} waits: ${errorText(error)}.`, key);
+    return errorText(error);
+  }
+  const what = `its work (revision ${head.slice(0, 7)} on ${job.branch})`;
+  // `remote` for a hand-over: the branch here could not be moved up (it is checked out, or has other commits); the hand-over reads it as
+  // it is, and its catch-up merges the remote's in, as before.
+  if (found !== "missing") {
+    if (job.elsewhere) {
+      delete job.elsewhere;
+      ctx.commit("orchestrator.work_arrived", `${capital(what)} is on ${ctx.config.remote} now: ${job.item.id} goes on.`, key);
+    }
+    return null;
+  }
+  if (!job.elsewhere) {
+    job.elsewhere = { head, since: ctx.at };
+    ctx.commit("orchestrator.work_elsewhere", `${job.item.id} waits: ${what} is on another machine and not pushed yet, and nobody is asked. It goes on once that revision is on ${ctx.config.remote}, or a person moves it to To do to start over.`, key);
+  }
+  return `${what} is on another machine and not pushed yet`;
 }
 
 /** A person said "try again" after a failed hand-over: repeat it without a session, if the branch is still there. */

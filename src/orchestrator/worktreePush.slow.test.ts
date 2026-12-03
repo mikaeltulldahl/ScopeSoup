@@ -9,7 +9,7 @@ import { after, test } from "node:test";
 import { execFileSyncRetrying } from "../hosts/spawnRetry.ts";
 import { isolateGitConfig } from "./fixtures/git-env.ts";
 import { realGit } from "./process.ts";
-import { COMMIT_FILE_MAX, catchUpBranch, catchUpDetached, commitAll, deleteRemoteBranch, hasUncommitted, localBranches, pushBranch, pushedBranches, RemoteUnread, remoteBranch, startOf } from "./worktree.ts";
+import { COMMIT_FILE_MAX, catchUpBranch, catchUpDetached, commitAll, deleteRemoteBranch, fetchWork, hasUncommitted, localBranches, pushBranch, pushedBranches, RemoteUnread, remoteBranch, startOf } from "./worktree.ts";
 
 const restoreGitConfig = isolateGitConfig();
 const dirs: string[] = [];
@@ -195,4 +195,43 @@ test("what a crash leaves does not stick: a scratch worktree is cleared first, a
   await pushBranch(realGit, a, "origin", branch);
   await assert.rejects(deleteRemoteBranch(realGit, b, "origin", branch, true, checked), /--delete scopesoup\/7 failed/);
   assert.notEqual(git(remote, "branch", "--list", branch), "");
+});
+
+test("work found where it is: here, on the remote's branch or main, or missing; a branch made or moved only for a hand-over, never over a checkout (#344)", async () => {
+  const { a, b } = machines();
+  const branch = "scopesoup/9";
+  const look = (clone: string, head: string, bring: boolean) => fetchWork(realGit, clone, "origin", "main", branch, head, bring);
+  git(a, "checkout", "-q", "-b", branch);
+  writeFileSync(join(a, "one.txt"), "one\n");
+  const first = (await commitAll(realGit, a, branch, "one"))!;
+  // Not pushed yet: b has it nowhere, a has it here.
+  assert.equal(await look(b, first, true), "missing");
+  assert.equal(await look(a, first, false), "here");
+  await pushBranch(realGit, a, "origin", branch);
+  // Pushed: a step only reads the remote, and makes no branch.
+  assert.equal(await look(b, first, false), "remote");
+  assert.throws(() => git(b, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`));
+  // A hand-over makes b's branch at the revision.
+  assert.equal(await look(b, first, true), "here");
+  assert.equal(git(b, "rev-parse", `refs/heads/${branch}`), first);
+  // a goes on and pushes; b's branch is behind and not checked out: moved up to the revision.
+  writeFileSync(join(a, "two.txt"), "two\n");
+  const second = (await commitAll(realGit, a, branch, "two"))!;
+  await pushBranch(realGit, a, "origin", branch);
+  assert.equal(await look(b, second, true), "here");
+  assert.equal(git(b, "rev-parse", `refs/heads/${branch}`), second);
+  // Checked out on b: found on the remote, but b's branch is not moved under its checkout.
+  git(b, "checkout", "-q", branch);
+  writeFileSync(join(a, "three.txt"), "three\n");
+  const third = (await commitAll(realGit, a, branch, "three"))!;
+  await pushBranch(realGit, a, "origin", branch);
+  assert.equal(await look(b, third, true), "remote");
+  assert.equal(git(b, "rev-parse", `refs/heads/${branch}`), second);
+  // Merged to main by hand and the branch deleted on merge: found on main.
+  git(a, "checkout", "-q", "main");
+  git(a, "merge", "-q", "--ff-only", branch);
+  git(a, "push", "-q", "origin", "main", `:${branch}`);
+  git(b, "checkout", "-q", "main");
+  git(b, "branch", "-q", "-D", branch);
+  assert.equal(await look(b, third, false), "remote");
 });
