@@ -29,6 +29,8 @@ let origin: string;
 let repo: string;
 let settings: MetaSettings;
 let changes = 0;
+/** The sharing reports the Settings page handed on, as main.ts records them (decision 160). */
+const recorded: { state: string; machine: string }[] = [];
 
 before(async () => {
   dir = mkdtempSync(join(tmpdir(), "scopesoup-config-api-"));
@@ -43,7 +45,7 @@ before(async () => {
   const first = await settings.save({ repoPath: repo, remote: "origin", machine: "laptop-a", by: "Ada", update: () => ({ project: "demo", checkCommand: ["node", "--test"] }) });
   assert.ok(first.ok);
   store = openStore(":memory:");
-  server = createServer({ store, now: () => new Date(T0), port: 0, configFile: file, onConfigChanged: () => changes++, programFound: () => true, sharedSettings: settings, settingsLog: () => settings.log(repo) });
+  server = createServer({ store, now: () => new Date(T0), port: 0, configFile: file, onConfigChanged: () => changes++, programFound: () => true, sharedSettings: settings, settingsLog: () => settings.log(repo), recordShare: (report, machine) => void recorded.push({ state: report.state, machine }) });
   bare = createServer({ store, now: () => new Date(T0), port: 0 });
   base = (await server.start()).url;
   bareBase = (await bare.start()).url;
@@ -219,4 +221,6 @@ test("a switch of Players answers with a line of what it did (#157)", async () =
   assert.match(none.playersNote ?? "", /Other machines have used this project \(laptop-b\); if they still use this remote, they keep its copy\./);
   const second = (await (await post({ multiplayer: true })).json()) as { playersNote?: string };
   assert.equal(second.playersNote, "Nothing new to share: the remote is up to date.");
+  // Each share started here is recorded as a round is, so a good one clears the notice at once.
+  assert.deepEqual(recorded.slice(-2), [{ state: "shared", machine: "laptop-a" }, { state: "shared", machine: "laptop-a" }]);
 });

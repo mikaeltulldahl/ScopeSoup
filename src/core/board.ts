@@ -8,7 +8,7 @@ import type { Lane } from "./lanes.ts";
 import { isLive, LANES, LANE_TITLES } from "./lanes.ts";
 import type { Index, Snapshot } from "./snapshot.ts";
 import { buildIndex, refLabel } from "./snapshot.ts";
-import { buildStatusLine } from "./status.ts";
+import { buildStatusLine, unsharedNotice } from "./status.ts";
 import type { Assessment } from "./turns.ts";
 import type { Self } from "./holdings.ts";
 import { actorParts } from "./holdings.ts";
@@ -208,6 +208,7 @@ export function buildBoard(snapshot: Snapshot, now: Date, planned?: string[], se
   const unplanned = new Set(snapshot.works.filter((item) => item.openChildren > 0 || (item.holder !== undefined && !item.holder.actor.bot)).map((item) => refKey(item.ref)));
   const cards = assessAll(index, now, notTriaged).map((assessment) => ({ ...personCard(cardView(assessment, index.parkedByWork), assessment, self), turn: assessment.turn }));
   const queue = buildQueue(index, now);
+  const unshared = unsharedNotice(snapshot.share, now);
   const strip = ({ turn: _turn, ...card }: (typeof cards)[number]): CardView => card;
   return {
     now: now.toISOString(),
@@ -225,5 +226,6 @@ export function buildBoard(snapshot: Snapshot, now: Date, planned?: string[], se
     queue,
     status: buildStatusLine(index, queue, now),
     ...(snapshot.owedPushes?.length ? { owedPushes: snapshot.owedPushes.map((owed) => ({ ...owed, advice: pushAdvice(owed.error, owed.branch) })) } : {}),
+    ...(unshared ? { unshared } : {}),
   };
 }
