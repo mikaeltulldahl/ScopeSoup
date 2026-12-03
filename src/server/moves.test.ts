@@ -16,6 +16,7 @@ import { createServer } from "./server.ts";
 import type { MoveInput } from "./moves.ts";
 import { applyMove, moveWhys } from "./moves.ts";
 import { memoryRequests } from "../hosts/metaBranch/requests.ts";
+import { readOwedPushes, writeOwedPushes } from "../orchestrator/owedPushes.ts";
 
 /** Why the triage the job is at runs again. */
 const recheckIn = (job: Job | undefined): Recheck | undefined => (job?.at.kind === "triage" ? job.at.recheck : undefined);
@@ -556,4 +557,45 @@ describe("a pick for an Item whose work runs on another machine (decision 104)",
 
   const write2 = (id: string, at: number, by = { who: "mira", agent: false }) => memoryRequests(lines, "laptop-a", () => new Date(at).toISOString()).write({ kind: "pick", by, fields: { id, item: key, for: "laptop-b", seen: itemStamp(held), steps: [{ kind: "move", to: "todo" }] } });
   const readAnswers = () => new Map(lines.map((line) => JSON.parse(line) as Record<string, unknown>).filter((line) => line.kind === "pick-refused" || line.kind === "pick-done").map((line) => [String(line.request), line]));
+});
+
+describe("a start over on the machine that keeps its claim only for a push it owes (#344)", () => {
+  const mine = { actor: { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true }, until: "2099-01-01T00:00:00Z" };
+  const worked = { ...item, holder: mine, log: [{ at: T0, by: { who: "scopesoup", machine: "laptop-a", agent: true }, kind: "session", fields: { role: "implement", outcome: "failed" } }] };
+  for (const host of ["meta branch", "issue host (no log)"] as const) {
+    test(`To do lets go of the claim, and the push stays owed: ${host}`, async () => {
+      const store = openStore(":memory:");
+      store.put(worked, "sync", T0);
+      writeOwedPushes(store, [{ item: key, branch: "scopesoup/7", error: "the remote did not answer", since: T0 }]);
+      const written: string[] = [];
+      const write = host === "meta branch" ? { appendLog: async (_ref: unknown, line: { kind: string; fields: Record<string, unknown> }) => { written.push(`${line.kind} ${String(line.fields.restart ?? "")}`); return { shared: true }; } } : {};
+      const server = createServer({ store, now: () => new Date(T0), port: 0, heartbeatMs: 20, configFile: "scopesoup.config.json", machine: "laptop-a", planning: () => ({ bugLabels: [], level: 2 }), items: { host: item.ref.host, write: write as never } });
+      try {
+        const base = (await server.start()).url;
+        const response = await fetch(`${base}/api/item/move`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify({ ref: key, to: "todo" }) });
+        assert.equal(response.status, 200, await response.clone().text());
+        assert.match(((await response.json()) as { message: string }).message, /this machine then lets the Item go, and its unpushed work is pushed into the branch when it can be/);
+        assert.deepEqual(readOwedPushes(store).map((each) => [each.branch, each.letGo]), [["scopesoup/7", true]], "still owed, its claim let go");
+        assert.deepEqual(written, host === "meta branch" ? ["edited todo"] : []);
+      } finally {
+        await server.stop();
+        store.close();
+      }
+    });
+  }
+
+  test("on another machine, with no request to reach the one that holds it, To do is refused with who holds it", () => {
+    const theirs = { ...item, holder: { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until: "2099-01-01T00:00:00Z" } };
+    assert.equal(moveWhys(input({ item: theirs, job: undefined })).todo?.why, "an agent on scopesoup on laptop-b is on it");
+    assert.equal(moveWhys(input({ item, job: undefined })).todo, undefined, "with nothing held and nothing here, there is nothing to drop");
+  });
+
+  test("a push owed here does not let To do or Triage pass another machine's claim: both are refused, naming the holder", () => {
+    const theirs = { ...item, holder: { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until: "2099-01-01T00:00:00Z" } };
+    const whys = moveWhys(input({ item: theirs, job: undefined, owesPush: true, claimant: "scopesoup@laptop-a", level: 2 }));
+    assert.equal(whys.todo?.why, "an agent on scopesoup on laptop-b is on it");
+    assert.equal(whys.triage?.why, "an agent on scopesoup on laptop-b is on it");
+    const own = moveWhys(input({ item: { ...item, holder: { actor: { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true }, until: "2099-01-01T00:00:00Z" } }, job: undefined, owesPush: true, claimant: "scopesoup@laptop-a", level: 2 }));
+    assert.deepEqual([own.todo, own.triage], [{}, {}], "its own claim kept for the push");
+  });
 });

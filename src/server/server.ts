@@ -38,6 +38,7 @@ import { setVote, voteInStore } from "../store/votes.ts";
 import { cleanVote } from "../model/vote.ts";
 import { isSha } from "../orchestrator/history.ts";
 import { readMergeQueueNote } from "../orchestrator/mergeQueueLease.ts";
+import { letGoOwedClaim, readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
 import { restartedSince, workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
@@ -856,6 +857,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       item: work, job, lane, level, mergeQueueOn: mergeQueueOn(store), at: now().getTime(),
       ...(live ? { liveRole: live.role } : {}), ...(plan?.pickNeeds ? { needs: plan.pickNeeds() } : {}), ...(elsewhere ? { elsewhere } : {}),
       ...(ownClaimant ? { claimant: ownClaimant } : {}),
+      ...(!job && readOwedPushes(store).some((each) => each.item === key && !each.letGo) ? { owesPush: true as const } : {}),
     };
   }
 
@@ -949,6 +951,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return result;
     });
     if (!done.ok) return sendError(response, 409, "REFUSED", `${work.ref.id}: ${done.why}.`);
+    // A push this machine owes kept its claim on the Item: a start over lets it go, and the push stays owed (#344).
+    if (to === "todo" || to === "triage") letGoOwedClaim(store, ref, who, at);
     // Implement anyway is work under way, which is never in Backlog (decision 121): the Item moves to To do.
     if (to === "implement" && work.backlog) {
       const moved = await inProcess(editItem, { ref, lane: "todo" });

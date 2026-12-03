@@ -246,6 +246,10 @@ export class SimWorld {
   /** A read-back was lost: the server's next poll reads it, so a minute or more on the clock syncs first. */
   private readBackOwed = false;
   private actions: ReturnType<typeof createHostActions>;
+  /** Whether this machine's Scope Soup claims the Items it works on (the host's actions say). */
+  get claims(): boolean {
+    return this.actions.claims === true;
+  }
 
   constructor(options: WorldOptions, machine?: MachineOptions) {
     this.store = openStore(":memory:");

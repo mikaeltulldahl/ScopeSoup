@@ -343,6 +343,11 @@ export interface Job {
   /** Work only here that waits to be pushed (#271); none: nothing of the job is only here, or it was never looked at. */
   unpushed?: Unpushed;
   /**
+   * The tick's last look found the job's work neither here nor on the remote (#344): the revision its log names (`head`), made by another
+   * machine, is on that machine and not pushed yet. Its next step or hand-over waits, and the board says so. Gone once the work is found.
+   */
+  elsewhere?: { head: string; since: string };
+  /**
    * How many `session` and `blocked` lines other machines' Scope Soup had written in the Item's log when this job took the Item on
    * (`othersLines`); it does not move forward. A count, not a time, so clocks do not matter: lines are only added, so a greater count
    * means another machine went on with the Item (`othersWentOn`, #337 step 2). Every job Scope Soup makes has one; a job written by hand

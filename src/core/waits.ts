@@ -7,10 +7,11 @@ export type PersonWhy = "answer" | "rewrite" | "restructuring" | "not-ready" | "
 
 /**
  * Why a known next step has not started, in the order of decision 3. `backlog`: in Backlog, the implement step waits for a person's move
- * to To do; `text`: the description Scope Soup wrote is not read back yet; `next`: nothing holds it, the next tick does it (an owed
+ * to To do; `text`: the description Scope Soup wrote is not read back yet; `elsewhere`: the revision its log names is neither here nor on
+ * the remote, so its work is on another machine and not pushed yet (#344); `next`: nothing holds it, the next tick does it (an owed
  * hand-over needs no session).
  */
-export type StartCause = "backlog" | "text" | "same-files" | "switch" | "level" | "usage" | "pace" | "timer" | "claim" | "cap" | "slot" | "next";
+export type StartCause = "backlog" | "text" | "same-files" | "switch" | "level" | "usage" | "pace" | "timer" | "claim" | "elsewhere" | "cap" | "slot" | "next";
 
 export type Wait =
   | { kind: "nothing" }
@@ -49,6 +50,8 @@ export interface WaitWorld {
   paceHolds?: boolean;
   /** An agent's claim from another machine stands on it. */
   claimedElsewhere?: boolean;
+  /** Its work (the revision its log names, made by another machine) is neither here nor on the remote (#344). */
+  workElsewhere?: boolean;
   /** As many things wait for a person as the cap on new work, or more (decision 133). */
   workCapped?: boolean;
 }
@@ -92,7 +95,7 @@ export function waitsFor(input: WaitInput): Wait {
     case "queued":
       return held() ?? { kind: "queue" };
     case "hand-over":
-      return held() ?? { kind: "start", role: "hand-over", cause: "next" };
+      return held() ?? { kind: "start", role: "hand-over", cause: input.world.workElsewhere ? "elsewhere" : "next" };
   }
 }
 
@@ -116,6 +119,7 @@ function startWait(role: Step, run: Extract<Run, { is: "waiting" }>, first: bool
   if (world.paceHolds) return start("pace");
   if (run.timer && Date.parse(run.timer.time) > Date.parse(world.now)) return start("timer");
   if (world.claimedElsewhere) return start("claim");
+  if (world.workElsewhere) return start("elsewhere");
   if (world.workCapped && first && !picked) return start("cap");
   return start("slot");
 }

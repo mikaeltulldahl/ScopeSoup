@@ -137,7 +137,7 @@ function productDiffers(i: ItemObs): string | null {
   if (!p || c.kind === "session") return null;
   const said = (): string => `${i.id}: the product's waitsFor says ${p.kind === "start" ? `start(${p.role}, ${p.cause})` : p.kind === "person" ? `person(${p.why}${p.n !== undefined ? ` ${p.n}` : ""})` : p.kind}, the checker's W is ${wText(c)}`;
   if (p.kind !== c.kind) return said();
-  if (p.kind === "start" && c.kind === "start") return p.cause === c.cause || (p.role === "hand-over" && p.cause === "next") ? null : said();
+  if (p.kind === "start" && c.kind === "start") return p.cause === c.cause || (p.role === "hand-over" && (p.cause === "next" || p.cause === "elsewhere")) ? null : said();
   if (p.kind === "person" && c.kind === "person") return p.why === c.why && (p.n ?? 1) === (c.n ?? 1) ? null : said();
   if (p.kind === "blocker" && c.kind === "blocker") return [...p.on].sort().join() === [...c.on].sort().join() ? null : said();
   return null;
@@ -291,6 +291,9 @@ export const RULES: Rule[] = [
         // The tick settles finished sessions first, which can end a same-files wait within the same tick, or settle an answer that
         // brings what waits for a person under the cap (decision 133).
         if (w.kind === "start" && (w.cause === "same-files" || w.cause === "cap")) return null;
+        // Work on another machine was waited for by a job that the tick found out of date (that machine went on) and dropped: the Item
+        // starts afresh at triage, which only reads (#344).
+        if (w.kind === "start" && w.cause === "elsewhere" && s.role === "triage" && o.events.some((e) => e.subject === s.item && e.kind === "orchestrator.job_dropped")) return null;
         // A re-triage may run at any moment on an Item that waits at implement (decision 9).
         if (s.role === "triage" && w.kind === "start" && w.role === "implement" && prev.switches.triage === "started") return null;
         if (w.kind === "person" && w.why !== "holds") return null; // a pick or an answer may carry it on
