@@ -581,7 +581,9 @@ async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Prom
     const holder = item.holder;
     const free = !holder || (holder.actor.id !== actions.claimant && holder.actor.bot && holder.until !== undefined && Date.parse(holder.until) <= Date.parse(ctx.at));
     const mine = holder?.actor.id === actions.claimant;
-    if (owed !== undefined && (free || (mine && (claimedAt(item, actions.claimant, ctx.at) ?? Number.NEGATIVE_INFINITY) <= owed))) {
+    // A claim counts for them from the next whole second after they were owed: one written sooner would not let them go.
+    const counts = owed !== undefined && Math.floor(Date.parse(ctx.at) / 1000) * 1000 > owed;
+    if (counts && (free || (mine && (claimedAt(item, actions.claimant, ctx.at) ?? Number.NEGATIVE_INFINITY) <= owed!))) {
       try {
         const claimed = await actions.claim(job.item, new Date(Date.parse(ctx.at) + period).toISOString(), ctx.at);
         if (!claimed.won) ctx.say("orchestrator.claim_lost", `${item.ref.id} waits to write what it owes its log: ${claimed.why}.`, key);
