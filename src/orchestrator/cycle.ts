@@ -2153,24 +2153,29 @@ export async function keptBranch(ctx: Context, job: Job, item: WorkItem | null):
 }
 
 /**
- * Whether the job's work is where this machine can go on with it (#344), where claims are shared: the revision its log names (`head`) on
- * its branch here, and for a hand-over (`local`) at least the branch here, which it reads. Not here, the remote's branch is fetched and
- * the branch here made from it or moved up to it (`runner.fetchWork`). Found nowhere, the work is on another machine and not pushed yet:
- * the job waits, says so once (`Job.elsewhere`, which the board shows) and asks nobody. It goes on once the work is on the remote, or a
- * person moves the Item to To do to start over (the job goes, and the Item starts again at triage).
+ * Why the job's work is not where this machine can go on with it (#344), or null when it is. Where claims are shared, the revision its log
+ * names (`head`), when another machine's Scope Soup made it, must be on the branch here. Not here, the remote's branch is fetched and the
+ * branch here made from it or moved up to it (`runner.fetchWork`); a hand-over (`local`) reads the branch here, so for it the remote's
+ * alone is not enough. Found nowhere, the work is on another machine and not pushed yet: the job waits, says so once (`Job.elsewhere`,
+ * which the board shows) and asks nobody. It goes on once the work is on the remote, or a person moves the Item to To do to start over
+ * (the job goes, and the Item starts again at triage).
  */
 export async function workHere(ctx: Context, job: Job, local: boolean): Promise<string | null> {
-  const { runner, actions } = ctx.deps;
-  if (!actions.claims || !runner.fetchWork || (job.head === undefined && !local)) return null;
+  const { runner, actions, store } = ctx.deps;
+  const head = job.head;
+  if (!actions.claims || !actions.claimant || !runner.fetchWork || head === undefined) return null;
+  // Only a revision another machine's Scope Soup made can be on another machine: one this machine made and lost is not waited for.
+  const madeBy = (store.get<WorkItem>(job.item)?.log ?? []).find((line) => line.kind === "revision" && line.fields.sha === head && line.by.agent && line.by.who === SCOPESOUP_WHO)?.by;
+  if (!madeBy?.machine || `${madeBy.who}@${madeBy.machine}` === actions.claimant) return null;
   const key = refKey(job.item);
   let found: "here" | "remote" | "missing";
   try {
-    found = await runner.fetchWork(job.branch, job.head);
+    found = await runner.fetchWork(job.branch, head);
   } catch (error) {
     ctx.say("orchestrator.remote_wait", `${job.item.id} waits: ${errorText(error)}.`, key);
     return errorText(error);
   }
-  const what = job.head ? `its work (revision ${job.head.slice(0, 7)} on ${job.branch})` : `its branch ${job.branch}`;
+  const what = `its work (revision ${head.slice(0, 7)} on ${job.branch})`;
   if (found === "here" || (found === "remote" && !local)) {
     if (job.elsewhere) {
       delete job.elsewhere;
@@ -2184,7 +2189,7 @@ export async function workHere(ctx: Context, job: Job, local: boolean): Promise<
     return why;
   }
   if (!job.elsewhere) {
-    job.elsewhere = { ...(job.head ? { head: job.head } : {}), since: ctx.at };
+    job.elsewhere = { head, since: ctx.at };
     ctx.commit("orchestrator.work_elsewhere", `${job.item.id} waits: ${what} is on another machine and not pushed yet, and nobody is asked. It goes on once that revision is on ${ctx.config.remote}, or a person moves it to To do to start over.`, key);
   }
   return `${what} is on another machine and not pushed yet`;

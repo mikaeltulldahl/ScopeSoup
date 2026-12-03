@@ -277,7 +277,7 @@ function nextStepTurn(situation: Situation, ctx: TurnContext, slot: Draft): Draf
   if (item.holder && item.holder.actor.bot && holdStands(item.holder, ctx.now.getTime())) return heldTurn(item, ctx);
   // Its work is on another machine and not pushed yet (#344): nobody is asked; it goes on once that machine pushes it.
   const away = job?.elsewhere;
-  if (away) return { actor: "nobody", tone: "blocked", since: away.since, reason: `its work${away.head ? ` (revision ${away.head.slice(0, 7)})` : ""} is on another machine and not pushed yet; it goes on once that machine pushes it, or move it to To do to start over` };
+  if (away) return { actor: "nobody", tone: "blocked", since: away.since, reason: `its work (revision ${away.head.slice(0, 7)}) is on another machine and not pushed yet; it goes on once that machine pushes it, or move it to To do to start over` };
   return slot;
 }
 

@@ -45,7 +45,7 @@ export interface WaitInput {
   busy: { key: string; paths: string[]; conflicts: string[] }[];
   /** This machine's claimant id. */
   claimant: string;
-  /** Where claims are shared: the job's work (the revision its log names, or an owed hand-over's branch) is in neither this clone nor the remote (#344). */
+  /** Where claims are shared: the revision its log names, made by another machine, is in neither this clone nor the remote (#344). */
   workElsewhere?: boolean;
 }
 

@@ -50,7 +50,7 @@ export interface WaitWorld {
   paceHolds?: boolean;
   /** An agent's claim from another machine stands on it. */
   claimedElsewhere?: boolean;
-  /** Its work (the revision its log names, or a hand-over's branch) is neither here nor on the remote (#344). */
+  /** Its work (the revision its log names, made by another machine) is neither here nor on the remote (#344). */
   workElsewhere?: boolean;
   /** As many things wait for a person as the cap on new work, or more (decision 133). */
   workCapped?: boolean;
