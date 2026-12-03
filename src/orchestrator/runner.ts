@@ -749,26 +749,27 @@ export function createRunner(deps: RunnerDeps): Runner {
         }
       }
       const ahead: Record<string, number> = {};
-      for (const { branch, done, discard } of closed) {
+      for (const { branch, done, discard, merged } of closed) {
         try {
           const here = local.filter((each) => each.branches.has(branch));
           const there = pushed?.get(branch);
           if (here.length === 0 && there === undefined) continue;
           // Not known what the remote has: a local branch is left for a later look, unless a person said to delete it.
           if (here.length > 0 && pushed === null && !discard) continue;
-          // Safe when known to be on main or, for a done Item, on what is pushed; not known (an object never fetched) is not safe.
+          // On main, or within a revision that merged (#352); not known (an object never fetched) is not.
+          const landed = async (repo: string, head: string): Promise<boolean> => {
+            for (const tip of [await baseRef(git, repo, config.mainBranch, config.remote), ...(merged ?? [])]) if ((await isAncestor(git, repo, head, tip)) === true) return true;
+            return false;
+          };
+          // Safe when known to be landed or, for a done Item, on what is pushed.
           let safe = true;
           for (const { repo, branches } of here) {
             const head = branches.get(branch)!;
-            const main = await baseRef(git, repo, config.mainBranch, config.remote);
-            if ((await isAncestor(git, repo, head, main)) !== true && (!done || there === undefined || (await isAncestor(git, repo, head, there)) !== true)) safe = false;
+            if (!(await landed(repo, head)) && (!done || there === undefined || (await isAncestor(git, repo, head, there)) !== true)) safe = false;
           }
-          // Pushed work not on main: a done Item's (a person closed it by hand) stays where it can be found, and an abandoned Item's is
-          // asked about first (#342).
-          if (safe && there !== undefined) {
-            const repo = here[0]?.repo ?? repos[0]!;
-            if ((await isAncestor(git, repo, there, await baseRef(git, repo, config.mainBranch, config.remote))) !== true) safe = false;
-          }
+          // Pushed work that did not land: a done Item's (closed by hand, or pushed beyond what merged) stays where it can be found, and an
+          // abandoned Item's is asked about first (#342).
+          if (safe && there !== undefined && !(await landed(here[0]?.repo ?? repos[0]!, there))) safe = false;
           // A person threw the work away (said Delete, decision 162): it goes, here and pushed, safe or not.
           if (!safe && !discard) {
             kept.push(branch);

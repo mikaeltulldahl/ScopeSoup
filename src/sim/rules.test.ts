@@ -597,6 +597,22 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     h.deleteRemoteBranch("scopesoup/A-1");
     assert.match(fires("I4", obs({ git: gitObs(h), items: abandoned([asked]) })) ?? "", /the remote's scopesoup\/A-1 was deleted/);
   });
+  it("I4", "a done Item's pushed branch is deleted with its head not on main (#352)", () => {
+    const g = new FakeGit();
+    g.branches.set("scopesoup/A-1", g.commit([g.main], ["src/a.ts"], "work", "agent"));
+    g.push("scopesoup/A-1");
+    g.deleteRemoteBranch("scopesoup/A-1");
+    const done = [item("A-1", { kind: "not-started" }, { item: { ...workItem("A-1"), state: "done" } })];
+    assert.match(fires("I4", obs({ git: gitObs(g), items: done })) ?? "", /deleted at A-1's close as done, with its head not on main/);
+    // Merged first: its head is on main, and it goes.
+    const h = new FakeGit();
+    const head = h.commit([h.main], ["src/a.ts"], "work", "agent");
+    h.branches.set("scopesoup/A-1", head);
+    h.push("scopesoup/A-1");
+    h.mergeToMain(head, "queue", key("A-1"));
+    h.deleteRemoteBranch("scopesoup/A-1");
+    assert.equal(fires("I4", obs({ git: gitObs(h), items: done })), null);
+  });
   it("I5", "a session starts in a worktree with another Item's files", () => {
     const g = new FakeGit();
     g.ensureWorktree("w-A-1", "scopesoup/A-2", key("A-2")).dirty.push("src/a.ts");

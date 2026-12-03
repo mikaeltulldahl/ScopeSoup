@@ -1322,14 +1322,16 @@ export const RULES: Rule[] = [
   },
   {
     id: "I4",
-    why: "Merged is the host's word, not ancestry: a branch with work that did not land is never deleted; an abandoned Item's own branch, here or on the remote, only after a person answered Delete to Scope Soup's question about it (#342).",
+    why: "Merged is the host's word, not ancestry: a branch with work that did not land is never deleted; an abandoned Item's own branch, here or on the remote, only after a person answered Delete to Scope Soup's question about it (#342); a done Item's pushed branch only when its head is on main (#352).",
     check(o, prev) {
       // Judged when it happens: a reopen later does not undo the person's answer or close the deletion followed.
       const here = o.git.deleted.slice(prev?.git.deleted.length ?? 0).filter((d) => d.unmerged && d.madeBy?.scopesoup).map((d) => ({ ref: d.ref, item: o.items.find((each) => each.key === d.madeBy?.item), own: d.ref === `refs/heads/scopesoup/${d.madeBy?.item?.split(":").pop() ?? ""}` }));
-      // The remote's branch is watched for an abandoned Item only (#342): a merged Item's close deletes its pushed branch as the host's word.
-      const there = o.git.remoteDeleted.slice(prev?.git.remoteDeleted.length ?? 0).filter((d) => d.unmerged).map((d) => ({ ref: `the remote's ${d.branch}`, item: o.items.find((each) => `scopesoup/${each.id}` === d.branch), own: true })).filter((d) => d.item?.item.state === "abandoned");
+      // The remote's branch is watched for closed Items (#342, #352): a done Item's pushed head that is not on main is work that did not
+      // land, so it goes only as an abandoned Item's does, after a person's Delete.
+      const there = o.git.remoteDeleted.slice(prev?.git.remoteDeleted.length ?? 0).filter((d) => d.unmerged).map((d) => ({ ref: `the remote's ${d.branch}`, item: o.items.find((each) => `scopesoup/${each.id}` === d.branch), own: true })).filter((d) => d.item?.item.state === "abandoned" || d.item?.item.state === "done");
       for (const lost of [...here, ...there]) {
         const i = lost.item;
+        if (i && i.item.state === "done" && there.includes(lost)) return `${lost.ref} was deleted at ${i.id}'s close as done, with its head not on main, and no person answered Delete about it`;
         if (i && lost.own && i.item.state === "abandoned") {
           if (branchAnswer(i.item, `scopesoup/${i.id}`) === "delete") continue;
           return `${lost.ref} was deleted with work on it that is not on main, and no person answered Delete about it`;

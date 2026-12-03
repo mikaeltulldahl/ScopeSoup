@@ -3877,6 +3877,37 @@ test("a closed Item's branches with no job here are cleared every 30 minutes, ke
   assert.equal(w.events("orchestrator.branch_kept").length, 1, "said once while it stays so");
 });
 
+// Multiplayer seed 9 (150 steps, I4): another machine pushed its own commits to the branch, and the merge took a head without them (#352).
+test("a merged Item's close keeps the pushed branch when its head has a commit beyond the merged revision, and deletes it otherwise (#352)", async () => {
+  const PUSHED = "4".repeat(40);
+  const merged = { kind: "merged" as const, step: "review" as const, sha: MAIN_MERGED, parked: { as: "queued" as const, reason: "Merged.", at: new Date(T0).toISOString() } };
+  // Through the queue (it builds its own commits, so the head it took is the merged revision), and squash-merged by the session.
+  const cases = [{ how: "queue", job: { queued: HEAD } }, { how: "squash", job: { base: MAIN_START } }];
+  for (const { how, job } of cases) {
+    for (const remote of [PUSHED, HEAD]) {
+      const w = world(config(), [item("1", { state: "done" })]);
+      w.claims = true;
+      w.claimant = "scopesoup@laptop-a";
+      w.runner.squashed = async (_branch, commit, base, head) => (how === "squash" && commit === MAIN_MERGED && base === MAIN_START && head === HEAD ? MAIN_MERGED : null);
+      const judged: unknown[] = [];
+      // As the runner judges: the pushed head goes only when it is on main or within a revision that merged.
+      w.runner.clearBranches = async (closed) => {
+        judged.push(...closed);
+        const landed = closed.filter((each) => each.merged?.includes(remote));
+        return { deleted: landed.map((each) => each.branch), kept: closed.filter((each) => !landed.includes(each)).map((each) => each.branch) };
+      };
+      saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, at: merged, ...job }) });
+      await w.run();
+      assert.equal(w.job("1"), undefined, how);
+      assert.deepEqual(judged.slice(0, 1), [{ branch: "scopesoup/1", done: true, merged: [HEAD] }], how);
+      assert.deepEqual(w.runner.deleted, [], `${how}: clearBranches deleted it, or kept it`);
+      const why = w.reasons("orchestrator.finished")[0] ?? "";
+      if (remote === PUSHED) assert.match(why, /Its branch scopesoup\/1 is kept: it holds work that is not on main nor in what merged \(2222222\) \(here or pushed\)\./, how);
+      else assert.doesNotMatch(why, /kept/, how);
+    }
+  }
+});
+
 test("the closed-branch sweep follows a person's answer about an abandoned Item's branch, and asks once about one with work not on main (#342)", async () => {
   const w = world(config(), [
     item("1", { state: "abandoned", log: branchLog("1", "Delete: The branch goes.") }),

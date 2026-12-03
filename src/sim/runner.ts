@@ -147,7 +147,7 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
       const kept: string[] = [];
       const ahead: Record<string, number> = {};
       const down = ctx.failWrites?.() === true;
-      for (const { branch, done, discard } of closed) {
+      for (const { branch, done, discard, merged } of closed) {
         const head = git.branches.get(branch);
         const there = down ? undefined : git.remoteBranches.get(branch);
         if (head === undefined && there === undefined) continue;
@@ -156,9 +156,11 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
         if (there !== undefined) git.fetchBranch(branch);
         git.fetchBranch("main");
         const known = (ancestor: string, descendant: string): boolean => git.containsHere(ancestor, descendant) === true;
+        // On main, or within a revision that merged (#352).
+        const landed = (sha: string): boolean => [git.main, ...(merged ?? [])].some((tip) => known(sha, tip));
         // A done Item's work may be on its pushed branch; an abandoned Item's must be on main, here and pushed (#342).
-        const safeHere = head === undefined || known(head, git.main) || (done && there !== undefined && known(head, there));
-        const loses = !safeHere || (there !== undefined && !known(there, git.main));
+        const safeHere = head === undefined || landed(head) || (done && there !== undefined && known(head, there));
+        const loses = !safeHere || (there !== undefined && !landed(there));
         if (loses && !discard) {
           kept.push(branch);
           if (!done) ahead[branch] = Math.max(...[head, there].filter((sha): sha is string => sha !== undefined).map((sha) => git.between(git.main, sha).length));
