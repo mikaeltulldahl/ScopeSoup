@@ -26,10 +26,9 @@ export function phaseOf(job: Job): Phase {
 function parkedPhase(step: JobStep, parked: JobParked, asks: JobAsk | undefined): Phase {
   const from: From = step === "triage" ? "triage" : parked.byStep && step === "implement" ? "implement" : step === "review" ? "review" : "change";
   if (parked.retry === "hand-over") return { at: "stuck", from: "hand-over" };
-  // What could not be posted is asked all the same: a not-ready or escalated reason as one question.
+  // Questions an issue host could not take yet are asked all the same (`retry: "post"`, decision 163).
   if (parked.retry === "post") {
-    const asked = parked.postingAs === undefined || parked.postingAs === "needs-decision";
-    return { at: "asked", from, ask: asked ? askPhase(asks) : { is: "question" }, posting: true };
+    return { at: "asked", from, ask: askPhase(asks), posting: true };
   }
   switch (parked.as) {
     case "queued":

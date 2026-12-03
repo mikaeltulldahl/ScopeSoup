@@ -52,7 +52,7 @@ describe("phaseOf: where the job is, read as one phase", { concurrency: 4 }, () 
     assert.deepEqual(phaseOf(job(parkedAt("implement", "needs-decision", { byStep: true }, { is: "question", decision: q }))), { at: "asked", from: "implement", ask: { is: "question" }, posting: false });
     assert.deepEqual(ask(job(parkedAt("triage", "needs-decision", {}, { is: "rewrite", rewrite: { original: "o", text: "t", questions: [], round: 1 } }))), { is: "rewrite" });
     // A post retried is the parked state it could not post.
-    assert.deepEqual(phaseOf(job(parkedAt("triage", "escalated", { retry: "post", postingAs: "needs-decision" }))), { at: "asked", from: "triage", ask: { is: "question" }, posting: true });
+    assert.deepEqual(phaseOf(job(parkedAt("triage", "escalated", { retry: "post" }))), { at: "asked", from: "triage", ask: { is: "question" }, posting: true });
   });
 
   it("a settled rewrite or a recheck is a triage of its own kind", () => {

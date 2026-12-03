@@ -150,7 +150,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   for (const lane of board.lanes) for (const card of lane.cards) cards.set(card.key, card);
   const jobs = world.jobs();
   // Read as the tick reads them: a blockers line this machine owes counts here (#298).
-  const items = withOutbox(world.items(), loadOutbox(store));
+  const items = withOutbox(world.items(), loadOutbox(store), jobs);
   const open = new Map(items.filter((item) => !closedState(item)).map((item) => [refKey(item.ref), item]));
   // The host is read again only when the remote moved.
   let hostItems: Map<string, WorkItem> | null = null;

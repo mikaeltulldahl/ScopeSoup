@@ -49,7 +49,7 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
     })(),
     ...(queue ? { queue } : {}),
     // Scope Soup's own blockers show as the host's do.
-    works: withVotes(withOutbox(store.list<WorkItem>("work"), loadOutbox(store)), loadVotes(store)),
+    works: withVotes(withOutbox(store.list<WorkItem>("work"), loadOutbox(store), loadJobs(store)), loadVotes(store)),
     changes: store.list<Change>("change"),
     runs: store.list<Run>("run"),
     batches: store.list<Batch>("batch"),

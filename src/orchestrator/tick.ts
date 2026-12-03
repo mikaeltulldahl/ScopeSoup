@@ -25,7 +25,7 @@ import type { Context, TickDeps } from "./context.ts";
 import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
-import { flushOutbox, loadOutbox, withOutbox } from "./outbox.ts";
+import { claimedAt, flushOutbox, loadOutbox, owedJobLine, withOutbox } from "./outbox.ts";
 import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
@@ -240,7 +240,8 @@ async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkIte
     const job = ctx.jobs[key];
     // A wait whose answer is in the log already goes on at the next tick, here: it keeps the claim (the answer came while its questions
     // or its work could not be pushed yet, #271).
-    const holds = !!job && phaseOf(job).at !== "merged" && (!waitsForAnswer(job) || answeredInLog(job, item));
+    // A job whose session or question lines are owed keeps it too: they are written only under its live claim (decision 163).
+    const holds = !!job && phaseOf(job).at !== "merged" && (!waitsForAnswer(job) || answeredInLog(job, item) || owedJobLine(store, job.item) !== undefined);
     // Work of the Item that this machine owes a push of keeps the claim while the Item is open (#344): no other machine starts it without
     // that work meanwhile. It goes once the push went through (or nothing is only here any more), or a person closed the Item or moved it
     // to To do or Triage here (the push stays owed). Not when
@@ -443,7 +444,8 @@ function readInBacklog(job: Job, item: WorkItem): boolean {
  * read-back before a start (#337 step 2).
  */
 function openBlockersOf(store: Store, item: WorkItem, owed = loadOutbox(store)): Ref[] {
-  const [read] = withOutbox([item], owed);
+  // Only its blockers are read: the jobs that ask questions do not change them.
+  const [read] = withOutbox([item], owed, {});
   return (read?.blockedBy ?? []).filter((blocker) => {
     const other = store.get<WorkItem>(blocker);
     return other !== null && other.state !== "done" && other.state !== "abandoned";
@@ -457,7 +459,7 @@ function openBlockersOf(store: Store, item: WorkItem, owed = loadOutbox(store)):
  */
 function noteBlockersChanged(ctx: Context, since: number): void {
   const { store } = ctx.deps;
-  const items = withOutbox(store.list<WorkItem>("work"), loadOutbox(store));
+  const items = withOutbox(store.list<WorkItem>("work"), loadOutbox(store), ctx.jobs);
   const itemByKey = new Map(items.map((item) => [refKey(item.ref), item]));
   let before: Record<string, string[]> = {};
   const known = (store.getValue(KEYS.waitingOn) ?? null) !== null;
@@ -564,9 +566,23 @@ async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Prom
   for (const [key, job] of Object.entries(ctx.jobs)) {
     const item = itemByKey.get(key);
     if (!item || item.state === "done" || item.state === "abandoned") continue;
-    // Merged, or only waiting for a person's answers: nothing is held for it (`releaseClaimsHeldForNothing`).
-    if (job.at.kind === "merged" || waitsForAnswer(job)) continue;
+    // Merged, or only waiting for a person's answers: nothing is held for it (`releaseClaimsHeldForNothing`). A wait whose session or
+    // question lines are owed keeps and renews it: those lines are written only under a live claim written since they were owed, which
+    // read the remote first (decision 163). So the claim is written again at once, or taken again when nobody holds it.
+    const owed = owedJobLine(store, job.item);
+    if (job.at.kind === "merged" || (waitsForAnswer(job) && owed === undefined)) continue;
     const holder = item.holder;
+    const free = !holder || (holder.actor.id !== actions.claimant && holder.actor.bot && holder.until !== undefined && Date.parse(holder.until) <= Date.parse(ctx.at));
+    const mine = holder?.actor.id === actions.claimant;
+    if (owed !== undefined && (free || (mine && (claimedAt(item, actions.claimant, ctx.at) ?? Number.NEGATIVE_INFINITY) < owed))) {
+      try {
+        const claimed = await actions.claim(job.item, new Date(Date.parse(ctx.at) + period).toISOString(), ctx.at);
+        if (!claimed.won) ctx.say("orchestrator.claim_lost", `${item.ref.id} waits to write what it owes its log: ${claimed.why}.`, key);
+      } catch (error) {
+        ctx.say("orchestrator.claim_lost", `${item.ref.id} waits to write what it owes its log: the claim could not be written: ${errorText(error)}.`, key, thrownData(error));
+      }
+      continue;
+    }
     // A job waiting to start its next step (a slot, a timer, a paused switch) keeps its claim too (#243): let go between steps, another
     // machine could take the Item and work on it beside this one.
     if (holder && holder.actor.id !== actions.claimant && holder.actor.id.startsWith(`${actions.claimant.split("@")[0]}@`) && !parkedOf(job) && sessionIdOf(job) && (!holder.until || Date.parse(holder.until) > Date.parse(ctx.at))) {
@@ -838,7 +854,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
 
   // The lines this machine owes its Items' logs are written first, so the Items read below have them (#298, #337 step 3).
   await flushOutbox(ctx);
-  const items = withVotes(withOutbox(store.list<WorkItem>("work"), loadOutbox(store)), loadVotes(store));
+  const items = withVotes(withOutbox(store.list<WorkItem>("work"), loadOutbox(store), jobs), loadVotes(store));
   const itemByKey = new Map(items.map((item) => [refKey(item.ref), item]));
   // An Item that waited for blockers and now waits for fewer, or none, says so: what an Item waits for changed.
   noteBlockersChanged(ctx, seq0);
@@ -1149,6 +1165,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     const stale = outOfDate(ctx, job, read);
     if (stale) await dropForOther(ctx, job, `${job.item.id} is out of date here: ${stale}`);
   }
+  // Lines a job owes are written under a claim written since they were owed (decision 163): one the renewal just wrote lets them go now,
+  // after the jobs it found moved to Backlog or out of date went, which takes their questions with them.
+  if (Object.values(ctx.jobs).some((job) => owedJobLine(store, job.item) !== undefined)) await flushOutbox(ctx);
 
   // Level 4 merges through the merge queue: the queue is driven now that finished sessions are settled.
   if (config.level >= 4) await driveQueue(ctx, items);
@@ -1325,7 +1344,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   const others = foreignChanges(changes);
   // Blockers a triage found in this tick hold their item back at once: Scope Soup's record, or on GitHub the re-read
   // after the dependency was written, so the store's items are read again.
-  const readiness = readyItems(withVotes(withOutbox(store.list<WorkItem>("work"), loadOutbox(store)), loadVotes(store)), others, jobs, at);
+  const readiness = readyItems(withVotes(withOutbox(store.list<WorkItem>("work"), loadOutbox(store), jobs), loadVotes(store)), others, jobs, at);
   // An item a person handed back that is not taken on yet (its branch is not here, agents are not started) is not started as new.
   const fresh = level === 0 ? [] : readiness.ready.filter((each) => !handbacksWaiting.has(refKey(each.ref))).sort(compare);
   // Agents start only from To do (decision 121): with it empty they are idle, and the status line says so.

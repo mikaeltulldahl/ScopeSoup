@@ -242,7 +242,10 @@ export const RULES: Rule[] = [
         const personAsk = i.w.kind === "person" && i.w.why !== "holds";
         if (personAsk && !asks(i.w) && open > 1) return `${i.id} has ${open} open question lines on the host, but W is ${wText(i.w)}, which asks one thing`;
         if (open > 0 && !personAsk && i.w.kind !== "session") return `${i.id} has ${open} open question line(s) on the host, but W is ${wText(i.w)}`;
-        if (i.w.kind === "person" && i.w.why === "answer" && i.w.n !== undefined && i.w.n > 0 && open === 0 && !parkedOf(i.job)?.retry) {
+        // Questions this machine owes the log (its outbox, decision 163) are asked here, and reach the host once written, as a post tried
+        // again does.
+        const owed = (i.item.openQuestions ?? []).some((q) => !q.proposal && q.by.agent && q.by.machine === o.machine && q.set === parkSet && !(i.host?.openQuestions ?? []).some((h) => h.set === q.set && h.question === q.question));
+        if (i.w.kind === "person" && i.w.why === "answer" && i.w.n !== undefined && i.w.n > 0 && open === 0 && !parkedOf(i.job)?.retry && !owed) {
           // Answered on another machine's board (#248): this machine reads it at whatever step syncs (a tick's own sync too), and the
           // next tick that starts with it read settles the job.
           const before = prevOf(prev, i.key)?.item;
