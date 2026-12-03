@@ -7558,6 +7558,34 @@ test("a hand-over rebuilt where its branch is only on the remote fetches it and 
   assert.equal(w.events("orchestrator.merged").length, 1);
 });
 
+test("a hand-over whose branch here is at a newer main, and cannot be moved to the work, closes nothing and writes no revision from it (#354)", async () => {
+  // laptop-b's work HEAD left main at MAIN_START. This machine made the branch at a newer main (MAIN_MERGED) for a triage of its own;
+  // it is checked out in a worktree, so the hand-over cannot move it: on main, but not the work.
+  const log: LogRecord[] = [
+    { at: atB(1), by: LAPTOP_B, kind: "session", fields: { role: "triage", outcome: "succeeded", next: "implement" } },
+    { at: atB(2), by: LAPTOP_B, kind: "revision", fields: { sha: HEAD, branch: "scopesoup/1" } },
+    { at: atB(3), by: LAPTOP_B, kind: "session", fields: { role: "implement", outcome: "succeeded" } },
+  ];
+  const w = world(config({ level: 2 }), [item("1", { log })]);
+  w.claims = true;
+  w.claimant = "scopesoup@laptop-a";
+  w.closesItself = true;
+  w.store.addUsageSample(usage(0.1, 0.1));
+  commitGraph(w, { [HEAD]: [MAIN_START], [MAIN_MERGED]: [MAIN_START] });
+  w.runner.main = MAIN_MERGED;
+  w.runner.headSha = MAIN_MERGED;
+  w.runner.fetchWork = async () => "remote";
+  const key = refKey(ref("1"));
+  saveJobs(w.store, { [key]: { item: ref("1"), workspace: workspaceKey(ref("1")), branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: atB(1), head: HEAD, at: { kind: "hand-over", step: "implement" } } });
+  await w.run();
+  assert.equal(w.events("orchestrator.merged").length, 0, "not merged");
+  assert.equal(w.closes.length, 0);
+  assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+  assert.match(parkedOf(w.job("1"))?.reason ?? "", /does not hold its work, revision 3333333/);
+  assert.ok(!w.calls.some((call) => call.startsWith("appendLog 1 revision")), w.calls.join("\n"));
+  assert.equal(w.job("1")?.head, HEAD);
+});
+
 test("a hand-over whose branch is nowhere waits and asks nobody, on every tick, until the work is on the remote (#344)", async () => {
   const w = world(config(), [reviewedOnB()]);
   w.claims = true;

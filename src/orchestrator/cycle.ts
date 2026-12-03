@@ -1116,12 +1116,25 @@ async function settleSessionMerge(ctx: Context, job: Job, item: WorkItem | null,
   let contains: boolean | null;
   let onBase: boolean | null = false;
   let squash: string | null = null;
+  // The branch here lacks the revision the log names (`job.head`), and main lacks it too: the branch here is not the work (#354).
+  let lacks = false;
+  // The branch here lacks it, but main has it: the named revision is the head read.
+  let stale = false;
   // A merge found after the fact is this round's: its head is new since the round's session started.
   const base = late ? (job.roundBase ?? job.base) : job.base;
   try {
     tip = (await runner.fetchMain(job.branch)).main;
     head = await runner.head(job.branch);
     contains = await runner.contains(job.branch, head, tip);
+    const named = job.head;
+    if (named !== undefined && named !== head && (await runner.contains(job.branch, named, head)) !== true) {
+      // Main has the named revision: that is the merge, whatever the branch here holds (no revision is written from the branch here).
+      if ((await runner.contains(job.branch, named, tip)) === true) {
+        head = named;
+        contains = true;
+        stale = true;
+      } else lacks = true;
+    }
     if (base) onBase = await runner.contains(job.branch, head, base);
     // Main does not contain the head, but the session names a commit: a squash merge, when that commit is on main, new since the
     // work started, and carries the branch's files as the head has them.
@@ -1129,6 +1142,13 @@ async function settleSessionMerge(ctx: Context, job: Job, item: WorkItem | null,
   } catch (error) {
     if (late) return false;
     await park(ctx, job, "escalated", `The implementor said ${job.branch} is done, but Scope Soup could not read whether ${name} contains it: ${errorText(error)} Answer here to look again.`, "escalation", "hand-over");
+    return true;
+  }
+  // A branch here made at a newer main for a step of this machine's, which the hand-over could not move to the work (it is checked out
+  // in a worktree, or has commits of its own): on main, but not the work, so no merge; and no revision is written from it (#354).
+  if (lacks) {
+    if (late) return false;
+    await park(ctx, job, "escalated", `The implementor said ${job.branch} is done, but ${job.branch} here (at ${head.slice(0, 7)}) does not hold its work, revision ${job.head!.slice(0, 7)}, which ${name} does not contain either. The branch here could not be moved to it: it is checked out in a worktree, or has commits of its own. Free it, and answer here to look again.`, "escalation", "hand-over");
     return true;
   }
   // The head was in main before the work started: nothing was committed, whatever the answer says.
@@ -1151,7 +1171,7 @@ async function settleSessionMerge(ctx: Context, job: Job, item: WorkItem | null,
     );
     return true;
   }
-  await writeRevision(ctx, job);
+  if (!stale) await writeRevision(ctx, job);
   if (merged) {
     markMerged(job, merged);
     const how = contains === true
