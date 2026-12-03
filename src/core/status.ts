@@ -1,13 +1,29 @@
 // The status line: what nobody is told today. Runners, usage windows, the queue, sync.
 
 import { refKey } from "../model/types.ts";
-import type { Index, RunnerState } from "./snapshot.ts";
+import type { Index, RunnerState, ShareState } from "./snapshot.ts";
 import { forecastWindow } from "./forecast.ts";
 import type { ForecastLoad } from "./forecast.ts";
 import { durationWords, ms } from "./snapshot.ts";
 import type { BoardView, QueueView, RunnerView, StatusLine, StatusView } from "./views.ts";
 import type { Lane } from "./lanes.ts";
 import { LANES, isLive, laneOf } from "./lanes.ts";
+
+/** How long this machine's state may go unshared before the board shows a notice (decision 160); before that the status line says it. */
+export const UNSHARED_NOTICE_MS = 30 * 60_000;
+
+/** The one notice for this machine once its state has not been shared with the remote for `UNSHARED_NOTICE_MS`, else undefined. */
+export function unsharedNotice(share: ShareState | undefined, now: Date): { machine: string; since: string; error: string } | undefined {
+  const failed = share?.failed;
+  if (!share || !failed || now.getTime() - (ms(failed.since) ?? now.getTime()) < UNSHARED_NOTICE_MS) return undefined;
+  return { machine: share.machine, since: failed.since, error: failed.reason };
+}
+
+/** The notice's words; `when` is the time as the reader's clock shows it and how long ago, as "14:05 (40 min ago)". */
+export function unsharedWords(notice: { machine: string; error: string }, when: string): string {
+  const error = notice.error.trim();
+  return `${notice.machine} has not shared its state with the remote since ${when}. Last error: ${/[.!?]$/.test(error) ? error : `${error}.`} Other machines do not see its progress until it does.`;
+}
 
 function runnerView(runner: RunnerState, index: Index, now: Date): RunnerView {
   const run = runner.current ? index.run.get(refKey(runner.current)) : undefined;

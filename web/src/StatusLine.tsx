@@ -1,11 +1,22 @@
 // The status line: runners, usage windows, the last sync. The lanes and the Merge queue page say what the queue does.
 
-import type { StatusLine as Status } from "./api.ts";
+import { unsharedWords } from "../../src/core/status.ts";
+import type { BoardView, StatusLine as Status } from "./api.ts";
 import { useLive, useNow } from "./api.ts";
 import { ago, clockTime, percent } from "./format.ts";
 
 /** Without a good sharing round for this long, the status line says the shared state may be old. */
 const STALE_SHARE_MS = 5 * 60_000;
+
+/** This machine's state has not been shared with the remote for 30 minutes (decision 160): one notice for the machine, on its own board. */
+export function UnsharedNotice({ notice }: { notice: NonNullable<BoardView["unshared"]> }) {
+  const now = useNow();
+  return (
+    <p class="notice notice-bad" role="status">
+      {unsharedWords(notice, `${clockTime(notice.since, now)} (${ago(notice.since, now)})`)}
+    </p>
+  );
+}
 
 function Meter({ value }: { value: number }) {
   const level = value >= 0.9 ? "high" : value >= 0.75 ? "mid" : "low";
@@ -16,13 +27,14 @@ function Meter({ value }: { value: number }) {
   );
 }
 
-export function StatusLine({ status }: { status: Status }) {
+/** `unshared`: the board shows the notice for this machine's unshared state (decision 160), so the status line does not say it too. */
+export function StatusLine({ status, unshared }: { status: Status; unshared?: boolean }) {
   const now = useNow();
   const live = useLive();
   const { runners, usage, sync } = status;
   // Quiet while the last round shared everything within the last few minutes.
   const stale = status.share ? !status.share.failed && (!status.share.lastOkAt || now - Date.parse(status.share.lastOkAt) > STALE_SHARE_MS) : false;
-  const share = status.share && (status.share.failed || stale) ? status.share : null;
+  const share = !unshared && status.share && (status.share.failed || stale) ? status.share : null;
   return (
     <section class="status" aria-label="Status">
       <div class="status-group">
@@ -70,7 +82,7 @@ export function StatusLine({ status }: { status: Status }) {
             <span class="dot dot-bad" aria-hidden="true" />
             <span>
               {share.failed
-                ? `Not shared with the remote${share.lastOkAt ? ` since ${clockTime(share.lastOkAt, now)} (${ago(share.lastOkAt, now)})` : " since this started"}: ${share.failed.reason}${share.failed.waiting > 0 ? ` · ${share.failed.waiting === 1 ? "1 write waits" : `${share.failed.waiting} writes wait`} to be shared` : ""}`
+                ? `Not shared with the remote since ${clockTime(share.failed.since, now)} (${ago(share.failed.since, now)}): ${share.failed.reason}${share.failed.waiting > 0 ? ` · ${share.failed.waiting === 1 ? "1 write waits" : `${share.failed.waiting} writes wait`} to be shared` : ""}`
                 : `Last shared with the remote ${ago(share.lastOkAt, now)}: what you see may be old`}
             </span>
           </span>

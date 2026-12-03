@@ -99,7 +99,7 @@ import type { AssumptionHost } from "./server/server.ts";
 import { createChat } from "./orchestrator/chat.ts";
 import { mergeQueueOn, mergeQueueStopped, pauseRemembering, roleStopped, startAgain } from "./store/control.ts";
 import { KEYS } from "./store/keys.ts";
-import { nextShareState } from "./config/shareState.ts";
+import { recordShare } from "./config/shareState.ts";
 import { createBranchProtection } from "./server/branchProtection.ts";
 import { NEWER_STORE, STORE_VERSION } from "./store/schema.ts";
 import { openStore } from "./store/store.ts";
@@ -151,7 +151,7 @@ async function main(): Promise<void> {
 
   // The shared settings are on the meta ref: fetched before the first read (a new clone does not have it), then every minute.
   const shared = metaSettings({ now: iso });
-  /** In memory: the first round after a start sets it again within a minute. */
+  /** In memory, but for since when it is not shared (stored): the first round after a start sets it again within a minute. */
   let shareState: ShareState | undefined;
   const fetchShared = async (): Promise<void> => {
     // Read each time: singleplayer (nothing fetched or pushed) can be switched on the Settings page.
@@ -159,7 +159,7 @@ async function main(): Promise<void> {
     if (!repository?.machine) return;
     const report = await shared.fetch(repository.repoPath, repository.remote, repository.machine, repository.multiplayer);
     try {
-      shareState = nextShareState(shareState, report, iso());
+      shareState = recordShare(store, shareState, report, iso(), repository.machine);
     } catch {
       // Only for the board; the next round sets it again.
     }
