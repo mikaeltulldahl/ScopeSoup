@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Ref, WorkItem } from "../model/types.ts";
 import { WorkGone, WriteLater } from "../ports/host.ts";
+import { foldLog, parseLog } from "../hosts/metaBranch/log.ts";
 import { openStore } from "../store/store.ts";
 import type { Context } from "./context.ts";
 import { createLog } from "./context.ts";
@@ -412,4 +413,26 @@ test("an owed merged or check line is written to a closed Item's log; the Item's
   await flushOutbox(s.ctx(T1));
   assert.deepEqual(s.remote.map((each) => each.kind), ["check", "merged"]);
   assert.deepEqual(s.reasons("orchestrator.line_dropped"), ["1's owed lines are not written: it is closed; what happened to its commits still is (check, merged)."]);
+});
+
+test("an owed revision that an owed merge names goes with the merge, in order, also once the Item closed or was restarted (#337 step 3d)", async () => {
+  for (const after of ["closed", "restarted"] as const) {
+    const s = setup();
+    const sha = "c".repeat(40);
+    s.state.fails = { kind: "revision", error: new WriteLater("the remote did not answer") };
+    await writeLine(s.ctx(T0), ref("1"), "revision", { sha, branch: "scopesoup/1" }, "A new revision.");
+    await writeLine(s.ctx(T0), ref("1"), "merged", { sha, target: "main" }, "Merged.");
+    assert.deepEqual(s.owed(), ["revision", "merged"]);
+    if (after === "closed") s.store.put({ ...s.store.get<WorkItem>(ref("1"))!, state: "done" }, "sync", T1);
+    else {
+      s.remote.push({ item: "1", at: T1, by: { who: "robin", machine: "laptop-b", agent: false }, kind: "edited", fields: { changed: ["work"], restart: "todo", after: 0 } });
+      s.sync("1");
+    }
+    s.state.fails = undefined;
+    await flushOutbox(s.ctx(T2));
+    assert.deepEqual(s.remote.filter((each) => each.kind !== "edited").map((each) => each.kind), ["revision", "merged"], after);
+    // The meta branch's fold reads the change merged: the merge names the newest revision.
+    const lines = s.remote.map(({ item: _item, ...line }) => ({ at: line.at, by: line.by, kind: line.kind, ...line.fields }));
+    assert.equal(foldLog(parseLog(lines.map((line) => JSON.stringify(line)).join(String.fromCharCode(10)))).merged?.sha, sha, after);
+  }
 });

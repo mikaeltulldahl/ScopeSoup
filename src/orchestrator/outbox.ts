@@ -169,7 +169,8 @@ function readBack(line: OwedLine, writer: string, work: WorkItem | null): boolea
 export function owedLines(outbox: Outbox, work: WorkItem, jobs: Readonly<Jobs>): OwedLine[] {
   const key = refKey(work.ref);
   const box = outbox[key];
-  return (box?.lines ?? []).filter((line) => !readBack(line, box!.writer, work) && !stale(line, work, box!.writer) && asked(line, jobs[key]));
+  const isFact = factOf(box?.lines ?? []);
+  return (box?.lines ?? []).filter((line) => !readBack(line, box!.writer, work) && (isFact(line) || !stale(line, work, box!.writer)) && asked(line, jobs[key]));
 }
 
 /**
@@ -285,6 +286,13 @@ export async function writeLine(ctx: Context, item: Ref, kind: string, fields: R
 }
 
 /**
+ * Of an Item's owed lines, those of what happened to its commits: a `fact`, and a revision an owed merge names, which the merge needs
+ * in the log before it (the fold counts a merge of the newest revision only).
+ */
+const factOf = (lines: readonly OwedLine[]) => (line: OwedLine): boolean =>
+  !!KINDS[line.kind]?.fact || (line.kind === "revision" && lines.some((each) => each.kind === "merged" && each.fields.sha === line.fields.sha));
+
+/**
  * A job's line in its Item's log: through the outbox where Scope Soup keeps the log (`writeLine`), else (an issue host's log comment)
  * written directly, a failure said and not stopping the step.
  */
@@ -313,10 +321,11 @@ export async function flushOutbox(ctx: Context): Promise<void> {
     }
     // A closed Item's lines go, but for what happened to its commits (`fact`): a merge stays true after the close it led to.
     if (!isOpenItem(work)) {
-      const facts = box.lines.filter((each) => KINDS[each.kind]?.fact);
+      const isFact = factOf(box.lines);
+      const facts = box.lines.filter(isFact);
       if (facts.length < box.lines.length) {
-        change(ctx, item, box.writer, (lines) => lines.filter((each) => KINDS[each.kind]?.fact), "orchestrator.line_dropped", `${item.id}'s owed lines are not written: it is closed${facts.length > 0 ? `; what happened to its commits still is (${facts.map((each) => each.kind).join(", ")})` : ""}.`, { lines: box.lines.filter((each) => !KINDS[each.kind]?.fact).map((each) => each.kind) });
-        box = { ...box, lines: box.lines.filter((each) => KINDS[each.kind]?.fact) };
+        change(ctx, item, box.writer, (lines) => lines.filter(factOf(lines)), "orchestrator.line_dropped", `${item.id}'s owed lines are not written: it is closed${facts.length > 0 ? `; what happened to its commits still is (${facts.map((each) => each.kind).join(", ")})` : ""}.`, { lines: box.lines.filter((each) => !isFact(each)).map((each) => each.kind) });
+        box = { ...box, lines: facts };
       }
       if (box.lines.length === 0) continue;
     }
@@ -329,6 +338,7 @@ export async function flushOutbox(ctx: Context): Promise<void> {
       box = { ...box, writer: actions.keepsLog.writer, lines: kept };
     }
     const { writer } = box;
+    const isFact = factOf(box.lines);
     for (const line of box.lines) {
       const now = store.get<WorkItem>(item);
       const data = { line: line.kind };
@@ -342,12 +352,12 @@ export async function flushOutbox(ctx: Context): Promise<void> {
         drop("orchestrator.line_dropped", `${item.id}'s owed ${line.kind} line is not written: no job here waits on the park that asked it any more.`);
         continue;
       }
-      const why = now ? stale(line, now, writer, ctx.at) : undefined;
+      const why = now && !isFact(line) ? stale(line, now, writer, ctx.at) : undefined;
       if (why) {
         drop("orchestrator.line_dropped", `${item.id}'s owed ${line.kind} line is not written: ${why}.`);
         continue;
       }
-      if (now && KINDS[line.kind]?.waits?.(line, now, writer, ctx.at, !!actions.claims && !!actions.claimant && !!ctx.jobs[refKey(item)])) break;
+      if (now && !isFact(line) && KINDS[line.kind]?.waits?.(line, now, writer, ctx.at, !!actions.claims && !!actions.claimant && !!ctx.jobs[refKey(item)])) break;
       try {
         const written = `${item.id}'s ${line.kind} line, owed since ${line.since}, is written to its log`;
         if (await send(ctx, item, writer, line)) drop("orchestrator.line_written", `${written}.`);
