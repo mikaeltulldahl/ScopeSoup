@@ -9,7 +9,7 @@ Title: {{itemTitle}}
 
 Verification: {{verification}}
 {{labels}}
-</item>{{recheck}}{{history}}
+</item>{{recheck}}{{history}}{{family}}
 
 {{allowedCommands}} {{media}}
 
