@@ -119,6 +119,7 @@ export function issueToWork(scope: JiraScope, issue: JiraIssue): { item: WorkIte
   if (subtasks.length > 0) item.children = subtasks.length;
   const priority = priorityOf(scope, fields.priority?.name);
   if (priority) item.priority = priority;
+  if (fields.issuetype?.name) item.issueType = fields.issuetype.name;
   if (fields.parent?.key) item.parent = workRef(scope, fields.parent.key);
   // An assignee is a person's hold. Agents' holds are an issue property, read by the conventions layer (a later slice).
   if (fields.assignee) item.holder = { actor: actorOf(fields.assignee) };
