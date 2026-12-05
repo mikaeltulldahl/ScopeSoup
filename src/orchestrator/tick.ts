@@ -35,7 +35,7 @@ import type { Store } from "../store/store.ts";
 import type { UsageCheckDecision } from "./usageCheck.ts";
 import type { Job, Jobs, PickTo, Recheck } from "./jobs.ts";
 import type { RetriageBudget } from "../core/retriage.ts";
-import { adoptStored, changedMeanwhile, dropUnreadable, loadJobs, NO_DECISIONS, takenText, WRITING_WAIT_MS, atStep, stepAt, sessionIdOf, parkedOf, mergeApproved, shouldRoundOf, writingOf, waitingOf, endSession, markMerged, awaitText, startSession, pickedFor, pickDone, endingOver, STEP_PICK, settledOf, rewritePosted, parkSet, asImplement, setKeeps, keepsOf, answeredInLog } from "./jobs.ts";
+import { adoptStored, changedMeanwhile, dropUnreadable, loadJobs, NO_DECISIONS, takenText, WRITING_WAIT_MS, LINKS_WRITING_MS, atStep, stepAt, sessionIdOf, parkedOf, mergeApproved, shouldRoundOf, writingOf, waitingOf, endSession, markMerged, awaitText, startSession, pickedFor, pickDone, endingOver, STEP_PICK, settledOf, rewritePosted, parkSet, asImplement, setKeeps, keepsOf, answeredInLog } from "./jobs.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 import { RemoteUnread } from "./worktree.ts";
 import { readOwedPushes } from "./owedPushes.ts";
@@ -724,7 +724,7 @@ export function finishText(config: ProjectConfig, job: Job): string {
 }
 
 /** The Items linked to the job's Item (the links people made or accepted, #368, and its blockers), each once with the first link that named it. */
-export function linkedWorks(store: Store, item: WorkItem, _job: Job): { type: LinkType; item: WorkItem }[] {
+export function linkedWorks(store: Store, item: WorkItem): { type: LinkType; item: WorkItem }[] {
   const found: { type: LinkType; item: WorkItem }[] = [];
   const add = (type: LinkType, work: WorkItem | null | undefined) => {
     if (work && refKey(work.ref) !== refKey(item.ref) && !found.some((each) => refKey(each.item.ref) === refKey(work.ref))) found.push({ type, item: work });
@@ -1021,6 +1021,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     const settled = phaseOf(job);
     // The rewrite's wait held no claim (#271): this machine claims the Item before it acts on the settle, or another machine goes on.
     if (settled.at === "triage" && settled.why === "settled" && settled.run.is === "waiting") {
+      // The board that took the answer still writes the links it accepted (#368): the tick goes on once it is done, or it stopped.
+      const links = settledOf(job)?.links;
+      if (links && "writing" in links && Date.parse(at) - Date.parse(links.writing) < LINKS_WRITING_MS) continue;
       if (!(await claimHere(job))) continue;
       await afterRewrite(ctx, job);
     }
@@ -1637,7 +1640,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         if (step === "implement") startedAs = { level: config.level, mayMerge: mayMerge(config, job) };
         session = await runner.start({
           role: step, subject: job.item, attempt: job.failures + 1, workspace: job.workspace, branch: job.branch,
-          vars: promptVars(config, entry.item, job, answers, repoLabels, step === "implement" ? linkedWorks(store, entry.item, job) : []), ...implementorMessage(job, decided),
+          vars: promptVars(config, entry.item, job, answers, repoLabels, step === "implement" ? linkedWorks(store, entry.item) : []), ...implementorMessage(job, decided),
           ...(chosen && chosen.model !== config.roles.implement.model ? { model: chosen.model } : {}),
           ...(Object.keys(units.env).length > 0 ? { env: units.env } : {}),
         });

@@ -22,7 +22,7 @@ import { readPacing } from "./pacing.ts";
 import type { MergeQueue } from "./mergeQueue.ts";
 import { createLoop } from "./loop.ts";
 import { workspaceKey } from "./paths.ts";
-import { WRAPPED_UP, keepsOf, answerQuestion, asImplement, asTriage, loadJobs, jobQuestions, releaseJob, resumesStep, saveJobs, settleRewrite, WRITING_WAIT_MS, stepAt, mergeApproved, owesHandOver, parkedOf, sessionIdOf, shouldRoundOf, writingOf, atStep, endSession, release, nextStep, toReview as pickReview, pick, pickedFor, askOf, rewriteOf, settledOf, rewritePosted, parkSet, pushFailing, answeredInLog } from "./jobs.ts";
+import { WRAPPED_UP, LINKS_WRITING_MS, noteLinksWritten, keepsOf, answerQuestion, asImplement, asTriage, loadJobs, jobQuestions, releaseJob, resumesStep, saveJobs, settleRewrite, WRITING_WAIT_MS, stepAt, mergeApproved, owesHandOver, parkedOf, sessionIdOf, shouldRoundOf, writingOf, atStep, endSession, release, nextStep, toReview as pickReview, pick, pickedFor, askOf, rewriteOf, settledOf, rewritePosted, parkSet, pushFailing, answeredInLog } from "./jobs.ts";
 import { restructuringOf } from "./restructure.ts";
 import { readProposedRewrites } from "./aboutOthers.ts";
 import { loadOutbox, withOutbox } from "./outbox.ts";
@@ -4541,8 +4541,17 @@ function answerRewrite(w: World, id: string, answers: string[], action: "accept"
   const at = new Date(w.clock.ms).toISOString();
   return w.store.tx(() => {
     rewriteOf(job)!.questions.forEach((question, index) => addAnswer(w.store, { subject: ref(id), answer: answers[index]!, by: "Ada", at, question: question.question }));
-    return settleRewrite(w.store, ref(id), answers, action, "Ada", at, parkedOf(job)!.at);
+    return boardWroteLinks(w, ref(id), settleRewrite(w.store, ref(id), answers, action, "Ada", at, parkedOf(job)!.at));
   });
+}
+
+/** As the board that took the answer, once it wrote the links a person accepted (#368): all of them, in this world. */
+function boardWroteLinks<T>(w: World, subject: Ref, outcome: T): T {
+  const jobs = loadJobs(w.store);
+  const job = jobs[refKey(subject)];
+  const round = rewriteOf(job)?.round;
+  if (job && round !== undefined && noteLinksWritten(job, round, settledOf(job)?.accepted ?? [])) saveJobs(w.store, jobs);
+  return outcome;
 }
 
 test("a rewrite a person settles while the tick settles another Item goes on from the settle at the next tick: no triage starts on it (B3)", async () => {
@@ -4857,6 +4866,36 @@ test("a triage's links are only proposed: the Item parks for a person and nothin
   w.store.put(item("2", { state: "done" }), "sync", new Date(w.clock.ms).toISOString());
   await tick(deps);
   assert.deepEqual(roles(w), ["triage", "triage"]);
+});
+
+test("an accepted blocker the board could not write parks the Item for a person with why; a board that stopped while writing parks it once the wait is over (#368)", async () => {
+  for (const stopped of [false, true]) {
+    const w = world(config(), [item("1"), item("2", { title: "Harbour list", holder: { actor: { id: "p", name: "Pat" } } })]);
+    w.store.addUsageSample(usage(0.1, 0.1));
+    await w.run();
+    const deps = w.depsFor();
+    w.runner.end("1", "succeeded", { ...TRIAGE, questions: [], links: [{ type: "blockedBy", item: "2", reason: "Needs the harbour list." }] });
+    await tick(deps);
+    const job = w.job("1")!;
+    const at = new Date(w.clock.ms).toISOString();
+    assert.deepEqual(w.store.tx(() => settleRewrite(w.store, ref("1"), ["Accept"], "accept", "Ada", at, parkedOf(job)!.at)), { settled: "accepted" });
+    answerInLog(w, "1", "Accept");
+    if (!stopped) {
+      const jobs = loadJobs(w.store);
+      assert.equal(noteLinksWritten(jobs[refKey(ref("1"))]!, 1, [], '"1 blocked by 2" was not written: 2 already waits on 1.'), true);
+      saveJobs(w.store, jobs);
+    } else {
+      // The board is still writing: the tick waits for it, then gives up and asks a person.
+      await tick(deps);
+      assert.equal(parkedOf(w.job("1")), undefined);
+      assert.ok(settledOf(w.job("1"))?.links);
+      w.clock.ms += LINKS_WRITING_MS;
+    }
+    await tick(deps);
+    assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+    assert.match(parkedOf(w.job("1"))?.reason ?? "", stopped ? /stopped before it wrote them/ : /not all are written: "1 blocked by 2" was not written: 2 already waits on 1\./);
+    assert.equal(w.reasons("orchestrator.blocked").length, 0);
+  }
 });
 
 test("a triage with no link proposal goes on at once; one whose links the Items have already proposes nothing, and after a person removed the link it is a new proposal (#368)", async () => {
@@ -5276,7 +5315,7 @@ function answerRewriteOf(w: World, subject: Ref, answers: string[], textHash?: s
   const at = new Date(w.clock.ms).toISOString();
   return w.store.tx(() => {
     rewriteOf(job)!.questions.forEach((question, index) => addAnswer(w.store, { subject, answer: answers[index]!, by: "Ada", at, question: question.question, ...(textHash ? { textHash } : {}) }));
-    return settleRewrite(w.store, subject, answers, "accept", "Ada", at, parkedOf(job)!.at);
+    return boardWroteLinks(w, subject, settleRewrite(w.store, subject, answers, "accept", "Ada", at, parkedOf(job)!.at));
   });
 }
 
@@ -5311,7 +5350,7 @@ test("on GitHub the answer closes the Item as a duplicate, with the target's dat
   assert.equal(fake.calls.some((call) => call.startsWith("PATCH")), false);
   const job = loadJobs(w.store)[ghKey("1")]!;
   const at = new Date(w.clock.ms).toISOString();
-  assert.deepEqual(w.store.tx(() => settleRewrite(w.store, ghRef("1"), ["Close 1 as a duplicate of 2"], "accept", "Ada", at, parkedOf(job)!.at)), { settled: "accepted" });
+  assert.deepEqual(w.store.tx(() => boardWroteLinks(w, ghRef("1"), settleRewrite(w.store, ghRef("1"), ["Close 1 as a duplicate of 2"], "accept", "Ada", at, parkedOf(job)!.at))), { settled: "accepted" });
   await tick(deps);
   assert.deepEqual(fake.sent.find((each) => each.call === `PATCH ${DEPS}/1`)?.body, { state: "closed", state_reason: "duplicate", duplicate_issue_id: 9002 });
   assert.match(w.reasons("orchestrator.item_closed")[0] ?? "", /^1 was closed on its host as a duplicate of 2/);

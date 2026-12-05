@@ -2003,8 +2003,17 @@ export async function afterRewrite(ctx: Context, job: Job): Promise<void> {
     ctx.commit("orchestrator.duplicate_close_skipped", `A person answered "${stop!.answer}", but ${partner.ref.id} is closed already${partner.duplicateOf ? ` as a duplicate of ${partner.duplicateOf.id}` : ""}: ${job.item.id} is not closed, and its work goes on.`, refKey(job.item), { duplicateOf: refKey(partner.ref) });
     stop = undefined;
   }
-  // A blocker a person accepted (written by the board that took the answer, #368): the Item waits in Blocked.
-  const blockers = (settled?.accepted ?? []).filter((link) => link.type === "blockedBy").map((link) => ctx.deps.store.get<WorkItem>(link.item)).filter((other): other is WorkItem => !!other && !finishedItem(ctx, other));
+  // Links a person accepted that were not written (#368): the Item waits for a person, with why, instead of going on as if they were.
+  const links = settled?.links;
+  if (links) {
+    const why = "refused" in links ? links.refused : `the board that took the answer stopped before it wrote them (since ${links.writing}).`;
+    return park(ctx, job, "escalated", `A person accepted the triage's links for ${job.item.id}, but not all are written: ${why} Add them on the Item's page, or answer here to go on without them.`, "escalation");
+  }
+  // A blocker a person accepted, written by the board that took the answer and read back: the Item waits in Blocked.
+  const own = ctx.deps.store.get<WorkItem>(job.item)?.blockedBy ?? [];
+  const blockers = (settled?.accepted ?? [])
+    .filter((link) => link.type === "blockedBy" && own.some((each) => refKey(each) === refKey(link.item)))
+    .map((link) => ctx.deps.store.get<WorkItem>(link.item)).filter((other): other is WorkItem => !!other && !finishedItem(ctx, other));
   if (!stop && blockers.length > 0) {
     const names = blockers.map((each) => each.ref.id).join(", ");
     return waitBlocked(ctx, job, blockers.map((each) => each.ref), `A person accepted the triage's proposal: ${job.item.id} is blocked by ${names}. It waits in Blocked, and its triage runs again once ${blockers.length > 1 ? "they are" : "it is"} done.`);

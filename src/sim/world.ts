@@ -448,7 +448,12 @@ export class SimWorld {
         const others = this.items().filter((each) => each.ref.id !== action.item).map((each) => each.ref.id);
         if (action.v % 16 === 7 && others.length > 0) {
           const type = r.pick(["blockedBy", "blocks", "related", "conflictsWith", "duplicateOf"] as const)!;
-          const body = { ref: this.key(action.item), [r.chance(0.3) ? "remove" : "add"]: { type, item: r.pick(others)! } };
+          // An add, a remove, or an edit: a remove and an add in one request, to another Item or (Save with no change) the same one.
+          const kind = r.pick(["add", "add", "remove", "edit"] as const)!;
+          const first = r.pick(others)!;
+          const body = kind === "edit"
+            ? { ref: this.key(action.item), remove: { type, item: first }, add: { type: r.chance(0.5) ? type : r.pick(["blockedBy", "blocks", "related", "conflictsWith", "duplicateOf"] as const)!, item: r.chance(0.4) ? first : r.pick(others)! } }
+            : { ref: this.key(action.item), [kind]: { type, item: first } };
           const got = await this.request("POST", "/api/item/link", body, action.item);
           this.count(got.status === 200 ? "link-changed" : "link-refused");
           return;

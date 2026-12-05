@@ -5,12 +5,12 @@
 import { createHash } from "node:crypto";
 import type { ProjectConfig } from "../config/types.ts";
 import { aiLabelOf } from "../config/types.ts";
-import type { Assumption, AssumptionSettled, DecisionOption, LabelChange, Ref, WorkItem } from "../model/types.ts";
+import type { Assumption, AssumptionSettled, DecisionOption, KeptLinkType, LabelChange, Ref, WorkItem } from "../model/types.ts";
 import type { AssumptionOutcome, AssumptionPick } from "./assumptions.ts";
 import { overturnedBy, overturnItem, splitAssumptionId } from "./assumptions.ts";
 import { overturnsFor, takesOverturn } from "./overturns.ts";
 import { holdStands } from "../model/people.ts";
-import { refKey } from "../model/types.ts";
+import { KEPT_LINK_TYPES, linksInLog, refKey } from "../model/types.ts";
 import type { AnswerWrite, AssumptionWrite, RewriteWrite, Host, QuestionWrite, WorkPatch } from "../ports/host.ts";
 import { AlreadyAnswered } from "../ports/host.ts";
 import type { Store } from "../store/store.ts";
@@ -39,9 +39,17 @@ const inertAnswer = (answer: AnswerWrite): AnswerWrite => ({
 
 /**
  * The lines Scope Soup writes to an item's log comment on GitHub. Questions, answers, claims and merges have comments of their
- * own. `duplicate` names the issue a duplicate was closed for, which GitHub does not say.
+ * own. `duplicate` names the issue a duplicate was closed for, which GitHub does not say; `links` the links it has no link for (#368).
  */
-const HOST_LOG_KINDS = new Set(["session", "revision", "review", "check", "edited", "duplicate"]);
+const HOST_LOG_KINDS = new Set(["session", "revision", "review", "check", "edited", "duplicate", "links"]);
+
+/**
+ * The link types a host with Scope Soup's log keeps there (#368): those it has no link for (`keepsLinks` names the ones it has). None
+ * on a host without that log.
+ */
+export function loggedLinkTypes(write: { keepsLinks?: readonly KeptLinkType[]; logLine?: unknown } | undefined): KeptLinkType[] {
+  return write?.logLine ? KEPT_LINK_TYPES.filter((type) => !(write.keepsLinks ?? []).includes(type)) : [];
+}
 
 /** Every string in a log line's fields made inert, however deep. */
 function inertFields(value: unknown): unknown {
@@ -266,10 +274,26 @@ export function createHostActions(deps: HostActionsDeps): Actions {
           const inert: WorkPatch = { ...patch };
           if (patch.body !== undefined) inert.body = inertText(patch.body);
           if (patch.verification) inert.verification = inertText(patch.verification);
-          const was = wasSha(item);
-          await write.editWork!(item, inert);
-          const changed = Object.keys(patch).filter((field) => patch[field as keyof WorkPatch] !== undefined).map((field) => FIELD_WORDS[field] ?? field);
-          await logOnHost(item, "edited", { changed, via: "board", ...(patch.body !== undefined ? { wasSha: was } : {}) });
+          // Links of a type the host has no link for go in Scope Soup's log on the host, the full list of each (#368); a duplicateOf given
+          // with the close is the host's close as a duplicate.
+          const logged = loggedLinkTypes(write).filter((type) => patch[type] !== undefined && !(type === "duplicateOf" && patch.state === "abandoned"));
+          for (const type of logged) delete inert[type];
+          if (Object.values(inert).some((value) => value !== undefined)) {
+            const was = wasSha(item);
+            await write.editWork!(item, inert);
+            const changed = Object.keys(inert).filter((field) => inert[field as keyof WorkPatch] !== undefined).map((field) => FIELD_WORDS[field] ?? field);
+            await logOnHost(item, "edited", { changed, via: "board", ...(patch.body !== undefined ? { wasSha: was } : {}) });
+          }
+          if (logged.length > 0) {
+            const now = linksInLog(item, deps.store.get<WorkItem>(item)?.hostRecord?.log ?? []);
+            const ids = (type: KeptLinkType): string[] => {
+              if (!logged.includes(type)) return now.filter((link) => link.type === type).map((link) => link.item.id);
+              const given = type === "duplicateOf" ? (patch.duplicateOf ? [patch.duplicateOf] : []) : (patch[type] ?? []);
+              return given.map((ref) => ref.id);
+            };
+            await write.logLine!(item, { kind: "links", fields: Object.fromEntries(loggedLinkTypes(write).map((type) => [type, ids(type)])) });
+            await reread(item);
+          }
           return true;
         },
       }

@@ -4,7 +4,7 @@
 import { branchAsked } from "../../model/branchQuestion.ts";
 import { asLabelChange, changeText, isEmptyChange } from "../../model/labels.ts";
 import type { Actor, Assumption, AssumptionSettled, DecisionOption, HostRewrite, LabelChange, HostRecord, LogRecord, OpenQuestion, OriginalFate, PartGoes, RecordedAnswer, ProposedPart, Ref, WorkItem } from "../../model/types.ts";
-import { asOptions, asRestructuringRecord, optionText } from "../../model/types.ts";
+import { asOptions, asRestructuringRecord, KEPT_LINK_TYPES, linksInLog, optionText } from "../../model/types.ts";
 import type { WorkPort } from "../../ports/host.ts";
 import { COMMENT_LIMIT, WorkGone } from "../../ports/host.ts";
 import type { Client } from "./client.ts";
@@ -473,8 +473,23 @@ function lineInWords(line: LogLine): string {
     said = `edited ${changed || "the item"}${words(f.via) ? ` via ${words(f.via)}` : ""}.`;
   } else if (line.kind === "duplicate") {
     said = `closed as a duplicate of #${words(f.of)}.`;
+  } else if (line.kind === "links") {
+    const named = KEPT_LINK_TYPES.flatMap((type) => (Array.isArray(f[type]) ? [`${LINKS_LINE_WORDS[type]} ${(f[type] as unknown[]).map((id) => `#${words(id)}`).join(", ") || "none"}`] : []));
+    said = `links: ${named.join("; ") || "none"}.`;
   } else said = `${words(line.kind)}.`;
   return `- ${line.at.slice(0, 16).replace("T", " ")} UTC: ${said}`;
+}
+
+const LINKS_LINE_WORDS: Record<string, string> = { related: "related to", conflictsWith: "conflicts with", duplicateOf: "duplicate of" };
+
+/**
+ * `lines` without their `cut` oldest, apart from the newest `links` line: it holds the links the host has no link for (#368), which
+ * nothing else keeps, so it is never dropped.
+ */
+export function dropOldest<T extends { kind: string }>(lines: readonly T[], cut: number): T[] {
+  const pinned = lines.findLastIndex((line) => line.kind === "links");
+  let left = cut;
+  return lines.filter((_line, index) => index === pinned || left-- <= 0);
 }
 
 /**
@@ -501,7 +516,7 @@ export function logBody(lines: readonly LogLine[], dropped: number, keep: LogKee
   while (body.length > COMMENT_LIMIT && kept.length > 1) {
     // About as many lines as the excess needs, at least one; then built again.
     const cut = Math.min(kept.length - 1, Math.max(1, Math.floor(((body.length - COMMENT_LIMIT) / body.length) * kept.length)));
-    kept = kept.slice(cut);
+    kept = dropOldest(kept, cut);
     gone += cut;
     body = build();
   }
@@ -666,6 +681,9 @@ export function applyThread(item: WorkItem, thread: Thread, bodyKnown: (sha: str
   // GitHub does not say which issue a duplicate duplicates; Scope Soup's log comment does.
   const duplicate = item.hostState === "closed:duplicate" ? thread.log?.lines.filter((line) => line.kind === "duplicate" && str(line.fields.of)).pop() : undefined;
   if (duplicate) item.duplicateOf = { host: item.ref.host, kind: "work", id: str(duplicate.fields.of) };
+  // The links the host has no link for, in Scope Soup's log (#368), next to those it keeps.
+  const logged = linksInLog(item.ref, thread.log?.lines ?? []);
+  if (logged.length > 0) item.links = [...(item.links ?? []).filter((link) => !logged.some((each) => each.type === link.type)), ...logged];
   return item;
 }
 

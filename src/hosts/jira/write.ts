@@ -11,7 +11,7 @@ import type { Priority, Ref } from "../../model/types.ts";
 import type { AnswerWrite, WriteOutcome, WritePort } from "../../ports/host.ts";
 import { AlreadyAnswered, BodyChanged, TooLarge, WriteLater } from "../../ports/host.ts";
 import type { AssumptionEntry, LogKeep, LogLine } from "../github/conventions.ts";
-import { answersBody, assumptionBody, clipLogFields, rewriteBody, mergedBody, nextQuestionNumber, questionBody, questionNumber, readVerdicts, waitsForAnswer, withdrawnBody } from "../github/conventions.ts";
+import { answersBody, assumptionBody, clipLogFields, dropOldest, rewriteBody, mergedBody, nextQuestionNumber, questionBody, questionNumber, readVerdicts, waitsForAnswer, withdrawnBody } from "../github/conventions.ts";
 import { spliceBody } from "../github/map.ts";
 import type { JiraClient } from "./client.ts";
 import { JiraError, transient } from "./client.ts";
@@ -197,7 +197,7 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
     let value = build();
     while (propertySize(value) > PROPERTY_LIMIT - 256 && kept.length > 1) {
       const cut = Math.max(1, Math.floor(kept.length / 10));
-      kept = kept.slice(cut);
+      kept = dropOldest(kept, cut);
       dropped += cut;
       value = build();
     }

@@ -13,7 +13,7 @@ import type { Store } from "../store/store.ts";
 import { openStore } from "../store/store.ts";
 import { createSync } from "../sync/index.ts";
 import type { Decision, Job } from "../orchestrator/jobs.ts";
-import { loadJobs, saveJobs } from "../orchestrator/jobs.ts";
+import { loadJobs, saveJobs, settledOf } from "../orchestrator/jobs.ts";
 import { readLinks } from "../store/links.ts";
 import type { ScopeSoupServer } from "./server.ts";
 import { createServer } from "./server.ts";
@@ -157,4 +157,92 @@ test("a triage's proposal shows only on its own Item; accepted, the link is writ
   assert.deepEqual(await linksOn(a), [`blockedBy ${idOf(b)} by triage, accepted by Ada`]);
   assert.deepEqual(await linksOn(b), [`blocks ${idOf(a)} by triage, accepted by Ada`]);
   assert.equal((await page(a)).links[0]?.reason, "Needs the harbour first.");
+});
+
+/** Parks a triage's rewrite on `subject` with link proposals `links` (each answered Accept or Reject); the moment it parked. */
+function parkLinks(subject: string, links: { type: Decision["link"] extends infer L ? L extends { type: infer T } ? T : never : never; item: string }[]): string {
+  const at = clock();
+  const refOf = (key: string) => ({ host: "metaBranch", kind: "work" as const, id: idOf(key) });
+  const questions: Decision[] = links.map((link) => ({
+    question: `Triage proposes a link: ${idOf(subject)} ${link.type} ${idOf(link.item)}.`,
+    options: [{ label: "Accept", description: "The link is kept." }, { label: "Reject", description: "No link." }],
+    recommendation: "Accept", link: { type: link.type, item: refOf(link.item) },
+  }));
+  const job: Job = {
+    item: refOf(subject), workspace: "w", branch: `scopesoup/${idOf(subject)}`, failures: 0, fixRounds: 0, startedAt: at,
+    triage: { ready: true, size: "small", paths: [], hidesDecision: false, decision: questions[0]!, decisions: questions, rewrite: "New text." },
+    at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage, round 1.", at }, ask: { is: "rewrite", rewrite: { original: "Old text.", text: "New text.", questions, round: 1 } } },
+  };
+  store.tx(() => saveJobs(store, { ...loadJobs(store), [subject]: job }));
+  return at;
+}
+
+test("a change to another Item replaces the link, of every type; a remove and add of the same link keep it as it was", async () => {
+  const a = await make("Chart legend");
+  const b = await make("Chart colours");
+  const c = await make("Chart fonts");
+  for (const type of ["related", "conflictsWith", "duplicateOf", "blockedBy"] as const) {
+    assert.equal((await post("/api/item/link", { ref: a, add: { type, item: idOf(b) } })).status, 200);
+    const changed = await post("/api/item/link", { ref: a, remove: { type, item: idOf(b) }, add: { type, item: idOf(c) } });
+    assert.equal(changed.status, 200, JSON.stringify(changed.body));
+    assert.match(header(a), new RegExp(`^${type}: ${idOf(c)}$`, "m"));
+    const records = readLinks(store).filter((link) => link.from === a && link.type === type).map((link) => link.to);
+    assert.deepEqual(records, [c], type);
+  }
+  // Saved with no change: the links stay, and so does who made them and when.
+  const before = readLinks(store).filter((link) => link.from === a);
+  for (const type of ["related", "blockedBy"] as const) {
+    const same = await post("/api/item/link", { ref: a, remove: { type, item: idOf(c) }, add: { type, item: idOf(c) } });
+    assert.equal(same.status, 200, JSON.stringify(same.body));
+    assert.match(header(a), new RegExp(`^${type}: ${idOf(c)}$`, "m"));
+  }
+  assert.deepEqual(readLinks(store).filter((link) => link.from === a), before);
+});
+
+test("Related and Conflicts with added from the other Item too are kept once, and one remove takes them away", async () => {
+  const a = await make("Depth units");
+  const b = await make("Depth chart");
+  for (const type of ["related", "conflictsWith"] as const) {
+    assert.equal((await post("/api/item/link", { ref: a, add: { type, item: idOf(b) } })).status, 200);
+    assert.equal((await post("/api/item/link", { ref: b, add: { type, item: idOf(a) } })).status, 200);
+    assert.doesNotMatch(header(b), new RegExp(`^${type}:`, "m"));
+    assert.equal((await post("/api/item/link", { ref: b, remove: { type, item: idOf(a) } })).status, 200);
+    assert.doesNotMatch(header(a), new RegExp(`^${type}:`, "m"));
+    assert.deepEqual(await linksOn(a), []);
+    assert.deepEqual(await linksOn(b), []);
+  }
+});
+
+test("proposals on the same field accepted together are all written; a blocker and its Blocks both ways: one is refused, an event says why, and the Item waits for a person", async () => {
+  const a = await make("Sounding import", { body: "Old text." });
+  const b = await make("Sounding format");
+  const c = await make("Sounding units");
+  const two = await post("/api/rewrite", { ref: a, parkedAt: parkLinks(a, [{ type: "blockedBy", item: b }, { type: "blockedBy", item: c }]), answers: ["Accept", "Accept"], action: "accept" });
+  assert.equal(two.status, 200, JSON.stringify(two.body));
+  assert.match(header(a), new RegExp(`^blockedBy: ${idOf(b)}, ${idOf(c)}$`, "m"));
+  assert.equal(settledOf(loadJobs(store)[a])?.links, undefined);
+  assert.deepEqual(settledOf(loadJobs(store)[a])?.accepted?.map((link) => link.item.id), [idOf(b), idOf(c)]);
+
+  const d = await make("Sounding export", { body: "Old text." });
+  const e = await make("Sounding schema");
+  const ring = await post("/api/rewrite", { ref: d, parkedAt: parkLinks(d, [{ type: "blockedBy", item: e }, { type: "blocks", item: e }]), answers: ["Accept", "Accept"], action: "accept" });
+  assert.equal(ring.status, 200, JSON.stringify(ring.body));
+  assert.match(header(d), new RegExp(`^blockedBy: ${idOf(e)}$`, "m"));
+  assert.doesNotMatch(header(e), /^blockedBy:/m);
+  const settled = settledOf(loadJobs(store)[d]);
+  assert.deepEqual(settled?.accepted?.map((link) => `${link.type} ${link.item.id}`), [`blockedBy ${idOf(e)}`]);
+  assert.match(settled?.links && "refused" in settled.links ? settled.links.refused : "", /would make the two wait on each other/);
+  const refused = store.eventsOfKinds(["orchestrator.link_refused"], 100).filter((event) => event.subject === d);
+  assert.equal(refused.length, 1);
+  assert.match(String((refused[0]?.data as { reason?: string } | undefined)?.reason), new RegExp(`${idOf(d)} blocks ${idOf(e)}, but it is not written`));
+});
+
+test("a Save that names the parent the Item has goes through, even when this machine's store does not have the parent", async () => {
+  const parent = await make("Tide screens");
+  const child = await make("Tide graph", { parent: idOf(parent) });
+  store.remove({ host: "metaBranch", kind: "work", id: idOf(parent) }, "test", clock());
+  const saved = await post("/api/item/edit", { ref: child, title: "Tide graph, hourly", parent: idOf(parent) });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.match(header(child), /^title: Tide graph, hourly$/m);
+  assert.match(header(child), new RegExp(`^parent: ${idOf(parent)}$`, "m"));
 });

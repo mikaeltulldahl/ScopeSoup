@@ -178,8 +178,11 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   // The paths an Item's work is known by: what its triage named (#187 compares these; what the branch changes is not looked at).
   const pathsOf = (job: Job): string[] => [...new Set(job.triage?.paths ?? [])];
   // A change the merge queue pushed is on main before the tick reads the queue's notice: until then it is busy, as the tick sees it.
-  // The Items a person linked an Item to with `conflictsWith` (#368), as its header has them.
-  const conflictsOf = (key: string): string[] => (items.find((item) => refKey(item.ref) === key)?.links ?? []).filter((l) => l.type === "conflictsWith").map((l) => l.item.id);
+  // The Items a person linked an Item to with `conflictsWith` (#368), from either side: its header, and the headers that name it.
+  const conflictsOf = (key: string): string[] => [...new Set(items.flatMap((item) => (item.links ?? []).filter((l) => l.type === "conflictsWith").flatMap((l) => {
+    if (refKey(item.ref) === key) return [l.item.id];
+    return refKey(l.item) === key ? [item.ref.id] : [];
+  })))];
   const busy = Object.values(jobs).filter((job) => isBusy(job, parkedOf(job)?.as !== "queued" && onMain(job.head)) && open.has(refKey(job.item))).map((job) => ({ key: refKey(job.item), paths: pathsOf(job), conflicts: conflictsOf(refKey(job.item)) }));
   // Items another machine's agent holds (#296), as their logs tell: the paths of the newest finished triage line, and their links. Until an implement or review session that succeeded, a revision or a review follows that line, one counts only for an Item triaged after it.
   // A separate transliteration of the product's rule (`namedInLog`, `holdsBack`), not an independent one: H1 guards against a wait for each other.

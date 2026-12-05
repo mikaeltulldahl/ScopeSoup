@@ -1,5 +1,6 @@
 // A Jira Item's links on its page (#368): Related and Duplicate of are issue links on Jira ("Relates", "Duplicate"), added, removed and
-// read back through `POST /api/item/link`; Conflicts with stays in Scope Soup's record. The real adapter on the fake Jira; synthetic data.
+// read back through `POST /api/item/link`; Conflicts with, which Jira has no link for, goes in Scope Soup's log on the issue, where every
+// machine reads it. The real adapter on the fake Jira; synthetic data.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -7,7 +8,9 @@ import { validateConfig } from "../config/validate.ts";
 import type { ItemPage } from "../core/views.ts";
 import { writable } from "../hosts/jira/testHost.ts";
 import type { Writable } from "../hosts/jira/testHost.ts";
-import { createHostActions } from "../orchestrator/hostActions.ts";
+import { conflictsOf } from "../core/links.ts";
+import type { WorkItem } from "../model/types.ts";
+import { createHostActions, loggedLinkTypes } from "../orchestrator/hostActions.ts";
 import { openStore } from "../store/store.ts";
 import type { Store } from "../store/store.ts";
 import { createSync } from "../sync/index.ts";
@@ -29,7 +32,7 @@ async function board(deployment: "cloud" | "datacenter"): Promise<Board> {
   const result = validateConfig({ project: "demo", machineName: "laptop-a", repoPath: "/srv/clone" }, "/srv/scopesoup");
   if (!result.ok) assert.fail(result.errors.join("\n"));
   const actions = createHostActions({ host: w.host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => result.config, store });
-  const server = createServer({ store, port: 0, now: () => new Date(w.clock.ms), hostEdit: { host: "jira", edit: actions.editItem!, links: w.write.keepsLinks! }, syncNow: () => sync.refreshNow() });
+  const server = createServer({ store, port: 0, now: () => new Date(w.clock.ms), hostEdit: { host: "jira", edit: actions.editItem!, links: w.write.keepsLinks!, logsLinks: loggedLinkTypes(w.write) }, syncNow: () => sync.refreshNow() });
   return { w, store, server, base: (await server.start()).url };
 }
 
@@ -49,7 +52,7 @@ for (const deployment of ["cloud", "datacenter"] as const) {
     test("Related is a Relates link: added, read from both issues, removed from either; the re-read must show it", async () => {
       const b = await board(deployment);
       try {
-        assert.deepEqual((await page(b, "DEMO-3")).canLink?.keeps, ["blockedBy", "blocks", "related", "duplicateOf"]);
+        assert.deepEqual((await page(b, "DEMO-3")).canLink?.keeps, ["blockedBy", "blocks", "related", "duplicateOf", "conflictsWith"]);
         // DEMO-1 and DEMO-2 are related already on Jira.
         assert.deepEqual(await links(b, "DEMO-1"), ["related DEMO-2 host"]);
         const added = await post(b, { ref: "jira:work:DEMO-3", add: { type: "related", item: "DEMO-5" } });
@@ -67,7 +70,7 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       }
     });
 
-    test("Duplicate of is a Duplicate link on an open issue, added and removed; Conflicts with stays in Scope Soup's record", async () => {
+    test("Duplicate of is a Duplicate link on an open issue, added and removed; Conflicts with is in Scope Soup's log, read on another machine too", async () => {
       const b = await board(deployment);
       try {
         const added = await post(b, { ref: "jira:work:DEMO-5", add: { type: "duplicateOf", item: "DEMO-3" } });
@@ -82,8 +85,21 @@ for (const deployment of ["cloud", "datacenter"] as const) {
         assert.deepEqual(await links(b, "DEMO-5"), []);
 
         assert.equal((await post(b, { ref: "jira:work:DEMO-5", add: { type: "conflictsWith", item: "DEMO-3" } })).status, 200);
-        assert.deepEqual(await links(b, "DEMO-5"), ["conflictsWith DEMO-3 scopesoup"]);
+        assert.deepEqual(await links(b, "DEMO-5"), ["conflictsWith DEMO-3 log"]);
+        assert.deepEqual(await links(b, "DEMO-3"), ["conflictsWith DEMO-5 log"]);
         assert.equal((b.w.fake.issues.get("DEMO-5")?.fields.issuelinks ?? []).length, 0);
+        // Another machine, with a store of its own, reads it from the issue: its first implement step waits the same (decision 115).
+        const other = openStore(":memory:");
+        try {
+          await createSync({ store: other, hosts: [b.w.host], intervalMs: 60_000, now: () => new Date(b.w.clock.ms), setTimer: () => () => {} }).refreshNow();
+          const works = other.list<WorkItem>("work");
+          const of = (id: string): string[] => conflictsOf(works.find((work) => work.ref.id === id)!, works, []).map((ref) => ref.id);
+          assert.deepEqual([of("DEMO-5"), of("DEMO-3")], [["DEMO-3"], ["DEMO-5"]]);
+        } finally {
+          other.close();
+        }
+        assert.equal((await post(b, { ref: "jira:work:DEMO-3", remove: { type: "conflictsWith", item: "DEMO-5" } })).status, 200);
+        assert.deepEqual(await links(b, "DEMO-5"), []);
       } finally {
         await b.server.stop();
         b.store.close();

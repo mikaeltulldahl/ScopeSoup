@@ -533,10 +533,24 @@ export interface StoredLink {
 export type KeptLinkType = "related" | "conflictsWith" | "duplicateOf";
 export const KEPT_LINK_TYPES: readonly KeptLinkType[] = ["related", "conflictsWith", "duplicateOf"];
 
-/** One such link from an Item to another. */
+/** One such link from an Item to another. `inLog`: kept in Scope Soup's log on the host (a type the host has no link for, #368). */
 export interface KeptLink {
   type: KeptLinkType;
   item: Ref;
+  inLog?: true;
+}
+
+/**
+ * The links of the types the host has no link for, as the Item's newest `links` line in Scope Soup's log names them (#368): each type
+ * the line names is the full list of that type. Ids on the Item's own host.
+ */
+export function linksInLog(item: Ref, log: readonly LogRecord[]): KeptLink[] {
+  const line = log.findLast((each) => each.kind === "links");
+  if (!line) return [];
+  return KEPT_LINK_TYPES.flatMap((type) => {
+    const ids = line.fields[type];
+    return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string" && id !== "" && id !== item.id).map((id) => ({ type, item: { host: item.host, kind: "work" as const, id }, inLog: true as const })) : [];
+  });
 }
 
 /** One typed link from a triage: the other Item's id as the session wrote it, and why. Text from an agent: data. */

@@ -13,12 +13,15 @@ export const LINK_WORDS: Record<LinkType, string> = { blockedBy: "blocked by", b
 /** How a link reads from one Item: `blocks` is the other side of `blockedBy`, `duplicatedBy` of `duplicateOf`. */
 export type LinkSide = "blockedBy" | "blocks" | "related" | "duplicateOf" | "duplicatedBy" | "conflictsWith";
 
+/** Where a link is kept (`LinkOf.kept`). */
+export type LinkKept = "host" | "log" | "scopesoup";
+
 /** One link of an Item as its page shows it. */
 export interface LinkOf {
   side: LinkSide;
   other: Ref;
-  /** Where the link is kept: on the host, or only in Scope Soup's record (this machine's). */
-  kept: "host" | "scopesoup";
+  /** Where the link is kept: on the host, in Scope Soup's log on the host (a type the host has no link for), or only in Scope Soup's record (this machine's). */
+  kept: LinkKept;
   by?: string;
   reason?: string;
   at?: string;
@@ -43,12 +46,12 @@ export function keptAs(subject: Ref, type: LinkType, other: Ref): { from: Ref; t
 }
 
 /** The links an Item keeps itself on its host: its blockers, its `links`, and a close as a duplicate. */
-function ownLinks(work: WorkItem): { type: KeptLinkType | "blockedBy"; to: Ref }[] {
-  const links: { type: KeptLinkType | "blockedBy"; to: Ref }[] = [
-    ...work.blockedBy.map((to) => ({ type: "blockedBy" as const, to })),
-    ...(work.links ?? []).map((link) => ({ type: link.type, to: link.item })),
+function ownLinks(work: WorkItem): { type: KeptLinkType | "blockedBy"; to: Ref; kept: LinkKept }[] {
+  const links: { type: KeptLinkType | "blockedBy"; to: Ref; kept: LinkKept }[] = [
+    ...work.blockedBy.map((to) => ({ type: "blockedBy" as const, to, kept: "host" as const })),
+    ...(work.links ?? []).map((link) => ({ type: link.type, to: link.item, kept: link.inLog ? ("log" as const) : ("host" as const) })),
   ];
-  if (work.duplicateOf && !links.some((link) => link.type === "duplicateOf" && refKey(link.to) === refKey(work.duplicateOf!))) links.push({ type: "duplicateOf", to: work.duplicateOf });
+  if (work.duplicateOf && !links.some((link) => link.type === "duplicateOf" && refKey(link.to) === refKey(work.duplicateOf!))) links.push({ type: "duplicateOf", to: work.duplicateOf, kept: "host" });
   return links;
 }
 
@@ -57,17 +60,17 @@ export function linksOf(item: WorkItem, works: readonly WorkItem[], stored: read
   const key = refKey(item.ref);
   const found = new Map<string, LinkOf>();
   const said = (from: string, type: string, to: string): StoredLink | undefined => stored.find((each) => each.from === from && each.type === type && each.to === to);
-  const add = (side: LinkSide, other: Ref, kept: "host" | "scopesoup", record: StoredLink | undefined): void => {
+  const add = (side: LinkSide, other: Ref, kept: LinkKept, record: StoredLink | undefined): void => {
     if (refKey(other) === key) return;
     const id = `${side} ${refKey(other)}`;
     if (found.has(id)) return;
     found.set(id, { side, other, kept, ...(record ? { by: record.by, at: record.at, ...(record.reason ? { reason: record.reason } : {}) } : {}) });
   };
-  for (const link of ownLinks(item)) add(SIDES[link.type][0], link.to, "host", said(key, link.type, refKey(link.to)));
+  for (const link of ownLinks(item)) add(SIDES[link.type][0], link.to, link.kept, said(key, link.type, refKey(link.to)));
   for (const work of works) {
     const from = refKey(work.ref);
     if (from === key) continue;
-    for (const link of ownLinks(work)) if (refKey(link.to) === key) add(SIDES[link.type][1], work.ref, "host", said(from, link.type, key));
+    for (const link of ownLinks(work)) if (refKey(link.to) === key) add(SIDES[link.type][1], work.ref, link.kept, said(from, link.type, key));
   }
   for (const record of stored) {
     if (record.kept !== "scopesoup") continue;

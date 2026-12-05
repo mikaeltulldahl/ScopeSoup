@@ -680,6 +680,42 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("K1", asked, { ...blocked, requests: [added({ ref: key("A-1"), parkedAt: AT, answers: ["Accept"], action: "accept" }, "/api/rewrite")] }), null);
     assert.match(fires("K1", asked, { ...blocked, requests: [added({ ref: key("A-1"), parkedAt: AT, answers: ["Reject"], action: "accept" }, "/api/rewrite")] }) ?? "", /gained the link/);
   });
+  it("K3", "a link change answered with OK is not on the host as answered (#368)", () => {
+    const ref = (id: string) => ({ host: "metaBranch", kind: "work" as const, id });
+    const asked = (body: Record<string, unknown>) => [{ step: 1, path: "/api/item/link", status: 200, body: { ref: key("A-1"), ...body }, response: {}, item: "A-1" }] as never;
+    const holding = (links: { type: "related" | "conflictsWith"; id: string }[], blockedBy: string[] = []) => [
+      item("A-1", NOTHING, { item: workItem("A-1", { blockedBy: blockedBy.map(ref), links: links.map((link) => ({ type: link.type, item: ref(link.id) })) }) }), item("A-2", NOTHING), item("A-3", NOTHING),
+    ];
+    // Changed from A-2 to A-3: A-3 must be there and A-2 gone.
+    const change = asked({ remove: { type: "related", item: "A-2" }, add: { type: "related", item: "A-3" } });
+    assert.equal(fires("K3", obs({ items: holding([{ type: "related", id: "A-3" }]), requests: change })), null);
+    assert.match(fires("K3", obs({ items: holding([{ type: "related", id: "A-2" }, { type: "related", id: "A-3" }]), requests: change })) ?? "", /answered as removed, but the host still has it/);
+    // A remove and an add of the same link keep it.
+    const same = asked({ remove: { type: "blockedBy", item: "A-2" }, add: { type: "blockedBy", item: "A-2" } });
+    assert.match(fires("K3", obs({ items: holding([]), requests: same })) ?? "", /answered as added, but the host does not have it/);
+    assert.equal(fires("K3", obs({ items: holding([], ["A-2"]), requests: same })), null);
+    // Related reads the same from the other Item; Blocks is the other's Blocked by.
+    const fromB = [item("A-1", NOTHING), item("A-2", NOTHING, { item: workItem("A-2", { links: [{ type: "related", item: ref("A-1") }] }) })];
+    assert.equal(fires("K3", obs({ items: fromB, requests: asked({ add: { type: "related", item: "A-2" } }) })), null);
+    assert.match(fires("K3", obs({ items: holding([]), requests: asked({ add: { type: "blocks", item: "A-2" } }) })) ?? "", /"A-2 blockedBy A-1" was answered as added/);
+  });
+  it("K4", "a link a person accepted in a triage's rewrite is not on the host, and no event says why (#368)", () => {
+    const ref = (id: string) => ({ host: "metaBranch", kind: "work" as const, id });
+    const question = { question: "Triage proposes: A-1 is blocked by A-2.", options: [{ label: "Accept", description: "" }, { label: "Reject", description: "" }], recommendation: "Accept", link: { type: "blockedBy", item: ref("A-2") } };
+    const parkedJob = job("A-1", { at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "r", at: AT }, ask: { is: "rewrite", rewrite: { original: "", text: "", round: 1, questions: [question] } } } as unknown as JobAt });
+    const asked = obs({ items: [item("A-1", NOTHING, { job: parkedJob }), item("A-2", NOTHING)] });
+    const answer = (answers: string[]) => [{ step: 1, path: "/api/rewrite", status: 200, body: { ref: key("A-1"), parkedAt: AT, answers, action: "accept" }, response: {}, item: "A-1" }] as never;
+    const unwritten = [item("A-1", NOTHING), item("A-2", NOTHING)];
+    assert.match(fires("K4", asked, obs({ items: unwritten, requests: answer(["Accept"]) })) ?? "", /accepted link "A-1 blockedBy A-2" is not on the host, and no event says why/);
+    assert.equal(fires("K4", asked, obs({ items: [item("A-1", NOTHING, { item: workItem("A-1", { blockedBy: [ref("A-2")] }) }), item("A-2", NOTHING)], requests: answer(["Accept"]) })), null);
+    assert.equal(fires("K4", asked, obs({ items: unwritten, requests: answer(["Accept"]), events: [event(key("A-1"), "Ada", "orchestrator.link_refused")] })), null);
+    assert.equal(fires("K4", asked, obs({ items: unwritten, requests: answer(["Reject"]) })), null);
+  });
+  it("K5", "open Items' blockers make a ring (decision 106)", () => {
+    const blocked = (id: string, on: string) => item(id, NOTHING, { item: workItem(id, { blockedBy: [{ host: "metaBranch", kind: "work", id: on }] }) });
+    assert.match(fires("K5", obs({ items: [blocked("A-1", "A-2"), blocked("A-2", "A-3"), blocked("A-3", "A-1")] })) ?? "", /A-1 waits on itself through blockers/);
+    assert.equal(fires("K5", obs({ items: [blocked("A-1", "A-2"), blocked("A-2", "A-3"), item("A-3", NOTHING)] })), null);
+  });
   it("K2", "an Item is its own ancestor (#365)", () => {
     const parent = (id: string) => ({ parent: { host: "metaBranch", kind: "work" as const, id } });
     assert.equal(fires("K2", obs({ items: [item("A-1", NOTHING, { item: workItem("A-1", parent("A-2")) }), item("A-2", NOTHING)] })), null);
@@ -1207,6 +1243,14 @@ describe("runs the simulator shrank, held since their fix", { concurrency: 1 }, 
       { kind: "tick" },
       { kind: "tick" },
       { kind: "tick" },
+    ]);
+  });
+  test("K4: a link accepted in answers that send the triage round again is written all the same (seed 13)", async () => {
+    await holdsOn("K4", { items: 10, level: 4, slots: 2, steps: 600, profile: "normal", ageing: true }, [
+      { kind: "tick" },
+      { kind: "end", item: "A-2", v: 870598 },
+      { kind: "tick" },
+      { kind: "answer", item: "A-2", v: 655814 },
     ]);
   });
 });

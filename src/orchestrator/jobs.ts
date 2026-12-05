@@ -98,9 +98,17 @@ export interface SettledRewrite {
   as: "accepted" | "edited" | "rejected" | "caught-up";
   /** An answer picked a question's `stopsOn` (`answer`): close as a duplicate of `duplicateOf`. */
   stop?: { answer: string; duplicateOf?: Ref };
-  /** The link proposals a person accepted, written by the board that took the answer (#368). */
+  /** The link proposals a person accepted, written by the board that took the answer (#368): once written, those it wrote. */
   accepted?: ProposedLink[];
+  /**
+   * The accepted links while that board writes them (`writing`, since when: the tick waits for it, at most `LINKS_WRITING_MS`), or what
+   * it could not write (`refused`: the Item waits for a person). None once all are written.
+   */
+  links?: { writing: string } | { refused: string };
 }
+
+/** How long the tick waits for the board that took an answer to write the links it accepted, before it parks the Item for a person. */
+export const LINKS_WRITING_MS = 5 * 60_000;
 
 /** An answer to one of several questions: `index` is the question's place in their list. */
 export type Answered = { index: number; answer: string; at: string };
@@ -771,6 +779,19 @@ export function settleAsked(job: Job, settled: SettledRewrite): void {
   job.at = back.kind === "triage" ? { ...back, settled } : back;
 }
 
+/**
+ * The board that took the answer wrote the links a person accepted for the settle (round `round`): `written`, and why not the rest
+ * (`problem`). The tick then goes on from it. False when the job is no longer at that settle, or it waits for no links.
+ */
+export function noteLinksWritten(job: Job, round: number, written: ProposedLink[], problem?: string): boolean {
+  const settled = settledOf(job);
+  if (!settled || settled.rewrite.round !== round || !settled.links || !("writing" in settled.links)) return false;
+  settled.accepted = written;
+  if (problem) settled.links = { refused: problem };
+  else delete settled.links;
+  return true;
+}
+
 /** The rewrite a person settled, taken up by the tick (or no longer to go on from): the triage waits for nothing more of it. */
 export function takeSettled(job: Job): SettledRewrite | undefined {
   const at = job.at;
@@ -1346,7 +1367,7 @@ export function settleRewrite(store: Store, item: Ref, answers: readonly string[
   const settled = action === "accept" ? "accepted" : action === "edit" ? "edited" : "rejected";
   const stop = rewrite.questions.find((question, index) => question.stopsOn !== undefined && picks(answers[index], question.stopsOn));
   const accepted = acceptedLinks(rewrite, answers);
-  settleAsked(job, { rewrite, as: settled, ...(stop?.stopsOn ? { stop: { answer: stop.stopsOn, ...(stop.duplicateOf ? { duplicateOf: stop.duplicateOf } : {}) } } : {}), ...(accepted.length > 0 ? { accepted } : {}) });
+  settleAsked(job, { rewrite, as: settled, ...(stop?.stopsOn ? { stop: { answer: stop.stopsOn, ...(stop.duplicateOf ? { duplicateOf: stop.duplicateOf } : {}) } } : {}), ...(accepted.length > 0 ? { accepted, links: { writing: at } } : {}) });
   if (settled !== "rejected" && written.length > 0) {
     if (job.triaged) job.triaged = adoptWritten(job.triaged, written);
     if (onHost) awaitWritten(store, job, item, written, at);

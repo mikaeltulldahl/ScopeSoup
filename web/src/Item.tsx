@@ -1145,11 +1145,12 @@ function Relationships({ page, reload }: { page: ItemPage; reload: () => void })
       <ul class="rows">
         {page.links.map((link, index) => (
           <OtherRow key={`${link.side} ${link.item.key}`} item={link.item} words={SIDE_WORDS[link.side]}>
-            {(link.by || link.reason || link.kept === "scopesoup") && (
+            {(link.by || link.reason || link.kept !== "host") && (
               <p class="muted">
                 {link.by ? `Made by ${link.by}.` : ""}
                 {link.reason ? ` ${link.reason}` : ""}
                 {link.kept === "scopesoup" ? " Kept by Scope Soup on this machine: the host does not keep this type." : ""}
+                {link.kept === "log" ? " Kept in Scope Soup's log on the host: the host has no link of this type." : ""}
               </p>
             )}
             {can && editing === index && <LinkForm start={{ type: link.side === "duplicatedBy" ? "duplicateOf" : link.side, item: link.item.ref.id }} busy={busy} words="Save" onSave={(next) => change(link, next)} onCancel={() => setEditing(null)} />}
