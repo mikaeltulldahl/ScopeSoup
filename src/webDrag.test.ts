@@ -234,3 +234,18 @@ test("drag: a lane without an order opens no gap: its own lane draws nothing and
   assert.equal(ordered?.takes, undefined);
   assert.ok(ordered?.hidden.has("x"));
 });
+
+test("drag: same lane, one slot down: the pointer's index among the cards without the carried one maps onto the right card", () => {
+  // The lane draws 52, 46, 55, 60 (41 is carried, hidden); the pointer passes 46's middle (y 100) but not 55's (y 150).
+  const rest = [card("52", "todo", 1), card("46", "todo", 3), card("55"), card("60", "todo", 4)];
+  const middles = [50, 100, 150, 200];
+  const index = insertionIndex(middles, 120);
+  assert.equal(index, 2);
+  assert.equal(rest[index - 1]!.key, "46");
+  // Without the umbrella the drop is above 55's next neighbour as well as drawn there: no card is skipped by the index itself.
+  const plain = [card("52", "todo", 1), card("46", "todo", 2), card("55", "todo", 3)];
+  assert.equal(beforeKey(plain, insertionIndex([50, 100, 150], 120)), "55");
+  // With the umbrella, the server gets the next numbered card, and the board draws the card where the pointer left it.
+  assert.equal(beforeKey(rest, index), "60");
+  assert.equal(shownBefore(rest, index), "55");
+});
