@@ -1,5 +1,5 @@
 // Closing a duplicate on the meta branch: the host actions write `state: abandoned` and `duplicateOf` to item.md with an `edited`
-// line, the Item reads back as a duplicate, and a reopen drops it. A real temporary meta ref; synthetic data.
+// line, the Item reads back as a duplicate, and a reopen keeps it as a link. A real temporary meta ref; synthetic data.
 
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
@@ -21,7 +21,7 @@ after(async () => {
 
 const ref = (id: string): Ref => ({ host: "metaBranch", kind: "work", id });
 
-test("on the meta branch a duplicate is closed there: abandoned, naming the other Item, and a reopen drops it", async () => {
+test("on the meta branch a duplicate is closed there: abandoned, naming the other Item, and a reopen keeps the link", async () => {
   const repo = createTestRepo();
   repos.push(repo);
   repo.commit("refs/heads/main", { "README.md": "The project.\n" }, "2026-11-17T08:00:00Z");
@@ -48,6 +48,7 @@ test("on the meta branch a duplicate is closed there: abandoned, naming the othe
 
   await write.editWork!(ref("A-2"), { state: "todo" });
   const reopened = await host.work!.getWork(ref("A-2"));
-  assert.deepEqual([reopened?.state, reopened?.duplicateOf], ["todo", undefined]);
-  assert.doesNotMatch(repo.git(["show", "refs/scopesoup/meta:items/A-2/item.md"]), /duplicateOf/);
+  // Reopened, it is no longer closed as a duplicate; the Duplicate of link stays until a person removes it (#368).
+  assert.deepEqual([reopened?.state, reopened?.duplicateOf, reopened?.links], ["todo", undefined, [{ type: "duplicateOf", item: ref("A-1") }]]);
+  assert.match(repo.git(["show", "refs/scopesoup/meta:items/A-2/item.md"]), /^duplicateOf: A-1$/m);
 });

@@ -44,7 +44,7 @@ test("To do reasons: blocked, sub-items, paused, usage limit, ready", () => {
   assert.deepEqual([turnOf(base, 1).actor, turnOf(base, 1).reason], ["agent", "ready; waiting for a free agent slot"]);
   assert.deepEqual([turnOf(base, 2).actor, turnOf(base, 2).reason], ["nobody", "blocked by #1"]);
   assert.equal(turnOf(base, 1).unblocks, 1);
-  assert.match(turnOf(base, 3).reason, /2 open sub-items/);
+  assert.match(turnOf(base, 3).reason, /2 open children/);
   assert.equal(turnOf(base, 4).actor, "agent");
   assert.equal(turnOf({ ...base, paused: true }, 1).reason, "ready, but agents are paused (press Resume all)");
   const limited = { ...base, usage: { at: T0, status: "rejected", windows: [{ kind: "five_hour" as const, resetsAt: at(42) }] } };
@@ -90,7 +90,7 @@ test("an item parked as too large leaves Your turn once split, and says so when 
   assert.equal(turnOf(single, 1).actor, "anyone");
 
   const split = snapshot({ works: [work(1, { openChildren: 2, children: 2 })], parked: parkedList });
-  assert.deepEqual([turnOf(split, 1).actor, turnOf(split, 1).reason], ["nobody", "has 2 open sub-items; the work happens there"]);
+  assert.deepEqual([turnOf(split, 1).actor, turnOf(split, 1).reason], ["nobody", "2 open children"]);
   assert.deepEqual(yourTurn(assessAll(buildIndex(split), now)), []);
 
   const done = snapshot({ works: [work(1, { openChildren: 0, children: 2 })], parked: parkedList });
@@ -101,7 +101,7 @@ test("an umbrella is an umbrella", () => {
   const snap = snapshot({ works: [work(1, { openChildren: 1, children: 1 })] });
   const index = buildIndex(snap);
   const item = snap.works[0]!;
-  assert.match(assess(situate(item, index), turnContext(index, now)).turn.reason, /1 open sub-item;/);
+  assert.match(assess(situate(item, index), turnContext(index, now)).turn.reason, /^1 open child$/);
 });
 
 test("a decision is everyone's turn wherever the item is", () => {

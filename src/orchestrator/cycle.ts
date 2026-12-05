@@ -8,7 +8,7 @@
 import type { Change, LabelChange, RecordedAnswer, Ref, RepoLabel, Session, WorkItem } from "../model/types.ts";
 import { changeText, isEmptyChange, keepProposal } from "../model/labels.ts";
 import { optionText, refKey, restructuringWords } from "../model/types.ts";
-import { closeAnswer, duplicatePair, heldUntil, reusableAnswer } from "../core/answerReuse.ts";
+import { closeAnswer, duplicatePair, reusableAnswer } from "../core/answerReuse.ts";
 import { hasLink } from "../core/links.ts";
 import { readLinks } from "../store/links.ts";
 import { answersText, knownAnswers } from "../store/answers.ts";
@@ -1718,18 +1718,17 @@ const finishedItem = (ctx: Context, work: WorkItem): boolean =>
   !isOpenItem(work) || (work.merged !== undefined && work.merged.reopened === undefined) || ctx.jobs[refKey(work.ref)]?.at.kind === "merged";
 
 /**
- * True when `from` already waits on `target`, directly or through other open Items: its `blockedBy` (Scope Soup's own blockers too), and
- * the holds people answered that are not written yet (`heldUntil`). A hold of `target` until `from` would then close a cycle.
+ * True when `from` already waits on `target`, directly or through other open Items' `blockedBy` (Scope Soup's own blockers too). A
+ * blocker of `target` on `from` would then close a cycle.
  */
-function waitsOn(ctx: Context, from: WorkItem, target: Ref, answers: readonly RecordedAnswer[]): boolean {
+function waitsOn(ctx: Context, from: WorkItem, target: Ref): boolean {
   const { store } = ctx.deps;
   const goal = refKey(target);
   const seen = new Set<string>([refKey(from.ref)]);
   const queue: WorkItem[] = [from];
   while (queue.length > 0) {
     const work = queue.shift()!;
-    const next = [...work.blockedBy, ...heldUntil(answers, work.ref).map((id): Ref => ({ ...work.ref, id }))];
-    for (const ref of next) {
+    for (const ref of work.blockedBy) {
       const key = refKey(ref);
       if (key === goal) return true;
       if (seen.has(key)) continue;
@@ -1751,7 +1750,6 @@ function linkProposals(ctx: Context, job: Job, links: readonly ItemLinkAnswer[],
   const self = job.item.id;
   const works = ctx.deps.store.list<WorkItem>("work");
   const stored = readLinks(ctx.deps.store);
-  const answers = knownAnswers(ctx.deps.store);
   const closes = ctx.deps.actions.closeDuplicate !== undefined;
   const questions: Decision[] = [];
   const seen = new Set<string>();
@@ -1761,7 +1759,7 @@ function linkProposals(ctx: Context, job: Job, links: readonly ItemLinkAnswer[],
     seen.add(`${link.type} ${other.ref.id}`);
     if (item && hasLink(item, link.type, other.ref, works, stored)) continue;
     const [waiting, on] = link.type === "blockedBy" ? [item, other.ref] : link.type === "blocks" ? [other, job.item] : [null, null];
-    if (waiting && on && waitsOn(ctx, ctx.deps.store.get<WorkItem>(on) ?? other, waiting.ref, answers)) {
+    if (waiting && on && waitsOn(ctx, ctx.deps.store.get<WorkItem>(on) ?? other, waiting.ref)) {
       ctx.commit("orchestrator.blocker_dropped", `The triage found ${waiting.ref.id} blocked by ${on.id}, but ${on.id} already waits on ${waiting.ref.id} (directly or through other Items): the two would wait on each other for good, so the link is not proposed.`, refKey(job.item), { blocker: refKey(on) });
       continue;
     }

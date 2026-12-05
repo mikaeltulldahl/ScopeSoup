@@ -2,23 +2,10 @@
 // read from both sides: its own blockers and the links its host keeps, the other Items' blockers and links that name it, and the links
 // only Scope Soup keeps (its record, on hosts that cannot keep a type). Pure.
 
-import type { KeptLinkType, LinkType, Ref, WorkItem } from "../model/types.ts";
+import type { KeptLinkType, LinkType, Ref, StoredLink, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 
-/**
- * Scope Soup's record of a link a person made or accepted: who made it and why (`by` "triage" for an accepted proposal, with its
- * reason), and whether the host keeps it (`kept: "host"`) or only this record does (`kept: "scopesoup"`, a type the host cannot keep).
- * `from` and `to` are ref keys; `blockedBy` is kept on the blocked Item.
- */
-export interface StoredLink {
-  from: string;
-  type: KeptLinkType | "blockedBy";
-  to: string;
-  by: string;
-  at: string;
-  reason?: string;
-  kept: "host" | "scopesoup";
-}
+export type { StoredLink };
 
 /** A link type in words, between two Item ids: "A-3 blocked by A-1". */
 export const LINK_WORDS: Record<LinkType, string> = { blockedBy: "blocked by", blocks: "blocks", related: "related to", duplicateOf: "duplicate of", conflictsWith: "conflicts with" };

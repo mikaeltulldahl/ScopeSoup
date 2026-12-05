@@ -31,7 +31,7 @@ import { isLive } from "../core/lanes.ts";
 import { asParts, asRestructuring, ORIGINAL_FATES, refKey, restructuringProblem, restructuringWords } from "../model/types.ts";
 import type { LinkType } from "../model/types.ts";
 import { keptAs, LINK_WORDS, parentLoops, refOf, waitsThrough } from "../core/links.ts";
-import { dropLink, keepLink } from "../store/links.ts";
+import { dropLink, keepLink, readLinks } from "../store/links.ts";
 import { applyChange, asLabelChange, changeText, isEmptyChange } from "../model/labels.ts";
 import type { OpenDiffResult } from "../orchestrator/diffTool.ts";
 import { planOrder } from "../orchestrator/candidates.ts";
@@ -2173,6 +2173,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     return null;
   }
 
+  /** Whether the link `from` `type` `to` is kept as made on `from`: on its host, or in Scope Soup's record. */
+  function keptOn(from: WorkItem, type: LinkType, to: WorkItem): boolean {
+    return (from.links ?? []).some((link) => link.type === type && link.item.id === to.ref.id) || readLinks(store).some((link) => link.from === refKey(from.ref) && link.type === type && link.to === refKey(to.ref));
+  }
+
   /** The link proposals of a triage's rewrite a person accepted, written as links (#368). A refusal is said in an event and the answer goes on. */
   async function writeAccepted(item: WorkItem, rewrite: Rewrite, answers: readonly string[]): Promise<void> {
     const who = by().who;
@@ -2214,7 +2219,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const other = namedWork(subject.ref, link.item);
       if (!other) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${link.item.trim()} on ${subject.ref.host}.`);
       if (refKey(other.ref) === refKey(subject.ref)) return sendError(response, 400, "SELF_LINK", `${subject.ref.id} cannot be linked to itself.`);
-      const problem = await changeLink(op, store.get<WorkItem>(subject.ref) ?? subject, link.type, other, who);
+      const current = store.get<WorkItem>(subject.ref) ?? subject;
+      // Related and Conflicts with read the same from both Items: a remove finds the link whichever of the two it was made on.
+      const flip = op === "remove" && (link.type === "related" || link.type === "conflictsWith") && !keptOn(current, link.type, other) && keptOn(other, link.type, current);
+      const problem = flip ? await changeLink(op, other, link.type, current, who) : await changeLink(op, current, link.type, other, who);
       if (problem) return sendError(response, problem.status, problem.code, `${problem.message}${said.length > 0 ? ` (${said.join("; ")} already)` : ""}`);
       said.push(`${op === "add" ? "added" : "removed"} ${subject.ref.id} ${LINK_WORDS[link.type]} ${other.ref.id}`);
     }

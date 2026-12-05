@@ -181,7 +181,7 @@ describe("a proposed restructuring on a writable host", { concurrency: 4 }, () =
       const job = loadJobs(store)[KEY]!;
       assert.equal(parkedOf(job)?.as, "not-ready");
       assert.equal(restructuringOf(job), undefined);
-      assert.match(parkedOf(job)?.reason ?? "", /^Restructured into 101 \(a new sub-item of 7\), 102 .*; the work happens there\.$/);
+      assert.match(parkedOf(job)?.reason ?? "", /^Restructured into 101 \(a new sub-item of 7\), 102 .*\.$/);
       assert.match(loadAnswers(store)[0]!.answer, /Accepted the proposed restructuring: 101 .* 7 is an umbrella/);
       const done = store.eventsAfter(0, 1000).filter((event) => event.kind === "orchestrator.restructure_done");
       assert.deepEqual(done.map((event) => (event.data as { created: string[] }).created), [["fake:work:101", "fake:work:102", "fake:work:103"]]);
@@ -190,7 +190,7 @@ describe("a proposed restructuring on a writable host", { concurrency: 4 }, () =
       const umbrella = await board.page();
       assert.equal(umbrella.proposal, undefined);
       assert.equal(umbrella.actor, "nobody");
-      assert.match(umbrella.reason, /has 3 open sub-items; the work happens there/);
+      assert.match(umbrella.reason, /^3 open children$/);
       // Pressed again: nothing is waiting, and nothing is made twice.
       assert.equal((await board.post({ ref: KEY, action: "accept" })).status, 404);
       assert.equal(host.made.length, 3);

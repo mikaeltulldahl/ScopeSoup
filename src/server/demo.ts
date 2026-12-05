@@ -111,6 +111,23 @@ const REWRITE_QUESTION: Decision = {
   recommendation: "Seven days from today",
 };
 const REWRITE_ORIGINAL = "Show tide times for the next seven days.";
+
+/** Item 87's triage: a small rewrite, and a link to item 47 it proposes, which waits for a person (#368). */
+const LINK_ORIGINAL = "When there is no connection, show yesterday's tide table.";
+const LINK_TEXT = "When there is no connection, show the last tide table fetched, marked with its age.";
+const LINK_QUESTION: Decision = {
+  question: 'Triage proposes a link: 87 is a duplicate of 47 "Offline copy of the last viewed harbour".',
+  options: [
+    { label: "Accept", description: "The link is kept." },
+    { label: "Close 87 as a duplicate of 47", description: "The link is kept, and Scope Soup closes 87 on the host as a duplicate of 47 (abandoned)." },
+    { label: "Reject", description: "No link; the work goes on as it is." },
+  ],
+  recommendation: "Accept",
+  context: "Both keep the last fetched table for use without a connection.",
+  stopsOn: "Close 87 as a duplicate of 47",
+  duplicateOf: ref("work", 47),
+  link: { type: "duplicateOf", item: ref("work", 47), reason: "Both keep the last fetched table for use without a connection." },
+};
 const REWRITE_TEXT = [
   "Show the high and low tides for today and the six days after it, one row per day, in the harbour's own time zone.",
   "",
@@ -321,6 +338,16 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
       triage: { ready: true, size: "large", paths: ["src/alerts", "src/harbours"], hidesDecision: false },
       at: { kind: "parked", step: "triage", parked: { as: "not-ready", reason: "Triage: too large for one change (large means a story), and it proposed no split. Split it into smaller Items first, or answer here to have triage propose the split.", at: at(-9), verdict: true } },
     });
+    // Item 87's triage proposes a link a person has not answered yet (#368): nothing is linked until they accept it.
+    item(87, "Yesterday's table when offline", { body: LINK_ORIGINAL });
+    step("t-87", 87, "triage", "opus", 8, 3);
+    job(87, {
+      triage: { ready: true, size: "small", paths: ["src/offline"], hidesDecision: false, decision: LINK_QUESTION, decisions: [LINK_QUESTION], rewrite: LINK_TEXT },
+      at: {
+        kind: "parked", step: "triage", parked: { as: "needs-decision", reason: `Triage, round 1: a rewrite of the description and 1 question wait for an answer: 1. ${LINK_QUESTION.question}`, at: at(-5) },
+        ask: { is: "rewrite", rewrite: { original: LINK_ORIGINAL, text: LINK_TEXT, questions: [LINK_QUESTION], round: 1 } },
+      },
+    });
     item(44, "Export a harbour's table as PDF", { blockedBy: [ref("work", 52)] });
     item(47, "Offline copy of the last viewed harbour", { blockedBy: [ref("work", 44)] });
     // Item 55 is an umbrella with real sub-items in three lanes, one of them with sub-items of its own.
@@ -357,7 +384,14 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
     held(49, "Tide alarm with a gentle sound", "jonas", "laptop-b", -150);
     // An agent on another machine runs item 62's work: a pick for it goes there as a request (decision 104).
     item(62, "Sunrise and sunset times on the day view", { state: "doing", holder: { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until: at(25) } });
-    item(60, "Wind arrows on the hourly view", { state: "doing" });
+    // Links people made (#368): 60 is related to 58, and 62 conflicts with 60 (both change the day view's header).
+    item(60, "Wind arrows on the hourly view", { state: "doing", links: [{ type: "related", item: ref("work", 58) }] });
+    const conflicting: WorkItem = { ...store.get<WorkItem>(ref("work", 62))!, links: [{ type: "conflictsWith", item: ref("work", 60) }] };
+    put(conflicting);
+    store.setValue(KEYS.links, JSON.stringify([
+      { from: refKey(ref("work", 60)), type: "related", to: refKey(ref("work", 58)), by: "mira", at: at(-200), kept: "host" },
+      { from: refKey(ref("work", 62)), type: "conflictsWith", to: refKey(ref("work", 60)), by: "jonas", at: at(-190), reason: "Both change the day view's header.", kept: "host" },
+    ]));
     changeFor(60, "Wind arrows on the hourly view", { draft: true });
     put(session("s-60", ref("work", 60), { status: "stalled", model: "sonnet", startedAt: at(-52), lastEventAt: at(-17), lastAction: "running the browser suite" }));
     // Filed by a third person, so the board's person picker knows mira, jonas and ines.
@@ -739,19 +773,32 @@ export function demoItemsHost(store: Store, now: () => Date = () => new Date()):
         ...(input.body ? { body: input.body } : {}), ...(input.verification ? { verification: input.verification } : {}), ...(input.priority ? { priority: input.priority } : {}),
         // New Items land in Backlog (decision 121).
         ...(input.lane === "todo" ? {} : { backlog: true as const }),
+        ...(input.parent ? { parent: input.parent } : {}),
       };
       for (const line of input.log ?? []) item = fold(item, line, at);
       store.put(item, input.log?.[0]?.by.who ?? "demo", at);
       return outcome(item.ref);
     },
-    /** The demo keeps only the vote and Backlog or To do; the board's other edits are not offered on the demo's Items. */
+    /**
+     * The demo keeps the vote, Backlog or To do, the blockers, the parent, the links (#368, #365) and a close as a duplicate; the
+     * board's other edits are not kept on the demo's Items.
+     */
     async editWork(asked, patch) {
       const item = await reader.getWork(asked);
       if (!item) throw new Error(`There is no item ${asked.id}.`);
       const at = now().toISOString();
-      const { vote: _old, backlog: _lane, ...rest } = item;
+      const { vote: _old, backlog: _lane, parent: _parent, links: _links, duplicateOf: _duplicate, ...rest } = item;
       const backlog = patch.lane === undefined ? item.backlog : patch.lane === "backlog" ? true : undefined;
-      store.put({ ...rest, ...((patch.vote ?? item.vote) ? { vote: patch.vote ?? item.vote } : {}), ...(backlog ? { backlog } : {}), updatedAt: at }, "demo", at);
+      const parent = patch.parent === undefined ? item.parent : (patch.parent ?? undefined);
+      let links = item.links ?? [];
+      for (const type of ["related", "conflictsWith"] as const) if (patch[type]) links = [...links.filter((link) => link.type !== type), ...patch[type]!.map((other) => ({ type, item: other }))];
+      if (patch.duplicateOf !== undefined) links = [...links.filter((link) => link.type !== "duplicateOf"), ...(patch.duplicateOf ? [{ type: "duplicateOf" as const, item: patch.duplicateOf }] : [])];
+      const closed = patch.state === "abandoned" ? { state: "abandoned" as const, hostState: "closed" } : patch.state ? { state: patch.state } : {};
+      store.put({
+        ...rest, ...closed, ...((patch.vote ?? item.vote) ? { vote: patch.vote ?? item.vote } : {}), ...(backlog ? { backlog } : {}), ...(parent ? { parent } : {}),
+        ...(links.length > 0 ? { links } : {}), ...(patch.blockedBy ? { blockedBy: patch.blockedBy } : {}), ...(patch.state === "abandoned" && patch.duplicateOf ? { duplicateOf: patch.duplicateOf } : item.duplicateOf && patch.duplicateOf !== null ? { duplicateOf: item.duplicateOf } : {}),
+        updatedAt: at,
+      }, "demo", at);
       return outcome(item.ref);
     },
     async appendLog(asked, line) {

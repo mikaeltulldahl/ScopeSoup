@@ -75,3 +75,50 @@ describe("a GitHub Item's dependencies on the board", () => {
     assert.deepEqual(store.get<WorkItem>(ref("3"))?.blockedBy, []);
   });
 });
+
+const postJson = async (path: string, body: unknown): Promise<{ status: number; message: string }> => {
+  const response = await fetch(`${base}${path}`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify(body) });
+  const answer = (await response.json()) as { message?: string; error?: { message: string } };
+  return { status: response.status, message: answer.error?.message ?? answer.message ?? "" };
+};
+
+describe("a GitHub Item's links and parent on its page (#368, #365)", () => {
+  test("Blocked by and Blocks are dependencies on GitHub; Related is kept in Scope Soup's record, and the page says where each is kept", async () => {
+    for (const id of ["1", "2", "3"]) store.put(work(id), "sync", at);
+    fake.blockedBy.clear();
+    fake.clear();
+    assert.equal((await postJson("/api/item/link", { ref: "github:work:1", add: { type: "blocks", item: "#2" } })).status, 200);
+    assert.deepEqual(fake.calls.filter((call) => !call.startsWith("GET")), [`POST ${R}/2/dependencies/blocked_by`]);
+    assert.equal((await postJson("/api/item/link", { ref: "github:work:1", add: { type: "related", item: "3" } })).status, 200);
+    assert.equal(fake.calls.filter((call) => !call.startsWith("GET")).length, 1, "Related writes nothing on GitHub");
+    const shown = await page("github:work:1");
+    assert.deepEqual(shown.canLink?.keeps, ["blockedBy", "blocks"]);
+    assert.deepEqual(shown.links.map((link) => [link.side, link.item.ref.id, link.kept]).sort(), [["blocks", "2", "host"], ["related", "3", "scopesoup"]]);
+    assert.deepEqual((await page("github:work:3")).links.filter((link) => link.side === "related").map((link) => [link.item.ref.id, link.kept]), [["1", "scopesoup"]]);
+  });
+
+  test("the parent is a sub-issue: set, moved with replace_parent and removed; GitHub's refusal is said as it came", async () => {
+    for (const id of ["1", "2", "3"]) store.put(work(id), "sync", at);
+    for (const issue of fake.issues.values()) issue.parent_issue_url = null;
+    fake.clear();
+    assert.equal((await postJson("/api/item/edit", { ref: "github:work:3", parent: "1" })).status, 200);
+    assert.equal((await postJson("/api/item/edit", { ref: "github:work:3", parent: "#2" })).status, 200);
+    store.put(work("3", { parent: ref("2") }), "sync", at);
+    assert.equal((await postJson("/api/item/edit", { ref: "github:work:3", parent: "" })).status, 200);
+    assert.deepEqual(fake.sent.filter((each) => each.call.includes("sub_issue")), [
+      { call: `POST ${R}/1/sub_issues`, body: { sub_issue_id: 9003 } },
+      { call: `POST ${R}/2/sub_issues`, body: { sub_issue_id: 9003, replace_parent: true } },
+      { call: `DELETE ${R}/2/sub_issue`, body: { sub_issue_id: 9003 } },
+    ]);
+    fake.refusesSubIssues = true;
+    const refused = await postJson("/api/item/edit", { ref: "github:work:3", parent: "1" });
+    fake.refusesSubIssues = false;
+    assert.equal(refused.status, 400);
+    assert.match(refused.message, /Resource not accessible by personal access token/);
+    // A loop is refused before anything is sent.
+    store.put(work("1", { parent: ref("3") }), "sync", at);
+    fake.clear();
+    assert.equal((await postJson("/api/item/edit", { ref: "github:work:3", parent: "1" })).status, 409);
+    assert.deepEqual(fake.calls.filter((call) => !call.startsWith("GET")), []);
+  });
+});

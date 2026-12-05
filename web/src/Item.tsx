@@ -6,7 +6,9 @@ import type { BoardView, DiffFile, DiffView, ItemPage, RoundRow, SessionDetailsV
 import { Fragment } from "preact";
 import type { ComponentChildren } from "preact";
 import { useEffect, useId, useRef, useState } from "preact/hooks";
-import { fetchChat, fetchDiff, fetchItem, fetchItemBranch, fetchItems, fetchSession, postAnswers, postChat, postRewrite, postEdit, postHandBack, postOpenDiff, postProposal, postProposedRewrite, postRelease, postResolve, postStartOver, postClaim, postMediaDelete, useNow, usePerson, useView } from "./api.ts";
+import type { LinkKind } from "./api.ts";
+import { newChild } from "./NewItem.tsx";
+import { fetchChat, fetchDiff, fetchItem, fetchItemBranch, fetchItems, fetchSession, postAnswers, postChat, postRewrite, postEdit, postLink, postHandBack, postOpenDiff, postProposal, postProposedRewrite, postRelease, postResolve, postStartOver, postClaim, postMediaDelete, useNow, usePerson, useView } from "./api.ts";
 import { actorClass, actorWords, Mention, VoteButtons } from "./Card.tsx";
 import { placeText, statusText } from "./cardText.ts";
 import { ItemForm } from "./ItemForm.tsx";
@@ -952,12 +954,12 @@ function RewritePanel({ page, rewrite, reload, primary }: { page: ItemPage; rewr
   const [text, setText] = useState(rewrite.text);
   const [labelText, setLabelText] = useState(labelChangeText(rewrite.labels));
   const { busy, error, send } = useSend();
-  // A stopping answer (hold for a conflict, close this Item as a duplicate) keeps the rewrite too: it does not change the description.
-  const keepsAnswer = (answer: string, index: number) => { const label = rewrite.questions[index]!.stopsOn; return label !== undefined && answer.trim() === label.trim(); };
+  // Closing this Item as a duplicate, or rejecting a proposed link, keeps the rewrite too: neither changes the description.
+  const keepsAnswer = (answer: string, index: number) => { const question = rewrite.questions[index]!; return [question.stopsOn, question.link ? "Reject" : undefined].some((label) => label !== undefined && answer.trim() === label.trim()); };
   const keeps = answers.every((answer, index) => answer.trim() === recommended[index]!.trim() || keepsAnswer(answer, index));
   const filled = answers.every((answer) => answer.trim() !== "");
-  // A stopping answer that is not the recommendation: a hold for a conflict, which makes the Item wait in Blocked.
-  const holding = answers.some((answer, index) => answer.trim() !== recommended[index]!.trim() && rewrite.questions[index]!.stopsOn !== undefined && answer.trim() === rewrite.questions[index]!.stopsOn!.trim());
+  // The answer that closes this Item as a duplicate of another.
+  const closing = answers.some((answer, index) => answer.trim() !== recommended[index]!.trim() && rewrite.questions[index]!.stopsOn !== undefined && answer.trim() === rewrite.questions[index]!.stopsOn!.trim());
   // Someone edited the description since the rewrite was written; Accept is refused; Edit or Reject decides with it in view.
   const changed = (page.item.body ?? "").trim() !== rewrite.original.trim();
   const decide = (action: "accept" | "edit" | "reject") =>
@@ -1010,7 +1012,7 @@ function RewritePanel({ page, rewrite, reload, primary }: { page: ItemPage; rewr
       )}
       <p class="muted">
         {keeps
-          ? `${page.canEdit ? "Accept writes the rewrite as the item's description; the old text stays in the item's history." : "This host's items are edited on the host: accepting gives the rewrite to the agents in place of the host's text."}${rewrite.labels ? " The label changes go with it; a label someone changed since stays as they set it." : ""} Reject keeps the description${rewrite.labels ? " and the labels" : ""} as they are. ${holding ? "With the hold, the item then waits in Blocked until the other one is done." : "Either way the work can then start."}`
+          ? `${page.canEdit ? "Accept writes the rewrite as the item's description; the old text stays in the item's history." : "This host's items are edited on the host: accepting gives the rewrite to the agents in place of the host's text."}${rewrite.labels ? " The label changes go with it; a label someone changed since stays as they set it." : ""} Reject keeps the description${rewrite.labels ? " and the labels" : ""} as they are. ${closing ? "With the close, the item is closed as a duplicate." : "Either way the work can then start."}`
           : "Your answers go to a new triage, which writes a new rewrite. Nothing starts until you accept or reject a rewrite."}
       </p>
       {error && <p class="error">{error}</p>}
@@ -1065,25 +1067,126 @@ function ProposedRewritePanel({ page, proposed, reload, primary }: { page: ItemP
   );
 }
 
-const LINK_WORDS: Record<string, string> = { blockedBy: "Blocked by", blocks: "Blocks", duplicateOf: "Duplicate of", conflictsWith: "Conflicts with", related: "Related" };
+/** A link as it reads from this Item, in words (#368). */
+const SIDE_WORDS: Record<ItemPage["links"][number]["side"], string> = { blockedBy: "Blocked by", blocks: "Blocks", related: "Related", duplicateOf: "Duplicate of", duplicatedBy: "Duplicated by", conflictsWith: "Conflicts with" };
+/** The link types a person adds, in words. */
+const TYPE_WORDS: Record<LinkKind, string> = { blockedBy: "Blocked by", blocks: "Blocks", related: "Related", duplicateOf: "Duplicate of", conflictsWith: "Conflicts with" };
+const TYPES = Object.keys(TYPE_WORDS) as LinkKind[];
 
-/** The triage's links to other Items, in the Item section. Only "blocked by" acted on anything; the rest is for reading. */
-function Links({ links }: { links: NonNullable<ItemPage["links"]> }) {
+/** Another Item in a row of the relationships or the children card: its number and title as a link, where it stands. */
+function OtherRow({ item, words, children }: { item: ItemPage["children"][number]; words?: string; children?: ComponentChildren }) {
   return (
-    <div>
-      <p>
-        <b>Other {itemNoun(true, true)}, as the triage sees them</b>
-      </p>
+    <li class="row">
+      <div class="row-head">
+        {words && <span class="tag">{words}</span>}
+        <a href={itemHref(item.key)}><span class="ref num">{item.label}</span> {item.title}</a>
+        <span class="tag">{laneWord(item.lane)}</span>
+        <span class="muted">{item.state}</span>
+      </div>
+      {children}
+    </li>
+  );
+}
+
+/** A link's type and the other Item's id, as the add and the edit of a link take them. */
+function LinkForm({ start, busy, words, onSave, onCancel }: { start: { type: LinkKind; item: string }; busy: boolean; words: string; onSave: (link: { type: LinkKind; item: string }) => void; onCancel?: () => void }) {
+  const [type, setType] = useState(start.type);
+  const [item, setItem] = useState(start.item);
+  return (
+    <form class="link-form" onSubmit={(event) => { event.preventDefault(); onSave({ type, item: item.trim() }); }}>
+      <select value={type} onChange={(event) => setType((event.target as HTMLSelectElement).value as LinkKind)} disabled={busy} aria-label="Link type">
+        {TYPES.map((each) => <option key={each} value={each}>{TYPE_WORDS[each]}</option>)}
+      </select>{" "}
+      <input type="text" value={item} placeholder={`${itemNoun()} id`} onInput={(event) => setItem((event.target as HTMLInputElement).value)} disabled={busy} aria-label={`The other ${itemNoun()}`} />{" "}
+      <button type="submit" disabled={busy || item.trim() === ""}>{words}</button>
+      {onCancel && <>{" "}<button type="button" onClick={onCancel} disabled={busy}>Cancel</button></>}
+    </form>
+  );
+}
+
+/**
+ * Every link of the Item to other Items, from both sides (#368), with who made it, and the triage's proposals waiting for a person. A
+ * person adds, changes and removes any type; a type the host does not keep stays in Scope Soup's record on this machine, and the row
+ * says so. A Duplicate of offers closing this Item as abandoned, with its own confirm.
+ */
+function Relationships({ page, reload }: { page: ItemPage; reload: () => void }) {
+  const { busy, error, send } = useSend();
+  const [editing, setEditing] = useState<number | null>(null);
+  const [adding, setAdding] = useState(false);
+  const can = page.canLink !== undefined;
+  const id = page.item.ref.id;
+  const finished = page.item.state === "done" || page.item.state === "abandoned";
+  if (page.links.length === 0 && page.proposals.length === 0 && !can) return null;
+  // The link as the server takes it: Duplicated by is the other Item's Duplicate of.
+  const asSent = (link: ItemPage["links"][number]): { ref: string; type: LinkKind; item: string } =>
+    link.side === "duplicatedBy" ? { ref: link.item.key, type: "duplicateOf", item: id } : { ref: page.item.key, type: link.side, item: link.item.ref.id };
+  const write = (change: () => Promise<unknown>) => send(() => change().then(() => { setEditing(null); setAdding(false); reload(); }));
+  const remove = (link: ItemPage["links"][number]) => {
+    const sent = asSent(link);
+    if (!confirm(`Remove the link: ${id} ${SIDE_WORDS[link.side].toLowerCase()} ${link.item.label}?`)) return;
+    write(() => postLink(sent.ref, { remove: { type: sent.type, item: sent.item } }));
+  };
+  const change = (link: ItemPage["links"][number], next: { type: LinkKind; item: string }) => {
+    const sent = asSent(link);
+    write(() => (sent.ref === page.item.key ? postLink(page.item.key, { remove: { type: sent.type, item: sent.item }, add: next }) : postLink(sent.ref, { remove: { type: sent.type, item: sent.item } }).then(() => postLink(page.item.key, { add: next }))));
+  };
+  const closeAsDuplicate = (other: ItemPage["links"][number]["item"]) => {
+    if (!confirm(`Close ${id} as abandoned, a duplicate of ${other.label} ${other.title}? Its work stops; it can be reopened.`)) return;
+    write(() => postEdit(page.item.key, { state: "abandoned", duplicateOf: other.ref.id }));
+  };
+  return (
+    <section class="panel">
+      <div class="panel-head">
+        <h3>Relationships</h3>
+        {can && !adding && <button type="button" onClick={() => setAdding(true)} disabled={busy}>Add a link</button>}
+      </div>
+      {adding && <LinkForm start={{ type: "blockedBy", item: "" }} busy={busy} words="Add" onSave={(link) => write(() => postLink(page.item.key, { add: link }))} onCancel={() => setAdding(false)} />}
+      {page.links.length === 0 && page.proposals.length === 0 && !adding && <p class="empty">No links to other {itemNoun(true)}.</p>}
       <ul class="rows">
-        {links.map((link, index) => (
-          <li class="row" key={index}>
-            <span class="tag">{LINK_WORDS[link.type] ?? link.type}</span>{" "}
-            {"key" in link.item ? <a href={itemHref(link.item.key)}>{link.item.label} {link.item.title}</a> : <span class="num">{link.item.label}</span>}
-            {link.reason && <span class="muted"> {link.reason}</span>}
-          </li>
+        {page.links.map((link, index) => (
+          <OtherRow key={`${link.side} ${link.item.key}`} item={link.item} words={SIDE_WORDS[link.side]}>
+            {(link.by || link.reason || link.kept === "scopesoup") && (
+              <p class="muted">
+                {link.by ? `Made by ${link.by}.` : ""}
+                {link.reason ? ` ${link.reason}` : ""}
+                {link.kept === "scopesoup" ? " Kept by Scope Soup on this machine: the host does not keep this type." : ""}
+              </p>
+            )}
+            {can && editing === index && <LinkForm start={{ type: link.side === "duplicatedBy" ? "duplicateOf" : link.side, item: link.item.ref.id }} busy={busy} words="Save" onSave={(next) => change(link, next)} onCancel={() => setEditing(null)} />}
+            {can && editing !== index && (
+              <p>
+                <button type="button" onClick={() => setEditing(index)} disabled={busy}>Edit</button>{" "}
+                <button type="button" onClick={() => remove(link)} disabled={busy}>Remove</button>
+                {link.side === "duplicateOf" && !finished && <>{" "}<button type="button" onClick={() => closeAsDuplicate(link.item)} disabled={busy}>Close as a duplicate</button></>}
+              </p>
+            )}
+          </OtherRow>
+        ))}
+        {page.proposals.map((proposal) => (
+          <OtherRow key={`proposal ${proposal.index}`} item={proposal.item} words={TYPE_WORDS[proposal.type]}>
+            <p class="muted">
+              Proposed by triage, waiting for you: answer it in the triage's questions below.{proposal.reason ? ` ${proposal.reason}` : ""}
+            </p>
+          </OtherRow>
         ))}
       </ul>
-    </div>
+      {error && <p class="error">{error}</p>}
+    </section>
+  );
+}
+
+/** The Items under this one (#365), each where it stands, and the way to make another. */
+function Children({ page }: { page: ItemPage }) {
+  const can = page.canLink !== undefined && page.canEdit === true;
+  if (page.children.length === 0 && !can) return null;
+  return (
+    <section class="panel">
+      <div class="panel-head">
+        <h3>Child {itemNoun(true)}</h3>
+        {can && <button type="button" onClick={() => newChild(page.item.ref.id)}>New child {itemNoun()}</button>}
+      </div>
+      {page.children.length === 0 ? <p class="empty">None.</p> : <ul class="rows">{page.children.map((child) => <OtherRow key={child.key} item={child} />)}</ul>}
+    </section>
   );
 }
 
@@ -1400,7 +1503,7 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
               verification: item.verification ?? "",
               labels: item.labels.join(", "),
               priority: item.priority ?? "",
-              blockedBy: page.blockedBy.map((other) => other.key.split(":").slice(2).join(":")).join(", "),
+              parent: item.parent?.ref.id ?? "",
             }}
             submitWords="Save"
             onSubmit={(fields) =>
@@ -1429,32 +1532,11 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
             <b>Verification:</b> {item.verification}
           </p>
         )}
-        {(page.blockedBy.length > 0 || page.blocks.length > 0) && (
-          <div class="links">
-            {page.blockedBy.length > 0 && (
-              <p>
-                <b>Blocked by</b>{" "}
-                {page.blockedBy.map((other) => (
-                  <a key={other.key} class={`chip${other.open ? " chip-open" : " chip-done"}`} href={itemHref(other.key)}>
-                    <span class="ref num">{other.label}</span> {other.title}
-                    {!other.open && " (done)"}
-                  </a>
-                ))}
-              </p>
-            )}
-            {page.blocks.length > 0 && (
-              <p>
-                <b>Waiting behind this</b>{" "}
-                {page.blocks.map((other) => (
-                  <a key={other.key} class="chip" href={itemHref(other.key)}>
-                    <span class="ref num">{other.label}</span> {other.title}
-                  </a>
-                ))}
-              </p>
-            )}
-          </div>
+        {item.parent && (
+          <p class="parent-of">
+            Child of {"key" in item.parent ? <a href={itemHref(item.parent.key)}><span class="ref num">{item.parent.label}</span> {item.parent.title}</a> : <span class="ref num">{item.parent.label}</span>}
+          </p>
         )}
-        {page.links && page.links.length > 0 && <Links links={page.links} />}
         {page.why && <Place page={page} />}
         {/* The State menu stands alone, with no label (decision 104): the dropdown says the state. */}
         <StateMenu page={page} />
@@ -1463,12 +1545,6 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
             <>
               <dt>On the host</dt>
               <dd>{facts.host}</dd>
-            </>
-          )}
-          {item.openChildren > 0 && (
-            <>
-              <dt>Sub-{itemNoun(true)}</dt>
-              <dd>{item.openChildren} open</dd>
             </>
           )}
           <dt>Updated</dt>
@@ -1490,6 +1566,9 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
         {holdWords && <p class="muted">{holdWords}.</p>}
         {page.hold && <Hold page={page} reload={reload} claimPrimary={primary === undefined} />}
       </section>
+
+      <Relationships page={page} reload={reload} />
+      <Children page={page} />
 
       {/* What waits for you, each with the orange border while it is open. */}
       {page.parked?.rewrite && <RewritePanel key={page.parked.at} page={page} rewrite={page.parked.rewrite} reload={reload} primary={primary === "rewrite"} />}

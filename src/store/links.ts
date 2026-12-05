@@ -1,7 +1,7 @@
 // Scope Soup's record of the links people made or accepted between Items (#368): who made each and why, and the links of a type the
 // Item's host cannot keep, which only this record has (this machine's store). A JSON list in the kv table.
 
-import type { StoredLink } from "../core/links.ts";
+import type { StoredLink } from "../model/types.ts";
 import { KEYS } from "./keys.ts";
 import type { Store } from "./store.ts";
 
