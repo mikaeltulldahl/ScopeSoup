@@ -323,7 +323,20 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
     });
     item(44, "Export a harbour's table as PDF", { blockedBy: [ref("work", 52)] });
     item(47, "Offline copy of the last viewed harbour", { blockedBy: [ref("work", 44)] });
-    item(55, "Rework the first-run screens", { openChildren: 3 });
+    // Item 55 is an umbrella with real sub-items in three lanes, one of them with sub-items of its own.
+    const subItems: { id: number; title: string; parent: number; over: Partial<WorkItem> }[] = [
+      { id: 90, title: "Welcome tour of the three main screens", parent: 55, over: { backlog: true } },
+      { id: 91, title: "Ask for the home harbour on first launch", parent: 55, over: {} },
+      { id: 92, title: "Skip button on every first-run screen", parent: 55, over: { state: "done", hostState: "closed" } },
+      { id: 93, title: "First-run screens in the dark theme", parent: 55, over: {} },
+      { id: 94, title: "Illustration for the welcome screen", parent: 90, over: {} },
+      { id: 95, title: "Short text for the tour's last step", parent: 90, over: { state: "done", hostState: "closed" } },
+    ];
+    const childrenOf = (id: number) => subItems.filter((each) => each.parent === id);
+    const openChildrenOf = (id: number) => childrenOf(id).filter((each) => (each.over.state ?? "todo") !== "done").length;
+    const counts = (id: number) => ({ openChildren: openChildrenOf(id), children: childrenOf(id).length });
+    item(55, "Rework the first-run screens", counts(55));
+    for (const each of subItems) item(each.id, each.title, { ...each.over, parent: ref("work", each.parent), ...counts(each.id) });
 
     // In progress
     item(58, "Moon phase next to each day", { state: "doing", holder: { actor: { id: "agent-1", name: "agent-1", bot: true }, until: at(90) } });

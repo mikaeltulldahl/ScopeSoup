@@ -216,3 +216,19 @@ test("the demo's History has synthetic activity of every kind and a commit histo
   assert.ok(opened.available && opened.files.length === 1);
   store.close();
 });
+
+test("the demo seed's sub-item counts match the Items that exist", () => {
+  const store = openStore(":memory:");
+  seedDemo(store, new Date(T0));
+  const works = loadSnapshot(store, new Date().toISOString()).works;
+  const open = (item: WorkItem) => item.state !== "done" && item.state !== "abandoned";
+  for (const item of works) {
+    const own = works.filter((each) => each.parent !== undefined && refKey(each.parent) === refKey(item.ref));
+    assert.equal(item.openChildren, own.filter(open).length, `open sub-items of ${refKey(item.ref)}`);
+    if (item.children !== undefined) assert.equal(item.children, own.length, `sub-items of ${refKey(item.ref)}`);
+  }
+  // Item 55 has real sub-items, two levels deep, in more than one lane.
+  const umbrella = works.find((each) => each.ref.id === "55")!;
+  assert.ok(umbrella.openChildren > 0);
+  assert.ok(works.some((each) => each.parent?.id === "90"));
+});
