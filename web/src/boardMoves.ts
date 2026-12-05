@@ -132,7 +132,7 @@ function makeMove(judged: Judged, lanes: readonly LaneView[], key: string, lane:
  * Moves the selected cards together to `lane` (#235), in their order: each is judged on its own, so one the lane does not take
  * stays where it is and the toast says which and why. The moves share one toast and one Undo.
  */
-function moveGroup(judges: readonly (readonly [string, Promise<Judged>])[], lanes: readonly LaneView[], lane: string, before: string | null | undefined, show: string | null | undefined = before, settled?: (moved: boolean) => void): void {
+function moveGroup(judges: readonly (readonly [string, Promise<Judged>])[], lanes: readonly LaneView[], lane: string, before: string | null | undefined, show: string | null | undefined = before, onSettled?: (moved: boolean) => void): void {
   void Promise.allSettled(judges.map(([, judged]) => judged)).then((settled) => {
     const moves: { change: Omit<Change, "id" | "at">; label: string }[] = [];
     const stays: { label: string; why: string; text: string }[] = [];
@@ -151,7 +151,7 @@ function moveGroup(judges: readonly (readonly [string, Promise<Judged>])[], lane
     const labelOf = (other: string | null): string => lanes.flatMap((each) => each.cards).find((card) => card.key === other)?.label ?? String(other);
     const laneName = lane === MERGE_LANE ? words().mergeLane : laneLabel(lane);
     const text = groupToast(moves.map((move) => move.label), stays, laneName, ordered ? placeText(before === null ? null : labelOf(before!), laneName) : "");
-    settled?.(moves.length > 0);
+    onSettled?.(moves.length > 0);
     if (moves.length === 0) {
       if (stays.length > 0) showNotice(text);
       return;
