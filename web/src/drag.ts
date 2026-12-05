@@ -40,6 +40,22 @@ export function insertionIndex(middles: readonly number[], y: number): number {
 }
 
 /**
+ * The gap's place among the lane's shown cards (without the carried ones) while a drag moves: a card gives way as soon as the
+ * pointer enters its edge, not at its middle. `rects`: the shown cards as drawn now, with the gap in between (the cards after it are
+ * pushed down); `gap`: where the gap is, undefined when the pointer has just come into this lane (no gap yet: the middles decide).
+ * Moving down, the card below the gap goes above it once the pointer is in its top edge; moving up, the card above goes below it
+ * once the pointer is in its bottom edge. Only the direction of the pointer's move counts, so a card that has just moved under the
+ * pointer does not move back. The gap drawn is where the drop lands.
+ */
+export function slotIndex(rects: readonly { top: number; bottom: number }[], y: number, gap: number | undefined, direction: "down" | "up"): number {
+  if (gap === undefined || gap > rects.length) return insertionIndex(rects.map((rect) => (rect.top + rect.bottom) / 2), y);
+  let index = gap;
+  if (direction === "down") while (index < rects.length && y >= rects[index]!.top) index++;
+  else while (index > 0 && y <= rects[index - 1]!.bottom) index--;
+  return index;
+}
+
+/**
  * The card a drop at `index` of the lane's shown cards (without the dragged ones) lands right above, for `/api/item/place`: the
  * first one at or after it that is in the order (in To do the numbered ones), or null for last.
  */
@@ -48,6 +64,20 @@ export const inOrder = (card: Pick<CardView, "position" | "lane">): boolean => c
 
 export function beforeKey(cards: readonly Pick<CardView, "key" | "position" | "lane">[], index: number): string | null {
   return cards.slice(index).find(inOrder)?.key ?? null;
+}
+
+/**
+ * Where a drop at `index` is drawn while it waits: right above the card at the gap, whether that one is in the order or not (null:
+ * last). The server only knows the numbered cards (`beforeKey`), so a card dropped between a numbered card and an umbrella goes
+ * above the next numbered one there; drawn at the gap it sits right below the numbered card above it, as it was dropped.
+ */
+export const shownBefore = (cards: readonly Pick<CardView, "key">[], index: number): string | null => cards[index]?.key ?? null;
+
+/** The server's `before` for a drop at `index`, and where it is drawn (`show`, only when that is another card). */
+function place(cards: readonly Pick<CardView, "key" | "position" | "lane">[], index: number): { before: string | null; show?: string | null } {
+  const before = beforeKey(cards, index);
+  const show = shownBefore(cards, index);
+  return show === before ? { before } : { before, show };
 }
 
 /** A move waiting in the Undo wait that the board shows already: the card in `lane`, above `before` (null: last; absent: first). */
@@ -111,7 +141,7 @@ export function placeText(before: string | null, laneLabel: string): string {
  * Alt and an arrow key on a focused card: up and down move it one place in an ordered lane (the card it lands above, null for
  * last; undefined when it cannot move), left and right to the lane beside (undefined at the edge).
  */
-export function keyMove(lanes: readonly { lane: string; cards: readonly Pick<CardView, "key" | "position" | "lane">[] }[], key: string, arrow: "up" | "down" | "left" | "right"): { lane: string; before?: string | null } | undefined {
+export function keyMove(lanes: readonly { lane: string; cards: readonly Pick<CardView, "key" | "position" | "lane">[] }[], key: string, arrow: "up" | "down" | "left" | "right"): { lane: string; before?: string | null; show?: string | null } | undefined {
   const at = lanes.findIndex((lane) => lane.cards.some((card) => card.key === key));
   const lane = lanes[at];
   if (!lane) return undefined;
@@ -126,10 +156,10 @@ export function keyMove(lanes: readonly { lane: string; cards: readonly Pick<Car
   const rest = cards.filter((card) => card.key !== key);
   if (arrow === "up") {
     if (index === 0) return undefined;
-    return { lane: lane.lane, before: beforeKey(rest, index - 1) };
+    return { lane: lane.lane, ...place(rest, index - 1) };
   }
   if (index >= cards.length - 1) return undefined;
-  return { lane: lane.lane, before: beforeKey(rest, index + 1) };
+  return { lane: lane.lane, ...place(rest, index + 1) };
 }
 
 /** The selected cards among the lanes' shown cards, in board order (lanes left to right, cards top to bottom). */
@@ -154,6 +184,8 @@ export interface GroupMove {
   key: string;
   lane: string;
   before?: string | null;
+  /** Where the move is drawn while it waits (`shownBefore`); `before` when absent. */
+  show?: string | null;
 }
 
 /**
@@ -182,16 +214,63 @@ export function keyMoves(lanes: readonly { lane: string; cards: readonly Pick<Ca
     const first = lane.cards.findIndex((card) => card.key === mine[0]!.key);
     const last = lane.cards.findIndex((card) => card.key === mine[mine.length - 1]!.key);
     const restBefore = lane.cards.slice(0, last).filter((card) => !keys.includes(card.key)).length;
-    let before: string | null;
+    let at: number;
     if (arrow === "up") {
       const above = lane.cards.slice(0, first).filter((card) => !keys.includes(card.key)).length;
       if (above === 0) continue;
-      before = beforeKey(rest, above - 1);
+      at = above - 1;
     } else {
       if (restBefore >= rest.length) continue;
-      before = beforeKey(rest, restBefore + 1);
+      at = restBefore + 1;
     }
-    for (const card of mine) moves.push({ key: card.key, lane: lane.lane, before });
+    const where = place(rest, at);
+    for (const card of mine) moves.push({ key: card.key, lane: lane.lane, ...where });
   }
   return moves;
 }
+
+/** A drag under way, as the lanes draw it. `keys`: the cards carried (the selection when the grabbed card is in it), in board order. */
+export interface DragView {
+  keys: string[];
+  /** The lane the grabbed card is picked up from (the merge queue's lane for a card in Queued or Checking). */
+  from: string;
+  /** The carried cards' height together, for the gap that opens where they would land. */
+  height: number;
+  /** The lane and the place among its shown cards (without the carried ones) under the pointer. */
+  over?: { lane: string; index: number };
+  /** Per lane, whether it takes the card, once the Item's page has said (`dropVerdict`). Until then another lane under the pointer is drawn as checking. */
+  verdicts?: Record<string, Verdict>;
+}
+
+/** What one lane draws of a drag: the carried cards left out, the gap where they would land, or why it does not take them. */
+export interface LaneDrag {
+  hidden: ReadonlySet<string>;
+  gapAt?: number;
+  height: number;
+  refused?: string;
+  takes?: boolean;
+  /** The pointer is over this lane and the Item's page has not said yet whether it takes the card: grey outline and a spinner. */
+  checking?: boolean;
+}
+
+/**
+ * What lane `lane` draws of the drag. Nothing is promised before the verdict is known: another lane is only "checking" (grey, with a spinner) while the pointer is over it, until the Item's
+ * page has said. A lane without an order opens no gap (a drop there puts the card last or first, it is not placed): its own lane
+ * draws nothing at all and keeps the card in its place, another one that takes the card is only highlighted.
+ */
+export function laneDrag(drag: DragView | null, lane: string): LaneDrag | undefined {
+  if (!drag) return undefined;
+  const ordered = ORDERED_LANES.includes(lane);
+  const own = drag.from === lane;
+  const hidden = ordered ? new Set(drag.keys) : new Set<string>();
+  const here = drag.over?.lane === lane;
+  if (own && !ordered) return { hidden, height: drag.height };
+  const verdict = own ? ({ ok: true } as const) : drag.verdicts?.[lane];
+  if (!verdict) return { hidden, height: drag.height, ...(here ? { checking: true } : {}) };
+  if (!verdict.ok) return { hidden, height: drag.height, ...(here ? { refused: verdict.why } : {}) };
+  if (!here) return { hidden, height: drag.height };
+  return { hidden, height: drag.height, ...(ordered ? { gapAt: drag.over!.index } : {}), ...(own ? {} : { takes: true }) };
+}
+
+/** The lane's cards as drawn during a drag: without the carried ones. */
+export const shownCards = (cards: readonly CardView[], drag: LaneDrag | undefined): CardView[] => (drag ? cards.filter((card) => !drag.hidden.has(card.key)) : [...cards]);

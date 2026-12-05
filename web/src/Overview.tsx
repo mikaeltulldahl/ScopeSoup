@@ -8,9 +8,9 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { BoardView, ControlPath, LaneView } from "./api.ts";
 import { BatchMini } from "./Batch.tsx";
 import { Card } from "./Card.tsx";
-import type { LaneDrag } from "./boardMoves.ts";
-import { laneDrag, shownCards, useCardDrag, useFlip } from "./boardMoves.ts";
-import { withShown } from "./drag.ts";
+import { useCardDrag, useFlip } from "./boardMoves.ts";
+import type { LaneDrag } from "./drag.ts";
+import { laneDrag, shownCards, withShown } from "./drag.ts";
 import { usePendingMoves } from "./Pending.tsx";
 import { laneIcon, laneLabel } from "./format.ts";
 import { MERGE_LANE, mergeLane, queueShown } from "./mergeLane.ts";
@@ -44,7 +44,7 @@ function LaneFrame({ id, title, count, closed, toggle, control, drag, children }
   const { own, states } = control;
   const ownState = own ? states[own] : null;
   const paused = ownState !== null && ownState !== "started";
-  const dropping = drag?.refused !== undefined ? " drop-refused" : drag?.takes ? " drop-takes" : "";
+  const dropping = drag?.refused !== undefined ? " drop-refused" : drag?.takes ? " drop-takes" : drag?.checking ? " drop-checking" : "";
   return (
     <section class={`lane lane-${id}${closed ? " lane-closed" : ""}${paused ? " lane-paused" : ""}${dropping}`} data-lane={id}>
       {/* The switch sits on the title row, after the count: a lane without one has no extra row, so the columns line up. */}
@@ -54,6 +54,7 @@ function LaneFrame({ id, title, count, closed, toggle, control, drag, children }
           {title}
           <span class="count num">{count}</span>
         </button>
+        {drag?.checking && <span class="spinner" role="status" aria-label="checking" title="Checking whether this lane takes the card" />}
         {/* The Pause / Resume button says it all; only a stopped switch is also named. */}
         {own && ownState === "stopped" && (
           <span class="lane-state" title={switchTitle(own, ownState)}>

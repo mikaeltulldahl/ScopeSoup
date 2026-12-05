@@ -792,8 +792,16 @@ button.decision-choice:hover:not(:disabled) { background: var(--accent-soft); fi
 
 /* --- Moving cards (#222): the card being dragged, the gap where it lands, a lane that takes it or not --- */
 .lanes [data-card] { touch-action: manipulation; }
+.card-gliding { position: relative; z-index: 2; }
 .card-ghost { position: fixed; z-index: 90; margin: 0; pointer-events: none; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28); border-color: var(--accent); rotate: 1.5deg; cursor: grabbing; }
 body.card-dragging, body.card-dragging * { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
+.lane.drop-checking .lane-body { outline: 2px dashed var(--muted); outline-offset: 3px; border-radius: var(--radius); }
+.spinner { display: inline-block; flex: none; width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--muted); border-radius: 50%; animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.card-ghost-waiting { opacity: 0.6; }
+.card-ghost-waiting .spinner { position: absolute; top: 8px; right: 8px; }
+.card-away { opacity: 0.4; }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 .drop-gap { border: 1.5px dashed var(--accent); border-radius: var(--radius); background: var(--sunken); }
 .lane.drop-takes .lane-body { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: var(--radius); }
 .lane.drop-refused .lane-body { outline: 2px dashed var(--blocked); outline-offset: 3px; border-radius: var(--radius); }
