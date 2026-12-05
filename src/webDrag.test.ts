@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CardView, LaneView } from "./core/views.ts";
-import { beforeKey, dropVerdict, insertionIndex, keyMove, groupToast, keyMoves, laneState, placeText, stuckNote, rangeKeys, selectedInOrder, withShown } from "../web/src/drag.ts";
+import type { DragView } from "../web/src/drag.ts";
+import { beforeKey, dropVerdict, laneDrag, shownBefore, shownCards, insertionIndex, keyMove, groupToast, keyMoves, laneState, placeText, stuckNote, rangeKeys, selectedInOrder, withShown } from "../web/src/drag.ts";
 import type { MenuPage } from "../web/src/stateMenu.ts";
 import { cardText } from "../web/src/cardText.ts";
 import { currentState, stateOptions } from "../web/src/stateMenu.ts";
@@ -169,4 +170,67 @@ test("drag: a move the server took but the Item's page does not show is said, no
   assert.equal(stuckNote("#63", "todo", "todo", names), undefined);
   // The merge queue's lane is drawn from two lanes: not compared.
   assert.equal(stuckNote("#63", "merge-queue", "queued", names), undefined);
+});
+
+test("drag: dragging 41 one slot down in To do 52, 41, 46, 55 (umbrella) lands it below 46, drawn above 55", () => {
+  const todo = [card("52", "todo", 1), card("41", "todo", 2), card("46", "todo", 3), card("55"), card("60", "todo", 4)];
+  const lanes = [lane("todo", todo)];
+  // With Alt and the arrow: the server gets the next numbered card, the board draws it above the umbrella.
+  const move = keyMove(lanes, "41", "down");
+  assert.deepEqual(move, { lane: "todo", before: "60", show: "55" });
+  const shown = withShown(lanes, [{ key: "41", lane: "todo", before: move!.show }]);
+  assert.deepEqual(shown[0]!.cards.map((each) => each.key), ["52", "46", "41", "55", "60"]);
+  // As the pointer sees it: the gap is at slot 2 of the cards without 41.
+  const rest = todo.filter((each) => each.key !== "41");
+  assert.equal(shownBefore(rest, 2), "55");
+  assert.equal(beforeKey(rest, 2), "60");
+  assert.equal(shownBefore(rest, 4), null);
+  // Umbrella last: the server gets null (last of the numbered), the board still draws it above the umbrella.
+  const tail = [card("52", "todo", 1), card("41", "todo", 2), card("46", "todo", 3), card("55")];
+  assert.deepEqual(keyMove([lane("todo", tail)], "41", "down"), { lane: "todo", before: null, show: "55" });
+  // Where the two agree, no extra field.
+  assert.deepEqual(keyMove([lane("todo", [card("a", "todo", 1), card("b", "todo", 2)])], "a", "down"), { lane: "todo", before: null });
+});
+
+test("drag: several cards moved down past an umbrella are drawn above it too", () => {
+  const lanes = [lane("todo", [card("a", "todo", 1), card("b", "todo", 2), card("c", "todo", 3), card("u"), card("d", "todo", 4)])];
+  assert.deepEqual(keyMoves(lanes, ["a", "b"], "down"), [
+    { key: "a", lane: "todo", before: "d", show: "u" },
+    { key: "b", lane: "todo", before: "d", show: "u" },
+  ]);
+});
+
+const view = (fields: Partial<DragView> = {}): DragView => ({ keys: ["x"], from: "blocked", height: 40, over: { lane: "todo", index: 1 }, ...fields });
+
+test("drag: before the Item's page has said, another lane promises nothing (no slot, no highlight)", () => {
+  const drag = view();
+  assert.deepEqual(laneDrag(drag, "todo"), { hidden: new Set(["x"]), height: 40 });
+  assert.equal(laneDrag(drag, "todo")?.gapAt, undefined);
+  assert.equal(laneDrag(drag, "todo")?.takes, undefined);
+  assert.equal(laneDrag(drag, "todo")?.refused, undefined);
+  assert.equal(laneDrag(null, "todo"), undefined);
+});
+
+test("drag: a verdict known says the same from the first draw: refused shows the banner, no slot", () => {
+  const refused = laneDrag(view({ verdicts: { todo: { ok: false, why: "remove its blockers in Edit" } } }), "todo");
+  assert.equal(refused?.refused, "remove its blockers in Edit");
+  assert.equal(refused?.gapAt, undefined);
+  // The verdict arriving later changes a neutral lane into the refused one, never a slot into a refusal.
+  const taken = laneDrag(view({ verdicts: { todo: { ok: true } } }), "todo");
+  assert.equal(taken?.gapAt, 1);
+  assert.equal(taken?.takes, true);
+});
+
+test("drag: a lane without an order opens no gap: its own lane draws nothing and keeps the card, another is only highlighted", () => {
+  const own = laneDrag(view({ over: { lane: "blocked", index: 0 } }), "blocked");
+  assert.deepEqual(own, { hidden: new Set(), height: 40 });
+  assert.equal(shownCards([card("x", "blocked"), card("y", "blocked")], own).length, 2);
+  const other = laneDrag(view({ from: "todo", over: { lane: "blocked", index: 0 }, verdicts: { blocked: { ok: true } } }), "blocked");
+  assert.equal(other?.gapAt, undefined);
+  assert.equal(other?.takes, true);
+  // An ordered lane: its own opens a gap right away (the card stays, only its place changes) and hides the carried card.
+  const ordered = laneDrag(view({ from: "todo", over: { lane: "todo", index: 2 } }), "todo");
+  assert.equal(ordered?.gapAt, 2);
+  assert.equal(ordered?.takes, undefined);
+  assert.ok(ordered?.hidden.has("x"));
 });
