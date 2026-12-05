@@ -5,10 +5,10 @@
 
 import type { RefObject } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type { CardView, ItemPage, LaneView } from "./api.ts";
-import { fetchItem } from "./api.ts";
+import type { CardView, DropView, LaneView } from "./api.ts";
+import { fetchDrop } from "./api.ts";
 import type { DragView, GroupMove, Verdict } from "./drag.ts";
-import { beforeKey, dropVerdict, groupToast, inOrder, insertionIndex, keyMoves, laneState, ORDERED_LANES, placeText, rangeKeys, selectedInOrder, shownBefore } from "./drag.ts";
+import { beforeKey, dropVerdict, groupToast, inOrder, keyMoves, laneState, ORDERED_LANES, placeText, rangeKeys, selectedInOrder, shownBefore, slotIndex } from "./drag.ts";
 import { glideTime, topCard } from "./flip.ts";
 import { laneLabel } from "./format.ts";
 import { MERGE_LANE } from "./mergeLane.ts";
@@ -74,14 +74,14 @@ export function useFlip(root: RefObject<HTMLElement>): { from: (key: string, ele
   return { from: (key, element) => void extra.current.set(key, pageBox(element)) };
 }
 
-/** What a drop is decided from: the Item's page, read when the card is picked up. */
+/** What a drop is decided from: what the Item's drop view says (`/api/item/drop`), read when the card is picked up. */
 interface Judged {
-  page: ItemPage;
+  page: DropView;
   verdict: (lane: string) => Verdict;
 }
 
 async function judge(key: string): Promise<Judged> {
-  const page = await fetchItem(key);
+  const page = await fetchDrop(key);
   const options = stateOptions(page, words());
   const current = currentState(page);
   return { page, verdict: (lane) => dropVerdict(options, current, lane) };
@@ -132,7 +132,7 @@ function makeMove(judged: Judged, lanes: readonly LaneView[], key: string, lane:
  * Moves the selected cards together to `lane` (#235), in their order: each is judged on its own, so one the lane does not take
  * stays where it is and the toast says which and why. The moves share one toast and one Undo.
  */
-function moveGroup(judges: readonly (readonly [string, Promise<Judged>])[], lanes: readonly LaneView[], lane: string, before: string | null | undefined, show: string | null | undefined = before): void {
+function moveGroup(judges: readonly (readonly [string, Promise<Judged>])[], lanes: readonly LaneView[], lane: string, before: string | null | undefined, show: string | null | undefined = before, settled?: (moved: boolean) => void): void {
   void Promise.allSettled(judges.map(([, judged]) => judged)).then((settled) => {
     const moves: { change: Omit<Change, "id" | "at">; label: string }[] = [];
     const stays: { label: string; why: string; text: string }[] = [];
@@ -151,6 +151,7 @@ function moveGroup(judges: readonly (readonly [string, Promise<Judged>])[], lane
     const labelOf = (other: string | null): string => lanes.flatMap((each) => each.cards).find((card) => card.key === other)?.label ?? String(other);
     const laneName = lane === MERGE_LANE ? words().mergeLane : laneLabel(lane);
     const text = groupToast(moves.map((move) => move.label), stays, laneName, ordered ? placeText(before === null ? null : labelOf(before!), laneName) : "");
+    settled?.(moves.length > 0);
     if (moves.length === 0) {
       if (stays.length > 0) showNotice(text);
       return;
@@ -169,6 +170,18 @@ function moveGroup(judges: readonly (readonly [string, Promise<Judged>])[], lane
     }
     queueGroup(queued, text);
   });
+}
+
+/** A card that was refused, back to its place: the ghost glides to where the card is, then goes. */
+function flyBack(ghost: HTMLElement, card: Element): void {
+  const to = card.getBoundingClientRect();
+  const dx = to.left - parseFloat(ghost.style.left);
+  const dy = to.top - parseFloat(ghost.style.top);
+  ghost.classList.remove("card-ghost-waiting");
+  ghost.querySelector(".spinner")?.remove();
+  const flying = reducedMotion() ? undefined : ghost.animate?.([{ transform: ghost.style.transform }, { transform: `translate(${dx}px, ${dy}px)` }], { duration: 280, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" });
+  if (flying) flying.onfinish = () => ghost.remove();
+  else ghost.remove();
 }
 
 const ARROWS: Record<string, "up" | "down" | "left" | "right"> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
@@ -241,6 +254,10 @@ export function useCardDrag(root: RefObject<HTMLElement>, lanes: readonly LaneVi
       const touch = event.pointerType === "touch";
       const judges = picked.map((each) => [each, judge(each)] as const);
       for (const [, each] of judges) each.catch(() => undefined);
+      // Whether the Item pages have all answered (or failed): a drop before that waits for them with the card where it was let go.
+      let answered = false;
+      void Promise.allSettled(judges.map(([, each]) => each)).then(() => (answered = true));
+      let direction: "down" | "up" = "down";
       let ghost: HTMLElement | null = null;
       let offset = { x: 0, y: 0 };
       let over: DragView["over"];
@@ -289,11 +306,10 @@ export function useCardDrag(root: RefObject<HTMLElement>, lanes: readonly LaneVi
         let next: DragView["over"];
         if (laneElement && element.contains(laneElement)) {
           const lane = laneElement.dataset.lane!;
-          const middles = laneElement.classList.contains("lane-closed") ? [] : cardsIn(laneElement).map((each) => {
-            const rect = each.getBoundingClientRect();
-            return rect.top + rect.height / 2;
-          });
-          next = { lane, index: laneElement.classList.contains("lane-closed") ? 0 : insertionIndex(middles, last.y) };
+          const closed = laneElement.classList.contains("lane-closed");
+          // The cards give way when the pointer enters their edge (`slotIndex`); the gap is in this lane already when the pointer was in it.
+          const rects = closed ? [] : cardsIn(laneElement).map((each) => each.getBoundingClientRect());
+          next = { lane, index: closed ? 0 : slotIndex(rects, last.y, over?.lane === lane ? over.index : undefined, direction) };
         }
         if (next?.lane !== over?.lane || next?.index !== over?.index) {
           over = next;
@@ -314,6 +330,7 @@ export function useCardDrag(root: RefObject<HTMLElement>, lanes: readonly LaneVi
 
       const move = (moved: PointerEvent) => {
         if (moved.pointerId !== event.pointerId) return;
+        if (moved.clientY !== last.y) direction = moved.clientY > last.y ? "down" : "up";
         last = { x: moved.clientX, y: moved.clientY };
         const far = Math.hypot(last.x - start.x, last.y - start.y);
         if (!ghost) {
@@ -341,16 +358,40 @@ export function useCardDrag(root: RefObject<HTMLElement>, lanes: readonly LaneVi
         if (!ghost) return;
         justDragged = true;
         window.setTimeout(() => (justDragged = false), 0);
-        flip.from(key, ghost);
-        ghost.remove();
         document.body.classList.remove("card-dragging");
         setDrag(null);
         const at = over;
-        if (!drop || !at) return;
+        const dropped = ghost;
+        if (!drop || !at) {
+          flip.from(key, dropped);
+          dropped.remove();
+          return;
+        }
         const shownNow = lanesNow.current;
         const cards = (shownNow.find((lane) => lane.lane === at.lane)?.cards ?? []).filter((each) => !picked.includes(each.key));
         const ordered = ORDERED_LANES.includes(at.lane);
-        moveGroup(judges, shownNow, at.lane, ordered ? beforeKey(cards, at.index) : undefined, ordered ? shownBefore(cards, at.index) : undefined);
+        // Waiting for the Item's page: the card stays where it was let go, dimmed, with a spinner, and its old place is dimmed too.
+        // The answer slides it into its slot (it glides from here), or flies it back with the reason in a toast.
+        const waiting = !answered;
+        if (waiting) {
+          dropped.classList.add("card-ghost-waiting");
+          dropped.appendChild(Object.assign(document.createElement("span"), { className: "spinner", role: "status", ariaLabel: "checking" }));
+          card.classList.add("card-away");
+        } else {
+          flip.from(key, dropped);
+          dropped.remove();
+        }
+        const settled = (moved: boolean) => {
+          if (!waiting) return;
+          card.classList.remove("card-away");
+          if (moved) {
+            flip.from(key, dropped);
+            dropped.remove();
+            return;
+          }
+          flyBack(dropped, card);
+        };
+        moveGroup(judges, shownNow, at.lane, ordered ? beforeKey(cards, at.index) : undefined, ordered ? shownBefore(cards, at.index) : undefined, settled);
       };
       const up = (released: PointerEvent) => released.pointerId === event.pointerId && end(true);
       const cancel = (cancelled: PointerEvent) => cancelled.pointerId === event.pointerId && end(false);

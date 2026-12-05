@@ -40,6 +40,22 @@ export function insertionIndex(middles: readonly number[], y: number): number {
 }
 
 /**
+ * The gap's place among the lane's shown cards (without the carried ones) while a drag moves: a card gives way as soon as the
+ * pointer enters its edge, not at its middle. `rects`: the shown cards as drawn now, with the gap in between (the cards after it are
+ * pushed down); `gap`: where the gap is, undefined when the pointer has just come into this lane (no gap yet: the middles decide).
+ * Moving down, the card below the gap goes above it once the pointer is in its top edge; moving up, the card above goes below it
+ * once the pointer is in its bottom edge. Only the direction of the pointer's move counts, so a card that has just moved under the
+ * pointer does not move back. The gap drawn is where the drop lands.
+ */
+export function slotIndex(rects: readonly { top: number; bottom: number }[], y: number, gap: number | undefined, direction: "down" | "up"): number {
+  if (gap === undefined || gap > rects.length) return insertionIndex(rects.map((rect) => (rect.top + rect.bottom) / 2), y);
+  let index = gap;
+  if (direction === "down") while (index < rects.length && y >= rects[index]!.top) index++;
+  else while (index > 0 && y <= rects[index - 1]!.bottom) index--;
+  return index;
+}
+
+/**
  * The card a drop at `index` of the lane's shown cards (without the dragged ones) lands right above, for `/api/item/place`: the
  * first one at or after it that is in the order (in To do the numbered ones), or null for last.
  */
@@ -222,7 +238,7 @@ export interface DragView {
   height: number;
   /** The lane and the place among its shown cards (without the carried ones) under the pointer. */
   over?: { lane: string; index: number };
-  /** Per lane, whether it takes the card, once the Item's page has said (`dropVerdict`). Until then other lanes are drawn neutral. */
+  /** Per lane, whether it takes the card, once the Item's page has said (`dropVerdict`). Until then another lane under the pointer is drawn as checking. */
   verdicts?: Record<string, Verdict>;
 }
 
@@ -233,10 +249,12 @@ export interface LaneDrag {
   height: number;
   refused?: string;
   takes?: boolean;
+  /** The pointer is over this lane and the Item's page has not said yet whether it takes the card: grey outline and a spinner. */
+  checking?: boolean;
 }
 
 /**
- * What lane `lane` draws of the drag. Nothing is promised before the verdict is known: another lane is neutral until the Item's
+ * What lane `lane` draws of the drag. Nothing is promised before the verdict is known: another lane is only "checking" (grey, with a spinner) while the pointer is over it, until the Item's
  * page has said. A lane without an order opens no gap (a drop there puts the card last or first, it is not placed): its own lane
  * draws nothing at all and keeps the card in its place, another one that takes the card is only highlighted.
  */
@@ -248,7 +266,7 @@ export function laneDrag(drag: DragView | null, lane: string): LaneDrag | undefi
   const here = drag.over?.lane === lane;
   if (own && !ordered) return { hidden, height: drag.height };
   const verdict = own ? ({ ok: true } as const) : drag.verdicts?.[lane];
-  if (!verdict) return { hidden, height: drag.height };
+  if (!verdict) return { hidden, height: drag.height, ...(here ? { checking: true } : {}) };
   if (!verdict.ok) return { hidden, height: drag.height, ...(here ? { refused: verdict.why } : {}) };
   if (!here) return { hidden, height: drag.height };
   return { hidden, height: drag.height, ...(ordered ? { gapAt: drag.over!.index } : {}), ...(own ? {} : { takes: true }) };

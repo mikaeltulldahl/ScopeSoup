@@ -25,7 +25,7 @@ import type { ShareState } from "../core/snapshot.ts";
 import type { SharingReport } from "../hosts/metaBranch/writer.ts";
 import { toStatusView } from "../core/status.ts";
 import { PRIORITIES, isPriority } from "../model/priority.ts";
-import type { CommitView, DiffView, HistoryView, ItemBranchState, ItemPage } from "../core/views.ts";
+import type { CommitView, DiffView, DropView, HistoryView, ItemBranchState, ItemPage } from "../core/views.ts";
 import type { Assumption, CreatedPart, LabelChange, LogWriter, OpenQuestion, OriginalFate, Priority, ProposedPart, Ref, Parked, ParkedQuestion, Restructuring, Session, UsageWindowKind, WorkItem, WorkState } from "../model/types.ts";
 import { isLive } from "../core/lanes.ts";
 import { asParts, asRestructuring, ORIGINAL_FATES, refKey, restructuringProblem, restructuringWords } from "../model/types.ts";
@@ -2092,6 +2092,23 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     return hold;
   }
 
+  /**
+   * What an Item's page and the board's drag both read to say where it may go (the State menu's inputs): the hold buttons, the
+   * State menu's moves, and the machine that runs its work with the newest pick requested of it (decision 104).
+   */
+  async function menuParts(snapshot: ReturnType<typeof loadSnapshot>, page: ItemPage) {
+    const work = snapshot.works.find((each) => refKey(each.ref) === refKey(page.item.ref));
+    const ours = items !== undefined && page.item.ref.host === items.host;
+    const hold = ours || page.item.ref.host === options.jiraItems?.host ? await holdButtons(work) : undefined;
+    const moves = work ? moveWhys(moveInput(work, page.lane)) : undefined;
+    const elsewhere = work ? workElsewhere(work) : undefined;
+    const request = work ? lastRequest(refKey(work.ref)) : undefined;
+    const remote = elsewhere || request
+      ? { remote: { ...(elsewhere ? { machine: elsewhere } : {}), ...(request ? { request: { who: request.who, at: request.at, for: request.for, steps: request.steps, state: request.state, ...(request.answer?.why ? { why: request.answer.why } : {}) } } : {}) } }
+      : {};
+    return { hold, moves, elsewhere, remote };
+  }
+
   /** `{ title, body?, verification?, labels?, blockedBy?, todo? }`: a new item (in Backlog, or To do with `todo`), and a `created` line in its log. */
   async function createItem(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const write = items?.write;
@@ -3040,6 +3057,28 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (!options.commit) return sendJson(response, 200, { now: now().toISOString(), available: false, reason: "Commits show when Scope Soup runs with a project configuration; this board reads no repository." });
         return sendJson(response, 200, await options.commit(sha));
       }
+      if (path === "/api/item/drop") {
+        // What a drag on the board needs of an Item, much less than its page: where it may be dropped (the State menu's inputs) and
+        // what planning the drop reads (label, stamp). Read-only; the page's rules (`menuParts`) answer it.
+        const ref = url.searchParams.get("ref");
+        if (!ref) return sendError(response, 400, "REF_MISSING", "Give the item as ?ref=host:work:id.");
+        const { snapshot, notTriaged } = triageView();
+        const page = buildItemPage(snapshot, ref, now(), undefined, self(), notTriaged);
+        if (!page) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
+        const ours = items !== undefined && page.item.ref.host === items.host;
+        const onHost = options.hostEdit !== undefined && page.item.ref.host === options.hostEdit.host;
+        const { hold, moves, remote } = await menuParts(snapshot, page);
+        const drop: DropView = {
+          lane: page.lane,
+          item: { state: page.item.state, label: page.item.label, stamp: page.item.stamp, ...(page.item.holder ? { holder: page.item.holder } : {}) },
+          sessions: { live: page.sessions.live.map((session) => ({ role: session.role, ...(session.chat ? { chat: session.chat } : {}) })) },
+          canEdit: (ours && items.write.editWork !== undefined) || onHost,
+          ...(hold ? { hold } : {}),
+          ...(moves && options.configFile !== undefined ? { moves } : {}),
+          ...remote,
+        };
+        return sendJson(response, 200, drop);
+      }
       if (path === "/api/item") {
         const ref = url.searchParams.get("ref");
         if (!ref) return sendError(response, 400, "REF_MISSING", "Give the item as ?ref=host:work:id.");
@@ -3065,18 +3104,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (page.proposal?.parts) page.proposal.canCreate = restructureHost(page.item.ref) !== undefined;
         const onHost = options.hostEdit !== undefined && page.item.ref.host === options.hostEdit.host;
         if (assumptionHost(page.item.ref)) page.canSettle = true;
-        const hold = ours || page.item.ref.host === options.jiraItems?.host ? await holdButtons(snapshot.works.find((each) => refKey(each.ref) === refKey(page.item.ref))) : undefined;
         // The Item's images, and whether everyone with the repository sees them (the page reminds the viewer).
         const images = options.media ? await options.media.list(page.item.ref).catch(() => []) : [];
         if (images.length > 0) page.media = { names: images, shared: options.media!.pushing() };
-        const work = snapshot.works.find((each) => refKey(each.ref) === refKey(page.item.ref));
-        const moves = work ? moveWhys(moveInput(work, page.lane)) : undefined;
-        // The machine that runs the Item's work, and the newest pick requested of it (decision 104).
-        const elsewhere = work ? workElsewhere(work) : undefined;
-        const request = work ? lastRequest(refKey(work.ref)) : undefined;
-        const remote = elsewhere || request
-          ? { remote: { ...(elsewhere ? { machine: elsewhere } : {}), ...(request ? { request: { who: request.who, at: request.at, for: request.for, steps: request.steps, state: request.state, ...(request.answer?.why ? { why: request.answer.why } : {}) } } : {}) } }
-          : {};
+        const { hold, moves, elsewhere, remote } = await menuParts(snapshot, page);
         // Start over acts on this machine's job, which is stale while another machine's agent holds the Item: not offered (#281).
         if (elsewhere && page.parked?.canStartOver) {
           const { canStartOver: _stale, ...rest } = page.parked;

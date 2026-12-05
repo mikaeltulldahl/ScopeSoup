@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CardView, LaneView } from "./core/views.ts";
 import type { DragView } from "../web/src/drag.ts";
-import { beforeKey, dropVerdict, laneDrag, shownBefore, shownCards, insertionIndex, keyMove, groupToast, keyMoves, laneState, placeText, stuckNote, rangeKeys, selectedInOrder, withShown } from "../web/src/drag.ts";
+import { beforeKey, dropVerdict, laneDrag, shownBefore, shownCards, slotIndex, insertionIndex, keyMove, groupToast, keyMoves, laneState, placeText, stuckNote, rangeKeys, selectedInOrder, withShown } from "../web/src/drag.ts";
 import type { MenuPage } from "../web/src/stateMenu.ts";
 import { cardText } from "../web/src/cardText.ts";
 import { currentState, stateOptions } from "../web/src/stateMenu.ts";
@@ -202,13 +202,18 @@ test("drag: several cards moved down past an umbrella are drawn above it too", (
 
 const view = (fields: Partial<DragView> = {}): DragView => ({ keys: ["x"], from: "blocked", height: 40, over: { lane: "todo", index: 1 }, ...fields });
 
-test("drag: before the Item's page has said, another lane promises nothing (no slot, no highlight)", () => {
+test("drag: before the Item's page has said, another lane under the pointer is only checking (no slot, no highlight, no banner)", () => {
   const drag = view();
-  assert.deepEqual(laneDrag(drag, "todo"), { hidden: new Set(["x"]), height: 40 });
-  assert.equal(laneDrag(drag, "todo")?.gapAt, undefined);
-  assert.equal(laneDrag(drag, "todo")?.takes, undefined);
-  assert.equal(laneDrag(drag, "todo")?.refused, undefined);
+  assert.deepEqual(laneDrag(drag, "todo"), { hidden: new Set(["x"]), height: 40, checking: true });
+  // A lane the pointer is not over says nothing.
+  assert.deepEqual(laneDrag(drag, "backlog"), { hidden: new Set(["x"]), height: 40 });
   assert.equal(laneDrag(null, "todo"), undefined);
+  // The card's own lane shows its slot at once, whatever the page will say.
+  const own = laneDrag(view({ from: "todo", over: { lane: "todo", index: 1 } }), "todo");
+  assert.equal(own?.gapAt, 1);
+  assert.equal(own?.checking, undefined);
+  // Once the answer is in, checking is over.
+  assert.equal(laneDrag(view({ verdicts: { todo: { ok: true } } }), "todo")?.checking, undefined);
 });
 
 test("drag: a verdict known says the same from the first draw: refused shows the banner, no slot", () => {
@@ -248,4 +253,36 @@ test("drag: same lane, one slot down: the pointer's index among the cards withou
   // With the umbrella, the server gets the next numbered card, and the board draws the card where the pointer left it.
   assert.equal(beforeKey(rest, index), "60");
   assert.equal(shownBefore(rest, index), "55");
+});
+
+test("drag: a card gives way when the pointer enters its edge, going down by its top edge and going up by its bottom edge", () => {
+  // Lane of four cards 40 high with 8 between; the gap (40 high) is at index 1: card A above it, B, C, D pushed down.
+  const rects = [
+    { top: 0, bottom: 40 }, // A
+    { top: 96, bottom: 136 }, // B (gap at 48..88)
+    { top: 144, bottom: 184 }, // C
+    { top: 192, bottom: 232 }, // D
+  ];
+  // Moving down inside the gap or just above B: the gap stays.
+  assert.equal(slotIndex(rects, 60, 1, "down"), 1);
+  assert.equal(slotIndex(rects, 95, 1, "down"), 1);
+  // The pointer touching B's top edge moves B out of the way: the gap is below B at once, not at B's middle (116).
+  assert.equal(slotIndex(rects, 96, 1, "down"), 2);
+  assert.equal(slotIndex(rects, 100, 1, "down"), 2);
+  // The gap now sits where it will land: above C, below B.
+  assert.equal(slotIndex(rects, 120, 2, "down"), 2);
+  // Moving up: A gives way when the pointer is in its bottom edge (A ends at 40), not at its middle (20).
+  assert.equal(slotIndex(rects, 41, 1, "up"), 1);
+  assert.equal(slotIndex(rects, 40, 1, "up"), 0);
+  assert.equal(slotIndex(rects, 30, 1, "up"), 0);
+  // A card that has just moved under a still pointer does not move back: only the direction of the move counts.
+  assert.equal(slotIndex(rects, 100, 2, "down"), 2);
+  assert.equal(slotIndex([{ top: 0, bottom: 40 }, { top: 48, bottom: 88 }], 50, 1, "up"), 1);
+  // A fast move passes several cards.
+  assert.equal(slotIndex(rects, 200, 1, "down"), 4);
+  assert.equal(slotIndex(rects, 5, 3, "up"), 0);
+  // The pointer just came into the lane: no gap yet, the middles decide as before.
+  assert.equal(slotIndex([{ top: 0, bottom: 40 }, { top: 48, bottom: 88 }], 30, undefined, "down"), 1);
+  assert.equal(slotIndex([{ top: 0, bottom: 40 }, { top: 48, bottom: 88 }], 10, undefined, "down"), 0);
+  assert.equal(slotIndex([], 10, undefined, "down"), 0);
 });
