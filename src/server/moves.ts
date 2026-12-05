@@ -290,7 +290,9 @@ export function childPlan(target: Target, child: WorkItem, underWay: boolean, at
   if (holder && !holder.actor.bot && holdStands(holder, at)) return { stays: `held by ${holder.actor.name}` };
   const inBacklog = child.backlog === true;
   if (target === "backlog") return inBacklog && !underWay ? { already: true } : { steps: [{ kind: "lane", lane: "backlog" }] };
-  if (target === "todo") return inBacklog ? { steps: [{ kind: "lane", lane: "todo" }] } : underWay ? { steps: [{ kind: "move", to: "todo" }] } : { already: true };
+  // Only Backlog may touch work under way, and only after the caller asked.
+  if (underWay) return target === "todo" ? { already: true } : { stays: "under way" };
+  if (target === "todo") return inBacklog ? { steps: [{ kind: "lane", lane: "todo" }] } : { already: true };
   return { steps: [{ kind: "move", to: "triage" }] };
 }
 

@@ -1452,7 +1452,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "K1",
-    why: "A parent's move takes its open children with it: after a person moves a parent to triage, To do or Backlog, no open child is left behind it (in Backlog behind a parent in To do, running behind a parent in Backlog) unless a person holds it or chose to leave it (#362).",
+    why: "A parent's move takes its open children with it: after a person moves a parent to To do or Backlog, no open child is left behind it (in Backlog behind a parent in To do, running behind a parent in Backlog; work under way is never pulled back by a move to To do or triage) unless a person holds it or chose to leave it (#362).",
     check(o) {
       return first(o.requests.filter((r) => r.status === 200 && r.item), (r) => {
         const to = movedTo(r);
@@ -1460,7 +1460,7 @@ export const RULES: Rule[] = [
         if (!to || !parent) return null;
         const left = o.items.find((child) => child.item.parent && refKey(child.item.parent) === parent.key && !isClosed(child)
           && !(child.item.holder && !child.item.holder.actor.bot)
-          && (to === "backlog" ? r.body.children !== "leave" && (child.card?.lane === "in-progress" || child.job?.at.kind === "triage") : child.card?.lane === "backlog"));
+          && (to === "backlog" ? r.body.children !== "leave" && (child.card?.lane === "in-progress" || child.job?.at.kind === "triage") : to === "todo" && child.card?.lane === "backlog"));
         return left ? `${parent.id} was moved to ${to} at step ${r.step}, and its open child ${left.id} stayed ${to === "backlog" ? "running" : "in Backlog"}` : null;
       });
     },

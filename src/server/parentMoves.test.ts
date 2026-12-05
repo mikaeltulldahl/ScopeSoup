@@ -13,7 +13,7 @@ import { openStore } from "../store/store.ts";
 import { createSync } from "../sync/index.ts";
 import type { ScopeSoupServer } from "./server.ts";
 import { createServer } from "./server.ts";
-import { loadJobs, saveJobs, atStep } from "../orchestrator/jobs.ts";
+import { loadJobs, saveJobs, atStep, pickedFor } from "../orchestrator/jobs.ts";
 import type { Ref, WorkItem } from "../model/types.ts";
 import { childPlan, needsAsking, openDescendants } from "./moves.ts";
 
@@ -109,7 +109,9 @@ test("the plan for a child: a held one stays with why, one already there is skip
   assert.deepEqual(childPlan("todo", child({ backlog: true, holder: { actor: { id: "ada", name: "Ada" } } }), false, at), { stays: "held by Ada" });
   assert.deepEqual(childPlan("todo", child({ backlog: true }), false, at), { steps: [{ kind: "lane", lane: "todo" }] });
   assert.deepEqual(childPlan("todo", child(), false, at), { already: true });
-  assert.deepEqual(childPlan("todo", child(), true, at), { steps: [{ kind: "move", to: "todo" }] });
+  assert.deepEqual(childPlan("todo", child(), true, at), { already: true });
+  assert.deepEqual(childPlan("triage", child(), true, at), { stays: "under way" });
+  assert.deepEqual(childPlan("triage", child({ backlog: true }), false, at), { steps: [{ kind: "move", to: "triage" }] });
   assert.deepEqual(childPlan("backlog", child({ backlog: true }), false, at), { already: true });
   const plans = [{ underWay: true, plan: childPlan("backlog", child(), true, at) }];
   assert.equal(needsAsking("backlog", plans), true);
@@ -141,4 +143,33 @@ test("a parent put back in Backlog while a child is under way asks first: leave 
   assert.equal(taken.status, 200, JSON.stringify(taken.body));
   assert.deepEqual(ids((taken.body.children as { moved: string[] }).moved), ids([running.ref.id, idle.ref.id]));
   for (const each of [parent, running, idle]) assert.equal((await pageOf(each.key)).lane, "backlog", each.key);
+});
+
+test("a parent moved to To do or to triage leaves a child under way running and takes the others (#362)", async () => {
+  const parent = await make("Plant the hedge");
+  const running = await make("Dig the trench", parent.ref);
+  const idle = await make("Order the plants", parent.ref);
+  saveJobs(store, { ...loadJobs(store), [running.key]: { item: running.ref, workspace: "w", branch: "scopesoup/x", failures: 0, fixRounds: 0, startedAt: "2026-11-18T09:00:00Z", at: atStep("implement", { is: "running", session: "s9" }) } });
+  await refresh();
+
+  const toTodo = await pick(parent.key, [{ kind: "lane", lane: "todo" }]);
+  assert.equal(toTodo.status, 200, JSON.stringify(toTodo.body));
+  assert.deepEqual((toTodo.body.children as { moved: string[] }).moved, [idle.ref.id]);
+  assert.equal((await pageOf(idle.key)).lane, "todo");
+  assert.ok(loadJobs(store)[running.key], "its job runs on");
+  assert.equal(pickedFor(loadJobs(store)[running.key], "todo"), undefined);
+
+  // Triage again on a parent in Backlog (no job of its own): the child under way stays, the idle one goes to triage.
+  const other = await make("Mulch the beds");
+  const busy = await make("Spread the mulch", other.ref);
+  const waiting = await make("Buy the mulch", other.ref);
+  saveJobs(store, { ...loadJobs(store), [busy.key]: { item: busy.ref, workspace: "w2", branch: "scopesoup/y", failures: 0, fixRounds: 0, startedAt: "2026-11-18T09:00:00Z", at: atStep("implement", { is: "running", session: "s10" }) } });
+  await refresh();
+  const again = await pick(other.key, [{ kind: "move", to: "triage" }]);
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  const children = again.body.children as { moved: string[]; stayed: { item: string; why: string }[] };
+  assert.deepEqual(children.stayed, [{ item: busy.ref.id, why: "under way" }]);
+  assert.deepEqual(children.moved, [waiting.ref.id]);
+  assert.equal(loadJobs(store)[waiting.key]?.pick?.to, "triage");
+  assert.equal(loadJobs(store)[busy.key]?.pick, undefined);
 });
