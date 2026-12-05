@@ -54,6 +54,8 @@ for (const deployment of ["cloud", "datacenter"] as const) {
         children: 2,
         priority: "critical",
         updatedAt: "2026-11-20T09:00:00.000Z",
+        // The Relates link to DEMO-2, read as Related (#368).
+        links: [{ type: "related", item: { host: "jira", kind: "work", id: "DEMO-2", url: `${site}/browse/DEMO-2` } }],
         body: deployment === "cloud"
           ? "## Goal\n\nShow **every** Item, see [the notes](https://example.test/notes).\n\n- columns\n- cards"
           : "## Goal\n\nShow **every** Item, see [the notes](https://example.test/notes).\n- columns\n- cards",

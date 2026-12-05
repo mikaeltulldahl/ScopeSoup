@@ -229,7 +229,7 @@ async function main(): Promise<void> {
   // Set below: where an accepted triage rewrite replaces the issue's description (GitHub with writes on and the right remote).
   let description: { host: string; replace(item: Ref, text: string): Promise<boolean> } | undefined;
   // Set below: where the board's edits of a GitHub Item are written through (GitHub with writes on and the right remote).
-  let hostEdit: { host: string; edit(item: Ref, patch: WorkPatch): Promise<boolean> } | undefined;
+  let hostEdit: { host: string; edit(item: Ref, patch: WorkPatch): Promise<boolean>; links?: readonly ("related" | "duplicateOf")[] } | undefined;
   // Set below: where the answers are answer comments (GitHub with writes on and the right remote).
   let questions: { host: string; answer(item: Ref, to: string | null, answer: AnswerWrite): Promise<{ open: number } | null>; answerMany?(item: Ref, answers: { to: string | null; answer: AnswerWrite }[]): Promise<{ open: number } | null>; checkRewrite?(item: Ref, rewrite: string): Promise<void> } | undefined;
   // Set below: where a triage rewrite's label changes are written at Accept (GitHub with writes on and the right remote).
@@ -274,7 +274,7 @@ async function main(): Promise<void> {
     shared = () => actions.claims === true;
     console.log("host" in writes ? `Writes to ${writes.host.info.id} are on.` : writes.off);
     if (writable && actions.replaceDescription) description = { host: writable.info.id, replace: actions.replaceDescription };
-    if (writable && actions.editItem) hostEdit = { host: writable.info.id, edit: actions.editItem };
+    if (writable && actions.editItem) hostEdit = { host: writable.info.id, edit: actions.editItem, ...(writable.write?.keepsLinks ? { links: writable.write.keepsLinks } : {}) };
     if (writable && actions.changeLabels) labels = { host: writable.info.id, change: actions.changeLabels };
     const settleAssumptions = actions.settleAssumptions;
     if (writable && settleAssumptions) {

@@ -203,7 +203,8 @@ export interface ServerOptions {
    * verification, state and priority, written through (`hostActions`). Throws when the host refuses or did not apply it; then
    * the store is left as it was and `orchestrator.host_write_failed` says why.
    */
-  hostEdit?: { host: string; edit(item: Ref, patch: WorkPatch): Promise<boolean> };
+  /** `links`: the link types the host keeps besides the blockers (Jira's Related and Duplicate of, #368). */
+  hostEdit?: { host: string; edit(item: Ref, patch: WorkPatch): Promise<boolean>; links?: readonly ("related" | "duplicateOf")[] };
   /** The open Items an Item blocks, asked of its host (GitHub's `dependencies/blocking`) once when its page opens. */
   blocking?: { host: string; list(item: Ref): Promise<Ref[]> };
   /**
@@ -2118,7 +2119,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    */
   function linkKeeps(ref: Ref): LinkType[] {
     if (items?.write?.editWork && ref.host === items.host) return [...LINK_TYPES];
-    if (options.hostEdit && ref.host === options.hostEdit.host) return ["blockedBy", "blocks"];
+    if (options.hostEdit && ref.host === options.hostEdit.host) return ["blockedBy", "blocks", ...(options.hostEdit.links ?? [])];
     return [];
   }
 

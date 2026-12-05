@@ -330,6 +330,11 @@ export class TooLarge extends Error {
 
 /** Every method is optional: a host implements what it can. */
 export interface WritePort {
+  /**
+   * The link types `editWork` keeps on the host besides the blockers (#368): Jira's Related and Duplicate of as issue links. Absent: the
+   * host keeps none (GitHub), or all of them (meta branch, which Scope Soup writes itself).
+   */
+  keepsLinks?: readonly ("related" | "duplicateOf")[];
   /** Creates an item; on a host that keeps items itself. */
   createWork?(input: NewWork): Promise<WriteOutcome>;
   /**
