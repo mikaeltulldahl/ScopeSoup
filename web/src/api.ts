@@ -247,15 +247,11 @@ export interface ChildrenMoved {
   stayed: { item: string; why: string }[];
 }
 
-/**
- * A pick (`POST /api/item/pick`) that may ask: a parent put back in Backlog while a child is under way gets the server's question
- * (`ask`) before anything moves; send it again with `children: "move" | "leave"`. Rejects with the server's reason otherwise.
- */
-export async function postPick(body: Record<string, unknown>): Promise<{ status: number; children?: ChildrenMoved } | { ask: string }> {
+/** A pick (`POST /api/item/pick`): the status, and which children came along or stayed when it moved a parent (#362). Rejects with the server's reason. */
+export async function postPick(body: Record<string, unknown>): Promise<{ status: number; children?: ChildrenMoved }> {
   const response = await call("/api/item/pick", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const answer = (await response.json().catch(() => null)) as { children?: ChildrenMoved; error?: { code?: string; message?: string } } | null;
   if (!response.ok) {
-    if (answer?.error?.code === "CHILDREN_ASK") return { ask: answer.error.message ?? "Move its children too?" };
     throw new Error(answer?.error?.message ?? `The server answered ${response.status}.`);
   }
   return { status: response.status, ...(answer?.children ? { children: answer.children } : {}) };

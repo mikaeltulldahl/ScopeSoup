@@ -15,7 +15,7 @@ import type { ScopeSoupServer } from "./server.ts";
 import { createServer } from "./server.ts";
 import { loadJobs, saveJobs, atStep, pickedFor } from "../orchestrator/jobs.ts";
 import type { Ref, WorkItem } from "../model/types.ts";
-import { childPlan, needsAsking, openDescendants } from "./moves.ts";
+import { childPlan, openDescendants } from "./moves.ts";
 
 let repo: TestRepo;
 let host: MetaBranchHost;
@@ -103,7 +103,7 @@ test("a parent moved to To do takes its open children, the whole subtree, and no
   assert.ok(history.some((text) => /moved .* to To do; its open children: .*came along/.test(text) && text.includes(grand.ref.id)), history.join(" | "));
 });
 
-test("the plan for a child: a held one stays with why, one already there is skipped, a running one is asked about for Backlog (#362)", () => {
+test("the plan for a child: a held one stays with why, one already there is skipped, one under way is never moved (#362)", () => {
   const child = (over: Partial<WorkItem> = {}): WorkItem => ({ ref: { host: "metaBranch", kind: "work", id: "C-1" }, title: "Child", state: "todo", hostState: "todo", labels: [], blockedBy: [], openChildren: 0, updatedAt: "2026-11-18T09:00:00Z", ...over });
   const at = Date.parse("2026-11-18T09:00:00Z");
   assert.deepEqual(childPlan("todo", child({ backlog: true, holder: { actor: { id: "ada", name: "Ada" } } }), false, at), { stays: "held by Ada" });
@@ -113,36 +113,28 @@ test("the plan for a child: a held one stays with why, one already there is skip
   assert.deepEqual(childPlan("triage", child(), true, at), { stays: "under way" });
   assert.deepEqual(childPlan("triage", child({ backlog: true }), false, at), { steps: [{ kind: "move", to: "triage" }] });
   assert.deepEqual(childPlan("backlog", child({ backlog: true }), false, at), { already: true });
-  const plans = [{ underWay: true, plan: childPlan("backlog", child(), true, at) }];
-  assert.equal(needsAsking("backlog", plans), true);
-  assert.equal(needsAsking("todo", plans), false);
+  assert.deepEqual(childPlan("backlog", child(), true, at), { stays: "under way" });
+  assert.deepEqual(childPlan("backlog", child(), false, at), { steps: [{ kind: "lane", lane: "backlog" }] });
   assert.deepEqual(openDescendants([child(), child({ ref: { host: "metaBranch", kind: "work", id: "C-2" }, parent: child().ref }), child({ ref: { host: "metaBranch", kind: "work", id: "C-3" }, parent: child().ref, state: "done" })], child().ref).map((each) => each.ref.id), ["C-2"]);
 });
 
-test("a parent put back in Backlog while a child is under way asks first: leave keeps the child, move takes it", async () => {
+test("a parent put back in Backlog leaves a child under way running, with no question, and takes the idle one", async () => {
   const parent = await make("Tile the floor");
   const running = await make("Lay the tiles", parent.ref);
   const idle = await make("Order the grout", parent.ref);
   assert.equal((await pick(parent.key, [{ kind: "lane", lane: "todo" }])).status, 200);
   saveJobs(store, { ...loadJobs(store), [running.key]: { item: running.ref, workspace: "w", branch: "scopesoup/x", failures: 0, fixRounds: 0, startedAt: "2026-11-18T09:00:00Z", at: atStep("implement", { is: "running", session: "s9" }) } });
 
-  const asked = await pick(parent.key, [{ kind: "lane", lane: "backlog" }]);
-  assert.equal(asked.status, 409);
-  assert.equal((asked.body.error as { code: string }).code, "CHILDREN_ASK");
-  assert.equal((await pageOf(parent.key)).lane, "todo", "nothing moved before the answer");
-
-  const left = await pick(parent.key, [{ kind: "lane", lane: "backlog" }], { children: "leave" });
-  assert.equal(left.status, 200, JSON.stringify(left.body));
+  const moved = await pick(parent.key, [{ kind: "lane", lane: "backlog" }]);
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  const children = moved.body.children as { moved: string[]; stayed: { item: string; why: string }[] };
+  assert.deepEqual(children.moved, [idle.ref.id]);
+  assert.deepEqual(children.stayed, [{ item: running.ref.id, why: "under way" }]);
   assert.equal((await pageOf(parent.key)).lane, "backlog");
+  assert.equal((await pageOf(idle.key)).lane, "backlog");
   assert.notEqual((await pageOf(running.key)).lane, "backlog");
   assert.ok(loadJobs(store)[running.key], "its job runs on");
-  assert.equal((await pageOf(idle.key)).lane, "todo");
-
-  assert.equal((await pick(parent.key, [{ kind: "lane", lane: "todo" }])).status, 200);
-  const taken = await pick(parent.key, [{ kind: "lane", lane: "backlog" }], { children: "move" });
-  assert.equal(taken.status, 200, JSON.stringify(taken.body));
-  assert.deepEqual(ids((taken.body.children as { moved: string[] }).moved), ids([running.ref.id, idle.ref.id]));
-  for (const each of [parent, running, idle]) assert.equal((await pageOf(each.key)).lane, "backlog", each.key);
+  assert.equal(pickedFor(loadJobs(store)[running.key], "todo"), undefined);
 });
 
 test("a parent moved to To do or to triage leaves a child under way running and takes the others (#362)", async () => {

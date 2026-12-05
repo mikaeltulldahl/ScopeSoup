@@ -289,12 +289,10 @@ export function childPlan(target: Target, child: WorkItem, underWay: boolean, at
   const holder = child.holder;
   if (holder && !holder.actor.bot && holdStands(holder, at)) return { stays: `held by ${holder.actor.name}` };
   const inBacklog = child.backlog === true;
-  if (target === "backlog") return inBacklog && !underWay ? { already: true } : { steps: [{ kind: "lane", lane: "backlog" }] };
-  // Only Backlog may touch work under way, and only after the caller asked.
+  // A move never touches work under way: the child keeps running, and the result says so (a move to To do leaves it where it is anyway).
   if (underWay) return target === "todo" ? { already: true } : { stays: "under way" };
+  if (target === "backlog") return inBacklog ? { already: true } : { steps: [{ kind: "lane", lane: "backlog" }] };
   if (target === "todo") return inBacklog ? { steps: [{ kind: "lane", lane: "todo" }] } : { already: true };
   return { steps: [{ kind: "move", to: "triage" }] };
 }
 
-/** The children under way that moving the parent to Backlog would leave running: the caller asks whether to move them too. */
-export const needsAsking = (target: Target, plans: readonly { plan: ChildPlan; underWay: boolean }[]): boolean => target === "backlog" && plans.some((each) => each.underWay && "steps" in each.plan);

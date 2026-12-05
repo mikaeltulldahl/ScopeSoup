@@ -685,11 +685,12 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const held = { actor: { id: "Ada@laptop-a", name: "Ada" } };
     assert.equal(fires("K1", obs({ requests: to(toTodo), items: [parent("todo"), child("C-1", "backlog", { holder: held })] })), null);
     assert.equal(fires("K1", obs({ requests: [{ ...to(toTodo)[0]!, item: "C-1" }], items: [parent("todo"), child("C-1", "backlog")] })), null);
-    // Back to Backlog: a running child is moved too, or a person said to leave it.
+    // Back to Backlog: an idle child in To do is left behind; one under way (a job) is never behind.
     const backlog = [{ kind: "lane", lane: "backlog" }];
-    assert.match(fires("K1", obs({ requests: to(backlog), items: [parent("backlog"), child("C-1", "in-progress")] })) ?? "", /stayed running/);
-    const left = [{ ...to(backlog)[0]!, body: { steps: backlog, children: "leave" } }];
-    assert.equal(fires("K1", obs({ requests: left, items: [parent("backlog"), child("C-1", "in-progress")] })), null);
+    assert.match(fires("K1", obs({ requests: to(backlog), items: [parent("backlog"), child("C-1", "todo")] })) ?? "", /stayed in To do/);
+    const running = child("C-2", "in-progress");
+    assert.equal(fires("K1", obs({ requests: to(backlog), items: [parent("backlog"), running] })), null);
+    assert.equal(fires("K1", obs({ requests: to(backlog), items: [parent("backlog"), { ...child("C-3", "todo"), job: job("C-3") }] })), null);
   });
 });
 

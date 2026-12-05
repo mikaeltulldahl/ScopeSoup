@@ -42,7 +42,7 @@ import { letGoOwedClaim, readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
 import { restartedSince, workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
-import { applyMove, childPlan, isMove, MOVES, moveWhys, needsAsking, openDescendants, pickTarget, ROLE_WORDS, runningRole } from "./moves.ts";
+import { applyMove, childPlan, isMove, MOVES, moveWhys, openDescendants, pickTarget, ROLE_WORDS, runningRole } from "./moves.ts";
 import type { ChildPlan, Target } from "./moves.ts";
 import { voteToPlace } from "./place.ts";
 import { holdStands } from "../model/people.ts";
@@ -1077,16 +1077,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (changed) return sendError(response, 409, "CHANGED", changed);
     const typed = steps as PickStep[];
     const target = pickTarget(typed);
-    // A parent's move takes its open children with it (#362): planned first, so the question comes before anything is moved.
+    // A parent's move takes its open children with it (#362); children under way stay.
     const kids = target ? childMoves(work, target) : [];
-    if (target && needsAsking(target, kids) && body.children !== "move" && body.children !== "leave") {
-      const running = kids.filter((each) => each.underWay && "steps" in each.plan).map((each) => `${each.child.ref.id} ${each.child.title}`);
-      return sendError(response, 409, "CHILDREN_ASK", `${work.ref.id} has children under way: ${running.join("; ")}. Move them to Backlog too, or leave them where they are?`);
-    }
     const first = await pickOne(work, typed, blockedBy, seen);
     if (!first.ok) return sendError(response, first.status, first.code, first.message);
-    const taken = body.children === "leave" ? [] : kids;
-    const children = target && taken.length > 0 ? await moveChildren(work, target, taken) : undefined;
+    const children = target && kids.length > 0 ? await moveChildren(work, target, kids) : undefined;
     options.onRefresh?.();
     if (first.requested) return sendJson(response, 202, { ref, requested: first.requested, ...(children ? { children } : {}) });
     return sendJson(response, 200, { ref, done: first.done, ...(children ? { children } : {}) });

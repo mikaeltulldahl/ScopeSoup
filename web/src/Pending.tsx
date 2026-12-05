@@ -48,10 +48,7 @@ async function send(change: Change): Promise<void> {
   try {
     let stuck: string | undefined;
     if (change.steps.length > 0) {
-      let answer = await postPick(body(change));
-      // A parent put back in Backlog with a child under way: the server asks before it moves anything.
-      if ("ask" in answer) answer = await postPick({ ...body(change), children: window.confirm(`${answer.ask}\n\nOK moves the children too; Cancel leaves them where they are.`) ? "move" : "leave" });
-      if ("ask" in answer) throw new Error(answer.ask);
+      const answer = await postPick(body(change));
       const status = answer.status;
       // A pick the server took (200, not a request for another machine) must show: the card is where it was dropped, or we say it is not.
       if (status === 200 && change.shown) {
