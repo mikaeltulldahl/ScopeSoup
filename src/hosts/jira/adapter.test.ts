@@ -47,6 +47,7 @@ for (const deployment of ["cloud", "datacenter"] as const) {
         title: "Board shows the demo project",
         state: "doing",
         hostState: "In Progress",
+        issueType: "Story",
         labels: ["frontend"],
         blockedBy: [],
         openChildren: 1,

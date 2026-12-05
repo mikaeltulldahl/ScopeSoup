@@ -1377,6 +1377,7 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
           {page.lane && <span class="tag">{laneWord(page.lane)}</span>}
           {actorWords(page) && <span class={`tag ${actorClass(page)}`}>{actorWords(page)}</span>}
           {item.priority && item.priority !== "major" && <span class={`tag tag-priority-${item.priority}`}>{item.priority}</span>}
+          {item.issueType && <span class="tag tag-type">{item.issueType}</span>}
           {page.unblocks > 0 && <span class="tag tag-unblocks">unblocks {page.unblocks}</span>}
           {item.labels.map((label) => (
             <span class="tag" key={label}>{label}</span>

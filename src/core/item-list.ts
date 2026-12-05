@@ -111,6 +111,7 @@ export function buildItemList(snapshot: Snapshot, query: ItemListQuery, now: Dat
       updatedAt: item.updatedAt,
       time,
       ...(item.priority ? { priority: item.priority as Priority } : {}),
+      ...(item.issueType ? { issueType: item.issueType } : {}),
       ...(item.holder ? { holder: item.holder.actor.name } : {}),
       ...(change ? { change: { label: refLabel(change.ref), state: change.state } } : {}),
     });
