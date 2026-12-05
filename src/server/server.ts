@@ -42,7 +42,8 @@ import { letGoOwedClaim, readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
 import { restartedSince, workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
-import { applyMove, isMove, MOVES, moveWhys, ROLE_WORDS, runningRole } from "./moves.ts";
+import { applyMove, childPlan, isMove, MOVES, moveWhys, needsAsking, openDescendants, pickTarget, ROLE_WORDS, runningRole } from "./moves.ts";
+import type { ChildPlan, Target } from "./moves.ts";
 import { voteToPlace } from "./place.ts";
 import { holdStands } from "../model/people.ts";
 import type { PickRequest, RequestStep } from "../hosts/metaBranch/requests.ts";
@@ -1074,26 +1075,83 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (!work) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const changed = changedSince(work, seen);
     if (changed) return sendError(response, 409, "CHANGED", changed);
+    const typed = steps as PickStep[];
+    const target = pickTarget(typed);
+    // A parent's move takes its open children with it (#362): planned first, so the question comes before anything is moved.
+    const kids = target ? childMoves(work, target) : [];
+    if (target && needsAsking(target, kids) && body.children !== "move" && body.children !== "leave") {
+      const running = kids.filter((each) => each.underWay && "steps" in each.plan).map((each) => `${each.child.ref.id} ${each.child.title}`);
+      return sendError(response, 409, "CHILDREN_ASK", `${work.ref.id} has children under way: ${running.join("; ")}. Move them to Backlog too, or leave them where they are?`);
+    }
+    const first = await pickOne(work, typed, blockedBy, seen);
+    if (!first.ok) return sendError(response, first.status, first.code, first.message);
+    const taken = body.children === "leave" ? [] : kids;
+    const children = target && taken.length > 0 ? await moveChildren(work, target, taken) : undefined;
+    options.onRefresh?.();
+    if (first.requested) return sendJson(response, 202, { ref, requested: first.requested, ...(children ? { children } : {}) });
+    return sendJson(response, 200, { ref, done: first.done, ...(children ? { children } : {}) });
+  }
+
+  /** What each open descendant of `work` would do when it moves to `target`, with whether it is under way. */
+  function childMoves(work: WorkItem, target: Target): { child: WorkItem; underWay: boolean; plan: ChildPlan }[] {
+    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
+    const jobs = loadJobs(store);
+    const at = now().getTime();
+    return openDescendants(snapshot.works, work.ref).map((child) => {
+      const key = refKey(child.ref);
+      const lane = buildItemPage(snapshot, key, now())?.lane;
+      const job = jobs[key];
+      const underWay = (!!job && !pickedFor(job, "todo")) || lane === "in-progress" || lane === "in-review" || lane === "queued" || lane === "checking";
+      return { child, underWay, plan: childPlan(target, child, underWay, at) };
+    });
+  }
+
+  /**
+   * The children go where their parent went, each through the same code as a pick of its own (no `seen`: the person picked the
+   * parent). Says which came along and which stayed with why, in the parent's History too.
+   */
+  async function moveChildren(parent: WorkItem, target: Target, kids: readonly { child: WorkItem; plan: ChildPlan }[]): Promise<{ moved: string[]; stayed: { item: string; why: string }[] }> {
+    const moved: string[] = [];
+    const stayed: { item: string; why: string }[] = [];
+    for (const { child, plan } of kids) {
+      if ("already" in plan) continue;
+      if ("stays" in plan) {
+        stayed.push({ item: child.ref.id, why: plan.stays });
+        continue;
+      }
+      const fresh = workByKey(refKey(child.ref)) ?? child;
+      const result = await pickOne(fresh, plan.steps, undefined, undefined);
+      if (result.ok) moved.push(child.ref.id);
+      else stayed.push({ item: child.ref.id, why: result.message });
+    }
+    const where = target === "backlog" ? "Backlog" : target === "todo" ? "To do" : "triage";
+    const words = [moved.length > 0 ? `${moved.join(", ")} came along` : "", ...stayed.map((each) => `${each.item} stayed (${each.why})`)].filter((each) => each !== "");
+    if (words.length > 0) store.appendEvent({ kind: "person.moved", subject: refKey(parent.ref), actor: by().who, data: { to: target, reason: `${by().who} moved ${parent.ref.id} to ${where}; its open children: ${words.join("; ")}.`, children: { moved, stayed }, via: "board" } }, now().toISOString());
+    return { moved, stayed };
+  }
+
+  /** One Item's pick: the steps run here, or are asked of the machine its work runs on. `seen` is checked once when given. */
+  async function pickOne(work: WorkItem, typed: readonly RequestStep[], blockedBy: string[] | undefined, seen: unknown): Promise<{ ok: true; done: string[]; requested?: undefined } | { ok: true; requested: { id: string; for: string }; done?: undefined } | { ok: false; status: number; code: string; message: string }> {
+    const ref = refKey(work.ref);
+    const changed = changedSince(work, seen);
+    if (changed) return { ok: false, status: 409, code: "CHANGED", message: changed };
     // The Item's work runs on another machine: a pick that acts on that work (a move, or Abandoned, which ends its session) is
     // written on the meta ref for that machine, which carries it out at its next fetch with these same steps (decision 104). A job
     // here then is stale (decision 139: the claim decides who goes on), and the pick is not made on it (#281).
     const elsewhere = workElsewhere(work);
-    const typed = steps as PickStep[];
     if (elsewhere && typed.some((step) => step.kind === "move" || (step.kind === "state" && step.state === "abandoned"))) {
       // Backlog (the work dropped, then the lane) goes there whole: that machine drops the work and writes the lane, so nothing
       // changes here before it does, and nothing at all when the request cannot be written.
-      if (!requestable(typed)) return sendError(response, 409, "REFUSED", `${work.ref.id}'s work runs on ${elsewhere}: pick one state at a time for it.`);
+      if (!requestable(typed)) return { ok: false, status: 409, code: "REFUSED", message: `${work.ref.id}'s work runs on ${elsewhere}: pick one state at a time for it.` };
       const id = randomUUID();
       const written = await options.requests!.write({ kind: "pick", by: { who: by().who, agent: false }, fields: { id, item: ref, for: elsewhere, seen, steps: typed } });
-      if (!written.ok) return sendError(response, 502, "NOT_WRITTEN", `The pick could not be written for ${elsewhere}: ${written.error}`);
+      if (!written.ok) return { ok: false, status: 502, code: "NOT_WRITTEN", message: `The pick could not be written for ${elsewhere}: ${written.error}` };
       store.appendEvent({ kind: "person.moved", subject: ref, actor: by().who, data: { to: typed.map((step) => (step.kind === "move" ? step.to : step.kind === "state" ? step.state : step.kind)).join(", "), reason: `${by().who} asked ${elsewhere}, where ${work.ref.id}'s work runs, to carry out their pick at its next fetch.`, via: "board", request: id, for: elsewhere } }, now().toISOString());
-      options.onRefresh?.();
-      return sendJson(response, 202, { ref, requested: { id, for: elsewhere } });
+      return { ok: true, requested: { id, for: elsewhere } };
     }
     const result = await runPick(ref, typed, blockedBy);
-    if (!result.ok) return sendError(response, result.status, "STEP_REFUSED", result.message);
-    options.onRefresh?.();
-    return sendJson(response, 200, { ref, done: result.done });
+    if (!result.ok) return { ok: false, status: result.status, code: "STEP_REFUSED", message: result.message };
+    return { ok: true, done: result.done };
   }
 
   /** A pick's steps, in order, each through its own endpoint's code, as the picked person (the caller checked `seen`). */

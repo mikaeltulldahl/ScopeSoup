@@ -671,6 +671,23 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("J4", inTodo, obs({ lanes: LANES, events: [chose] })), null);
     assert.equal(fires("J4", before, obs({ lanes: LANES, started: [started("A-1", "triage", { vars: { itemTitle: "Item A-1", itemBody: "Do it.", recheck: "A person answered." } })] })), null);
   });
+  it("K1", "a parent's move leaves an open child behind (#362)", () => {
+    const parent = (lane: string) => item("P-1", NOTHING, { card: card("P-1", { lane: lane as never }) });
+    const child = (id: string, lane: string, over: Partial<WorkItem> = {}) => item(id, NOTHING, { item: workItem(id, { parent: { host: "metaBranch", kind: "work", id: "P-1" }, ...over }), card: card(id, { lane: lane as never }) });
+    const to = (steps: object[]) => [{ step: 1, path: "/api/item/pick", body: { steps }, status: 200, response: {}, item: "P-1" }];
+    const toTodo = [{ kind: "move", to: "todo" }];
+    assert.match(fires("K1", obs({ requests: to(toTodo), items: [parent("todo"), child("C-1", "backlog")] })) ?? "", /open child C-1 stayed in Backlog/);
+    assert.equal(fires("K1", obs({ requests: to(toTodo), items: [parent("todo"), child("C-1", "todo"), child("C-2", "done", { state: "done" })] })), null);
+    // A child a person holds stays; a child moved alone is no parent's move.
+    const held = { actor: { id: "Ada@laptop-a", name: "Ada" } };
+    assert.equal(fires("K1", obs({ requests: to(toTodo), items: [parent("todo"), child("C-1", "backlog", { holder: held })] })), null);
+    assert.equal(fires("K1", obs({ requests: [{ ...to(toTodo)[0]!, item: "C-1" }], items: [parent("todo"), child("C-1", "backlog")] })), null);
+    // Back to Backlog: a running child is moved too, or a person said to leave it.
+    const backlog = [{ kind: "lane", lane: "backlog" }];
+    assert.match(fires("K1", obs({ requests: to(backlog), items: [parent("backlog"), child("C-1", "in-progress")] })) ?? "", /stayed running/);
+    const left = [{ ...to(backlog)[0]!, body: { steps: backlog, children: "leave" } }];
+    assert.equal(fires("K1", obs({ requests: left, items: [parent("backlog"), child("C-1", "in-progress")] })), null);
+  });
 });
 
 type Shrunk = Omit<RunOptions, "items" | "level" | "slots"> & { items: number; level: number; slots: number };

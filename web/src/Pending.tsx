@@ -3,7 +3,7 @@
 // request per pick, which carries the board's person as every request does).
 
 import { useEffect, useState } from "preact/hooks";
-import { fetchItem, postPlace, postStep, reloadViews } from "./api.ts";
+import { fetchItem, postPick, postPlace, postStep, reloadViews } from "./api.ts";
 import type { Shown } from "./drag.ts";
 import { stuckNote } from "./drag.ts";
 import { laneLabel } from "./format.ts";
@@ -48,7 +48,13 @@ async function send(change: Change): Promise<void> {
   try {
     let stuck: string | undefined;
     if (change.steps.length > 0) {
-      const status = await postStep("/api/item/pick", body(change));
+      let answer = await postPick(body(change));
+      // A parent put back in Backlog with a child under way: the server asks before it moves anything.
+      if ("ask" in answer) answer = await postPick({ ...body(change), children: window.confirm(`${answer.ask}
+
+OK moves the children too; Cancel leaves them where they are.`) ? "move" : "leave" });
+      if ("ask" in answer) throw new Error(answer.ask);
+      const status = answer.status;
       // A pick the server took (200, not a request for another machine) must show: the card is where it was dropped, or we say it is not.
       if (status === 200 && change.shown) {
         const page = await fetchItem(change.itemKey).catch(() => undefined);
@@ -57,6 +63,12 @@ async function send(change: Change): Promise<void> {
           notice = stuck;
           tell();
         }
+      }
+      // The children that came along with a parent, and the ones that stayed (#362).
+      if (answer.children && !stuck && (answer.children.moved.length > 0 || answer.children.stayed.length > 0)) {
+        const { moved, stayed } = answer.children;
+        notice = [moved.length > 0 ? `${moved.join(", ")} came along` : "", ...stayed.map((each) => `${each.item} stayed (${each.why})`)].filter((each) => each !== "").join("; ");
+        tell();
       }
     }
     if (change.place && change.shown && !stuck) {
