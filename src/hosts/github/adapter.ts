@@ -816,8 +816,9 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
      * `blockedBy` is the open blockers wanted, written as issue dependencies (`setBlockers`).
      */
     async editWork(subject, patch) {
-      const other = (["labels", "parent"] as const).filter((field) => patch[field] !== undefined);
+      const other = (["labels", "related", "conflictsWith"] as const).filter((field) => patch[field] !== undefined);
       if (other.length > 0) throw new Error(`Scope Soup does not change the ${other.join(", ")} of a GitHub issue here.`);
+      if (patch.duplicateOf === null) throw new Error(`#${subject.id}: GitHub keeps a duplicate only as the way an issue was closed.`);
       if (patch.duplicateOf && patch.state !== "abandoned") throw new Error(`#${subject.id}: a duplicate is closed as abandoned.`);
       const issue = await reread(subject);
       const labels = labelNames(issue.labels);
@@ -864,8 +865,15 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
       if (add.length > 0) await client.send("POST", r(`/issues/${subject.id}/labels`), { labels: add });
       await removeLabels(subject, remove);
       const planned = patch.blockedBy !== undefined ? await setBlockers(subject, patch.blockedBy) : null;
+      // The parent is a sub-issue link (#365): set or moved with `replace_parent`, removed from the parent it has.
+      if (patch.parent !== undefined) {
+        const had = issueRefFromUrl(scope, issue.parent_issue_url);
+        if (patch.parent && had?.id !== patch.parent.id) await client.send("POST", r(`/issues/${patch.parent.id}/sub_issues`), { sub_issue_id: issue.id, ...(had ? { replace_parent: true } : {}) });
+        if (!patch.parent && had) await client.send("DELETE", r(`/issues/${had.id}/sub_issue`), { sub_issue_id: issue.id });
+      }
       const after = await reread(subject);
       const missed = notApplied(after, { add, remove });
+      if (patch.parent !== undefined && (issueRefFromUrl(scope, after.parent_issue_url)?.id ?? null) !== (patch.parent?.id ?? null)) missed.push(patch.parent ? `parent not #${patch.parent.id}` : "parent not removed");
       if (fields.state !== undefined && (after.state !== fields.state || (fields.state === "closed" && after.state_reason !== fields.state_reason))) missed.push(`state not ${String(fields.state)}`);
       if (planned) missed.push(...(await blockersNotApplied(subject, planned)));
       failIf(subject, missed);

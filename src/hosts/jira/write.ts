@@ -386,6 +386,7 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
     async editWork(subject, patch) {
       if (patch.state === "waiting") throw new Error(`${subject.id}: waiting is not a state of a Jira issue.`);
       if (patch.duplicateOf && patch.state !== "abandoned") throw new Error(`${subject.id}: a duplicate is closed as abandoned.`);
+      if (patch.duplicateOf === null || patch.related !== undefined || patch.conflictsWith !== undefined) throw new Error(`${subject.id}: Scope Soup keeps these links of a Jira issue in its own record.`);
       const issue = await issueOf(subject);
       const fields: Record<string, unknown> = {};
       const update: Record<string, unknown[]> = {};

@@ -32,5 +32,7 @@ export const KEYS = {
   upgradeNote: "scopesoup.upgrade_note",
   /** `<repo>#<branch>`: the main branch whose "no protection on GitHub" warning a person dismissed; "" when none. */
   branchProtectionDismissed: "scopesoup.branch_protection_dismissed",
+  /** JSON `StoredLink[]` (core/links.ts): the links people made or accepted, who made them, and those only Scope Soup keeps (#368). */
+  links: "scopesoup.links",
 } as const;
 

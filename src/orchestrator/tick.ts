@@ -19,6 +19,8 @@ import { loadVotes, withVotes } from "../store/votes.ts";
 import { BACKLOG_REASON, busyElsewhere, busyItems, compareItems, foreignChanges, readyItems, sameFilesWait } from "./candidates.ts";
 import { sameFilesWords } from "../core/sameFiles.ts";
 import { earlierText } from "../core/earlier.ts";
+import { conflictsOf, linksOf } from "../core/links.ts";
+import { readLinks } from "../store/links.ts";
 import { inertTags, LINKED_TYPES, linkedText } from "../core/linked.ts";
 import { linkedItem } from "./aboutOthers.ts";
 import type { Context, TickDeps } from "./context.ts";
@@ -721,13 +723,16 @@ export function finishText(config: ProjectConfig, job: Job): string {
   return `When you judge it done, commit on ${job.branch} and stop; do not merge.`;
 }
 
-/** The Items the job's triage linked its Item to, and those the host says block it, each once with the first link that named it. */
-export function linkedWorks(store: Store, item: WorkItem, job: Job): { type: LinkType; item: WorkItem }[] {
+/** The Items linked to the job's Item (the links people made or accepted, #368, and its blockers), each once with the first link that named it. */
+export function linkedWorks(store: Store, item: WorkItem, _job: Job): { type: LinkType; item: WorkItem }[] {
   const found: { type: LinkType; item: WorkItem }[] = [];
   const add = (type: LinkType, work: WorkItem | null | undefined) => {
     if (work && refKey(work.ref) !== refKey(item.ref) && !found.some((each) => refKey(each.item.ref) === refKey(work.ref))) found.push({ type, item: work });
   };
-  for (const link of job.triage?.links ?? []) if (LINKED_TYPES.includes(link.type)) add(link.type, linkedItem(store, item.ref, link.item));
+  for (const link of linksOf(item, store.list<WorkItem>("work"), readLinks(store))) {
+    const type = link.side === "duplicatedBy" ? "duplicateOf" : link.side;
+    if (LINKED_TYPES.includes(type)) add(type, store.get<WorkItem>(link.other));
+  }
   for (const blocker of item.blockedBy) add("blockedBy", store.get<WorkItem>(blocker));
   return found;
 }
@@ -1465,7 +1470,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       // now: one started earlier in this tick is busy, one dropped for another machine earlier in it is not (#293). So are the Items another
       // machine's agent holds, read from their logs (#296).
       const busy = [...busyItems(jobs), ...busyElsewhere(items, jobs, at, deps.actions.claimant)];
-      const wait = sameFilesWait(entry.job, busy, allAnswers, entry.item.log);
+      const wait = sameFilesWait(entry.job, busy, conflictsOf(entry.item, items, readLinks(store)), entry.item.log);
       if (wait) {
         reasons.push(`${entry.item.ref.id} ${sameFilesWords(wait.waitsFor, wait.mayConflict)}`);
         continue;

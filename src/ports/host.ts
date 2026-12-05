@@ -173,8 +173,14 @@ export interface WorkPatch {
   priority?: Priority | null;
   /** The vote, a score offset in points, written in the header (meta branch); 0 clears it. */
   vote?: number;
-  /** With `state: "abandoned"`, closes the item as a duplicate of this one (GitHub: `state_reason: "duplicate"`). */
-  duplicateOf?: Ref;
+  /**
+   * With `state: "abandoned"`, closes the item as a duplicate of this one (GitHub: `state_reason: "duplicate"`). Alone, on a host that
+   * keeps links (meta branch), the Duplicate of link a person keeps on an open item (#368); null removes it there.
+   */
+  duplicateOf?: Ref | null;
+  /** The Items related to this one, and those it conflicts with, on a host that keeps them (meta branch, #368). */
+  related?: Ref[];
+  conflictsWith?: Ref[];
 }
 
 /** One line for an item's log. The host adds the time and the machine. Text in it is data, from people and agents. */

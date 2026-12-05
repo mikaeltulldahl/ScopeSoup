@@ -54,7 +54,7 @@ function inertFields(value: unknown): unknown {
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
 /** The words the log comment's `edited` line uses for the fields of a patch. */
-const FIELD_WORDS: Record<string, string> = { title: "title", body: "description", verification: "verification", state: "state", priority: "priority", blockedBy: "blocked by" };
+const FIELD_WORDS: Record<string, string> = { title: "title", body: "description", verification: "verification", state: "state", priority: "priority", blockedBy: "blocked by", parent: "parent", duplicateOf: "duplicate of" };
 
 const SIGNATURE ="\n\n---\n_Written by Scope Soup._";
 

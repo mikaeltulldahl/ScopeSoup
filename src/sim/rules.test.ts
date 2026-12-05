@@ -706,10 +706,13 @@ async function failsOn(id: string, options: Shrunk, actions: Action[]): Promise<
   assert.ok(result.failures.some((f) => f.rule === id), `${id} held on the pasted steps`);
 }
 
-describe("runs the simulator shrank, failing on today's code", { concurrency: 1 }, () => {
-  // #368: triage's blockedBy link held the Item at once, with no person's word.
+// (None fail on today's code: known.ts holds the others' seeds, and `failsOn` is kept for the next one.)
+void failsOn;
+
+describe("runs the simulator shrank, held since their fix (links, #368)", { concurrency: 1 }, () => {
+  // Fixed (#368): triage's blockedBy link held the Item at once, with no person's word; now it is a proposal.
   test("K1: seed 5, shrunk: a triage's blockedBy link is acted on before a person accepts it", async () => {
-    await failsOn("K1", { items: 4, level: 4, slots: 1, steps: 80, profile: "calm" }, [
+    await holdsOn("K1", { items: 4, level: 4, slots: 1, steps: 80, profile: "calm" }, [
       { kind: "tick" },
       { kind: "end", item: "A-1", v: 643162 },
       { kind: "tick" },

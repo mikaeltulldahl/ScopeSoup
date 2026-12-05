@@ -233,10 +233,18 @@ export function fakeIssues(repo: string, numbers: number[], others: { repo: stri
       } else if (method === "POST" && own && rest[1] === "sub_issues" && rest.length === 2) {
         const child = byId(Number(body?.sub_issue_id));
         if (fake.refusesSubIssues) answer = [403, { message: "Resource not accessible by personal access token" }];
+        else if (child?.parent_issue_url && child.parent_issue_url !== `${ISSUES_API}${R}${own.number}` && body?.replace_parent !== true) answer = [422, { message: "Validation Failed: the issue already has a parent" }];
         else if (child) {
           child.parent_issue_url = `${ISSUES_API}${R}${own.number}`;
           child.updated_at = tick();
           answer = [201, structuredClone(own)];
+        }
+      } else if (method === "DELETE" && own && rest[1] === "sub_issue" && rest.length === 2) {
+        const child = byId(Number(body?.sub_issue_id));
+        if (child && child.parent_issue_url === `${ISSUES_API}${R}${own.number}`) {
+          child.parent_issue_url = null;
+          child.updated_at = tick();
+          answer = [200, structuredClone(own)];
         }
       } else if (dependency && issues.has(dependency[1]!)) {
         const [, number, side, removed] = dependency as unknown as [string, string, string, string | undefined];

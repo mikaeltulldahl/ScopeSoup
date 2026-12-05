@@ -12,7 +12,8 @@ import type { Snapshot } from "./snapshot.ts";
 import type { Index } from "./snapshot.ts";
 import { buildIndex, refLabel } from "./snapshot.ts";
 import { assess, isMyTurn, turnContext } from "./turns.ts";
-import type { ItemChangeView, ItemPage, RunView } from "./views.ts";
+import type { ItemChangeView, ItemPage, OtherItem, RunView } from "./views.ts";
+import { childrenOf, linksOf } from "./links.ts";
 
 /**
  * What a person's pick is checked against, so that one made on a page that read the Item before a change is refused (#291): where the
@@ -153,6 +154,9 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
     }),
     sessions: { live: sessions.filter((session) => session.live), finished: sessions.filter((session) => !session.live) },
     rounds: [],
+    links: [],
+    proposals: [],
+    children: [],
     history: item.history ?? [],
     assumptions: assumptionViews(item, index),
   };
@@ -195,15 +199,19 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
   }
   const proposedRewrite = (snapshot.proposedRewrites ?? []).find((each) => refKey(each.subject) === key);
   if (proposedRewrite) page.proposedRewrite = { askedBy: proposedRewrite.askedBy, original: proposedRewrite.original, text: proposedRewrite.text, at: proposedRewrite.at };
-  const links = (snapshot.links ?? []).find((each) => refKey(each.subject) === key)?.links ?? [];
-  if (links.length > 0) {
-    page.links = links.map((link) => {
-      const id = link.item.replace(`${item.ref.host}:work:`, "").replace(/^#/, "");
-      const other = [...index.work.values()].find((work) => work.ref.host === item.ref.host && work.ref.id === id);
-      return { type: link.type, item: other ? itemLink(other.ref, index) : { label: link.item }, ...(link.reason ? { reason: link.reason } : {}) };
-    });
-  }
+  // The links from both sides (#368), with the Items GitHub says this one blocks.
+  const found = linksOf(item, snapshot.works, snapshot.storedLinks ?? []);
+  for (const other of blocking ?? []) if (!found.some((link) => link.side === "blocks" && refKey(link.other) === refKey(other))) found.push({ side: "blocks", other, kept: "host" });
+  page.links = found.map(({ side, other, kept, by, reason, at }) => ({ side, item: otherItem(other, index), kept, ...(by ? { by } : {}), ...(reason ? { reason } : {}), ...(at ? { at } : {}) }));
+  page.proposals = (parked?.rewrite?.questions ?? []).flatMap((question, at) => (question.link ? [{ index: at, type: question.link.type, item: otherItem(question.link.item, index), ...(question.link.reason ? { reason: question.link.reason } : {}), ...(question.stopsOn ? { close: question.stopsOn } : {}) }] : []));
+  page.children = childrenOf(item.ref, snapshot.works).map((child) => otherItem(child.ref, index));
   return page;
+}
+
+/** Another Item as a link row or a child shows it: its link, state and lane (null when it is not known here, or abandoned). */
+function otherItem(ref: Ref, index: Index): OtherItem {
+  const work = index.work.get(refKey(ref));
+  return { ...itemLink(ref, index), state: work?.state ?? "todo", lane: work ? situate(work, index).lane : null };
 }
 
 /** What stands in the way of changing an Item now: an open change, or an agent session on it. Undefined when nothing does. */

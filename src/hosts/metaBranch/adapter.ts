@@ -95,9 +95,17 @@ export function patched(current: ItemFields, patch: WorkPatch, idOf: (ref: Ref) 
   else if (patch.priority !== undefined) next.priority = patch.priority;
   if (patch.vote === 0) delete next.vote;
   else if (patch.vote !== undefined) next.vote = patch.vote;
-  if (patch.duplicateOf !== undefined) next.duplicateOf = idOf(patch.duplicateOf);
-  // Only an abandoned item is a duplicate: a reopen drops it.
-  if (next.state !== "abandoned") delete next.duplicateOf;
+  if (patch.duplicateOf === null) delete next.duplicateOf;
+  else if (patch.duplicateOf !== undefined) next.duplicateOf = idOf(patch.duplicateOf);
+  // On an open item `duplicateOf` is a link a person keeps (#368); a reopen keeps it as that.
+  if (patch.related !== undefined) {
+    if (patch.related.length > 0) next.related = patch.related.map(idOf);
+    else delete next.related;
+  }
+  if (patch.conflictsWith !== undefined) {
+    if (patch.conflictsWith.length > 0) next.conflictsWith = patch.conflictsWith.map(idOf);
+    else delete next.conflictsWith;
+  }
   // Backlog is only before work starts (decision 121): an Item taken, done or abandoned leaves it, and comes back in To do.
   if (next.state !== "todo") delete next.lane;
   return next;

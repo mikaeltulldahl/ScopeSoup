@@ -444,6 +444,21 @@ export class SimWorld {
         const item = this.store.get<WorkItem>(this.ref(action.item));
         if (!item) return this.skip();
         const r = random(action.v);
+        // Now and then the person changes the Item's links or its parent instead (#365, #368): the K rules check what that writes.
+        const others = this.items().filter((each) => each.ref.id !== action.item).map((each) => each.ref.id);
+        if (action.v % 16 === 7 && others.length > 0) {
+          const type = r.pick(["blockedBy", "blocks", "related", "conflictsWith", "duplicateOf"] as const)!;
+          const body = { ref: this.key(action.item), [r.chance(0.3) ? "remove" : "add"]: { type, item: r.pick(others)! } };
+          const got = await this.request("POST", "/api/item/link", body, action.item);
+          this.count(got.status === 200 ? "link-changed" : "link-refused");
+          return;
+        }
+        if (action.v % 16 === 11) {
+          const parent = r.chance(0.2) ? "" : (r.pick([...others, action.item]) ?? "");
+          const got = await this.request("POST", "/api/item/edit", { ref: this.key(action.item), parent }, action.item);
+          this.count(got.status === 200 ? "parent-changed" : "parent-refused");
+          return;
+        }
         const body = r.chance(0.2) ? `${item.body ?? ""}\n` : `Do thing ${action.item}, version ${action.v}.`;
         const got = await this.request("POST", "/api/item/edit", { ref: this.key(action.item), body }, action.item);
         // An edit the server found unchanged wrote nothing (with several machines, its store may be behind the remote's text).

@@ -1,6 +1,6 @@
 // Pure mapping from what the meta branch holds (each item's `item.md` and log) to the model.
 
-import type { Actor, Assumption, Change, HistoryLine, Ref, Revision, Verdict, WorkItem } from "../../model/types.ts";
+import type { Actor, Assumption, Change, HistoryLine, KeptLink, Ref, Revision, Verdict, WorkItem } from "../../model/types.ts";
 import { asOptions, optionText } from "../../model/types.ts";
 import type { ParsedItem } from "./item.ts";
 import { parseItem } from "./item.ts";
@@ -170,6 +170,13 @@ export function toWork(scope: MetaScope, read: ReadItem, openChildren: number): 
     if (fields.body) work.body = fields.body;
     if (fields.parent) work.parent = workRef(scope, fields.parent);
     if (fields.duplicateOf && fields.state === "abandoned") work.duplicateOf = workRef(scope, fields.duplicateOf);
+    // The links a person keeps in the header (#368).
+    const links: KeptLink[] = [
+      ...(fields.related ?? []).map((id): KeptLink => ({ type: "related", item: workRef(scope, id) })),
+      ...(fields.conflictsWith ?? []).map((id): KeptLink => ({ type: "conflictsWith", item: workRef(scope, id) })),
+      ...(fields.duplicateOf ? [{ type: "duplicateOf" as const, item: workRef(scope, fields.duplicateOf) }] : []),
+    ];
+    if (links.length > 0) work.links = links;
     if (fields.verification) work.verification = fields.verification;
     if (fields.priority) work.priority = fields.priority;
     if (fields.vote) work.vote = fields.vote;

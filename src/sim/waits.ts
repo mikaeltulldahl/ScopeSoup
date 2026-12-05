@@ -99,7 +99,8 @@ export function waitsFor(input: WaitInput): W {
   const begun = implementBegun(job);
   if (role === "implement" && !begun) {
     const paths = job.triage?.paths ?? [];
-    const mine = (job.triage?.links ?? []).filter((l) => l.type === "conflictsWith").map((l) => l.item.replace(/^#/, ""));
+    // The Items a person linked it to with `conflictsWith` (#368); the other side is the busy Item's own `conflicts`.
+    const mine = (item.links ?? []).filter((l) => l.type === "conflictsWith").map((l) => l.item.id);
     const id = item.ref.id;
     if (input.busy.some((other) => other.paths.some((p) => paths.includes(p)) || mine.includes(other.key.split(":").pop()!) || other.conflicts.includes(id))) return start("same-files");
   }

@@ -29,6 +29,9 @@ import type { CommitView, DiffView, HistoryView, ItemBranchState, ItemPage } fro
 import type { Assumption, CreatedPart, LabelChange, LogWriter, OpenQuestion, OriginalFate, Priority, ProposedPart, Ref, Parked, ParkedQuestion, Restructuring, Session, UsageWindowKind, WorkItem, WorkState } from "../model/types.ts";
 import { isLive } from "../core/lanes.ts";
 import { asParts, asRestructuring, ORIGINAL_FATES, refKey, restructuringProblem, restructuringWords } from "../model/types.ts";
+import type { LinkType } from "../model/types.ts";
+import { keptAs, LINK_WORDS, parentLoops, refOf, waitsThrough } from "../core/links.ts";
+import { dropLink, keepLink } from "../store/links.ts";
 import { applyChange, asLabelChange, changeText, isEmptyChange } from "../model/labels.ts";
 import type { OpenDiffResult } from "../orchestrator/diffTool.ts";
 import { planOrder } from "../orchestrator/candidates.ts";
@@ -39,7 +42,7 @@ import { cleanVote } from "../model/vote.ts";
 import { isSha } from "../orchestrator/history.ts";
 import { readMergeQueueNote } from "../orchestrator/mergeQueueLease.ts";
 import { letGoOwedClaim, readOwedPushes } from "../orchestrator/owedPushes.ts";
-import { parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
+import { acceptedLinks, LINK_TYPES, parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
 import { restartedSince, workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { applyMove, isMove, MOVES, moveWhys, ROLE_WORDS, runningRole } from "./moves.ts";
@@ -1429,6 +1432,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       }
     }
     const labelsFailed = labelProblem !== undefined ? ` Scope Soup could not change the labels (${labelProblem}): ${changeText(labelChange)}.` : "";
+    // The links the person accepted are written now, as the labels are (#368).
+    if (keeps) await writeAccepted(item, rewrite, answers);
     const at = now().toISOString();
     const outcome = store.tx(() => {
       const refused = rewriteRefusal(loadJobs(store)[ref], parkedAt, answers);
@@ -1605,6 +1610,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: by().who, data: { reason: `Could not settle the triage's rewrite of ${subject.id} on ${subject.host}: ${reason}` } }, at);
       return sendError(response, 400, "WRITE_REFUSED", `${reason}${already}`);
     }
+    if (keeps) await writeAccepted(item, rewrite, answers);
     const outcome = store.tx(() => settleRewrite(store, subject, answers, action, by().who, at, parkedAt, newText === undefined ? [] : [newText, inertText(newText)], written));
     options.onRefresh?.();
     if ("refused" in outcome) return sendError(response, 409, outcome.refused === "parked-changed" ? "PARKED_CHANGED" : "NO_REWRITE", `${ref} parked on another rewrite now, or none: reload the item. Your answers are on ${subject.host}.`);
@@ -1887,9 +1893,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const reason = plan.original === "keeps"
         ? `Restructured: ${subject.id} keeps "${kept!.title}"; the rest went to ${where}. Triage looks at it again.`
         : plan.original === "umbrella"
-          ? `Restructured into ${where}; the work happens there.`
+          ? `Restructured into ${where}.`
           : `Replaced by ${names}: ${where}.`;
-      const fate = plan.original === "keeps" ? `${subject.id} keeps "${kept!.title}", its text narrowed to that part.` : plan.original === "umbrella" ? `${subject.id} is an umbrella; the work happens in its sub-items.` : `${subject.id} is closed, replaced by ${names}.`;
+      const fate = plan.original === "keeps" ? `${subject.id} keeps "${kept!.title}", its text narrowed to that part.` : plan.original === "umbrella" ? `${subject.id} is an umbrella over its children.` : `${subject.id} is closed, replaced by ${names}.`;
       const text = `Accepted the proposed restructuring${action === "edit" ? " with changes" : ""}: ${where}. ${fate}`;
       const at = now().toISOString();
       store.tx(() => {
@@ -2077,7 +2083,147 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     return hold;
   }
 
-  /** `{ title, body?, verification?, labels?, blockedBy?, todo? }`: a new item (in Backlog, or To do with `todo`), and a `created` line in its log. */
+  /** Why `parent` cannot be the parent of `item` (it is the Item itself, or one of its sub-items), or null when it can (#365). */
+  function parentLoop(item: Ref, parent: Ref): string | null {
+    if (refKey(item) === refKey(parent)) return `${item.id} cannot be its own parent.`;
+    return parentLoops(item, parent, store.list<WorkItem>("work")) ? `${parent.id} cannot be the parent of ${item.id}: it is one of ${item.id}'s own sub-items, so the two would be under each other.` : null;
+  }
+
+  /** The Item a person names (`12`, `#12`, `A-3` or a ref key), on `subject`'s host; undefined when the store has none. */
+  function namedWork(subject: Ref, name: string): WorkItem | undefined {
+    const trimmed = name.trim();
+    const id = trimmed.startsWith(`${subject.host}:work:`) ? trimmed.slice(subject.host.length + 6) : trimmed.replace(/^#/, "");
+    return id ? (store.get<WorkItem>({ host: subject.host, kind: "work", id }) ?? undefined) : undefined;
+  }
+
+  /**
+   * The link types the host of an Item keeps (#368): every type where Scope Soup writes the Items itself (meta branch), Blocked by (and
+   * its other side, Blocks) on another host with writes on (GitHub's dependencies, Jira's links); none on a read-only host. The others
+   * are kept in Scope Soup's own record.
+   */
+  function linkKeeps(ref: Ref): LinkType[] {
+    if (items?.write?.editWork && ref.host === items.host) return [...LINK_TYPES];
+    if (options.hostEdit && ref.host === options.hostEdit.host) return ["blockedBy", "blocks"];
+    return [];
+  }
+
+  /** Writes fields of an Item where it can be: the meta branch with an `edited` line, or the host through `hostEdit` (which logs itself). */
+  async function writeFields(ref: Ref, patch: WorkPatch, changed: string[], via?: string): Promise<void> {
+    const write = items?.write;
+    if (write?.editWork && ref.host === items!.host) {
+      const done = await write.editWork(ref, patch);
+      if (write.appendLog) await write.appendLog(done.work, { kind: "edited", by: by(), fields: { changed, ...(via ? { via } : {}) } });
+      return;
+    }
+    if (options.hostEdit && ref.host === options.hostEdit.host) {
+      if (!(await options.hostEdit.edit(ref, patch))) throw new Error(`${ref.id} cannot be written on ${ref.host}.`);
+      return;
+    }
+    throw new Error(`writes to ${ref.host} are off.`);
+  }
+
+  /**
+   * Adds or removes a link between two Items (#368), with a person's full authority: on the host where it keeps that type, else in Scope
+   * Soup's record; who made it is kept in the record either way (`made`: a triage's proposal a person accepted, with its reason). Blocks
+   * is written as the other Item's Blocked by. A blocker that would make a ring of waits is refused (decision 106). Null when it is done,
+   * else why not (`status`: 409 for a ring, 400 for a host's refusal, which is said as the host said it).
+   */
+  async function changeLink(op: "add" | "remove", subject: WorkItem, type: LinkType, other: WorkItem, who: string, made: { by?: string; reason?: string } = {}): Promise<{ status: number; code: string; message: string } | null> {
+    const works = store.list<WorkItem>("work");
+    const kept = keptAs(subject.ref, type, other.ref);
+    const from = works.find((work) => refKey(work.ref) === refKey(kept.from));
+    if (!from) return { status: 404, code: "ITEM_NOT_FOUND", message: `No item ${kept.from.id}.` };
+    const onHost = linkKeeps(kept.from).includes(kept.type);
+    const words = `${kept.from.id} ${LINK_WORDS[kept.type]} ${kept.to.id}`;
+    const record = { from: refKey(kept.from), type: kept.type, to: refKey(kept.to) };
+    const same = (ref: Ref): boolean => ref.id === kept.to.id;
+    try {
+      if (kept.type === "blockedBy") {
+        if (!onHost) return { status: 403, code: "READ_ONLY", message: `Writes to ${kept.from.host} are off, so the blockers of ${kept.from.id} cannot be changed here.` };
+        const header = from.headerBlockedBy ?? from.blockedBy;
+        if (op === "add") {
+          const to = works.find((work) => refKey(work.ref) === refKey(kept.to));
+          if (to && waitsThrough(to, kept.from, works)) return { status: 409, code: "RING", message: `${kept.to.id} already waits on ${kept.from.id} (directly or through other Items): ${words} would make the two wait on each other for good.` };
+          if (!from.blockedBy.some(same)) await writeFields(kept.from, { blockedBy: [...header, kept.to] }, ["blocked by"]);
+        } else if (header.some(same)) {
+          await writeFields(kept.from, { blockedBy: header.filter((each) => !same(each)) }, ["blocked by"]);
+        } else if (from.blockedBy.some(same) && items?.write?.appendLog && from.ref.host === items.host) {
+          // One of Scope Soup's own blockers, in the Item's log: a newer `blocked` line names the rest (decision 148).
+          const own = from.blockedBy.filter((each) => !header.some((other) => other.id === each.id) && !same(each)).map((each) => each.id);
+          await items.write.appendLog(from.ref, { kind: "blocked", by: by(), fields: { on: own }, fieldsFrom: (log) => ({ after: log.filter((line) => line.kind === "blocked").length }) });
+        }
+      } else if (onHost) {
+        const have = (from.links ?? []).filter((link) => link.type === kept.type).map((link) => link.item);
+        const rest = have.filter((each) => !same(each));
+        if (op === "add" ? !have.some(same) : rest.length !== have.length) {
+          const patch: WorkPatch = kept.type === "duplicateOf" ? { duplicateOf: op === "add" ? kept.to : null } : { [kept.type]: op === "add" ? [...rest, kept.to] : rest };
+          await writeFields(kept.from, patch, [LINK_WORDS[kept.type]]);
+        }
+      } else if (op === "remove" && kept.type === "duplicateOf" && from.duplicateOf && same(from.duplicateOf)) {
+        return { status: 400, code: "WRITE_REFUSED", message: `${from.ref.host} keeps ${from.ref.id} as closed as a duplicate of ${kept.to.id}; reopen it there to undo that.` };
+      }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      store.appendEvent({ kind: "orchestrator.host_write_failed", subject: refKey(kept.from), actor: who, data: { reason: `Could not ${op} the link ${words} on ${kept.from.host}: ${reason}` } }, now().toISOString());
+      return { status: 400, code: "WRITE_REFUSED", message: reason };
+    }
+    const at = now().toISOString();
+    if (op === "add") keepLink(store, { ...record, by: made.by ?? who, at, ...(made.reason ? { reason: made.reason } : {}), kept: onHost ? "host" : "scopesoup" }, who, `${who} linked ${words}${onHost ? "" : " (kept by Scope Soup, not on the host)"}.`);
+    else dropLink(store, record, who, `${who} removed the link ${words}.`, at);
+    return null;
+  }
+
+  /** The link proposals of a triage's rewrite a person accepted, written as links (#368). A refusal is said in an event and the answer goes on. */
+  async function writeAccepted(item: WorkItem, rewrite: Rewrite, answers: readonly string[]): Promise<void> {
+    const who = by().who;
+    for (const link of acceptedLinks(rewrite, answers)) {
+      const other = store.get<WorkItem>(link.item);
+      if (!other) continue;
+      await changeLink("add", item, link.type, other, who, { by: `triage, accepted by ${who}`, ...(link.reason ? { reason: link.reason } : {}) });
+    }
+  }
+
+  /**
+   * `{ ref, add?: { type, item }, remove?: { type, item } }`: a person adds, removes or changes (both: the remove first) a link of the
+   * Item to another (#368). Types: blockedBy, blocks, related, duplicateOf, conflictsWith; the other Item by number, id or ref key.
+   */
+  async function linkRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    let body: Record<string, unknown>;
+    try {
+      body = await readJson(request);
+    } catch (error) {
+      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
+    }
+    const usage = 'Give { "ref": "host:work:id", "add"?: { "type": "blockedBy" | "blocks" | "related" | "duplicateOf" | "conflictsWith", "item": "12" }, "remove"?: { ... } }.';
+    const asLink = (value: unknown): { type: LinkType; item: string } | null | undefined => {
+      if (value === undefined) return undefined;
+      const { type, item } = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+      return LINK_TYPES.includes(type as LinkType) && typeof item === "string" && item.trim() ? { type: type as LinkType, item } : null;
+    };
+    const add = asLink(body.add);
+    const remove = asLink(body.remove);
+    if (typeof body.ref !== "string" || add === null || remove === null || (!add && !remove)) return sendError(response, 400, "BAD_FIELD", usage);
+    const subject = store.get<WorkItem>(refOf(body.ref));
+    if (!subject) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${body.ref}.`);
+    const stale = changedSince(subject, body.seen);
+    if (stale) return sendError(response, 409, "CHANGED", stale);
+    const who = by().who;
+    const said: string[] = [];
+    for (const [op, link] of [["remove", remove], ["add", add]] as const) {
+      if (!link) continue;
+      const other = namedWork(subject.ref, link.item);
+      if (!other) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${link.item.trim()} on ${subject.ref.host}.`);
+      if (refKey(other.ref) === refKey(subject.ref)) return sendError(response, 400, "SELF_LINK", `${subject.ref.id} cannot be linked to itself.`);
+      const problem = await changeLink(op, store.get<WorkItem>(subject.ref) ?? subject, link.type, other, who);
+      if (problem) return sendError(response, problem.status, problem.code, `${problem.message}${said.length > 0 ? ` (${said.join("; ")} already)` : ""}`);
+      said.push(`${op === "add" ? "added" : "removed"} ${subject.ref.id} ${LINK_WORDS[link.type]} ${other.ref.id}`);
+    }
+    await options.syncNow?.();
+    options.onRefresh?.();
+    return sendJson(response, 200, { ref: refKey(subject.ref), message: `${said.join("; ")}.` });
+  }
+
+  /** `{ title, body?, verification?, labels?, blockedBy?, parent?, todo? }`: a new item (in Backlog, or To do with `todo`), and a `created` line in its log. */
   async function createItem(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const write = items?.write;
     if (!write?.createWork) return sendError(response, 403, "READ_ONLY", "Items cannot be written here: the project's host is read-only.");
@@ -2096,6 +2242,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     }
     const priority = body.priority;
     if (priority !== undefined && priority !== "" && !isPriority(priority)) return sendError(response, 400, "BAD_FIELD", `priority must be one of ${PRIORITIES.join(", ")}.`);
+    // Under an existing Item (#365): a new Item can be in no loop.
+    if (body.parent !== undefined && typeof body.parent !== "string") return sendError(response, 400, "BAD_FIELD", "parent is an item id.");
+    const parentName = typeof body.parent === "string" ? body.parent.trim() : "";
+    const parent = parentName ? namedWork(itemRef(parentName), parentName) : undefined;
+    if (parentName && !parent) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${parentName} to put it under.`);
     const named = typeof body.as === "string" && body.as.trim() ? body.as.trim() : picked();
     if (!named) return sendError(response, 400, "PERSON_MISSING", 'Say who files it: { "as": "the person" }, or pick who you are at the top of the board.');
     const creator = { who: named, agent: false };
@@ -2108,6 +2259,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         ...(verification?.trim() ? { verification: verification.trim() } : {}),
         labels,
         blockedBy: blockedBy.map(itemRef),
+        ...(parent ? { parent: parent.ref } : {}),
         ...(priority ? { priority: priority as Priority } : {}),
         // A person who takes the Item as they file it has chosen it: To do (decision 121).
         lane: body.todo === true || body.claim === true ? "todo" : "backlog",
@@ -2287,6 +2439,30 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const host = current.ref.host;
       const refs = names.map((name): Ref => ({ host, kind: "work", id: name.startsWith(`${host}:work:`) ? name.slice(host.length + 6) : name.replace(/^#/, "") }));
       if (refs.map((each) => each.id).join("\n") !== current.blockedBy.map((each) => each.id).join("\n")) (patch.blockedBy = refs), changed.push("blocked by");
+    }
+    // The parent (#365): an Item on the same host, or empty to remove it. One that would make a loop is refused before anything is written.
+    if (body.parent !== undefined) {
+      if (typeof body.parent !== "string") return bad("parent", "an item id, or empty to remove it");
+      const name = body.parent.trim();
+      if (name === "") {
+        if (current.parent) (patch.parent = null), changed.push("parent");
+      } else {
+        const parent = namedWork(current.ref, name);
+        if (!parent) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${name} on ${current.ref.host}.`);
+        const loop = parentLoop(current.ref, parent.ref);
+        if (loop) return sendError(response, 409, "PARENT_LOOP", loop);
+        if (current.parent?.id !== parent.ref.id) (patch.parent = parent.ref), changed.push("parent");
+      }
+    }
+    // Closed as a duplicate (#368): with state abandoned, the Item it duplicates.
+    if (body.duplicateOf !== undefined) {
+      if (body.state !== "abandoned" || typeof body.duplicateOf !== "string") return bad("duplicateOf", 'an item id, given with "state": "abandoned"');
+      const of = namedWork(current.ref, body.duplicateOf);
+      if (!of) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${body.duplicateOf.trim()} on ${current.ref.host}.`);
+      if (refKey(of.ref) === refKey(current.ref)) return sendError(response, 400, "SELF_LINK", `${current.ref.id} cannot be a duplicate of itself.`);
+      patch.duplicateOf = of.ref;
+      if (patch.state === undefined) patch.state = "abandoned";
+      changed.push("duplicate of");
     }
     if (body.priority !== undefined) {
       if (body.priority !== "" && !isPriority(body.priority)) return bad("priority", PRIORITIES.join(", "));
@@ -2746,7 +2922,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   };
 
   /** The POST endpoints that record who did it; the board names its picked person, or the request is refused. */
-  const NEEDS_PERSON = new Set(["/api/answer", "/api/answers", "/api/proposal", "/api/rewrite", "/api/proposed-rewrite", "/api/start-over", "/api/chat", "/api/decisions", "/api/item/edit", "/api/item/vote", "/api/item/place", "/api/item/resolve", "/api/item/media/delete", "/api/item-draft", "/api/item/move", "/api/item/pick"]);
+  const NEEDS_PERSON = new Set(["/api/answer", "/api/answers", "/api/proposal", "/api/rewrite", "/api/proposed-rewrite", "/api/start-over", "/api/chat", "/api/decisions", "/api/item/edit", "/api/item/link", "/api/item/vote", "/api/item/place", "/api/item/resolve", "/api/item/media/delete", "/api/item-draft", "/api/item/move", "/api/item/pick"]);
 
   /** The Item a request names by its key, as the store has it. */
   const workByKey = (key: string): WorkItem | undefined => loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === key);
@@ -2855,6 +3031,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (path === "/api/items") return createItem(request, response);
         if (path === "/api/decisions") return settleDecisions(request, response);
         if (path === "/api/item/edit") return editItem(request, response);
+        if (path === "/api/item/link") return linkRequest(request, response);
         if (path === "/api/item/vote") return vote(request, response);
         if (path === "/api/item/place") return place(request, response);
         if (path === "/api/item/move") return moveItem(request, response);
@@ -3050,6 +3227,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (page.proposal?.parts) page.proposal.canCreate = restructureHost(page.item.ref) !== undefined;
         const onHost = options.hostEdit !== undefined && page.item.ref.host === options.hostEdit.host;
         if (assumptionHost(page.item.ref)) page.canSettle = true;
+        // Links are kept on the host where it keeps the type, else in Scope Soup's record: so they can always be made here (#368).
+        page.canLink = { keeps: linkKeeps(page.item.ref) };
         const hold = ours || page.item.ref.host === options.jiraItems?.host ? await holdButtons(snapshot.works.find((each) => refKey(each.ref) === refKey(page.item.ref))) : undefined;
         // The Item's images, and whether everyone with the repository sees them (the page reminds the viewer).
         const images = options.media ? await options.media.list(page.item.ref).catch(() => []) : [];

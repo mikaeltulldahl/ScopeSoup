@@ -163,6 +163,8 @@ export interface NewItem {
   claim?: boolean;
   /** With `claim`: where the hold came from (`claude-code`). */
   from?: string;
+  /** The Item it goes under (#365), by its id or number. */
+  parent?: string;
 }
 
 export async function createItem(backend: Backend, input: NewItem): Promise<{ ref: Ref; shared: WriteOutcome["shared"]; message: string }> {
@@ -171,6 +173,10 @@ export async function createItem(backend: Backend, input: NewItem): Promise<{ re
   if (title === "") throw new Refused("Give the item a title (--title).");
   if (input.priority !== undefined && input.priority !== "" && !isPriority(input.priority)) throw new Refused(`The priority must be one of ${PRIORITIES.join(", ")}.`);
   const priority = input.priority ? (input.priority as Priority) : undefined;
+  // Under an existing Item (#365); a new Item can be in no loop.
+  const parentId = input.parent?.trim().replace(/^#/, "");
+  const parent: Ref | undefined = parentId ? { host: backend.host, kind: "work", id: parentId } : undefined;
+  if (parent && !(await backend.work.getWork(parent))) throw new Refused(`There is no item ${parentId} to put it under.`);
   // On Jira the text goes out inert, as Scope Soup's other writes there: no mention, no closing keyword.
   const jira = backend.kind === "jira";
   const done = await backend.write.createWork({
@@ -178,6 +184,7 @@ export async function createItem(backend: Backend, input: NewItem): Promise<{ re
     ...(input.body?.trim() ? { body: jira ? inertText(input.body) : input.body } : {}),
     ...(input.labels && input.labels.length > 0 ? { labels: input.labels } : {}),
     ...(priority && backend.kind !== "github" ? { priority } : {}),
+    ...(parent ? { parent } : {}),
     // In Backlog (decision 121), unless the person takes it as they file it: then they chose it, and it is in To do.
     lane: input.claim ? "todo" : "backlog",
     // metaBranch: the item and its first lines (`created`, and the person's `claimed`) are one commit. GitHub: the assignee is part of the create call.
@@ -193,6 +200,7 @@ export async function createItem(backend: Backend, input: NewItem): Promise<{ re
   const notes: string[] = [];
   if (input.claim) notes.push(`${shown(backend)} holds it; Scope Soup will not start it`);
   if (priority && backend.kind === "github") notes.push("GitHub has no priority field; it was not kept (add a label if you want one)");
+  if (parent) notes.push(done.linked === false ? `not under ${parent.id}: ${done.problem ?? "the host refused it"}` : `a child of ${parent.id}`);
   if (done.shared === "pending") notes.push(`not shared yet${done.problem ? ` (${done.problem})` : ""}; it goes with the next round`);
   return { ref: done.work, shared: done.shared, message: `Filed ${done.work.id}: ${title}${notes.length > 0 ? `. Note: ${notes.join("; ")}` : ""}` };
 }

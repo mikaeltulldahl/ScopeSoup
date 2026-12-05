@@ -178,9 +178,10 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   // The paths an Item's work is known by: what its triage named (#187 compares these; what the branch changes is not looked at).
   const pathsOf = (job: Job): string[] => [...new Set(job.triage?.paths ?? [])];
   // A change the merge queue pushed is on main before the tick reads the queue's notice: until then it is busy, as the tick sees it.
-  const busy = Object.values(jobs).filter((job) => isBusy(job, parkedOf(job)?.as !== "queued" && onMain(job.head)) && open.has(refKey(job.item))).map((job) => ({ key: refKey(job.item), paths: pathsOf(job), conflicts: (job.triage?.links ?? []).filter((l) => l.type === "conflictsWith").map((l) => l.item.replace(/^#/, "")) }));
-  // Items another machine's agent holds (#296), as their logs tell: the paths and `conflictsWith` links of the newest finished triage
-  // line. Until an implement or review session that succeeded, a revision or a review follows that line, one counts only for an Item triaged after it.
+  // The Items a person linked an Item to with `conflictsWith` (#368), as its header has them.
+  const conflictsOf = (key: string): string[] => (items.find((item) => refKey(item.ref) === key)?.links ?? []).filter((l) => l.type === "conflictsWith").map((l) => l.item.id);
+  const busy = Object.values(jobs).filter((job) => isBusy(job, parkedOf(job)?.as !== "queued" && onMain(job.head)) && open.has(refKey(job.item))).map((job) => ({ key: refKey(job.item), paths: pathsOf(job), conflicts: conflictsOf(refKey(job.item)) }));
+  // Items another machine's agent holds (#296), as their logs tell: the paths of the newest finished triage line, and their links. Until an implement or review session that succeeded, a revision or a review follows that line, one counts only for an Item triaged after it.
   // A separate transliteration of the product's rule (`namedInLog`, `holdsBack`), not an independent one: H1 guards against a wait for each other.
   const newestTriage = (log: readonly LogRecord[]): number => log.findLastIndex((line) => line.kind === "session" && line.fields.role === "triage" && typeof line.fields.ready === "boolean");
   const elsewhere = items.filter((item) => open.has(refKey(item.ref)) && !jobs[refKey(item.ref)] && item.holder?.actor.bot === true && item.holder.actor.id !== claimant && (!item.holder.until || item.holder.until > at)).flatMap((item) => {
@@ -189,10 +190,9 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     if (t < 0) return [];
     const fields = log[t]!.fields;
     const begun = log.slice(t + 1).some((line) => line.kind === "revision" || line.kind === "review" || (line.kind === "session" && line.fields.outcome === "succeeded" && (line.fields.role === "implement" || line.fields.role === "review")));
-    const words = Array.isArray(fields.links) ? fields.links.filter((each): each is string => typeof each === "string") : [];
     return [{
       key: refKey(item.ref), paths: Array.isArray(fields.paths) ? fields.paths.filter((p): p is string => typeof p === "string") : [],
-      conflicts: words.filter((each) => each.startsWith("conflictsWith ")).map((each) => each.slice("conflictsWith ".length).split(": ")[0]!.replace(/^#/, "")),
+      conflicts: conflictsOf(refKey(item.ref)),
       ...(begun ? {} : { triagedAt: log[t]!.at }),
     }];
   });
@@ -238,7 +238,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const blockers = [...new Set(item.blockedBy.map(refKey))].filter((each) => open.has(each));
     const others = busyFor(item);
     const paths = job?.triage?.paths ?? [];
-    const conflicts = (job?.triage?.links ?? []).filter((l) => l.type === "conflictsWith").map((l) => l.item.replace(/^#/, ""));
+    const conflicts = conflictsOf(key);
     const holder = item.holder;
     const product = job ? productWaitsFor({
       phase: phaseOf(job), ...(pickOf(job) ? { pick: pickOf(job)! } : {}),
