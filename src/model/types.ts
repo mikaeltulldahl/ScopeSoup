@@ -47,6 +47,11 @@ export interface WorkItem {
   /** The header's own blockers (a person's), when `blockedBy` also has Scope Soup's from the log (meta branch). */
   headerBlockedBy?: Ref[];
   parent?: Ref;
+  /**
+   * The links to other Items the host keeps besides `blockedBy` and the parent (#368): on the meta branch the header's `related`,
+   * `conflictsWith` and `duplicateOf`. Absent on a host that keeps none of them (Scope Soup's own record has those).
+   */
+  links?: KeptLink[];
   openChildren: number;
   /** How many sub-items the item has in all, open or done; absent when the host did not say. */
   children?: number;
@@ -504,8 +509,18 @@ export interface Parked {
   holdUntil?: string;
 }
 
-/** How the triage says an Item relates to another. */
+/** How the triage says an Item relates to another, and the links a person keeps (#368). */
 export type LinkType = "blockedBy" | "blocks" | "duplicateOf" | "conflictsWith" | "related";
+
+/** A link kept on one side only, apart from `blockedBy` (whose other side is Blocks) and the parent (#368). */
+export type KeptLinkType = "related" | "conflictsWith" | "duplicateOf";
+export const KEPT_LINK_TYPES: readonly KeptLinkType[] = ["related", "conflictsWith", "duplicateOf"];
+
+/** One such link from an Item to another. */
+export interface KeptLink {
+  type: KeptLinkType;
+  item: Ref;
+}
 
 /** One typed link from a triage: the other Item's id as the session wrote it, and why. Text from an agent: data. */
 export interface ItemLinkAnswer {

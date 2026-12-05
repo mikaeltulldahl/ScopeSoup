@@ -662,6 +662,31 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     // Read back after the store was lost: seen before, so not new (#229).
     assert.equal(fires("J3", inTodo, obs({ lanes: LANES }), inTodo), null);
   });
+  it("K1", "an Item gains a blocker or a link that no person made or accepted (#368)", () => {
+    const free = obs({ items: [item("A-1", NOTHING), item("A-2", NOTHING)] });
+    const blocked = obs({ items: [item("A-1", NOTHING, { item: workItem("A-1", { blockedBy: [{ host: "metaBranch", kind: "work", id: "A-2" }] }) }), item("A-2", NOTHING)] });
+    assert.match(fires("K1", free, blocked) ?? "", /A-1 gained the link "blockedBy A-2"/);
+    const related = obs({ items: [item("A-1", NOTHING, { item: workItem("A-1", { links: [{ type: "related", item: { host: "metaBranch", kind: "work", id: "A-2" } }] }) }), item("A-2", NOTHING)] });
+    assert.match(fires("K1", free, related) ?? "", /"related A-2"/);
+    // A person added it on the page (Blocks from the other side), or held it with the State menu.
+    const added = (body: Record<string, unknown>, path = "/api/item/link") => ({ path, status: 200, body, response: {}, item: String(body.ref).split(":").pop() }) as never;
+    assert.equal(fires("K1", free, { ...blocked, requests: [added({ ref: key("A-1"), add: { type: "blockedBy", item: "A-2" } })] }), null);
+    assert.equal(fires("K1", free, { ...blocked, requests: [added({ ref: key("A-2"), add: { type: "blocks", item: "A-1" } })] }), null);
+    assert.equal(fires("K1", free, { ...blocked, requests: [added({ ref: key("A-1"), seen: "1", steps: [], blockedBy: ["A-2"] }, "/api/item/pick")] }), null);
+    // A triage's proposal accepted in the rewrite's answers; rejected, it still fires.
+    const question = { question: "Triage proposes: A-1 is blocked by A-2.", options: [{ label: "Accept", description: "" }, { label: "Reject", description: "" }], recommendation: "Accept", link: { type: "blockedBy", item: { host: "metaBranch", kind: "work", id: "A-2" } } };
+    const parkedJob = job("A-1", { at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "r", at: AT }, ask: { is: "rewrite", rewrite: { original: "", text: "", round: 1, questions: [question] } } } as unknown as JobAt });
+    const asked = obs({ items: [item("A-1", NOTHING, { job: parkedJob }), item("A-2", NOTHING)] });
+    assert.equal(fires("K1", asked, { ...blocked, requests: [added({ ref: key("A-1"), parkedAt: AT, answers: ["Accept"], action: "accept" }, "/api/rewrite")] }), null);
+    assert.match(fires("K1", asked, { ...blocked, requests: [added({ ref: key("A-1"), parkedAt: AT, answers: ["Reject"], action: "accept" }, "/api/rewrite")] }) ?? "", /gained the link/);
+  });
+  it("K2", "an Item is its own ancestor (#365)", () => {
+    const parent = (id: string) => ({ parent: { host: "metaBranch", kind: "work" as const, id } });
+    assert.equal(fires("K2", obs({ items: [item("A-1", NOTHING, { item: workItem("A-1", parent("A-2")) }), item("A-2", NOTHING)] })), null);
+    const loop = obs({ items: [item("A-1", NOTHING, { item: workItem("A-1", parent("A-2")) }), item("A-2", NOTHING, { item: workItem("A-2", parent("A-3")) }), item("A-3", NOTHING, { item: workItem("A-3", parent("A-1")) })] });
+    assert.match(fires("K2", loop) ?? "", /A-1 is in a loop of parents/);
+    assert.match(fires("K2", obs({ items: [item("A-1", NOTHING, { item: workItem("A-1", parent("A-1")) })] })) ?? "", /loop/);
+  });
   it("J4", "Scope Soup chooses to triage again an Item in Backlog (#217)", () => {
     const before = obs({ lanes: LANES, items: [item("A-1", NOTHING, { card: card("A-1", { lane: "backlog" }), job: job("A-1", { at: atStep("implement") }) })] });
     const chose = { ...event(key("A-1"), "orchestrator", "orchestrator.triage_again"), data: { background: true } };
@@ -681,8 +706,16 @@ async function failsOn(id: string, options: Shrunk, actions: Action[]): Promise<
   assert.ok(result.failures.some((f) => f.rule === id), `${id} held on the pasted steps`);
 }
 
-// (None fail on today's code: known.ts holds the others' seeds, and `failsOn` is kept for the next one.)
-void failsOn;
+describe("runs the simulator shrank, failing on today's code", { concurrency: 1 }, () => {
+  // #368: triage's blockedBy link held the Item at once, with no person's word.
+  test("K1: seed 5, shrunk: a triage's blockedBy link is acted on before a person accepts it", async () => {
+    await failsOn("K1", { items: 4, level: 4, slots: 1, steps: 80, profile: "calm" }, [
+      { kind: "tick" },
+      { kind: "end", item: "A-1", v: 643162 },
+      { kind: "tick" },
+    ]);
+  });
+});
 
 /** A run the simulator shrank once, replayed: since its fix the rule holds on it. */
 async function holdsOn(id: string, options: Shrunk, actions: Action[]): Promise<void> {
