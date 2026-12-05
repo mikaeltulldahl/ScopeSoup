@@ -52,6 +52,8 @@ export interface WorkItem {
    * `conflictsWith` and `duplicateOf`. Absent on a host that keeps none of them (Scope Soup's own record has those).
    */
   links?: KeptLink[];
+  /** The host's issue type as read ("Story", "Bug", "Sub-task"), refreshed each sync; absent where the host has none. */
+  issueType?: string;
   openChildren: number;
   /** How many sub-items the item has in all, open or done; absent when the host did not say. */
   children?: number;
@@ -622,6 +624,8 @@ export interface CreatedPart {
   part: number;
   ref: Ref;
   linked: boolean;
+  /** A child part that could not go under its parent and is linked as related instead (#364): the host's reason. */
+  relatedBecause?: string;
 }
 
 /**

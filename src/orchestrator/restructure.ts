@@ -146,7 +146,8 @@ export function recordPart(store: Store, item: Ref, made: CreatedPart, actor: st
     proposal.created = [...(proposal.created ?? []).filter((each) => each.part !== made.part), made].sort((a, b) => a.part - b.part);
     saveJobs(store, jobs);
     const what = before ? (made.linked ? "Linked" : "Recorded") : made.linked ? "Made" : "Made, not linked yet,";
-    store.appendEvent({ kind: "orchestrator.restructure_part_made", subject: key, actor, data: { reason: `${what} part ${made.part + 1} of ${proposal.parts.length}: ${refKey(made.ref)}.`, part: refKey(made.ref), index: made.part, linked: made.linked } }, at);
+    const instead = made.relatedBecause !== undefined && made.linked ? ` It is linked as related to ${key}, not as a sub-item: ${made.relatedBecause}` : "";
+    store.appendEvent({ kind: "orchestrator.restructure_part_made", subject: key, actor, data: { reason: `${what} part ${made.part + 1} of ${proposal.parts.length}: ${refKey(made.ref)}.${instead}`, part: refKey(made.ref), index: made.part, linked: made.linked } }, at);
   });
 }
 

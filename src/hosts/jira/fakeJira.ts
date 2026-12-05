@@ -8,7 +8,7 @@ import type { FetchLike, FetchResponse } from "../github/client.ts";
 import type { Deployment } from "./client.ts";
 import { isoTime, jqlTime } from "./map.ts";
 import type { JiraComment, JiraIssue, JiraUser } from "./rest.ts";
-import type { FakeWriteState } from "./fakeJiraWrites.ts";
+import type { FakeIssueType, FakeWriteState } from "./fakeJiraWrites.ts";
 import { routeWrite } from "./fakeJiraWrites.ts";
 
 export const FAKE_SITE = "https://example.atlassian.net";
@@ -35,6 +35,8 @@ export interface FakeJiraSetup {
   project?: string;
   /** The components the project has: a new issue naming another is refused with 400. Default: any name. */
   components?: string[];
+  /** The issue types and their levels (`CUSTOM_ISSUE_TYPES` for a custom hierarchy). Default: Jira's standard ones. */
+  issueTypes?: Record<string, FakeIssueType>;
   /** People who may be assignees, besides `user`. */
   people?: JiraUser[];
   /** The comment length limit. Default 32,767. */
@@ -131,7 +133,7 @@ export function fakeJira(setup: FakeJiraSetup): FakeJira {
   const commentProperties = (setup.commentProperties ??= {});
   let tick = Date.parse("2026-11-21T08:00:00.000Z");
   const writes: FakeWriteState = {
-    deployment: setup.deployment, site, user: setup.user, project: setup.project ?? "DEMO", components: setup.components, issues, comments, issueProperties, commentProperties,
+    deployment: setup.deployment, site, user: setup.user, project: setup.project ?? "DEMO", components: setup.components, issueTypes: setup.issueTypes, issues, comments, issueProperties, commentProperties,
     people: [setup.user, ...(setup.people ?? [])], assignable: setup.assignable, commentLimit: setup.commentLimit ?? 32_767,
     now: setup.now ?? (() => (tick += 1000)),
     ids: { comment: 40_000, link: 50_000, issue: 60_000 },

@@ -401,6 +401,7 @@ export interface ItemListRow {
   reason: string;
   tone: Tone;
   priority?: Priority;
+  issueType?: string;
   labels: string[];
   holder?: string;
   change?: { label: string; state: "open" | "merged" | "closed" };
@@ -486,6 +487,8 @@ export interface ItemPage {
     labels: string[];
     verification?: string;
     priority?: Priority;
+    /** The host's issue type (Jira: "Story", "Bug"). */
+    issueType?: string;
     holder?: { actor: Actor; until?: string; since?: string; from?: string; quiet?: boolean };
     parent?: ItemLink | { ref: Ref; label: string };
     openChildren: number;
