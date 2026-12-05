@@ -25,7 +25,12 @@ const TRANSITIONS = [
   { id: "31", name: "Done", to: "Done", resolution: true },
 ];
 const RESOLUTIONS = ["Done", "Won't Do", "Duplicate", "Cannot Reproduce"];
-const ISSUE_TYPES: Record<string, { subtask: boolean; level: number }> = { Epic: { subtask: false, level: 1 }, Story: { subtask: false, level: 0 }, Task: { subtask: false, level: 0 }, Bug: { subtask: false, level: 0 }, "Sub-task": { subtask: true, level: -1 } };
+/** An issue type of the fake: `level` is Cloud's hierarchyLevel; `noChildren` refuses a child without the project read saying so (a Bug in some projects). */
+export interface FakeIssueType { subtask: boolean; level: number; noChildren?: boolean }
+/** Jira's standard levels. */
+export const STANDARD_ISSUE_TYPES: Record<string, FakeIssueType> = { Epic: { subtask: false, level: 1 }, Story: { subtask: false, level: 0 }, Task: { subtask: false, level: 0 }, Bug: { subtask: false, level: 0 }, "Sub-task": { subtask: true, level: -1 } };
+/** A site with a custom level above Epic and Story above Task: Epic 2, Story 1, Task and Bug 0, Sub-task -1. */
+export const CUSTOM_ISSUE_TYPES: Record<string, FakeIssueType> = { Epic: { subtask: false, level: 2 }, Story: { subtask: false, level: 1 }, Task: { subtask: false, level: 0 }, Bug: { subtask: false, level: 0 }, "Sub-task": { subtask: true, level: -1 } };
 const PRIORITIES = ["Highest", "High", "Medium", "Low", "Lowest"];
 const LINK_TYPES: Record<string, { inward: string; outward: string }> = {
   Blocks: { inward: "is blocked by", outward: "blocks" },
@@ -115,6 +120,8 @@ export interface FakeWriteState {
   project: string;
   /** The components the project has; a name not among them is refused. Undefined: any name is taken. */
   components?: string[] | undefined;
+  /** The issue types and their levels; Jira's standard ones when not given. */
+  issueTypes?: Record<string, FakeIssueType> | undefined;
   issues: Map<string, JiraIssue>;
   comments: Record<string, JiraComment[]>;
   issueProperties: Record<string, Record<string, unknown>>;
@@ -167,6 +174,7 @@ export function routeWrite(state: FakeWriteState, method: string, rest: string, 
     const project = isObject(fields.project) ? fields.project.key : undefined;
     if (project !== state.project) return refuse(400, "project: valid project is required");
     const typeName = isObject(fields.issuetype) ? String(fields.issuetype.name) : "";
+    const ISSUE_TYPES = state.issueTypes ?? STANDARD_ISSUE_TYPES;
     const type = ISSUE_TYPES[typeName];
     if (!type) return refuse(400, "issuetype: valid issue type is required");
     if (typeof fields.summary !== "string" || !fields.summary.trim()) return refuse(400, "summary: You must specify a summary of the issue.");
@@ -185,7 +193,7 @@ export function routeWrite(state: FakeWriteState, method: string, rest: string, 
     if (type.subtask && !parent) return refuse(400, "parent: Sub-tasks must have a parent.");
     if (parent) {
       const parentType = ISSUE_TYPES[parent.fields.issuetype?.name ?? "Task"] ?? { subtask: false, level: 0 };
-      if (parentType.level !== type.level + 1) return refuse(400, `parent: an issue of type ${typeName} cannot be a child of a ${parent.fields.issuetype?.name ?? "Task"}.`);
+      if (parentType.level !== type.level + 1 || parentType.noChildren) return refuse(400, `parent: an issue of type ${typeName} cannot be a child of a ${parent.fields.issuetype?.name ?? "Task"}.`);
     }
     state.ids.issue += 1;
     const number = Math.max(0, ...[...state.issues.keys()].map((each) => Number(/-(\d+)$/.exec(each)?.[1] ?? 0))) + 1;
@@ -225,9 +233,10 @@ export function routeWrite(state: FakeWriteState, method: string, rest: string, 
     if (isObject(fields.parent)) {
       parent = state.issues.get(String(fields.parent.key));
       if (!parent) return refuse(400, "parent: Could not find issue by id or key.");
+      const ISSUE_TYPES = state.issueTypes ?? STANDARD_ISSUE_TYPES;
       const type = ISSUE_TYPES[issue.fields.issuetype?.name ?? "Task"] ?? { subtask: false, level: 0 };
       const parentType = ISSUE_TYPES[parent.fields.issuetype?.name ?? "Task"] ?? { subtask: false, level: 0 };
-      if (parentType.level !== type.level + 1) return refuse(400, `parent: an issue of type ${issue.fields.issuetype?.name} cannot be a child of a ${parent.fields.issuetype?.name}.`);
+      if (parentType.level !== type.level + 1 || parentType.noChildren) return refuse(400, `parent: an issue of type ${issue.fields.issuetype?.name} cannot be a child of a ${parent.fields.issuetype?.name}.`);
     }
     if (typeof fields.summary === "string") issue.fields.summary = fields.summary;
     if (fields.description !== undefined) issue.fields.description = fields.description;
@@ -398,7 +407,13 @@ export function routeWrite(state: FakeWriteState, method: string, rest: string, 
 
   // The project's statuses per issue type [known: GET /project/{key}/statuses]: every type has the fake workflow's statuses.
   if (method === "GET" && rest === `/project/${state.project}/statuses`) {
-    return answer(200, Object.keys(ISSUE_TYPES).map((name) => ({ name, statuses: Object.values(FAKE_STATUSES) })));
+    return answer(200, Object.keys(state.issueTypes ?? STANDARD_ISSUE_TYPES).map((name) => ({ name, statuses: Object.values(FAKE_STATUSES) })));
+  }
+
+  // The project with its issue types [unconfirmed: GET /project/{key}; Cloud lists hierarchyLevel per type, Data Center only subtask].
+  if (method === "GET" && rest === `/project/${state.project}`) {
+    const types = state.issueTypes ?? STANDARD_ISSUE_TYPES;
+    return answer(200, { key: state.project, issueTypes: Object.entries(types).map(([name, type]) => ({ name, subtask: type.subtask, ...(state.deployment === "cloud" ? { hierarchyLevel: type.level } : {}) })) });
   }
 
   if (method === "GET" && rest === "/user/assignable/search") {

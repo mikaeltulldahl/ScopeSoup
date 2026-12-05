@@ -1783,19 +1783,20 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         sendError(response, 502, "RESTRUCTURE_INCOMPLETE", `${made.size} of ${toMake} parts exist; part ${at + 1} failed: ${problem} Accept again to finish (a part already made is linked if it needs to be, and not made again), or Stop here to end it with what exists.`);
       };
       /** Links a related part where the host keeps links; true when it is linked (or the host has none to make). */
-      const relate = async (at: number, work: Ref): Promise<boolean> => {
+      const relate = async (at: number, work: Ref, because?: string): Promise<boolean> => {
+        const extra = because !== undefined ? { relatedBecause: because } : {};
         if (writer.write.linkRelated) {
           try {
             await writer.write.linkRelated(subject, work);
           } catch (error) {
-            const unlinked = { part: at, ref: work, linked: false };
+            const unlinked = { part: at, ref: work, linked: false, ...extra };
             made.set(at, unlinked);
             record(unlinked);
             incomplete(at, `linking ${work.id} as related: ${error instanceof Error ? error.message : String(error)}`);
             return false;
           }
         }
-        const linked = { part: at, ref: work, linked: true };
+        const linked = { part: at, ref: work, linked: true, ...extra };
         made.set(at, linked);
         record(linked);
         return true;
@@ -1810,13 +1811,21 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
           if (!(await relate(at, before.ref))) return;
           continue;
         }
+        if (before && part.goes === "child" && before.relatedBecause !== undefined) {
+          // A retry of a child that could not go under its parent: the related link again, not the parent link.
+          if (!(await relate(at, before.ref, before.relatedBecause))) return;
+          continue;
+        }
         if (before) {
           // Made, but not under the item yet: link it instead of making another.
           if (!writer.write.linkChild) return incomplete(at, `${before.ref.id} is not linked under ${subject.id} and this host cannot link it: link it by hand.`);
           try {
             await writer.write.linkChild(subject, before.ref);
           } catch (error) {
-            return incomplete(at, `linking ${before.ref.id}: ${error instanceof Error ? error.message : String(error)}`);
+            // The host refuses it under the Item: linked as related instead (#364), where the host keeps links apart from the text.
+            if (!writer.write.linkRelated) return incomplete(at, `linking ${before.ref.id}: ${error instanceof Error ? error.message : String(error)}`);
+            if (!(await relate(at, before.ref, error instanceof Error ? error.message : String(error)))) return;
+            continue;
           }
           made.set(at, { ...before, linked: true });
           record({ ...before, linked: true });
@@ -1866,10 +1875,16 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         const child = { part: at, ref: done.work, linked: done.linked !== false };
         made.set(at, child);
         record(child);
-        if (!child.linked) return incomplete(at, done.problem ?? `${done.work.id} was made but not linked under ${subject.id}.`);
+        // The host refused it under the Item (its type has nothing below it, or the project lacks the child type): related instead (#364).
+        // (A host without `linkRelated`, GitHub, keeps stopping as incomplete: its refusals can be a passing failure, and the text alone links nothing.)
+        if (!child.linked) {
+          const problem = done.problem ?? `${done.work.id} was made but not linked under ${subject.id}.`;
+          if (!writer.write.linkRelated) return incomplete(at, problem);
+          if (!(await relate(at, done.work, problem))) return;
+        }
       }
       // Then the Item itself, last, so a retry finds every part and only does this again (the same text, the same close).
-      const where = parts.flatMap((part, at) => (made.has(at) ? [`${made.get(at)!.ref.id} (${goesWords(part, subject)})`] : [])).join(", ");
+      const where = parts.flatMap((part, at) => (made.has(at) ? [`${made.get(at)!.ref.id} (${made.get(at)!.relatedBecause !== undefined ? `linked as related to ${subject.id}, not a sub-item: ${made.get(at)!.relatedBecause}` : goesWords(part, subject)})`] : [])).join(", ");
       const replacements = [...new Map([...made.values()].sort((a, b) => a.part - b.part).map((each) => [refKey(each.ref), each.ref])).values()];
       const kept = parts.find((part) => part.goes === "original");
       try {

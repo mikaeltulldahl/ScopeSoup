@@ -320,6 +320,37 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
     backlogStatusSeen = true;
   }
 
+  /**
+   * The issue type a child of `parent` gets, from the project's hierarchy as Jira reports it (research: docs/research/jira-issue-types.md).
+   * Cloud: the types one `hierarchyLevel` below the parent's. Data Center: only `subtask` is known, so a Sub-task under any issue
+   * that is not a Sub-task or an Epic (Epic children go through the Epic Link field, which is not written). Where several types
+   * qualify, `childIssueType` picks, then `issueType`, then the first. `none`: nothing is below the parent's type. `undefined`:
+   * the hierarchy could not be read, and `childIssueType` is tried as before.
+   */
+  async function childTypeOf(parent: Ref): Promise<{ type: string } | { none: string } | undefined> {
+    type TypeInfo = { name?: string; subtask?: boolean; hierarchyLevel?: number };
+    let types: TypeInfo[];
+    let parentName: string | undefined;
+    try {
+      const project = await client.get<{ issueTypes?: TypeInfo[] }>(`${api}/project/${encodeURIComponent(scope.project)}`);
+      types = project?.issueTypes ?? [];
+      parentName = (await issueOf(parent)).fields.issuetype?.name;
+    } catch {
+      return undefined;
+    }
+    const above = types.find((each) => parentName !== undefined && same(each.name ?? "", parentName));
+    if (!above) return undefined;
+    let candidates: string[];
+    if (typeof above.hierarchyLevel === "number") {
+      const level = above.hierarchyLevel - 1;
+      candidates = types.filter((each) => each.hierarchyLevel === level && each.name).map((each) => each.name!);
+    } else if (above.subtask || same(above.name ?? "", "Epic")) candidates = [];
+    else candidates = types.filter((each) => each.subtask && each.name).map((each) => each.name!);
+    if (candidates.length === 0) return { none: `Jira has no issue type below ${above.name} in project ${scope.project}` };
+    const pick = [settings.childIssueType, settings.issueType].map((name) => candidates.find((each) => same(each, name))).find((each) => each !== undefined);
+    return { type: pick ?? candidates[0]! };
+  }
+
   const write: WritePort = {
     async createWork(input) {
       // A new Item lands in Backlog (decision 121): without that status it would be startable at once, so the create is refused.
@@ -329,9 +360,12 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
       const labels = input.labels ?? [];
       checkLabels(labels);
       const priority = input.priority ? priorityName(scope, input.priority) : undefined;
+      // A split's child gets the type one level below its parent's; a parent with nothing below it gets a child of its own, unlinked.
+      const below = input.parent ? await childTypeOf(input.parent) : undefined;
+      const childType = below && "type" in below ? below.type : settings.childIssueType;
       const fields = (parent: Ref | undefined): Record<string, unknown> => ({
         project: { key: scope.project },
-        issuetype: { name: parent ? settings.childIssueType : settings.issueType },
+        issuetype: { name: parent ? childType : settings.issueType },
         summary: input.title,
         ...(markdown ? { description: toJiraText(deployment, markdown) } : {}),
         ...(labels.length > 0 ? { labels } : {}),
@@ -342,7 +376,10 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
       let created: { key?: string } | null;
       let problem: string | undefined;
       try {
-        created = await client.post<{ id: string; key: string }>(`${api}/issue`, { fields: fields(input.parent) });
+        if (input.parent && below && "none" in below) {
+          problem = below.none;
+          created = await client.post<{ id: string; key: string }>(`${api}/issue`, { fields: fields(undefined) });
+        } else created = await client.post<{ id: string; key: string }>(`${api}/issue`, { fields: fields(input.parent) });
       } catch (error) {
         // A hierarchy the project does not allow (a child type it lacks, a Story under a Story): the issue is made on its own, and
         // the caller is told it is not under its parent (`linked: false`), as on GitHub.

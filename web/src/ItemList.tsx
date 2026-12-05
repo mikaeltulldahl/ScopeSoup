@@ -57,6 +57,7 @@ function Row({ row, now }: { row: ItemListRow; now: number }) {
           <span class="tag">{laneWord(row.lane)}</span>
           {row.actor === "anyone" && <span class="tag tag-actor-yours">{words().turnYours}</span>}
           {row.priority && row.priority !== "major" && <span class={`tag tag-priority-${row.priority}`}>{row.priority}</span>}
+          {row.issueType && <span class="tag tag-type">{row.issueType}</span>}
           {row.holder && <span class="tag">held by {row.holder}</span>}
           {row.change && <span class="tag">change {row.change.label} {row.change.state}</span>}
           {row.labels.map((label) => (
