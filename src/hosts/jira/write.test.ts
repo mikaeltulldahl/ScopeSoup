@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { BodyChanged, TooLarge } from "../../ports/host.ts";
 import { FAKE_DC_SITE, FAKE_SITE } from "./fakeJira.ts";
+import { CUSTOM_ISSUE_TYPES, STANDARD_ISSUE_TYPES } from "./fakeJiraWrites.ts";
 import { writable } from "./testHost.ts";
 
 for (const deployment of ["cloud", "datacenter"] as const) {
@@ -74,6 +75,68 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       assert.equal(fake.issues.get(deeper.work.id)!.fields.issuetype?.name, "Task");
       await assert.rejects(write.linkChild!(ref("DEMO-5"), deeper.work), /cannot be a child/);
     });
+
+    test("the issue type is read with the issue: an Item has it", async () => {
+      const { host, ref } = writable(deployment);
+      assert.equal((await host.work.getWork(ref("DEMO-4")))?.issueType, "Sub-task");
+      assert.equal((await host.work.getWork(ref("DEMO-1")))?.issueType, "Story");
+    });
+
+    test("a split's child gets the type one level below its parent's: a Story's is a Sub-task, an Epic's a Task (Data Center: an Epic's has none)", async () => {
+      const { fake, host, write, another, ref } = writable(deployment);
+      const story = await another("laptop-b", { issueType: "Story" }).write!.createWork!({ title: "A story" });
+      const epic = await another("laptop-b", { issueType: "Epic" }).write!.createWork!({ title: "An epic" });
+      assert.equal(fake.issues.get(story.work.id)!.fields.issuetype?.name, "Story");
+      const underStory = await write.createWork!({ title: "Part", parent: story.work });
+      assert.equal(underStory.linked, undefined);
+      assert.equal(fake.issues.get(underStory.work.id)!.fields.issuetype?.name, "Sub-task");
+      const underEpic = await write.createWork!({ title: "Part", parent: epic.work });
+      if (cloud) {
+        assert.equal(underEpic.linked, undefined);
+        assert.equal(fake.issues.get(underEpic.work.id)!.fields.issuetype?.name, "Task");
+        assert.equal(fake.issues.get(underEpic.work.id)!.fields.parent?.key, epic.work.id);
+        assert.equal((await host.work.getWork(underEpic.work))?.parent?.id, epic.work.id);
+      } else {
+        // The Epic Link field is not written: nothing is below an Epic for a split, so the part is on its own.
+        assert.equal(underEpic.linked, false);
+        assert.match(underEpic.problem ?? "", /no issue type below Epic/);
+        assert.equal(fake.issues.get(underEpic.work.id)!.fields.parent, undefined);
+      }
+      void ref;
+    });
+
+    test("a parent with nothing below it (a Sub-task) gives an issue of its own, unlinked, with the reason", async () => {
+      const { fake, write, ref } = writable(deployment);
+      const part = await write.createWork!({ title: "Part", parent: ref("DEMO-5") });
+      assert.equal(part.linked, false);
+      assert.match(part.problem ?? "", /could not put it under DEMO-5: Jira has no issue type below Sub-task in project DEMO/);
+      assert.equal(fake.issues.get(part.work.id)!.fields.issuetype?.name, "Task");
+    });
+
+    test("a type the project refuses children under without saying so (a Bug here) is the same: made on its own, not linked", async () => {
+      const { fake, write, another } = writable(deployment, { fake: { issueTypes: { ...STANDARD_ISSUE_TYPES, Bug: { subtask: false, level: 0, noChildren: true } } } });
+      const bug = await another("laptop-b", { issueType: "Bug" }).write!.createWork!({ title: "A bug" });
+      const part = await write.createWork!({ title: "Part", parent: bug.work });
+      assert.equal(part.linked, false);
+      assert.match(part.problem ?? "", /cannot be a child of a Bug/);
+      assert.equal(fake.issues.get(part.work.id)!.fields.parent, undefined);
+    });
+
+    if (cloud) {
+      test("a custom level (Epic 2, Story 1, Task 0): a Story's child is a Task, an Epic's a Story; childIssueType picks among several", async () => {
+        const { fake, write, another } = writable(deployment, { fake: { issueTypes: { ...CUSTOM_ISSUE_TYPES, Chore: { subtask: false, level: 0 } } } });
+        const story = await another("laptop-b", { issueType: "Story" }).write!.createWork!({ title: "A story" });
+        const epic = await another("laptop-b", { issueType: "Epic" }).write!.createWork!({ title: "An epic" });
+        const task = await write.createWork!({ title: "Part", parent: story.work });
+        assert.equal(task.linked, undefined);
+        assert.equal(fake.issues.get(task.work.id)!.fields.issuetype?.name, "Task");
+        const inEpic = await write.createWork!({ title: "Part", parent: epic.work });
+        assert.equal(inEpic.linked, undefined);
+        assert.equal(fake.issues.get(inEpic.work.id)!.fields.issuetype?.name, "Story");
+        const chore = await another("laptop-b", { childIssueType: "Chore" }).write!.createWork!({ title: "Part", parent: story.work });
+        assert.equal(fake.issues.get(chore.work.id)!.fields.issuetype?.name, "Chore");
+      });
+    }
 
     test("edits the summary and the description; a new verification alone keeps the rest of the description as it is", async () => {
       const { fake, host, write, ref } = writable(deployment);

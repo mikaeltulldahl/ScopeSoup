@@ -321,20 +321,45 @@ describe("a proposed restructuring on a writable host", { concurrency: 4 }, () =
     }
   });
 
-  test("the link under the parent fails: the child is recorded unlinked, and accepting again links it instead of making another", async () => {
+  test("the link under the parent fails: the child is linked as related instead, the split goes on and finishes, and the history says so", async () => {
     const store = storeWith(proposalJob());
     const host = fakeHost();
     host.linkFailsOn.add(1);
     const board = await serve(store, { restructure: hostOf(host, store) });
     try {
+      const done = await board.post({ ref: KEY, action: "accept" });
+      assert.equal(done.status, 200, JSON.stringify(done.body));
+      assert.deepEqual(host.related, ["102"], "the child that cannot go under the Item is linked as related");
+      assert.deepEqual(host.linked, [], "the parent link is not tried again");
+      assert.deepEqual(host.made.map((each) => each.title), PARTS.map((each) => each.title), "every part is made once");
+      const reasons = store.eventsOfKinds(["orchestrator.restructure_part_made"], 100).map((event) => String((event.data as { reason?: string }).reason));
+      assert.ok(reasons.some((reason) => /part 2 of 3: fake:work:102\. It is linked as related to fake:work:7, not as a sub-item: The link call failed\./.test(reason)), reasons.join(" | "));
+      assert.ok(!reasons.some((reason) => /part 1 of 3.*related/.test(reason)));
+    } finally {
+      await board.stop();
+      store.close();
+    }
+  });
+
+  test("a failed related link after a failed parent link stops the split as incomplete, and accepting again links it without making the issue twice", async () => {
+    const store = storeWith(proposalJob());
+    const host = fakeHost();
+    host.linkFailsOn.add(1);
+    const relate = host.write.linkRelated!;
+    let fail = true;
+    host.write.linkRelated = async (item, related) => {
+      if (fail) throw new Error("The link call failed too.");
+      return relate(item, related);
+    };
+    const board = await serve(store, { restructure: hostOf(host, store) });
+    try {
       const first = await board.post({ ref: KEY, action: "accept" });
       assert.equal(first.status, 502, JSON.stringify(first.body));
-      assert.match(message(first.body), /2 of 3 parts exist; part 2 failed: The link call failed\./);
-      assert.deepEqual(restructuringOf(loadJobs(store)[KEY])?.created?.map((each) => [each.ref.id, each.linked]), [["101", true], ["102", false]]);
-
+      assert.match(message(first.body), /2 of 3 parts exist; part 2 failed: linking 102 as related: The link call failed too\./);
+      fail = false;
       const again = await board.post({ ref: KEY, action: "accept" });
       assert.equal(again.status, 200, JSON.stringify(again.body));
-      assert.deepEqual(host.linked, ["102"], "the unlinked child is linked");
+      assert.deepEqual(host.related, ["102"]);
       assert.deepEqual(host.made.map((each) => each.title), PARTS.map((each) => each.title), "no part is made twice");
     } finally {
       await board.stop();
