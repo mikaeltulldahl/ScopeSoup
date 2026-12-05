@@ -5,6 +5,7 @@
 // A check reads the observation after the step, the one before, and a memo of its own for the run (for "within 2 ticks").
 // Where a rule as written in the issue could not be checked in full yet, the check says what it covers; the rest is noted.
 
+import { refKey } from "../model/types.ts";
 import type { ItemObs, Observation } from "./observe.ts";
 import type { W } from "./waits.ts";
 import { implementBegun, isBusy, newWork, personHolds, stageLane, wText } from "./waits.ts";
@@ -1449,7 +1450,30 @@ export const RULES: Rule[] = [
       });
     },
   },
+  {
+    id: "K1",
+    why: "A parent's move takes its open children with it: after a person moves a parent to To do or Backlog, no idle open child is left behind it (in Backlog behind a parent in To do, in To do behind a parent in Backlog), unless a person holds it. Work under way is never moved, so a running child is never behind (#362).",
+    check(o) {
+      return first(o.requests.filter((r) => r.status === 200 && r.item), (r) => {
+        const to = movedTo(r);
+        const parent = to ? o.items.find((each) => each.id === r.item) : undefined;
+        if (!to || !parent) return null;
+        const left = o.items.find((child) => child.item.parent && refKey(child.item.parent) === parent.key && !isClosed(child)
+          && !(child.item.holder && !child.item.holder.actor.bot)
+          && (to === "todo" && child.card?.lane === "backlog" || to === "backlog" && child.card?.lane === "todo" && !child.job));
+        return left ? `${parent.id} was moved to ${to} at step ${r.step}, and its open child ${left.id} stayed ${to === "backlog" ? "in To do" : "in Backlog"}` : null;
+      });
+    },
+  },
 ];
+
+/** Where a person's request moves an Item (the move, a pick's steps, the lane edit): triage, todo or backlog; none for the other requests. */
+function movedTo(r: { path: string; body: Record<string, unknown> }): "triage" | "todo" | "backlog" | undefined {
+  const steps: Record<string, unknown>[] = r.path === "/api/item/pick" ? (Array.isArray(r.body.steps) ? (r.body.steps as Record<string, unknown>[]) : [])
+    : r.path === "/api/item/move" ? [{ kind: "move", to: r.body.to }] : r.path === "/api/item/edit" && r.body.lane !== undefined ? [{ kind: "lane", lane: r.body.lane }] : [];
+  const last = steps.filter((step) => (step.kind === "lane" && (step.lane === "backlog" || step.lane === "todo")) || (step.kind === "move" && (step.to === "todo" || step.to === "triage"))).at(-1);
+  return last ? ((last.kind === "lane" ? last.lane : last.to) as "triage" | "todo" | "backlog") : undefined;
+}
 
 /** A person's request that takes an Item into To do (#221): the lane edit or pick, a claim, a hand-back, Implement anyway. */
 function personIntoTodo(r: { path: string; body: Record<string, unknown> }): boolean {

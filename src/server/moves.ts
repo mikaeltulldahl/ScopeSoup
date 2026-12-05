@@ -10,7 +10,9 @@
 
 import type { Lane } from "../core/lanes.ts";
 import { holdStands } from "../model/people.ts";
-import type { WorkItem } from "../model/types.ts";
+import type { Ref, WorkItem } from "../model/types.ts";
+import { refKey } from "../model/types.ts";
+import type { RequestStep } from "../hosts/metaBranch/requests.ts";
 import type { Job, Jobs } from "../orchestrator/jobs.ts";
 import { workBranch, workspaceKey } from "../orchestrator/paths.ts";
 import { othersLines } from "../orchestrator/recover.ts";
@@ -247,3 +249,50 @@ export function applyMove(jobs: Jobs, key: string, move: Move, input: MoveInput,
   pick(job, by, "merge-queue", ending);
   return { ok: true, reason: `${by} queued ${id}'s reviewed change for the merge queue: it is handed over next.${ends}` };
 }
+
+// A parent's move takes its open children with it (#362). Pure, so the server and its tests read the same rules.
+
+/** Where a pick puts the Item, if it moves it: Triage again, To do (the move or the lane), or Backlog; the last such step decides. */
+export type Target = "triage" | "todo" | "backlog";
+
+export function pickTarget(steps: readonly RequestStep[]): Target | undefined {
+  let target: Target | undefined;
+  for (const step of steps) {
+    if (step.kind === "lane") target = step.lane;
+    else if (step.kind === "move" && (step.to === "todo" || step.to === "triage")) target = step.to;
+  }
+  return target;
+}
+
+/** The open Items under `root`, children before their children: the whole subtree, going down through open Items only. */
+export function openDescendants(works: readonly WorkItem[], root: Ref): WorkItem[] {
+  const out: WorkItem[] = [];
+  const queue = [refKey(root)];
+  for (let at = 0; at < queue.length; at++) {
+    for (const work of works) {
+      if (work.parent === undefined || refKey(work.parent) !== queue[at] || work.state === "done" || work.state === "abandoned" || out.includes(work)) continue;
+      out.push(work);
+      queue.push(refKey(work.ref));
+    }
+  }
+  return out;
+}
+
+/** What a child does when its parent moves to `target`: the steps it takes, nothing (it is there already), or why it stays. */
+export type ChildPlan = { steps: RequestStep[] } | { already: true } | { stays: string };
+
+/**
+ * `underWay`: the child has this machine's job, or sits in progress, in review or in the merge queue. A child a person holds stays
+ * wherever it is.
+ */
+export function childPlan(target: Target, child: WorkItem, underWay: boolean, at: number): ChildPlan {
+  const holder = child.holder;
+  if (holder && !holder.actor.bot && holdStands(holder, at)) return { stays: `held by ${holder.actor.name}` };
+  const inBacklog = child.backlog === true;
+  // A move never touches work under way: the child keeps running, and the result says so (a move to To do leaves it where it is anyway).
+  if (underWay) return target === "todo" ? { already: true } : { stays: "under way" };
+  if (target === "backlog") return inBacklog ? { already: true } : { steps: [{ kind: "lane", lane: "backlog" }] };
+  if (target === "todo") return inBacklog ? { steps: [{ kind: "lane", lane: "todo" }] } : { already: true };
+  return { steps: [{ kind: "move", to: "triage" }] };
+}
+
