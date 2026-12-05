@@ -1,0 +1,167 @@
+// A parent's move takes its open children with it (#362), against a real temporary repository whose meta branch is written by the
+// meta branch host. All names and texts are synthetic.
+
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import type { BoardView, ItemPage } from "../core/views.ts";
+import { createMetaBranchHost } from "../hosts/metaBranch/index.ts";
+import type { MetaBranchHost } from "../hosts/metaBranch/index.ts";
+import type { TestRepo } from "../hosts/metaBranch/testRepo.ts";
+import { createTestRepo } from "../hosts/metaBranch/testRepo.ts";
+import type { Store } from "../store/store.ts";
+import { openStore } from "../store/store.ts";
+import { createSync } from "../sync/index.ts";
+import type { ScopeSoupServer } from "./server.ts";
+import { createServer } from "./server.ts";
+import { loadJobs, saveJobs, atStep, pickedFor } from "../orchestrator/jobs.ts";
+import type { Ref, WorkItem } from "../model/types.ts";
+import { childPlan, openDescendants } from "./moves.ts";
+
+let repo: TestRepo;
+let host: MetaBranchHost;
+let store: Store;
+let server: ScopeSoupServer;
+let readOnly: ScopeSoupServer;
+let base: string;
+let readOnlyBase: string;
+let agentsBase: string;
+let agents: ScopeSoupServer;
+let tick = 0;
+let refresh: () => Promise<unknown>;
+const clock = (): string => new Date(Date.parse("2026-11-18T09:00:00Z") + 60_000 * tick++).toISOString();
+
+before(async () => {
+  repo = createTestRepo();
+  repo.commit("refs/heads/main", { "README.md": "The project.\n" }, "2026-11-17T08:00:00Z");
+  host = createMetaBranchHost({ repoDir: repo.dir, allowWrites: true, remote: null, person: { name: "Test Person", email: "test.person@example.invalid" }, machine: "laptop-a", idPrefix: "A", now: clock });
+  store = openStore(":memory:");
+  const sync = createSync({ store, hosts: [host], intervalMs: 60_000, useWatch: false });
+  refresh = () => sync.refreshNow();
+  server = createServer({ store, port: 0, items: { host: "metaBranch", write: host.write! }, syncNow: () => sync.refreshNow() });
+  readOnly = createServer({ store, port: 0 });
+  // The same Items on a server that runs agents (a configuration, level 3): the moves of the State menu.
+  agents = createServer({ store, port: 0, items: { host: "metaBranch", write: host.write! }, syncNow: () => sync.refreshNow(), configFile: "scopesoup.config.json", planning: () => ({ bugLabels: [], level: 3 }) });
+  agentsBase = (await agents.start()).url;
+  base = (await server.start()).url;
+  readOnlyBase = (await readOnly.start()).url;
+});
+
+after(async () => {
+  await server.stop();
+  await readOnly.stop();
+  await agents.stop();
+  await host.stop();
+  store.close();
+  repo.cleanup();
+});
+
+async function post(path: string, body: unknown, origin?: string, at = base): Promise<{ status: number; body: Record<string, unknown> }> {
+  const response = await fetch(at + path, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada", ...(origin ? { Origin: origin } : {}) }, body: JSON.stringify(body) });
+  return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+}
+
+const getJson = async <T>(path: string, at = base): Promise<T> => (await (await fetch(at + path)).json()) as T;
+
+
+const pageOf = (ref: string) => getJson<ItemPage>(`/api/item?ref=${ref}`, agentsBase);
+const ids = (list: unknown): string[] => (list as string[]).slice().sort();
+
+/** An Item (a child of `parent` when given) made on the meta branch, in Backlog. */
+async function make(title: string, parent?: Ref): Promise<{ ref: Ref; key: string }> {
+  const made = await host.write!.createWork!({ title, ...(parent ? { parent } : {}) });
+  await refresh();
+  return { ref: made.work, key: `metaBranch:work:${made.work.id}` };
+}
+
+async function pick(key: string, steps: object[], extra: Record<string, unknown> = {}): Promise<{ status: number; body: Record<string, unknown> }> {
+  return post("/api/item/pick", { ref: key, seen: (await pageOf(key)).item.stamp, steps, ...extra }, undefined, agentsBase);
+}
+
+test("a parent moved to To do takes its open children, the whole subtree, and not the done one; a child moves alone", async () => {
+  const parent = await make("Fit the shelves");
+  const one = await make("Cut the boards", parent.ref);
+  const two = await make("Sand the boards", parent.ref);
+  const grand = await make("Buy sandpaper", two.ref);
+  const done = await make("Measure the wall", parent.ref);
+  await host.write!.editWork!(done.ref, { state: "done" });
+  await refresh();
+
+  // A child alone moves alone.
+  assert.equal((await pick(one.key, [{ kind: "lane", lane: "todo" }])).status, 200);
+  assert.equal((await pageOf(two.key)).lane, "backlog");
+  assert.equal((await pageOf(parent.key)).lane, "backlog");
+  assert.equal((await pageOf(one.key)).lane, "todo");
+  // Back to Backlog for the next step.
+  assert.equal((await pick(one.key, [{ kind: "lane", lane: "backlog" }])).status, 200);
+
+  const moved = await pick(parent.key, [{ kind: "lane", lane: "todo" }]);
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.deepEqual(ids((moved.body.children as { moved: string[] }).moved), ids([one.ref.id, two.ref.id, grand.ref.id]));
+  for (const each of [parent, one, two, grand]) assert.equal((await pageOf(each.key)).lane, "todo", each.key);
+  assert.notEqual((await pageOf(done.key)).lane, "todo");
+  const history = store.eventsOfKinds(["person.moved"], 20).map((event) => String((event.data as { reason?: string }).reason));
+  assert.ok(history.some((text) => /moved .* to To do; its open children: .*came along/.test(text) && text.includes(grand.ref.id)), history.join(" | "));
+});
+
+test("the plan for a child: a held one stays with why, one already there is skipped, one under way is never moved (#362)", () => {
+  const child = (over: Partial<WorkItem> = {}): WorkItem => ({ ref: { host: "metaBranch", kind: "work", id: "C-1" }, title: "Child", state: "todo", hostState: "todo", labels: [], blockedBy: [], openChildren: 0, updatedAt: "2026-11-18T09:00:00Z", ...over });
+  const at = Date.parse("2026-11-18T09:00:00Z");
+  assert.deepEqual(childPlan("todo", child({ backlog: true, holder: { actor: { id: "ada", name: "Ada" } } }), false, at), { stays: "held by Ada" });
+  assert.deepEqual(childPlan("todo", child({ backlog: true }), false, at), { steps: [{ kind: "lane", lane: "todo" }] });
+  assert.deepEqual(childPlan("todo", child(), false, at), { already: true });
+  assert.deepEqual(childPlan("todo", child(), true, at), { already: true });
+  assert.deepEqual(childPlan("triage", child(), true, at), { stays: "under way" });
+  assert.deepEqual(childPlan("triage", child({ backlog: true }), false, at), { steps: [{ kind: "move", to: "triage" }] });
+  assert.deepEqual(childPlan("backlog", child({ backlog: true }), false, at), { already: true });
+  assert.deepEqual(childPlan("backlog", child(), true, at), { stays: "under way" });
+  assert.deepEqual(childPlan("backlog", child(), false, at), { steps: [{ kind: "lane", lane: "backlog" }] });
+  assert.deepEqual(openDescendants([child(), child({ ref: { host: "metaBranch", kind: "work", id: "C-2" }, parent: child().ref }), child({ ref: { host: "metaBranch", kind: "work", id: "C-3" }, parent: child().ref, state: "done" })], child().ref).map((each) => each.ref.id), ["C-2"]);
+});
+
+test("a parent put back in Backlog leaves a child under way running, with no question, and takes the idle one", async () => {
+  const parent = await make("Tile the floor");
+  const running = await make("Lay the tiles", parent.ref);
+  const idle = await make("Order the grout", parent.ref);
+  assert.equal((await pick(parent.key, [{ kind: "lane", lane: "todo" }])).status, 200);
+  saveJobs(store, { ...loadJobs(store), [running.key]: { item: running.ref, workspace: "w", branch: "scopesoup/x", failures: 0, fixRounds: 0, startedAt: "2026-11-18T09:00:00Z", at: atStep("implement", { is: "running", session: "s9" }) } });
+
+  const moved = await pick(parent.key, [{ kind: "lane", lane: "backlog" }]);
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  const children = moved.body.children as { moved: string[]; stayed: { item: string; why: string }[] };
+  assert.deepEqual(children.moved, [idle.ref.id]);
+  assert.deepEqual(children.stayed, [{ item: running.ref.id, why: "under way" }]);
+  assert.equal((await pageOf(parent.key)).lane, "backlog");
+  assert.equal((await pageOf(idle.key)).lane, "backlog");
+  assert.notEqual((await pageOf(running.key)).lane, "backlog");
+  assert.ok(loadJobs(store)[running.key], "its job runs on");
+  assert.equal(pickedFor(loadJobs(store)[running.key], "todo"), undefined);
+});
+
+test("a parent moved to To do or to triage leaves a child under way running and takes the others (#362)", async () => {
+  const parent = await make("Plant the hedge");
+  const running = await make("Dig the trench", parent.ref);
+  const idle = await make("Order the plants", parent.ref);
+  saveJobs(store, { ...loadJobs(store), [running.key]: { item: running.ref, workspace: "w", branch: "scopesoup/x", failures: 0, fixRounds: 0, startedAt: "2026-11-18T09:00:00Z", at: atStep("implement", { is: "running", session: "s9" }) } });
+  await refresh();
+
+  const toTodo = await pick(parent.key, [{ kind: "lane", lane: "todo" }]);
+  assert.equal(toTodo.status, 200, JSON.stringify(toTodo.body));
+  assert.deepEqual((toTodo.body.children as { moved: string[] }).moved, [idle.ref.id]);
+  assert.equal((await pageOf(idle.key)).lane, "todo");
+  assert.ok(loadJobs(store)[running.key], "its job runs on");
+  assert.equal(pickedFor(loadJobs(store)[running.key], "todo"), undefined);
+
+  // Triage again on a parent in Backlog (no job of its own): the child under way stays, the idle one goes to triage.
+  const other = await make("Mulch the beds");
+  const busy = await make("Spread the mulch", other.ref);
+  const waiting = await make("Buy the mulch", other.ref);
+  saveJobs(store, { ...loadJobs(store), [busy.key]: { item: busy.ref, workspace: "w2", branch: "scopesoup/y", failures: 0, fixRounds: 0, startedAt: "2026-11-18T09:00:00Z", at: atStep("implement", { is: "running", session: "s10" }) } });
+  await refresh();
+  const again = await pick(other.key, [{ kind: "move", to: "triage" }]);
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  const children = again.body.children as { moved: string[]; stayed: { item: string; why: string }[] };
+  assert.deepEqual(children.stayed, [{ item: busy.ref.id, why: "under way" }]);
+  assert.deepEqual(children.moved, [waiting.ref.id]);
+  assert.equal(loadJobs(store)[waiting.key]?.pick?.to, "triage");
+  assert.equal(loadJobs(store)[busy.key]?.pick, undefined);
+});

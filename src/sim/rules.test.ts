@@ -732,6 +732,27 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("J4", inTodo, obs({ lanes: LANES, events: [chose] })), null);
     assert.equal(fires("J4", before, obs({ lanes: LANES, started: [started("A-1", "triage", { vars: { itemTitle: "Item A-1", itemBody: "Do it.", recheck: "A person answered." } })] })), null);
   });
+  it("J5", "a parent's move leaves an open child behind (#362)", () => {
+    const parent = (lane: string) => item("P-1", NOTHING, { card: card("P-1", { lane: lane as never }) });
+    const child = (id: string, lane: string, over: Partial<WorkItem> = {}) => item(id, NOTHING, { item: workItem(id, { parent: { host: "metaBranch", kind: "work", id: "P-1" }, ...over }), card: card(id, { lane: lane as never }) });
+    const to = (steps: object[]) => [{ step: 1, path: "/api/item/pick", body: { steps }, status: 200, response: {}, item: "P-1" }];
+    const toTodo = [{ kind: "move", to: "todo" }];
+    assert.match(fires("J5", obs({ requests: to(toTodo), items: [parent("todo"), child("C-1", "backlog")] })) ?? "", /open child C-1 stayed in Backlog/);
+    assert.equal(fires("J5", obs({ requests: to(toTodo), items: [parent("todo"), child("C-1", "todo"), child("C-2", "done", { state: "done" })] })), null);
+    // Work under way is not behind a parent in To do, and a triage leaves Backlog children in Backlog.
+    assert.equal(fires("J5", obs({ requests: to(toTodo), items: [parent("todo"), child("C-1", "in-progress")] })), null);
+    assert.equal(fires("J5", obs({ requests: to([{ kind: "move", to: "triage" }]), items: [parent("todo"), child("C-1", "backlog")] })), null);
+    // A child a person holds stays; a child moved alone is no parent's move.
+    const held = { actor: { id: "Ada@laptop-a", name: "Ada" } };
+    assert.equal(fires("J5", obs({ requests: to(toTodo), items: [parent("todo"), child("C-1", "backlog", { holder: held })] })), null);
+    assert.equal(fires("J5", obs({ requests: [{ ...to(toTodo)[0]!, item: "C-1" }], items: [parent("todo"), child("C-1", "backlog")] })), null);
+    // Back to Backlog: an idle child in To do is left behind; one under way (a job) is never behind.
+    const backlog = [{ kind: "lane", lane: "backlog" }];
+    assert.match(fires("J5", obs({ requests: to(backlog), items: [parent("backlog"), child("C-1", "todo")] })) ?? "", /stayed in To do/);
+    const running = child("C-2", "in-progress");
+    assert.equal(fires("J5", obs({ requests: to(backlog), items: [parent("backlog"), running] })), null);
+    assert.equal(fires("J5", obs({ requests: to(backlog), items: [parent("backlog"), { ...child("C-3", "todo"), job: job("C-3") }] })), null);
+  });
 });
 
 type Shrunk = Omit<RunOptions, "items" | "level" | "slots"> & { items: number; level: number; slots: number };

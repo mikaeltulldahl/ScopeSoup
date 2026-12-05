@@ -246,6 +246,22 @@ export async function postStep(path: string, body: Record<string, unknown>, keep
   return response.status;
 }
 
+/** What the server did with a parent's open children when the pick moved the parent (#362). */
+export interface ChildrenMoved {
+  moved: string[];
+  stayed: { item: string; why: string }[];
+}
+
+/** A pick (`POST /api/item/pick`): the status, and which children came along or stayed when it moved a parent (#362). Rejects with the server's reason. */
+export async function postPick(body: Record<string, unknown>): Promise<{ status: number; children?: ChildrenMoved }> {
+  const response = await call("/api/item/pick", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const answer = (await response.json().catch(() => null)) as { children?: ChildrenMoved; error?: { code?: string; message?: string } } | null;
+  if (!response.ok) {
+    throw new Error(answer?.error?.message ?? `The server answered ${response.status}.`);
+  }
+  return { status: response.status, ...(answer?.children ? { children: answer.children } : {}) };
+}
+
 /** Loads the views again at once (after a change the board made itself). */
 export const reloadViews = (): void => listeners.forEach((listener) => listener());
 

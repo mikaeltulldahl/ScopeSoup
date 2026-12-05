@@ -21,7 +21,7 @@ import { sameFilesWords } from "../core/sameFiles.ts";
 import { earlierText } from "../core/earlier.ts";
 import { conflictsOf, linksOf } from "../core/links.ts";
 import { readLinks } from "../store/links.ts";
-import { inertTags, LINKED_TYPES, linkedText } from "../core/linked.ts";
+import { familyText, inertTags, LINKED_TYPES, linkedText } from "../core/linked.ts";
 import { linkedItem } from "./aboutOthers.ts";
 import type { Context, TickDeps } from "./context.ts";
 import type { ClaimResult } from "./ports.ts";
@@ -737,8 +737,19 @@ export function linkedWorks(store: Store, item: WorkItem): { type: LinkType; ite
   return found;
 }
 
+/** The parent and the siblings of an Item as the triage prompt shows them (`{{family}}`, #363); empty with no parent. The lane is read from the Item and this machine's jobs. */
+export function familyOf(store: Store, item: WorkItem, jobs: Jobs): string {
+  if (!item.parent) return "";
+  const works = store.list<WorkItem>("work");
+  const parentKey = refKey(item.parent);
+  const parent = works.find((work) => refKey(work.ref) === parentKey);
+  if (!parent) return "";
+  const lane = (work: WorkItem): string => (work.state === "done" || work.state === "abandoned" ? work.state : work.backlog ? "backlog" : jobs[refKey(work.ref)] ? "in progress" : "to do");
+  return familyText(parent, works.filter((work) => work.parent && refKey(work.parent) === parentKey && refKey(work.ref) !== refKey(item.ref)).map((work) => ({ item: work, lane: lane(work) })));
+}
+
 /** Every variable a role template may use (the Item, where the session works, and the commands it may run). */
-export function promptVars(config: ProjectConfig, item: WorkItem, job: Job, answers: readonly RecordedAnswer[] = [], repoLabels: RepoLabel[] | null = null, linked: readonly { type: LinkType; item: WorkItem }[] = []): Record<string, string> {
+export function promptVars(config: ProjectConfig, item: WorkItem, job: Job, answers: readonly RecordedAnswer[] = [], repoLabels: RepoLabel[] | null = null, linked: readonly { type: LinkType; item: WorkItem }[] = [], family = ""): Record<string, string> {
   // What earlier sessions on the Item did, with the answers given since (decision 112); the answers it shows are not listed twice.
   const earlier = earlierText(item.log ?? item.hostRecord?.log ?? [], answers, { role: stepAt(job) });
   const decided = answersText(answers.filter((answer) => !earlier.shown.includes(answer)), refKey(item.ref));
@@ -767,6 +778,8 @@ export function promptVars(config: ProjectConfig, item: WorkItem, job: Job, answ
     history: earlier.text,
     // The titles and descriptions of the Items linked to this one (decision 115); empty when there are none.
     linked: linkedText(linked),
+    // The Item's parent and siblings, for triage (#363); empty when it has no parent.
+    family,
     // Where to save images for the board, and who sees them (`media.push`).
     media: mediaPromptText(mediaShared(config)),
   };
@@ -1640,7 +1653,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         if (step === "implement") startedAs = { level: config.level, mayMerge: mayMerge(config, job) };
         session = await runner.start({
           role: step, subject: job.item, attempt: job.failures + 1, workspace: job.workspace, branch: job.branch,
-          vars: promptVars(config, entry.item, job, answers, repoLabels, step === "implement" ? linkedWorks(store, entry.item) : []), ...implementorMessage(job, decided),
+          vars: promptVars(config, entry.item, job, answers, repoLabels, step === "implement" ? linkedWorks(store, entry.item) : [], step === "triage" ? familyOf(store, entry.item, jobs) : ""), ...implementorMessage(job, decided),
           ...(chosen && chosen.model !== config.roles.implement.model ? { model: chosen.model } : {}),
           ...(Object.keys(units.env).length > 0 ? { env: units.env } : {}),
         });

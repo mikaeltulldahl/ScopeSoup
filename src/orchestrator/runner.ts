@@ -467,7 +467,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       if (unset) return unset;
       deps.media?.prepare(cwd);
       // A resumed session with a message (findings, a failed merging) is sent only the message: it has the prompt already.
-      const rendered = request.resume && request.message ? request.message : renderTemplate(spec.template, { setup: setupPromptLine(config), decisions: NO_DECISIONS, recheck: "", history: "", linked: "", media: mediaPromptText(mediaShared(config)), ...request.vars, base });
+      const rendered = request.resume && request.message ? request.message : renderTemplate(spec.template, { setup: setupPromptLine(config), decisions: NO_DECISIONS, recheck: "", history: "", linked: "", family: "", media: mediaPromptText(mediaShared(config)), ...request.vars, base });
       const told = request.message && rendered !== request.message ? `${rendered}\n\n${request.message}` : rendered;
       // What it must know about its branch first (another machine's work it could not be merged with, #271). Only an implementor may
       // commit, so only it is told to merge; a reviewer of a branch that lacks that work here (`behind`: it could not be merged in) is told
