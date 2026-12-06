@@ -1064,7 +1064,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (typeof step !== "object" || step === null) return false;
       const each = step as Record<string, unknown>;
       if (each.kind === "release" || each.kind === "claim" || each.kind === "block") return true;
-      if (each.kind === "state") return each.state === "todo" || each.state === "done" || each.state === "abandoned";
+      if (each.kind === "state") return each.state === "todo" || each.state === "doing" || each.state === "done" || each.state === "abandoned";
       if (each.kind === "lane") return each.lane === "backlog" || each.lane === "todo";
       return each.kind === "move" && isMove(each.to);
     };

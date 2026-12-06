@@ -127,7 +127,8 @@ export function issueToWork(scope: Scope, issue: RestIssue, blockedBy: Ref[] = [
   const item: WorkItem = {
     ref: workRef(scope, issue.number, issue.html_url),
     title: issue.title,
-    state: closed ? (abandoned ? "abandoned" : "done") : assignee ? "doing" : "todo",
+    // An assignee is a hold, not a column: GitHub has no "started" state, so an open issue is todo (an agent's live claim shows as doing, `applyThread`).
+    state: closed ? (abandoned ? "abandoned" : "done") : "todo",
     hostState: closed && issue.state_reason ? `closed:${issue.state_reason}` : issue.state,
     labels,
     blockedBy,

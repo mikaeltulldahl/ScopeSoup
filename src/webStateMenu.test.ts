@@ -4,6 +4,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { THEMES } from "../web/src/theme.ts";
+import { laneOf } from "./core/lanes.ts";
+import { buildIndex } from "./core/snapshot.ts";
+import { ref, snapshot, work } from "./core/testing.ts";
 import type { MenuPage, Pending, StateKey } from "../web/src/stateMenu.ts";
 import { addPending, cancelPending, currentState, duePending, effectNote, implementAnyway, implementToast, requestNote, stillAsked, triageNow, triageNowText, stateOptions, STATE_KEYS, toastText, UNDO_MS, withBlocker } from "../web/src/stateMenu.ts";
 
@@ -33,9 +36,9 @@ test("the current option: the lane under Your turn, the merge queue for Queued a
   assert.equal(currentState(page({ sessions: { live: [{ role: "triage", chat: true }] } })), "todo");
 });
 
-test("a waiting Item: claim for In progress, the state edit for Done and Abandoned, the server's why on the agents' moves", () => {
+test("a waiting Item: the state doing for In progress (no claim), the state edit for Done and Abandoned, the server's why on the agents' moves", () => {
   const menu = byKey(page());
-  assert.deepEqual(menu["in-progress"].steps, [{ kind: "claim" }]);
+  assert.deepEqual(menu["in-progress"].steps, [{ kind: "state", state: "doing" }]);
   assert.deepEqual(menu.done.steps, [{ kind: "state", state: "done" }]);
   assert.deepEqual(menu.abandoned.steps, [{ kind: "state", state: "abandoned" }]);
   assert.deepEqual(menu.blocked.steps, [{ kind: "block" }]);
@@ -50,26 +53,25 @@ test("a waiting Item: claim for In progress, the state edit for Done and Abandon
   assert.equal(bare["in-progress"].why, "can't be changed here");
 });
 
-test("work under way: To do drops it, Backlog drops it too, In review starts the review, a running agent's claim rule says why", () => {
+test("work under way: To do drops it, Backlog drops it too, In review starts the review, In progress is it already", () => {
   const menu = byKey(page({ lane: "in-progress", moves: { triage: {}, todo: {}, "in-review": {}, "merge-queue": { why: "not reviewed yet" } } }));
   assert.deepEqual(menu.todo.steps, [{ kind: "move", to: "todo" }]);
   assert.deepEqual(menu.backlog.steps, [{ kind: "move", to: "todo" }, { kind: "lane", lane: "backlog" }]);
   assert.deepEqual(menu["in-review"].steps, [{ kind: "move", to: "in-review" }]);
   assert.deepEqual(menu.triage.steps, [{ kind: "move", to: "triage" }]);
-  const running = byKey(page({ hold: { claim: { why: "A-2 has its implement session running now." } }, sessions: { live: [{ role: "implement" }] } }));
-  assert.equal(running["in-progress"].why, "A-2 has its implement session running now.");
+  assert.equal(menu["in-progress"].why, "in progress already");
 });
 
-test("another person's hold: To do, Done and Abandoned release it first, In progress takes over (release, then claim)", () => {
+test("another person's hold: To do, Done and Abandoned release it first; In progress only marks it started and leaves the hold (decision 169)", () => {
   const held = page({ hold: { claim: { why: "held by Ana" }, release: {} } }, { holder: { actor: { id: "ana", name: "Ana" } } });
   const menu = byKey(held);
   assert.deepEqual(menu.todo.steps, [{ kind: "release" }]);
   assert.deepEqual(menu.done.steps, [{ kind: "release" }, { kind: "state", state: "done" }]);
-  assert.deepEqual(menu["in-progress"].steps, [{ kind: "release" }, { kind: "claim" }]);
-  assert.equal(effectNote("in-progress", held, theme), "takes over from Ana");
+  assert.deepEqual(menu["in-progress"].steps, [{ kind: "state", state: "doing" }]);
+  assert.equal(effectNote("in-progress", held, theme), "");
   assert.equal(effectNote("todo", held, theme), "releases Ana's hold");
-  // The board's own person holds it: In progress is theirs already, Hand back is on the hold row.
-  assert.equal(byKey(page({ hold: { handBack: {}, release: {} } }, { holder: { actor: { id: "mira", name: "mira" } } }))["in-progress"].why, "yours already");
+  // The board's own person holds it: a hold is separate from the column, so In progress is still the state edit.
+  assert.deepEqual(byKey(page({ hold: { handBack: {}, release: {} } }, { holder: { actor: { id: "mira", name: "mira" } } }))["in-progress"].steps, [{ kind: "state", state: "doing" }]);
 });
 
 test("done or abandoned: To do or Backlog reopens it with the state edit and the lane; the agents' moves wait for that", () => {
@@ -164,8 +166,8 @@ test("Implement anyway is a button by triage's verdict, not a menu option: the s
   const offered = page({ moves: { ...page().moves, implement: {} } });
   assert.deepEqual(implementAnyway(offered), { key: "in-progress", steps: [{ kind: "move", to: "implement" }] });
   assert.deepEqual(implementAnyway(page({ moves: { implement: { why: "held by Bo" } } })), { key: "in-progress", why: "held by Bo", steps: [] });
-  // The menu's In progress stays a person's claim.
-  assert.deepEqual(byKey(offered)["in-progress"].steps, [{ kind: "claim" }]);
+  // The menu's In progress is the person's mark that it is started, not Implement anyway.
+  assert.deepEqual(byKey(offered)["in-progress"].steps, [{ kind: "state", state: "doing" }]);
   assert.equal(implementToast("A-2"), "A-2 → Implement anyway");
 });
 
@@ -176,4 +178,42 @@ test("an Item in Backlog (decision 121): To do moves it there, Triage runs one t
   assert.deepEqual(menu.triage.steps, [{ kind: "move", to: "triage" }]);
   assert.equal(currentState(page({ lane: "backlog" })), "backlog");
   assert.equal(byKey(page({ lane: "backlog", canEdit: false })).todo.why, "can't be changed here");
+});
+
+test("GitHub keeps no In progress without an assignee: the option says why and points to Claim (decision 169)", () => {
+  const github = page({}, { ref: { host: "github", kind: "work", id: "7" } });
+  assert.equal(byKey(github)["in-progress"].why, "GitHub has no In progress without an assignee: use Claim");
+  assert.deepEqual(byKey(page({}, { ref: { host: "jira", kind: "work", id: "DEMO-7" } }))["in-progress"].steps, [{ kind: "state", state: "doing" }]);
+});
+
+// Every option a person can pick must end in the column it names (#379: In progress was a claim, which left the card in To do).
+test("every State menu option the board takes ends in the lane it names", () => {
+  const names: Partial<Record<StateKey, string>> = { backlog: "backlog", todo: "todo", "in-progress": "in-progress", done: "done" };
+  // The state and lane steps as the host applies them to an Item with no job and no change (a claim or release is a hold, not a column).
+  const apply = (start: { state: "todo" | "doing"; backlog?: boolean }, steps: readonly { kind: string; state?: string; lane?: string }[]) => {
+    const item = { ...start };
+    for (const step of steps) {
+      if (step.kind === "state") item.state = step.state as "todo" | "doing";
+      if (step.kind === "lane") item.backlog = step.lane === "backlog";
+      if (item.state !== "todo") delete item.backlog;
+    }
+    return item;
+  };
+  const lane = (item: { state: "todo" | "doing"; backlog?: boolean }, holder?: object) => {
+    const index = buildIndex(snapshot({ works: [work(1, { state: item.state, ...(item.backlog ? { backlog: true } : {}), ...(holder ? { holder: holder as never } : {}) })] }));
+    return laneOf(index.snapshot.works[0]!, index);
+  };
+  const starts = [{ state: "todo" as const }, { state: "todo" as const, backlog: true }, { state: "doing" as const }];
+  for (const holder of [undefined, { actor: { id: "ana", name: "Ana" } }]) {
+    for (const start of starts) {
+      const where = start.backlog ? "backlog" : start.state === "doing" ? "in-progress" : "todo";
+      const menu = byKey(page({ lane: where as never, hold: holder ? { claim: { why: "held" }, release: {} } : { claim: {} } }, { state: start.state, ...(holder ? { holder: holder as never } : {}) }));
+      for (const [key, name] of Object.entries(names)) {
+        const option = menu[key as StateKey];
+        if (option.why !== undefined || key === "done") continue;
+        assert.equal(lane(apply(start, option.steps), holder), name, `${key} from ${where}${holder ? ", held" : ""}`);
+      }
+    }
+  }
+  void ref;
 });

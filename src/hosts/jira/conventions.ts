@@ -227,6 +227,8 @@ export function applyJiraThread(item: WorkItem, read: JiraRead, bodyKnown: (sha:
     const duplicate = read.thread.log?.lines.filter((line) => line.kind === "duplicate" && str(line.fields.of)).pop();
     if (duplicate) item.duplicateOf = { host: item.ref.host, kind: "work", id: str(duplicate.fields.of) };
   }
+  // In progress on Jira with no mark from the Scope Soup board: someone else's (or a hold's) work, left alone. The newest `marked` line decides.
+  if (item.state === "doing" && !item.holder && read.thread.log?.lines.filter((line) => line.kind === "marked").at(-1)?.fields.state !== "doing") item.startedOutside = true;
   // A person's newest hand-back, unless Scope Soup adopted it or a later one: its `revision` line names the comment it took on.
   // Comment ids only grow, so no clock is compared.
   const adopted = Math.max(0, ...(read.thread.log?.lines ?? []).filter((line) => line.kind === "revision").map((line) => Number(str(line.fields.handback)) || 0));
