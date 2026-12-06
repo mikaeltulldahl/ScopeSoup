@@ -180,6 +180,19 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       assert.equal((await host.work.getWork(ref("DEMO-5")))?.startedOutside, true);
     });
 
+    test("a person's hold on Jira does not move the Item: unmarked it stays todo, marked from the board it stays doing (#379)", async () => {
+      const { host, write, ref, fake } = writable(deployment);
+      // DEMO-2 is assigned to a person and in a To Do status.
+      const held = await host.work.getWork(ref("DEMO-2"));
+      assert.deepEqual([held?.state, held?.holder?.actor.bot === true, held?.startedOutside], ["todo", false, undefined]);
+      // Marked from the board, then assigned: still doing, no `startedOutside` (a hold has none), the hold is there.
+      fake.issues.get("DEMO-5")!.fields.status = { name: "To Do", statusCategory: { key: "new" } };
+      await write.editWork!(ref("DEMO-5"), { state: "doing" });
+      fake.issues.get("DEMO-5")!.fields.assignee = fake.issues.get("DEMO-2")!.fields.assignee;
+      const marked = await host.work.getWork(ref("DEMO-5"));
+      assert.deepEqual([marked?.state, marked?.holder !== undefined, marked?.startedOutside], ["doing", true, undefined]);
+    });
+
     test("agent text is inert on Jira: no mention, macro, image or page link is written", async () => {
       const { write, ref, fake } = writable(deployment);
       // As the orchestrator's `inertText` leaves it (hosts do not import the orchestrator): a zero-width space after "@" and in "Fixes".
