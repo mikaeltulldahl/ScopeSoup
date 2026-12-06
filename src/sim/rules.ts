@@ -699,11 +699,11 @@ export const RULES: Rule[] = [
         if (s.role !== "implement") return null;
         const before = prevOf(prev, s.item);
         if (!before?.job || implementBegun(before.job) || pickedFor(before.job, "implement")) return null;
-        const paths = before.paths;
+        const paths = before.used;
         // Busy before the tick and still busy after it: a session that ended in this tick and merged its change is over, and the start
         // that follows in the same tick is rightly let go.
         const busyIn = (i: ItemObs, git: Observation["git"]): boolean => !isClosed(i) && !!i.job && isBusy(i.job, !!i.job.head && git.contains(i.job.head, git.main) === true);
-        const other = prev!.items.find((i) => i.key !== s.item && busyIn(i, prev!.git) && i.paths.some((p) => paths.includes(p)) && o.items.some((now) => now.key === i.key && busyIn(now, o.git)));
+        const other = prev!.items.find((i) => i.key !== s.item && busyIn(i, prev!.git) && i.used.some((p) => paths.includes(p)) && o.items.some((now) => now.key === i.key && busyIn(now, o.git)));
         return other ? `${before.id}'s implement started while ${other.id} is busy on the same paths` : null;
       });
     },
@@ -1160,7 +1160,7 @@ export const RULES: Rule[] = [
       const free = Math.min(prev.slots, o.slots) - prev.liveCount - o.started.length - heldSlots(o);
       if (free <= 0) return null;
       // An Item whose paths overlap one that started implement in this tick waits for the same files, rightly.
-      const overlaps = (i: ItemObs): boolean => o.started.some((s) => s.role === "implement" && (prevOf(prev, s.item)?.paths ?? []).some((p) => i.paths.includes(p)));
+      const overlaps = (i: ItemObs): boolean => o.started.some((s) => s.role === "implement" && (prevOf(prev, s.item)?.used ?? []).some((p) => i.used.includes(p)));
       // The host did not answer: claims cannot be written, so nothing may start.
       if (prev.remote.down || o.remote.down) return null;
       // Nor while other machines' pushes kept getting in first: a claim gives up after 5 refused swaps, and the next tick tries again.

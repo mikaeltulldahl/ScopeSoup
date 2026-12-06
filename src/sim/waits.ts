@@ -53,6 +53,31 @@ const STEP_LEVEL: Record<Role, number> = { triage: 1, implement: 2, review: 3 };
 
 const closed = (item: WorkItem): boolean => item.state === "done" || item.state === "abandoned";
 
+/**
+ * The paths an Item's work is known by (#369): a person's, as the newest `scope` line in its log names them, else what its triage named.
+ * The checker's own reading of the log, apart from the product's (`jobScope`).
+ */
+export function pathsInUse(item: WorkItem | undefined, job: Job | undefined): string[] {
+  const log = item?.log ?? [];
+  for (let at = log.length - 1; at >= 0; at--) {
+    const line = log[at]!;
+    if (line.kind === "scope" && ["small", "medium", "large"].includes(line.fields.size as string)) {
+      return [...new Set((Array.isArray(line.fields.paths) ? line.fields.paths : []).filter((p): p is string => typeof p === "string" && p.trim() !== "").map((p) => p.trim()))];
+    }
+  }
+  return [...new Set(job?.triage?.paths ?? [])];
+}
+
+/** The size in use (#369): a person's newest `scope` line's, else the triage's. */
+export function sizeInUse(item: WorkItem | undefined, job: Job | undefined): string | undefined {
+  const log = item?.log ?? [];
+  for (let at = log.length - 1; at >= 0; at--) {
+    const line = log[at]!;
+    if (line.kind === "scope" && ["small", "medium", "large"].includes(line.fields.size as string)) return line.fields.size as string;
+  }
+  return job?.triage?.size;
+}
+
 export function personHolds(item: WorkItem, claimant: string): boolean {
   const holder = item.holder;
   return !!holder && holder.actor.bot !== true && holder.actor.id !== claimant;
@@ -98,7 +123,7 @@ export function waitsFor(input: WaitInput): W {
   if (writing && writing.from === itemTextHash(item) && Date.parse(input.now) - Date.parse(writing.at) < 30 * 60_000) return start("text");
   const begun = implementBegun(job);
   if (role === "implement" && !begun) {
-    const paths = job.triage?.paths ?? [];
+    const paths = pathsInUse(item, job);
     // The Items a person linked it to with `conflictsWith` (#368); the other side is the busy Item's own `conflicts`.
     const mine = (item.links ?? []).filter((l) => l.type === "conflictsWith").map((l) => l.item.id);
     const id = item.ref.id;

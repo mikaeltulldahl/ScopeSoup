@@ -46,7 +46,7 @@ function card(id: string, over: Partial<CardView> = {}): CardView {
 
 function item(id: string, w: W, over: Partial<ItemObs> = {}): ItemObs {
   const work = over.item ?? workItem(id);
-  return { key: key(id), id, item: work, host: work, w, paths: [], live: [], ...over };
+  return { key: key(id), id, item: work, host: work, w, paths: [], live: [], ...over, used: over.used ?? over.paths ?? [] };
 }
 
 function obs(over: Partial<Observation> = {}): Observation {
