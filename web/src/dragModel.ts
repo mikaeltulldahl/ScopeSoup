@@ -204,13 +204,15 @@ export function stepSlot(lane: LaneModel, index: number, height: number, prevY: 
     const top = (j: number) => topWith(lane, j, index, height);
     let entered: number | undefined;
     for (let j = 0; j < n; j++) if (y >= top(j) && y < top(j) + cards[j]!.height) entered = j;
-    return entered === undefined ? index : clamp(entered < index ? entered : entered + 1, range);
+    if (entered !== undefined) return clamp(entered < index ? entered : entered + 1, range);
   }
+  // Back in the lane between cards (the gap, or the slot): the slot comes to the pointer, past the cards between them either way.
+  const back = prevY === null;
   let next = index;
   // Down: past each card below the slot whose top the pointer is at or below (with the slot above it).
-  if (y > prevY) while (next < n && y >= topWith(lane, next, next, height)) next++;
+  if (back || y > prevY) while (next < n && y >= topWith(lane, next, next, height)) next++;
   // Up: past each card above the slot whose bottom the pointer is above (with the slot below it).
-  if (y < prevY) while (next > 0 && y < topWith(lane, next - 1, next, height) + cards[next - 1]!.height) next--;
+  if (back || y < prevY) while (next > 0 && y < topWith(lane, next - 1, next, height) + cards[next - 1]!.height) next--;
   return next === index ? index : clamp(next, range);
 }
 

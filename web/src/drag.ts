@@ -3,9 +3,9 @@
 // same Undo wait. To do and Backlog have an order: a drop there also places the card right above another one (`/api/item/place`).
 // The drag itself is dragModel.ts. Pure (no DOM), so src/webDrag.test.ts can test it.
 
-import type { CardView, LaneView } from "../../src/core/views.ts";
+import type { CardView, DropView, LaneView } from "../../src/core/views.ts";
 import { MERGE_LANE } from "./mergeLane.ts";
-import type { StateKey, StateOption } from "./stateMenu.ts";
+import type { StateKey, StateOption, Step } from "./stateMenu.ts";
 
 /** The lanes with an order a person sets (by a vote, or a drop at a place). */
 export const ORDERED_LANES: readonly string[] = ["todo", "backlog"];
@@ -36,6 +36,17 @@ export function dropVerdict(options: readonly StateOption[], current: StateKey, 
   return { ok: true, option };
 }
 
+/**
+ * The band a card would be in after a drop on `lane` (#372), from its drop view's `bands`, by what the drop's steps do: a release
+ * step lets a person's hold go, a move to To do drops its work under way (and an agent's claim with it).
+ */
+export function droppedBand(bands: DropView["bands"], lane: string, steps: readonly Step[] = []): number | undefined {
+  const release = steps.some((step) => step.kind === "release");
+  const drop = steps.some((step) => step.kind === "move" && step.to === "todo");
+  const pick = release ? (drop ? "both" : "release") : drop ? "drop" : "keep";
+  return lane === "todo" || lane === "backlog" ? bands[pick][lane] : undefined;
+}
+
 /** A move waiting in the Undo wait that the board shows already: the card in `lane`, above `before` (null: last; absent: first). */
 export interface Shown {
   key: string;
@@ -58,7 +69,10 @@ export function withShown(lanes: readonly LaneView[], shown: readonly Shown[]): 
     if (!target || !from || !card) continue;
     result = result.map((lane) => (lane === from ? { ...lane, cards: lane.cards.filter((each) => each.key !== move.key), total: lane.total - 1 } : lane));
     const into = result.find((lane) => lane.lane === move.lane)!;
-    const at = move.before === undefined ? 0 : move.before === null ? into.cards.length : Math.max(0, into.cards.findIndex((each) => each.key === move.before));
+    // No place: first, or in an ordered lane with its band known, last of its band, where the order puts it as it comes in.
+    const later = move.band === undefined ? -1 : into.cards.findIndex((each) => each.band !== undefined && each.band > move.band!);
+    const unplaced = move.band === undefined ? 0 : later < 0 ? into.cards.length : later;
+    const at = move.before === undefined ? unplaced : move.before === null ? into.cards.length : Math.max(0, into.cards.findIndex((each) => each.key === move.before));
     // In another lane the server's reason is the old lane's ("in Backlog: ...") until it is sent: the card says nothing meanwhile,
     // except a person's hold, which goes along (#313).
     const held = card.heldBy !== undefined && card.reason === `held by ${card.heldBy}`;
@@ -182,6 +196,16 @@ export interface GroupMove {
 export function bandMates(keys: readonly string[], grabbed: string | undefined, bandOf: (key: string) => number | undefined): string[] {
   const band = grabbed !== undefined && keys.length > 1 ? bandOf(grabbed) : undefined;
   return band === undefined ? [...keys] : keys.filter((key) => bandOf(key) === band);
+}
+
+/**
+ * What each of several cards dropped together at a place in an ordered lane does: `place`, to the place (the grabbed card's band
+ * there, `bandMates`); `lane`, the lane without a place, where the order puts it (another band, from another lane); `stay`
+ * (another band, already in the lane: as Alt+arrow leaves it).
+ */
+export function groupPlaces(keys: readonly string[], grabbed: string | undefined, bandOf: (key: string) => number | undefined, inLane: (key: string) => boolean): Map<string, "place" | "lane" | "stay"> {
+  const mates = bandMates(keys, grabbed, bandOf);
+  return new Map(keys.map((key) => [key, mates.includes(key) ? "place" : inLane(key) ? "stay" : "lane"]));
 }
 
 export function keyMoves(lanes: readonly { lane: string; cards: readonly OrderCard[] }[], keys: readonly string[], arrow: "up" | "down" | "left" | "right"): GroupMove[] {

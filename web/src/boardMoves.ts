@@ -8,7 +8,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { DropView, LaneView } from "./api.ts";
 import { fetchDrop } from "./api.ts";
 import type { GroupMove, Verdict } from "./drag.ts";
-import { bandMates, dropVerdict, groupToast, keyMoves, laneState, ORDERED_LANES, placeText, rangeKeys, selectedInOrder } from "./drag.ts";
+import { droppedBand, dropVerdict, groupPlaces, groupToast, keyMoves, laneState, ORDERED_LANES, placeText, rangeKeys, selectedInOrder } from "./drag.ts";
 import type { Carry, DragEvent, DragState, Effect, LaneLook, Measured, Over, Verdicts } from "./dragModel.ts";
 import { HOLD_MS, IDLE, laneLook, reduce, WAIT_MS } from "./dragModel.ts";
 import type { Box } from "./flip.ts";
@@ -107,7 +107,7 @@ function planMove(judged: Judged | undefined, lanes: readonly LaneView[], key: s
   const ordered = ORDERED_LANES.includes(lane) && before !== undefined;
   const labelOf = (other: string | null): string | null => (other === null ? null : (cardOf(lanes, other)?.label ?? other));
   const where = ordered ? placeText(labelOf(before!), laneName(lane)) : "";
-  const band = own ? card?.band : (judged?.page.bands as Record<string, number | undefined> | undefined)?.[lane];
+  const band = own ? card?.band : judged ? droppedBand(judged.page.bands, lane, verdict.option?.steps) : undefined;
   const shown = { key, lane, ...(ordered ? { before } : {}), ...(band !== undefined ? { band } : {}) };
   const state: StateKey = judged ? currentState(judged.page) : (laneState(lane) ?? "todo");
   if (!verdict.option) {
@@ -132,29 +132,37 @@ function planMove(judged: Judged | undefined, lanes: readonly LaneView[], key: s
 function moveCards(said: readonly (readonly [string, Judged | Error | undefined])[], lanes: readonly LaneView[], lane: string, before: string | null | undefined, grabbed?: string): void {
   const moves: { change: Omit<Change, "id" | "at">; label: string }[] = [];
   const stays: { label: string; why: string; text: string }[] = [];
-  // Several cards dropped at a place in an ordered lane: only those of the grabbed card's band there go, as Alt+arrow moves them;
-  // the order would put the others elsewhere, so they stay where they are.
+  // Several cards dropped at a place in an ordered lane: only those of the grabbed card's band there go to the place. The others,
+  // already in the lane, stay where they are, as Alt+arrow leaves them; from another lane they come too, to where the order puts them.
   const bandIn = (key: string, judged: Judged | Error | undefined): number | undefined => {
     const card = cardOf(lanes, key);
     if (typeof card?.lane === "string" && drawnLane(card.lane) === lane) return card.band;
-    return judged && !(judged instanceof Error) ? (judged.page.bands as Record<string, number | undefined>)[lane] : undefined;
+    if (!judged || judged instanceof Error) return undefined;
+    const verdict = judged.verdict(lane);
+    return verdict.ok ? droppedBand(judged.page.bands, lane, verdict.option?.steps) : undefined;
   };
   const bands = new Map(said.map(([key, judged]) => [key, bandIn(key, judged)]));
-  const going = ORDERED_LANES.includes(lane) && before !== undefined ? bandMates(said.map(([key]) => key), grabbed, (key) => bands.get(key)) : said.map(([key]) => key);
+  const inLane = (key: string): boolean => {
+    const card = cardOf(lanes, key);
+    return typeof card?.lane === "string" && drawnLane(card.lane) === lane;
+  };
+  const keys = said.map(([key]) => key);
+  const what = ORDERED_LANES.includes(lane) && before !== undefined ? groupPlaces(keys, grabbed, (key) => bands.get(key), inLane) : new Map(keys.map((key) => [key, "place" as const]));
   for (const [key, judged] of said) {
     const card = cardOf(lanes, key);
-    if (!going.includes(key)) {
+    const own = inLane(key);
+    if (what.get(key) === "stay") {
       const label = card?.label ?? key;
       const why = "the order puts it among other cards";
       stays.push({ label, why, text: `${label} stays: ${why}` });
       continue;
     }
-    if (judged instanceof Error && !(typeof card?.lane === "string" && drawnLane(card.lane) === lane)) {
+    if (judged instanceof Error && !own) {
       const label = card?.label ?? key;
       stays.push({ label, why: judged.message, text: `${label}: ${judged.message}` });
       continue;
     }
-    const planned = planMove(judged instanceof Error ? undefined : judged, lanes, key, lane, before, said.length > 1);
+    const planned = planMove(judged instanceof Error ? undefined : judged, lanes, key, lane, what.get(key) === "place" ? before : undefined, said.length > 1);
     if (!planned) continue;
     if ("stay" in planned) stays.push(planned.stay);
     else moves.push(planned);
@@ -173,6 +181,7 @@ function moveCards(said: readonly (readonly [string, Judged | Error | undefined]
   if (ordered) {
     let next = before!;
     for (const change of queued) {
+      if (!change.place) continue;
       change.shown = { ...change.shown!, before: next };
       next = change.itemKey;
     }
@@ -193,7 +202,8 @@ function laneVerdicts(said: readonly (Judged | Error)[], lanes: readonly string[
       const each = pages.map((page) => page.verdict(lane));
       const taken = each.find((verdict) => verdict.ok);
       if (!taken) return [lane, each[0]!];
-      const band = (pages[0]!.page.bands as Record<string, number | undefined>)[lane];
+      const first = each[0]!;
+      const band = droppedBand(pages[0]!.page.bands, lane, first.ok ? first.option?.steps : undefined);
       return [lane, band === undefined ? taken : { ...taken, band }];
     }),
   );

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CardView, LaneView } from "./core/views.ts";
-import { bandMates, dropVerdict, inFlight, keyMove, groupToast, keyMoves, laneState, placeText, stuckNote, rangeKeys, selectedInOrder, withShown } from "../web/src/drag.ts";
+import { bandMates, droppedBand, dropVerdict, groupPlaces, inFlight, keyMove, groupToast, keyMoves, laneState, placeText, stuckNote, rangeKeys, selectedInOrder, withShown } from "../web/src/drag.ts";
 import type { MenuPage } from "../web/src/stateMenu.ts";
 import { cardText } from "../web/src/cardText.ts";
 import { currentState, stateOptions } from "../web/src/stateMenu.ts";
@@ -92,6 +92,26 @@ test("drag: of several cards dropped together in an ordered lane, only those of 
   assert.deepEqual(bandMates(["a", "b", "c"], "b", (key) => bands[key]), ["b"]);
   assert.deepEqual(bandMates(["a", "b"], undefined, (key) => bands[key]), ["a", "b"], "the grabbed card's band unknown: all go");
   assert.deepEqual(bandMates(["b"], "b", () => undefined), ["b"]);
+});
+
+test("drag: a group dropped at a place: other-band cards from another lane come without a place; in the lane they stay (#372)", () => {
+  const bands: Record<string, number | undefined> = { a: 3, b: 39, c: 3, d: 39 };
+  const inTodo = new Set(["c", "d"]);
+  const what = groupPlaces(["a", "b", "c", "d"], "a", (key) => bands[key], (key) => inTodo.has(key));
+  assert.deepEqual([...what], [["a", "place"], ["b", "lane"], ["c", "place"], ["d", "stay"]]);
+  // Shown during the Undo wait without a place: last of its band, where the order puts it as it comes in.
+  const lanes = [lane("in-progress", [card("b", "in-progress")]), lane("todo", [banded("x", 3, 1), banded("y", 39, 2), banded("z", 47, 3)])];
+  assert.deepEqual(withShown(lanes, [{ key: "b", lane: "todo", band: 39 }])[1]!.cards.map((one) => one.key), ["x", "y", "b", "z"]);
+});
+
+test("drag: the band after a drop follows what its steps do to the hold and the work (#372)", () => {
+  const bands = { keep: { todo: 11 }, release: { todo: 7 }, drop: { todo: 3 }, both: { todo: 1, backlog: 9 } };
+  assert.equal(droppedBand(bands, "todo"), 11);
+  assert.equal(droppedBand(bands, "todo", [{ kind: "lane", lane: "todo" }]), 11);
+  assert.equal(droppedBand(bands, "todo", [{ kind: "release" }, { kind: "lane", lane: "todo" }]), 7);
+  assert.equal(droppedBand(bands, "todo", [{ kind: "move", to: "todo" }]), 3);
+  assert.equal(droppedBand(bands, "backlog", [{ kind: "release" }, { kind: "move", to: "todo" }, { kind: "lane", lane: "backlog" }]), 9);
+  assert.equal(droppedBand(bands, "in-progress", [{ kind: "release" }]), undefined);
 });
 
 test("drag: a card shown in its new lane drops the old lane's reason at once; a hold goes along (#313)", () => {

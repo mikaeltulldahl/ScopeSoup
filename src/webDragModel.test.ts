@@ -417,6 +417,22 @@ describe("drag model: landing and lanes", () => {
     assert.equal(gap.slot(), "todo:f");
   });
 
+  test("coming back into its lane in a gap, the slot comes to the pointer and then follows it, up and down (review 45d967d)", () => {
+    const seven = () => [lane("todo", [["x", 40], ["a", 40], ["b", 40], ["c", 40], ["d", 40], ["e", 40], ["f", 40]]), lane("backlog", [])];
+    // x carried, slot first (a 48-88, b 96-136, c 144-184, d 192-232): out through the gutter, back in the gap between c and d.
+    const up = new Run().down(seven(), "x", "todo", 20).at("todo", 27).at(null, 27).at("todo", 188);
+    assert.equal(up.slot(), "todo:d");
+    // Then up through c and b: each moves past the slot as the pointer enters it.
+    assert.deepEqual(up.sweep("todo", 187, 60), [{ y: 135, before: "c" }, { y: 87, before: "b" }]);
+    // The mirror: slot last, back in the gap between a and b, then down through b, c and d.
+    const down = new Run().down(seven(), "x", "todo", 20).at("todo", 27);
+    down.sweep("todo", 27, 330);
+    assert.equal(down.slot(), "todo:");
+    down.at(null, 330).at("todo", 44);
+    assert.equal(down.slot(), "todo:b");
+    assert.deepEqual(down.sweep("todo", 45, 200), [{ y: 96, before: "c" }, { y: 144, before: "d" }, { y: 192, before: "e" }]);
+  });
+
   test("let go off the lanes altogether, the card settles home; between two lanes the drop keeps its target", () => {
     const off = new Run().down(four(), "b", "todo", 60).at("todo", 66).send({ type: "verdicts", verdicts: ok }).at("backlog", 10);
     assert.equal(off.slot(), "backlog:x");
