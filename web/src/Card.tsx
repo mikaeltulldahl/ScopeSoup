@@ -4,7 +4,7 @@ import { useState } from "preact/hooks";
 import type { CardView, SessionView } from "./api.ts";
 import { fetchItem, postVote, useNow, usePerson } from "./api.ts";
 import { liftCard, VOTE_GLIDE_MS } from "./flip.ts";
-import { queueChange, useAsked } from "./Pending.tsx";
+import { queueChange, sendWaiting, useAsked } from "./Pending.tsx";
 import { triageNow, triageNowText } from "./stateMenu.ts";
 import { cardText, sessionShown } from "./cardText.ts";
 import { ago, dateOf, laneLabel } from "./format.ts";
@@ -53,8 +53,14 @@ export function VoteButtons({ itemKey, off, small = false }: { itemKey: string; 
     event.stopPropagation();
     setBusy(true);
     setProblem("");
-    liftCard(itemKey, VOTE_GLIDE_MS);
-    postVote(itemKey, direction).catch((error: unknown) => setProblem(error instanceof Error ? error.message : String(error))).finally(() => setBusy(false));
+    // A move that waits in its Undo wait goes first: the vote acts on the order the board shows (#372).
+    sendWaiting()
+      .then(() => {
+        liftCard(itemKey, VOTE_GLIDE_MS);
+        return postVote(itemKey, direction);
+      })
+      .catch((error: unknown) => setProblem(error instanceof Error ? error.message : String(error)))
+      .finally(() => setBusy(false));
   };
   return (
     <span class={small ? "vote vote-small" : "vote"}>

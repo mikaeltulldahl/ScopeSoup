@@ -138,6 +138,21 @@ function undo(id: number): void {
   schedule();
 }
 
+/**
+ * Everything that waits goes now, and the answer resolves once every send is done. A vote acts on the order as the server has it,
+ * so a drop still in its Undo wait must reach the server first, or the vote moves cards from the old order (#372).
+ */
+export function sendWaiting(): Promise<void> {
+  const now = pending;
+  if (now.length === 0) return sending;
+  pending = [];
+  window.clearTimeout(timer);
+  for (const change of now) if (change.shown) flying.start(change);
+  now.forEach((change) => (sending = sending.then(() => send(change))));
+  tell();
+  return sending;
+}
+
 /** Leaving the page: everything that waits goes now, each step as a keepalive request. */
 function flush(): void {
   const now = pending;

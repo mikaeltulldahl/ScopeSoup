@@ -3,7 +3,7 @@
 // the place sent and the order the server then shows must be the same.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -44,7 +44,8 @@ function offered(cards: CardView[], card: CardView): (string | null)[] {
   return [...seen];
 }
 
-test("the demo's To do: every slot the drag offers each card is where the server then puts it, and only slots in its band", async () => {
+/** The demo's server as `pnpm demo` starts it (level 4: To do has its divider), with what the tests send it. */
+async function demoServer() {
   const store = openStore(":memory:");
   const dir = mkdtempSync(join(tmpdir(), "scopesoup-demo-drag-"));
   const settings = metaSettings();
@@ -65,11 +66,25 @@ test("the demo's To do: every slot the drag offers each card is where the server
   });
   const base = (await server.start()).url;
   const headers = { "Content-Type": "application/json", "X-ScopeSoup-Person": "mira" };
-  const todo = async (): Promise<CardView[]> => ((await (await fetch(`${base}/api/board`, { headers })).json()) as BoardView).lanes.find((lane) => lane.lane === "todo")!.cards;
-  const place = async (key: string, before: string | null) => {
-    const response = await fetch(`${base}/api/item/place`, { method: "POST", headers, body: JSON.stringify({ ref: key, before, lane: "todo" }) });
+  const post = async (path: string, body: unknown) => {
+    const response = await fetch(`${base}${path}`, { method: "POST", headers, body: JSON.stringify(body) });
     assert.equal(response.status, 200, await response.text());
   };
+  return {
+    todo: async (): Promise<CardView[]> => ((await (await fetch(`${base}/api/board`, { headers })).json()) as BoardView).lanes.find((lane) => lane.lane === "todo")!.cards,
+    place: (key: string, before: string | null) => post("/api/item/place", { ref: key, before, lane: "todo" }),
+    vote: (key: string, direction: "up" | "down") => post("/api/item/vote", { ref: key, direction }),
+    stop: async () => {
+      await server.stop();
+      await settings.stop();
+      store.close();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    },
+  };
+}
+
+test("the demo's To do: every slot the drag offers each card is where the server then puts it, and only slots in its band", async () => {
+  const { todo, place, stop } = await demoServer();
   try {
     const start = await todo();
     const keys = start.map((card) => card.key);
@@ -100,9 +115,47 @@ test("the demo's To do: every slot the drag offers each card is where the server
     }
     assert.ok(drops > 0);
   } finally {
-    await server.stop();
-    await settings.stop();
-    store.close();
-    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    await stop();
   }
+});
+
+test("owner's case: a drag, then a vote during its Undo wait: the drop goes to the server first, so only the voted card and its neighbour swap", async () => {
+  const { todo, place, vote, stop } = await demoServer();
+  const key = (label: string) => `demo:work:${label}`;
+  const order = async () => (await todo()).map((card) => card.label).filter((label) => ["#41", "#87", "#52"].includes(label));
+  try {
+    // The owner's start: 41, 87, 52.
+    await place(key("52"), key("46"));
+    assert.deepEqual(await order(), ["#41", "#87", "#52"]);
+    // Drag 41 down one place (the board shows 87, 41, 52), then Vote up on 52. The board sends the waiting drop before the vote:
+    // only 52 and 41 swap.
+    await place(key("41"), key("52"));
+    await vote(key("52"), "up");
+    assert.deepEqual(await order(), ["#87", "#52", "#41"]);
+    // What the owner saw: the vote sent while the drop still waited acts on the server's 41, 87, 52, so 52 passes 87; then the drop
+    // ("41 above 52") holds already, and all three moved: 41, 52, 87.
+    await place(key("41"), key("87"));
+    await place(key("52"), key("87"));
+    assert.deepEqual(await order(), ["#41", "#52", "#87"]);
+    await place(key("87"), key("52"));
+    assert.deepEqual(await order(), ["#41", "#87", "#52"]);
+    await vote(key("52"), "up");
+    await place(key("41"), key("52"));
+    assert.deepEqual(await order(), ["#41", "#52", "#87"], "the old order of the requests gives the owner's result");
+    // The mirror: from 41, 87, 52, drag 52 up one (52 above 87), then Vote down on 41: 52, 41, 87.
+    await place(key("87"), key("52"));
+    assert.deepEqual(await order(), ["#41", "#87", "#52"]);
+    await place(key("52"), key("87"));
+    await vote(key("41"), "down");
+    assert.deepEqual(await order(), ["#52", "#41", "#87"]);
+  } finally {
+    await stop();
+  }
+});
+
+test("the board's vote sends the moves that wait before it (Card.tsx, Pending.tsx)", () => {
+  const card = readFileSync(new URL("../../web/src/Card.tsx", import.meta.url), "utf8");
+  const vote = card.slice(card.indexOf("export function VoteButtons"), card.indexOf("export function TriageButton"));
+  assert.ok(vote.indexOf("sendWaiting()") >= 0 && vote.indexOf("sendWaiting()") < vote.indexOf("postVote("), "postVote only after sendWaiting");
+  assert.match(vote, /sendWaiting\(\)\s*\.then\(/);
 });
