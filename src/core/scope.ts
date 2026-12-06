@@ -23,10 +23,13 @@ export interface Scope {
 /** The `scope` line's kind: a person's size and paths for the Item. */
 export const SCOPE_KIND = "scope";
 
-/** The paths of a log line's field: strings that are not blank, trimmed, each once. */
+/** The zero-width space a host's inert text puts in a word (`res​olve`, `@​acme`); never part of a path. */
+const ZERO_WIDTH = /​/g;
+
+/** The paths of a log line's field: strings that are not blank, trimmed, without a host's zero-width spaces, each once. */
 export function pathsOf(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
-  return [...new Set(value.filter((path): path is string => typeof path === "string" && path.trim() !== "").map((path) => path.trim()))];
+  return [...new Set(value.filter((path): path is string => typeof path === "string").map((path) => path.replace(ZERO_WIDTH, "").trim()).filter((path) => path !== ""))];
 }
 
 /** A person's size and paths as the newest `scope` line has them, with who wrote it and when; undefined without one. */

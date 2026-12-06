@@ -13,7 +13,8 @@ import { writable } from "../hosts/jira/testHost.ts";
 import { createMetaBranchHost } from "../hosts/metaBranch/index.ts";
 import { createTestRepo } from "../hosts/metaBranch/testRepo.ts";
 import type { Host } from "../ports/host.ts";
-import type { Ref } from "../model/types.ts";
+import type { Ref, WorkItem } from "../model/types.ts";
+import { jobScope, logOf } from "../orchestrator/scope.ts";
 import { TOO_LARGE } from "../orchestrator/cycle.ts";
 import { createHostActions } from "../orchestrator/hostActions.ts";
 import { atStep, loadJobs, parkedOf, parkJob, saveJobs, stepAt } from "../orchestrator/jobs.ts";
@@ -126,6 +127,16 @@ describe("an Item's size and paths on its page (#369)", { concurrency: 3 }, () =
       const log = (fake.comments.get("1") ?? []).find((comment) => (comment.body ?? "").includes("Scope Soup's log"))?.body ?? "";
       assert.match(log, /ines set the size to small and the paths to src\/tides\./);
       assert.deepEqual(await scopeOf(b, "github:work:1"), { size: "small", paths: ["src/tides"], from: "person", by: "ines", canEdit: true });
+      // Paths the comment makes inert (a closing word, a mention) read back as they were given, for the same-files wait and the fence.
+      const awkward = ["src/resolve", "packages/@acme/ui", "src/core/fix.ts"];
+      assert.equal((await post(b, { ref: "github:work:1", size: "small", paths: awkward })).status, 200);
+      assert.doesNotMatch(((fake.comments.get("1") ?? []).find((comment) => (comment.body ?? "").includes("Scope Soup's log"))?.body ?? ""), /@acme/, "no live mention in the comment");
+      assert.deepEqual((await scopeOf(b, "github:work:1"))?.paths, awkward);
+      assert.deepEqual(jobScope(undefined, logOf(b.store.get<WorkItem>({ host: "github", kind: "work", id: "1" }))).paths, awkward);
+      // A size alone keeps the paths.
+      assert.equal((await post(b, { ref: "github:work:1", size: "medium" })).status, 200);
+      assert.deepEqual(await scopeOf(b, "github:work:1"), { size: "medium", paths: awkward, from: "person", by: "ines", canEdit: true });
+      assert.equal((await post(b, { ref: "github:work:1", size: "small", paths: ["src/tides"] })).status, 200);
       // Another machine, with its own store, reads the same.
       const other = await issueBoard(github());
       try {

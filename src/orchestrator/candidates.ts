@@ -10,7 +10,7 @@ import { awaitsImplement } from "./recheck.ts";
 import type { Phase } from "../core/phase.ts";
 import { sessionOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
-import { jobScope } from "./scope.ts";
+import { jobScope, logOf } from "./scope.ts";
 
 export interface Readiness {
   ready: WorkItem[];
@@ -116,7 +116,8 @@ export function busyElsewhere(items: readonly WorkItem[], jobs: Jobs, now: strin
   return items.flatMap((item) => {
     const holder = item.holder;
     if (item.state === "done" || item.state === "abandoned" || jobs[refKey(item.ref)] || !holder?.actor.bot || holder.actor.id === self || !holdStands(holder, at)) return [];
-    const named = namedInLog(item.ref, item.log ?? []);
+    // The meta branch's log, or Scope Soup's log on an issue (GitHub, Jira).
+    const named = namedInLog(item.ref, logOf(item));
     return named ? [named] : [];
   });
 }
