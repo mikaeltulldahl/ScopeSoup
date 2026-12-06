@@ -162,6 +162,24 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       assert.deepEqual((await write.askQuestions!(ref("DEMO-3"), [{ ...ASK, question: "Third?" }])).numbers, [3]);
     });
 
+    test("In progress set on the Scope Soup board is marked in the log; In progress on Jira by itself is left alone (#379)", async () => {
+      const { host, write, ref, fake } = writable(deployment);
+      // DEMO-3 is In Progress on Jira already: nobody marked it on the board.
+      assert.equal((await host.work.getWork(ref("DEMO-3")))?.state, "doing");
+      assert.equal((await host.work.getWork(ref("DEMO-3")))?.startedOutside, true);
+      // A person's In progress on the board marks it: no `startedOutside`, and the mark is in the log.
+      fake.issues.get("DEMO-5")!.fields.status = { name: "To Do", statusCategory: { key: "new" } };
+      await write.editWork!(ref("DEMO-5"), { state: "doing" });
+      const marked = await host.work.getWork(ref("DEMO-5"));
+      assert.equal(marked?.state, "doing");
+      assert.equal(marked?.startedOutside, undefined);
+      assert.deepEqual(marked?.hostRecord?.log.map((line) => [line.kind, line.fields.state]), [["marked", "doing"]]);
+      // Back to To do on the board ends the mark; In progress on Jira again afterwards is not the board's.
+      await write.editWork!(ref("DEMO-5"), { state: "todo" });
+      fake.issues.get("DEMO-5")!.fields.status = { name: "In Progress", statusCategory: { key: "indeterminate" } };
+      assert.equal((await host.work.getWork(ref("DEMO-5")))?.startedOutside, true);
+    });
+
     test("agent text is inert on Jira: no mention, macro, image or page link is written", async () => {
       const { write, ref, fake } = writable(deployment);
       // As the orchestrator's `inertText` leaves it (hosts do not import the orchestrator): a zero-width space after "@" and in "Fixes".

@@ -36,7 +36,7 @@ export function readyItems(items: WorkItem[], changes: Change[], jobs: Jobs, now
     const job = jobs[key];
     // In progress (state doing) is a person's mark that it is started: with no job and no hold it is ready like a To do Item, and goes
     // first (`compareItems`, #379). Work under way, or held, is not a candidate.
-    if (item.state === "doing" ? job !== undefined || item.holder !== undefined : item.state !== "todo") continue;
+    if (item.state === "doing" ? job !== undefined || item.holder !== undefined || item.startedOutside : item.state !== "todo") continue;
     let reason: string | undefined;
     const parked = parkedOf(job);
     if (job) reason = parked ? `parked as "${parked.as}": ${parked.reason}` : `already in work (${stepAt(job)})`;

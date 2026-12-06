@@ -549,7 +549,7 @@ The person's name is `--as`, else `SCOPESOUP_PERSON`, else the configured author
 - **Triage**: its triage runs again next, ahead of new Items, at any level; the one before and any work since is dropped, the branch stays.
 - **Blocked**: pick the Item that blocks it; it is added to Blocked by.
 - **Backlog**: a person's hold is released and work under way is dropped (the branch stays); a done or abandoned Item is reopened.
-- **In progress**: the state edit to `doing`: "I have started this", with no claim and no change to anyone's hold. Agents start such an Item (held by no one) before anything in To do. Off on GitHub, which has no such state without an assignee (use Claim).
+- **In progress**: the state edit to `doing`: "I have started this", with no claim and no change to anyone's hold. Agents start such an Item (held by no one) before anything in To do; on Jira only when it was marked here, not for issues that were In Progress already. Off on GitHub, which has no such state without an assignee (use Claim).
 - **In review**: the review step starts now, at any level; it needs a revision on the Item's branch.
 - **Merge queue** (level 4 only): a reviewed change is handed to the queue now. The approval counts only for the revision it was given on.
 - **Done**, **Abandoned**: the state edit.

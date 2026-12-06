@@ -206,6 +206,13 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
 
   const logLines = (read: JiraRead): LogLine[] => (read.thread.log?.lines ?? []).map(({ at, kind, fields }) => ({ at, kind, fields }));
 
+  /** One line more in the log, the hidden issue property `scopesoup.log` (silent to watchers). */
+  async function addLogLine(ref: Ref, line: { kind: string; fields: Record<string, unknown> }): Promise<void> {
+    const read = await deps.read(ref);
+    const old = read.thread.log;
+    await writeLog(ref, read, [...logLines(read), { at: new Date(deps.now()).toISOString(), kind: line.kind, fields: clipLogFields(line.kind, line.fields) }], { asked: old?.asked ?? 0, deleted: old?.deleted ?? [] });
+  }
+
   // --- transitions ---
 
   async function transitionTo(ref: Ref, target: TransitionTarget, resolution?: string): Promise<void> {
@@ -454,6 +461,9 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
         const resolution = patch.state === "done" ? settings.resolutions.done : patch.state === "abandoned" ? (patch.duplicateOf ? settings.resolutions.duplicate : settings.resolutions.abandoned) : undefined;
         await transitionTo(subject, patch.state, resolution);
       }
+      // A person's In progress on the board (the only state edit to doing) is marked in the log, so agents take it first; any later state
+      // edit from here ends the mark. In progress set on Jira itself has no such line (`startedOutside`, #379).
+      if (patch.state !== undefined && (patch.state === "doing" || state === "doing")) await addLogLine(subject, { kind: "marked", fields: { state: patch.state } });
       // Backlog and To do are two statuses of the To Do category (decision 121), moved to after the state.
       if (patch.lane !== undefined && (patch.state ?? state) === "todo") {
         const now = patch.state !== undefined && patch.state !== state ? await issueOf(subject) : issue;
@@ -644,9 +654,7 @@ ${note}` : ""}`;
 
     /** One line more in the log, the hidden issue property `scopesoup.log` (silent to watchers). */
     async logLine(subject, line) {
-      const read = await deps.read(subject);
-      const old = read.thread.log;
-      await writeLog(subject, read, [...logLines(read), { at: new Date(deps.now()).toISOString(), kind: line.kind, fields: clipLogFields(line.kind, line.fields) }], { asked: old?.asked ?? 0, deleted: old?.deleted ?? [] });
+      await addLogLine(subject, line);
     },
 
     async settleQuestions(subject) {

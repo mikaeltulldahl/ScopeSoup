@@ -430,6 +430,14 @@ test("order: Items with a triage first, bugs first by label, then smaller, then 
   assert.deepEqual(named.sort(compareItems([], {}, named)).map((entry) => entry.ref.id), ["b", "a"]);
 });
 
+test("In progress that was set on the host by itself (Jira, no mark from the board) is no candidate and goes first nowhere (#379)", () => {
+  const outside = item("2", { state: "doing", startedOutside: true });
+  const { ready } = readyItems([item("1"), outside], [], {}, new Date(T0).toISOString());
+  assert.deepEqual(ready.map((entry) => entry.ref.id), ["1"]);
+  const items = [item("1"), outside, item("3", { state: "doing" })];
+  assert.deepEqual([...items].sort(compareItems([], {}, items)).map((entry) => entry.ref.id), ["3", "1", "2"]);
+});
+
 test("order: an Item marked In progress goes before To do, triaged ones first, and untriaged ones ahead of To do's triages (#379)", () => {
   const triaged = { log: [{ at: new Date(T0).toISOString(), by: { who: "scopesoup", agent: true as const }, kind: "session" as const, fields: { role: "triage" } }] };
   const items = [item("1", triaged), item("2"), item("3", { ...triaged, state: "doing" }), item("4", { state: "doing" }), item("5", { ...triaged, state: "doing", priority: "minor" })];

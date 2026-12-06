@@ -81,6 +81,8 @@ export interface WorkItem {
    * Scope Soup's `merged` marker on the item (GitHub): the closing comment's commit, main branch and batch, and when it was
    * written. `reopened`: the time of a `reopened` event newer than the marker, which undoes it (the Item is work again).
    */
+  /** In progress on the host with no mark of a person on the Scope Soup board (Jira: no `marked` line in its log): agents leave it alone, as an Item held elsewhere (#379). */
+  startedOutside?: true;
   merged?: { sha: string; target: string; batch?: number; at: string; reopened?: string };
   /**
    * When a closed Item was last closed, on a host with no log line for a reopen (GitHub's `closed_at`, Jira's `resolutiondate`): a

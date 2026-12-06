@@ -56,8 +56,8 @@ export interface ScoreContext {
   bugLabels: string[];
 }
 
-/** A person marked it In progress: the state doing, and nobody's hold (an agent's claim shows as doing on some hosts). */
-export const markedInProgress = (item: WorkItem): boolean => item.state === "doing" && item.holder === undefined;
+/** A person marked it In progress on this board: the state doing, nobody's hold (an agent's claim shows as doing on GitHub and Jira), and not In progress on the host by itself. */
+export const markedInProgress = (item: WorkItem): boolean => item.state === "doing" && item.holder === undefined && !item.startedOutside;
 
 const OPEN = (item: WorkItem): boolean => item.state !== "done" && item.state !== "abandoned";
 
