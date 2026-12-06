@@ -29,7 +29,12 @@ export interface SupervisorDeps {
   /** How the project's process is started: the launcher, or this checkout's main.ts. */
   spec(configFile: string, logFile: string, dataDir: string, env: Record<string, string | undefined>): ServerSpec;
   setTimer(run: () => void, ms: number): { cancel(): void };
+  /** The clock, in milliseconds; default `Date.now`. */
+  now?(): number;
 }
+
+/** How long a project must be missing from the list before it is quit: longer than a config written again takes. */
+export const ABSENT_MS = 5000;
 
 export interface ProjectStatus {
   slug: string;
@@ -81,8 +86,8 @@ interface Running {
   error?: string;
   exited: Promise<void>;
   quitting: boolean;
-  /** Reads in a row that did not name it. */
-  misses: number;
+  /** Since when the reads have not named it, or null while they do. */
+  missingSince: number | null;
   /** It was quit for leaving the list. */
   delisted: boolean;
 }
@@ -90,11 +95,11 @@ interface Running {
 const TAIL_LINES = 8;
 
 export interface Supervisor {
-  /** Starts the projects not running yet; forgets ended ones that are no longer listed. */
   /**
-   * The projects as the list now names them (a listed config file that is not there is not among them). A project is quit
-   * after two reads in a row without it, never on one, so a config written again (deleted, then written) is not taken for
-   * offboarding. One quit for leaving the list starts again when it is back on it.
+   * The projects as the list now names them (a listed config file that is not there is not among them): starts the new ones.
+   * A project is quit, or forgotten once ended, when the reads have not named it for `ABSENT_MS`, however often they come, so a
+   * config written again (deleted, then written) is not taken for offboarding. One quit for leaving the list starts again
+   * when it is back on it.
    */
   sync(entries: readonly ProjectEntry[]): void;
   /** Starts one again (it ended or failed). */
@@ -108,6 +113,7 @@ export interface Supervisor {
 
 export function createSupervisor(deps: SupervisorDeps, env: Record<string, string | undefined>, quitTimeoutMs = 30_000): Supervisor {
   const projects = new Map<string, Running>();
+  const now = deps.now ?? Date.now;
 
   const dataDirOf = (entry: ProjectEntry): string => join(dirname(entry.configFile), "data");
   const logOf = (entry: ProjectEntry): string => join(dataDirOf(entry), "scopesoup.log");
@@ -199,9 +205,10 @@ export function createSupervisor(deps: SupervisorDeps, env: Record<string, strin
       const listed = new Set(entries.map((entry) => entry.slug));
       for (const [slug, project] of projects) {
         if (listed.has(slug)) continue;
-        // Off the list (offboarded), or its file gone, on two reads in a row: a running one quits, an ended one is forgotten.
-        project.misses++;
-        if (project.misses < 2) continue;
+        // Off the list (offboarded), or its file gone, for a while: a running one quits, an ended one is forgotten.
+        const at = now();
+        project.missingSince ??= at;
+        if (at - project.missingSince < ABSENT_MS) continue;
         if (project.child) {
           if (!project.quitting) {
             project.delisted = true;
@@ -212,7 +219,7 @@ export function createSupervisor(deps: SupervisorDeps, env: Record<string, strin
       for (const entry of entries) {
         const known = projects.get(entry.slug);
         if (known) {
-          known.misses = 0;
+          known.missingSince = null;
           // Quit for leaving the list, and back on it: it starts again once it has ended.
           if (known.delisted && !known.child) {
             known.delisted = false;
@@ -220,7 +227,7 @@ export function createSupervisor(deps: SupervisorDeps, env: Record<string, strin
           }
           continue;
         }
-        const project: Running = { entry, name: null, state: "starting", port: null, child: null, tail: [], partial: "", exited: Promise.resolve(), quitting: false, misses: 0, delisted: false };
+        const project: Running = { entry, name: null, state: "starting", port: null, child: null, tail: [], partial: "", exited: Promise.resolve(), quitting: false, missingSince: null, delisted: false };
         projects.set(entry.slug, project);
         launch(project);
       }

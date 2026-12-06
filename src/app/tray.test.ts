@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { cscPath, icoOf, prepareTray, startTray } from "./tray.ts";
+import { createTrayKeeper, cscPath, icoOf, prepareTray, startTray, TRAY_RESTARTS } from "./tray.ts";
 
 test("csc.exe is looked for in .NET Framework 4 on Windows only, 64-bit first", () => {
   const seen: string[] = [];
@@ -74,3 +74,53 @@ test("on Windows with .NET Framework the tray's source compiles", { skip: cscPat
   }
 });
 
+
+/** A tray keeper over fake starts: each start either fails or gives a tray whose end the test triggers. */
+function keeper(fail: boolean) {
+  const state = { wanted: true, key: "a", starts: 0, removed: 0, fail, ends: [] as (() => void)[], logs: [] as string[] };
+  const keeping = createTrayKeeper({
+    wanted: () => state.wanted,
+    key: () => state.key,
+    remove: () => void state.removed++,
+    log: (line) => void state.logs.push(line),
+    start: async () => {
+      state.starts++;
+      if (state.fail) return { why: "compiling the tray failed: error CS0000" };
+      let end: () => void = () => undefined;
+      const ended = new Promise<void>((done) => (end = done));
+      state.ends.push(end);
+      return { ended, stop: async () => end() };
+    },
+  });
+  return { state, keeping };
+}
+
+test("a tray that failed to start is not tried again until it is turned off and on, or its source changes", async () => {
+  const { state, keeping } = keeper(true);
+  for (let i = 0; i < 5; i++) await keeping.apply();
+  assert.equal(state.starts, 1, "csc.exe is not run every few seconds");
+  assert.equal(state.logs.length, 1, "said once");
+  state.key = "b";
+  await keeping.apply();
+  assert.equal(state.starts, 2, "a new source is tried");
+  state.wanted = false;
+  await keeping.apply();
+  assert.equal(state.removed, 1, "off: deleted");
+  state.wanted = true;
+  await keeping.apply();
+  assert.equal(state.starts, 3, "off and on again: tried again");
+});
+
+test("a tray that ends on its own is started again a bounded number of times", async () => {
+  const { state, keeping } = keeper(false);
+  await keeping.apply();
+  assert.ok(keeping.running());
+  for (let i = 0; i < TRAY_RESTARTS + 2; i++) {
+    state.ends.at(-1)!();
+    await new Promise((done) => setImmediate(done));
+    assert.equal(keeping.running(), false, "the menu does not say on with no tray");
+    await keeping.apply();
+  }
+  assert.equal(state.starts, TRAY_RESTARTS, "then it waits for the setting or the source to change");
+  await keeping.stop();
+});

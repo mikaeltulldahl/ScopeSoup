@@ -123,7 +123,8 @@ sealed class Tray : IDisposable
 
     void ReadStartup()
     {
-        Off(() => Call("GET", "/app/api/status", null), (status, failure) =>
+        // Only Run on startup's own state (`/app/api/startup`): the status also holds the tray's switch, whose "on" is not this.
+        Off(() => Call("GET", "/app/api/startup", null), (status, failure) =>
         {
             startup.Enabled = failure == null && status.Contains("\"available\":true");
             startup.Checked = failure == null && status.Contains("\"on\":true");

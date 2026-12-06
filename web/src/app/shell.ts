@@ -17,11 +17,13 @@ export interface AppStatus {
   projects: AppProject[];
   startup: Switch;
   tray: Switch;
+  /** Why this machine's list of projects cannot be read now. */
+  listProblem?: string;
   /** The tab the page was last asked to show (`scopesoup open`, the tray's Open); `n` counts the asks. */
   shown?: { slug: string | null; n: number };
 }
 
-export type Switch = { available: true; on: boolean } | { available: false; why: string };
+export type Switch = { available: true; on: boolean; problem?: string } | { available: false; why: string };
 
 /** The tab the address names: a project's slug, "new" for the "+" tab, or null for none named. */
 export function tabFromHash(hash: string): string | null {

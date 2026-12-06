@@ -21,6 +21,8 @@ export interface StartupPort {
   /** Why it cannot be switched here (not Windows, no launcher), or null. */
   unavailable(): string | null;
   isOn(): boolean;
+  /** On, but not working (the tray could not be started), and why. */
+  problem?(): string | null;
   set(on: boolean): { ok: true } | { ok: false; error: string };
 }
 
@@ -41,6 +43,8 @@ export interface AppServerOptions {
   tray?: StartupPort;
   /** Opens the app's window (the installed app's, else a browser tab); absent: nothing is opened. */
   openWindow?(): void;
+  /** Why this machine's list of projects cannot be read now, or null. */
+  listProblem?(): string | null;
   /** On "Quit Scope Soup": every project quits, then the app. */
   onQuit(): void;
 }
@@ -158,11 +162,14 @@ export function createAppServer(options: AppServerOptions): AppServer {
     return icons.get(size)!;
   };
 
-  // The tab the page was last asked to show (`scopesoup open`, the tray's Open), numbered so the page sees each ask once.
+  // The tab the page was last asked to show (`scopesoup open`, the tray's Open), numbered so the page sees each ask once. The
+  // numbers start at the app's start time, so a page left open across a restart of the app still sees the next ask as new.
+  const firstShow = Date.now();
   let shown: { slug: string | null; n: number } | null = null;
   const switchOf = (port: StartupPort | undefined, missing: string) => {
     const why = port ? port.unavailable() : missing;
-    return why || !port ? { available: false, why: why ?? missing } : { available: true, on: port.isOn() };
+    const problem = port?.problem?.();
+    return why || !port ? { available: false, why: why ?? missing } : { available: true, on: port.isOn(), ...(problem ? { problem } : {}) };
   };
 
   function status(): unknown {
@@ -174,6 +181,7 @@ export function createAppServer(options: AppServerOptions): AppServer {
       pid: process.pid,
       startup: unavailable ? { available: false, why: unavailable } : { available: true, on: options.startup.isOn() },
       tray: switchOf(options.tray, "There is no tray icon here."),
+      ...(options.listProblem?.() ? { listProblem: options.listProblem() } : {}),
       ...(shown ? { shown } : {}),
     };
   }
@@ -213,7 +221,7 @@ export function createAppServer(options: AppServerOptions): AppServer {
     if (path === "/app/api/show") {
       // Shows the app: its window opened (or brought up) and, when a project is named, that project's tab.
       const slug = typeof body.slug === "string" && supervisor.list().some((each) => each.slug === body.slug) ? body.slug : null;
-      shown = { slug, n: (shown?.n ?? 0) + 1 };
+      shown = { slug, n: Math.max((shown?.n ?? 0) + 1, firstShow) };
       options.openWindow?.();
       return sendJson(response, 200, { shown });
     }
@@ -274,6 +282,8 @@ export function createAppServer(options: AppServerOptions): AppServer {
         options.refresh();
         return sendJson(response, 200, status());
       }
+      // Run on startup alone, for the tray: `{ available, on }` or `{ available: false, why }`, nothing else to mistake it for.
+      if (method === "GET" && path === "/app/api/startup") return sendJson(response, 200, switchOf(options.startup, "Run on startup cannot be switched here."));
       return sendError(response, 404, "NOT_FOUND", `No such endpoint: ${method} ${path}`);
     }
 

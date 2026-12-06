@@ -13,13 +13,13 @@ import { launcherIn, serverSpec } from "../open.ts";
 import { makeShortcuts, manifestConfigs, removeStartup, startupFile } from "../shortcut.ts";
 import { homeOf, markInUse, unmarkInUse } from "../upgrade/home.ts";
 import { versionOf } from "../upgrade/version.ts";
-import { listedProjects, projectEntry } from "./projects.ts";
+import { listedProjects, projectEntry, roundEntries } from "./projects.ts";
 import type { ProjectEntry } from "./projects.ts";
 import { createAppServer, learnNames } from "./server.ts";
 import type { StartupPort } from "./server.ts";
 import { createSupervisor } from "./supervisor.ts";
 import { readAppSettings, writeAppSettings } from "./settings.ts";
-import { startTray, trayDir, trayUnavailable } from "./tray.ts";
+import { createTrayKeeper, startTray, trayDir, traySourceHash, trayUnavailable } from "./tray.ts";
 import { openWindow } from "./window.ts";
 import type { ChildHandle } from "./supervisor.ts";
 
@@ -92,10 +92,13 @@ const supervisor = createSupervisor({
 
 /** Configs `scopesoup open` was run for that are not on the list: run while the app runs. */
 const extras: string[] = [];
-// An unreadable list (being written, broken) changes nothing this round.
+/** Why this machine's list cannot be read now, said once in the log and shown in the page; null while it can. */
+let listProblem: string | null = null;
 const refresh = (): void => {
-  const listed = listedProjects(home, extras);
-  if (listed) supervisor.sync(listed);
+  const { entries, problem } = listedProjects(home, extras);
+  if (problem !== listProblem && problem) console.log(`${problem}.`);
+  listProblem = problem;
+  supervisor.sync(roundEntries({ entries, problem }, supervisor.list().map((each) => each.configFile)));
 };
 
 /**
@@ -136,7 +139,7 @@ const app = createAppServer({
   refresh,
   addProject: (configFile) => {
     const entry = projectEntry(configFile);
-    if (!(listedProjects(home, extras) ?? []).some((each) => each.slug === entry.slug)) extras.push(entry.configFile);
+    if (!listedProjects(home, extras).entries.some((each) => each.slug === entry.slug)) extras.push(entry.configFile);
     refresh();
     supervisor.start(entry.slug);
     return entry;
@@ -145,52 +148,32 @@ const app = createAppServer({
   tray: {
     unavailable: () => trayUnavailable(home, env, process.platform),
     isOn: () => trayWanted(),
+    problem: () => (trayWanted() ? trayKeeper.problem() : null),
     set: (on) => {
       if (!home) return { ok: false, error: "There is no Scope Soup home to keep the setting in." };
       writeAppSettings(home, { tray: on });
+      if (on) trayKeeper.retry();
       void applyTray();
       return { ok: true };
     },
   },
   openWindow: () => void openWindow(appUrl, env, process.platform),
+  listProblem: () => listProblem,
   onQuit: () => void quit("quit"),
 });
 
 /** The tray icon as the settings want it: started (compiled the first time) when on; when off, ended and its folder deleted. */
 const trayWanted = (): boolean => home !== null && readAppSettings(home).tray && trayUnavailable(home, env, process.platform) === null;
-let tray: { stop(): Promise<void> } | null = null;
-let trayBusy = false;
-let trayWhy = "";
-async function applyTray(): Promise<void> {
-  if (trayBusy || quitting || !appUrl || !home) return;
-  trayBusy = true;
-  try {
-    const wanted = trayWanted();
-    if (wanted && !tray) {
-      const started = await startTray(appUrl, home, env, process.platform);
-      if ("why" in started) {
-        if (started.why !== trayWhy) console.log(`No tray icon: ${started.why}.`);
-        trayWhy = started.why;
-      } else if (quitting) await started.stop();
-      else {
-        tray = started;
-        trayWhy = "";
-        console.log("The tray icon is on.");
-      }
-    } else if (!wanted) {
-      if (tray) {
-        await tray.stop();
-        tray = null;
-        console.log("The tray icon is off.");
-      }
-      if (existsSync(trayDir(home))) rmSync(trayDir(home), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-    }
-  } catch (error) {
-    console.log(`The tray icon: ${error instanceof Error ? error.message : String(error)}`);
-  } finally {
-    trayBusy = false;
-  }
-}
+const trayKeeper = createTrayKeeper({
+  wanted: trayWanted,
+  start: () => startTray(appUrl, home, env, process.platform),
+  remove: () => {
+    if (home && existsSync(trayDir(home))) rmSync(trayDir(home), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  },
+  key: traySourceHash,
+  log: (line) => console.log(line),
+});
+const applyTray = (): Promise<void> => (appUrl && !quitting ? trayKeeper.apply() : Promise.resolve());
 
 async function quit(why: string): Promise<void> {
   if (quitting) return;
@@ -198,7 +181,7 @@ async function quit(why: string): Promise<void> {
   console.log(`${why}: quitting every project, then the app.`);
   clearInterval(timer);
   await supervisor.quitAll();
-  await tray?.stop();
+  await trayKeeper.stop();
   await app.stop();
   if (releaseHome) unmarkInUse(releaseHome);
   console.log("Scope Soup's app stopped.");

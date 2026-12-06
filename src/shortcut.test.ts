@@ -67,6 +67,7 @@ test("on Windows, starting at login on writes the shortcut in the folder given, 
   assert.ok(made.ok, made.ok ? "" : made.error);
   assert.ok(existsSync(startupFile(startup)));
   assert.match(readFileSync(manifestPath(configs[0]!), "utf8"), /Scope Soup at login\.lnk/);
+  assert.deepEqual(appShortcutsIn([startup]).map((each) => each.path), [startupFile(startup)], "a real shortcut is told by the launcher it runs");
   assert.equal(removeStartup(startup), true);
   assert.equal(existsSync(startupFile(startup)), false);
   assert.equal(removeStartup(startup), false);
@@ -78,10 +79,13 @@ test("the last offboarding finds the app's shortcuts by name in the person's own
   assert.deepEqual(shortcutFolders({ APPDATA: "/a" }, "linux"), []);
   const dir = mkdtempSync(join(tmpdir(), "scopesoup-shortcut-find-"));
   try {
-    writeFileSync(join(dir, "Start Scope Soup.lnk"), "");
-    writeFileSync(join(dir, "Scope Soup at login.lnk"), "");
-    writeFileSync(join(dir, "Scope Soup.lnk"), "", "utf8"); // the installed app's own: not ours
-    assert.deepEqual(appShortcutsIn([dir]).map((each) => each.path).sort(), [join(dir, "Scope Soup at login.lnk"), join(dir, "Start Scope Soup.lnk")]);
+    const ours = Buffer.from("L\0\0C:\\Users\\someone\\ScopeSoup\\bin\\scopesoup.cmd", "utf16le");
+    writeFileSync(join(dir, "Start Scope Soup.lnk"), ours);
+    writeFileSync(join(dir, "Scope Soup at login.lnk"), Buffer.from("L C:\\Users\\someone\\ScopeSoup\\BIN\\SCOPESOUP.CMD", "latin1"));
+    writeFileSync(join(dir, "Scope Soup.lnk"), ours); // the installed app's own name: not one of ours
+    mkdirSync(join(dir, "other"));
+    writeFileSync(join(dir, "other", "Start Scope Soup.lnk"), Buffer.from("L C:\\Tools\\something-else.exe", "latin1")); // same name, another program
+    assert.deepEqual(appShortcutsIn([dir, join(dir, "other")]).map((each) => each.path).sort(), [join(dir, "Scope Soup at login.lnk"), join(dir, "Start Scope Soup.lnk")]);
     assert.ok(appShortcutsIn([dir]).every((each) => each.what.startsWith("Scope Soup's shortcut")));
   } finally {
     rmSync(dir, { recursive: true, force: true });

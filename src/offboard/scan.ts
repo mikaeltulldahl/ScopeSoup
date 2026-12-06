@@ -261,8 +261,9 @@ export async function scan(setup: OffboardSetup, options: ScanOptions): Promise<
     add(repo, "Scope Soup's clone of the project", held ? { holdsWork: held } : {});
   }
   // The app's shortcuts serve every project on this computer (decision 174): they go with the last project on the list only.
-  // Others are listed projects whose config file is there (a stale entry runs no project).
-  const others = options.home ? knownConfigs(options.home).filter((file) => !samePath(file, setup.configFile) && existsSync(file)).length : 0;
+  // Others are listed projects whose config file is there, or cannot be reached now (a drive not connected); a file that is
+  // gone is a stale entry, which runs no project.
+  const others = options.home ? knownConfigs(options.home).filter((file) => !samePath(file, setup.configFile) && !configGone(file)).length : 0;
   for (const entry of setup.manifest) {
     if (entry.kind !== "folder") continue;
     if (isAppShortcut(entry.what) && others > 0) add(entry.path, entry.what, { shared: `the computer's: ${others} other project${others === 1 ? "" : "s"} on this machine's list use it; it goes when the last one is offboarded` });
@@ -299,3 +300,14 @@ export async function scan(setup: OffboardSetup, options: ScanOptions): Promise<
 
 /** The default export folder: beside the config folder, so it outlives it. */
 export const defaultOutFolder = (configFolder: string): string => join(dirname(configFolder), `${basename(configFolder)}-offboard`);
+
+/** Whether a config file is gone (not there, or a folder of its path is not), as against one that cannot be reached now. */
+export function configGone(file: string, stat: (path: string) => unknown = statSync): boolean {
+  try {
+    stat(file);
+    return false;
+  } catch (error) {
+    const code = (error as { code?: unknown }).code;
+    return code === "ENOENT" || code === "ENOTDIR";
+  }
+}

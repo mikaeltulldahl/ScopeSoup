@@ -52,13 +52,13 @@ export function knownConfigs(home: string): string[] {
   return readKnownConfigs(home) ?? [];
 }
 
-/** The configs on the list, or null when the list is not there, cannot be read or is not a list (the app then changes nothing). */
+/** The configs on the list (none when there is no list yet), or null when the list cannot be read or is not a list. */
 export function readKnownConfigs(home: string): string[] | null {
   try {
     const raw = JSON.parse(readFileSync(knownConfigsPath(home), "utf8")) as { configs?: unknown };
     return Array.isArray(raw.configs) ? raw.configs.filter((path): path is string => typeof path === "string" && isAbsolute(path)) : null;
-  } catch {
-    return null;
+  } catch (error) {
+    return (error as { code?: unknown }).code === "ENOENT" ? [] : null;
   }
 }
 

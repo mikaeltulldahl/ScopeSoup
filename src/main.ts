@@ -44,7 +44,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startDataDir } from "./dataDir.ts";
 import { quitOnInput, stopOnce } from "./stopOnce.ts";
-import { alreadyRunning, removeServerFile, writeServerFile } from "./serverFile.ts";
+import { claimDataDir, removeServerFile, writeServerFile } from "./serverFile.ts";
 import { createMedia } from "./orchestrator/media.ts";
 import { createConfigLoader } from "./config/loader.ts";
 import { findConfig } from "./config/locate.ts";
@@ -138,9 +138,9 @@ async function main(): Promise<void> {
   mkdirSync(dataDir, { recursive: true });
   // Two servers on one data folder would run two orchestrators on one store: the second refuses.
   // Not a failed start of a new version: the version pointer stays as it is.
-  const twice = await alreadyRunning(dataDir);
-  if (twice) {
-    console.error(twice);
+  const claim = await claimDataDir(dataDir);
+  if ("refused" in claim) {
+    console.error(claim.refused);
     process.exitCode = 1;
     return;
   }
@@ -607,6 +607,7 @@ async function main(): Promise<void> {
     store.appendEvent({ kind: "scopesoup.stopped", actor: "scopesoup", data: { signal } }, iso());
     store.close();
     removeServerFile(dataDir);
+    claim.release();
     if (home) unmarkInUse(home);
   });
   /** An upgrade asks the launcher to start the new version; any other stop ends here. */

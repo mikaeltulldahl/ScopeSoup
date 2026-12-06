@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
-import { readKnownConfigs } from "../config/locate.ts";
+import { knownConfigsPath, readKnownConfigs } from "../config/locate.ts";
 
 export interface ProjectEntry {
   slug: string;
@@ -35,11 +35,12 @@ export function projectEntry(configFile: string, platform: NodeJS.Platform = pro
 
 /**
  * The list's configs, then the extra ones, each once, in that order; a config file that is not there (a stale entry, or one
- * being written again) is left out. Null when the list cannot be read: nothing is known then.
+ * being written again) is left out. A list that cannot be read gives only the extra ones, and `problem` says so.
  */
-export function listedProjects(home: string | null, extras: readonly string[], platform: NodeJS.Platform = process.platform, exists: (file: string) => boolean = existsSync): ProjectEntry[] | null {
-  const list = home ? readKnownConfigs(home) : [];
-  if (list === null) return null;
+export function listedProjects(home: string | null, extras: readonly string[], platform: NodeJS.Platform = process.platform, exists: (file: string) => boolean = existsSync): { entries: ProjectEntry[]; problem: string | null } {
+  const read = home ? readKnownConfigs(home) : [];
+  const list = read ?? [];
+  const problem = read === null && home ? `${knownConfigsPath(home)} cannot be read; the projects already running keep running` : null;
   const seen = new Set<string>();
   const entries: ProjectEntry[] = [];
   for (const file of [...list, ...extras]) {
@@ -48,7 +49,17 @@ export function listedProjects(home: string | null, extras: readonly string[], p
     seen.add(key);
     entries.push(projectEntry(file, platform));
   }
-  return entries;
+  return { entries, problem };
+}
+
+/**
+ * What the supervisor is given this round: the projects listed, and while the list cannot be read also every project it
+ * already knows (`known`, their config files), so a broken list quits nothing and a project `scopesoup open` added still runs.
+ */
+export function roundEntries(listed: { entries: readonly ProjectEntry[]; problem: string | null }, known: readonly string[], platform: NodeJS.Platform = process.platform): ProjectEntry[] {
+  const out = [...listed.entries];
+  if (listed.problem) for (const file of known) if (!out.some((entry) => entry.slug === projectSlug(file, platform))) out.push(projectEntry(file, platform));
+  return out;
 }
 
 /** Slugs are safe in a URL path segment: lower-case letters, digits and dashes. */

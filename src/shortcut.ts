@@ -11,7 +11,7 @@
 //   scopesoup shortcut [--desktop] [--startup | --no-startup] [--tray | --no-tray] [--config <file>]
 
 import { execFileSync } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findConfig, installHome, knownConfigs } from "./config/locate.ts";
@@ -82,10 +82,36 @@ export function shortcutFolders(env: Record<string, string | undefined>, platfor
   ];
 }
 
-/** The app's shortcut files in `folders`, found by their names. */
-export function appShortcutsIn(folders: readonly string[], exists: (path: string) => boolean = existsSync): { path: string; what: string }[] {
+/** What every one of the app's shortcuts runs: the launcher in Scope Soup's home (`bin\\scopesoup.cmd`). */
+export const LAUNCHER_TAIL = "bin\\scopesoup.cmd";
+
+/** Whether a .lnk file's bytes run Scope Soup's launcher (its path in UTF-16 or plain bytes, either case). */
+export function runsLauncher(bytes: Buffer): boolean {
+  const lower = LAUNCHER_TAIL.toLowerCase();
+  const text = (bytes.toString("latin1") + "\n" + bytes.toString("utf16le") + "\n" + bytes.subarray(1).toString("utf16le")).toLowerCase();
+  return text.includes(lower);
+}
+
+/** The app's shortcut files in `folders`: found by their names, and only those that run Scope Soup's launcher. */
+export function appShortcutsIn(folders: readonly string[], read: (path: string) => Buffer | null = readIfThere): { path: string; what: string }[] {
   const names = [...new Set(Object.values(SHORTCUT_NAMES))];
-  return folders.flatMap((folder) => names.map((name) => join(folder, `${name}.lnk`)).filter((path) => exists(path)).map((path) => ({ path, what: `${APP_SHORTCUT} (found by its name)` })));
+  return folders.flatMap((folder) =>
+    names
+      .map((name) => join(folder, `${name}.lnk`))
+      .filter((path) => {
+        const bytes = read(path);
+        return bytes !== null && runsLauncher(bytes);
+      })
+      .map((path) => ({ path, what: `${APP_SHORTCUT} (found by its name)` })),
+  );
+}
+
+function readIfThere(path: string): Buffer | null {
+  try {
+    return existsSync(path) ? readFileSync(path) : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The Startup shortcut's file in `folder`. */

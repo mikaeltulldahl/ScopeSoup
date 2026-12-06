@@ -70,13 +70,17 @@ function runCsc(path: string, args: string[]): Promise<void> {
   });
 }
 
+/** The tray's source, as a short hash: its program's name, and what a failed compile is remembered by. */
+export function traySourceHash(): string {
+  return createHash("sha256").update(readFileSync(TRAY_SOURCE)).digest("hex").slice(0, 10);
+}
+
 /**
  * Compiles the tray into `dir` when this version of its source is not there yet; its program and icon, or why not. It
  * compiles to a temporary name and renames the result, so a half-written program is never run.
  */
 export async function prepareTray(dir: string, csc: string, compile: (csc: string, args: string[]) => Promise<void> = runCsc): Promise<{ exe: string; ico: string } | { why: string }> {
-  const source = readFileSync(TRAY_SOURCE);
-  const exe = join(dir, `ScopeSoupTray-${createHash("sha256").update(source).digest("hex").slice(0, 10)}.exe`);
+  const exe = join(dir, `ScopeSoupTray-${traySourceHash()}.exe`);
   const ico = join(dir, "scopesoup.ico");
   const temp = `${exe}.${process.pid}.tmp`;
   try {
@@ -106,8 +110,11 @@ export function trayUnavailable(home: string | null, env: Record<string, string 
 
 export const trayDir = (home: string): string => join(home, "tray");
 
-/** Starts the tray for the app at `url`; a handle that ends it (resolving once it has ended), or why there is none. Spawn failures go to `log`. */
-export async function startTray(url: string, home: string | null, env: Record<string, string | undefined>, platform: NodeJS.Platform, log: (line: string) => void = console.log): Promise<{ stop(): Promise<void> } | { why: string }> {
+/**
+ * Starts the tray for the app at `url`; a handle that ends it (resolving once it has ended) and `ended`, which resolves when it
+ * has ended for any reason (also on its own, or when it could not be started); or why there is none. Spawn failures go to `log`.
+ */
+export async function startTray(url: string, home: string | null, env: Record<string, string | undefined>, platform: NodeJS.Platform, log: (line: string) => void = console.log): Promise<{ stop(): Promise<void>; ended: Promise<void> } | { why: string }> {
   const why = trayUnavailable(home, env, platform);
   if (why || !home) return { why: why ?? "no home" };
   const ready = await prepareTray(trayDir(home), cscPath(env, platform)!);
@@ -121,9 +128,104 @@ export async function startTray(url: string, home: string | null, env: Record<st
     });
   });
   return {
+    ended,
     stop: async () => {
       if (child.exitCode === null && child.signalCode === null && child.pid !== undefined) child.kill();
       await ended;
+    },
+  };
+}
+
+export interface TrayKeeperDeps {
+  /** Whether the person wants the tray (the setting, where it can be had). */
+  wanted(): boolean;
+  start(): Promise<{ stop(): Promise<void>; ended: Promise<void> } | { why: string }>;
+  /** Deletes the compiled tray (turned off). */
+  remove(): void;
+  /** What a failed start is remembered by: the source's hash. */
+  key(): string;
+  log(line: string): void;
+}
+
+/** How often a tray that ends on its own is started again before the keeper waits for the setting or the source to change. */
+export const TRAY_RESTARTS = 3;
+
+/**
+ * Keeps the tray as the setting wants it, on each `apply` (the app calls it every few seconds). A start that fails (no
+ * compile, no spawn) is not tried again until the setting is turned off and on or the source changes, so csc.exe is not run
+ * over and over; a tray that ends on its own is started again at most `TRAY_RESTARTS` times. Turned off: ended and deleted.
+ */
+export function createTrayKeeper(deps: TrayKeeperDeps): { apply(): Promise<void>; stop(): Promise<void>; running(): boolean; problem(): string | null; retry(): void } {
+  let tray: { stop(): Promise<void>; ended: Promise<void> } | null = null;
+  let busy = false;
+  let stopped = false;
+  let failedFor: string | null = null;
+  let restarts = 0;
+  let said = "";
+  let problem: string | null = null;
+  const say = (line: string) => {
+    if (line !== said) deps.log(line);
+    said = line;
+  };
+  async function apply(): Promise<void> {
+    if (busy || stopped) return;
+    busy = true;
+    try {
+      if (!deps.wanted()) {
+        failedFor = null;
+        restarts = 0;
+        problem = null;
+        if (tray) {
+          const ending = tray;
+          tray = null;
+          await ending.stop();
+          say("The tray icon is off.");
+        }
+        deps.remove();
+        return;
+      }
+      if (tray || failedFor === deps.key()) return;
+      const started = await deps.start();
+      if ("why" in started) {
+        failedFor = deps.key();
+        problem = `No tray icon: ${started.why}.`;
+        say(`${problem} It is tried again when it is turned on again, or Scope Soup is upgraded.`);
+        return;
+      }
+      if (stopped) return void (await started.stop());
+      tray = started;
+      problem = null;
+      say("The tray icon is on.");
+      void started.ended.then(() => {
+        if (tray !== started) return; // ended by the keeper
+        tray = null;
+        restarts++;
+        if (restarts >= TRAY_RESTARTS) {
+          failedFor = deps.key();
+          problem = `The tray icon ended on its own ${restarts} times.`;
+          say(`${problem} It is tried again when it is turned on again.`);
+        }
+      });
+    } catch (error) {
+      say(`The tray icon: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      busy = false;
+    }
+  }
+  return {
+    apply,
+    running: () => tray !== null,
+    problem: () => problem,
+    /** Turned on (again) by the person: a failed start or too many ends are tried once more. */
+    retry() {
+      failedFor = null;
+      restarts = 0;
+    },
+    async stop() {
+      stopped = true;
+      const ending = tray;
+      tray = null;
+      await ending?.stop();
     },
   };
 }

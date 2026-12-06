@@ -10,10 +10,10 @@ import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import { describe, test } from "node:test";
 import { iconPng } from "./icon.ts";
-import { isSlug, listedProjects, projectSlug } from "./projects.ts";
+import { isSlug, listedProjects, projectSlug, roundEntries } from "./projects.ts";
 import { createAppServer, isLoopbackHost, MANIFEST } from "./server.ts";
 import type { StartupPort } from "./server.ts";
-import { childEnv, createSupervisor, listeningPort } from "./supervisor.ts";
+import { ABSENT_MS, childEnv, createSupervisor, listeningPort } from "./supervisor.ts";
 import type { ChildHandle, Supervisor } from "./supervisor.ts";
 import type { ServerSpec } from "../open.ts";
 import { runsInApp } from "../offboard/cli.ts";
@@ -39,15 +39,21 @@ test("the projects are the list's configs, then the extra ones, each once", () =
     }
     const gone = join(folder, "gone", "scopesoup.config.json");
     writeFileSync(join(folder, "configs.json"), JSON.stringify({ configs: [one, gone, two] }));
-    assert.deepEqual(listedProjects(folder, [two, three])!.map((entry) => entry.folderName), ["one", "two", "three"], "a config file that is not there is left out");
-    assert.deepEqual(listedProjects(null, [one])!.map((entry) => entry.configFile), [one]);
-    // A list being written or broken is not an empty list: the app changes nothing on it.
+    assert.deepEqual(listedProjects(folder, [two, three]).entries.map((entry) => entry.folderName), ["one", "two", "three"], "a config file that is not there is left out");
+    assert.deepEqual(listedProjects(null, [one]).entries.map((entry) => entry.configFile), [one]);
+    // A list being written or broken is not an empty list: only the extra ones are named, with the problem.
     writeFileSync(join(folder, "configs.json"), '{"configs": [');
-    assert.equal(listedProjects(folder, [three]), null);
+    const broken = listedProjects(folder, [three]);
+    assert.deepEqual(broken.entries.map((entry) => entry.folderName), ["three"]);
+    assert.ok(broken.problem?.includes("configs.json"));
     writeFileSync(join(folder, "configs.json"), JSON.stringify({ configs: "no" }));
-    assert.equal(listedProjects(folder, [three]), null);
+    assert.ok(listedProjects(folder, [three]).problem);
+    // The round then keeps every project already running, beside the extra one.
+    assert.deepEqual(roundEntries(broken, [one, three]).map((entry) => entry.folderName), ["three", "one"]);
+    assert.deepEqual(roundEntries({ entries: broken.entries, problem: null }, [one]).map((entry) => entry.folderName), ["three"], "a list that was read decides");
+    // No list yet is an empty one.
     rmSync(join(folder, "configs.json"));
-    assert.equal(listedProjects(folder, [three]), null);
+    assert.deepEqual(listedProjects(folder, [three]), { entries: [listedProjects(null, [three]).entries[0]], problem: null });
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
@@ -85,6 +91,7 @@ function supervised() {
   const specs: ServerSpec[] = [];
   const timers: (() => void)[] = [];
   const logs: string[] = [];
+  const clock = { at: 0 };
   const supervisor = createSupervisor({
     spawn: (spec) => {
       specs.push(spec);
@@ -98,11 +105,12 @@ function supervised() {
       timers.push(run);
       return { cancel: () => undefined };
     },
+    now: () => clock.at,
   }, {});
-  return { supervisor, children, specs, timers, logs };
+  return { supervisor, children, specs, timers, logs, clock };
 }
 
-const entries = listedProjects(null, ["/s/one/scopesoup.config.json", "/s/two/scopesoup.config.json"], process.platform, () => true)!;
+const entries = listedProjects(null, ["/s/one/scopesoup.config.json", "/s/two/scopesoup.config.json"], process.platform, () => true).entries;
 
 test("the supervisor starts each project once, reads its port from its output, and logs it", () => {
   const { supervisor, children, specs, logs } = supervised();
@@ -156,9 +164,13 @@ test("quit sends each project \"quit\", waits for it to end, and kills only one 
 });
 
 test("a running project that left the list (offboarded) is quit, and forgotten once it has ended", () => {
-  const { supervisor, children } = supervised();
+  const { supervisor, children, clock } = supervised();
   supervisor.sync(entries);
   supervisor.sync(entries.slice(1));
+  clock.at += 1000;
+  supervisor.sync(entries.slice(1));
+  assert.deepEqual(children[0]!.sent, [], "reads close together are not enough, however many");
+  clock.at += ABSENT_MS;
   supervisor.sync(entries.slice(1));
   assert.deepEqual(children[0]!.sent, ["quit\n"], "quit once");
   assert.deepEqual(children[1]!.sent, []);
@@ -169,21 +181,24 @@ test("a running project that left the list (offboarded) is quit, and forgotten o
 });
 
 test("a config deleted and written again between two reads is not taken for offboarding", () => {
-  const { supervisor, children } = supervised();
+  const { supervisor, children, clock } = supervised();
   supervisor.sync(entries);
   supervisor.sync(entries.slice(1));
+  clock.at += ABSENT_MS - 1;
   supervisor.sync(entries);
   supervisor.sync(entries.slice(1));
+  clock.at += ABSENT_MS - 1;
   supervisor.sync(entries);
   assert.deepEqual(children.map((child) => child.sent), [[], []]);
   assert.equal(children.length, 2);
 });
 
 test("a project quit for leaving the list starts again when it is back on it", () => {
-  const { supervisor, children } = supervised();
+  const { supervisor, children, clock } = supervised();
   supervisor.sync(entries);
   children[0]!.print("Scope Soup is listening on http://127.0.0.1:50001\n");
   supervisor.sync(entries.slice(1));
+  clock.at += ABSENT_MS;
   supervisor.sync(entries.slice(1));
   assert.deepEqual(children[0]!.sent, ["quit\n"]);
   supervisor.sync(entries);
@@ -298,7 +313,9 @@ describe("the app's server", { concurrency: 4 }, () => {
     assert.equal(calls.quit, 1);
   }));
 
-  test("the tray icon is off until turned on, and Open shows the app's window on the tab asked for", () => withApp(async (base, calls) => {
+  test("the tray icon is off until turned on, and Open shows the app's window on the tab asked for", () => {
+    const before = Date.now();
+    return withApp(async (base, calls) => {
     const status = async () => JSON.parse((await call(base, "/app/api/status")).body) as { tray: unknown; shown?: { slug: string | null; n: number } };
     assert.deepEqual((await status()).tray, { available: true, on: false });
     assert.deepEqual(JSON.parse((await call(base, "/app/api/tray", { method: "POST", body: '{"on":true}' })).body), { on: true });
@@ -306,13 +323,19 @@ describe("the app's server", { concurrency: 4 }, () => {
     assert.equal((await call(base, "/app/api/tray", { method: "POST", body: "{}" })).status, 400);
     assert.equal((await status()).shown, undefined);
     await call(base, "/app/api/show", { method: "POST", body: '{"slug":"two-bbbbbb"}' });
-    assert.deepEqual((await status()).shown, { slug: "two-bbbbbb", n: 1 });
+    const first = (await status()).shown!;
+    assert.equal(first.slug, "two-bbbbbb");
+    assert.ok(first.n >= before, "counted from the app's start, so a page open across a restart sees it as new");
     await call(base, "/app/api/show", { method: "POST", body: '{"slug":"not-a-project"}' });
-    assert.deepEqual((await status()).shown, { slug: null, n: 2 });
+    assert.deepEqual((await status()).shown, { slug: null, n: first.n + 1 });
     assert.equal(calls.windows, 2);
-  }));
+    });
+  });
 
   test("Run on startup is switched on and off", () => withApp(async (base, calls) => {
+    // The tray reads this alone: the status also has the tray's own "on", which says nothing about Run on startup.
+    await call(base, "/app/api/tray", { method: "POST", body: '{"on":true}' });
+    assert.deepEqual(JSON.parse((await call(base, "/app/api/startup")).body), { available: true, on: false });
     assert.deepEqual(JSON.parse((await call(base, "/app/api/startup", { method: "POST", body: '{"on":true}' })).body), { on: true });
     assert.deepEqual(JSON.parse((await call(base, "/app/api/startup", { method: "POST", body: '{"on":false}' })).body), { on: false });
     assert.deepEqual(calls.startup, [true, false]);

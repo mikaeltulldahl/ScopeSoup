@@ -151,6 +151,7 @@ function SwitchRow({ label, help, state, busy, onChange }: { label: string; help
         {label}
         {help && <small class="muted">{help}</small>}
         {why && <small class="muted">{why}</small>}
+        {state.available && state.problem && <small class="app-problem">{state.problem}</small>}
       </span>
     </label>
   );
@@ -394,6 +395,11 @@ function App() {
             Rename
           </button>
         </div>
+      )}
+      {status.listProblem && (
+        <p class="notice app-rename-problem" role="status">
+          This computer's list of projects: {status.listProblem}. New projects get no tab until it can be read again.
+        </p>
       )}
       {renameProblem && (
         <p class="notice app-rename-problem" role="alert">
