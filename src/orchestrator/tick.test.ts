@@ -16,7 +16,7 @@ import { loadSnapshot } from "../server/snapshot.ts";
 import { openStore } from "../store/store.ts";
 import type { Store } from "../store/store.ts";
 import { compareItems, readyItems } from "./candidates.ts";
-import { backoffMs, TOO_LARGE } from "./cycle.ts";
+import { backoffMs, SET_LARGE, TOO_LARGE } from "./cycle.ts";
 import { fileDrafts, openDrafts } from "./drafts.ts";
 import { readPacing } from "./pacing.ts";
 import type { MergeQueue } from "./mergeQueue.ts";
@@ -3405,16 +3405,16 @@ test("an escalation answered in the log by its set while its work could not be p
 });
 
 test("held for a split: a person's medium read from the log, set on another board, lets the park go here, also a job rebuilt without a verdict (#369)", async () => {
-  for (const verdict of [true, undefined]) {
+  for (const [verdict, reason] of [[true, TOO_LARGE], [undefined, TOO_LARGE], [true, SET_LARGE]] as const) {
     const w = world(config(), [item("1")]);
     const at = new Date(T0).toISOString();
     const job: Job = { item: ref("1"), workspace: workspaceKey(ref("1")), branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: at, at: atStep("triage"), triage: { ready: true, size: "large", paths: ["src/a"], hidesDecision: false } };
-    job.at = { kind: "parked", step: "triage", parked: { as: "not-ready", reason: TOO_LARGE, at, ...(verdict ? { verdict } : {}) } } as Job["at"];
+    job.at = { kind: "parked", step: "triage", parked: { as: "not-ready", reason, at, ...(verdict ? { verdict } : {}) } } as Job["at"];
     saveJobs(w.store, { [refKey(ref("1"))]: job });
     // Still large in the log: held.
     w.store.put(item("1", { log: [{ at, by: { who: "Ada", agent: false }, kind: "scope", fields: { size: "large", paths: [] } }] }), "sync", at);
     await w.run();
-    assert.equal(parkedOf(w.job("1"))?.reason, TOO_LARGE);
+    assert.equal(parkedOf(w.job("1"))?.reason, reason);
     // Ada set medium on another board: the next tick here lets it go.
     w.store.put(item("1", { log: [{ at, by: { who: "Ada", agent: false }, kind: "scope", fields: { size: "medium", paths: [] } }] }), "sync", at);
     w.clock.ms += 1000;

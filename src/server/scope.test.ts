@@ -93,6 +93,17 @@ describe("an Item's size and paths on its page (#369)", { concurrency: 3 }, () =
       assert.equal((await post(b, { ref: key, size: "large", paths: ["src/channel"] }, "jonas")).status, 200);
       assert.deepEqual(await scopeOf(b, key), { size: "large", paths: ["src/channel"], from: "person", by: "jonas", canEdit: true });
 
+      // Held for a split again, and two people set it smaller at once: one answer in the log, not two.
+      const again: Job = { ...job, at: atStep("triage") };
+      parkJob(again, { as: "not-ready", reason: TOO_LARGE, at: clock() });
+      saveJobs(store, { [key]: again });
+      const answers = async () => (await host.work.getWork(ref))!.log!.filter((each) => each.kind === "answer" && /no longer held for a split/.test(String(each.fields.answer))).length;
+      const before = await answers();
+      const both = await Promise.all([post(b, { ref: key, size: "small" }), post(b, { ref: key, size: "medium" }, "jonas")]);
+      assert.deepEqual(both.map((each) => each.status), [200, 200]);
+      assert.equal(await answers(), before + 1);
+      assert.equal(parkedOf(loadJobs(store)[key]!), undefined);
+
       // Refused: a size that is none of the three, and a request without a person.
       assert.equal((await post(b, { ref: key, size: "huge" })).status, 400);
       assert.equal((await fetch(`${b.base}/api/item/scope`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref: key, size: "small" }) })).status, 400);
