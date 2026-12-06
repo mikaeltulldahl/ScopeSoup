@@ -41,6 +41,8 @@ export interface Shown {
   key: string;
   lane: string;
   before?: string | null;
+  /** Its band in the new lane, as the drop view said (`DropView.bands`), so the card shown there is ordered like the others. */
+  band?: number;
 }
 
 /**
@@ -60,7 +62,7 @@ export function withShown(lanes: readonly LaneView[], shown: readonly Shown[]): 
     // In another lane the server's reason is the old lane's ("in Backlog: ...") until it is sent: the card says nothing meanwhile,
     // except a person's hold, which goes along (#313).
     const held = card.heldBy !== undefined && card.reason === `held by ${card.heldBy}`;
-    const placed: CardView = from === target ? card : { ...card, lane: target.lane, position: undefined, band: undefined, why: undefined, voteOff: undefined, ...(held ? {} : { reason: "", waits: undefined }) };
+    const placed: CardView = from === target ? card : { ...card, lane: target.lane, position: undefined, band: move.band, why: undefined, voteOff: undefined, ...(held ? {} : { reason: "", waits: undefined }) };
     const cards = [...into.cards.slice(0, at), placed, ...into.cards.slice(at)];
     result = result.map((lane) => (lane === into ? { ...lane, cards, total: lane.total + 1 } : lane));
   }
@@ -172,6 +174,16 @@ export interface GroupMove {
  * each ordered lane together, as one block, one place within the band of the first of them (above the card above the first one,
  * or below the one below the last one); selected cards of another band stay. With one card selected it is `keyMove`.
  */
+/**
+ * Of several cards dropped together at a place in an ordered lane, the ones that go there: those in the grabbed card's band in
+ * that lane (`bandOf`), as Alt+arrow moves a group; the order would put the others elsewhere, so they stay. All of them when the
+ * grabbed card's band is not known.
+ */
+export function bandMates(keys: readonly string[], grabbed: string | undefined, bandOf: (key: string) => number | undefined): string[] {
+  const band = grabbed !== undefined && keys.length > 1 ? bandOf(grabbed) : undefined;
+  return band === undefined ? [...keys] : keys.filter((key) => bandOf(key) === band);
+}
+
 export function keyMoves(lanes: readonly { lane: string; cards: readonly OrderCard[] }[], keys: readonly string[], arrow: "up" | "down" | "left" | "right"): GroupMove[] {
   if (keys.length === 1) {
     const move = keyMove(lanes, keys[0]!, arrow);

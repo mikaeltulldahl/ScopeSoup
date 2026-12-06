@@ -476,7 +476,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /** Keeps an Item's new vote: on the meta branch host a header field written like any edit, on GitHub in Scope Soup's store. */
-  /** Keeps the vote of an Item a drop nudged (`voteToPlace`'s `nudges`); what refused it, if anything. */
+  /**
+   * Keeps the vote of an Item a drop nudged (`voteToPlace`'s `nudges`), quietly: no log line (the person did not touch it, and on the
+   * meta branch a line would change the stamp a pick on it checks), one write. What refused it, if anything.
+   */
   async function keepVote(item: WorkItem, next: number): Promise<{ status: number; code: string; message: string } | undefined> {
     const vote = cleanVote(next);
     if (vote === cleanVote(item.vote)) return undefined;
@@ -487,8 +490,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const write = items?.write;
     if (!write?.editWork || item.ref.host !== items!.host) return { status: 403, code: "READ_ONLY", message: `The vote of ${item.ref.id} cannot be kept: its host is read-only here.` };
     try {
-      const done = await write.editWork(item.ref, { vote });
-      if (write.appendLog) await write.appendLog(done.work, { kind: "edited", by: by(), fields: { changed: ["vote"] } });
+      await write.editWork(item.ref, { vote });
       return undefined;
     } catch (error) {
       return { status: 400, code: "WRITE_REFUSED", message: error instanceof Error ? error.message : String(error) };
@@ -517,23 +519,25 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /**
-   * The band of the planned order (`orderBands`) an Item would be in after a move to To do and to Backlog (#372): the board's drag
-   * offers places only among the cards of that band.
+   * The band of the planned order (`orderBands`) an Item would be in after a move to To do and to Backlog (#372), as the pick leaves
+   * it: from a lane of work under way (`lane`) its job is dropped, and a hold goes unless it is the picking person's own (`mine`; the
+   * pick releases anyone else's, and an agent's claim is let go). The board's drag offers places only among the cards of that band.
    */
-  const droppedBands = (snapshot: ReturnType<typeof loadSnapshot>, item: WorkItem | undefined): { todo?: number; backlog?: number } => {
+  const droppedBands = (snapshot: ReturnType<typeof loadSnapshot>, item: WorkItem | undefined, lane: string | undefined, mine: boolean): { todo?: number; backlog?: number } => {
     if (!item) return {};
     const plan = options.planning?.() ?? { bugLabels: ["bug"] };
-    const jobs = loadJobs(store);
-    const at = now().toISOString();
     const key = refKey(item.ref);
-    const { backlog: _backlog, ...rest } = item;
+    const { [key]: _job, ...unjobbed } = loadJobs(store);
+    const jobs = lane === "todo" || lane === "backlog" ? loadJobs(store) : unjobbed;
+    const at = now().toISOString();
+    const { backlog: _backlog, holder, ...rest } = item;
+    const left: WorkItem = { ...rest, ...(holder && mine ? { holder } : {}), state: "todo" };
     const bandIn = (moved: WorkItem): number | undefined => orderBands(snapshot.works.map((work) => (refKey(work.ref) === key ? moved : work)), snapshot.changes, jobs, at, plan.bugLabels).get(key);
-    const todo = { ...rest, state: "todo" as const };
-    const planned = bandIn(todo);
+    const planned = bandIn(left);
     // Below To do's divider when the board draws one and it has no triage.
     const divided = options.configFile !== undefined && (plan.level ?? 0) >= 1;
-    const below = divided && withoutTriageKeys([todo], jobs).has(key);
-    return { todo: planned === undefined ? undefined : drawnBand("todo", planned, below), backlog: bandIn({ ...rest, state: "todo", backlog: true }) };
+    const below = divided && withoutTriageKeys([left], jobs).has(key);
+    return { todo: planned === undefined ? undefined : drawnBand("todo", planned, below), backlog: bandIn({ ...left, backlog: true }) };
   };
 
   /**
@@ -558,11 +562,12 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (!lane) return sendError(response, 409, "NO_ORDER", `${current.ref.id} is not in To do or Backlog: only they have an order to place it in.`);
     // A vote moves an Item only within its band of the planned order (`orderBands`): it is placed among the cards of its band,
     // umbrellas and held Items included; a `before` outside the band (the first card of the next one) means last in it.
-    const band = lane.cards.find((card) => card.key === body.ref)?.band ?? droppedBands(snapshot, current)[lane.lane as "todo" | "backlog"];
+    const band = lane.cards.find((card) => card.key === body.ref)?.band ?? droppedBands(snapshot, current, undefined, false)[lane.lane as "todo" | "backlog"];
     const byKey = new Map(snapshot.works.map((work) => [refKey(work.ref), work]));
     const cards = lane.cards.filter((card) => card.band === band || card.key === body.ref);
     const move = voteToPlace(cards.flatMap((card) => byKey.get(card.key) ?? []), current, body.before as string | null, { all: snapshot.works, jobs: loadJobs(store), bugLabels: (options.planning?.() ?? { bugLabels: ["bug"] }).bugLabels });
     if (!move.ok) return sendError(response, 409, "PLACE_OFF", move.reason);
+    // Farthest first, then its own: each write keeps the order, so a failure or a read in between shows no other card moved.
     for (const nudge of move.nudges ?? []) {
       const refused = await keepVote(byKey.get(nudge.key)!, nudge.vote);
       if (refused) return sendError(response, refused.status, refused.code, refused.message);
@@ -3182,7 +3187,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         const drop: DropView = {
           lane: page.lane,
           item: { state: page.item.state, label: page.item.label, stamp: page.item.stamp, ...(page.item.holder ? { holder: page.item.holder } : {}) },
-          bands: droppedBands(snapshot, snapshot.works.find((work) => refKey(work.ref) === refKey(page.item.ref))),
+          bands: droppedBands(snapshot, snapshot.works.find((work) => refKey(work.ref) === refKey(page.item.ref)), page.lane ?? undefined, hold?.handBack !== undefined),
           sessions: { live: page.sessions.live.map((session) => ({ role: session.role, ...(session.chat ? { chat: session.chat } : {}) })) },
           canEdit: (ours && items.write.editWork !== undefined) || onHost,
           ...(hold ? { hold } : {}),

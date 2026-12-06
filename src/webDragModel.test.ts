@@ -7,7 +7,7 @@ import { describe, test } from "node:test";
 import type { CardView, LaneView } from "./core/views.ts";
 import { keyMove } from "../web/src/drag.ts";
 import type { DragEvent, DragState, Effect, Measured, Verdicts } from "../web/src/dragModel.ts";
-import { IDLE, laneLook, reduce, restLanes, SLOP, stepSlot } from "../web/src/dragModel.ts";
+import { IDLE, laneLook, reduce, restLanes, SLOP, stepSlot, TURN } from "../web/src/dragModel.ts";
 
 const GAP = 8;
 const ORDERED = ["todo", "backlog"];
@@ -140,6 +140,62 @@ describe("drag model: the owner's cases", () => {
 });
 
 describe("drag model: one rule, no flip-flopping", () => {
+  test("reviewer's case: past a tall card and back up inside it, the tall card moves back before the one above it", () => {
+    const layout = [lane("todo", [["x", 40], ["a", 40], ["b", 120], ["c", 40]])];
+    const run = new Run().down(layout, "x", "todo", 20).at("todo", 20 + SLOP);
+    // Rest: a 0-40, b 48-168, c 176-216. Down into b (at 96 with the slot above it): the slot goes below b; b is then at 48-168.
+    assert.deepEqual(run.sweep("todo", 26, 130), [{ y: 48, before: "b" }, { y: 96, before: "c" }]);
+    // Up inside b: once the pointer has turned TURN pixels, b moves back; then a, when the pointer is in it.
+    assert.deepEqual(run.sweep("todo", 129, -10), [{ y: 130 - TURN, before: "b" }, { y: 39, before: "a" }]);
+  });
+
+  test("tall and short cards, carried tall or short, up and down: every slot is reached in turn, and a turn moves one place back", () => {
+    const lanes: [string, number][][] = [
+      [["a", 40], ["b", 120], ["c", 40], ["d", 40]],
+      [["a", 120], ["b", 40], ["c", 120]],
+      [["a", 40], ["b", 40], ["c", 200], ["d", 40], ["e", 72]],
+    ];
+    for (const cards of lanes) {
+      for (const [carried] of cards) {
+        const layout = [lane("todo", cards)];
+        const keys = cards.map(([key]) => key).filter((key) => key !== carried);
+        const indexOf = (before: string | null) => (before === null ? keys.length : keys.indexOf(before));
+        const home = cards.findIndex(([key]) => key === carried);
+        const top = cards.slice(0, home).reduce((sum, [, height]) => sum + height + GAP, 0);
+        const start = top + cards[home]![1] / 2;
+        const end = cards.reduce((sum, [, height]) => sum + height + GAP, 0) + 60;
+        const name = `${cards.map(([key, height]) => `${key}${height}`).join(" ")}, ${carried} carried`;
+        // Down to the end, up to the top, down again: one place at a time, every place.
+        const run = new Run().down(layout, carried, "todo", start).at("todo", start + SLOP);
+        const steps = (moves: { before: string | null }[], from: number, to: number, what: string) => {
+          const seen = [from, ...moves.map((move) => indexOf(move.before))];
+          const want = Array.from({ length: Math.abs(to - from) + 1 }, (_, i) => from + Math.sign(to - from) * i);
+          assert.deepEqual(seen, want, `${name}: ${what}`);
+        };
+        steps(run.sweep("todo", start + SLOP, end), home, keys.length, "down");
+        steps(run.sweep("todo", end, -20), keys.length, 0, "up");
+        steps(run.sweep("todo", -20, end), 0, keys.length, "down again");
+        // Down to each place, then turn: the next place is the one just above. And up to each place, then turn: the one just below.
+        for (let k = home + 1; k <= keys.length; k++) {
+          const probe = new Run().down(layout, carried, "todo", start).at("todo", start + SLOP);
+          const reached = probe.sweep("todo", start + SLOP, end).find((move) => indexOf(move.before) === k)!;
+          const zig = new Run().down(layout, carried, "todo", start).at("todo", start + SLOP);
+          zig.sweep("todo", start + SLOP, reached.y);
+          const turned = zig.sweep("todo", reached.y, -20);
+          assert.equal(indexOf(turned[0]!.before), k - 1, `${name}: down to ${k}, then up`);
+        }
+        for (let k = home - 1; k >= 0; k--) {
+          const probe = new Run().down(layout, carried, "todo", start).at("todo", start - SLOP);
+          const reached = probe.sweep("todo", start - SLOP, -20).find((move) => indexOf(move.before) === k)!;
+          const zag = new Run().down(layout, carried, "todo", start).at("todo", start - SLOP);
+          zag.sweep("todo", start - SLOP, reached.y);
+          const turned = zag.sweep("todo", reached.y, end);
+          assert.equal(indexOf(turned[0]!.before), k + 1, `${name}: up to ${k}, then down`);
+        }
+      }
+    }
+  });
+
   /** Cards of very different heights, the carried one short or tall. */
   const mixed = (): Measured[] => [lane("todo", [["s1", 30], ["tall", 160], ["s2", 30], ["mid", 80], ["s3", 30], ["big", 120]])];
 
@@ -183,7 +239,11 @@ describe("drag model: one rule, no flip-flopping", () => {
     const todo = restLanes([lane("todo", [["a", 40], ["b", 100], ["c", 40]])], new Set()).todo!;
     // Slot (40 high) at 1: a 0-40, slot 48-88, b 96-196, c 204-244.
     assert.equal(stepSlot(todo, 1, 40, 90, 96), 2);
-    assert.equal(stepSlot(todo, 1, 40, 96, 150), 1, "inside b already: nothing new entered");
+    assert.equal(stepSlot(todo, 1, 40, 96, 150), 2, "moving down inside b, the card below the slot: entered");
+    assert.equal(stepSlot(todo, 1, 40, 150, 140), 1, "moving up inside b: away from it, nothing entered");
+    // Slot at 2 (a 0-40, b 48-148, slot 156-196, c 204-244): turning up inside b, the card above the slot, enters it.
+    assert.equal(stepSlot(todo, 2, 40, 130, 129), 1);
+    assert.equal(stepSlot(todo, 2, 40, 129, 130), 2, "moving down inside b, now above the slot: away from it");
     assert.equal(stepSlot(todo, 1, 40, null, 150, undefined, true), 1, "the drag's first move enters nothing");
     assert.equal(stepSlot(todo, 1, 40, null, 150), 2, "coming back into the lane inside b enters b");
     // Within a band: the slot stops at its edges.

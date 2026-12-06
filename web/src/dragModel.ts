@@ -5,11 +5,13 @@
 // would be without a slot (`restLanes`). Where the slot is and which card the pointer is in are worked out from that, never from
 // the cards as drawn, which glide while the slot moves.
 //
-// The one rule, up and down: a card the pointer enters moves past the slot, and the slot takes its place. Entering is crossing
-// the card's edge on the side the pointer comes from (its top going down, its bottom going up), both in the layout with the slot
-// where it is; a fast move that crosses several cards moves the slot past the last one. Above the lane's first card the slot goes
-// first, below its last one last. In To do and Backlog the slot stays within the carried card's band of the planned order
-// (`CardView.band`): a vote, and so a drop, cannot place it anywhere else.
+// The one rule, up and down: a card the pointer enters moves past the slot, and the slot takes its place. Entered means the pointer
+// is in the card's box, or past it, in the layout with the slot where it is, while it moves towards it (down for the card below the
+// slot, up for the one above); a fast move past several cards moves the slot past each. A card taller than the carried one is still
+// under the pointer after it moved, so turning back inside it enters it again: a turn counts once the pointer has gone TURN pixels
+// the other way (as far as it must go back over the gap with cards of one height), so a shaking hand does not flip it. Above the
+// lane's first card the slot goes first, below its last one last. In To do and Backlog the slot stays within the carried card's
+// band (`CardView.band`): a vote, and so a drop, cannot place it anywhere else.
 
 import type { Verdict } from "./drag.ts";
 
@@ -18,6 +20,8 @@ export const SLOP = 5;
 /** A finger that moves this far before it has held still `HOLD_MS` scrolls the page instead. */
 export const TOUCH_SLOP = 8;
 export const HOLD_MS = 350;
+/** Pixels the pointer goes back before the drag counts a turn (the gap between cards). */
+export const TURN = 8;
 /** How long a card dropped before the server answered waits before it goes back, as refused. */
 export const WAIT_MS = 8000;
 
@@ -98,11 +102,17 @@ interface Point {
   y: number;
 }
 
+/** The pointer in the lane it is over: where the slot last followed it, and which way it was going then (0: not yet). */
+export interface Track {
+  y: number;
+  dir: -1 | 0 | 1;
+}
+
 export type DragState =
   | { phase: "idle" }
   | { phase: "pressed"; carry: Carry; start: Point; touch: boolean; verdicts: Verdicts | null }
   /** `moved`: the pointer has moved in a lane since the pick-up (the first move only records where it is). */
-  | { phase: "dragging"; carry: Carry; target: Target; over: Over | null; prevY: number | null; moved: boolean; verdicts: Verdicts | null }
+  | { phase: "dragging"; carry: Carry; target: Target; over: Over | null; track: Track | null; moved: boolean; verdicts: Verdicts | null }
   /** Dropped before the server answered: the card waits where it was let go (at `y` in `lane`) until `verdicts` arrive. */
   | { phase: "waiting"; carry: Carry; lane: string; y: number; place?: Place };
 
@@ -190,20 +200,18 @@ export function stepSlot(lane: LaneModel, index: number, height: number, prevY: 
   const bottom = Math.max(topWith(lane, n - 1, index, height) + cards[n - 1]!.height, slotTop(lane, index) + height);
   if (y >= bottom) return clamp(n, range);
   if (still) return index;
-  const top = (j: number) => topWith(lane, j, index, height);
-  const end = (j: number) => top(j) + cards[j]!.height;
-  let entered: number | undefined;
   if (prevY === null) {
-    for (let j = 0; j < n; j++) if (y >= top(j) && y < end(j)) entered = j;
-  } else if (y > prevY) {
-    // Down: the last card whose top edge the pointer crossed.
-    for (let j = 0; j < n; j++) if (prevY < top(j) && top(j) <= y) entered = j;
-  } else if (y < prevY) {
-    // Up: the first card whose bottom edge the pointer crossed.
-    for (let j = n - 1; j >= 0; j--) if (y < end(j) && end(j) <= prevY) entered = j;
+    const top = (j: number) => topWith(lane, j, index, height);
+    let entered: number | undefined;
+    for (let j = 0; j < n; j++) if (y >= top(j) && y < top(j) + cards[j]!.height) entered = j;
+    return entered === undefined ? index : clamp(entered < index ? entered : entered + 1, range);
   }
-  if (entered === undefined) return index;
-  return clamp(entered < index ? entered : entered + 1, range);
+  let next = index;
+  // Down: past each card below the slot whose top the pointer is at or below (with the slot above it).
+  if (y > prevY) while (next < n && y >= topWith(lane, next, next, height)) next++;
+  // Up: past each card above the slot whose bottom the pointer is above (with the slot below it).
+  if (y < prevY) while (next > 0 && y < topWith(lane, next - 1, next, height) + cards[next - 1]!.height) next--;
+  return next === index ? index : clamp(next, range);
 }
 
 /** The place for the server and the board of a slot at `index`. */
@@ -223,24 +231,29 @@ type Dragging = Extract<DragState, { phase: "dragging" }>;
  * has not said yet: home.
  */
 function aim(state: Dragging, over: Over | null, inLanes = true): Dragging {
-  if (!over) return { ...state, over: null, prevY: null, ...(inLanes ? {} : { target: homeTarget(state.carry) }) };
+  if (!over) return { ...state, over: null, track: null, ...(inLanes ? {} : { target: homeTarget(state.carry) }) };
   const { carry } = state;
   const lane = carry.lanes[over.lane];
   const verdict = verdictFor(carry, state.verdicts, over.lane);
-  if (!lane || !verdict?.ok) return { ...state, over, prevY: null, target: homeTarget(carry) };
-  if (!placed(lane)) return { ...state, over, prevY: null, moved: true, target: over.lane === carry.from ? homeTarget(carry) : { kind: "lane", lane: over.lane } };
+  const fresh = { y: over.y, dir: 0 as const };
+  if (!lane || !verdict?.ok) return { ...state, over, track: null, target: homeTarget(carry) };
+  if (!placed(lane)) return { ...state, over, track: null, moved: true, target: over.lane === carry.from ? homeTarget(carry) : { kind: "lane", lane: over.lane } };
   const band = bandOf(verdict);
   // Alone in its band in its own lane: there is nowhere else to put it, so the slot stays home.
-  if (over.lane === carry.from && band !== undefined && !lane.cards.some((card) => card.band === band)) return { ...state, over, prevY: over.y, moved: true, target: homeTarget(carry) };
+  if (over.lane === carry.from && band !== undefined && !lane.cards.some((card) => card.band === band)) return { ...state, over, track: fresh, moved: true, target: homeTarget(carry) };
   const here = state.target.kind === "slot" && state.target.slot.lane === over.lane;
+  const track = state.over?.lane === over.lane ? state.track : null;
+  const dir = Math.sign(over.y - (track?.y ?? over.y)) as -1 | 0 | 1;
+  // Turning back: nothing until the pointer has gone TURN pixels the other way.
+  if (here && track && state.moved && dir !== 0 && track.dir !== 0 && dir !== track.dir && Math.abs(over.y - track.y) < TURN) return { ...state, over };
   const index = here
-    ? stepSlot(lane, indexOf(lane, (state.target as { slot: Slot }).slot.before), carry.height, state.over?.lane === over.lane ? state.prevY : null, over.y, band, !state.moved)
+    ? stepSlot(lane, indexOf(lane, (state.target as { slot: Slot }).slot.before), carry.height, track?.y ?? null, over.y, band, !state.moved)
     : entryIndex(lane, over.y, band);
-  return { ...state, over, prevY: over.y, moved: true, target: { kind: "slot", slot: { lane: over.lane, before: lane.cards[index]?.key ?? null } } };
+  return { ...state, over, track: { y: over.y, dir: dir || (track?.dir ?? 0) }, moved: true, target: { kind: "slot", slot: { lane: over.lane, before: lane.cards[index]?.key ?? null } } };
 }
 
 function begin(state: Extract<DragState, { phase: "pressed" }>): Dragging {
-  return { phase: "dragging", carry: state.carry, target: homeTarget(state.carry), over: null, prevY: null, moved: false, verdicts: state.verdicts };
+  return { phase: "dragging", carry: state.carry, target: homeTarget(state.carry), over: null, track: null, moved: false, verdicts: state.verdicts };
 }
 
 /** The drop at the pointer's last place. */

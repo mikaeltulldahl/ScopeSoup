@@ -42,7 +42,9 @@ test("the drop view says what the page's State menu says, with the label and sta
   const page = (await (await fetch(`${base}/api/item?ref=${key}`)).json()) as ItemPage;
   assert.equal(drop.item.stamp, page.item.stamp);
   assert.equal(drop.item.label, page.item.label);
-  assert.deepEqual([typeof drop.bands.todo, typeof drop.bands.backlog], ["number", "number"], "the band it would be in after a move (#372)");
+  // The band it would be in after a move (#372), as the pick leaves it: its job under way is dropped, so it is ready again and, with
+  // no triage of its own on the log, below To do's divider (32 + not triaged 4 + not In progress 2 + not a blocker 1); in Backlog, held.
+  assert.deepEqual([drop.lane, drop.bands], ["in-progress", { todo: 39, backlog: 15 }]);
   assert.deepEqual([drop.lane, drop.canEdit, drop.moves, drop.hold], [page.lane, page.canEdit, page.moves, page.hold]);
   // Every lane's verdict from the small view is the one from the whole page.
   const theme = THEMES.default.words;

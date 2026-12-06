@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CardView, LaneView } from "./core/views.ts";
-import { dropVerdict, inFlight, keyMove, groupToast, keyMoves, laneState, placeText, stuckNote, rangeKeys, selectedInOrder, withShown } from "../web/src/drag.ts";
+import { bandMates, dropVerdict, inFlight, keyMove, groupToast, keyMoves, laneState, placeText, stuckNote, rangeKeys, selectedInOrder, withShown } from "../web/src/drag.ts";
 import type { MenuPage } from "../web/src/stateMenu.ts";
 import { cardText } from "../web/src/cardText.ts";
 import { currentState, stateOptions } from "../web/src/stateMenu.ts";
@@ -77,6 +77,21 @@ test("drag: a move that waits shows on the board already, and nothing else moves
   // A lane the board does not draw this way (the merge queue's): nothing changes until it is sent.
   assert.deepEqual(withShown(lanes, [{ key: "a", lane: "merge-queue" }]), lanes);
   assert.equal(lanes[0]!.cards.length, 2, "the board it was given stays as it was");
+});
+
+test("drag: a card shown in another lane during the Undo wait has its band there, so Alt+arrow and a new drag order it (#372)", () => {
+  const lanes = [lane("in-progress", [card("w", "in-progress")]), lane("todo", [banded("a", 3, 1), banded("b", 3, 2), banded("c", 39, 3)])];
+  const moved = withShown(lanes, [{ key: "w", lane: "todo", before: "b", band: 3 }]);
+  assert.deepEqual(moved[1]!.cards.map((one) => [one.key, one.band]), [["a", 3], ["w", 3], ["b", 3], ["c", 39]]);
+  assert.deepEqual(keyMove(moved, "w", "up"), { lane: "todo", before: "a" });
+});
+
+test("drag: of several cards dropped together in an ordered lane, only those of the grabbed card's band go, as Alt+arrow does", () => {
+  const bands: Record<string, number | undefined> = { a: 3, b: 39, c: 3 };
+  assert.deepEqual(bandMates(["a", "b", "c"], "c", (key) => bands[key]), ["a", "c"]);
+  assert.deepEqual(bandMates(["a", "b", "c"], "b", (key) => bands[key]), ["b"]);
+  assert.deepEqual(bandMates(["a", "b"], undefined, (key) => bands[key]), ["a", "b"], "the grabbed card's band unknown: all go");
+  assert.deepEqual(bandMates(["b"], "b", () => undefined), ["b"]);
 });
 
 test("drag: a card shown in its new lane drops the old lane's reason at once; a hold goes along (#313)", () => {

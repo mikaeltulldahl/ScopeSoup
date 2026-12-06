@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { work } from "../core/testing.ts";
+import { T0, work } from "../core/testing.ts";
 import { compareItems } from "../orchestrator/candidates.ts";
 import type { Jobs, JobStep } from "../orchestrator/jobs.ts";
 import { atStep } from "../orchestrator/jobs.ts";
@@ -12,8 +12,11 @@ import type { WorkItem } from "../model/types.ts";
 import { openStore } from "../store/store.ts";
 import { setVote } from "../store/votes.ts";
 import type { BoardView } from "../core/views.ts";
+import { random } from "../sim/random.ts";
 import { voteToPlace } from "./place.ts";
 import { createServer } from "./server.ts";
+import { demoItemsHost } from "./demo.ts";
+import { itemStamp } from "../core/item-page.ts";
 
 
 const asJob = (step: JobStep, fields: object) => ({ ...fields, at: atStep(step) });
@@ -80,6 +83,33 @@ test("place: among Items with one score (votes made them equal), a drop lands ex
   everyPlace([work(1, { vote: -0.75 }), work(2, { vote: -0.5 }), work(3, { vote: -0.25 }), work(4)], {});
 });
 
+test("place: random drops among Items with scores one cent apart or equal land exactly at the slot (seeded)", () => {
+  const rounds = process.env.SCOPESOUP_LONG ? 10_000 : 1_000;
+  for (const size of [8, 30]) {
+    const rng = random(372 + size);
+    for (let round = 0; round < rounds; round++) {
+      // Age gives 0.25 a place (the oldest most); each vote brings the Item to a score a few cents from 3.17 (sums that are not exact
+      // in binary), some with a priority on top.
+      const items = Array.from({ length: size }, (_, index) => work(index + 1, { vote: Math.round(317 + rng.int(6) - (size - 1 - index) * 25) / 100, ...(rng.chance(0.3) ? { priority: rng.pick(["major", "minor", "critical"] as const)! } : {}) }));
+      const start = ids(items, {});
+      const id = start[rng.int(size)]!;
+      const others = start.filter((each) => each !== id);
+      const at = rng.int(others.length + 1);
+      const before = others[at] === undefined ? null : Number(others[at]);
+      const said = `size ${size}, round ${round}: ${id} above ${before}`;
+      assert.deepEqual(drop(items, {}, Number(id), before).order, [...others.slice(0, at), id, ...others.slice(at)], said);
+      // The nudges are written one by one, farthest first: after each, the others are still in their order.
+      const move = voteToPlace(sorted(items, {}), items.find((each) => each.ref.id === id)!, before === null ? null : refKey(work(before).ref), { all: items, jobs: {}, bugLabels: ["bug"] });
+      assert.ok(move.ok);
+      let written = items;
+      for (const nudge of move.nudges ?? []) {
+        written = written.map((each) => (refKey(each.ref) === nudge.key ? { ...each, vote: nudge.vote } : each));
+        assert.deepEqual(ids(written, {}).filter((each) => each !== id), others, `${said}, after nudging ${nudge.key}`);
+      }
+    }
+  }
+});
+
 test("place: a drop past the edge of the Item's group lands at that edge, and says so", () => {
   const items = [work(1, TRIAGED), work(2, TRIAGED), work(3), work(4)];
   const jobs = triaged([1, 2]);
@@ -142,6 +172,30 @@ test("place on the server: a drop between two Items with one score lands there, 
     const response = await fetch(`${base}/api/item/place`, { method: "POST", headers, body: JSON.stringify({ ref: "github:work:3", before: "github:work:2", lane: "todo" }) });
     assert.equal(response.status, 200, await response.clone().text());
     assert.deepEqual(await order(), ["github:work:1", "github:work:3", "github:work:2"]);
+  } finally {
+    await server.stop();
+    store.close();
+  }
+});
+
+test("place on a host that keeps the vote in the Item (meta branch): a nudged neighbour gets no log line, so its stamp stays (#372)", async () => {
+  const store = openStore(":memory:");
+  // Votes that give 1, 2 and 3 one score; age orders them 1, 2, 3.
+  for (const [id, vote] of [[1, -0.5], [2, -0.25], [3, 0]] as const) store.put(work(id, { log: [], ...(vote ? { vote } : {}) }), "sync", T0);
+  const host = demoItemsHost(store);
+  const server = createServer({ store, port: 0, items: host });
+  const base = (await server.start()).url;
+  try {
+    const stamp = (id: number) => itemStamp(store.get<WorkItem>(work(id).ref)!);
+    const was = [stamp(1), stamp(2)];
+    const headers = { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" };
+    const response = await fetch(`${base}/api/item/place`, { method: "POST", headers, body: JSON.stringify({ ref: refKey(work(3).ref), before: refKey(work(2).ref), lane: "todo" }) });
+    assert.equal(response.status, 200, await response.clone().text());
+    const order = ((await (await fetch(`${base}/api/board`, { headers })).json()) as BoardView).lanes.find((lane) => lane.lane === "todo")!.cards.map((card) => card.key);
+    assert.deepEqual(order, [1, 3, 2].map((id) => refKey(work(id).ref)));
+    assert.notEqual(store.get<WorkItem>(work(1).ref)!.vote ?? 0, -0.5, "1 was nudged");
+    assert.deepEqual([stamp(1), stamp(2)], was);
+    assert.deepEqual(store.get<WorkItem>(work(3).ref)!.log?.map((line) => line.kind), ["edited"], "the dropped card has its line");
   } finally {
     await server.stop();
     store.close();
