@@ -23,6 +23,7 @@ export function draftQuestion(item: WorkItem): OpenQuestion | undefined {
       { label: DRAFT_OPTIONS.deny, description: "It is closed as abandoned." },
     ],
     recommendation: DRAFT_OPTIONS.approve,
+    fixed: true,
   };
 }
 

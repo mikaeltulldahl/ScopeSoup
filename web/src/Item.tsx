@@ -428,6 +428,8 @@ interface PanelQuestion {
   options: DecisionOption[];
   recommendation?: string;
   multiSelect?: boolean;
+  /** Only the options answer it: no "Other". */
+  fixed?: boolean;
   asked?: string;
   answered?: string;
   entry: { to?: string; question?: number };
@@ -435,7 +437,7 @@ interface PanelQuestion {
 
 /**
  * One question as Claude Code's question dialog shows it: each option a button (label, with what it means in lighter text
- * under it), the recommended one first and marked so, and "Other" last with a box for a person's own words. A multi-select
+ * under it), the recommended one first and marked so, and "Other" last with a box for a person's own words (not on a fixed question). A multi-select
  * question takes several. Without canAnswer the options are only shown. Text only: nothing in it is set as HTML. The counter
  * and the arrows to the other questions are the Stepper's around it.
  */
@@ -484,7 +486,7 @@ function QuestionCard({ question, held, canAnswer, busy, onChange, onDone }: { q
               </Fragment>
             );
           })}
-          {canAnswer && (
+          {canAnswer && !question.fixed && (
             <div class={otherOn ? "choice choice-picked" : "choice"}>
               <button type="button" class="choice-mark" role={multi ? "checkbox" : "radio"} aria-checked={otherOn} aria-label="Other" disabled={busy} onClick={() => onChange(otherOn ? dropOther(held) : pickOther(held, held?.other ?? "", multi))}>
                 {multi ? (otherOn ? "☑" : "☐") : otherOn ? "●" : "○"}
@@ -660,7 +662,7 @@ function panelQuestions(page: ItemPage, now: number): PanelQuestion[] {
     out.push({
       id: `q:${question.id ?? question.at}`, question: question.question, options: question.options,
       ...(question.recommendation ? { recommendation: question.recommendation } : {}), ...(question.context ? { context: question.context } : {}),
-      ...(question.multiSelect ? { multiSelect: true } : {}),
+      ...(question.multiSelect ? { multiSelect: true } : {}), ...(question.fixed ? { fixed: true } : {}),
       asked: `Asked by ${question.by.who}${question.by.agent ? " (agent)" : ""}${question.by.machine ? ` on ${question.by.machine}` : ""} ${ago(question.at, now)}.`,
       entry: { to: question.at },
     });

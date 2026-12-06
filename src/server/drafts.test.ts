@@ -79,7 +79,7 @@ describe("draft Items on a meta branch project", { concurrency: 1 }, () => {
       }
       const page = (await s.call(`/api/item?ref=${encodeURIComponent(key!)}`, "mira")).body as unknown as ItemPage;
       assert.deepEqual([page.item.draft?.role, page.item.draft && "key" in page.item.draft.from ? page.item.draft.from.key : undefined], ["reviewer", refKey(source)]);
-      assert.deepEqual(page.questions.map((question) => [question.options.map((option) => (typeof option === "string" ? option : option.label)), question.recommendation]), [[["Approve", "Deny"], "Approve"]]);
+      assert.deepEqual(page.questions.map((question) => [question.options.map((option) => (typeof option === "string" ? option : option.label)), question.recommendation, question.fixed]), [[["Approve", "Deny"], "Approve", true]], "only the options answer it: no Other");
       assert.equal((await s.decide(key, undefined, "approve")).status, 400);
       // An answer that is neither option, or to another question, is refused, and the question stays open.
       const other = await s.call("/api/answers", "mira", { ref: key, answers: [{ answer: "Maybe later", to: page.questions[0]!.at }] });
