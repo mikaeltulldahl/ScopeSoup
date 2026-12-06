@@ -698,6 +698,10 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const fromB = [item("A-1", NOTHING), item("A-2", NOTHING, { item: workItem("A-2", { links: [{ type: "related", item: ref("A-1") }] }) })];
     assert.equal(fires("K3", obs({ items: fromB, requests: asked({ add: { type: "related", item: "A-2" } }) })), null);
     assert.match(fires("K3", obs({ items: holding([]), requests: asked({ add: { type: "blocks", item: "A-2" } }) })) ?? "", /"A-2 blockedBy A-1" was answered as added/);
+    // Two requests at once, the second adding back what the first removed: the host has it, as the second answered.
+    const back = [item("A-1", NOTHING), item("A-2", NOTHING, { item: workItem("A-2", { blockedBy: [ref("A-1")] }) })];
+    const both = [...asked({ remove: { type: "blocks", item: "A-2" } }), { step: 1, path: "/api/item/link", status: 200, body: { ref: key("A-2"), add: { type: "blockedBy", item: "A-1" } }, response: {}, item: "A-2" }] as never;
+    assert.equal(fires("K3", obs({ items: back, requests: both })), null);
   });
   it("K4", "a link a person accepted in a triage's rewrite is not on the host, and no event says why, or the Item goes on without it (#368)", () => {
     const ref = (id: string) => ({ host: "metaBranch", kind: "work" as const, id });

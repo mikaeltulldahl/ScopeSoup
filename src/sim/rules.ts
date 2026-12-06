@@ -1485,13 +1485,21 @@ export const RULES: Rule[] = [
     id: "K3",
     why: "A link change a person's page answered with OK is on the host: what it added is there (an edit that removes and adds the same link keeps it), and what it only removed is gone (#368).",
     check(o) {
-      return first(o.requests.filter((r) => r.path === "/api/item/link" && r.status === 200), (r) => {
-        const id = r.item ?? String(r.body.ref ?? "").split(":").pop()!;
+      const answered = o.requests.filter((r) => r.path === "/api/item/link" && r.status === 200);
+      const idOf = (r: (typeof answered)[number]): string => r.item ?? String(r.body.ref ?? "").split(":").pop()!;
+      const same = (a: { from: string; type: string; to: string } | null, b: { from: string; type: string; to: string } | null): boolean => !!a && !!b && a.from === b.from && a.type === b.type && a.to === b.to;
+      // Requests of one step may run at the same time (#377): one that undoes another's change in the same step is not checked against it.
+      const undone = (r: (typeof answered)[number], link: { from: string; type: string; to: string }, side: "add" | "remove"): boolean =>
+        answered.some((other) => other !== r && same(keptLink(idOf(other), other.body[side === "add" ? "remove" : "add"]), link));
+      return first(answered, (r) => {
+        const id = idOf(r);
         const added = keptLink(id, r.body.add);
         const removed = keptLink(id, r.body.remove);
+        if (added && undone(r, added, "add")) return null;
+        if (removed && undone(r, removed, "remove")) return null;
         if (added && !onHost(o, added)) return `${id}'s link "${added.from} ${added.type} ${added.to}" was answered as added, but the host does not have it`;
-        const same = added && removed && added.from === removed.from && added.type === removed.type && added.to === removed.to;
-        if (removed && !same && onHost(o, removed)) return `${id}'s link "${removed.from} ${removed.type} ${removed.to}" was answered as removed, but the host still has it`;
+        const keeps = same(added, removed);
+        if (removed && !keeps && onHost(o, removed)) return `${id}'s link "${removed.from} ${removed.type} ${removed.to}" was answered as removed, but the host still has it`;
         return null;
       });
     },
