@@ -129,6 +129,7 @@ export function releaseScripts(): Record<string, string> {
     "config:register": `node ${NODE_FLAGS} src/config/register.ts`,
     "settings:init": `node ${NODE_FLAGS} src/config/settingsInit.ts`,
     "config:setup": `node ${NODE_FLAGS} src/config/setupScript.ts`,
+    "repo:new": `node ${NODE_FLAGS} src/config/newRepo.ts`,
     "config:host": `node ${NODE_FLAGS} src/hostPart.ts`,
     "meta:accept": `node ${NODE_FLAGS} src/hosts/metaBranch/accept.ts`,
     // The board over made-up data, with nothing of a real project (src/server/demo.ts).

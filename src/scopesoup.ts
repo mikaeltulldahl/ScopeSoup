@@ -18,6 +18,7 @@ export const COMMANDS: Readonly<Record<string, string>> = {
   "config:check": "src/config/check.ts",
   "config:register": "src/config/register.ts",
   "config:setup": "src/config/setupScript.ts",
+  "repo:new": "src/config/newRepo.ts",
   "settings:init": "src/config/settingsInit.ts",
   offboard: "src/offboard/cli.ts",
   "meta:accept": "src/hosts/metaBranch/accept.ts",
