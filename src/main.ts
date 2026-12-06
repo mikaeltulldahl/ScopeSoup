@@ -62,7 +62,9 @@ import { createResources, unitRef } from "./orchestrator/resources.ts";
 import type { Resources } from "./orchestrator/resources.ts";
 import type { MergeQueue } from "./orchestrator/mergeQueue.ts";
 import { createMetaBranchHost, type MetaBranchHost } from "./hosts/metaBranch/index.ts";
-import type { MetaPart } from "./config/edit.ts";
+import { metaPartOf, type MetaPart } from "./config/edit.ts";
+import { draftsOnly, type DraftsHost } from "./orchestrator/drafts.ts";
+import type { DraftsPort, MoveTarget } from "./server/drafts.ts";
 import { describeMigration, migrateMetaFormat } from "./hosts/metaBranch/migrate.ts";
 import { createHostActions, loggedLinkTypes, SCOPESOUP } from "./orchestrator/hostActions.ts";
 import { createLoop } from "./orchestrator/loop.ts";
@@ -70,7 +72,7 @@ import type { Loop } from "./orchestrator/loop.ts";
 import { createKeepAwake, shouldStayAwake } from "./orchestrator/keepAwake.ts";
 import type { KeepAwake } from "./orchestrator/keepAwake.ts";
 import { readOnlyActions } from "./orchestrator/ports.ts";
-import { aiLabelOf } from "./config/types.ts";
+import { aiLabelOf, type ProjectConfig } from "./config/types.ts";
 import type { KeptLinkType, LabelChange, Ref, WorkItem } from "./model/types.ts";
 import { itemDiff } from "./orchestrator/diff.ts";
 import { openInDiffTool } from "./orchestrator/diffTool.ts";
@@ -226,9 +228,24 @@ async function main(): Promise<void> {
   // A closed Item's images go `media.keepDaysAfterClose` days after it closed; looked at every hour.
   const mediaTimer = setInterval(() => void media.expire(store.list<WorkItem>("work")).catch(() => undefined), 60 * 60_000);
   mediaTimer.unref();
+  // Agents' drafts are Items on the meta branch (decision 173). A GitHub or Jira project keeps them on a meta branch beside its host:
+  // written as this machine's meta part says (its author and prefix, else Scope Soup and a prefix from the machine's name), shared as
+  // the shared settings are (singleplayer: on this machine's meta ref only), and read into the store with only its drafts.
+  const draftsMeta = first?.config && !setup && !hostSet.meta && (hostSet.github || hostSet.jira) ? draftsMetaHost(first.config, configFile, multiplayer) : undefined;
+  const metaItems = configured.find((host): host is MetaBranchHost => "writer" in host && (host as MetaBranchHost).writer !== null && !!host.write?.createWork && !!host.write.editWork && !!host.write.appendLog);
+  const draftsAt: MetaBranchHost | undefined = draftsMeta ?? metaItems;
+  const drafts: DraftsHost | undefined = draftsAt?.write ? { host: draftsAt.info.id, write: draftsAt.write, read: (ref) => draftsAt.work.getWork(ref) } : undefined;
+  // A draft as the meta branch has it now, for a person's decision: other machines' writes fetched first (a fetch that fails reads
+  // what is here).
+  const draftNow = async (ref: Ref): Promise<WorkItem | null> => {
+    await draftsAt?.writer?.share().catch(() => undefined);
+    return (await draftsAt?.work.getWork(ref)) ?? null;
+  };
   const sync = createSync({
     store,
-    hosts: configured,
+    hosts: draftsMeta ? [...configured, draftsOnly(draftsMeta)] : configured,
+    // The drafts beside GitHub or Jira: an Item there the store still has that is no draft any more leaves at start, not at the next full pass.
+    ...(draftsMeta ? { fullFirst: [draftsMeta.info.id] } : {}),
     intervalMs: Number(env.SCOPESOUP_POLL_SECONDS ?? 20) * 1000,
     pipelines: (env.SCOPESOUP_PIPELINES ?? "").split(",").map((name) => name.trim()).filter(Boolean),
   });
@@ -257,6 +274,8 @@ async function main(): Promise<void> {
   let queue: QueueDriver | undefined;
   // Set below: why nothing is written to the project's host, for the board's status line; absent while writes are on.
   let readOnly: string | undefined;
+  // Set below: where an approved draft goes on a GitHub or Jira project (its writable host), and how its link is written there.
+  let draftsMoveTo: DraftsPort["moveTo"];
   if (config && first?.config && !setup) {
     for (const notice of first.notices ?? []) console.log(`Notice: ${notice}`);
     for (const advice of recommendations(first.config)) console.log(`Advice: ${advice}`);
@@ -292,6 +311,11 @@ async function main(): Promise<void> {
       hostEdit = { host: writable.info.id, edit: actions.editItem, ...(writable.write?.keepsLinks ? { links: writable.write.keepsLinks } : {}), ...(logged.length > 0 ? { logsLinks: logged } : {}), ...(actions.writeScope ? { scope: actions.writeScope } : {}) };
     }
     if (writable && actions.changeLabels) labels = { host: writable.info.id, change: actions.changeLabels };
+    const editLinks = actions.editItem;
+    if (draftsMeta && writable && writable.info.id !== draftsMeta.info.id) {
+      const labelMade = existsSync(configFile) ? (repo: string, name: string) => void recordInManifest(configFile, [{ kind: "label", repo, name }], "scopesoup") : undefined;
+      draftsMoveTo = { kind: hostSet.github ? "github" : "jira", open: () => draftMoveTarget(hostSet, env, labelMade), ...(editLinks ? { link: (item: Ref, source: Ref) => editLinks(item, { links: { related: { add: [source], remove: [] } } }) } : {}) };
+    }
     const settleAssumptions = actions.settleAssumptions;
     if (writable && settleAssumptions) {
       assumptions = [{
@@ -319,7 +343,7 @@ async function main(): Promise<void> {
     const ciRefused = githubCiRefusal(first.config, hostSet.github?.repo) ?? undefined;
     if (ciRefused) console.log(`Merging waits for no CI: ${ciRefused}.`);
     loop = createLoop({
-      store, runner, config, actions, now: iso, resources: units, ...(mergeQueue ? { mergeQueue } : {}),
+      store, runner, config, actions, now: iso, ...(drafts ? { drafts } : {}), resources: units, ...(mergeQueue ? { mergeQueue } : {}),
       // Merging through the merge queue (level 4): its own clone, the check command, Start/Pause merge queue.
       // With mergeQueue.ci "github" the project's CI on the writable GitHub host (remote checked above) checks each batch.
       queue: queue = createQueueDriver({ store, config: current, git: realGit, runCheck: createCheckRunner(realProcesses), runSetup: createSetupRunner(realProcesses, process.env, () => config.load().config ?? undefined), now: iso, paused: () => !mergeQueueOn(store) || (config.load().config?.level ?? 4) < 4, stopped: () => mergeQueueStopped(store), resources: units, ...(writable?.queueCi && !ciRefused ? { ci: writable.queueCi } : {}), ...(ciRefused ? { ciRefused } : {}) }),
@@ -441,6 +465,9 @@ async function main(): Promise<void> {
     ...(itemHost?.info.machine ? { machine: itemHost.info.machine } : {}),
     ...(first?.config ? { requests: pickRequests(shared, configFile, first.config.machineName) } : {}),
     ...(jiraHost ? { jiraItems: jiraBoard(jiraHost, { now: () => new Date() }) } : {}),
+    ...(draftsAt?.write
+      ? { drafts: { host: draftsAt.info.id, write: draftsAt.write, read: draftNow, ...(draftsAt.info.machine ? { machine: draftsAt.info.machine } : {}), ...(draftsMoveTo ? { moveTo: draftsMoveTo } : draftsMeta ? { approveOff: `Approve moves a draft to ${hostSet.github ? "GitHub" : "Jira"}, and ${readOnly ?? "writes there are off"}: deny it, or file it there by hand.` } : {}) } }
+      : {}),
     ...(description ? { description } : {}),
     ...(hostEdit ? { hostEdit } : {}),
     ...(questions ? { questions } : {}),
@@ -599,7 +626,7 @@ async function main(): Promise<void> {
     clearInterval(sharedTimer);
     clearInterval(mediaTimer);
     await shared.stop();
-    await Promise.all(configured.map((host) => host.stop?.()));
+    await Promise.all([...configured, ...(draftsMeta ? [draftsMeta] : [])].map((host) => host.stop?.()));
     await loop?.stop();
     runner?.stopAll("Scope Soup is stopping.");
     await keepAwake?.stop();
@@ -617,6 +644,38 @@ async function main(): Promise<void> {
   process.on("SIGTERM", () => void stopper.stop("SIGTERM"));
   // Run by the app (src/app/supervisor.ts): a line "quit" on the input, or the input closing (the app is gone), stops it as Ctrl-C does.
   if (env.SCOPESOUP_APP_CHILD === "1") quitOnInput(process.stdin, stopper, (code) => process.exit(code), exitCodeFor);
+}
+
+/**
+ * The meta branch a GitHub or Jira project keeps its drafts on (decision 173), in the project's clone, with writes on: as this
+ * machine's `meta` part names its author and id prefix, else as Scope Soup with a prefix made from the machine's name.
+ */
+function draftsMetaHost(config: ProjectConfig, configFile: string, multiplayer: () => boolean): MetaBranchHost {
+  const part = metaPartOf(configFile);
+  const prefix = part.prefix || `D${config.machineName.replace(/[^A-Za-z0-9]/g, "")}`.slice(0, 16);
+  return createMetaBranchHost({
+    repoDir: config.repoPath, allowWrites: true, machine: config.machineName, remote: config.remote, shares: multiplayer, idPrefix: prefix,
+    person: part.authorName && part.authorEmail ? { name: part.authorName, email: part.authorEmail } : { name: "Scope Soup", email: "scopesoup@localhost.invalid" },
+  });
+}
+
+/**
+ * The project's GitHub or Jira host as one Approve of a draft moves it there (decision 173): new instances, as a Connect makes them, so
+ * the move's full listing leaves the sync's host (its cursor and caches) alone. On Jira with a filter an earlier Approve's issue is
+ * looked for without it, and a new issue outside it stops the move before the draft is closed.
+ */
+function draftMoveTarget(hostSet: HostSettings, env: Record<string, string | undefined>, onLabel?: (repo: string, name: string) => void): MoveTarget {
+  const outside = new Map<string, string>();
+  const base: HostSettings = { from: hostSet.from, ...(hostSet.machine ? { machine: hostSet.machine } : {}) };
+  const jira = hostSet.jira ? (hostSet.jiraLive?.() ?? hostSet.jira) : undefined;
+  const to = createHosts({ ...base, ...(hostSet.github ? { github: hostSet.github } : {}), ...(jira ? { jira } : {}) }, env, () => undefined, onLabel, (key, reason) => outside.set(key, reason))[0]!;
+  const unfiltered = jira?.filter ? (({ filter: _filter, ...rest }) => rest)(jira) : undefined;
+  const find = unfiltered ? createHosts({ ...base, jira: unfiltered }, env, () => undefined)[0]!.work : undefined;
+  return {
+    to,
+    ...(find ? { find } : {}),
+    outside: async (made) => outside.get(made.id) ?? (find && (await to.work!.getWork(made)) === null ? `falls outside host.filter (${String(jira!.filter)}): Scope Soup would not read, show or touch it.` : undefined),
+  };
 }
 
 /**

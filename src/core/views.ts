@@ -1,6 +1,6 @@
 // The shapes the server sends to the board. Types only: `web/` imports them with `import type`.
 
-import type { Actor, Assumption, BatchMemberState, DecisionOption, BatchStatus, ConflictVersions, HistoryLine, LinkType, LogWriter, OpenQuestion, OriginalFate, Priority, ProposedPart, Ref, ParkedRewrite, ParkedKind, ParkedQuestion, RunStatus, SessionRole, SessionStatus, TurnActor, UsageWindowKind, VerdictValue, WorkState } from "../model/types.ts";
+import type { Actor, Assumption, BatchMemberState, DecisionOption, BatchStatus, DraftRole, ConflictVersions, HistoryLine, LinkType, LogWriter, OpenQuestion, OriginalFate, Priority, ProposedPart, Ref, ParkedRewrite, ParkedKind, ParkedQuestion, RunStatus, SessionRole, SessionStatus, TurnActor, UsageWindowKind, VerdictValue, WorkState } from "../model/types.ts";
 import type { BisectMark } from "./bisect.ts";
 import type { AllowanceUse, AllowanceWords } from "./allowanceBudget.ts";
 import type { ForecastPoint, UsageAttribution, UsagePlot } from "./usage.ts";
@@ -134,6 +134,8 @@ export interface CardView extends ItemLink {
   unblocks: number;
   priority?: Priority;
   needsDecision: boolean;
+  /** A draft an agent proposed (decision 173): the card has a dashed border. */
+  draft?: true;
   /** To do only: 1 is the item the orchestrator starts next. */
   position?: number;
   /**
@@ -298,20 +300,6 @@ export interface ResourcesView {
   }[];
 }
 
-/** An Item draft waiting for a person (decision 95), shown in Your turn. Its text came from an agent and was made inert. */
-export interface DraftView {
-  id: string;
-  title: string;
-  description: string;
-  verification: string;
-  role: "triage" | "implementor" | "reviewer";
-  at: string;
-  /** The Item it was found while working on. */
-  from: { key: string; id: string; title?: string };
-  /** Why Approve is not offered here (the source Item's host cannot be written from this board). Absent: it is. */
-  readOnly?: string;
-}
-
 export interface BoardView {
   /** The server's clock when the view was built. The browser animates from it. */
   now: string;
@@ -321,8 +309,6 @@ export interface BoardView {
   status: StatusLine;
   /** Set by the server: items can be created here (the project's host can be written to). */
   canWrite?: boolean;
-  /** Set by the server: the Item drafts waiting for a person, oldest first. In every person's Your turn. */
-  drafts?: DraftView[];
   /** Set by the server when the project declares limited resources. */
   resources?: ResourcesView;
   /** Set by the server: the people Scope Soup knows (holds, log lines, answers), for the board's person picker. */
@@ -411,6 +397,8 @@ export interface ItemListRow {
   holder?: string;
   change?: { label: string; state: "open" | "merged" | "closed" };
   updatedAt: string;
+  /** A draft an agent proposed (decision 173): the row has a dashed border. */
+  draft?: true;
 }
 
 /** `GET /api/items`: the matching items, newest change first; `total` counts all of them, `items` stops at a bound. */
@@ -520,6 +508,8 @@ export interface ItemPage {
     url?: string;
     /** The link to `url` in words, naming the host: "Open on GitHub", "Open in Jira". */
     openWords?: string;
+    /** A draft an agent proposed (decision 173), waiting for a person's Approve or Deny: who proposed it, from which Item. */
+    draft?: { role: DraftRole; from: ItemLink | { ref: Ref; label: string } };
   };
   /** Null for an abandoned item. */
   lane: Lane | null;

@@ -174,7 +174,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const parked = parkedOf(job);
     const asks = job ? !!parked && parked.as !== "queued" : item.needsDecision === true;
     return asks || (item.assumptions ?? []).some((each) => !each.settled);
-  }).length + store.list<{ decided?: unknown }>("draft").filter((draft) => !draft.decided).length;
+  }).length + items.filter((item) => !closedState(item) && item.draft).length;
   const live = [...world.runner.live.values()];
   const onMain = (head: string | undefined): boolean => !!head && world.git.contains(head, world.git.main) === true;
   // The paths an Item's work is known by: what its triage named (#187 compares these; what the branch changes is not looked at).

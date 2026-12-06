@@ -1,6 +1,6 @@
 // Pure mapping from what the meta branch holds (each item's `item.md` and log) to the model.
 
-import type { Actor, Assumption, Change, HistoryLine, KeptLink, Ref, Revision, Verdict, WorkItem } from "../../model/types.ts";
+import type { Actor, Assumption, Change, DraftRole, HistoryLine, KeptLink, Ref, Revision, Verdict, WorkItem } from "../../model/types.ts";
 import { asOptions, optionText } from "../../model/types.ts";
 import type { ParsedItem } from "./item.ts";
 import { parseItem } from "./item.ts";
@@ -82,7 +82,11 @@ export function describeLine(entry: LogEntry): string {
   const tail = (label: string, value: unknown): string => (words(value) ? ` ${label}${words(value)}` : "");
   switch (entry.kind) {
     case "created":
-      return "Created the item.";
+      return typeof d.proposedBy === "string" ? `Proposed as a draft by the ${words(d.role) || "agent"} of ${words(d.proposedBy.split(":").slice(2).join(":"))}.` : "Created the item.";
+    case "approving":
+      return typeof d.to === "string" ? `Made ${words(d.to)} for the draft on the project's host.` : "Began approving the draft: it moves to the project's host.";
+    case "approved":
+      return "Approved the draft.";
     case "edited":
       // A description replaced by an accepted triage rewrite keeps the text it replaced in its line.
       return `${words(d.changed) ? `Changed ${words(d.changed).replace(/; /g, ", ")}` : "Edited the item"}${words(d.via) ? ` (${words(d.via)})` : ""}.${typeof d.was === "string" ? ` Before: ${d.was.trim() || "(no description)"}` : ""}`;
@@ -249,10 +253,33 @@ function logFacts(work: WorkItem, picture: LogPicture): WorkItem {
     }));
     out.needsDecision = true;
   }
+  // A draft (decision 173): the `created` line names the Item it was proposed from; it is a draft until an `approved` line, while open.
+  // One whose move to GitHub or Jira closed it before the `approved` line was written stays a draft, so Approve can finish it.
+  const created = picture.lines.find((entry) => entry.kind === "created");
+  const proposed = created ? proposedOf(created.data) : undefined;
+  if (proposed) {
+    out.proposedBy = proposed;
+    const has = (kind: string): boolean => picture.lines.some((entry) => entry.kind === kind);
+    if (!has("approved") && (!done || (has("approving") && has("moved")))) out.draft = true;
+  }
   const assumptions = assumptionsOf(picture.lines, scope);
   if (assumptions.length > 0) out.assumptions = assumptions;
   if (picture.holder) out.holder = picture.holder.until ? { actor: actorOf(picture.holder.by), until: picture.holder.until } : { actor: actorOf(picture.holder.by) };
   return out;
+}
+
+const DRAFT_ROLES: readonly DraftRole[] = ["triage", "implementor", "reviewer"];
+
+/** A draft's source as its `created` line names it: `proposedBy` a ref key (`github:work:12`), `role`, and `draft` its id. */
+function proposedOf(data: Record<string, unknown>): WorkItem["proposedBy"] {
+  const key = data.proposedBy;
+  const role = data.role;
+  const id = data.draft;
+  if (typeof key !== "string" || typeof id !== "string" || !DRAFT_ROLES.includes(role as DraftRole)) return undefined;
+  const [host = "", kind = "", ...rest] = key.split(":");
+  const item = rest.join(":");
+  if (!host || kind !== "work" || !item) return undefined;
+  return { item: { host, kind: "work", id: item }, role: role as DraftRole, id };
 }
 
 /**

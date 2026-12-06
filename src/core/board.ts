@@ -81,6 +81,7 @@ export function cardView(assessment: Assessment, parkedFor?: Map<string, Parked>
   const decisions = (item.assumptions ?? []).filter((each) => !each.settled).length;
   if (decisions > 0) card.openDecisions = decisions;
   if (item.priority) card.priority = item.priority;
+  if (item.draft) card.draft = true;
   if (item.ref.url) card.url = item.ref.url;
   if (change) card.change = changeLink(change);
   if (session) card.session = sessionView(session);

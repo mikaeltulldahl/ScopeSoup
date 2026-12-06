@@ -129,6 +129,9 @@ function waitLane(item: WorkItem): Lane {
  * lane; a wait for a person is in the lane of the stage its work is at (decision 2), never Queued or Checking; a blocker is Blocked; anything
  * else waits at its stage (a change from before, with the job back at its start, is not looked at). Null in the merge queue's hands.
  */
+/** A person picked the triage that runs next (decision 104): blockers do not hold it back. */
+export const pickedTriage = (job: JobStage | undefined): boolean => !!job?.picked && job.step === "triage";
+
 function jobLane(job: JobStage, situation: Situation, index: Index): Lane | null {
   const { item, session } = situation;
   const atStage = (): Lane | null => {
@@ -143,7 +146,8 @@ function jobLane(job: JobStage, situation: Situation, index: Index): Lane | null
   if (job.phase.at === "with-person") return "in-review";
   if (parkedForPerson(item.ref, index)) return atStage() ?? "in-review";
   if (job.stage === "start" && item.backlog) return "backlog";
-  if (!item.needsDecision && openBlockers(item, index).length > 0) return "blocked";
+  // A person's Triage pick runs on a blocked Item too (decision 104), also while it waits for its retry: it is not held in Blocked.
+  if (!item.needsDecision && !pickedTriage(job) && openBlockers(item, index).length > 0) return "blocked";
   return atStage();
 }
 

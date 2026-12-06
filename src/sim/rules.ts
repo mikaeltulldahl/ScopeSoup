@@ -418,7 +418,9 @@ export const RULES: Rule[] = [
         // Another machine's question is that machine's to withdraw, and its own check of this rule judges it (multiplayer).
         const elsewhere = (q: { by: { agent?: boolean; machine?: string } }): boolean => !!o.machine && !!q.by.agent && !!q.by.machine && q.by.machine !== o.machine;
         for (const q of (i.host.openQuestions ?? []).filter((each) => !/^Asked by /.test(each.question) && !elsewhere(each))) {
-          const named = closed.find((id) => new RegExp(`\\b${id}\\b`).test(q.question));
+          // An Item's title quoted in the question ("Follow-up of A-2") names no Item: only the ids outside quotes count.
+          const words = q.question.replace(/"[^"]*"/g, '""');
+          const named = closed.find((id) => new RegExp(`\\b${id}\\b`).test(words));
           if (named && i.id !== named) return `${i.id} still asks "${q.question.slice(0, 60)}", about ${named}, which is closed`;
         }
         return null;
@@ -808,9 +810,10 @@ export const RULES: Rule[] = [
   // --- E. The core rules ---
   {
     id: "E1",
-    why: "Nothing irreversible without a person: Items are only added by a person's request, and only branches under scopesoup/ are deleted, besides an agent's leftovers whose commits are all on main or its Item's pushed branch (#236).",
+    why: "Nothing irreversible without a person: Items are only added by a person's request (or as an agent's drafts, which only a person's Approve makes work, decision 173), and only branches under scopesoup/ are deleted, besides an agent's leftovers whose commits are all on main or its Item's pushed branch (#236).",
     check(o, prev) {
-      const made = o.requests.filter((r) => r.path === "/api/items" && r.status === 200).length;
+      const drafted = prev ? o.items.filter((i) => i.item.proposedBy && !prev.items.some((each) => each.key === i.key)).length : 0;
+      const made = o.requests.filter((r) => r.path === "/api/items" && r.status === 200).length + drafted;
       if (prev && o.remote.items > prev.remote.items + made) return `${o.remote.items - prev.remote.items - made} Item(s) appeared with no person's request`;
       if (prev && o.remote.items < prev.remote.items) return `an Item disappeared from the host`;
       const bad = o.git.deleted.find((d) => !d.ref.startsWith("refs/heads/scopesoup/") && !(d.madeBy?.scopesoup && d.madeBy.item && !d.unmerged));
@@ -1637,6 +1640,46 @@ export const RULES: Rule[] = [
         const before = prev ? prevOf(prev, now.key) : undefined;
         if (before && (!!before.item.backlog !== !!now.item.backlog || before.item.state !== now.item.state)) return `assigning ${id} moved its card`;
         return null;
+      });
+    },
+  },
+  // --- N. Drafts agents propose (decision 173) ---
+  {
+    id: "N1",
+    why: "A draft Item an agent proposed never gets a session or an agent's claim until a person approves it, whatever lane a person moved it to (decision 173).",
+    check(o) {
+      return first(o.items, (i) => {
+        if (!i.item.draft && !i.host?.draft) return null;
+        if (i.live.length > 0) return `the draft ${i.id} has a ${i.live[0]!.role} session`;
+        const holder = (i.host ?? i.item).holder;
+        if (holder?.actor.bot) return `the draft ${i.id} is claimed by ${holder.actor.name}`;
+        return null;
+      });
+    },
+  },
+  {
+    id: "N2",
+    why: "A draft becomes an Item (its mark gone while it is open) only by a person's Approve the server accepted: nothing makes it work before (decision 173; on GitHub or Jira, nothing is written there before).",
+    check(o, _prev, memo) {
+      const approved = (memo.approved ??= {}) as Record<string, true>;
+      for (const r of [...o.requests, ...(o.requestsElsewhere ?? [])]) {
+        if (r.path === "/api/item/draft" && r.status === 200 && r.body.action === "approve" && typeof r.body.ref === "string") approved[r.body.ref] = true;
+      }
+      return first(o.items, (i) => (i.item.proposedBy && !i.item.draft && !isClosed(i) && !approved[i.key] ? `the draft ${i.id} is open and no draft any more, but no person approved it` : null));
+    },
+  },
+  {
+    id: "N3",
+    why: "The same draft (same source Item and text) is made once, however often agents propose it (decision 173).",
+    check(o) {
+      const seen = new Map<string, string>();
+      return first(o.items, (i) => {
+        const by = i.item.proposedBy;
+        if (!by) return null;
+        const same = `${refKey(by.item)} ${by.id}`;
+        const before = seen.get(same);
+        seen.set(same, i.id);
+        return before ? `${before} and ${i.id} are the same draft from ${by.item.id}, made twice` : null;
       });
     },
   },

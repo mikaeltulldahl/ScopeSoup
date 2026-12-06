@@ -4,7 +4,7 @@ import type { Change } from "../model/types.ts";
 import type { Snapshot } from "./snapshot.ts";
 import type { Run } from "./phase.ts";
 import { itemTextHash } from "./answerReuse.ts";
-import { situate } from "./lanes.ts";
+import { laneOf, situate } from "./lanes.ts";
 import { buildIndex } from "./snapshot.ts";
 import { at, batch, change, member, passed, ref, run, session, snapshot, T0, verdict, work } from "./testing.ts";
 import { assess, assessAll, computeUnblocks, turnContext, waitingQueue, yourTurn } from "./turns.ts";
@@ -440,4 +440,17 @@ test("with a job, the lane and the reason follow what the Item waits for (decisi
   const inBacklog = work(1, { backlog: true });
   const backlogTriage = turnOf(snapshot({ works: [inBacklog], jobs: [{ subject, stage: "start", step: "triage", phase: { at: "triage", run: { is: "waiting", text: { from: itemTextHash(inBacklog), at: at(-1) } }, why: "first" } }] }), 1).reason;
   assert.match(backlogTriage, /read back from demo/);
+});
+
+// A person's Triage pick runs on a blocked Item (decision 104), also while it waits for its retry after a session that hit a limit: the
+// card is in To do with the retry's words, not in Blocked (the long simulator's seed 2, A1).
+test("a picked triage that waits for its retry is not held in Blocked by the Item's blockers", () => {
+  const blocked = work(2, { blockedBy: [ref("work", 1)] });
+  const triage = (picked: boolean) => snapshot({ works: [work(1), blocked], jobs: [{ subject: ref("work", 2), stage: "start", step: "triage", ...(picked ? { picked: true as const } : {}), phase: { at: "triage", run: { is: "waiting", timer: { time: at(1), failures: 0, limit: false } }, why: "first" } }] });
+  const index = buildIndex(triage(true));
+  assert.equal(laneOf(index.snapshot.works[1]!, index), "todo");
+  assert.equal(turnOf(triage(true), 2).reason, "its triage step starts in 1 min");
+  const held = buildIndex(triage(false));
+  assert.equal(laneOf(held.snapshot.works[1]!, held), "blocked");
+  assert.equal(turnOf(triage(false), 2).reason, "blocked by #1");
 });

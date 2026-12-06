@@ -198,7 +198,7 @@ export interface TriageAnswer {
   labels?: LabelChange;
   /** Questions about other Items, each with a rewrite of that Item's description when it needs one. */
   aboutOthers?: AboutOther[];
-  /** New Items it proposes, filed as drafts for a person (decision 95). */
+  /** New Items it proposes, made draft Items for a person (decision 173). */
   drafts?: ProposedDraft[];
 }
 
@@ -214,7 +214,7 @@ export interface ImplementAnswer {
   decisions?: TakenDecision[];
   /** Questions about other Items (never a rewrite). */
   aboutOthers?: AboutOther[];
-  /** New Items it proposes, filed as drafts for a person (decision 95). */
+  /** New Items it proposes, made draft Items for a person (decision 173). */
   drafts?: ProposedDraft[];
 }
 
@@ -237,7 +237,7 @@ export interface Finding {
 export interface ReviewAnswer {
   verdict: "approve" | "changes";
   findings: Finding[];
-  /** New Items it proposes, filed as drafts for a person (decision 95). */
+  /** New Items it proposes, made draft Items for a person (decision 173). */
   drafts?: ProposedDraft[];
 }
 
