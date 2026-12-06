@@ -220,6 +220,12 @@ describe("the demo's writable Items host", { concurrency: 1 }, () => {
       assert.deepEqual((await call(base, "/api/item/branch?id=81", "ines")).body, { branch: "scopesoup/81", onRemote: true });
       assert.equal((await call(base, "/api/item/release", "jonas", { id: "81" })).status, 200);
       assert.equal((await page("81", "jonas")).item.holder, undefined);
+      // Ines gives 81 to mira, then to jonas in her place: the demo folds `for` as the meta branch does (#370).
+      assert.equal((await call(base, "/api/item/assign", "ines", { id: "81", to: "mira" })).status, 200);
+      assert.equal((await page("81", "ines")).item.holder?.actor.name, "mira on demo");
+      assert.equal((await call(base, "/api/item/assign", "ines", { id: "81", to: "jonas" })).status, 200);
+      assert.equal((await page("81", "ines")).item.holder?.actor.name, "jonas on demo");
+      assert.equal((await call(base, "/api/item/release", "jonas", { id: "81" })).status, 200);
       // The demo files new items too: the board offers New item, and the new one is in the Backlog.
       const board = async () => (await call(base, "/api/board", "ines")).body as unknown as BoardView;
       assert.equal((await board()).canWrite, true);
