@@ -91,27 +91,46 @@ export function BatchBox({ batch }: { batch: BatchView }) {
   );
 }
 
-/** The small box in the overview's Merge queue lane. */
+/** One member in the small box: a link to its Item (the first, when the change names several; the rest are in the tooltip). */
+function MiniMember({ member }: { member: BatchMemberView }) {
+  const item = member.items[0];
+  const rest = member.items.slice(1).map((each) => each.label);
+  const title = item?.title ?? member.change.title;
+  const cls = `ref num mini-member${member.mark ? ` mark-${member.mark}` : ""}${member.suspect ? " is-suspect" : ""}`;
+  const body = item?.label ?? member.change.label;
+  return item ? (
+    <a class={cls} href={itemHref(item.key)} title={rest.length > 0 ? `${title} (also ${rest.join(", ")})` : title}>
+      {body}
+    </a>
+  ) : (
+    <span class={cls} title={title}>
+      {body}
+    </span>
+  );
+}
+
+/**
+ * The small box in the overview's Merge queue lane. The box is not a link: its title is the link to the Merge queue and stretches over the
+ * whole box, and each member is its own link to its Item, above it. No link sits inside a link.
+ */
 export function BatchMini({ batch }: { batch: BatchView }) {
   return (
-    <a class={`batch batch-mini batch-${batch.status}`} href="#/queue">
+    <div class={`batch batch-mini batch-${batch.status}`}>
       <div class="batch-head">
-        <h3>{batch.name}</h3>
+        <h3>
+          <a class="batch-link" href="#/queue">
+            {batch.name}
+          </a>
+        </h3>
         <span class={`tag tag-batch-${batch.status}`}>{batch.status === "forming" ? "preparing" : batch.status}</span>
       </div>
       <ProgressBar progress={batch.progress} />
       <p class="reason">{batch.words}</p>
       <div class="mini-members">
         {batch.members.map((member) => (
-          <span
-            key={member.change.label}
-            class={`ref num mini-member${member.mark ? ` mark-${member.mark}` : ""}${member.suspect ? " is-suspect" : ""}`}
-            title={member.items[0]?.title ?? member.change.title}
-          >
-            {member.items[0]?.label ?? member.change.label}
-          </span>
+          <MiniMember key={member.change.label} member={member} />
         ))}
       </div>
-    </a>
+    </div>
   );
 }
