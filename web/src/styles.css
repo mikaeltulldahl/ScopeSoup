@@ -50,7 +50,16 @@ h4 { font-size: 0.85rem; font-weight: 650; }
 .settings-folders { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 4px 0 10px; }
 .settings-folders .notice { flex-basis: 100%; margin: 0; }
 /* "Stop using Scope Soup" under Settings. Long paths and refs wrap instead of scrolling the page sideways. */
-.settings-stop-link { margin-left: auto; }
+.breadcrumb { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 0.9rem; color: var(--muted); }
+.stop-title { margin: 0; }
+.stop-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding-top: 12px; border-top: 1px solid var(--line); }
+a.button { display: inline-flex; align-items: center; font: inherit; font-size: 0.87rem; font-weight: 550; padding: 6px 11px; min-height: 34px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--text); text-decoration: none; }
+a.button:hover { background: var(--sunken); }
+a.button.danger-button { border-color: var(--blocked); color: var(--blocked); white-space: nowrap; }
+.danger-zone { border: 1px solid var(--blocked); border-radius: 8px; background: var(--surface); }
+.danger-zone-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 12px 14px; }
+.danger-zone-row p { margin: 2px 0 0; font-size: 0.87rem; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .stop-using p, .stop-group p { margin: 6px 0; }
 .stop-using code, .stop-group code, .stop-what { overflow-wrap: anywhere; }
 .stop-entries { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
