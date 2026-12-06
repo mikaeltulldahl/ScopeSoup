@@ -6,7 +6,8 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { isKnown, knownConfigsPath } from "../config/locate.ts";
+import { isKnown, knownConfigs, knownConfigsPath } from "../config/locate.ts";
+import { appShortcutsIn, isAppShortcut, shortcutFolders } from "../shortcut.ts";
 import { manifestPath, readManifest, type ManifestEntry } from "../config/manifest.ts";
 import { repositoryOf, validateFiles } from "../config/shared.ts";
 import { overlaps } from "../config/validate.ts";
@@ -162,6 +163,8 @@ export interface ScanOptions {
   install: string;
   /** Scope Soup's home, whose list of configs may hold this config; null or absent: none. */
   home?: string | null;
+  /** Where the last offboarding looks for the app's shortcuts by name; default: this user's Start menu, Startup and desktop folders. */
+  shortcutFolders?: readonly string[];
 }
 
 export async function scan(setup: OffboardSetup, options: ScanOptions): Promise<Found & { mainSha: string | null }> {
@@ -257,7 +260,22 @@ export async function scan(setup: OffboardSetup, options: ScanOptions): Promise<
     const held = await holdsWork(git, repo);
     add(repo, "Scope Soup's clone of the project", held ? { holdsWork: held } : {});
   }
-  for (const entry of setup.manifest) if (entry.kind === "folder") add(entry.path, entry.what);
+  // The app's shortcuts serve every project on this computer (decision 174): they go with the last project on the list only.
+  // Others are listed projects whose config file is there, or cannot be reached now (a drive not connected); a file that is
+  // gone is a stale entry, which runs no project.
+  const others = options.home ? knownConfigs(options.home).filter((file) => !samePath(file, setup.configFile) && !configGone(file)).length : 0;
+  for (const entry of setup.manifest) {
+    if (entry.kind !== "folder") continue;
+    if (isAppShortcut(entry.what) && others > 0) add(entry.path, entry.what, { shared: `the computer's: ${others} other project${others === 1 ? "" : "s"} on this machine's list use it; it goes when the last one is offboarded` });
+    else add(entry.path, entry.what);
+  }
+  // The last project on the list also takes the app's shortcuts its manifest does not list (made for another project, since
+  // offboarded). A config that is not on the list is not this machine's last project: nothing is looked for then.
+  if (others === 0 && options.home && isKnown(options.home, setup.configFile)) {
+    for (const found of appShortcutsIn(options.shortcutFolders ?? shortcutFolders(process.env, process.platform))) {
+      if (!folders.some((each) => samePath(each.path, found.path))) add(found.path, found.what);
+    }
+  }
   for (const each of setup.pool) folders.push({ path: each.clone, what: "a clone of the pool", exists: existsSync(each.clone), yours: true });
   folders.push({ path: setup.configFolder, what: `the config folder (this machine's settings, the manifest${dataDirs.some((dir) => overlaps(setup.configFolder, dir)) ? ", the data folder" : ""})`, exists: true, ...(setup.protectedPaths.some((each) => overlaps(each, setup.configFolder)) ? { yours: true } : {}) });
 
@@ -282,3 +300,14 @@ export async function scan(setup: OffboardSetup, options: ScanOptions): Promise<
 
 /** The default export folder: beside the config folder, so it outlives it. */
 export const defaultOutFolder = (configFolder: string): string => join(dirname(configFolder), `${basename(configFolder)}-offboard`);
+
+/** Whether a config file is gone (not there, or a folder of its path is not), as against one that cannot be reached now. */
+export function configGone(file: string, stat: (path: string) => unknown = statSync): boolean {
+  try {
+    stat(file);
+    return false;
+  } catch (error) {
+    const code = (error as { code?: unknown }).code;
+    return code === "ENOENT" || code === "ENOTDIR";
+  }
+}

@@ -5,7 +5,7 @@
 // Tokens only from the environment; nothing here prints one.
 
 import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { createConfigLoader } from "../config/loader.ts";
 import { findConfig } from "../config/locate.ts";
@@ -24,6 +24,7 @@ import { jiraBackend, jiraBoard } from "./jiraBackend.ts";
 import type { Host } from "../ports/host.ts";
 import { gitRemoteUrl } from "../config/mergeQueue.ts";
 import { DEFAULT_PORT } from "../server/server.ts";
+import { runningServer } from "../serverFile.ts";
 import { projectInfo, sameProject } from "../server/project.ts";
 import type { ProjectIdentity } from "../server/project.ts";
 import type { ClosedChoice } from "./githubImport.ts";
@@ -75,7 +76,7 @@ export const USAGE = `Usage: pnpm item <verb> [options]
 Common: --config FILE (else SCOPESOUP_CONFIG, else ./scopesoup.config.json, else the config this machine knows for the git
 repository you are in), --as NAME, --server URL, --no-server, --from SOURCE.
 The person is --as, else SCOPESOUP_PERSON, else the meta author name of the configuration, else git's user.name.
-On the meta branch the running server is used when it answers (SCOPESOUP_URL, default http://127.0.0.1:${DEFAULT_PORT}).`;
+On the meta branch the running server is used when it answers (SCOPESOUP_URL, else the one the project's data folder names, else http://127.0.0.1:${DEFAULT_PORT}).`;
 
 export interface CliDeps {
   env: Env;
@@ -123,6 +124,8 @@ export interface Setup {
   mainBranch: string;
   /** Which project the found config is, as a server says it in `/api/health`; null without a config (then any server is used). */
   identity: ProjectIdentity | null;
+  /** The address of the project's running server, as it wrote it in its data folder (`src/serverFile.ts`). */
+  server?: string;
 }
 
 export function loadSetup(deps: CliDeps, configPath: string | undefined): Setup {
@@ -140,9 +143,12 @@ export function loadSetup(deps: CliDeps, configPath: string | undefined): Setup 
   const settings = hostSettings(config, deps.env, (path) => resolve(deps.cwd, path));
   if (!settings.meta && !settings.github && !settings.jira) throw new Refused(`No item host is configured: ${file} has no \`host\` and neither SCOPESOUP_META_REPO nor SCOPESOUP_GITHUB_REPO is set.`);
   const identity = config ? projectInfo(config, file, deps.remoteUrlOf ?? gitRemoteUrl) : null;
+  // Its server's port is one the system picks: the server says where it is in its data folder.
+  const running = config ? runningServer(resolve(deps.cwd, deps.env.SCOPESOUP_DATA ?? join(dirname(file), "data"))) : null;
   return {
     config, settings, repo: config?.repoPath ?? deps.cwd, remote: config?.remote ?? "origin", mainBranch: config?.mainBranch ?? "main",
     identity: identity ? { name: identity.name, repository: identity.repository } : null,
+    ...(running ? { server: running.url } : {}),
   };
 }
 
@@ -241,7 +247,7 @@ async function open(deps: CliDeps, setup: Setup, values: { as?: string; server?:
   if (meta) {
     const who = await personName(deps, setup, values.as, reading);
     if (!values["no-server"]) {
-      const base = (values.server ?? deps.env.SCOPESOUP_URL ?? `http://127.0.0.1:${deps.env.SCOPESOUP_PORT ?? DEFAULT_PORT}`).replace(/\/+$/, "");
+      const base = (values.server ?? deps.env.SCOPESOUP_URL ?? setup.server ?? `http://127.0.0.1:${deps.env.SCOPESOUP_PORT ?? DEFAULT_PORT}`).replace(/\/+$/, "");
       const server = await serverAt(deps, base);
       if (server) {
         if (!setup.identity || sameProject(setup.identity, server.project ?? null)) return { doer: serverDoer(deps, base, who), via: `the Scope Soup server at ${base}`, kind: "metaBranch" };

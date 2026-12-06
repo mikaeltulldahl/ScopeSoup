@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { chosen, offboardPlan, planText, type Found, type PlanEntry } from "./plan.ts";
+import { configGone } from "./scan.ts";
 
 const found = (patch: Partial<Found> = {}): Found => ({
   configFolder: "/work/shop-scopesoup",
@@ -132,4 +133,22 @@ describe("shortcuts on the manifest", () => {
     assert.equal(entry?.default, "remove");
     assert.deepEqual(entry?.action, { do: "delete-path", path: lnk });
   });
+});
+
+test("the app's shortcuts stay while other projects use them, and are never acted on then", () => {
+  const plan = offboardPlan(found({ folders: [{ path: "C:/Startup/Scope Soup at login.lnk", what: "Scope Soup's shortcut (Startup folder)", exists: true, shared: "the computer's: 1 other project on this machine's list use it" }] }));
+  const entry = byKey(plan.groups.flatMap((group) => group.entries)).get("folder C:/Startup/Scope Soup at login.lnk")!;
+  assert.equal(entry.default, "keep");
+  assert.deepEqual(entry.action, { do: "none" });
+});
+
+test("a listed config that cannot be reached now still counts as another project; one that is gone does not", () => {
+  const failing = (code: string) => () => {
+    throw Object.assign(new Error(code), { code });
+  };
+  assert.equal(configGone("/x/scopesoup.config.json", () => ({})), false);
+  assert.equal(configGone("/x/scopesoup.config.json", failing("ENOENT")), true);
+  assert.equal(configGone("/x/scopesoup.config.json", failing("ENOTDIR")), true);
+  assert.equal(configGone("Z:/x/scopesoup.config.json", failing("EACCES")), false);
+  assert.equal(configGone("Z:/x/scopesoup.config.json", failing("EIO")), false);
 });

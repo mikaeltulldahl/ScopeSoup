@@ -123,12 +123,12 @@ test("GET /api/status is compact", async () => {
   assert.deepEqual([status.yourTurn[0]?.ref, status.queue.waiting, status.paused, status.agents, status.mergeQueue], ["demo:work:1", 1, true, "paused", "paused"]);
 });
 
-test("GET /api/health answers ok, the store's seq and the injected time", async () => {
+test("GET /api/health answers ok, its process id (a server file's address is matched to it), the store's seq and the injected time", async () => {
   const before = (await (await fetch(`${base}/api/health`)).json()) as { seq: number };
   const seq = store.appendEvent({ kind: "test.health", actor: "sync" }, T0);
   const response = await fetch(`${base}/api/health`);
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { ok: true, seq, now: T0 });
+  assert.deepEqual(await response.json(), { ok: true, pid: process.pid, seq, now: T0 });
   assert.equal(seq, before.seq + 1);
 });
 

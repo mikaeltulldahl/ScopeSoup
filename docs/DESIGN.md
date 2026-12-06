@@ -30,6 +30,7 @@ What Scope Soup is: a server program with a web GUI that runs a software project
 | `src/hosts/<name>` | One adapter per host | `model`, `ports` |
 | `src/orchestrator` | The tick loop, the agent runner, the usage check | everything above |
 | `src/server` | HTTP, SSE, the status endpoint | everything above |
+| `src/app` | The app: one address for every project, a process per project behind it (decision 174) | everything above |
 | `src/sim` | The lifecycle simulator: the real tick, store, sync and server against fakes, with the rules checked after every step (decision 120) | everything above |
 | `web` | The board (Preact), built with Vite | only the server's HTTP API |
 

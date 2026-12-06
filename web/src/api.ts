@@ -12,10 +12,11 @@ export type { ProjectConfig };
 export type { BoardView, DiffView, DraftView, DropView, ItemPage };
 export type * from "../../src/core/views.ts";
 import type { SwitchPath } from "./switches.ts";
+import { at } from "./base.ts";
 
 /** Every request names the board's picked person, so the server shows that person's "Your turn" and records who acted. */
 function call(path: string, init: RequestInit = {}): Promise<Response> {
-  return fetch(path, { ...init, headers: { ...((init.headers as Record<string, string> | undefined) ?? {}), ...personHeaders() } });
+  return fetch(at(path), { ...init, headers: { ...((init.headers as Record<string, string> | undefined) ?? {}), ...personHeaders() } });
 }
 
 /** The picked person, kept up to date when someone picks another at the top of the board. */
@@ -336,14 +337,21 @@ function setLive(live: boolean): void {
 
 function connect(): void {
   if (source || typeof EventSource === "undefined") return;
-  source = new EventSource("/api/events");
+  source = new EventSource(at("/api/events"));
   source.onopen = () => {
     setLive(true);
     notify();
   };
   source.onmessage = notify;
   // The browser reconnects by itself and sends Last-Event-ID; the server replays what was missed.
-  source.onerror = () => setLive(false);
+  // A stream refused with an error status (the app's 502 or 503 while the project's server restarts) is closed for good: open it again later.
+  source.onerror = () => {
+    setLive(false);
+    if (source && source.readyState === EventSource.CLOSED) {
+      source = null;
+      window.setTimeout(connect, 3000);
+    }
+  };
 }
 
 function onChange(listener: Listener): () => void {

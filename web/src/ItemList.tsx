@@ -7,8 +7,9 @@ import { fetchItems, useNow, useView } from "./api.ts";
 import { ago, dateOf, laneWord } from "./format.ts";
 import { itemHref } from "./route.ts";
 import { fill, itemNoun, words } from "./theme.ts";
+import { storageKey } from "./base.ts";
 
-const RECENT_KEY = "scopesoup.recentItems";
+const RECENT_KEY = storageKey("scopesoup.recentItems");
 const RECENT_MAX = 30;
 
 function readRecent(): string[] {
