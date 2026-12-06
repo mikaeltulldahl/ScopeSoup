@@ -458,6 +458,19 @@ export class SimWorld {
           this.count(got.status === 200 ? "link-changed" : "link-refused");
           return;
         }
+        // Or sets its size and paths, or assigns it to someone (#369, #370): the L rules check what that changes.
+        if (action.v % 16 === 5) {
+          const size = r.pick(["small", "medium", "large"] as const)!;
+          const paths = PATHS.filter(() => r.chance(0.3));
+          const got = await this.request("POST", "/api/item/scope", { ref: this.key(action.item), size, paths }, action.item);
+          this.count(got.status === 200 ? "scope-set" : "scope-refused");
+          return;
+        }
+        if (action.v % 16 === 13) {
+          const got = await this.request("POST", "/api/item/assign", { id: action.item, to: r.pick(["jonas", "mira", PERSON])! }, action.item);
+          this.count(got.status === 200 ? "assign" : "assign-refused");
+          return;
+        }
         if (action.v % 16 === 11) {
           const parent = r.chance(0.2) ? "" : (r.pick([...others, action.item]) ?? "");
           const got = await this.request("POST", "/api/item/edit", { ref: this.key(action.item), parent }, action.item);

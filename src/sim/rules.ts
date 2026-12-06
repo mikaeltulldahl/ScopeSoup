@@ -10,6 +10,10 @@ import type { ItemObs, Observation } from "./observe.ts";
 import type { W } from "./waits.ts";
 import { implementBegun, isBusy, newWork, personHolds, stageLane, wText } from "./waits.ts";
 import { CHECKED_OUT, MERGE_CONFLICTS } from "../core/turns.ts";
+import { actorParts } from "../core/holdings.ts";
+import { personScope } from "../core/scope.ts";
+import { TOO_LARGE } from "../orchestrator/cycle.ts";
+import { logOf } from "../orchestrator/scope.ts";
 import { branchAnswer, branchAsked } from "../model/branchQuestion.ts";
 import { answeredInLog, askOf, keepsOf, parkedRewrite, picks, pushFailing, parkedOf, pickedFor, sessionIdOf, stepAt, STEP_PICK, waitingOf, writingOf } from "../orchestrator/jobs.ts";
 import type { Job, JobStep } from "../orchestrator/jobs.ts";
@@ -1547,6 +1551,41 @@ export const RULES: Rule[] = [
           if (seen.has(at)) return `${i.id} is in a loop of parents (${[...seen].join(" < ")} < ${at})`;
           seen.add(at);
         }
+        return null;
+      });
+    },
+  },
+  // --- L. A person's size and paths, and assigning (#369, #370) ---
+  {
+    id: "L1",
+    why: "Triage's size never holds an Item against a person's: no Item is held as too large for a split while a person's size for it, set on this board, is small or medium (#369).",
+    check(o, prev) {
+      return first(o.items, (i) => {
+        const park = i.job ? parkedOf(i.job) : undefined;
+        if (park?.as !== "not-ready" || park.reason !== TOO_LARGE) return null;
+        const person = personScope(logOf(i.host ?? i.item));
+        if (!person || person.size === "large") return null;
+        // Held since before the person's line reached this machine: only the board the person set it on lets it go at once.
+        const setHere = o.requests.some((r) => r.path === "/api/item/scope" && r.status === 200 && (r.item ?? "") === i.id && r.body.size === person.size);
+        const before = prev ? prevOf(prev, i.key)?.job : undefined;
+        const heldBefore = before ? parkedOf(before)?.reason === TOO_LARGE : false;
+        return setHere || (prev && !heldBefore) ? `${i.id} is held as too large for a split, but ${person.who} set its size to ${person.size}` : null;
+      });
+    },
+  },
+  {
+    id: "L2",
+    why: "An assign the board answered with OK is on the host: the person named holds the Item, and its card stayed where it was (#370, #379).",
+    check(o, prev) {
+      return first(o.requests.filter((r) => r.path === "/api/item/assign" && r.status === 200), (r) => {
+        const id = r.item ?? String(r.body.id ?? "");
+        const now = o.items.find((each) => each.id === id);
+        if (!now) return null;
+        const holder = (now.host ?? now.item).holder;
+        const who = holder ? actorParts(holder.actor).who : "nobody";
+        if (who !== r.body.to) return `${id} was answered as assigned to ${String(r.body.to)}, but the host says ${who} holds it`;
+        const before = prev ? prevOf(prev, now.key) : undefined;
+        if (before && (!!before.item.backlog !== !!now.item.backlog || before.item.state !== now.item.state)) return `assigning ${id} moved its card`;
         return null;
       });
     },
