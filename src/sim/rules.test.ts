@@ -699,7 +699,7 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("K3", obs({ items: fromB, requests: asked({ add: { type: "related", item: "A-2" } }) })), null);
     assert.match(fires("K3", obs({ items: holding([]), requests: asked({ add: { type: "blocks", item: "A-2" } }) })) ?? "", /"A-2 blockedBy A-1" was answered as added/);
   });
-  it("K4", "a link a person accepted in a triage's rewrite is not on the host, and no event says why (#368)", () => {
+  it("K4", "a link a person accepted in a triage's rewrite is not on the host, and no event says why, or the Item goes on without it (#368)", () => {
     const ref = (id: string) => ({ host: "metaBranch", kind: "work" as const, id });
     const question = { question: "Triage proposes: A-1 is blocked by A-2.", options: [{ label: "Accept", description: "" }, { label: "Reject", description: "" }], recommendation: "Accept", link: { type: "blockedBy", item: ref("A-2") } };
     const parkedJob = job("A-1", { at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "r", at: AT }, ask: { is: "rewrite", rewrite: { original: "", text: "", round: 1, questions: [question] } } } as unknown as JobAt });
@@ -710,6 +710,11 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("K4", asked, obs({ items: [item("A-1", NOTHING, { item: workItem("A-1", { blockedBy: [ref("A-2")] }) }), item("A-2", NOTHING)], requests: answer(["Accept"]) })), null);
     assert.equal(fires("K4", asked, obs({ items: unwritten, requests: answer(["Accept"]), events: [event(key("A-1"), "Ada", "orchestrator.link_refused")] })), null);
     assert.equal(fires("K4", asked, obs({ items: unwritten, requests: answer(["Reject"]) })), null);
+    // Said in an event, the Item still must not go on past triage until the link is there or it parks for a person.
+    const said = obs({ items: [item("A-1", NOTHING, { job: job("A-1", { at: { kind: "triage", run: { is: "waiting" } } as unknown as JobAt }) }), item("A-2", NOTHING)], requests: answer(["Accept"]), events: [event(key("A-1"), "Ada", "orchestrator.link_refused")] });
+    const at = (jobAt: unknown) => obs({ items: [item("A-1", NOTHING, { job: job("A-1", { at: jobAt as JobAt }) }), item("A-2", NOTHING)] });
+    assert.match(fires("K4", asked, said, at({ kind: "implement", run: { is: "waiting" } })) ?? "", /A-1 went on to implement without its accepted link "A-1 blockedBy A-2"/);
+    assert.equal(fires("K4", asked, said, at({ kind: "parked", step: "triage", parked: { as: "escalated", reason: "r", at: AT } }), at({ kind: "implement", run: { is: "waiting" } })), null);
   });
   it("K5", "open Items' blockers make a ring (decision 106)", () => {
     const blocked = (id: string, on: string) => item(id, NOTHING, { item: workItem(id, { blockedBy: [{ host: "metaBranch", kind: "work", id: on }] }) });

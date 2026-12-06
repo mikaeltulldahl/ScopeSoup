@@ -454,8 +454,15 @@ export class SimWorld {
           const body = kind === "edit"
             ? { ref: this.key(action.item), remove: { type, item: first }, add: { type: r.chance(0.5) ? type : r.pick(["blockedBy", "blocks", "related", "conflictsWith", "duplicateOf"] as const)!, item: r.chance(0.4) ? first : r.pick(others)! } }
             : { ref: this.key(action.item), [kind]: { type, item: first } };
-          const got = await this.request("POST", "/api/item/link", body, action.item);
-          this.count(got.status === 200 ? "link-changed" : "link-refused");
+          // Now and then another request at the same time (#377): the other side of a blocker (a ring if both were written), or another add here.
+          const also = r.chance(0.3)
+            ? r.chance(0.5)
+              ? { item: first, body: { ref: this.key(first), add: { type: "blockedBy", item: action.item } } }
+              : { item: action.item, body: { ref: this.key(action.item), add: { type: r.pick(["blockedBy", "related", "conflictsWith"] as const)!, item: r.pick(others)! } } }
+            : null;
+          const got = await Promise.all([this.request("POST", "/api/item/link", body, action.item), ...(also ? [this.request("POST", "/api/item/link", also.body, also.item)] : [])]);
+          for (const each of got) this.count(each.status === 200 ? "link-changed" : "link-refused");
+          if (also) this.count("link-parallel");
           return;
         }
         if (action.v % 16 === 11) {
@@ -782,7 +789,11 @@ export class SimWorld {
     const other = r.pick(others);
     // Whose description another Item's triage rewrites: often one whose work is busy now (#268). Single machine only.
     const busyOthers = this.shared ? [] : others.filter((each) => this.busyAs(each).length > 0);
-    const links = other && r.chance(0.15) ? [{ type: r.pick(["duplicateOf", "conflictsWith", "blockedBy"] as const)!, item: other, reason: "they overlap" }] : undefined;
+    // Proposed links (#368): any type, now and then a second one, to another Item or the same.
+    const types = ["duplicateOf", "conflictsWith", "blockedBy", "blocks", "related"] as const;
+    const links = other && r.chance(0.15)
+      ? [{ type: r.pick(types)!, item: other, reason: "they overlap" }, ...(r.chance(0.4) ? [{ type: r.pick(types)!, item: r.pick(others)!, reason: "they touch" }] : [])]
+      : undefined;
     let aboutOthers: { item: string; questions: { question: string; options: DecisionOption[]; recommendation: string }[]; rewrite?: string }[] | undefined = other && r.chance(0.05) ? [{ item: other, questions: [this.question(r, 90)] }] : undefined;
     // Drawn here, before the proposed rewrite below, so the results drawn before it was added stay as they were.
     const size = r.chance(0.9) ? "small" : "large";
@@ -795,7 +806,7 @@ export class SimWorld {
     }
     if (questions.length > 0) this.count("asked-questions");
     if (rewrite) this.count("rewrite");
-    if (links) this.count(`link-${links[0]!.type}`);
+    for (const link of links ?? []) this.count(`link-${link.type}`);
     return {
       ready, ...(ready ? {} : { notReadyReason: "It is not clear what to do." }), size, paths, questions,
       blockers: [], ...(rewrite !== undefined ? { rewrite } : {}), ...(links ? { links } : {}), ...(aboutOthers ? { aboutOthers } : {}),

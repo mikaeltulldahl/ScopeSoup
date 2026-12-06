@@ -1498,9 +1498,22 @@ export const RULES: Rule[] = [
   },
   {
     id: "K4",
-    why: "A triage's link a person accepted is on the host once the answer is taken, or why not is said in an event and the Item does not go on as if it were (#368).",
-    check(o, prev) {
+    why: "A triage's link a person accepted is on the host once the answer is taken, or why not is said in an event and the Item does not go on as if it were: it parks for a person before any step past triage (#368).",
+    check(o, prev, memo) {
       if (!prev) return null;
+      // Accepted links not on the host, by Item: until they are there, or the Item parks for a person or leaves its job, it does not go on.
+      const owed = (memo.notWritten ??= {}) as Record<string, { from: string; type: string; to: string }[]>;
+      const wentOn = first(Object.keys(owed), (id) => {
+        const i = o.items.find((each) => each.id === id);
+        const at = i?.job?.at;
+        if (!i || !at || isClosed(i) || at.kind === "parked" || owed[id]!.every((link) => onHost(o, link))) {
+          delete owed[id];
+          return null;
+        }
+        const step = at.kind === "hand-over" || at.kind === "merged" ? at.step : at.kind;
+        return step === "triage" ? null : `${id} went on to ${step} without its accepted link "${owed[id]![0]!.from} ${owed[id]![0]!.type} ${owed[id]![0]!.to}" on the host, and no person was asked`;
+      });
+      if (wentOn) return wentOn;
       return first(o.requests.filter((r) => r.path === "/api/rewrite" && r.status === 200 && Array.isArray(r.body.answers)), (r) => {
         const id = r.item ?? String(r.body.ref ?? "").split(":").pop()!;
         const rewrite = parkedRewrite(prevOf(prev, `metaBranch:work:${id}`)?.job);
@@ -1511,9 +1524,10 @@ export const RULES: Rule[] = [
           const answer = typeof answers[index] === "string" ? (answers[index] as string) : "";
           if (!link || !(picks(answer, "Accept") || (question.stopsOn !== undefined && picks(answer, question.stopsOn)))) return [];
           const kept = keptLink(id, { type: link.type, item: link.item.id })!;
-          return onHost(o, kept) ? [] : [`${kept.from} ${kept.type} ${kept.to}`];
+          return onHost(o, kept) ? [] : [kept];
         });
-        return missing.length > 0 && !said ? `${id}'s accepted link "${missing[0]}" is not on the host, and no event says why` : null;
+        if (missing.length > 0) owed[id] = missing;
+        return missing.length > 0 && !said ? `${id}'s accepted link "${missing[0]!.from} ${missing[0]!.type} ${missing[0]!.to}" is not on the host, and no event says why` : null;
       });
     },
   },
