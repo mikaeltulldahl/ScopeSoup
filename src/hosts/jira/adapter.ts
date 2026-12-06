@@ -151,6 +151,8 @@ export function createJiraHost(config: JiraConfig): JiraHost {
     priorities: config.priorities ?? DEFAULT_PRIORITIES,
     abandonedResolutions: config.abandonedResolutions ?? DEFAULT_ABANDONED_RESOLUTIONS,
     blocksLink: config.blocksLink ?? DEFAULT_BLOCKS_LINK,
+    relatesLink: config.relatesLink ?? DEFAULT_RELATES_LINK,
+    duplicateLink: config.duplicateLink ?? DEFAULT_DUPLICATE_LINK,
     backlogStatus: config.transitions?.backlog ?? DEFAULT_BACKLOG_STATUS,
   };
   const api = client.api;

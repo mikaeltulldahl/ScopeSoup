@@ -155,10 +155,11 @@ export interface MultiResult {
 
 /**
  * The single-machine rules that hold for one machine of several. Left out: the ones that compare the shared host with this
- * machine's own ledger (B2, E1, E3: another machine's person writes there too; `multiRules.ts` has them across machines), and,
+ * machine's own ledger (B2, E1, E3: another machine's person writes there too; `multiRules.ts` has them across machines), K1 (a link
+ * accepted on another machine's board is read against the questions this machine's job was parked on), and,
  * on the machines other than the first, the ones that name the first machine's claimant (C3, H3).
  */
-const NOT_PER_MACHINE = new Set(["B2", "E1", "E3"]);
+const NOT_PER_MACHINE = new Set(["B2", "E1", "E3", "K1"]);
 const FIRST_MACHINE_ONLY = new Set(["C3", "H3"]);
 /**
  * Rules about what takes the remote (letting go of a claim; closing a merged Item, C2, #238): not checked while the machine is

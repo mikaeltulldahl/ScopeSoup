@@ -5,13 +5,14 @@
 // or wiki markup that cannot mention, link a page or run a macro (toJira.ts).
 // API details marked "unconfirmed" are from docs/research/jira.md's [known] marks: from memory, not yet checked on a real site.
 
+import { appendVerified, inLogTurn, lineFrom } from "../logTurn.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { changeText } from "../../model/labels.ts";
 import type { Priority, Ref } from "../../model/types.ts";
-import type { AnswerWrite, WriteOutcome, WritePort } from "../../ports/host.ts";
+import type { AnswerWrite, LinkDelta, WriteOutcome, WritePort } from "../../ports/host.ts";
 import { AlreadyAnswered, BodyChanged, TooLarge, WriteLater } from "../../ports/host.ts";
 import type { AssumptionEntry, LogKeep, LogLine } from "../github/conventions.ts";
-import { answersBody, assumptionBody, clipLogFields, rewriteBody, mergedBody, nextQuestionNumber, questionBody, questionNumber, readVerdicts, waitsForAnswer, withdrawnBody } from "../github/conventions.ts";
+import { answersBody, assumptionBody, clipLogFields, dropOldest, linksComment, rewriteBody, mergedBody, nextQuestionNumber, questionBody, questionNumber, readVerdicts, waitsForAnswer, withdrawnBody } from "../github/conventions.ts";
 import { spliceBody } from "../github/map.ts";
 import type { JiraClient } from "./client.ts";
 import { JiraError, transient } from "./client.ts";
@@ -197,7 +198,7 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
     let value = build();
     while (propertySize(value) > PROPERTY_LIMIT - 256 && kept.length > 1) {
       const cut = Math.max(1, Math.floor(kept.length / 10));
-      kept = kept.slice(cut);
+      kept = dropOldest(kept, cut);
       dropped += cut;
       value = build();
     }
@@ -206,11 +207,27 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
 
   const logLines = (read: JiraRead): LogLine[] => (read.thread.log?.lines ?? []).map(({ at, kind, fields }) => ({ at, kind, fields }));
 
-  /** One line more in the log, the hidden issue property `scopesoup.log` (silent to watchers). */
-  async function addLogLine(ref: Ref, line: { kind: string; fields: Record<string, unknown> }): Promise<void> {
-    const read = await deps.read(ref);
-    const old = read.thread.log;
-    await writeLog(ref, read, [...logLines(read), { at: new Date(deps.now()).toISOString(), kind: line.kind, fields: clipLogFields(line.kind, line.fields) }], { asked: old?.asked ?? 0, deleted: old?.deleted ?? [] });
+  /** The turn of the log writes of one issue in this process (#377). */
+  const logKey = (ref: Ref): string => `jira:${deps.scope.site}#${ref.id}`;
+
+  /**
+   * One line more in the log, the hidden issue property `scopesoup.log` (silent to watchers), in the issue's turn and read back after the
+   * write: a line another write took in between is written again (#377). A `links` line the same as the newest writes nothing.
+   */
+  async function addLogLine(ref: Ref, line: { kind: string; fields: Record<string, unknown>; fieldsFrom?: (log: readonly { kind: string; fields: Record<string, unknown> }[]) => Record<string, unknown> | null }): Promise<void | { warning: string }> {
+    const written = await inLogTurn(logKey(ref), () => appendVerified(async () => {
+      const read = await deps.read(ref);
+      const old = read.thread.log;
+      return { lines: logLines(read), dropped: old?.dropped ?? 0, write: (lines) => writeLog(ref, read, lines, { asked: old?.asked ?? 0, deleted: old?.deleted ?? [] }) };
+    }, (log) => lineFrom(line, log, new Date(deps.now()).toISOString(), clipLogFields)));
+    if (written?.kind !== "links") return;
+    // Writing a property may not change the issue's `updated` (Jira does not say), and the other machines list by it: the links,
+    // which nothing else on the issue shows, are said in a comment too, which does (#368). The links are kept without it.
+    try {
+      await postComment(ref, linksComment(written.fields));
+    } catch (error) {
+      return { warning: `The links of ${ref.id} are in its log, but the comment that tells the other machines could not be posted: ${error instanceof Error ? error.message : String(error)} They read it at their next full pass.` };
+    }
   }
 
   // --- transitions ---
@@ -256,6 +273,20 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
     const have = blockerLinks(await issueOf(subject));
     const add = wanted.filter((each, index) => each.id !== subject.id && !have.has(each.id) && wanted.findIndex((other) => other.id === each.id) === index);
     const remove = addOnly ? [] : [...have].filter(([key, each]) => each.open && !wanted.some((ref) => ref.id === key));
+    for (const blocker of add) await link(scope.blocksLink, blocker.id, subject.id);
+    for (const [, each] of remove) await client.delete(`${api}/issueLink/${encodeURIComponent(each.id)}`);
+    if (add.length === 0 && remove.length === 0) return;
+    const after = blockerLinks(await issueOf(subject));
+    failIf(subject, [...add.filter((each) => !after.has(each.id)).map((each) => `blocked by ${each.id} not added`), ...remove.filter(([key]) => after.has(key)).map(([key]) => `blocked by ${key} not removed`)]);
+  }
+
+  /** Adds and removes blockers against the issue's links as Jira has them now (#368): one this machine has not read yet stays. */
+  async function changeBlockers(subject: Ref, change: { add: Ref[]; remove: Ref[] }): Promise<void> {
+    const have = blockerLinks(await issueOf(subject));
+    const gone = new Set(change.remove.map((each) => each.id));
+    const wanted = [...[...have.keys()].filter((key) => !gone.has(key)).map((id) => workRef(scope, id)), ...change.add.filter((each) => each.host === scope.host)];
+    const add = wanted.filter((each, index) => each.id !== subject.id && !have.has(each.id) && wanted.findIndex((other) => other.id === each.id) === index);
+    const remove = [...have].filter(([key]) => gone.has(key));
     for (const blocker of add) await link(scope.blocksLink, blocker.id, subject.id);
     for (const [, each] of remove) await client.delete(`${api}/issueLink/${encodeURIComponent(each.id)}`);
     if (add.length === 0 && remove.length === 0) return;
@@ -358,7 +389,45 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
     return { type: pick ?? candidates[0]! };
   }
 
+  /**
+   * Related and Duplicate of as issue links (#368), to exactly `related` and `duplicateOf` where given (null: none): the missing links are
+   * added and the extra ones removed (a Related link either way round, a Duplicate link where `subject` duplicates). Then the re-read
+   * that must show them.
+   */
+  async function setKeptLinks(subject: Ref, related: readonly Ref[] | undefined, duplicateOf: Ref | null | undefined, change: LinkDelta = {}): Promise<void> {
+    const issue = await issueOf(subject);
+    const plans: { type: string; wanted: string[]; mine: (link: NonNullable<JiraIssue["fields"]["issuelinks"]>[number]) => boolean; words: string }[] = [];
+    // A change (#368) is applied to the links the issue has now, so one this machine has not read yet stays.
+    const changed = (type: string, mine: (link: NonNullable<JiraIssue["fields"]["issuelinks"]>[number]) => boolean, delta: { add: Ref[]; remove: Ref[] }, one: boolean): string[] => {
+      const have = (issue.fields.issuelinks ?? []).filter((link) => same(link.type.name, type) && mine(link)).map((link) => link.inwardIssue?.key ?? link.outwardIssue?.key ?? "");
+      const added = delta.add.filter((each) => each.host === scope.host && each.id !== subject.id).map((each) => each.id);
+      if (one && added.length > 0) return [added.at(-1)!];
+      return [...have.filter((key) => !delta.remove.some((each) => each.id === key)), ...added];
+    };
+    const relates = { type: settings.relatesLink, mine: () => true, words: "relates to" };
+    const duplicates = { type: settings.duplicateLink, mine: (link: NonNullable<JiraIssue["fields"]["issuelinks"]>[number]) => link.outwardIssue !== undefined, words: "duplicates" };
+    if (related !== undefined) plans.push({ ...relates, wanted: related.filter((each) => each.host === scope.host && each.id !== subject.id).map((each) => each.id) });
+    else if (change.related) plans.push({ ...relates, wanted: changed(relates.type, relates.mine, change.related, false) });
+    if (duplicateOf !== undefined) plans.push({ ...duplicates, wanted: duplicateOf && duplicateOf.host === scope.host ? [duplicateOf.id] : [] });
+    else if (change.duplicateOf) plans.push({ ...duplicates, wanted: changed(duplicates.type, duplicates.mine, change.duplicateOf, true) });
+    const missed: string[] = [];
+    for (const plan of plans) {
+      const have = (issue.fields.issuelinks ?? []).filter((link) => same(link.type.name, plan.type) && plan.mine(link));
+      const otherOf = (link: (typeof have)[number]): string => link.inwardIssue?.key ?? link.outwardIssue?.key ?? "";
+      const add = plan.wanted.filter((key, index) => !have.some((link) => otherOf(link) === key) && plan.wanted.indexOf(key) === index);
+      const remove = have.filter((link) => !plan.wanted.includes(otherOf(link)));
+      for (const key of add) await link(plan.type, subject.id, key);
+      for (const each of remove) await client.delete(`${api}/issueLink/${encodeURIComponent(each.id ?? "")}`);
+      if (add.length === 0 && remove.length === 0) continue;
+      const after = (await issueOf(subject)).fields.issuelinks ?? [];
+      const kept = (key: string): boolean => after.some((each) => same(each.type.name, plan.type) && plan.mine(each) && (each.inwardIssue?.key ?? each.outwardIssue?.key) === key);
+      missed.push(...add.filter((key) => !kept(key)).map((key) => `${plan.words} ${key} not added`), ...remove.map(otherOf).filter(kept).map((key) => `${plan.words} ${key} not removed`));
+    }
+    failIf(subject, missed);
+  }
+
   const write: WritePort = {
+    keepsLinks: ["related", "duplicateOf"],
     async createWork(input) {
       // A new Item lands in Backlog (decision 121): without that status it would be startable at once, so the create is refused.
       if ((input.state ?? "todo") === "todo" && (input.lane ?? "backlog") === "backlog") await checkBacklogStatus();
@@ -429,7 +498,7 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
      */
     async editWork(subject, patch) {
       if (patch.state === "waiting") throw new Error(`${subject.id}: waiting is not a state of a Jira issue.`);
-      if (patch.duplicateOf && patch.state !== "abandoned") throw new Error(`${subject.id}: a duplicate is closed as abandoned.`);
+      if (patch.conflictsWith !== undefined) throw new Error(`${subject.id}: Scope Soup keeps the Conflicts with links of a Jira issue in its own record.`);
       const issue = await issueOf(subject);
       const fields: Record<string, unknown> = {};
       const update: Record<string, unknown[]> = {};
@@ -456,6 +525,7 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
       }
       if (Object.keys(fields).length > 0 || Object.keys(update).length > 0) await client.put(path(subject), { ...(Object.keys(fields).length > 0 ? { fields } : {}), ...(Object.keys(update).length > 0 ? { update } : {}) });
       if (patch.blockedBy !== undefined) await setBlockers(subject, patch.blockedBy.filter((each) => each.host === scope.host), false);
+      else if (patch.links?.blockedBy) await changeBlockers(subject, patch.links.blockedBy);
       const state = stateOf(scope, issue.fields.status, issue.fields.resolution?.name);
       if (patch.state !== undefined && patch.state !== state) {
         const resolution = patch.state === "done" ? settings.resolutions.done : patch.state === "abandoned" ? (patch.duplicateOf ? settings.resolutions.duplicate : settings.resolutions.abandoned) : undefined;
@@ -470,8 +540,12 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
         const inBacklog = same(now.fields.status?.name ?? "", settings.transitions.backlog);
         if ((patch.lane === "backlog") !== inBacklog) await transitionTo(subject, patch.lane);
       }
-      // Once: a retry finds the link there already.
-      if (patch.duplicateOf && !linkedTo(await issueOf(subject), settings.duplicateLink, patch.duplicateOf.id)) await link(settings.duplicateLink, subject.id, patch.duplicateOf.id);
+      // Once: a retry finds the link there already. A Duplicate of alone, or null, is the link a person keeps or removes (#368).
+      if (patch.duplicateOf && patch.state === "abandoned" && !linkedTo(await issueOf(subject), settings.duplicateLink, patch.duplicateOf.id)) await link(settings.duplicateLink, subject.id, patch.duplicateOf.id);
+      if (patch.conflictsWith !== undefined || patch.links?.conflictsWith) throw new Error(`${subject.id}: Jira has no link for Conflicts with; Scope Soup keeps it in its log on the issue.`);
+      if (patch.related !== undefined || patch.links?.related || patch.links?.duplicateOf || (patch.duplicateOf !== undefined && patch.state !== "abandoned")) {
+        await setKeptLinks(subject, patch.related, patch.state === "abandoned" ? undefined : patch.duplicateOf, patch.links);
+      }
       const after = await issueOf(subject);
       const missed: string[] = [];
       if (fields.summary !== undefined && after.fields.summary !== fields.summary) missed.push("summary not changed");
@@ -617,12 +691,16 @@ ${note}` : ""}`;
         await editComment(subject, id, markdown, property);
       }
       const self = (await deps.self()).toLowerCase();
-      const old = read.thread.log;
-      const have = old?.deleted ?? [];
-      const add = deleted.filter((each) => !have.some((one) => one.question === each.question && one.n === each.n));
-      const asked = Math.max(nextQuestionNumber(read.comments, self, old?.asked ?? 0) - 1, ...deleted.map((each) => each.n ?? 0));
-      if (add.length === 0 && asked === (old?.asked ?? 0)) return;
-      await writeLog(subject, read, logLines(read), { asked, deleted: [...have, ...add.map((each) => ({ question: each.question, ...(each.n ? { n: each.n } : {}) }))] });
+      // In the issue's turn for log writes, from the log as it is then (#377).
+      await inLogTurn(logKey(subject), async () => {
+        const fresh = await deps.read(subject);
+        const old = fresh.thread.log;
+        const have = old?.deleted ?? [];
+        const add = deleted.filter((each) => !have.some((one) => one.question === each.question && one.n === each.n));
+        const asked = Math.max(nextQuestionNumber(fresh.comments, self, old?.asked ?? 0) - 1, ...deleted.map((each) => each.n ?? 0));
+        if (add.length === 0 && asked === (old?.asked ?? 0)) return;
+        await writeLog(subject, fresh, logLines(fresh), { asked, deleted: [...have, ...add.map((each) => ({ question: each.question, ...(each.n ? { n: each.n } : {}) }))] });
+      });
     },
 
     answerQuestion: (subject, to, given) => answerQuestions(subject, [{ to, answer: given }]),
@@ -654,7 +732,7 @@ ${note}` : ""}`;
 
     /** One line more in the log, the hidden issue property `scopesoup.log` (silent to watchers). */
     async logLine(subject, line) {
-      await addLogLine(subject, line);
+      return addLogLine(subject, line);
     },
 
     async settleQuestions(subject) {

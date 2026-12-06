@@ -22,7 +22,7 @@ import { readPacing } from "./pacing.ts";
 import type { MergeQueue } from "./mergeQueue.ts";
 import { createLoop } from "./loop.ts";
 import { workspaceKey } from "./paths.ts";
-import { WRAPPED_UP, keepsOf, answerQuestion, asImplement, asTriage, loadJobs, jobQuestions, releaseJob, resumesStep, saveJobs, settleRewrite, WRITING_WAIT_MS, stepAt, mergeApproved, owesHandOver, parkedOf, sessionIdOf, shouldRoundOf, writingOf, atStep, endSession, release, nextStep, toReview as pickReview, pick, pickedFor, askOf, rewriteOf, settledOf, rewritePosted, parkSet, pushFailing, answeredInLog } from "./jobs.ts";
+import { WRAPPED_UP, LINKS_WRITING_MS, noteLinksWritten, startLinksWriting, keepsOf, answerQuestion, asImplement, asTriage, loadJobs, jobQuestions, releaseJob, resumesStep, saveJobs, settleRewrite, WRITING_WAIT_MS, stepAt, mergeApproved, owesHandOver, parkedOf, sessionIdOf, shouldRoundOf, writingOf, atStep, endSession, release, nextStep, toReview as pickReview, pick, pickedFor, askOf, rewriteOf, settledOf, rewritePosted, parkSet, pushFailing, answeredInLog } from "./jobs.ts";
 import { restructuringOf } from "./restructure.ts";
 import { readProposedRewrites } from "./aboutOthers.ts";
 import { loadOutbox, withOutbox } from "./outbox.ts";
@@ -34,7 +34,7 @@ import { addAnswer } from "../store/answers.ts";
 import { CommitRefused, MergeConflict, RemoteUnread } from "./worktree.ts";
 import { letGoOwedClaim, readOwedPushes, writeOwedPushes } from "./owedPushes.ts";
 import { pushAdvice } from "../core/turns.ts";
-import { asksAboutDuplicate, conflictPair, duplicateQuestion, heldUntil, itemTextHash, reusableAnswer, wentOnWithBoth } from "../core/answerReuse.ts";
+import { asksAboutDuplicate, duplicateQuestion, itemTextHash, reusableAnswer } from "../core/answerReuse.ts";
 import { readOnlyActions } from "./ports.ts";
 import type { Actions, AgentRunner, ClaimResult, SessionRequest } from "./ports.ts";
 import type { Notice, QueueDriver, QueueSink } from "./queueDriver.ts";
@@ -4559,8 +4559,17 @@ function answerRewrite(w: World, id: string, answers: string[], action: "accept"
   const at = new Date(w.clock.ms).toISOString();
   return w.store.tx(() => {
     rewriteOf(job)!.questions.forEach((question, index) => addAnswer(w.store, { subject: ref(id), answer: answers[index]!, by: "Ada", at, question: question.question }));
-    return settleRewrite(w.store, ref(id), answers, action, "Ada", at, parkedOf(job)!.at);
+    return boardWroteLinks(w, ref(id), settleRewrite(w.store, ref(id), answers, action, "Ada", at, parkedOf(job)!.at));
   });
+}
+
+/** As the board that took the answer, once it wrote the links a person accepted (#368): all of them, in this world. */
+function boardWroteLinks<T>(w: World, subject: Ref, outcome: T): T {
+  const jobs = loadJobs(w.store);
+  const job = jobs[refKey(subject)];
+  const round = rewriteOf(job)?.round;
+  if (job && round !== undefined && noteLinksWritten(job, round, settledOf(job)?.accepted ?? [])) saveJobs(w.store, jobs);
+  return outcome;
 }
 
 test("a rewrite a person settles while the tick settles another Item goes on from the settle at the next tick: no triage starts on it (B3)", async () => {
@@ -4834,7 +4843,15 @@ test("a rewrite another Item's triage proposes, the same as the one waiting ther
   assert.equal(rewriteOf(w.job("1"))?.text, REWRITE);
 });
 
-test("a blockedBy link writes Scope Soup's own blocker; the job closes and the Item waits in Blocked", async () => {
+/** What the board does when a person accepts the triage's proposed blocker (#368): the blocker is written (here as a sync reads it back), then the answers settle. */
+function acceptBlocker(w: World, id: string, blocker: string, answers: string[]) {
+  w.store.put({ ...w.store.get<WorkItem>(ref(id))!, blockedBy: [ref(blocker)] }, "sync", new Date(w.clock.ms).toISOString());
+  const settled = answerRewrite(w, id, answers);
+  answerInLog(w, id, answers.join("; "));
+  return settled;
+}
+
+test("a triage's links are only proposed: the Item parks for a person and nothing is written; an accepted blocker makes it wait in Blocked (#368)", async () => {
   const w = world(config(), [item("1"), item("2", { title: "Harbour list" })]);
   w.store.addUsageSample(usage(0.1, 0.1));
   // Only item 1 gets a triage now.
@@ -4845,73 +4862,129 @@ test("a blockedBy link writes Scope Soup's own blocker; the job closes and the I
   await tick(deps);
   w.clock.ms += 60_000;
   await tick(deps);
-  assert.deepEqual(w.blocked, ["1 <- 2"]);
-  assert.equal(w.job("1"), undefined);
-  assert.deepEqual(roles(w), ["triage"]);
+  // Nothing is linked before a person answers.
+  assert.deepEqual(w.blocked, []);
+  assert.deepEqual(w.store.get<WorkItem>(ref("1"))?.blockedBy, []);
+  assert.equal(w.reasons("orchestrator.blocked").length, 0);
+  const questions = rewriteOf(w.job("1"))?.questions ?? [];
+  assert.deepEqual(questions.map((each) => each.question), [QUESTION.question, 'Triage proposes a link: 1 is blocked by 2 "Harbour list".', 'Triage proposes a link: 1 is related to 2 "Harbour list".']);
+  assert.deepEqual(questions[1]?.options.map((each) => (typeof each === "string" ? each : each.label)), ["Accept", "Reject"]);
+  assert.equal(questions[1]?.recommendation, "Accept");
+  assert.equal(questions[1]?.context, "Needs the harbour list.");
+  assert.deepEqual(questions[1]?.link, { type: "blockedBy", item: ref("2"), reason: "Needs the harbour list." });
   // The links go in the triage's session line, for the next sessions' earlier rounds (decision 112).
   assert.match(w.lines.find((each) => each.startsWith("1 session")) ?? "", /"links":\["blockedBy #2: Needs the harbour list\.","related 2: Same screen\."\]/);
-  assert.deepEqual(w.store.get<WorkItem>(ref("1"))?.blockedBy.map((each) => each.id), ["2"]);
-  assert.match(w.reasons("orchestrator.blocked")[0] ?? "", /1 is blocked by 2\. It waits in Blocked/);
-  assert.match(w.reasons("orchestrator.idle").at(-1) ?? "", /1 blocked by 2/);
+  // Accepted (the board writes the blocker), the Item waits in Blocked; once the blocker is done, the triage runs again.
+  assert.deepEqual(acceptBlocker(w, "1", "2", ["Metric", "Accept", "Reject"]), { settled: "accepted" });
+  await tick(deps);
+  assert.equal(w.job("1"), undefined);
+  assert.match(w.reasons("orchestrator.blocked").join(" | "), /1 is blocked by 2\. It waits in Blocked|1 waits for 2\./);
   const board = buildBoard(loadSnapshot(w.store, new Date().toISOString()), new Date(w.clock.ms));
   assert.ok(board.lanes.find((lane) => lane.lane === "blocked")?.cards.some((card) => card.ref.id === "1"));
-  // Once the blocker is done, the triage runs again.
   w.store.put(item("2", { state: "done" }), "sync", new Date(w.clock.ms).toISOString());
   await tick(deps);
   assert.deepEqual(roles(w), ["triage", "triage"]);
 });
 
-test("a blocked line the log cannot take now is owed and written by a later tick; a later triage that finds none clears it in the log (#298)", async () => {
-  const w = world(config(), [item("1"), item("2", { title: "Harbour list", holder: { actor: { id: "p", name: "Pat" } } })]);
+test("an accepted blocker the store has not read yet still sends the Item to Blocked: it trusts what the board wrote (#377)", async () => {
+  const w = world(config(), [item("1"), item("2", { title: "Harbour list" })]);
   w.store.addUsageSample(usage(0.1, 0.1));
+  w.store.put(item("2", { title: "Harbour list", holder: { actor: { id: "p", name: "Pat" } } }), "sync", new Date(w.clock.ms).toISOString());
   await w.run();
-  w.logFails = { kind: "blocked", error: new WriteLater("the remote did not answer"), tries: 0 };
-  w.runner.end("1", "succeeded", { ...TRIAGE, links: [{ type: "blockedBy", item: "2", reason: "Needs the harbour list." }] });
-  await w.run();
-  assert.equal(w.job("1"), undefined);
-  assert.deepEqual(w.blocked, []);
-  // The triage's session line waits behind it.
-  assert.deepEqual(Object.values(loadOutbox(w.store)).map((each) => each.lines.map((line) => line.kind === "blocked" ? line.fields.on : line.kind)), [[["2"], "session"]]);
-  assert.match(w.reasons("orchestrator.line_owed")[0] ?? "", /could not be written to 1's log \(the remote did not answer\): the next ticks write it again/);
-  // The store has none of it (no machine has it yet); this machine reads the owed line, so it does not start 1 again.
-  assert.deepEqual(w.store.get<WorkItem>(ref("1"))?.blockedBy, []);
-  // The remote answers again: the next tick writes the line before it reads its Items, so the Item waits in Blocked.
-  w.logFails = undefined;
+  const deps = w.depsFor();
+  w.runner.end("1", "succeeded", { ...TRIAGE, links: [{ type: "blockedBy", item: "#2", reason: "Needs the harbour list." }] });
+  await tick(deps);
   w.clock.ms += 60_000;
-  await w.run();
-  assert.deepEqual(w.blocked, ["1 <- 2"]);
-  assert.deepEqual(loadOutbox(w.store), {});
-  assert.equal(w.reasons("orchestrator.line_written").length, 2);
-  assert.deepEqual(roles(w), ["triage"]);
-  // Triaged again once 2 is done, while the log still names it, the triage finds no blocker, and clears it in the log.
-  w.store.put(item("2", { title: "Harbour list", state: "done" }), "sync", new Date(w.clock.ms).toISOString());
-  await w.run();
-  assert.deepEqual(roles(w), ["triage", "triage"]);
-  w.runner.end("1", "succeeded", { ...TRIAGE, links: [] });
-  await w.run();
-  assert.deepEqual(w.blocked, ["1 <- 2", "1 <- "]);
-  assert.deepEqual(w.store.get<WorkItem>(ref("1"))?.log?.filter((line) => line.kind === "blocked").at(-1)?.fields, { on: [], after: 1 });
+  await tick(deps);
+  // The board wrote the blocker on the host; this store has not synced it.
+  assert.deepEqual(answerRewrite(w, "1", ["Metric", "Accept"]), { settled: "accepted" });
+  answerInLog(w, "1", "Metric; Accept");
   assert.deepEqual(w.store.get<WorkItem>(ref("1"))?.blockedBy, []);
+  await tick(deps);
+  assert.match(w.reasons("orchestrator.blocked").join(" | "), /1 is blocked by 2\. It waits in Blocked/);
+  // (The board that wrote it reads the Item back at once, so its store has the blocker before this tick: linksGithub.test.ts.)
 });
 
-test("an owed blocked line is dropped when another machine's blocked line came meanwhile: a late write never wins (#298)", async () => {
+test("an accepted blocker the board could not write parks the Item for a person with why; a board that stopped while writing parks it once the wait is over (#368)", async () => {
+  for (const stopped of [false, true]) {
+    const w = world(config(), [item("1"), item("2", { title: "Harbour list", holder: { actor: { id: "p", name: "Pat" } } })]);
+    w.store.addUsageSample(usage(0.1, 0.1));
+    await w.run();
+    const deps = w.depsFor();
+    w.runner.end("1", "succeeded", { ...TRIAGE, questions: [], links: [{ type: "blockedBy", item: "2", reason: "Needs the harbour list." }] });
+    await tick(deps);
+    const job = w.job("1")!;
+    const at = new Date(w.clock.ms).toISOString();
+    assert.deepEqual(w.store.tx(() => settleRewrite(w.store, ref("1"), ["Accept"], "accept", "Ada", at, parkedOf(job)!.at)), { settled: "accepted" });
+    answerInLog(w, "1", "Accept");
+    if (!stopped) {
+      const jobs = loadJobs(w.store);
+      assert.equal(noteLinksWritten(jobs[refKey(ref("1"))]!, 1, [], '"1 blocked by 2" was not written: 2 already waits on 1.'), true);
+      saveJobs(w.store, jobs);
+    } else {
+      // The board is still writing: the tick waits for it, then gives up and asks a person.
+      await tick(deps);
+      assert.equal(parkedOf(w.job("1")), undefined);
+      assert.ok(settledOf(w.job("1"))?.links);
+      w.clock.ms += LINKS_WRITING_MS;
+    }
+    await tick(deps);
+    assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+    assert.match(parkedOf(w.job("1"))?.reason ?? "", stopped ? /stopped before it wrote them/ : /not all are written: "1 blocked by 2" was not written: 2 already waits on 1\. .*its triage runs again/);
+    assert.equal(w.reasons("orchestrator.blocked").length, 0);
+    // As the park says: an answer runs the triage again.
+    assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "Added it myself."));
+    answerInLog(w, "1", "Added it myself.");
+    w.clock.ms += 1000;
+    await tick(deps);
+    assert.equal(w.runner.requests.at(-1)?.role, "triage");
+    assert.equal(parkedOf(w.job("1")), undefined);
+  }
+});
+
+test("accepted links that waited their turn behind other link writes are not taken for a board that stopped: the wait counts from the start of the write (#377)", async () => {
   const w = world(config(), [item("1"), item("2", { title: "Harbour list", holder: { actor: { id: "p", name: "Pat" } } })]);
   w.store.addUsageSample(usage(0.1, 0.1));
   await w.run();
-  w.logFails = { kind: "blocked", error: new WriteLater("the remote did not answer"), tries: 0 };
-  w.runner.end("1", "succeeded", { ...TRIAGE, links: [{ type: "blockedBy", item: "2", reason: "Needs the harbour list." }] });
+  const deps = w.depsFor();
+  w.runner.end("1", "succeeded", { ...TRIAGE, questions: [], links: [{ type: "blockedBy", item: "2", reason: "Needs the harbour list." }] });
+  await tick(deps);
+  const at = new Date(w.clock.ms).toISOString();
+  assert.deepEqual(w.store.tx(() => settleRewrite(w.store, ref("1"), ["Accept"], "accept", "Ada", at, parkedOf(w.job("1")!)!.at)), { settled: "accepted" });
+  answerInLog(w, "1", "Accept");
+  // Its turn comes almost the whole wait later; then the write starts, and the tick waits again from there.
+  w.clock.ms += LINKS_WRITING_MS - 1000;
+  const jobs = loadJobs(w.store);
+  assert.equal(startLinksWriting(jobs[refKey(ref("1"))]!, 1, new Date(w.clock.ms).toISOString()), true);
+  saveJobs(w.store, jobs);
+  w.clock.ms += 2000;
+  await tick(deps);
+  assert.equal(parkedOf(w.job("1")), undefined);
+  assert.ok(settledOf(w.job("1"))?.links);
+});
+
+test("a triage with no link proposal goes on at once; one whose links the Items have already proposes nothing, and after a person removed the link it is a new proposal (#368)", async () => {
+  const w = world(config(), [item("1", { body: "Tide table units.", links: [{ type: "related", item: ref("2") }] }), item("2", { title: "Harbour list", holder: { actor: { id: "p", name: "Pat" } } })]);
+  w.store.addUsageSample(usage(0.1, 0.1));
   await w.run();
-  assert.deepEqual(Object.values(loadOutbox(w.store)).map((each) => each.lines.map((line) => line.kind === "blocked" ? line.fields.after : line.kind)), [[0, "session"]]);
-  // Meanwhile another machine's triage wrote its own word on 1, read here at a sync.
-  const other = { at: new Date(w.clock.ms).toISOString(), by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "blocked", fields: { on: [], after: 0 } };
-  w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, log: [other], headerBlockedBy: [] }, "sync", new Date(w.clock.ms).toISOString());
-  w.logFails = undefined;
-  w.clock.ms += 60_000;
+  const related = { type: "related" as const, item: "2", reason: "Same screen." };
+  await step(w, "1", "succeeded", { ...TRIAGE, links: [related] });
+  assert.deepEqual(rewriteOf(w.job("1"))?.questions.map((each) => each.question), [QUESTION.question]);
+  // Another answer runs the triage again; meanwhile a person removed the link.
+  assert.deepEqual(answerRewrite(w, "1", ["Imperial"]), { rerun: true });
+  w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, links: [] }, "sync", new Date(w.clock.ms).toISOString());
   await w.run();
-  assert.deepEqual(w.blocked, []);
-  assert.deepEqual(loadOutbox(w.store), {});
-  // The triage's session line behind it goes too: another machine went on with 1 (#337 step 3).
-  assert.deepEqual(w.reasons("orchestrator.line_dropped"), ["1's owed blocked line is not written: a newer blocked line came meanwhile.", "1's owed session line is not written: another machine's Scope Soup went on with the Item since."]);
+  await step(w, "1", "succeeded", { ...TRIAGE, questions: [], links: [related] });
+  assert.deepEqual(rewriteOf(w.job("1"))?.questions.map((each) => each.question), ['Triage proposes a link: 1 is related to 2 "Harbour list".']);
+  // The other Item is asked nothing.
+  assert.equal(w.job("2"), undefined);
+  // Rejected, the rewrite stands and the work goes on.
+  assert.deepEqual(answerRewrite(w, "1", ["Reject"]), { settled: "accepted" });
+  await w.run();
+  w.clock.ms += 1000;
+  await w.run();
+  assert.deepEqual(roles(w), ["triage", "triage", "implement"]);
+  assert.deepEqual(w.store.get<WorkItem>(ref("1"))?.links, []);
 });
 
 // A person's Triage pick over work an implementor began, and the triage after it finds the Item blocked: the job goes with its claim and
@@ -4927,14 +5000,14 @@ test("a triage that finds the Item blocked pushes the work only here before the 
     await w.run();
     w.store.put(item("1", { holder: { actor: mine, until: new Date(w.clock.ms + 100 * 60_000).toISOString() } }), "sync", new Date(w.clock.ms).toISOString());
     const deps = w.depsFor();
-    deps.actions.addBlockers = async () => undefined;
     w.runner.saveFails = fails;
     w.runner.end("1", "succeeded", { ...TRIAGE, links: [{ type: "blockedBy", item: "#2", reason: "Needs the harbour list." }] });
     await tick(deps);
+    acceptBlocker(w, "1", "2", ["Metric", "Accept"]);
     w.clock.ms += 60_000;
     await tick(deps);
     assert.equal(w.job("1"), undefined);
-    assert.match(w.reasons("orchestrator.blocked")[0] ?? "", /1 is blocked by 2/);
+    assert.match(w.reasons("orchestrator.blocked").join(" | "), /1 is blocked by 2|1 waits for 2/);
     if (!fails) {
       assert.deepEqual(w.runner.saved, [`commit ${workspaceKey(ref("1"))}`, "push scopesoup/1"]);
       assert.deepEqual(readOwedPushes(w.store), []);
@@ -5038,7 +5111,7 @@ test("a settle of other Items' questions on an Item in Backlog carries the push 
   assert.deepEqual(readOwedPushes(w.store).map((each) => [each.item, each.branch]), [[refKey(ref("2")), "scopesoup/2"]]);
 });
 
-test("a triage's blockedBy link to an Item that already waits on this one is not kept: no ring of waits (decision 106, #268)", async () => {
+test("a triage's blockedBy link to an Item that already waits on this one is not proposed: no ring of waits (decision 106, #268)", async () => {
   // Item 2 waits on item 1 already (a triage that ran meanwhile found it); item 2 is held by a person, so only item 1 gets a triage.
   const w = world(config(), [item("1"), item("2", { title: "Harbour list", blockedBy: [ref("1")], holder: { actor: { id: "p", name: "Pat" } } })]);
   w.store.addUsageSample(usage(0.1, 0.1));
@@ -5046,8 +5119,8 @@ test("a triage's blockedBy link to an Item that already waits on this one is not
   w.runner.end("1", "succeeded", { ...TRIAGE, links: [{ type: "blockedBy", item: "#2", reason: "Needs the harbour list." }] });
   await w.run();
   assert.deepEqual(w.blocked, []);
-  assert.match(w.reasons("orchestrator.blocker_dropped")[0] ?? "", /2 already waits on 1 .*1 is not held by it/);
-  assert.equal(w.reasons("orchestrator.blocked").length, 0);
+  assert.match(w.reasons("orchestrator.blocker_dropped")[0] ?? "", /2 already waits on 1 .*the link is not proposed/);
+  assert.deepEqual(rewriteOf(w.job("1"))?.questions.map((each) => each.question), [QUESTION.question]);
 });
 
 // --- on GitHub the triage's blockers are issue dependencies, written through by the real adapter on a fake GitHub ---
@@ -5076,62 +5149,6 @@ async function githubWorld() {
   return { w, fake, deps };
 }
 
-test("a triage's blockedBy link on GitHub is one dependency call; the Item is Blocked from the re-read alone", async () => {
-  const { w, fake, deps } = await githubWorld();
-  w.runner.end("1", "succeeded", { ...TRIAGE, links: [{ type: "blockedBy", item: "#2", reason: "Needs the harbour list." }] });
-  await tick(deps);
-  w.clock.ms += 60_000;
-  await tick(deps);
-  assert.deepEqual(fake.sent, [{ call: `POST ${DEPS}/1/dependencies/blocked_by`, body: { issue_id: 9002 } }]);
-  assert.equal(fake.calls.filter((call) => !call.startsWith("GET")).length, 1);
-  assert.equal(loadJobs(w.store)[ghKey("1")], undefined);
-  assert.deepEqual(roles(w), ["triage"]);
-  // Nothing in Scope Soup's own record: the store's row is the re-read.
-  assert.equal(w.store.getValue("scopesoup.blockedBy"), null);
-  assert.equal(w.events("orchestrator.blockers_recorded").length, 0);
-  assert.deepEqual(w.store.get<WorkItem>({ host: "github", kind: "work", id: "1" })?.blockedBy.map((each) => each.id), ["2"]);
-  const board = buildBoard(loadSnapshot(w.store, new Date().toISOString()), new Date(w.clock.ms));
-  assert.ok(board.lanes.find((lane) => lane.lane === "blocked")?.cards.some((card) => card.ref.id === "1"));
-});
-
-test("a dependency someone adds on GitHub between the triage's read and its write survives: a triage only adds", async () => {
-  const { w, fake, deps } = await githubWorld();
-  // At Scope Soup's first read of issue 1 a person makes it blocked by issue 3 too (database id 9003).
-  fake.onCall = (call) => {
-    if (/^GET \/repos\/harbour\/tides\/issues\/1(\/|$)/.test(call) && !fake.blockedBy.get("1")?.has(9003)) fake.blockedBy.set("1", new Set([9003]));
-  };
-  w.runner.end("1", "succeeded", { ...TRIAGE, links: [{ type: "blockedBy", item: "#2", reason: "Needs the harbour list." }] });
-  await tick(deps);
-  fake.onCall = undefined;
-  assert.deepEqual(fake.calls.filter((call) => !call.startsWith("GET")), [`POST ${DEPS}/1/dependencies/blocked_by`]);
-  assert.deepEqual([...fake.blockedBy.get("1")!].sort(), [9002, 9003]);
-  assert.equal(loadJobs(w.store)[ghKey("1")], undefined);
-});
-
-test("a dependency write that GitHub answers OK to but does not keep it: parks the Item as escalated and keeps nothing", async () => {
-  const { w, fake, deps } = await githubWorld();
-  fake.dropsDependencies = true;
-  w.runner.end("1", "succeeded", { ...TRIAGE, links: [{ type: "blockedBy", item: "2", reason: "Needs the harbour list." }] });
-  await tick(deps);
-  w.clock.ms += 60_000;
-  await tick(deps);
-  assert.match(w.reasons("orchestrator.host_write_failed")[0] ?? "", /^Could not write 1 blocked by 2: GitHub answered but did not apply it on #1 \(blocked by #2 not added\)/);
-  assert.equal(parkedOf(loadJobs(w.store)[ghKey("1")])?.as, "escalated");
-  assert.match(parkedOf(loadJobs(w.store)[ghKey("1")])?.reason ?? "", /the dependency could not be written on github/);
-  assert.equal(w.store.getValue("scopesoup.blockedBy"), null);
-  assert.deepEqual(w.store.get<WorkItem>({ host: "github", kind: "work", id: "1" })?.blockedBy, []);
-  assert.deepEqual(roles(w), ["triage"]);
-});
-
-test("a blocks link on GitHub is written as blocked_by on the other issue, and the triage goes on", async () => {
-  const { w, fake, deps } = await githubWorld();
-  w.runner.end("1", "succeeded", { ...TRIAGE, links: [{ type: "blocks", item: "2", reason: "The list needs the units." }] });
-  await tick(deps);
-  assert.deepEqual(fake.sent, [{ call: `POST ${DEPS}/2/dependencies/blocked_by`, body: { issue_id: 9001 } }]);
-  assert.equal(parkedOf(loadJobs(w.store)[ghKey("1")])?.as, "needs-decision");
-  assert.deepEqual(w.store.get<WorkItem>({ host: "github", kind: "work", id: "2" })?.blockedBy.map((each) => each.id), ["1"]);
-});
-
 test("an entry of scopesoup.blockedBy from before is not read for a GitHub Item, and is left in the store", () => {
   const w = world(config(), [ghItem("1"), ghItem("2")]);
   const old = JSON.stringify({ [ghKey("1")]: [{ host: "github", kind: "work", id: "2" }] });
@@ -5140,25 +5157,22 @@ test("an entry of scopesoup.blockedBy from before is not read for a GitHub Item,
   assert.equal(w.store.getValue("scopesoup.blockedBy"), old);
 });
 
-test("a duplicateOf link becomes a question; keeping the recommendation parked the Item, and nothing is closed", async () => {
+test("a duplicateOf link becomes a proposal with a close of its own; the close answer parks the Item, and nothing is closed without a host to do it", async () => {
   const w = world(config(), [item("1"), item("2", { title: "Tide units", holder: { actor: { id: "p", name: "Pat" } } })]);
   w.store.addUsageSample(usage(0.1, 0.1));
   await w.run();
   await step(w, "1", "succeeded", { ...TRIAGE, questions: [], links: [{ type: "duplicateOf", item: "2", reason: "Both ask for metres." }] });
   const question = rewriteOf(w.job("1"))?.questions[0];
-  assert.equal(question?.question, 'Triage found 1 a duplicate of 2 "Tide units". Its reason: Both ask for metres. Which one closes?');
-  assert.deepEqual(question?.options, [
-    { label: "Close 1 as a duplicate of 2", description: "1 parked as not ready; close it on the host yourself." },
-    { label: "Keep both", description: "Work on 1 as it is." },
-  ]);
-  assert.equal(question?.recommendation, "Close 1 as a duplicate of 2");
-  assert.equal(question?.context, undefined);
+  assert.equal(question?.question, 'Triage proposes a link: 1 is a duplicate of 2 "Tide units".');
+  assert.deepEqual(question?.options.map((each) => (typeof each === "string" ? each : each.label)), ["Accept", "Close 1 as a duplicate of 2", "Reject"]);
+  assert.equal(question?.recommendation, "Accept");
+  assert.equal(question?.context, "Both ask for metres.");
+  assert.equal(question?.stopsOn, "Close 1 as a duplicate of 2");
   assert.deepEqual(answerRewrite(w, "1", ["Close 1 as a duplicate of 2"]), { settled: "accepted" });
   await w.run();
   w.clock.ms += 60_000;
   await w.run();
   assert.equal(parkedOf(w.job("1"))?.as, "not-ready");
-  assert.match(parkedOf(w.job("1"))?.reason ?? "", /A person answered: Close 1 as a duplicate of 2\. Scope Soup closes nothing itself/);
   assert.deepEqual(roles(w), ["triage"]);
   assert.deepEqual(w.closes, []);
 });
@@ -5181,27 +5195,6 @@ function fakeCloseDuplicate(w: World): string[] {
 }
 
 const DUPLICATE = { ...TRIAGE, questions: [], links: [{ type: "duplicateOf" as const, item: "2", reason: "2 duplicates 1, and 1 is the fuller spec" }] };
-
-test("a duplicate question offers closing this Item or keeping both, never closing the other one (decision 8)", async () => {
-  // 2 waits (a person's), so nothing of Scope Soup's runs on it.
-  const w = world(config(), [item("1"), item("2", { title: "Tide units", state: "waiting" })]);
-  const closed = fakeCloseDuplicate(w);
-  w.store.addUsageSample(usage(0.1, 0.1));
-  await w.run();
-  await step(w, "1", "succeeded", DUPLICATE);
-  const question = rewriteOf(w.job("1"))?.questions[0];
-  assert.equal(question?.question, 'Triage found 1 a duplicate of 2 "Tide units". Its reason: 2 duplicates 1, and 1 is the fuller spec. Which one closes?');
-  assert.deepEqual(question?.options.map((each) => (typeof each === "string" ? each : each.description)), [
-    "Scope Soup closes 1 on the host as a duplicate of 2; 2 goes on.",
-    "Work on 1 as it is.",
-  ]);
-  // Typed in all the same, closing the other one is an answer of a person's own: the triage runs again with it, and 2 stays open.
-  assert.deepEqual(answerRewrite(w, "1", ["Close 2 as a duplicate of 1"]), { rerun: true });
-  w.clock.ms += 60_000;
-  await w.run();
-  assert.deepEqual(closed, []);
-  assert.equal(w.store.get<WorkItem>(ref("2"))?.state, "waiting");
-});
 
 test("closing the duplicate in triage's direction closes this Item", async () => {
   const w = world(config(), [item("1"), item("2", { title: "Tide units", state: "waiting" })]);
@@ -5253,24 +5246,10 @@ test("a triage reporting duplicateOf asks only Scope Soup's duplicate question, 
   w.store.addUsageSample(usage(0.1, 0.1));
   await w.run();
   await step(w, "1", "succeeded", { ...TRIAGE, questions: [KEEP_WHICH, QUESTION], links: [{ type: "duplicateOf", item: "2", reason: "Same." }], aboutOthers: [{ item: "2", questions: [{ ...KEEP_WHICH, question: "Should 2 stay open, or 1?" }] }] });
-  assert.deepEqual(rewriteOf(w.job("1"))?.questions.map((each) => each.question), [QUESTION.question, 'Triage found 1 a duplicate of 2 "Tide units". Its reason: Same. Which one closes?']);
+  assert.deepEqual(rewriteOf(w.job("1"))?.questions.map((each) => each.question), [QUESTION.question, 'Triage proposes a link: 1 is a duplicate of 2 "Tide units".']);
   assert.match(w.reasons("orchestrator.question_dropped")[0] ?? "", /^Triage of 1 asked which duplicate to keep: Which one should stay open, 1 or 2\? Not asked: Scope Soup asks which of 1 and 2 closes itself\.$/);
   assert.deepEqual(w.reasons("orchestrator.about_other_kept"), []);
   assert.match(w.reasons("orchestrator.about_other_dropped")[0] ?? "", /^Triage of 1 asked 2 which duplicate to keep: Should 2 stay open, or 1\? Not asked: Scope Soup asks which of 1 and 2 closes itself\.$/);
-});
-
-test("once a person answered which duplicate closes, neither Scope Soup's question nor an agent's about the pair is asked again", async () => {
-  const w = world(config({ settings: { maxParallelSessions: { value: 2, reason: "test" } } }), [item("1"), item("2", { title: "Tide units" })]);
-  w.store.addUsageSample(usage(0.1, 0.1));
-  await w.run();
-  await step(w, "1", "succeeded", DUPLICATE);
-  // Not a stop or a close: 1 is triaged again with the answer.
-  answerRewrite(w, "1", ["Keep both"]);
-  // 2's triage, still running, reports it a duplicate of 1 the other way round and asks 1 which one stays.
-  await step(w, "2", "succeeded", { ...TRIAGE, links: [{ type: "duplicateOf", item: "1", reason: "Same." }], aboutOthers: [{ item: "1", questions: [KEEP_WHICH] }] });
-  assert.deepEqual(rewriteOf(w.job("2"))?.questions.map((each) => each.question), [QUESTION.question]);
-  assert.match(w.reasons("orchestrator.about_other_dropped")[0] ?? "", /^Triage of 2 asked 1 which duplicate to keep: Which one should stay open, 1 or 2\? Not asked: a person answered which of 2 and 1 closes at \S+ \("Keep both"\)\.$/);
-  assert.deepEqual(w.reasons("orchestrator.about_other_kept"), []);
 });
 
 test("an agent's question counts as asking which duplicate to keep only when it names one of the pair with words of duplicates or staying open", () => {
@@ -5282,25 +5261,6 @@ test("an agent's question counts as asking which duplicate to keep only when it 
   assert.equal(asks("Close the 2 file handles?"), false);
   assert.equal(asks("Is this a duplicate of the parser work?"), false);
   assert.equal(asks("Knots or metres?", ["Keep 2 open: it is older"]), true);
-});
-
-test("a duplicate answer stands when it was Keep both or its close took effect: a close left undone does not stop the question, and a skip is said", async () => {
-  const at = new Date(T0).toISOString();
-  const asked = duplicateQuestion("1", "2", "Tide units", "Same.");
-  const triageOf2 = async (answer: string) => {
-    const w = world(config(), [item("1", { state: "waiting" }), item("2", { title: "Tide units" })]);
-    addAnswer(w.store, { subject: ref("1"), answer, by: "Ada", at, question: asked });
-    w.store.addUsageSample(usage(0.1, 0.1));
-    await w.run();
-    await step(w, "2", "succeeded", { ...TRIAGE, links: [{ type: "duplicateOf", item: "1", reason: "Same." }] });
-    return w;
-  };
-  // Nothing closed 2 (writes are off): the person's close did not happen, so 2's triage asks again.
-  const undone = await triageOf2("Close 2 as a duplicate of 1");
-  assert.equal(rewriteOf(undone.job("2"))?.questions.length, 2);
-  const kept = await triageOf2("Keep both");
-  assert.deepEqual(rewriteOf(kept.job("2"))?.questions.map((each) => each.question), [QUESTION.question]);
-  assert.match(kept.reasons("orchestrator.question_dropped")[0] ?? "", /^Triage found 2 a duplicate of 1, but a person answered which of the two closes at \S+ \("Keep both"\): not asked again\.$/);
 });
 
 /** 1 and 2 triaged as duplicates of each other, so each is parked with Scope Soup's duplicate question about the pair. */
@@ -5316,29 +5276,18 @@ async function bothDuplicates(extra: Partial<typeof TRIAGE_OK> & { rewrite?: str
   return { w, closed };
 }
 
-test("a pair settled on one Item withdraws the duplicate question still open on the other, which then goes on without being closed", async () => {
+test("an Item closed as a duplicate withdraws the proposal about it still open on the other, which then goes on without being closed", async () => {
   const { w, closed } = await bothDuplicates();
   assert.deepEqual(answerRewrite(w, "2", ["Close 2 as a duplicate of 1"]), { settled: "accepted" });
   w.clock.ms += 60_000;
   await w.run();
   assert.deepEqual(closed, ["2 of 1"]);
   await w.run();
-  assert.match(w.reasons("orchestrator.question_withdrawn")[0] ?? "", /^A person answered which of 1 and 2 closes at \S+ \("Close 2 as a duplicate of 1"\): the duplicate question on 1 is withdrawn\.$/);
+  assert.match(w.reasons("orchestrator.question_withdrawn")[0] ?? "", /^2 was closed \(abandoned\) since it was asked: the triage's proposal of a link to 2 on 1 is withdrawn\.$/);
   assert.equal(rewriteOf(w.job("1")), undefined);
   assert.equal(parkedOf(w.job("1")), undefined);
   assert.equal(stepAt(w.job("1")!), "implement");
   assert.equal(w.store.get<WorkItem>(ref("1"))?.state, "todo");
-
-  // "Keep both" settles it too; with a rewrite still to accept, the Item stays parked on that alone.
-  const kept = await bothDuplicates({ rewrite: REWRITE });
-  answerRewrite(kept.w, "2", ["Keep both"]);
-  kept.w.clock.ms += 60_000;
-  await kept.w.run();
-  assert.equal(kept.w.reasons("orchestrator.question_withdrawn").length, 1);
-  assert.deepEqual(rewriteOf(kept.w.job("1"))?.questions, []);
-  assert.equal(parkedOf(kept.w.job("1"))?.as, "needs-decision");
-  assert.match(parkedOf(kept.w.job("1"))?.reason ?? "", /^Triage, round 1: a rewrite of the description waits for a person to accept, edit or reject\.$/);
-  assert.deepEqual(kept.closed, []);
 });
 
 test("an answer that would close an Item whose duplicate is closed already is not carried out: the Item goes on", async () => {
@@ -5415,65 +5364,6 @@ test("a dropped triage of an abandoned Item deletes a branch with nothing beyond
 
 const CONFLICT = { type: "conflictsWith" as const, item: "2", reason: "Both change the tide table." };
 
-test("a conflictsWith link recommends going on with both; accepting starts the work, and a later round does not ask again", async () => {
-  const w = world(config(), [item("1"), item("2", { title: "Tide units", holder: { actor: { id: "p", name: "Pat" } } })]);
-  w.store.addUsageSample(usage(0.1, 0.1));
-  await w.run();
-  await step(w, "1", "succeeded", { ...TRIAGE, links: [CONFLICT] });
-  const question = rewriteOf(w.job("1"))?.questions[1];
-  assert.equal(question?.question, '1 conflicts with 2 "Tide units". Go on with both, or hold 1 until 2 is done?');
-  assert.equal(question?.recommendation, "Go on with both");
-  assert.equal(question?.stopsOn, "Hold 1 until 2 is done");
-  assert.deepEqual(conflictPair(question!.question), ["1", "2"]);
-  // Another answer to the first question runs the triage again; the conflict's "go on" is remembered for the pair.
-  assert.deepEqual(answerRewrite(w, "1", ["Imperial", "Go on with both"]), { rerun: true });
-  await w.run();
-  await step(w, "1", "succeeded", { ...TRIAGE, links: [CONFLICT] });
-  assert.deepEqual(rewriteOf(w.job("1"))?.questions.map((each) => each.question), [QUESTION.question]);
-  assert.deepEqual(answerRewrite(w, "1", ["Metric"]), { settled: "accepted" });
-  await w.run();
-  w.clock.ms += 1000;
-  await w.run();
-  assert.deepEqual(roles(w), ["triage", "triage", "implement"]);
-});
-
-test("a go on with both is remembered per pair, asked on either Item, until a later answer replaces it", () => {
-  const at = "2026-11-20T10:00:00Z";
-  const goOn = { subject: ref("1"), question: '1 conflicts with 2 "Tide units". Go on with both, or hold 1 until 2 is done?', answer: "Go on with both", by: "Ada", at };
-  assert.equal(wentOnWithBoth([goOn], ref("1"), ref("2")), true);
-  assert.equal(wentOnWithBoth([goOn], ref("2"), ref("1")), true);
-  assert.equal(wentOnWithBoth([goOn], ref("1"), ref("3")), false);
-  assert.equal(wentOnWithBoth([goOn], { host: "other", kind: "work", id: "1" }, { host: "other", kind: "work", id: "2" }), false);
-  const hold = { ...goOn, subject: ref("2"), question: '2 conflicts with 1 "Item 1". Go on with both, or hold 2 until 1 is done?', answer: "Hold 2 until 1 is done" };
-  assert.equal(wentOnWithBoth([goOn, hold], ref("1"), ref("2")), false);
-});
-
-test("holding for a conflict keeps the rewrite and makes the Item blocked by the other; no not-ready park", async () => {
-  const w = world(config(), [item("1", { body: "Tide table units." }), item("2", { title: "Tide units", holder: { actor: { id: "p", name: "Pat" } } })]);
-  w.store.addUsageSample(usage(0.1, 0.1));
-  const deps = w.depsFor();
-  await tick(deps);
-  w.runner.end("1", "succeeded", { ...TRIAGE, links: [CONFLICT] });
-  await tick(deps);
-  assert.deepEqual(answerRewrite(w, "1", ["Metric", "Hold 1 until 2 is done"]), { settled: "accepted" });
-  answerInLog(w, "1", "Hold 1 until 2 is done");
-  await tick(deps);
-  assert.deepEqual(w.blocked, ["1 <- 2"]);
-  assert.equal(w.job("1"), undefined);
-  assert.deepEqual(w.store.get<WorkItem>(ref("1"))?.blockedBy.map((each) => each.id), ["2"]);
-  assert.match(w.reasons("orchestrator.blocked").at(-1) ?? "", /A person answered to hold 1 until 2 is done: it waits in Blocked/);
-  const board = buildBoard(loadSnapshot(w.store, new Date().toISOString()), new Date(w.clock.ms));
-  assert.ok(board.lanes.find((lane) => lane.lane === "blocked")?.cards.some((card) => card.ref.id === "1"));
-  // Once the other is done, the triage runs again, and asks nothing about it.
-  w.store.put(item("2", { title: "Tide units", state: "done" }), "sync", new Date(w.clock.ms).toISOString());
-  w.clock.ms += 60_000;
-  await tick(deps);
-  assert.deepEqual(roles(w), ["triage", "triage"]);
-  w.runner.end("1", "succeeded", { ...TRIAGE, questions: [], links: [CONFLICT] });
-  await tick(deps);
-  assert.equal(rewriteOf(w.job("1"))?.questions.length, 0);
-});
-
 test("no conflict or duplicate question about an Item that is closed or Done (merged, the host not closed yet)", async () => {
   const merged = { sha: "abc", target: "main", at: "2026-11-20T10:00:00Z" };
   const w = world(config(), [item("1"), item("2", { title: "Done", state: "done" }), item("3", { title: "Merged", merged, holder: { actor: { id: "p", name: "Pat" } } }), item("4", { title: "Dropped", state: "abandoned" })]);
@@ -5490,85 +5380,9 @@ function answerRewriteOf(w: World, subject: Ref, answers: string[], textHash?: s
   const at = new Date(w.clock.ms).toISOString();
   return w.store.tx(() => {
     rewriteOf(job)!.questions.forEach((question, index) => addAnswer(w.store, { subject, answer: answers[index]!, by: "Ada", at, question: question.question, ...(textHash ? { textHash } : {}) }));
-    return settleRewrite(w.store, subject, answers, "accept", "Ada", at, parkedOf(job)!.at);
+    return boardWroteLinks(w, subject, settleRewrite(w.store, subject, answers, "accept", "Ada", at, parkedOf(job)!.at));
   });
 }
-
-test("conflictPair reads only the question shape Scope Soup writes; the answers must be the options themselves", () => {
-  const at = "2026-11-20T10:00:00Z";
-  assert.equal(conflictPair('1 conflicts with 2 "Tide units". Hold 1 until that is settled?'), null);
-  assert.equal(conflictPair('1 conflicts with 2 "Tide units". Go on with both, or hold 2 until 1 is done?'), null);
-  assert.deepEqual(conflictPair('1 conflicts with 2 "A "quoted" title". Go on with both, or hold 1 until 2 is done?'), ["1", "2"]);
-  const question = '1 conflicts with 2 "Tide units". Go on with both, or hold 1 until 2 is done?';
-  const said = (answer: string) => [{ subject: ref("1"), question, answer, by: "Ada", at }];
-  assert.equal(wentOnWithBoth(said("Go on with both: Work on 1 as it is."), ref("1"), ref("2")), true);
-  assert.equal(wentOnWithBoth(said("Go on with both, but watch the table"), ref("1"), ref("2")), false);
-  assert.deepEqual(heldUntil(said("Hold 1 until 2 is done"), ref("1")), ["2"]);
-  assert.deepEqual(heldUntil(said("Hold 1 until 2 is done"), ref("2")), []);
-  // A conflict question is never answered by `reusableAnswer`, even on the same text: only the pair rule decides.
-  const it = item("1");
-  assert.equal(reusableAnswer([{ ...said("Go on with both")[0]!, textHash: itemTextHash(it) }], it, { question, options: [{ label: "Go on with both", description: "" }] }), undefined);
-});
-
-test("a hold picked with another answer that runs the triage again still makes the Item blocked; nothing is implemented", async () => {
-  const w = world(config(), [item("1", { body: "Tide table units." }), item("2", { title: "Tide units", holder: { actor: { id: "p", name: "Pat" } } })]);
-  w.store.addUsageSample(usage(0.1, 0.1));
-  const deps = w.depsFor();
-  await tick(deps);
-  w.runner.end("1", "succeeded", { ...TRIAGE, links: [CONFLICT] });
-  await tick(deps);
-  assert.deepEqual(answerRewrite(w, "1", ["Imperial", "Hold 1 until 2 is done"]), { rerun: true });
-  await tick(deps);
-  assert.deepEqual(roles(w), ["triage", "triage"]);
-  // The second round may name the conflict again, or not: the hold decides either way.
-  w.runner.end("1", "succeeded", { ...TRIAGE, links: [] });
-  await tick(deps);
-  w.clock.ms += 60_000;
-  await tick(deps);
-  assert.equal(w.job("1"), undefined);
-  assert.deepEqual(w.store.get<WorkItem>(ref("1"))?.blockedBy.map((each) => each.id), ["2"]);
-  assert.match(w.reasons("orchestrator.blocked").at(-1) ?? "", /1 is blocked by 2 \(held by a person's answer: 2\)/);
-  assert.deepEqual(roles(w), ["triage", "triage"]);
-});
-
-test("no hold is offered when the other Item already waits on this one, and a hold that would close a cycle escalates instead", async () => {
-  const w = world(config(), [item("1", { title: "Tide units", holder: { actor: { id: "p", name: "Pat" } } }), item("2")]);
-  w.store.addUsageSample(usage(0.1, 0.1));
-  const conflict = { type: "conflictsWith" as const, item: "1", reason: "Same table." };
-  await w.run();
-  await step(w, "2", "succeeded", { ...TRIAGE, links: [conflict] });
-  assert.equal(rewriteOf(w.job("2"))?.questions[1]?.stopsOn, "Hold 2 until 1 is done");
-  // Meanwhile 1 is held until 2 is done.
-  await w.depsFor().actions.appendLog(ref("1"), "blocked", { on: ["2"], after: 0 });
-  assert.deepEqual(answerRewrite(w, "2", ["Metric", "Hold 2 until 1 is done"]), { settled: "accepted" });
-  answerInLog(w, "2", "Hold 2 until 1 is done");
-  await w.run();
-  assert.equal(parkedOf(w.job("2"))?.as, "escalated");
-  assert.match(parkedOf(w.job("2"))?.reason ?? "", /1 already waits on 2 \(directly or through other Items\)/);
-  assert.deepEqual(w.store.get<WorkItem>(ref("2"))?.blockedBy, []);
-  // Triaged again, it asks nothing about 1 (the hold is not applied, and none is offered), so both go on.
-  assert.ok(releaseJob(w.store, ref("2"), "Ada", new Date(w.clock.ms).toISOString(), "Look again."));
-  answerInLog(w, "2", "Look again.");
-  await w.run();
-  await step(w, "2", "succeeded", { ...TRIAGE, questions: [], rewrite: "", links: [conflict] });
-  w.clock.ms += 1000;
-  await w.run();
-  assert.deepEqual(roles(w), ["triage", "triage", "implement"]);
-  assert.deepEqual(w.store.get<WorkItem>(ref("2"))?.blockedBy, []);
-});
-
-test("a go on is remembered after the description changed, which a text-hash reuse would not cover", async () => {
-  const w = world(config(), [item("1", { body: "Tide table units." }), item("2", { title: "Tide units", holder: { actor: { id: "p", name: "Pat" } } })]);
-  w.store.addUsageSample(usage(0.1, 0.1));
-  await w.run();
-  await step(w, "1", "succeeded", { ...TRIAGE, links: [CONFLICT] });
-  const hash = itemTextHash(w.store.get<WorkItem>(ref("1"))!);
-  assert.deepEqual(answerRewriteOf(w, ref("1"), ["Imperial", "Go on with both"], hash), { rerun: true });
-  w.store.put(item("1", { body: "Show the tide table in feet." }), "sync", new Date(w.clock.ms).toISOString());
-  await w.run();
-  await step(w, "1", "succeeded", { ...TRIAGE, links: [CONFLICT] });
-  assert.deepEqual(rewriteOf(w.job("1"))?.questions.map((each) => each.question), [QUESTION.question]);
-});
 
 test("a merged Item reopened is open work: its conflict is asked; on GitHub a merged Item the host has not closed is Done", async () => {
   const merged = { sha: "abc", target: "main", at: "2026-11-20T10:00:00Z" };
@@ -5597,11 +5411,11 @@ test("on GitHub the answer closes the Item as a duplicate, with the target's dat
   w.runner.end("1", "succeeded", { ...TRIAGE, questions: [], links: [{ type: "duplicateOf", item: "2", reason: "Both ask for metres." }] });
   await tick(deps);
   const question = rewriteOf(loadJobs(w.store)[ghKey("1")])?.questions[0];
-  assert.match(optionText(question!.options[0]!), /Scope Soup closes 1 on the host as a duplicate of 2/);
+  assert.match(optionText(question!.options[1]!), /Scope Soup closes 1 on the host as a duplicate of 2/);
   assert.equal(fake.calls.some((call) => call.startsWith("PATCH")), false);
   const job = loadJobs(w.store)[ghKey("1")]!;
   const at = new Date(w.clock.ms).toISOString();
-  assert.deepEqual(w.store.tx(() => settleRewrite(w.store, ghRef("1"), ["Close 1 as a duplicate of 2"], "accept", "Ada", at, parkedOf(job)!.at)), { settled: "accepted" });
+  assert.deepEqual(w.store.tx(() => boardWroteLinks(w, ghRef("1"), settleRewrite(w.store, ghRef("1"), ["Close 1 as a duplicate of 2"], "accept", "Ada", at, parkedOf(job)!.at))), { settled: "accepted" });
   await tick(deps);
   assert.deepEqual(fake.sent.find((each) => each.call === `PATCH ${DEPS}/1`)?.body, { state: "closed", state_reason: "duplicate", duplicate_issue_id: 9002 });
   assert.match(w.reasons("orchestrator.item_closed")[0] ?? "", /^1 was closed on its host as a duplicate of 2/);
@@ -5610,34 +5424,6 @@ test("on GitHub the answer closes the Item as a duplicate, with the target's dat
   await tick(deps);
   assert.equal(loadJobs(w.store)[ghKey("1")], undefined);
   assert.deepEqual(roles(w), ["triage"]);
-});
-
-test("on GitHub a hold is one dependency call and no record of Scope Soup's own; a failed write escalates and the hold is kept", async () => {
-  const { w, fake, deps } = await githubWorld();
-  const real = deps.actions.addBlockers!;
-  deps.actions.addBlockers = async () => {
-    throw new Error("GitHub refused the dependency.");
-  };
-  const conflict = { type: "conflictsWith" as const, item: "#2", reason: "Same table." };
-  w.runner.end("1", "succeeded", { ...TRIAGE, links: [conflict] });
-  await tick(deps);
-  assert.deepEqual(answerRewriteOf(w, ghRef("1"), ["Metric", "Hold 1 until 2 is done"]), { settled: "accepted" });
-  await tick(deps);
-  const job = loadJobs(w.store)[ghKey("1")];
-  assert.equal(parkedOf(job)?.as, "escalated");
-  assert.match(parkedOf(job)?.reason ?? "", /could not be written on github: GitHub refused the dependency\. .*the hold is kept/);
-  // Answered, it is triaged again; the hold comes from the answer (this round names no conflict) and is written now.
-  deps.actions.addBlockers = real;
-  assert.ok(releaseJob(w.store, ghRef("1"), "Ada", new Date(w.clock.ms).toISOString(), "Try again."));
-  await tick(deps);
-  assert.deepEqual(roles(w), ["triage", "triage"]);
-  fake.clear();
-  w.runner.end("1", "succeeded", { ...TRIAGE, links: [] });
-  await tick(deps);
-  assert.deepEqual(fake.sent, [{ call: `POST ${DEPS}/1/dependencies/blocked_by`, body: { issue_id: 9002 } }]);
-  assert.equal(loadJobs(w.store)[ghKey("1")], undefined);
-  assert.equal(w.store.getValue("scopesoup.blockedBy"), null);
-  assert.deepEqual(w.store.get<WorkItem>(ghRef("1"))?.blockedBy.map((each) => each.id), ["2"]);
 });
 
 test("a rewrite that keeps the description and asks nothing goes on at once; an answer from earlier is settled as before", async () => {
@@ -7864,6 +7650,8 @@ test("a triage that finds its Item blocked keeps the claim while the push of its
   w.runner.aheadOfRemote = true;
   w.runner.saveFails = true;
   w.runner.end("1", "succeeded", { ...TRIAGE, links: [{ type: "blockedBy", item: "#2", reason: "Needs the harbour list." }] });
+  await w.run();
+  acceptBlocker(w, "1", "2", ["Metric", "Accept"]);
   await w.run();
   assert.equal(w.job("1"), undefined);
   assert.deepEqual(readOwedPushes(w.store).map((each) => each.branch), ["scopesoup/1"]);

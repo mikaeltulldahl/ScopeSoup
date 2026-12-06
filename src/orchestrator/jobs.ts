@@ -32,17 +32,35 @@ export interface Decision {
   /** Several options may be picked; the answer names each. */
   multiSelect?: true;
   /**
-   * A question made from a `duplicateOf` or `conflictsWith` link: the answer that stops the Item once the rewrite is settled
-   * (close as a duplicate, or hold until the other Item is done). Picking it counts as keeping the rewrite, like a recommendation.
+   * A question made from a triage's `duplicateOf` link: the answer that accepts the link and closes this Item as a duplicate once the
+   * rewrite is settled. Picking it counts as keeping the rewrite, like a recommendation.
    */
   stopsOn?: string;
-  /** With `stopsOn`, from a `duplicateOf` link: the Item it duplicates, so the host can close it as that one's duplicate. */
+  /** With `stopsOn`: the Item it duplicates, so the host can close it as that one's duplicate. */
   duplicateOf?: Ref;
-  /** With `stopsOn`, from a `conflictsWith` link: the Item this one is then blocked by. */
-  holdFor?: Ref;
+  /**
+   * A link the triage proposed (#368): nothing of it is written until a person answers `ACCEPT_LINK` (or `stopsOn`). Any of its options
+   * keeps the rewrite: rejecting a link is no reason to triage again.
+   */
+  link?: ProposedLink;
 }
 
-/** How the triage says this Item relates to another. Only `blockedBy` is acted on by itself (and on GitHub, `blocks`). */
+/** A link a triage proposed: its type, the other Item and why. The reason is an agent's text: data. */
+export interface ProposedLink {
+  type: LinkType;
+  item: Ref;
+  reason?: string;
+}
+
+/** The answers to a triage's link proposal. */
+export const ACCEPT_LINK = "Accept";
+export const REJECT_LINK = "Reject";
+
+/** Whether an answer to a link proposal accepts it: Accept, or the answer that also closes the Item as a duplicate. */
+export const acceptsLink = (question: Decision, answer: string | undefined): boolean =>
+  question.link !== undefined && (picks(answer, ACCEPT_LINK) || (question.stopsOn !== undefined && picks(answer, question.stopsOn)));
+
+/** How the triage says this Item relates to another. Each is a proposal for a person (#368). */
 export const LINK_TYPES: readonly LinkType[] = ["blockedBy", "blocks", "duplicateOf", "conflictsWith", "related"];
 export type { ItemLinkAnswer, LinkType };
 
@@ -78,12 +96,19 @@ export interface Rewrite {
 export interface SettledRewrite {
   rewrite: Rewrite;
   as: "accepted" | "edited" | "rejected" | "caught-up";
+  /** An answer picked a question's `stopsOn` (`answer`): close as a duplicate of `duplicateOf`. */
+  stop?: { answer: string; duplicateOf?: Ref };
+  /** The link proposals a person accepted, written by the board that took the answer (#368): once written, those it wrote. */
+  accepted?: ProposedLink[];
   /**
-   * An answer picked a question's `stopsOn` (`answer`): close as a duplicate of `duplicateOf`, or hold until `holdFor` is done (it
-   * becomes blocked by that Item).
+   * The accepted links while that board writes them (`writing`, since when: the tick waits for it, at most `LINKS_WRITING_MS`), or what
+   * it could not write (`refused`: the Item waits for a person). None once all are written.
    */
-  stop?: { answer: string; duplicateOf?: Ref; holdFor?: Ref };
+  links?: { writing: string } | { refused: string };
 }
+
+/** How long the tick waits for the board that took an answer to write the links it accepted, before it parks the Item for a person. */
+export const LINKS_WRITING_MS = 5 * 60_000;
 
 /** An answer to one of several questions: `index` is the question's place in their list. */
 export type Answered = { index: number; answer: string; at: string };
@@ -754,6 +779,30 @@ export function settleAsked(job: Job, settled: SettledRewrite): void {
   job.at = back.kind === "triage" ? { ...back, settled } : back;
 }
 
+/**
+ * The board that took the answer wrote the links a person accepted for the settle (round `round`): `written`, and why not the rest
+ * (`problem`). The tick then goes on from it. False when the job is no longer at that settle, or it waits for no links.
+ */
+export function noteLinksWritten(job: Job, round: number, written: ProposedLink[], problem?: string): boolean {
+  const settled = settledOf(job);
+  if (!settled || settled.rewrite.round !== round || !settled.links || !("writing" in settled.links)) return false;
+  settled.accepted = written;
+  if (problem) settled.links = { refused: problem };
+  else delete settled.links;
+  return true;
+}
+
+/**
+ * The board starts writing the accepted links of round `round` (#377): the wait of `LINKS_WRITING_MS` counts from now, not from the
+ * answer, so a write that waited its turn behind others is not taken for a board that stopped. False when nothing waits for it.
+ */
+export function startLinksWriting(job: Job, round: number, at: string): boolean {
+  const settled = settledOf(job);
+  if (!settled || settled.rewrite.round !== round || !settled.links || !("writing" in settled.links)) return false;
+  settled.links = { writing: at };
+  return true;
+}
+
 /** The rewrite a person settled, taken up by the tick (or no longer to go on from): the triage waits for nothing more of it. */
 export function takeSettled(job: Job): SettledRewrite | undefined {
   const at = job.at;
@@ -1297,7 +1346,12 @@ export function picks(answer: string | undefined, label: string): boolean {
  * change the description): then the rewrite, written for the recommendations, can be settled.
  */
 export function keepsRecommendations(rewrite: Rewrite, answers: readonly string[]): boolean {
-  return rewrite.questions.every((question, index) => picks(answers[index], question.recommendation) || (question.stopsOn !== undefined && picks(answers[index], question.stopsOn)));
+  return rewrite.questions.every((question, index) => picks(answers[index], question.recommendation) || (question.stopsOn !== undefined && picks(answers[index], question.stopsOn)) || (question.link !== undefined && picks(answers[index], REJECT_LINK)));
+}
+
+/** The link proposals of a rewrite the answers accept, in order. */
+export function acceptedLinks(rewrite: Rewrite, answers: readonly string[]): ProposedLink[] {
+  return rewrite.questions.flatMap((question, index) => (acceptsLink(question, answers[index]) ? [question.link!] : []));
 }
 
 /**
@@ -1323,7 +1377,8 @@ export function settleRewrite(store: Store, item: Ref, answers: readonly string[
   }
   const settled = action === "accept" ? "accepted" : action === "edit" ? "edited" : "rejected";
   const stop = rewrite.questions.find((question, index) => question.stopsOn !== undefined && picks(answers[index], question.stopsOn));
-  settleAsked(job, { rewrite, as: settled, ...(stop?.stopsOn ? { stop: { answer: stop.stopsOn, ...(stop.duplicateOf ? { duplicateOf: stop.duplicateOf } : {}), ...(stop.holdFor ? { holdFor: stop.holdFor } : {}) } } : {}) });
+  const accepted = acceptedLinks(rewrite, answers);
+  settleAsked(job, { rewrite, as: settled, ...(stop?.stopsOn ? { stop: { answer: stop.stopsOn, ...(stop.duplicateOf ? { duplicateOf: stop.duplicateOf } : {}) } } : {}), ...(accepted.length > 0 ? { accepted, links: { writing: at } } : {}) });
   if (settled !== "rejected" && written.length > 0) {
     if (job.triaged) job.triaged = adoptWritten(job.triaged, written);
     if (onHost) awaitWritten(store, job, item, written, at);

@@ -179,7 +179,13 @@ export function fakeIssues(repo: string, numbers: number[], others: { repo: stri
         const listed = [...issues.values()].filter((issue) => (!since || issue.updated_at >= since) && (state === "all" || issue.state === state));
         const sorted = listed.sort((a, b) => a.updated_at.localeCompare(b.updated_at));
         if (query.get("direction") === "desc") sorted.reverse();
-        answer = [200, sorted.map((issue) => structuredClone(issue))];
+        // Each with its dependencies summary, as a single issue has it (the adapter reads the blockers of a listed issue from it).
+        answer = [200, sorted.map((issue) => {
+          const copy = structuredClone(issue);
+          const all = blockers(String(issue.number));
+          if (all.length > 0) copy.issue_dependencies_summary = { blocked_by: all.filter((each) => each.state === "open").length, total_blocked_by: all.length };
+          return copy;
+        })];
       } else if (method === "GET" && own && rest[1] === "comments" && rest.length === 2) answer = [200, fake.comments.get(rest[0]!) ?? []];
       else if (method === "GET" && own && rest[1] === "timeline" && rest.length === 2) answer = [200, fake.timeline.get(rest[0]!) ?? []];
       else if ((method === "POST" || method === "PATCH") && fake.refusesComments && (rest[1] === "comments" || rest[0] === "comments")) answer = [403, { message: "Resource not accessible by personal access token" }];
@@ -233,10 +239,18 @@ export function fakeIssues(repo: string, numbers: number[], others: { repo: stri
       } else if (method === "POST" && own && rest[1] === "sub_issues" && rest.length === 2) {
         const child = byId(Number(body?.sub_issue_id));
         if (fake.refusesSubIssues) answer = [403, { message: "Resource not accessible by personal access token" }];
+        else if (child?.parent_issue_url && child.parent_issue_url !== `${ISSUES_API}${R}${own.number}` && body?.replace_parent !== true) answer = [422, { message: "Validation Failed: the issue already has a parent" }];
         else if (child) {
           child.parent_issue_url = `${ISSUES_API}${R}${own.number}`;
           child.updated_at = tick();
           answer = [201, structuredClone(own)];
+        }
+      } else if (method === "DELETE" && own && rest[1] === "sub_issue" && rest.length === 2) {
+        const child = byId(Number(body?.sub_issue_id));
+        if (child && child.parent_issue_url === `${ISSUES_API}${R}${own.number}`) {
+          child.parent_issue_url = null;
+          child.updated_at = tick();
+          answer = [200, structuredClone(own)];
         }
       } else if (dependency && issues.has(dependency[1]!)) {
         const [, number, side, removed] = dependency as unknown as [string, string, string, string | undefined];

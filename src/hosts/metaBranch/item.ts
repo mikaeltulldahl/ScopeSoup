@@ -13,8 +13,11 @@ export interface ItemFields {
   labels: string[];
   parent?: string;
   blockedBy: string[];
-  /** With state `abandoned`: closed as a duplicate of this item. */
+  /** A duplicate of this item: closed as such once `abandoned`; on an open item the link a person keeps (#368). */
   duplicateOf?: string;
+  /** Items related to this one, and Items it conflicts with: links a person keeps (#368). */
+  related?: string[];
+  conflictsWith?: string[];
   verification?: string;
   priority?: Priority;
   /** The vote, a score offset in points, at most 2 decimals; absent is 0. */
@@ -28,7 +31,7 @@ export interface ItemFields {
 export type ParsedItem = { ok: true; fields: ItemFields } | { ok: false; problems: string[] };
 
 export const WORK_STATES: readonly WorkState[] = ["todo", "doing", "waiting", "done", "abandoned"];
-const KNOWN = new Set(["id", "title", "state", "lane", "labels", "parent", "blockedBy", "duplicateOf", "verification", "priority", "vote"]);
+const KNOWN = new Set(["id", "title", "state", "lane", "labels", "parent", "blockedBy", "duplicateOf", "related", "conflictsWith", "verification", "priority", "vote"]);
 const KEY_LINE = /^([A-Za-z][A-Za-z0-9]*):(.*)$/;
 
 /** "a, b" and "[a, b]" both give ["a", "b"]. Empty entries are dropped. */
@@ -91,6 +94,10 @@ export function parseItem(text: string, dirId: string): ParsedItem {
   for (const blocker of blockedBy) if (!isItemId(blocker)) problems.push(`blockedBy "${blocker}" is not an item id`);
   const duplicateOf = header.get("duplicateOf") ?? "";
   if (duplicateOf && !isItemId(duplicateOf)) problems.push(`duplicateOf "${duplicateOf}" is not an item id`);
+  const related = list(header.get("related") ?? "");
+  for (const other of related) if (!isItemId(other)) problems.push(`related "${other}" is not an item id`);
+  const conflictsWith = list(header.get("conflictsWith") ?? "");
+  for (const other of conflictsWith) if (!isItemId(other)) problems.push(`conflictsWith "${other}" is not an item id`);
   if (problems.length > 0) return { ok: false, problems };
 
   // The description: everything after the header, without the blank lines around it.
@@ -99,6 +106,8 @@ export function parseItem(text: string, dirId: string): ParsedItem {
   if (lane === "backlog") fields.lane = "backlog";
   if (parent) fields.parent = parent;
   if (duplicateOf) fields.duplicateOf = duplicateOf;
+  if (related.length > 0) fields.related = related;
+  if (conflictsWith.length > 0) fields.conflictsWith = conflictsWith;
   const verification = header.get("verification");
   if (verification) fields.verification = verification;
   if (priority) fields.priority = priority as Priority;

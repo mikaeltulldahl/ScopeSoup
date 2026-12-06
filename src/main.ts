@@ -61,14 +61,14 @@ import type { MergeQueue } from "./orchestrator/mergeQueue.ts";
 import { createMetaBranchHost, type MetaBranchHost } from "./hosts/metaBranch/index.ts";
 import type { MetaPart } from "./config/edit.ts";
 import { describeMigration, migrateMetaFormat } from "./hosts/metaBranch/migrate.ts";
-import { createHostActions, SCOPESOUP } from "./orchestrator/hostActions.ts";
+import { createHostActions, loggedLinkTypes, SCOPESOUP } from "./orchestrator/hostActions.ts";
 import { createLoop } from "./orchestrator/loop.ts";
 import type { Loop } from "./orchestrator/loop.ts";
 import { createKeepAwake, shouldStayAwake } from "./orchestrator/keepAwake.ts";
 import type { KeepAwake } from "./orchestrator/keepAwake.ts";
 import { readOnlyActions } from "./orchestrator/ports.ts";
 import { aiLabelOf } from "./config/types.ts";
-import type { LabelChange, Ref, WorkItem } from "./model/types.ts";
+import type { KeptLinkType, LabelChange, Ref, WorkItem } from "./model/types.ts";
 import { itemDiff } from "./orchestrator/diff.ts";
 import { openInDiffTool } from "./orchestrator/diffTool.ts";
 import { commitView, projectHistory } from "./orchestrator/history.ts";
@@ -229,7 +229,7 @@ async function main(): Promise<void> {
   // Set below: where an accepted triage rewrite replaces the issue's description (GitHub with writes on and the right remote).
   let description: { host: string; replace(item: Ref, text: string): Promise<boolean> } | undefined;
   // Set below: where the board's edits of a GitHub Item are written through (GitHub with writes on and the right remote).
-  let hostEdit: { host: string; edit(item: Ref, patch: WorkPatch): Promise<boolean> } | undefined;
+  let hostEdit: { host: string; edit(item: Ref, patch: WorkPatch): Promise<boolean>; links?: readonly ("related" | "duplicateOf")[]; logsLinks?: readonly KeptLinkType[] } | undefined;
   // Set below: where the answers are answer comments (GitHub with writes on and the right remote).
   let questions: { host: string; answer(item: Ref, to: string | null, answer: AnswerWrite): Promise<{ open: number } | null>; answerMany?(item: Ref, answers: { to: string | null; answer: AnswerWrite }[]): Promise<{ open: number } | null>; checkRewrite?(item: Ref, rewrite: string): Promise<void> } | undefined;
   // Set below: where a triage rewrite's label changes are written at Accept (GitHub with writes on and the right remote).
@@ -274,7 +274,10 @@ async function main(): Promise<void> {
     shared = () => actions.claims === true;
     console.log("host" in writes ? `Writes to ${writes.host.info.id} are on.` : writes.off);
     if (writable && actions.replaceDescription) description = { host: writable.info.id, replace: actions.replaceDescription };
-    if (writable && actions.editItem) hostEdit = { host: writable.info.id, edit: actions.editItem };
+    if (writable && actions.editItem) {
+      const logged = loggedLinkTypes(writable.write);
+      hostEdit = { host: writable.info.id, edit: actions.editItem, ...(writable.write?.keepsLinks ? { links: writable.write.keepsLinks } : {}), ...(logged.length > 0 ? { logsLinks: logged } : {}) };
+    }
     if (writable && actions.changeLabels) labels = { host: writable.info.id, change: actions.changeLabels };
     const settleAssumptions = actions.settleAssumptions;
     if (writable && settleAssumptions) {

@@ -13,6 +13,8 @@ import { waitsOn } from "../core/sameFiles.ts";
 import { markedParts, partLinked } from "../orchestrator/restructure.ts";
 import { readQueueHealth } from "../orchestrator/queueHealth.ts";
 import { openProposedRewrites } from "../orchestrator/aboutOthers.ts";
+import { readLinks } from "../store/links.ts";
+import { conflictsOf } from "../core/links.ts";
 import { knownAnswers } from "../store/answers.ts";
 import { loadVotes, withVotes } from "../store/votes.ts";
 import { readControl } from "../store/control.ts";
@@ -82,15 +84,15 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
         return { ...each, ...(answer !== undefined ? { answer } : {}) };
       });
       const keeps = keepsOf(job);
-      return [{ subject: job.item, as: parked.as, reason: parked.reason, at: parked.at, ...(keeps?.is === "holding" ? { holdUntil: keeps.until } : {}), ...(resumesStep(job) ? { canStartOver: true } : {}), ...(decision && !proposal ? { decision } : {}), ...(proposal ? { proposal } : {}), ...(questions.length > 0 ? { questions } : {}), ...(rewrite ? { rewrite: { original: rewrite.original, text: rewrite.text, round: rewrite.round, questions: rewrite.questions.map(({ question, options, recommendation, context, multiSelect, stopsOn }) => ({ question, options, recommendation, ...(context ? { context } : {}), ...(multiSelect ? { multiSelect } : {}), ...(stopsOn ? { stopsOn } : {}) })), ...(rewrite.labels ? { labels: rewrite.labels } : {}), ...(rewrite.droppedLabels ? { droppedLabels: rewrite.droppedLabels } : {}) } } : {}) }];
+      return [{ subject: job.item, as: parked.as, reason: parked.reason, at: parked.at, ...(keeps?.is === "holding" ? { holdUntil: keeps.until } : {}), ...(resumesStep(job) ? { canStartOver: true } : {}), ...(decision && !proposal ? { decision } : {}), ...(proposal ? { proposal } : {}), ...(questions.length > 0 ? { questions } : {}), ...(rewrite ? { rewrite: { original: rewrite.original, text: rewrite.text, round: rewrite.round, questions: rewrite.questions.map(({ question, options, recommendation, context, multiSelect, stopsOn, link }) => ({ question, options, recommendation, ...(context ? { context } : {}), ...(multiSelect ? { multiSelect } : {}), ...(stopsOn ? { stopsOn } : {}), ...(link ? { link } : {}) })), ...(rewrite.labels ? { labels: rewrite.labels } : {}), ...(rewrite.droppedLabels ? { droppedLabels: rewrite.droppedLabels } : {}) } } : {}) }];
     }),
     // Absent with no job at all (a board with no orchestrator): the lanes are read from the host alone.
     ...(() => {
       const jobs = Object.values(loadJobs(store)).map((job) => jobStage(job, now));
       return jobs.length > 0 ? { jobs } : {};
     })(),
-    // The triage's typed links, for the Item page.
-    links: Object.values(loadJobs(store)).flatMap((job) => (job.triage?.links?.length ? [{ subject: job.item, links: job.triage.links }] : [])),
+    // The links people made or accepted, for the Item page (#368).
+    storedLinks: readLinks(store),
     // The triaged Items that wait for a busy Item that changes the same files or may conflict with it.
     ...(() => {
       const jobs = loadJobs(store);
@@ -98,10 +100,11 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
       const closed = (ref: Ref): boolean => ["done", "abandoned"].includes(store.get<WorkItem>(ref)?.state ?? "");
       // And the Items another machine's agent holds (#296).
       const busy = [...busyItems(jobs).filter((each) => !closed(each.item)), ...busyElsewhere(store.list<WorkItem>("work"), jobs, now, self)];
-      const answers = knownAnswers(store);
       const works = store.list<WorkItem>("work");
+      const stored = readLinks(store);
       const sameFiles = Object.values(jobs).flatMap((job) => {
-        const wait = sameFilesWait(job, busy, answers, store.get<WorkItem>(job.item)?.log, waitsOn(works, job.item));
+        const work = store.get<WorkItem>(job.item);
+        const wait = sameFilesWait(job, busy, work ? conflictsOf(work, works, stored) : [], work?.log, waitsOn(works, job.item));
         return wait ? [{ subject: job.item, waitsFor: wait.waitsFor, ...(wait.mayConflict.length > 0 ? { mayConflict: wait.mayConflict } : {}) }] : [];
       });
       return sameFiles.length > 0 ? { sameFiles } : {};

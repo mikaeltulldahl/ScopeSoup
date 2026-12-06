@@ -5,12 +5,12 @@
 import { createHash } from "node:crypto";
 import type { ProjectConfig } from "../config/types.ts";
 import { aiLabelOf } from "../config/types.ts";
-import type { Assumption, AssumptionSettled, DecisionOption, LabelChange, Ref, WorkItem } from "../model/types.ts";
+import type { Assumption, AssumptionSettled, DecisionOption, KeptLinkType, LabelChange, Ref, WorkItem } from "../model/types.ts";
 import type { AssumptionOutcome, AssumptionPick } from "./assumptions.ts";
 import { overturnedBy, overturnItem, splitAssumptionId } from "./assumptions.ts";
 import { overturnsFor, takesOverturn } from "./overturns.ts";
 import { holdStands } from "../model/people.ts";
-import { refKey } from "../model/types.ts";
+import { KEPT_LINK_TYPES, refKey } from "../model/types.ts";
 import type { AnswerWrite, AssumptionWrite, RewriteWrite, Host, QuestionWrite, WorkPatch } from "../ports/host.ts";
 import { AlreadyAnswered } from "../ports/host.ts";
 import type { Store } from "../store/store.ts";
@@ -39,9 +39,17 @@ const inertAnswer = (answer: AnswerWrite): AnswerWrite => ({
 
 /**
  * The lines Scope Soup writes to an item's log comment on GitHub. Questions, answers, claims and merges have comments of their
- * own. `duplicate` names the issue a duplicate was closed for, which GitHub does not say.
+ * own. `duplicate` names the issue a duplicate was closed for, which GitHub does not say; `links` the links it has no link for (#368).
  */
-const HOST_LOG_KINDS = new Set(["session", "revision", "review", "check", "edited", "duplicate"]);
+const HOST_LOG_KINDS = new Set(["session", "revision", "review", "check", "edited", "duplicate", "links"]);
+
+/**
+ * The link types a host with Scope Soup's log keeps there (#368): those it has no link for (`keepsLinks` names the ones it has). None
+ * on a host without that log.
+ */
+export function loggedLinkTypes(write: { keepsLinks?: readonly KeptLinkType[]; logLine?: unknown } | undefined): KeptLinkType[] {
+  return write?.logLine ? KEPT_LINK_TYPES.filter((type) => !(write.keepsLinks ?? []).includes(type)) : [];
+}
 
 /** Every string in a log line's fields made inert, however deep. */
 function inertFields(value: unknown): unknown {
@@ -54,7 +62,7 @@ function inertFields(value: unknown): unknown {
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
 /** The words the log comment's `edited` line uses for the fields of a patch. */
-const FIELD_WORDS: Record<string, string> = { title: "title", body: "description", verification: "verification", state: "state", priority: "priority", blockedBy: "blocked by" };
+const FIELD_WORDS: Record<string, string> = { title: "title", body: "description", verification: "verification", state: "state", priority: "priority", blockedBy: "blocked by", parent: "parent", duplicateOf: "duplicate of", related: "related", conflictsWith: "conflicts with" };
 
 const SIGNATURE ="\n\n---\n_Written by Scope Soup._";
 
@@ -79,6 +87,18 @@ export function createHostActions(deps: HostActionsDeps): Actions {
     if (after) deps.store.put(after, "sync", new Date().toISOString());
   };
   /**
+   * The read-back after a write (#377): a read that fails is an event and nothing more, so it never hides how the write went (the
+   * server's sync after the request reads it again).
+   */
+  const readAfterWrite = async (item: Ref): Promise<void> => {
+    try {
+      await reread(item);
+    } catch (error) {
+      const reason = `Could not read ${item.id} back from ${item.host} after a write: ${error instanceof Error ? error.message : String(error)} The next sync reads it.`;
+      deps.store.appendEvent({ kind: "orchestrator.host_read_failed", subject: refKey(item), actor: "orchestrator", data: { reason } }, new Date().toISOString());
+    }
+  };
+  /**
    * A line in the item's log comment (GitHub). A failed write is `orchestrator.host_write_failed` and nothing more: nothing
    * is queued, and the step it tells of goes on without it (a missing log line costs only a recovery after a store loss).
    */
@@ -97,7 +117,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
     const decisions = (Array.isArray(fields.decisions) ? fields.decisions : []) as AssumptionWrite[];
     try {
       await write.postAssumptions(item, decisions.map((each) => ({ question: inertText(each.question), chosen: inertText(each.chosen), others: each.others.map(inertText), why: inertText(each.why) })));
-      await reread(item);
+      await readAfterWrite(item);
     } catch (error) {
       const reason = `Could not post the implementor's decisions on ${item.id} on ${item.host}: ${error instanceof Error ? error.message : String(error)} The step goes on without them.`;
       deps.store.appendEvent({ kind: "orchestrator.host_write_failed", subject: refKey(item), actor: "orchestrator", data: { reason } }, new Date().toISOString());
@@ -142,7 +162,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       if (write?.claim) {
         // Written, renewed and checked by the host; the re-read goes into the store, so the next tick sees the new `until`.
         const outcome = await write.claim(item, { until, shown: inertText(claimMachine ?? "") });
-        await reread(item);
+        await readAfterWrite(item);
         return outcome;
       }
       if (!write?.appendLog) return { won: true };
@@ -181,13 +201,13 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       if (!mine(item)) return;
       if (write?.releaseClaim) {
         await write.releaseClaim(item, { shown: inertText(claimMachine ?? "") });
-        await reread(item);
+        await readAfterWrite(item);
         return;
       }
       if (!write?.appendLog) return;
       await write.appendLog(item, { kind: "released", by: SCOPESOUP, fields: { reason } });
       // Read back, as a claim is: the store shows the claim gone at once, not only after the next sync.
-      await reread(item);
+      await readAfterWrite(item);
     },
 
     async answerTurn(item, kind, reason) {
@@ -200,7 +220,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       // The meta branch has no issue to close: Scope Soup marks the Item done itself (decision 114).
       if (!write?.closeWork && write?.appendLog && write.editWork) {
         await write.editWork(item, { state: "done" });
-        await reread(item);
+        await readAfterWrite(item);
         return "closed";
       }
       if (!write?.closeWork) return write?.appendLog ? "not-needed" : "by-hand";
@@ -235,7 +255,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
           if (!mine(item) || of.host !== item.host) return false;
           await write.editWork!(item, { state: "abandoned", duplicateOf: of });
           await write.appendLog!(item, { kind: "edited", by: SCOPESOUP, fields: { changed: ["state", "duplicate of"], state: "abandoned", via: "a person's answer" } });
-          await reread(item);
+          await readAfterWrite(item);
           return true;
         },
       }
@@ -258,7 +278,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
           if (!mine(item) || of.host !== item.host) return false;
           await write.editWork!(item, { state: "abandoned", duplicateOf: of });
           await logOnHost(item, "duplicate", { of: of.id });
-          await reread(item);
+          await readAfterWrite(item);
           return true;
         },
         async editItem(item: Ref, patch: WorkPatch) {
@@ -266,10 +286,49 @@ export function createHostActions(deps: HostActionsDeps): Actions {
           const inert: WorkPatch = { ...patch };
           if (patch.body !== undefined) inert.body = inertText(patch.body);
           if (patch.verification) inert.verification = inertText(patch.verification);
-          const was = wasSha(item);
-          await write.editWork!(item, inert);
-          const changed = Object.keys(patch).filter((field) => patch[field as keyof WorkPatch] !== undefined).map((field) => FIELD_WORDS[field] ?? field);
-          await logOnHost(item, "edited", { changed, via: "board", ...(patch.body !== undefined ? { wasSha: was } : {}) });
+          // Links of a type the host has no link for go in Scope Soup's log on the host (#368): the newest `links` line names the full list
+          // of each, worked out inside the write from the line on the host then, so another machine's link this one has not read stays.
+          const delta = { ...(patch.links ?? {}) };
+          const logged = loggedLinkTypes(write).filter((type) => delta[type] !== undefined);
+          for (const type of logged) delete delta[type];
+          if (patch.links) {
+            if (Object.keys(delta).length > 0) inert.links = delta;
+            else delete inert.links;
+          }
+          if (Object.values(inert).some((value) => value !== undefined)) {
+            const was = wasSha(item);
+            try {
+              await write.editWork!(item, inert);
+            } finally {
+              // Read back whatever the write did, so the store and the next request see the host as it is.
+              await readAfterWrite(item);
+            }
+            const changed = Object.keys(inert).filter((field) => inert[field as keyof WorkPatch] !== undefined).flatMap((field) => (field === "links" ? Object.keys(delta).map((type) => FIELD_WORDS[type] ?? type) : [FIELD_WORDS[field] ?? field]));
+            await logOnHost(item, "edited", { changed, via: "board", ...(patch.body !== undefined ? { wasSha: was } : {}) });
+          }
+          if (logged.length > 0) {
+            // Null when the lists are the newest line's already: then nothing is written (#377).
+            const fieldsFrom = (log: readonly { kind: string; fields: Record<string, unknown> }[]): Record<string, unknown> | null => {
+              const newest = [...log].reverse().find((line) => line.kind === "links")?.fields ?? {};
+              const lists = Object.fromEntries(loggedLinkTypes(write).map((type) => {
+                const had = Array.isArray(newest[type]) ? (newest[type] as unknown[]).filter((id): id is string => typeof id === "string") : [];
+                const change = patch.links![type];
+                if (!change) return [type, had];
+                const added = change.add.map((ref) => ref.id).filter((id) => id !== item.id);
+                if (type === "duplicateOf" && added.length > 0) return [type, [added.at(-1)!]];
+                const kept = had.filter((id) => !change.remove.some((ref) => ref.id === id));
+                return [type, [...kept, ...added.filter((id) => !kept.includes(id))]];
+              }));
+              const had = (type: string): string => JSON.stringify(Array.isArray(newest[type]) ? newest[type] : []);
+              return loggedLinkTypes(write).every((type) => JSON.stringify(lists[type]) === had(type)) ? null : lists;
+            };
+            try {
+              const done = await write.logLine!(item, { kind: "links", fields: {}, fieldsFrom });
+              if (done?.warning) deps.store.appendEvent({ kind: "orchestrator.host_write_failed", subject: refKey(item), actor: "orchestrator", data: { reason: done.warning } }, new Date().toISOString());
+            } finally {
+              await readAfterWrite(item);
+            }
+          }
           return true;
         },
       }
@@ -296,13 +355,13 @@ export function createHostActions(deps: HostActionsDeps): Actions {
               }
               : {}),
           })));
-          await reread(item);
+          await readAfterWrite(item);
           return asked;
         },
         async answerQuestion(item: Ref, to: string | null, answer: AnswerWrite) {
           if (!mine(item)) return null;
           const done = await write.answerQuestion!(item, to, inertAnswer(answer));
-          await reread(item);
+          await readAfterWrite(item);
           return done;
         },
         // The answers of one Send, in one comment.
@@ -311,7 +370,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
             async answerQuestions(item: Ref, answers: { to: string | null; answer: AnswerWrite }[]) {
               if (!mine(item)) return null;
               const done = await write.answerQuestions!(item, answers.map((each) => ({ to: each.to, answer: inertAnswer(each.answer) })));
-              await reread(item);
+              await readAfterWrite(item);
               return done;
             },
           }
@@ -327,7 +386,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
         async withdrawQuestions(item: Ref, deleted: { question: string; n?: number }[]) {
           if (!mine(item)) return;
           await write.withdrawQuestions!(item, deleted.map((each) => ({ ...each, question: inertText(each.question) })));
-          await reread(item);
+          await readAfterWrite(item);
         },
       }
       : {}),
@@ -365,7 +424,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
             const round = rewriteOf(loadJobs(deps.store)[refKey(item)])?.round;
             await logOnHost(item, "edited", { changed: ["labels"], via: round ? `triage, round ${round}` : "triage", ...(done.added.length > 0 ? { added: done.added } : {}), ...(done.removed.length > 0 ? { removed: done.removed } : {}) });
           }
-          await reread(item);
+          await readAfterWrite(item);
           return done;
         },
       }
@@ -454,7 +513,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
               id: outcome.id,
               settled: { verdict: outcome.verdict, at, by, ...(outcome.verdict === "overturned" ? { answer: (picks[index]!.answer ?? "").trim() } : {}), ...(outcome.item ? { item: outcome.item } : {}), ...(outcome.work ? { work: true as const } : {}) },
             })));
-            await reread(item);
+            await readAfterWrite(item);
             return outcomes;
           },
           ...(write.createWork

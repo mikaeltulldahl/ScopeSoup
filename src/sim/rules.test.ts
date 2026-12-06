@@ -673,6 +673,76 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     // Read back after the store was lost: seen before, so not new (#229).
     assert.equal(fires("J3", inTodo, obs({ lanes: LANES }), inTodo), null);
   });
+  it("K1", "an Item gains a blocker or a link that no person made or accepted (#368)", () => {
+    const free = obs({ items: [item("A-1", NOTHING), item("A-2", NOTHING)] });
+    const blocked = obs({ items: [item("A-1", NOTHING, { item: workItem("A-1", { blockedBy: [{ host: "metaBranch", kind: "work", id: "A-2" }] }) }), item("A-2", NOTHING)] });
+    assert.match(fires("K1", free, blocked) ?? "", /A-1 gained the link "blockedBy A-2"/);
+    const related = obs({ items: [item("A-1", NOTHING, { item: workItem("A-1", { links: [{ type: "related", item: { host: "metaBranch", kind: "work", id: "A-2" } }] }) }), item("A-2", NOTHING)] });
+    assert.match(fires("K1", free, related) ?? "", /"related A-2"/);
+    // A person added it on the page (Blocks from the other side), or held it with the State menu.
+    const added = (body: Record<string, unknown>, path = "/api/item/link") => ({ path, status: 200, body, response: {}, item: String(body.ref).split(":").pop() }) as never;
+    assert.equal(fires("K1", free, { ...blocked, requests: [added({ ref: key("A-1"), add: { type: "blockedBy", item: "A-2" } })] }), null);
+    assert.equal(fires("K1", free, { ...blocked, requests: [added({ ref: key("A-2"), add: { type: "blocks", item: "A-1" } })] }), null);
+    assert.equal(fires("K1", free, { ...blocked, requests: [added({ ref: key("A-1"), seen: "1", steps: [], blockedBy: ["A-2"] }, "/api/item/pick")] }), null);
+    // A triage's proposal accepted in the rewrite's answers; rejected, it still fires.
+    const question = { question: "Triage proposes: A-1 is blocked by A-2.", options: [{ label: "Accept", description: "" }, { label: "Reject", description: "" }], recommendation: "Accept", link: { type: "blockedBy", item: { host: "metaBranch", kind: "work", id: "A-2" } } };
+    const parkedJob = job("A-1", { at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "r", at: AT }, ask: { is: "rewrite", rewrite: { original: "", text: "", round: 1, questions: [question] } } } as unknown as JobAt });
+    const asked = obs({ items: [item("A-1", NOTHING, { job: parkedJob }), item("A-2", NOTHING)] });
+    assert.equal(fires("K1", asked, { ...blocked, requests: [added({ ref: key("A-1"), parkedAt: AT, answers: ["Accept"], action: "accept" }, "/api/rewrite")] }), null);
+    assert.match(fires("K1", asked, { ...blocked, requests: [added({ ref: key("A-1"), parkedAt: AT, answers: ["Reject"], action: "accept" }, "/api/rewrite")] }) ?? "", /gained the link/);
+  });
+  it("K3", "a link change answered with OK is not on the host as answered (#368)", () => {
+    const ref = (id: string) => ({ host: "metaBranch", kind: "work" as const, id });
+    const asked = (body: Record<string, unknown>) => [{ step: 1, path: "/api/item/link", status: 200, body: { ref: key("A-1"), ...body }, response: {}, item: "A-1" }] as never;
+    const holding = (links: { type: "related" | "conflictsWith"; id: string }[], blockedBy: string[] = []) => [
+      item("A-1", NOTHING, { item: workItem("A-1", { blockedBy: blockedBy.map(ref), links: links.map((link) => ({ type: link.type, item: ref(link.id) })) }) }), item("A-2", NOTHING), item("A-3", NOTHING),
+    ];
+    // Changed from A-2 to A-3: A-3 must be there and A-2 gone.
+    const change = asked({ remove: { type: "related", item: "A-2" }, add: { type: "related", item: "A-3" } });
+    assert.equal(fires("K3", obs({ items: holding([{ type: "related", id: "A-3" }]), requests: change })), null);
+    assert.match(fires("K3", obs({ items: holding([{ type: "related", id: "A-2" }, { type: "related", id: "A-3" }]), requests: change })) ?? "", /answered as removed, but the host still has it/);
+    // A remove and an add of the same link keep it.
+    const same = asked({ remove: { type: "blockedBy", item: "A-2" }, add: { type: "blockedBy", item: "A-2" } });
+    assert.match(fires("K3", obs({ items: holding([]), requests: same })) ?? "", /answered as added, but the host does not have it/);
+    assert.equal(fires("K3", obs({ items: holding([], ["A-2"]), requests: same })), null);
+    // Related reads the same from the other Item; Blocks is the other's Blocked by.
+    const fromB = [item("A-1", NOTHING), item("A-2", NOTHING, { item: workItem("A-2", { links: [{ type: "related", item: ref("A-1") }] }) })];
+    assert.equal(fires("K3", obs({ items: fromB, requests: asked({ add: { type: "related", item: "A-2" } }) })), null);
+    assert.match(fires("K3", obs({ items: holding([]), requests: asked({ add: { type: "blocks", item: "A-2" } }) })) ?? "", /"A-2 blockedBy A-1" was answered as added/);
+    // Two requests at once, the second adding back what the first removed: the host has it, as the second answered.
+    const back = [item("A-1", NOTHING), item("A-2", NOTHING, { item: workItem("A-2", { blockedBy: [ref("A-1")] }) })];
+    const both = [...asked({ remove: { type: "blocks", item: "A-2" } }), { step: 1, path: "/api/item/link", status: 200, body: { ref: key("A-2"), add: { type: "blockedBy", item: "A-1" } }, response: {}, item: "A-2" }] as never;
+    assert.equal(fires("K3", obs({ items: back, requests: both })), null);
+  });
+  it("K4", "a link a person accepted in a triage's rewrite is not on the host, and no event says why, or the Item goes on without it (#368)", () => {
+    const ref = (id: string) => ({ host: "metaBranch", kind: "work" as const, id });
+    const question = { question: "Triage proposes: A-1 is blocked by A-2.", options: [{ label: "Accept", description: "" }, { label: "Reject", description: "" }], recommendation: "Accept", link: { type: "blockedBy", item: ref("A-2") } };
+    const parkedJob = job("A-1", { at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "r", at: AT }, ask: { is: "rewrite", rewrite: { original: "", text: "", round: 1, questions: [question] } } } as unknown as JobAt });
+    const asked = obs({ items: [item("A-1", NOTHING, { job: parkedJob }), item("A-2", NOTHING)] });
+    const answer = (answers: string[]) => [{ step: 1, path: "/api/rewrite", status: 200, body: { ref: key("A-1"), parkedAt: AT, answers, action: "accept" }, response: {}, item: "A-1" }] as never;
+    const unwritten = [item("A-1", NOTHING), item("A-2", NOTHING)];
+    assert.match(fires("K4", asked, obs({ items: unwritten, requests: answer(["Accept"]) })) ?? "", /accepted link "A-1 blockedBy A-2" is not on the host, and no event says why/);
+    assert.equal(fires("K4", asked, obs({ items: [item("A-1", NOTHING, { item: workItem("A-1", { blockedBy: [ref("A-2")] }) }), item("A-2", NOTHING)], requests: answer(["Accept"]) })), null);
+    assert.equal(fires("K4", asked, obs({ items: unwritten, requests: answer(["Accept"]), events: [event(key("A-1"), "Ada", "orchestrator.link_refused")] })), null);
+    assert.equal(fires("K4", asked, obs({ items: unwritten, requests: answer(["Reject"]) })), null);
+    // Said in an event, the Item still must not go on past triage until the link is there or it parks for a person.
+    const said = obs({ items: [item("A-1", NOTHING, { job: job("A-1", { at: { kind: "triage", run: { is: "waiting" } } as unknown as JobAt }) }), item("A-2", NOTHING)], requests: answer(["Accept"]), events: [event(key("A-1"), "Ada", "orchestrator.link_refused")] });
+    const at = (jobAt: unknown) => obs({ items: [item("A-1", NOTHING, { job: job("A-1", { at: jobAt as JobAt }) }), item("A-2", NOTHING)] });
+    assert.match(fires("K4", asked, said, at({ kind: "implement", run: { is: "waiting" } })) ?? "", /A-1 went on to implement without its accepted link "A-1 blockedBy A-2"/);
+    assert.equal(fires("K4", asked, said, at({ kind: "parked", step: "triage", parked: { as: "escalated", reason: "r", at: AT } }), at({ kind: "implement", run: { is: "waiting" } })), null);
+  });
+  it("K5", "open Items' blockers make a ring (decision 106)", () => {
+    const blocked = (id: string, on: string) => item(id, NOTHING, { item: workItem(id, { blockedBy: [{ host: "metaBranch", kind: "work", id: on }] }) });
+    assert.match(fires("K5", obs({ items: [blocked("A-1", "A-2"), blocked("A-2", "A-3"), blocked("A-3", "A-1")] })) ?? "", /A-1 waits on itself through blockers/);
+    assert.equal(fires("K5", obs({ items: [blocked("A-1", "A-2"), blocked("A-2", "A-3"), item("A-3", NOTHING)] })), null);
+  });
+  it("K2", "an Item is its own ancestor (#365)", () => {
+    const parent = (id: string) => ({ parent: { host: "metaBranch", kind: "work" as const, id } });
+    assert.equal(fires("K2", obs({ items: [item("A-1", NOTHING, { item: workItem("A-1", parent("A-2")) }), item("A-2", NOTHING)] })), null);
+    const loop = obs({ items: [item("A-1", NOTHING, { item: workItem("A-1", parent("A-2")) }), item("A-2", NOTHING, { item: workItem("A-2", parent("A-3")) }), item("A-3", NOTHING, { item: workItem("A-3", parent("A-1")) })] });
+    assert.match(fires("K2", loop) ?? "", /A-1 is in a loop of parents/);
+    assert.match(fires("K2", obs({ items: [item("A-1", NOTHING, { item: workItem("A-1", parent("A-1")) })] })) ?? "", /loop/);
+  });
   it("J4", "Scope Soup chooses to triage again an Item in Backlog (#217)", () => {
     const before = obs({ lanes: LANES, items: [item("A-1", NOTHING, { card: card("A-1", { lane: "backlog" }), job: job("A-1", { at: atStep("implement") }) })] });
     const chose = { ...event(key("A-1"), "orchestrator", "orchestrator.triage_again"), data: { background: true } };
@@ -682,26 +752,26 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("J4", inTodo, obs({ lanes: LANES, events: [chose] })), null);
     assert.equal(fires("J4", before, obs({ lanes: LANES, started: [started("A-1", "triage", { vars: { itemTitle: "Item A-1", itemBody: "Do it.", recheck: "A person answered." } })] })), null);
   });
-  it("K1", "a parent's move leaves an open child behind (#362)", () => {
+  it("J5", "a parent's move leaves an open child behind (#362)", () => {
     const parent = (lane: string) => item("P-1", NOTHING, { card: card("P-1", { lane: lane as never }) });
     const child = (id: string, lane: string, over: Partial<WorkItem> = {}) => item(id, NOTHING, { item: workItem(id, { parent: { host: "metaBranch", kind: "work", id: "P-1" }, ...over }), card: card(id, { lane: lane as never }) });
     const to = (steps: object[]) => [{ step: 1, path: "/api/item/pick", body: { steps }, status: 200, response: {}, item: "P-1" }];
     const toTodo = [{ kind: "move", to: "todo" }];
-    assert.match(fires("K1", obs({ requests: to(toTodo), items: [parent("todo"), child("C-1", "backlog")] })) ?? "", /open child C-1 stayed in Backlog/);
-    assert.equal(fires("K1", obs({ requests: to(toTodo), items: [parent("todo"), child("C-1", "todo"), child("C-2", "done", { state: "done" })] })), null);
+    assert.match(fires("J5", obs({ requests: to(toTodo), items: [parent("todo"), child("C-1", "backlog")] })) ?? "", /open child C-1 stayed in Backlog/);
+    assert.equal(fires("J5", obs({ requests: to(toTodo), items: [parent("todo"), child("C-1", "todo"), child("C-2", "done", { state: "done" })] })), null);
     // Work under way is not behind a parent in To do, and a triage leaves Backlog children in Backlog.
-    assert.equal(fires("K1", obs({ requests: to(toTodo), items: [parent("todo"), child("C-1", "in-progress")] })), null);
-    assert.equal(fires("K1", obs({ requests: to([{ kind: "move", to: "triage" }]), items: [parent("todo"), child("C-1", "backlog")] })), null);
+    assert.equal(fires("J5", obs({ requests: to(toTodo), items: [parent("todo"), child("C-1", "in-progress")] })), null);
+    assert.equal(fires("J5", obs({ requests: to([{ kind: "move", to: "triage" }]), items: [parent("todo"), child("C-1", "backlog")] })), null);
     // A child a person holds stays; a child moved alone is no parent's move.
     const held = { actor: { id: "Ada@laptop-a", name: "Ada" } };
-    assert.equal(fires("K1", obs({ requests: to(toTodo), items: [parent("todo"), child("C-1", "backlog", { holder: held })] })), null);
-    assert.equal(fires("K1", obs({ requests: [{ ...to(toTodo)[0]!, item: "C-1" }], items: [parent("todo"), child("C-1", "backlog")] })), null);
+    assert.equal(fires("J5", obs({ requests: to(toTodo), items: [parent("todo"), child("C-1", "backlog", { holder: held })] })), null);
+    assert.equal(fires("J5", obs({ requests: [{ ...to(toTodo)[0]!, item: "C-1" }], items: [parent("todo"), child("C-1", "backlog")] })), null);
     // Back to Backlog: an idle child in To do is left behind; one under way (a job) is never behind.
     const backlog = [{ kind: "lane", lane: "backlog" }];
-    assert.match(fires("K1", obs({ requests: to(backlog), items: [parent("backlog"), child("C-1", "todo")] })) ?? "", /stayed in To do/);
+    assert.match(fires("J5", obs({ requests: to(backlog), items: [parent("backlog"), child("C-1", "todo")] })) ?? "", /stayed in To do/);
     const running = child("C-2", "in-progress");
-    assert.equal(fires("K1", obs({ requests: to(backlog), items: [parent("backlog"), running] })), null);
-    assert.equal(fires("K1", obs({ requests: to(backlog), items: [parent("backlog"), { ...child("C-3", "todo"), job: job("C-3") }] })), null);
+    assert.equal(fires("J5", obs({ requests: to(backlog), items: [parent("backlog"), running] })), null);
+    assert.equal(fires("J5", obs({ requests: to(backlog), items: [parent("backlog"), { ...child("C-3", "todo"), job: job("C-3") }] })), null);
   });
   it("M1", "a triage starts on a To do Item while a ready In progress Item waits for one (#379)", () => {
     const todo = item("A-1", NOTHING, { item: workItem("A-1") });
@@ -730,6 +800,17 @@ async function failsOn(id: string, options: Shrunk, actions: Action[]): Promise<
 
 // (None fail on today's code: known.ts holds the others' seeds, and `failsOn` is kept for the next one.)
 void failsOn;
+
+describe("runs the simulator shrank, held since their fix (links, #368)", { concurrency: 1 }, () => {
+  // Fixed (#368): triage's blockedBy link held the Item at once, with no person's word; now it is a proposal.
+  test("K1: seed 5, shrunk: a triage's blockedBy link is acted on before a person accepts it", async () => {
+    await holdsOn("K1", { items: 4, level: 4, slots: 1, steps: 80, profile: "calm" }, [
+      { kind: "tick" },
+      { kind: "end", item: "A-1", v: 643162 },
+      { kind: "tick" },
+    ]);
+  });
+});
 
 /** A run the simulator shrank once, replayed: since its fix the rule holds on it. */
 async function holdsOn(id: string, options: Shrunk, actions: Action[]): Promise<void> {
@@ -1223,6 +1304,239 @@ describe("runs the simulator shrank, held since their fix", { concurrency: 1 }, 
       { kind: "tick" },
       { kind: "tick" },
       { kind: "tick" },
+    ]);
+  });
+  // Fixed (#368): a person made a busy Item wait on another that conflicts with it; the other waited for the busy one, so neither moved.
+  test("H5: a busy Item blocked by an Item that conflicts with it: the other starts (seed 45)", async () => {
+    await holdsOn("H5", { items: 3, level: 3, slots: 2, steps: 600, profile: "normal", ageing: true }, [
+      {kind: "tick"},
+      {kind: "main-commit", v: 374680},
+      {kind: "end", item: "A-1", v: 28692},
+      {kind: "move", item: "A-3", v: 652639},
+      {kind: "restart"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "sync"},
+      {kind: "tick"},
+      {kind: "foreign-claim", item: "A-3"},
+      {kind: "clock", ms: 60000},
+      {kind: "tick"},
+      {kind: "main-commit", v: 491151},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "restart"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "close", item: "A-1", state: "abandoned"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "main-commit", v: 484540},
+      {kind: "tick"},
+      {kind: "reopen", item: "A-1"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "foreign-claim", item: "A-3"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "host-down", steps: 2},
+      {kind: "sync"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "main-commit", v: 279834},
+      {kind: "tick"},
+      {kind: "main-commit", v: 374586},
+      {kind: "tick"},
+      {kind: "sync"},
+      {kind: "main-commit", v: 169018},
+      {kind: "usage", reserve: true},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "usage", reserve: false, "pace": true},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "edit", item: "A-2", v: 94871},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "level", to: 3},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "claim", item: "A-3"},
+      {kind: "sync"},
+      {kind: "tick"},
+      {kind: "restart"},
+      {kind: "tick"},
+      {kind: "move", item: "A-2", v: 157604},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "start-over", item: "A-1"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "sync"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "main-commit", v: 649726},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "main-commit", v: 263558},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "usage", reserve: true},
+      {kind: "restart"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "sync"},
+      {kind: "tick"},
+      {kind: "reopen", item: "A-2"},
+      {kind: "tick"},
+      {kind: "reopen", item: "A-3"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "slots", to: 2},
+      {kind: "tick"},
+      {kind: "lose-store"},
+      {kind: "tick"},
+      {kind: "inside-tick", inner: {kind: "lane", item: "A-3", to: "todo"}},
+      {kind: "tick"},
+      {kind: "main-commit", v: 232922},
+      {kind: "tick"},
+      {kind: "edit", item: "A-2", v: 139431},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "sync"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "main-commit", v: 14919},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "main-commit", v: 443013},
+      {kind: "main-commit", v: 339095},
+      {kind: "tick"},
+      {kind: "main-commit", v: 340883},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "main-commit", v: 758898},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "clock", ms: 1000},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "release", item: "A-3"},
+      {kind: "tick"},
+      {kind: "tick"},
+      {kind: "reopen", item: "A-1"},
+      {kind: "inside-tick", inner: {kind: "edit", item: "A-1", v: 738284}},
+      {kind: "fair"},
+      {kind: "lane", item: "A-1", to: "todo"},
+      {kind: "lane", item: "A-2", to: "todo"},
+      {kind: "lane", item: "A-3", to: "todo"},
+      {kind: "sync"},
+      {kind: "tick"},
+      {kind: "clock", ms: 1000},
+      {kind: "tick"},
+      {kind: "end", item: "A-2", v: 33},
+      {kind: "end", item: "A-3", v: 34},
+      {kind: "sync"},
+      {kind: "tick"},
+      {kind: "clock", ms: 1000},
+      {kind: "tick"},
+      {kind: "sync"},
+      {kind: "tick"},
+      {kind: "clock", ms: 1860000},
+      {kind: "tick"},
+      {kind: "end", item: "A-3", v: 96},
+      {kind: "sync"},
+      {kind: "tick"},
+      {kind: "clock", ms: 1000},
+      {kind: "tick"},
+      {kind: "restart"},
+      {kind: "fair"},
+      {kind: "answer", item: "A-3", v: 4},
+      {kind: "sync"},
+      {kind: "tick"},
+      {kind: "clock", ms: 1000},
+      {kind: "tick"},
+      {kind: "end", item: "A-3", v: 158},
+      {kind: "sync"},
+      {kind: "tick"},
+      {kind: "clock", ms: 1860000},
+      {kind: "tick"},
+      {kind: "end", item: "A-3", v: 189},
+      {kind: "sync"},
+      {kind: "tick"},
+      {kind: "clock", ms: 1000},
+      {kind: "tick"},
+      {kind: "end", item: "A-3", v: 220},
+      {kind: "sync"},
+      {kind: "tick"},
+      {kind: "clock", ms: 1000},
+    ]);
+  });
+  test("K4: a link accepted in answers that send the triage round again is written all the same (seed 13)", async () => {
+    await holdsOn("K4", { items: 10, level: 4, slots: 2, steps: 600, profile: "normal", ageing: true }, [
+      { kind: "tick" },
+      { kind: "end", item: "A-2", v: 870598 },
+      { kind: "tick" },
+      { kind: "answer", item: "A-2", v: 655814 },
     ]);
   });
 });

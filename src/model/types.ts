@@ -47,6 +47,11 @@ export interface WorkItem {
   /** The header's own blockers (a person's), when `blockedBy` also has Scope Soup's from the log (meta branch). */
   headerBlockedBy?: Ref[];
   parent?: Ref;
+  /**
+   * The links to other Items the host keeps besides `blockedBy` and the parent (#368): on the meta branch the header's `related`,
+   * `conflictsWith` and `duplicateOf`. Absent on a host that keeps none of them (Scope Soup's own record has those).
+   */
+  links?: KeptLink[];
   /** The host's issue type as read ("Story", "Bug", "Sub-task"), refreshed each sync; absent where the host has none. */
   issueType?: string;
   openChildren: number;
@@ -508,8 +513,47 @@ export interface Parked {
   holdUntil?: string;
 }
 
-/** How the triage says an Item relates to another. */
+/** How the triage says an Item relates to another, and the links a person keeps (#368). */
 export type LinkType = "blockedBy" | "blocks" | "duplicateOf" | "conflictsWith" | "related";
+
+/** A link kept on one side only, apart from `blockedBy` (whose other side is Blocks) and the parent (#368). */
+/**
+ * Scope Soup's record of a link a person made or accepted (#368): who made it and why (`by` "triage, accepted by …" for an accepted
+ * proposal, with its reason), and whether the host keeps it (`kept: "host"`) or only this record does (`kept: "scopesoup"`, a type the
+ * host cannot keep). `from` and `to` are ref keys; `blockedBy` is kept on the blocked Item.
+ */
+export interface StoredLink {
+  from: string;
+  type: KeptLinkType | "blockedBy";
+  to: string;
+  by: string;
+  at: string;
+  reason?: string;
+  kept: "host" | "scopesoup";
+}
+
+export type KeptLinkType = "related" | "conflictsWith" | "duplicateOf";
+export const KEPT_LINK_TYPES: readonly KeptLinkType[] = ["related", "conflictsWith", "duplicateOf"];
+
+/** One such link from an Item to another. `inLog`: kept in Scope Soup's log on the host (a type the host has no link for, #368). */
+export interface KeptLink {
+  type: KeptLinkType;
+  item: Ref;
+  inLog?: true;
+}
+
+/**
+ * The links of the types the host has no link for, as the Item's newest `links` line in Scope Soup's log names them (#368): each type
+ * the line names is the full list of that type. Ids on the Item's own host.
+ */
+export function linksInLog(item: Ref, log: readonly LogRecord[]): KeptLink[] {
+  const line = [...log].reverse().find((each) => each.kind === "links");
+  if (!line) return [];
+  return KEPT_LINK_TYPES.flatMap((type) => {
+    const ids = line.fields[type];
+    return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string" && id !== "" && id !== item.id).map((id) => ({ type, item: { host: item.host, kind: "work" as const, id }, inLog: true as const })) : [];
+  });
+}
 
 /** One typed link from a triage: the other Item's id as the session wrote it, and why. Text from an agent: data. */
 export interface ItemLinkAnswer {
@@ -528,7 +572,7 @@ export interface ParkedRewrite {
   /**
    * `stopsOn`: an answer that stops the Item (close it as a duplicate, hold for a conflict) and still keeps the rewrite.
    */
-  questions: { question: string; options: DecisionOption[]; recommendation: string; context?: string; multiSelect?: true; stopsOn?: string }[];
+  questions: { question: string; options: DecisionOption[]; recommendation: string; context?: string; multiSelect?: true; stopsOn?: string; /** A link the triage proposed (#368): answered Accept or Reject. */ link?: { type: LinkType; item: Ref; reason?: string } }[];
   /** The label changes proposed with the rewrite (existing labels only, never `scopesoup:*`), applied with it at Accept. */
   labels?: LabelChange;
   /** Labels the triage named that the repository does not have: dropped, and noted here. */

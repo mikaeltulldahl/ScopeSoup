@@ -123,7 +123,7 @@ export function busyItems(jobs: Jobs): NamedFiles[] {
   return Object.values(jobs).flatMap((job) => {
     if (!isBusy(job, phaseOf(job))) return [];
     const paths = (job.triage?.paths ?? []).filter((path) => path.trim());
-    return [{ item: job.item, paths, ...(job.triage?.links?.length ? { links: job.triage.links } : {}) }];
+    return [{ item: job.item, paths }];
   });
 }
 
@@ -166,23 +166,24 @@ function isBusy(job: Job, phase: Phase): boolean {
 /** What a job waits for before its first implement step: busy Items that change the same files, and busy ones linked to it with `conflictsWith`. */
 export interface SameFilesWait {
   waitsFor: Ref[];
-  /** Linked with `conflictsWith` (not also in `waitsFor`), with no "Go on with both" for the pair. */
+  /** Linked with `conflictsWith` (not also in `waitsFor`). */
   mayConflict: Ref[];
 }
 
 /**
  * The busy Items a job waits for before its first implement step (`busyItems`): those whose named paths overlap its own, and those
- * linked to it with `conflictsWith` by either triage, unless a person said to go on with both. An Item held elsewhere (`busyElsewhere`)
+ * linked to it with `conflictsWith` (`conflicts`: the Items its accepted links name, from either side, #368). An Item held elsewhere (`busyElsewhere`)
  * whose work has not begun counts only when it was triaged before this one, by the triage lines in the logs (`holdsBack`; `log` is
- * this job's Item's). One that waits on this job's Item through blockers (`waitsOnIt`, `waitsOn`) is left out: the two would wait on each
- * other for good. Null for a job that is not about to start implementing, or that waits for none.
+ * this job's Item's). One that waits on this job's Item through blockers (`waitsOnIt`) is left out. Null for a job that is not about to
+ * start implementing, or that waits for none.
  */
-export function sameFilesWait(job: Job, all: readonly NamedFiles[], answers: readonly RecordedAnswer[], log: readonly LogRecord[] = [], waitsOnIt: (other: Ref) => boolean = () => false): SameFilesWait | null {
+export function sameFilesWait(job: Job, all: readonly NamedFiles[], conflicts: readonly Ref[], log: readonly LogRecord[] = [], waitsOnIt: (other: Ref) => boolean = () => false): SameFilesWait | null {
   if (sessionOf(phaseOf(job)) !== undefined || !awaitsImplement(job)) return null;
   const triagedAt = triageTime(log);
+  // A busy Item that waits on this one through blockers (`waitsOnIt`) holds it back from nothing: the two would wait on each other for good.
   const busy = all.filter((each) => holdsBack(each, job.item, triagedAt) && !waitsOnIt(each.item));
-  const self: NamedFiles = { item: job.item, paths: (job.triage?.paths ?? []).filter((path) => path.trim()), ...(job.triage?.links ? { links: job.triage.links } : {}) };
+  const self: NamedFiles = { item: job.item, paths: (job.triage?.paths ?? []).filter((path) => path.trim()) };
   const waitsFor = sameFilesAs(self, busy);
-  const mayConflict = mayConflictWith(self, busy, answers).filter((ref) => !waitsFor.some((each) => refKey(each) === refKey(ref)));
+  const mayConflict = mayConflictWith(self, busy, conflicts).filter((ref) => !waitsFor.some((each) => refKey(each) === refKey(ref)));
   return waitsFor.length + mayConflict.length > 0 ? { waitsFor, mayConflict } : null;
 }

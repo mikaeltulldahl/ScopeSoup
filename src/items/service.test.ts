@@ -219,6 +219,16 @@ test("metaBranch: hand back and release need the hold; an item that is over is r
   await assert.rejects(claimItem(backend, "a b"), /not an item id/);
 });
 
+test("metaBranch: new --parent files the item under an existing one; an unknown parent is refused and nothing is filed (#365)", async () => {
+  const { backend, host } = meta(project(), "laptop-a", "Ada");
+  await createItem(backend, { title: "First-run screens" });
+  const child = await createItem(backend, { title: "Welcome tour", parent: "A-1" });
+  assert.match(child.message, /a child of A-1/);
+  assert.equal((await host.work.getWork(child.ref))?.parent?.id, "A-1");
+  await assert.rejects(createItem(backend, { title: "Orphan", parent: "#9" }), /There is no item 9 to put it under/);
+  assert.deepEqual((await listItems(backend, {})).map((row) => row.id), ["A-1", "A-2"]);
+});
+
 test("filing refuses an empty title and an unknown priority", async () => {
   const { backend } = meta(project(), "laptop-a", "Ada");
   await assert.rejects(createItem(backend, { title: "  " }), /Give the item a title/);

@@ -17,7 +17,7 @@ import { openStore } from "../store/store.ts";
 import type { Store } from "../store/store.ts";
 import { KEYS } from "../store/keys.ts";
 import { setRolesForTest } from "../store/control.ts";
-import { conflictQuestion, GO_ON_WITH_BOTH, itemTextHash } from "../core/answerReuse.ts";
+import { itemTextHash } from "../core/answerReuse.ts";
 import { addAnswer } from "../store/answers.ts";
 import type { Actions, AgentRunner, SessionRequest } from "./ports.ts";
 import { adoptWritten, loadJobs, saveJobs, stepAt, atStep, markMerged } from "./jobs.ts";
@@ -586,8 +586,8 @@ describe("Items that change the same files", { concurrency: 4 }, () => {
     assert.deepEqual(w.requests.map((request) => `${request.role} ${request.subject.id}`), ["implement 2"]);
   });
 
-  test("a conflictsWith link holds the Item back while the other is busy, until a person says to go on with both", async () => {
-    const w = world(config({ level: 3, settings: { maxParallelSessions: { value: 2 } } }), [item("1"), item("2")]);
+  test("a conflictsWith link holds the Item back while the other is busy, until a person removes the link (#368)", async () => {
+    const w = world(config({ level: 3, settings: { maxParallelSessions: { value: 2 } } }), [item("1"), item("2", { links: [{ type: "conflictsWith", item: ref("1") }] })]);
     // A usage reading, so more than one session may start at once.
     w.store.addUsageSample({
       at: new Date(T0).toISOString(), status: "allowed",
@@ -595,23 +595,32 @@ describe("Items that change the same files", { concurrency: 4 }, () => {
     });
     const jobs = loadJobs(w.store);
     jobs[refKey(ref("1"))] = { ...waitingJob("1", ["src/a.ts"]), head: "3".repeat(40), at: atStep("review") };
-    const second = waitingJob("2", ["web/b.ts"]);
-    jobs[refKey(ref("2"))] = { ...second, triage: { ...second.triage!, links: [{ type: "conflictsWith", item: "#1" }] } };
+    jobs[refKey(ref("2"))] = waitingJob("2", ["web/b.ts"]);
     w.store.tx(() => saveJobs(w.store, jobs));
     await w.run();
     assert.equal(w.requests.filter((request) => request.subject.id === "2").length, 0);
     assert.deepEqual(loadSnapshot(w.store, new Date().toISOString()).sameFiles, [{ subject: ref("2"), waitsFor: [], mayConflict: [ref("1")] }]);
-    addAnswer(w.store, { subject: ref("2"), question: conflictQuestion("2", "1", "Item 1"), answer: GO_ON_WITH_BOTH, by: "Ada", at: new Date(T0).toISOString() });
+    w.store.put({ ...w.store.get<WorkItem>(ref("2"))!, links: [] }, "sync", new Date(T0).toISOString());
     w.clock.ms += 1000;
     await w.run();
     assert.deepEqual(w.requests.filter((request) => request.subject.id === "2").map((request) => request.role), ["implement"]);
   });
 
-  test("a conflictsWith link the busy Item's triage made holds back the Item it names", async () => {
-    const w = world(config({ level: 3 }), [item("1"), item("2")]);
+  test("a busy Item that a person made wait on the other one holds it back from nothing: the conflict does not make them wait on each other", async () => {
+    const w = world(config({ level: 3 }), [item("1", { blockedBy: [ref("2")] }), item("2", { links: [{ type: "conflictsWith", item: ref("1") }] })]);
     const jobs = loadJobs(w.store);
-    const first = waitingJob("1", ["src/a.ts"]);
-    jobs[refKey(ref("1"))] = { ...first, head: "3".repeat(40), triage: { ...first.triage!, links: [{ type: "conflictsWith", item: "2" }] }, at: atStep("review") };
+    jobs[refKey(ref("1"))] = { ...waitingJob("1", ["src/a.ts"]), head: "3".repeat(40), at: atStep("review") };
+    jobs[refKey(ref("2"))] = waitingJob("2", ["src/a.ts"]);
+    w.store.tx(() => saveJobs(w.store, jobs));
+    await w.run();
+    assert.deepEqual(w.requests.map((request) => `${request.role} ${request.subject.id}`), ["implement 2"]);
+    assert.equal(loadSnapshot(w.store, new Date().toISOString()).sameFiles, undefined);
+  });
+
+  test("a conflictsWith link kept on the busy Item holds back the Item it names", async () => {
+    const w = world(config({ level: 3 }), [item("1", { links: [{ type: "conflictsWith", item: ref("2") }] }), item("2")]);
+    const jobs = loadJobs(w.store);
+    jobs[refKey(ref("1"))] = { ...waitingJob("1", ["src/a.ts"]), head: "3".repeat(40), at: atStep("review") };
     jobs[refKey(ref("2"))] = waitingJob("2", ["web/b.ts"]);
     w.store.tx(() => saveJobs(w.store, jobs));
     await w.run();

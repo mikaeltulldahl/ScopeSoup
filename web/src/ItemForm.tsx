@@ -43,8 +43,8 @@ export function ItemForm({ start, submitWords, onSubmit, onCancel, onDirty, also
         <input type="text" value={fields.labels} onInput={set("labels")} disabled={busy} />
       </label>
       <label>
-        Blocked by: item ids, separated by commas
-        <input type="text" value={fields.blockedBy} onInput={set("blockedBy")} placeholder="A-1, A-2" disabled={busy} />
+        Parent: the id of the item this one is under; empty for none
+        <input type="text" value={fields.parent} onInput={set("parent")} disabled={busy} />
       </label>
       <label>
         Priority
