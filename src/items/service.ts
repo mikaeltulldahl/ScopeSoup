@@ -4,9 +4,11 @@
 // existing writers: a `claimed`, `revision` and `released` line on the meta branch, an assignee, a pull
 // request and a label on GitHub, an assignee and a hand-back comment on Jira. A refusal is a `Refused` with the reason in words.
 
+import { inertTags } from "../core/inert.ts";
+import { linksOf } from "../core/links.ts";
 import { FROM_CLAUDE_CODE, HANDBACK_LABEL, holdStands, PERSON_HOLD_YEARS } from "../model/people.ts";
 import { isPriority, PRIORITIES } from "../model/priority.ts";
-import type { Priority, Ref, WorkItem } from "../model/types.ts";
+import type { Priority, Ref, StoredLink, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { inertText } from "../orchestrator/hostText.ts";
 import { workBranch } from "../orchestrator/paths.ts";
@@ -41,6 +43,8 @@ export interface Backend {
   work: WorkPort;
   write: WritePort;
   now: () => Date;
+  /** The links only Scope Soup keeps (this machine's record), read when relations are listed; without it only the host's links show. */
+  storedLinks?: () => readonly StoredLink[];
   /** The branch changes go to; a hand-back's pull request targets it. */
   mainBranch: string;
   /** The project's remote, where a hand-back reads the Item's branch. Without it nothing can be handed back. */
@@ -475,6 +479,12 @@ export interface ListFilter {
   all?: boolean;
   /** Only items whose id, title, labels or text hold every word of this (any case). */
   search?: string;
+  /** Only items that are not done or abandoned (also with `all`, `childrenOf` or `relatedTo`, which otherwise show closed ones too). */
+  open?: boolean;
+  /** Only the children of this item, closed ones included. */
+  childrenOf?: string;
+  /** Only the items linked to this one by any link type, from either side, closed ones included. */
+  relatedTo?: string;
 }
 
 /** Whether every word of `search` is in the item's id, title, labels, text or verification, in any case. */
@@ -489,8 +499,18 @@ export async function listItems(backend: Backend, filter: ListFilter = {}): Prom
   const now = backend.now();
   const page = await backend.work.listWork();
   const rows: Row[] = [];
+  const childrenOf = filter.childrenOf ? refKey(itemRef(backend, filter.childrenOf)) : undefined;
+  const relatedTo = filter.relatedTo ? itemRef(backend, filter.relatedTo) : undefined;
+  const related = new Set<string>();
+  if (relatedTo) {
+    const subject = page.items.find((each) => refKey(each.ref) === refKey(relatedTo));
+    if (!subject) throw new Refused(`There is no item ${relatedTo.id}.`);
+    for (const link of linksOf(subject, page.items, backend.storedLinks?.() ?? [])) related.add(refKey(link.other));
+  }
   for (const item of page.items) {
-    if (!filter.all && !open(item)) continue;
+    if (filter.open ? !open(item) : !filter.all && !childrenOf && !relatedTo && !open(item)) continue;
+    if (childrenOf && !(item.parent && refKey(item.parent) === childrenOf)) continue;
+    if (relatedTo && !related.has(refKey(item.ref))) continue;
     if (filter.search && !matchesSearch(item, filter.search)) continue;
     const held = live(item, now) ? item.holder : undefined;
     const mine = isMe(backend, item) && !!held;
@@ -525,21 +545,65 @@ export interface Details {
   state: string;
   labels: string[];
   priority?: Priority;
-  parent?: string;
-  blockedBy: string[];
+  /** The other items it relates to, each with its state; done and abandoned ones are included. */
+  relations: Relations;
   holder?: string;
   url?: string;
   body: string;
   verification?: string;
 }
 
+/** An item another item relates to. The title is data from people, with its marker tags made inert. */
+export interface Relation {
+  id: string;
+  ref: string;
+  title: string;
+  state: string;
+}
+
+/** What an item relates to; a kind with none is an empty list (the parent is absent without one). */
+export interface Relations {
+  parent?: Relation;
+  children: Relation[];
+  blockedBy: Relation[];
+  blocks: Relation[];
+  related: Relation[];
+  conflictsWith: Relation[];
+  duplicateOf: Relation[];
+  duplicatedBy: Relation[];
+}
+
+/** The relation kinds in the order `item show` prints them, with their labels. */
+const RELATION_LABELS: readonly [Exclude<keyof Relations, "parent">, string][] = [
+  ["children", "Children"], ["blockedBy", "Blocked by"], ["blocks", "Blocks"], ["related", "Related"],
+  ["conflictsWith", "Conflicts with"], ["duplicateOf", "Duplicate of"], ["duplicatedBy", "Duplicated by"],
+];
+
+function relationsOf(backend: Backend, item: WorkItem, works: readonly WorkItem[]): Relations {
+  const byKey = new Map(works.map((work) => [refKey(work.ref), work]));
+  const relation = (ref: Ref): Relation => {
+    const work = byKey.get(refKey(ref));
+    return { id: ref.id, ref: refKey(ref), title: work ? inertTags(work.title.replace(/\s+/g, " ").trim()) : "(not found)", state: work?.state ?? "unknown" };
+  };
+  const relations: Relations = { children: [], blockedBy: [], blocks: [], related: [], conflictsWith: [], duplicateOf: [], duplicatedBy: [] };
+  if (item.parent) relations.parent = relation(item.parent);
+  for (const work of works) if (work.parent && refKey(work.parent) === refKey(item.ref)) relations.children.push(relation(work.ref));
+  // The item's own blockers come first, also when the host reports no link for them.
+  for (const blocker of item.blockedBy) relations.blockedBy.push(relation(blocker));
+  for (const link of linksOf(item, works, backend.storedLinks?.() ?? [])) {
+    if (link.side === "blockedBy" && relations.blockedBy.some((each) => each.ref === refKey(link.other))) continue;
+    relations[link.side].push(relation(link.other));
+  }
+  return relations;
+}
+
 export async function itemDetails(backend: Backend, name: string): Promise<Details> {
   const item = await fetchItem(backend, itemRef(backend, name));
+  const works = (await backend.work.listWork()).items;
   return {
     id: item.ref.id, ref: refKey(item.ref), title: item.title, state: item.state, labels: item.labels,
     ...(item.priority ? { priority: item.priority } : {}),
-    ...(item.parent ? { parent: item.parent.id } : {}),
-    blockedBy: item.blockedBy.map((each) => each.id),
+    relations: relationsOf(backend, item, works),
     ...(item.holder && live(item, backend.now()) ? { holder: item.holder.actor.name } : {}),
     ...(item.ref.url ? { url: item.ref.url } : {}),
     body: item.body ?? "",
@@ -553,10 +617,13 @@ export function detailsText(details: Details): string {
     `State: ${details.state}`,
     ...(details.priority ? [`Priority: ${details.priority}`] : []),
     ...(details.labels.length > 0 ? [`Labels: ${details.labels.join(", ")}`] : []),
-    ...(details.parent ? [`Parent: ${details.parent}`] : []),
-    ...(details.blockedBy.length > 0 ? [`Blocked by: ${details.blockedBy.join(", ")}`] : []),
     ...(details.holder ? [`Held by: ${details.holder}`] : []),
     ...(details.url ? [`Link: ${details.url}`] : []),
   ];
-  return [`${details.id} ${details.title}`, ...facts, "", details.body.trim() || "(no description)", ...(details.verification ? ["", `Verification: ${details.verification}`] : [])].join("\n");
+  const one = (relation: Relation): string => `  ${relation.id} (${relation.state}) ${relation.title}`;
+  const relations = [
+    ...(details.relations.parent ? [`Parent:`, one(details.relations.parent)] : []),
+    ...RELATION_LABELS.flatMap(([kind, label]) => (details.relations[kind].length > 0 ? [`${label}:`, ...details.relations[kind].map(one)] : [])),
+  ];
+  return [`${details.id} ${details.title}`, ...facts, ...(relations.length > 0 ? ["", ...relations] : []), "", details.body.trim() || "(no description)", ...(details.verification ? ["", `Verification: ${details.verification}`] : [])].join("\n");
 }
