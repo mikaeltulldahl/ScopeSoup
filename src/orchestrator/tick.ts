@@ -29,7 +29,7 @@ import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
 import { claimedAt, flushOutbox, loadOutbox, logLine, owedJobLine, withOutbox } from "./outbox.ts";
-import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
+import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
 import type { Store } from "../store/store.ts";
@@ -1081,6 +1081,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     if (!jobs[key]) continue;
     // The questions it is parked on in the item's log were answered on another machine's board (#248).
     if (parkedOf(job) && parkedOf(job) === parkedBefore && !sessionIdOf(job) && item && !over && followLog(ctx, job, item)) continue;
+    // A person's size in use is not large: the park for a split is over here too, whichever board it was set on (#369).
+    if (parkedOf(job) && parkedOf(job) === parkedBefore && !sessionIdOf(job) && item && !over && (await endHeldForSplit(ctx, job, item))) continue;
     // A person merged the branch handed over to them, and nothing but Scope Soup closes an Item here: done once main holds the head.
     // So too a hand-over a person's answer asked for again while it cannot run (the implement switch is off, or the level below 2), and
     // finished work whose hand-over failed and waits for a person (escalated): their merge is the answer (#268).

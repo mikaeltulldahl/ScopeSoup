@@ -724,18 +724,21 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("K2", loop) ?? "", /A-1 is in a loop of parents/);
     assert.match(fires("K2", obs({ items: [item("A-1", NOTHING, { item: workItem("A-1", parent("A-1")) })] })) ?? "", /loop/);
   });
-  it("L1", "an Item is held as too large while a person's size is medium (#369)", () => {
+  it("L1", "an Item stays held for a split while a person's size is medium (#369)", () => {
     const tooLarge = job("A-1", { at: { kind: "parked", step: "triage", parked: { as: "not-ready", reason: TOO_LARGE, at: AT, verdict: true } } as unknown as JobAt });
+    // Rebuilt from the log: no verdict, held all the same.
+    const rebuilt = job("A-1", { at: { kind: "parked", step: "triage", parked: { as: "not-ready", reason: TOO_LARGE, at: AT } } as unknown as JobAt });
     const scoped = (size: string) => workItem("A-1", { log: [{ at: AT, by: { who: "Ada", agent: false }, kind: "scope", fields: { size, paths: [] } }] });
     const set = (size: string) => [{ step: 1, path: "/api/item/scope", body: { ref: key("A-1"), size, paths: [] }, status: 200, response: {}, item: "A-1" }] as never;
-    assert.match(fires("L1", obs({ items: [item("A-1", NOTHING, { item: scoped("medium"), job: tooLarge })], requests: set("medium") })) ?? "", /A-1 is held as too large for a split, but Ada set its size to medium/);
+    assert.match(fires("L1", obs({ items: [item("A-1", NOTHING, { item: scoped("medium"), job: tooLarge })], requests: set("medium") })) ?? "", /A-1 is held for a split, but Ada set its size to medium/);
     assert.equal(fires("L1", obs({ items: [item("A-1", NOTHING, { item: scoped("large"), job: tooLarge })], requests: set("large") })), null);
-    // Set on another board, and held from before: this machine lets it go when it takes the answer.
-    const held = obs({ items: [item("A-1", NOTHING, { item: scoped("medium"), job: tooLarge })] });
-    assert.equal(fires("L1", held, held), null);
-    // Held anew, though a person's size is small, is wrong on any board.
-    const small = (over: Partial<ItemObs>) => obs({ items: [item("A-1", NOTHING, { item: scoped("small"), ...over })] });
-    assert.match(fires("L1", small({ job: job("A-1") }), small({ job: tooLarge })) ?? "", /Ada set its size to small/);
+    // Set on another board: held until a tick here reads the line, not after.
+    const held = (j: Job, action: Observation["action"] = { kind: "sync" }) => obs({ action, items: [item("A-1", NOTHING, { item: scoped("medium"), job: j })] });
+    const unread = obs({ items: [item("A-1", NOTHING, { item: workItem("A-1"), job: tooLarge })] });
+    assert.equal(fires("L1", unread, held(tooLarge)), null);
+    assert.equal(fires("L1", unread, held(tooLarge, { kind: "tick" })), null);
+    assert.match(fires("L1", held(tooLarge), held(tooLarge, { kind: "tick" })) ?? "", /Ada set its size to medium/);
+    assert.match(fires("L1", held(rebuilt), held(rebuilt, { kind: "tick" })) ?? "", /held for a split/);
   });
   it("L2", "an assign answered with OK is not on the host, or it moved the card (#370)", () => {
     const assigned = (to: string) => [{ step: 1, path: "/api/item/assign", body: { id: "A-1", to }, status: 200, response: {}, item: "A-1" }] as never;

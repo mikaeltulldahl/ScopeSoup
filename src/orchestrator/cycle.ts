@@ -960,10 +960,10 @@ async function fenced(ctx: Context, job: Job): Promise<boolean> {
   const breach = fenceBreach(look.size, look.paths, change, job.fence);
   if (!breach) return false;
   const beyond = [
-    ...(breach.tooWide ? [`${breach.outside.length} changed files are outside the paths its triage named (${FENCE_OUTSIDE_FILES} are allowed): ${pathList(breach.outside, 10)}.`] : []),
+    ...(breach.tooWide ? [`${breach.outside.length} changed files are outside the paths ${used.by ? `${used.by} set` : "its triage named"} (${FENCE_OUTSIDE_FILES} are allowed): ${pathList(breach.outside, 10)}.`] : []),
     ...(breach.tooLarge ? [`It changes ${breach.lines} lines, ${(breach.lines! / breach.limit).toFixed(1)} times the ${breach.limit} a ${look.size} Item is held to.`] : []),
   ];
-  const report = `This grew beyond the Item. ${beyond.join(" ")} The triage said ${look.size} and named: ${pathList(look.paths, 8)}.`;
+  const report = `This grew beyond the Item. ${beyond.join(" ")} ${used.by ? `${used.by} set the size to` : "The triage said"} ${look.size} and named: ${pathList(look.paths, 8)}.`;
   const split = proposedSplit(breach, change).map((part, index) => `${index + 1}. ${part.label}: ${pathList(part.files, 6)}${part.lines !== undefined ? ` (${part.lines} lines)` : ""}.`).join(" ");
   job.fence = { paths: change.map((file) => file.path), ...(breach.lines !== undefined ? { lines: breach.lines } : {}) };
   const decision: Decision = {
@@ -1705,13 +1705,39 @@ async function afterTriage(ctx: Context, job: Job, answer: TriageAnswer, settled
   const blockers = answer.blockers?.length ? ` Blockers: ${answer.blockers.join("; ")}.` : "";
   if (!answer.ready) return parkVerdict(ctx, job, `Triage: not ready. ${answer.notReadyReason ?? "No reason given."}${blockers}`);
   // The size in use: a person's, when they set one, else this triage's (#369). Triage's only proposes over a person's.
-  const size = jobScope(job, logOf(ctx.deps.store.get<WorkItem>(job.item))).size ?? answer.size;
-  if (size === "large") return parkVerdict(ctx, job, TOO_LARGE);
+  const used = jobScope(job, logOf(ctx.deps.store.get<WorkItem>(job.item)));
+  const size = used.size ?? answer.size;
+  if (size === "large") return parkVerdict(ctx, job, used.by ? SET_LARGE : TOO_LARGE);
   return next(ctx, job, "implement", `Triage: ready, ${size}.${blockers}${settled} Next: implement.`);
 }
 
 /** Triage's "too large" verdict, which a person's smaller size ends (#369). */
 export const TOO_LARGE = "Triage: too large for one change (large means a story), and it proposed no split. Split it into smaller Items first, or answer here to have triage propose the split.";
+/** The same park when the large size is a person's, not triage's (#369). */
+export const SET_LARGE = "Size set to large by a person: too large for one change (large means a story), and triage proposed no split. Split it into smaller Items first, set a smaller size, or answer here to have triage propose the split.";
+
+/** The job is held for a split: parked not ready because the size in use was large (#369). */
+export function heldForSplit(job: Job | undefined): boolean {
+  const parked = job ? parkedOf(job) : undefined;
+  return parked?.as === "not-ready" && (parked.reason === TOO_LARGE || parked.reason === SET_LARGE);
+}
+
+/**
+ * A job held for a split goes on once the size in use is not large (#369): a person set small or medium, on any machine's board, before
+ * or after the park, and whether or not the job here was rebuilt from the log. This machine's questions of the park are ended in the
+ * log, and the implement step is next. True when it went on; a write that failed is said, and the next tick tries again.
+ */
+export async function endHeldForSplit(ctx: Context, job: Job, item: WorkItem): Promise<boolean> {
+  if (!heldForSplit(job)) return false;
+  const used = jobScope(job, logOf(item));
+  if (!used.size || used.size === "large") return false;
+  const why = `Size set to ${used.size}${used.by ? ` by ${used.by}` : ""}: no longer held for a split.`;
+  if ((await endOpenQuestions(ctx, job, item, why)) === "failed") return false;
+  release(job);
+  delete job.resumeWith;
+  next(ctx, job, "implement", `${why} Next: implement.`);
+  return true;
+}
 
 /** Triage's own not-ready verdict: a person may overrule it with Implement anyway (`verdict`; not on a person's own stop). */
 function parkVerdict(ctx: Context, job: Job, reason: string): Promise<void> {

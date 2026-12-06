@@ -48,7 +48,7 @@ import { restartedSince, workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { applyMove, childPlan, isMove, MOVES, moveWhys, openDescendants, pickTarget, ROLE_WORDS, runningRole } from "./moves.ts";
 import { personScope, readScope, scopeInUse, scopeProposal } from "../core/scope.ts";
-import { TOO_LARGE } from "../orchestrator/cycle.ts";
+import { heldForSplit } from "../orchestrator/cycle.ts";
 import { logOf } from "../orchestrator/scope.ts";
 import { nextStep, release as releasePark } from "../orchestrator/jobs.ts";
 import type { ChildPlan, Target } from "./moves.ts";
@@ -2473,6 +2473,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * Scope Soup uses, and a later triage that says otherwise only proposes. A size other than large ends triage's "too large" park here:
    * its question is answered in the log, and the implement step goes next, as the level says.
    */
+  /** Items whose park for a split a scope request is ending now (#369). */
+  const freeing = new Set<string>();
+
   async function scopeRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
     let body: Record<string, unknown>;
     try {
@@ -2481,10 +2484,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
     }
     if (typeof body.ref !== "string") return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "size": "small" | "medium" | "large", "paths"?: ["src/..."] }.');
-    const scope = readScope(body.size, body.paths);
-    if ("problem" in scope) return sendError(response, 400, "BAD_FIELD", scope.problem);
     const work = workByKey(body.ref);
     if (!work) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${body.ref}.`);
+    // Without `paths`, the paths in use stay as they are.
+    const scope = readScope(body.size, body.paths === undefined ? scopeInUse(logOf(work), loadJobs(store)[refKey(work.ref)]?.triage).paths : body.paths);
+    if ("problem" in scope) return sendError(response, 400, "BAD_FIELD", scope.problem);
     if (work.state === "done" || work.state === "abandoned") return sendError(response, 409, "REFUSED", `${work.ref.id} is ${work.state}.`);
     const who = by().who;
     if (!who) return sendError(response, 400, "BAD_FIELD", "Pick who you are at the top of the board first.");
@@ -2499,25 +2503,29 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     }
     await options.syncNow?.();
     const said = `${who} set ${work.ref.id}'s size to ${scope.size} and its paths to ${scope.paths.length > 0 ? scope.paths.join(", ") : "none"}.`;
-    // Triage's "too large" verdict here is over once a person says it is not large: no longer held for a split.
-    const parked = parkedOf(loadJobs(store)[refKey(work.ref)]);
+    // The park for a split here is over once a person says it is not large; the tick does the same on every other machine. A second
+    // request while the first answers it writes nothing more.
+    const key = refKey(work.ref);
     let freed = "";
-    if (scope.size !== "large" && parked?.as === "not-ready" && parked.verdict && parked.reason === TOO_LARGE) {
-      const fresh = workByKey(body.ref) ?? work;
-      const problem = await answerByMove(fresh, `Size set to ${scope.size} by ${who}: no longer held for a split.`);
-      if (problem) freed = ` It stays held for a split: its question could not be answered in its log (${problem}).`;
-      else {
-        store.tx(() => {
+    if (scope.size !== "large" && heldForSplit(loadJobs(store)[key]) && !freeing.has(key)) {
+      freeing.add(key);
+      try {
+        const fresh = workByKey(body.ref) ?? work;
+        const problem = heldForSplit(loadJobs(store)[key]) ? await answerByMove(fresh, `Size set to ${scope.size} by ${who}: no longer held for a split.`) : "";
+        if (problem) freed = ` It stays held for a split: its question could not be answered in its log (${problem}).`;
+        else store.tx(() => {
           const jobs = loadJobs(store);
-          const job = jobs[refKey(work.ref)];
-          if (!job || parkedOf(job)?.reason !== TOO_LARGE) return;
-          releasePark(job);
-          nextStep(job, "implement");
-          delete job.resumeWith;
-          job.failures = 0;
+          const job = jobs[key];
+          if (!heldForSplit(job)) return;
+          releasePark(job!);
+          nextStep(job!, "implement");
+          delete job!.resumeWith;
+          job!.failures = 0;
           saveJobs(store, jobs);
           freed = " It is no longer held for a split: its implement step is next.";
         });
+      } finally {
+        freeing.delete(key);
       }
     }
     store.appendEvent({ kind: "person.scoped", subject: refKey(work.ref), actor: who, data: { size: scope.size, paths: scope.paths, reason: `${said}${freed}`, via: "board" } }, now().toISOString());

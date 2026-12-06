@@ -11,11 +11,11 @@ export const logOf = (item: Pick<WorkItem, "log" | "hostRecord"> | null | undefi
 
 /**
  * The size and paths the job works with: a person's, when the Item's log has a `scope` line, else its triage's; none before a triage.
- * The paths are those that are not blank.
+ * The paths are those that are not blank; `by` names the person whose they are.
  */
-export function jobScope(job: Pick<Job, "triage"> | undefined, log: readonly LogRecord[]): { size?: Size; paths: string[] } {
+export function jobScope(job: Pick<Job, "triage"> | undefined, log: readonly LogRecord[]): { size?: Size; paths: string[]; by?: string } {
   const person = personScope(log);
-  if (person) return { size: person.size, paths: person.paths };
+  if (person) return { size: person.size, paths: person.paths, by: person.who };
   const triage = job?.triage;
   return triage ? { size: triage.size, paths: (triage.paths ?? []).filter((path) => path.trim()) } : { paths: [] };
 }

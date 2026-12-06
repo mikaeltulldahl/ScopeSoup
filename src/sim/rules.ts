@@ -12,7 +12,7 @@ import { implementBegun, isBusy, newWork, personHolds, stageLane, wText } from "
 import { CHECKED_OUT, MERGE_CONFLICTS } from "../core/turns.ts";
 import { actorParts } from "../core/holdings.ts";
 import { personScope } from "../core/scope.ts";
-import { TOO_LARGE } from "../orchestrator/cycle.ts";
+import { heldForSplit } from "../orchestrator/cycle.ts";
 import { logOf } from "../orchestrator/scope.ts";
 import { branchAnswer, branchAsked } from "../model/branchQuestion.ts";
 import { answeredInLog, askOf, keepsOf, parkedRewrite, picks, pushFailing, parkedOf, pickedFor, sessionIdOf, stepAt, STEP_PICK, waitingOf, writingOf } from "../orchestrator/jobs.ts";
@@ -1558,18 +1558,18 @@ export const RULES: Rule[] = [
   // --- L. A person's size and paths, and assigning (#369, #370) ---
   {
     id: "L1",
-    why: "Triage's size never holds an Item against a person's: no Item is held as too large for a split while a person's size for it, set on this board, is small or medium (#369).",
+    why: "Triage's size never holds an Item against a person's: no Item stays held for a split once a person's size for it is small or medium, on the board it was set on at once, and on every other board at the first tick that reads it (#369).",
     check(o, prev) {
       return first(o.items, (i) => {
-        const park = i.job ? parkedOf(i.job) : undefined;
-        if (park?.as !== "not-ready" || park.reason !== TOO_LARGE) return null;
-        const person = personScope(logOf(i.host ?? i.item));
+        if (!heldForSplit(i.job)) return null;
+        const person = personScope(logOf(i.item));
         if (!person || person.size === "large") return null;
-        // Held since before the person's line reached this machine: only the board the person set it on lets it go at once.
         const setHere = o.requests.some((r) => r.path === "/api/item/scope" && r.status === 200 && (r.item ?? "") === i.id && r.body.size === person.size);
-        const before = prev ? prevOf(prev, i.key)?.job : undefined;
-        const heldBefore = before ? parkedOf(before)?.reason === TOO_LARGE : false;
-        return setHere || (prev && !heldBefore) ? `${i.id} is held as too large for a split, but ${person.who} set its size to ${person.size}` : null;
+        // A tick that read the person's line (this board's store had it before the tick) lets the park go, whoever's park it was.
+        const before = prev ? prevOf(prev, i.key) : undefined;
+        const read = before ? personScope(logOf(before.item)) : undefined;
+        const ticked = o.action.kind === "tick" && read !== undefined && read.size !== "large";
+        return setHere || ticked ? `${i.id} is held for a split, but ${person.who} set its size to ${person.size}` : null;
       });
     },
   },
