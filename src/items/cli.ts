@@ -263,8 +263,15 @@ async function open(deps: CliDeps, setup: Setup, values: { as?: string; server?:
     // Who `assign --to` names: a person Jira can assign, by account id, user name or display name.
     const board = jiraBoard(host, { now });
     const resolveTo = async (name: string): Promise<Assignee> => {
+      // The token is this person's own here (on the board it is Scope Soup's): they may give it to themselves.
+      const lower = name.trim().toLowerCase();
+      if (lower === me.id.toLowerCase() || lower === me.name.toLowerCase()) return { id: me.id, name: me.name };
       const found = await board.resolve(name, undefined);
-      if ("why" in found) throw new Refused(/^Jira could not say/.test(found.why) ? found.why : `"${name}" is not a person Jira can assign items to: name them by their name on Jira (or their account id on Cloud, their user name on Data Center).`);
+      if ("why" in found) {
+        if (/^Jira could not say/.test(found.why)) throw new Refused(found.why);
+        if (/^Several people/.test(found.why)) throw new Refused(`Several people on Jira are called "${name}": name them by their account id (Cloud) or user name (Data Center).`);
+        throw new Refused(`"${name}" is not a person Jira can assign items to: name them by their name on Jira (or their account id on Cloud, their user name on Data Center).`);
+      }
       return { id: found.person.id, name: found.person.name };
     };
     return { doer: hostDoer(backend, host, resolveTo), via: `Jira ${jira.project} as ${me.name}`, kind: "jira" };

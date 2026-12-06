@@ -309,7 +309,8 @@ function fakeApi(issues: Record<number, { title: string; assignees: string[]; st
       json = issueJson(number);
     } else if (method === "POST" && /\/assignees$/.test(path)) {
       const number = Number(/issues\/(\d+)\//.exec(path)![1]);
-      issues[number]!.assignees.push(...((body?.assignees as string[]) ?? []));
+      // GitHub answers 201 and leaves out a login it cannot assign (a typo, no access).
+      issues[number]!.assignees.push(...((body?.assignees as string[]) ?? []).filter((login) => !login.startsWith("typo")));
       status = 201;
     } else if (method === "DELETE" && /\/assignees$/.test(path)) {
       const number = Number(/issues\/(\d+)\//.exec(path)![1]);
@@ -383,9 +384,23 @@ test("github: ada gives an issue to jonas, then to mira: the assignees change an
   await assignItem(backend, "1", { id: "mira" });
   assert.deepEqual(api.calls.filter((call) => call.method === "DELETE").map((call) => call.body), [{ assignees: ["jonas"] }]);
   assert.match(String((api.calls.filter((call) => call.path === "/repos/o/r/issues/1/comments").at(-1)!.body as { body: string }).body), /Assigned to mira by ada, in place of jonas\./);
+  // A login in another case is the same person; a name GitHub does not take leaves mira holding it, and nobody is taken off.
+  assert.match((await assignItem(backend, "1", { id: "MIRA" })).message, /MIRA holds 1 "Ring the bell" already/);
+  const deletes = api.calls.filter((call) => call.method === "DELETE").length;
+  await assert.rejects(assignItem(backend, "1", { id: "typo-mira" }), (error) => error instanceof Refused && /GitHub did not assign typo-mira/.test(error.message));
+  assert.equal(api.calls.filter((call) => call.method === "DELETE").length, deletes);
+  assert.deepEqual((await listItems(backend, {})).filter((row) => row.id === "1").map((row) => row.holder), ["mira"]);
+  await assert.rejects(assignItem(backend, "1", { id: "mira@laptop-a" }), /a name has no @/);
   await releaseItem(backend, "1");
   assert.deepEqual((await listItems(backend, { free: true })).map((row) => row.id), ["1"]);
   await assert.rejects(assignItem(backend, "2", { id: "jonas" }), /an agent that is working on it/);
+});
+
+test("github: given to one person, an issue with several assignees keeps only that person (#370)", async () => {
+  const { api, backend } = await github({ 1: { title: "Ring the bell", assignees: ["bo", "cy"] } });
+  assert.match((await assignItem(backend, "1", { id: "jonas" })).message, /to jonas, in place of bo/);
+  assert.deepEqual(api.calls.filter((call) => call.method === "DELETE").map((call) => call.body), [{ assignees: ["bo", "cy"] }]);
+  assert.deepEqual((await listItems(backend, {})).map((row) => row.holder), ["jonas"]);
 });
 
 test("github: list --search and show read the issues through the same backend", async () => {

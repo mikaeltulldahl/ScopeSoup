@@ -449,6 +449,11 @@ export interface WritePort {
   /** Adds and removes assignees (logins) of an item, on a host where the assignee is the holder (GitHub). A person's hold, never a claim. */
   setAssignees?(work: Ref, add: string[], remove: string[]): Promise<void>;
   /**
+   * Makes `login` the item's only assignee (GitHub, #370): it is added first and the add read back, and only then are the others removed,
+   * so a name the host does not take leaves the assignees as they were. Logins compare in any case.
+   */
+  assignOnly?(work: Ref, login: string): Promise<void>;
+  /**
    * A person's hand-back on a host with no pull requests (Jira): a comment that names the Item's branch and its tip, read back as
    * `WorkItem.handedBack`. The note is inert already. `person`: who handed it back when the write goes through another account's
    * token (the board's, through the server's), its name inert already; read back as `handedBack.by` from the host's own account only.

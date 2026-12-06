@@ -84,7 +84,9 @@ const isMe = (backend: Who, item: WorkItem): boolean => {
   const actor = item.holder?.actor;
   if (!actor || actor.bot) return false;
   const at = actor.id.lastIndexOf("@");
-  return (backend.kind === "metaBranch" && at > 0 ? actor.id.slice(0, at) : actor.id) === backend.who;
+  const id = backend.kind === "metaBranch" && at > 0 ? actor.id.slice(0, at) : actor.id;
+  // GitHub's logins are the same in any case.
+  return backend.kind === "github" ? id.toLowerCase() === backend.who.toLowerCase() : id === backend.who;
 };
 
 /** Who acts: enough of a backend to say whether a hold is theirs. */
@@ -402,6 +404,9 @@ export async function assignItem(backend: Backend, name: string, to: Assignee): 
   const now = backend.now();
   const target = to.id.trim();
   if (target === "" || target.length > 100 || /[\u0000-\u001f\u007f]/.test(target)) throw new Refused("Name the person to give it to.");
+  // `@` is where a hold names its machine (`ines@laptop-a`), and no GitHub login has one; Jira's account (a Data Center user name may be
+  // an email) is resolved before it gets here.
+  if (backend.kind !== "jira" && target.includes("@")) throw new Refused(`"${target}" is not a person's name: a name has no @.`);
   const item = await fetchItem(backend, ref);
   refuse(whyNotAssign(item, now));
   const person: Assignee = { id: target, ...(to.name?.trim() ? { name: to.name.trim() } : {}) };
@@ -414,7 +419,15 @@ export async function assignItem(backend: Backend, name: string, to: Assignee): 
     const { write } = backend;
     if (!write.setAssignees) throw new Refused(`Items cannot be assigned on ${backend.host}: it is read-only here.`);
     const jira = backend.kind === "jira";
-    await write.setAssignees(ref, [person.id], holder && !jira ? [holder.actor.id] : []);
+    if (jira) await write.setAssignees(ref, [person.id], []);
+    else if (write.assignOnly) {
+      // Added and read back before anyone is taken off: a name GitHub does not take leaves the assignees as they were.
+      try {
+        await write.assignOnly(ref, person.id);
+      } catch (error) {
+        throw new Refused(`GitHub did not assign ${shownTo} to ${wording(item)}: is it a login with access to the repository? (${error instanceof Error ? error.message : String(error)})`);
+      }
+    } else await write.setAssignees(ref, [person.id], holder ? [holder.actor.id] : []);
     // An agent's claim checks for an assignee before it writes (Jira); one written meanwhile stands, and the assignee is taken off again.
     if (jira) {
       await backend.settle?.();
@@ -424,6 +437,9 @@ export async function assignItem(backend: Backend, name: string, to: Assignee): 
         throw new Refused(`${wording(item)} was taken by ${agent} first, an agent that is working on it. It is not ${shownTo}'s.`);
       }
     }
+    // The host's record says who holds it now, as on the meta branch.
+    const after = await backend.work.getWork(ref);
+    if (!after || !holdsAs(backend, after, person, now)) throw new Refused(`${wording(item)} is held by ${after?.holder?.actor.name ?? "nobody"} after the change, not by ${shownTo}.`);
     // The host's own record names only the account that wrote: the comment says who gave it to whom. Jira's text goes out inert.
     const said = `Assigned to ${shownTo} by ${shown(backend)}${holder ? `, in place of ${jira ? holder.actor.name : holder.actor.id}` : ""}.`;
     if (write.comment) await write.comment(ref, jira ? inertText(said) : said);

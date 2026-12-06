@@ -137,6 +137,9 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       assert.match(c.err.at(-1)!, /"Nobody Known" is not a person Jira can assign items to/);
       assert.equal(await c.run("assign", "DEMO-5"), 1);
       assert.match(c.err.at(-1)!, /Name who gets it/);
+      // Robin gives it to himself, by the name people read.
+      assert.equal(await c.run("assign", "DEMO-5", "--to", "Robin Example"), 0, c.err.join("\n"));
+      assert.equal(w.fake.issues.get("DEMO-5")!.fields.assignee?.displayName, "Robin Example");
       await releaseItem(backend, "DEMO-5");
       // An agent's claim refuses it, as it refuses a claim.
       assert.deepEqual(await w.write.claim!(w.ref("DEMO-3"), { until: UNTIL, shown: "laptop-a" }), { won: true });

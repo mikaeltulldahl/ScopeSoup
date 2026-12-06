@@ -894,6 +894,15 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
       if (remove.length > 0) await client.send("DELETE", r(`/issues/${work.id}/assignees`), { assignees: remove });
       if (add.length > 0 || remove.length > 0) failIf(work, notApplied(await reread(work), { add: [], remove: [] }, { add, remove }));
     },
+    async assignOnly(work, login) {
+      await client.send("POST", r(`/issues/${work.id}/assignees`), { assignees: [login] });
+      const added = await reread(work);
+      failIf(work, notApplied(added, { add: [], remove: [] }, { add: [login], remove: [] }));
+      const others = (added.assignees ?? []).map((user) => user.login).filter((each) => each.toLowerCase() !== login.toLowerCase());
+      if (others.length === 0) return;
+      await client.send("DELETE", r(`/issues/${work.id}/assignees`), { assignees: others });
+      failIf(work, notApplied(await reread(work), { add: [], remove: [] }, { add: [], remove: others }));
+    },
     async openChange(input) {
       const owner = config.repo.split("/")[0] ?? "";
       const existing = async (): Promise<Ref | null> => {
