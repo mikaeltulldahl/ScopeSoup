@@ -3,19 +3,20 @@
 // request per pick, which carries the board's person as every request does).
 
 import { useEffect, useState } from "preact/hooks";
-import { fetchItem, postPick, postPlace, postStep, reloadViews } from "./api.ts";
+import { fetchItem, postPick, postPlace, postStep, postVote, reloadViews } from "./api.ts";
 import type { Shown } from "./drag.ts";
-import { stuckNote } from "./drag.ts";
+import { inFlight, stuckNote } from "./drag.ts";
+import { liftCard, VOTE_GLIDE_MS } from "./flip.ts";
 import { laneLabel } from "./format.ts";
 import type { Pending, StateKey, Step } from "./stateMenu.ts";
-import { addPending, cancelPending, duePending, stillAsked } from "./stateMenu.ts";
+import { cancelPending, duePending, queueAfterWaiting, stillAsked } from "./stateMenu.ts";
 import { words } from "./theme.ts";
 
 /** A pick that waits: the Item's key, the stamp its page showed (`itemStamp`), the calls to send in order, and the blocker for a `block` step. */
 export interface Change extends Pending {
   itemKey: string;
-  /** The state picked, which the menu shows while it waits. */
-  state: StateKey;
+  /** The state picked, which the menu shows while it waits; none for a vote. */
+  state?: StateKey;
   seen: string;
   steps: Step[];
   /** For `block`: the Item's blockers after the pick, as ids. */
@@ -24,6 +25,8 @@ export interface Change extends Pending {
   shown?: Shown;
   /** Also place it in its lane's order, right above `shown.before` (null: last), after the steps (`/api/item/place`). */
   place?: boolean;
+  /** Vote up or Vote down where the board shows no place for it (the Item page): sent as the vote (`/api/item/vote`). */
+  vote?: "up" | "down";
   /** Moves made together (multi-select, #235) share one toast and one Undo; sent one after the other, in the order queued. */
   group?: number;
 }
@@ -66,6 +69,7 @@ async function send(change: Change): Promise<void> {
         tell();
       }
     }
+    if (change.vote && !change.place) await postVote(change.itemKey, change.vote);
     if (change.place && change.shown && !stuck) {
       const said = await postPlace(change.itemKey, change.shown.before ?? null, change.shown.lane);
       if (said) {
@@ -78,9 +82,14 @@ async function send(change: Change): Promise<void> {
     failure = `${change.text}: ${problem instanceof Error ? problem.message : String(problem)}`;
     tell();
   } finally {
+    // Shown until the first board loaded after this (the reload below discards any older answer still on its way).
+    flying.finish(change);
     reloadViews();
   }
 }
+
+/** Moves sent that the board still shows where they were dropped, until a board loaded after the send (`inFlight`, #372). */
+const flying = inFlight<Change>();
 
 let timer: number | undefined;
 function schedule(): void {
@@ -90,37 +99,48 @@ function schedule(): void {
   timer = window.setTimeout(() => {
     const { due, rest } = duePending(pending, Date.now());
     pending = rest;
-    due.forEach((change) => (sending = sending.then(() => send(change))));
+    sendNow(due);
     tell();
     schedule();
   }, Math.max(0, next - Date.now()));
 }
 
-/** Puts a pick in the wait; the answer is its id (`useAsked`). */
-export function queueChange(change: Omit<Change, "id" | "at">): number {
+/** Starts sending `changes` now, in order after anything sending already. */
+function sendNow(changes: readonly Change[]): void {
+  for (const change of changes) if (change.shown) flying.start(change);
+  changes.forEach((change) => (sending = sending.then(() => send(change))));
+}
+
+/** Puts new picks in the wait (`queueAfterWaiting`): what waited already is sent first, as the board shows it done. */
+function wait(entries: readonly Omit<Change, "at">[]): void {
   failure = null;
   notice = null;
-  const id = nextId++;
-  pending = addPending(pending, { ...change, id }, Date.now());
+  const next = queueAfterWaiting<Change>(pending, entries, Date.now());
+  pending = next.pending;
+  sendNow(next.send);
   tell();
   schedule();
+}
+
+/** Puts a pick in the wait; the answer is its id (`useAsked`). */
+export function queueChange(change: Omit<Change, "id" | "at">): number {
+  const id = nextId++;
+  wait([{ ...change, id }]);
   return id;
 }
 
 /** Puts moves made together in the wait: one toast with `text`, one Undo for all of them. */
 export function queueGroup(changes: readonly Omit<Change, "id" | "at" | "group" | "text">[], text: string): void {
   if (changes.length === 0) return;
-  failure = null;
-  notice = null;
   const group = nextId++;
-  const now = Date.now();
-  for (const change of changes) pending = addPending(pending, { ...change, text, group, id: nextId++ }, now);
-  tell();
-  schedule();
+  wait(changes.map((change) => ({ ...change, text, group, id: nextId++ })));
 }
 
 function undo(id: number): void {
-  const group = pending.find((change) => change.id === id)?.group;
+  const undone = pending.find((change) => change.id === id);
+  const group = undone?.group;
+  // The card going back glides on top, as after a vote or a drop.
+  if (undone?.shown) liftCard(undone.itemKey, VOTE_GLIDE_MS);
   const rest = group === undefined ? cancelPending(pending, id) : pending.filter((change) => change.group !== group);
   for (const change of pending) if (!rest.includes(change)) dropped.add(change.id);
   pending = rest;
@@ -135,6 +155,7 @@ function flush(): void {
   window.clearTimeout(timer);
   for (const change of now) {
     if (change.steps.length > 0) void postStep("/api/item/pick", body(change), true).catch(() => undefined);
+    else if (change.vote && !change.place) void postStep("/api/item/vote", { ref: change.itemKey, direction: change.vote }, true).catch(() => undefined);
     else if (change.place && change.shown) void postStep("/api/item/place", { ref: change.itemKey, before: change.shown.before ?? null, lane: change.shown.lane }, true).catch(() => undefined);
   }
 }
@@ -149,7 +170,7 @@ export function usePendingState(itemKey: string): StateKey | undefined {
     watchers.add(watcher);
     return () => void watchers.delete(watcher);
   }, []);
-  return pending.filter((change) => change.itemKey === itemKey).at(-1)?.state;
+  return pending.filter((change) => change.itemKey === itemKey && change.state !== undefined).at(-1)?.state;
 }
 
 /** Whether the change queued as `id` still stands: from the press on, until it is undone or refused; re-renders when that changes. */
@@ -163,15 +184,19 @@ export function useAsked(id: number | undefined): boolean {
   return stillAsked(id, dropped);
 }
 
-/** The moves waiting that the board shows already, oldest first; re-renders when the wait changes. */
-export function usePendingMoves(): Shown[] {
+/**
+ * The moves the board shows already, oldest first: those waiting, and those sent until `board` is one loaded after their send
+ * finished; re-renders when the wait changes.
+ */
+export function usePendingMoves(board: object): Shown[] {
   const [, setTick] = useState(0);
   useEffect(() => {
     const watcher = () => setTick((count) => count + 1);
     watchers.add(watcher);
     return () => void watchers.delete(watcher);
   }, []);
-  return pending.flatMap((change) => (change.shown ? [change.shown] : []));
+  flying.board(board);
+  return [...flying.list(), ...pending].flatMap((change) => (change.shown ? [change.shown] : []));
 }
 
 /** A note in the toasts, for a move refused before it waits (the lane does not take the card). */

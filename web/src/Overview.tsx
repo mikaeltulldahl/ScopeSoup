@@ -4,13 +4,13 @@
 import { DraftCard } from "./DraftCard.tsx";
 import { Fragment } from "preact";
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
-import type { BoardView, ControlPath, LaneView } from "./api.ts";
+import { useEffect, useState } from "preact/hooks";
+import type { BoardView, CardView, ControlPath, LaneView } from "./api.ts";
 import { BatchMini } from "./Batch.tsx";
 import { Card } from "./Card.tsx";
-import type { LaneDrag } from "./boardMoves.ts";
-import { laneDrag, shownCards, useCardDrag, useFlip } from "./boardMoves.ts";
-import { withShown } from "./drag.ts";
+import { useBoardDrag } from "./boardMoves.ts";
+import { shownVoteOff, withShown } from "./drag.ts";
+import type { LaneLook } from "./dragModel.ts";
 import { usePendingMoves } from "./Pending.tsx";
 import { laneIcon, laneLabel } from "./format.ts";
 import { MERGE_LANE, mergeLane, queueShown } from "./mergeLane.ts";
@@ -41,11 +41,11 @@ interface LaneControl {
 }
 
 /** One lane's frame: the title row with the count and the switch, then the body. */
-function LaneFrame({ id, title, count, closed, toggle, control, drag, children }: { id: string; title: string; count: number; closed: boolean; toggle: () => void; control: LaneControl; drag?: LaneDrag; children: ComponentChildren }) {
+function LaneFrame({ id, title, count, closed, toggle, control, drag, children }: { id: string; title: string; count: number; closed: boolean; toggle: () => void; control: LaneControl; drag?: LaneLook; children: ComponentChildren }) {
   const { own, states } = control;
   const ownState = own ? states[own] : null;
   const paused = ownState !== null && ownState !== "started";
-  const dropping = drag?.refused !== undefined ? " drop-refused" : drag?.takes ? " drop-takes" : "";
+  const dropping = drag?.look ? ` drop-${drag.look}` : "";
   return (
     <section class={`lane lane-${id}${closed ? " lane-closed" : ""}${paused ? " lane-paused" : ""}${dropping}`} data-lane={id}>
       {/* The switch sits on the title row, after the count: a lane without one has no extra row, so the columns line up. */}
@@ -55,6 +55,7 @@ function LaneFrame({ id, title, count, closed, toggle, control, drag, children }
           {title}
           <span class="count num">{count}</span>
         </button>
+        {drag?.look === "checking" && <span class="spinner" role="status" aria-label="checking" title="Checking whether this lane takes the card" />}
         {/* The Pause / Resume button says it all; only a stopped switch is also named. */}
         {own && ownState === "stopped" && (
           <span class="lane-state" title={switchTitle(own, ownState)}>
@@ -76,18 +77,23 @@ function LaneFrame({ id, title, count, closed, toggle, control, drag, children }
         )}
       </h2>
       <div class="lane-body">
-        {drag?.refused !== undefined && <p class="drop-why" role="status">Can't go here: {drag.refused}</p>}
-        {count === 0 && drag?.gapAt === undefined && <p class="empty">{words().emptyLane}</p>}
+        {drag?.look === "refused" && <p class="drop-why" role="status">Can't go here: {drag.why}</p>}
+        {count === 0 && !drag?.slot && <p class="empty">{words().emptyLane}</p>}
         {children}
       </div>
     </section>
   );
 }
 
-/** Where a dragged card would land: a gap as tall as the card. */
-const Gap = ({ height }: { height: number }) => <div class="drop-gap" style={{ height: `${height}px` }} aria-hidden="true" />;
+/** Where a dragged card lands: the slot, as tall as the cards carried. */
+const Slot = ({ height }: { height: number }) => <div class="drop-slot" data-slot="" style={{ height: `${height}px` }} aria-hidden="true" />;
 
-function Lane({ lane, closed, toggle, control, drag }: { lane: LaneView; closed: boolean; toggle: () => void; control: LaneControl; drag?: LaneDrag }) {
+/** The lane's cards as drawn during a drag: without the carried ones. */
+const shownCards = (cards: readonly CardView[], drag: LaneLook | undefined): CardView[] => (drag ? cards.filter((card) => !drag.hidden.has(card.key)) : [...cards]);
+/** Whether the slot goes last: above no card drawn. */
+const slotLast = (cards: readonly CardView[], drag: LaneLook | undefined): boolean => drag?.slot !== undefined && (drag.slot.before === null || !cards.some((card) => card.key === drag.slot!.before));
+
+function Lane({ lane, closed, toggle, control, drag }: { lane: LaneView; closed: boolean; toggle: () => void; control: LaneControl; drag?: LaneLook }) {
   // From level 1 To do's last cards are the Items not triaged yet, below a divider.
   const below = lane.notTriaged ?? 0;
   const divideAt = lane.notTriaged === undefined ? -1 : lane.cards.length - below;
@@ -96,21 +102,27 @@ function Lane({ lane, closed, toggle, control, drag }: { lane: LaneView; closed:
   const firstBelow = divideAt < 0 ? undefined : lane.cards.slice(divideAt).find((card) => cards.includes(card))?.key;
   return (
     <LaneFrame id={lane.lane} title={`${laneIcon(lane.lane)}${laneLabel(lane.lane)}`} count={lane.total} closed={closed} toggle={toggle} control={control} drag={drag}>
-      {cards.map((card, position) => (
-        <Fragment key={card.key}>
-          {position === drag?.gapAt && <Gap height={drag.height} />}
-          {card.key === firstBelow && <Divider title="Their triages run in this order: oldest first, a higher priority ahead" words="Not triaged yet" count={below} />}
-          <Card card={card} />
-        </Fragment>
-      ))}
-      {drag?.gapAt !== undefined && drag.gapAt >= cards.length && <Gap height={drag.height} />}
+      {cards.map((card) => {
+        // A slot right above this card: above the divider when it ends the band above (the card is in another band).
+        const slot = drag?.slot?.before === card.key ? drag.slot : undefined;
+        const above = slot !== undefined && slot.band !== card.band;
+        return (
+          <Fragment key={card.key}>
+            {slot && above && <Slot height={slot.height} />}
+            {card.key === firstBelow && <Divider title="Their triages run in this order: oldest first, a higher priority ahead" words="Not triaged yet" count={below} />}
+            {slot && !above && <Slot height={slot.height} />}
+            <Card card={card.why ? { ...card, voteOff: shownVoteOff([lane], card.key, card.voteOff) } : card} />
+          </Fragment>
+        );
+      })}
+      {slotLast(cards, drag) && <Slot height={drag!.slot!.height} />}
       {lane.total > lane.cards.length && <p class="empty">and {lane.total - lane.cards.length} older</p>}
     </LaneFrame>
   );
 }
 
 /** Queued and Checking as one lane: the batch under test on top, then the changes waiting, in queue order. */
-function MergeQueueLane({ board, closed, toggle, control, drag }: { board: BoardView; closed: boolean; toggle: () => void; control: LaneControl; drag?: LaneDrag }) {
+function MergeQueueLane({ board, closed, toggle, control, drag }: { board: BoardView; closed: boolean; toggle: () => void; control: LaneControl; drag?: LaneLook }) {
   const find = (key: string) => board.lanes.find((lane) => lane.lane === key);
   const { batches, waiting, count } = mergeLane(find("queued"), find("checking"), board.queue);
   const theme = words();
@@ -121,9 +133,12 @@ function MergeQueueLane({ board, closed, toggle, control, drag }: { board: Board
       ))}
       {waiting.length > 0 && <Divider title="Waiting for a batch, in queue order: the first goes into the next one" words="Waiting" count={waiting.length} />}
       {shownCards(waiting, drag).map((card) => (
-        <Card key={card.key} card={card} />
+        <Fragment key={card.key}>
+          {drag?.slot?.before === card.key && <Slot height={drag.slot.height} />}
+          <Card card={card} />
+        </Fragment>
       ))}
-      {drag?.gapAt !== undefined && <Gap height={drag.height} />}
+      {slotLast(shownCards(waiting, drag), drag) && <Slot height={drag!.slot!.height} />}
     </LaneFrame>
   );
 }
@@ -151,11 +166,10 @@ function NoTriage({ count }: { count: number }) {
 
 export function Overview({ board: loaded, busy, onSwitch }: { board: BoardView; busy: boolean; onSwitch: (path: ControlPath) => void }) {
   const theme = useTheme();
-  // A move waiting in its Undo wait shows already (#222): the card is in its new lane and place until it is sent or undone.
-  const moves = usePendingMoves();
+  // A move waiting in its Undo wait shows already (#222): the card is in its new lane and place until it is undone, or the board
+  // loaded after it was sent shows it (#372).
+  const moves = usePendingMoves(loaded);
   const board = moves.length > 0 ? { ...loaded, lanes: withShown(loaded.lanes, moves) } : loaded;
-  const lanesRef = useRef<HTMLDivElement>(null);
-  const flip = useFlip(lanesRef);
   // The cards selected with Ctrl and Shift+click (#235), the ones still on the board.
   const [picked, setPicked] = useState<string[]>([]);
   const onBoard = new Set(board.lanes.flatMap((lane) => lane.cards.map((card) => card.key)));
@@ -163,7 +177,7 @@ export function Overview({ board: loaded, busy, onSwitch }: { board: BoardView; 
   useEffect(() => {
     if (selected.length !== picked.length) setPicked(selected);
   });
-  const drag = useCardDrag(lanesRef, board.lanes, flip, { keys: selected, set: setPicked });
+  const drag = useBoardDrag(board.lanes, { keys: selected, set: setPicked });
   const [closed, setClosed] = useState(readClosed);
   const toggle = (lane: string) => {
     const next = closed.includes(lane) ? closed.filter((each) => each !== lane) : [...closed, lane];
@@ -215,13 +229,13 @@ export function Overview({ board: loaded, busy, onSwitch }: { board: BoardView; 
           </div>
         )}
       </section>
-      <div class="lanes" ref={lanesRef}>
+      <div class="lanes" ref={drag.ref}>
         {board.lanes.map((lane) =>
           lane.lane === "checking" ? null : lane.lane === "queued" ? (
             !queueShown(board.status.level, mergeLane(lane, board.lanes.find((each) => each.lane === "checking"), board.queue).count) ? null :
-            <MergeQueueLane key={MERGE_LANE} board={board} closed={closed.includes(MERGE_LANE)} toggle={() => toggle(MERGE_LANE)} control={control(MERGE_LANE)} drag={laneDrag(drag, MERGE_LANE)} />
+            <MergeQueueLane key={MERGE_LANE} board={board} closed={closed.includes(MERGE_LANE)} toggle={() => toggle(MERGE_LANE)} control={control(MERGE_LANE)} drag={drag.look(MERGE_LANE)} />
           ) : (
-            <Lane key={lane.lane} lane={lane} closed={closed.includes(lane.lane)} toggle={() => toggle(lane.lane)} control={control(lane.lane)} drag={laneDrag(drag, lane.lane)} />
+            <Lane key={lane.lane} lane={lane} closed={closed.includes(lane.lane)} toggle={() => toggle(lane.lane)} control={control(lane.lane)} drag={drag.look(lane.lane)} />
           ),
         )}
       </div>

@@ -3,13 +3,13 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { MergeQueueSetup, LevelChoice } from "../../src/config/levels.ts";
 import type { ProjectConfig } from "../../src/config/types.ts";
-import type { ActivityView, BoardView, DraftView, ChatView, FolderName, CommitView, DiffView, HistoryView, ItemBranchState, ItemListView, ItemPage, SessionDetailsView, UsageView } from "../../src/core/views.ts";
+import type { ActivityView, BoardView, DraftView, ChatView, FolderName, CommitView, DiffView, HistoryView, ItemBranchState, ItemListView, ItemPage, DropView, SessionDetailsView, UsageView } from "../../src/core/views.ts";
 import type { OriginalFate, ProposedPart } from "../../src/model/types.ts";
 import { currentPerson, onPersonChange, personHeaders } from "./person.ts";
 import type { PickEntry } from "./heldDecisions.ts";
 
 export type { ProjectConfig };
-export type { BoardView, DiffView, DraftView, ItemPage };
+export type { BoardView, DiffView, DraftView, DropView, ItemPage };
 export type * from "../../src/core/views.ts";
 import type { SwitchPath } from "./switches.ts";
 import { at } from "./base.ts";
@@ -37,6 +37,8 @@ export const fetchBoard = () => getJson<BoardView>("/api/board");
 /** The item list; `query` is the filters as a URL query string. */
 export const fetchItems = (query: string) => getJson<ItemListView>(`/api/items${query ? `?${query}` : ""}`);
 export const fetchItem = (key: string) => getJson<ItemPage>(`/api/item?ref=${encodeURIComponent(key)}`);
+/** What a drag needs of an Item (where it may be dropped, its label and stamp): much less than its page. */
+export const fetchDrop = (key: string) => getJson<DropView>(`/api/item/drop?ref=${encodeURIComponent(key)}`);
 /** The files an item's branch changes, with their diffs as plain text. */
 export const fetchDiff = (key: string) => getJson<DiffView>(`/api/diff?ref=${encodeURIComponent(key)}`);
 /** The newest `limit` commits of the project, laid out as lanes. */

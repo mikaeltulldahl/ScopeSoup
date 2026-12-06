@@ -136,6 +136,11 @@ export interface CardView extends ItemLink {
   needsDecision: boolean;
   /** To do only: 1 is the item the orchestrator starts next. */
   position?: number;
+  /**
+   * To do and Backlog: the band of the planned order the card is in (ready, held, the rest; triaged or not; a blocker or not). A
+   * vote moves an Item only within its band, so a drop on the board places it only among the cards of its band (#372).
+   */
+  band?: number;
   /** To do only: the place and the reasons for it in words ("2nd: major bug, ...; behind #41 because ..."). */
   why?: string;
   /** To do only: why Vote up or Vote down is off (the Item is at the edge of its group), in a few words. */
@@ -474,6 +479,23 @@ export interface RunView {
   progress: Progress;
   url?: string;
 }
+
+/** What a drop's steps do to an Item's hold and job (`DropView.bands`). */
+export type DropPick = "keep" | "release" | "drop" | "both";
+
+/**
+ * What the board's drag reads of an Item (`GET /api/item/drop?ref=`), far less than its page: the State menu's inputs (where it
+ * may be dropped) and what planning a drop needs (`label`, `stamp`, the band it would be in).
+ */
+export type DropView = Pick<ItemPage, "lane" | "canEdit" | "hold" | "moves" | "remote"> & {
+  item: Pick<ItemPage["item"], "state" | "label" | "stamp" | "holder">;
+  /**
+   * The band (`CardView.band`) it would be in after a move to To do and to Backlog, by what the move's steps do to it: `keep` its
+   * hold and job as they are, `release` a person's hold, `drop` its work under way (which lets an agent's claim go), or `both`.
+   */
+  bands: Record<DropPick, { todo?: number; backlog?: number }>;
+  sessions: { live: Pick<ItemPage["sessions"]["live"][number], "role" | "chat">[] };
+};
 
 /** Another Item as a link or a child shows it: where it stands. */
 export type OtherItem = ItemLink & { state: WorkState; lane: Lane | null };
