@@ -792,6 +792,17 @@ export function noteLinksWritten(job: Job, round: number, written: ProposedLink[
   return true;
 }
 
+/**
+ * The board starts writing the accepted links of round `round` (#377): the wait of `LINKS_WRITING_MS` counts from now, not from the
+ * answer, so a write that waited its turn behind others is not taken for a board that stopped. False when nothing waits for it.
+ */
+export function startLinksWriting(job: Job, round: number, at: string): boolean {
+  const settled = settledOf(job);
+  if (!settled || settled.rewrite.round !== round || !settled.links || !("writing" in settled.links)) return false;
+  settled.links = { writing: at };
+  return true;
+}
+
 /** The rewrite a person settled, taken up by the tick (or no longer to go on from): the triage waits for nothing more of it. */
 export function takeSettled(job: Job): SettledRewrite | undefined {
   const at = job.at;

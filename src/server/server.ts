@@ -43,7 +43,7 @@ import { cleanVote } from "../model/vote.ts";
 import { isSha } from "../orchestrator/history.ts";
 import { readMergeQueueNote } from "../orchestrator/mergeQueueLease.ts";
 import { letGoOwedClaim, readOwedPushes } from "../orchestrator/owedPushes.ts";
-import { acceptedLinks, LINK_TYPES, parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, noteLinksWritten, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
+import { acceptedLinks, LINK_TYPES, parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, noteLinksWritten, startLinksWriting, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
 import { restartedSince, workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { applyMove, childPlan, isMove, MOVES, moveWhys, openDescendants, pickTarget, ROLE_WORDS, runningRole } from "./moves.ts";
@@ -1067,7 +1067,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * Runs one of this server's POST handlers in this process with `body`, as the same person, and returns what it answered: the
    * steps of a State menu pick go through exactly the code their own endpoints run.
    */
-  async function inProcess(handler: (request: IncomingMessage, response: ServerResponse) => Promise<void>, body: Record<string, unknown>): Promise<{ status: number; message?: string }> {
+  async function inProcess(handler: (request: IncomingMessage, response: ServerResponse) => Promise<void>, body: Record<string, unknown>): Promise<{ status: number; message?: string; text: string }> {
     const request = Readable.from([Buffer.from(JSON.stringify(body))]) as unknown as IncomingMessage;
     let status = 500;
     let text = "";
@@ -1095,7 +1095,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     };
     const answer = read();
     const message = answer.error?.message ?? answer.message;
-    return { status, ...(message ? { message } : {}) };
+    return { status, text, ...(message ? { message } : {}) };
   }
 
   /**
@@ -2235,6 +2235,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     return id ? (store.get<WorkItem>({ host: subject.host, kind: "work", id }) ?? undefined) : undefined;
   }
 
+  /** An Item the store does not have, by its ref only: the other end of a link that is taken away. */
+  function unknownWork(ref: Ref): WorkItem {
+    return { ref, title: ref.id, state: "todo", hostState: "", labels: [], blockedBy: [], openChildren: 0, updatedAt: "" };
+  }
+
   /** The id of the Item a person names on `subject`'s host (`12`, `#12`, `A-3` or a ref key). */
   function idNamed(subject: Ref, name: string): string {
     const trimmed = name.trim();
@@ -2256,23 +2261,79 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   async function writeFields(ref: Ref, patch: WorkPatch, changed: string[], via?: string): Promise<void> {
     const write = items?.write;
     if (write?.editWork && ref.host === items!.host) {
+      metaWrites++;
       const done = await write.editWork(ref, patch);
       if (write.appendLog) await write.appendLog(done.work, { kind: "edited", by: by(), fields: { changed, ...(via ? { via } : {}) } });
       return;
     }
     if (options.hostEdit && ref.host === options.hostEdit.host) {
+      hostWrites++;
       if (!(await options.hostEdit.edit(ref, patch))) throw new Error(`${ref.id} cannot be written on ${ref.host}.`);
       return;
     }
     throw new Error(`writes to ${ref.host} are off.`);
   }
 
-  /** The turn link changes take, one at a time (plan, write, read back): `inLinkTurn` runs `work` once the ones before it are done. */
+  /**
+   * The turn link changes take, one at a time (plan, write): `inLinkTurn` runs `work` once the ones before it are done, and answers only
+   * once a sync that began after its write is done, so the page and the tick see it (#377). A turn that wrote on the meta branch syncs
+   * before the next turn plans, since the plan reads the store; turns through `hostEdit` read their Items back themselves and share the
+   * sync after them (`syncSince`). A turn that wrote nothing answers at once. The writes are counted, and a turn compares the counts
+   * from its start with those from its end, so no other sync can clear the sign of its write. Host calls time out in the clients, so no
+   * turn waits for good.
+   */
   let linkTurn: Promise<unknown> = Promise.resolve();
-  function inLinkTurn<T>(work: () => Promise<T>): Promise<T> {
-    const mine = linkTurn.then(work, work);
-    linkTurn = mine.catch(() => undefined);
-    return mine;
+  let metaWrites = 0;
+  let hostWrites = 0;
+  let syncing: Promise<void> | null = null;
+  let queued: Promise<void> | null = null;
+  function runSync(): Promise<void> {
+    const done = (async () => {
+      try {
+        await options.syncNow?.();
+      } catch {
+        // The poll reads it at its next cycle.
+      }
+    })();
+    void done.then(() => {
+      if (syncing === done) syncing = null;
+    });
+    return done;
+  }
+  /** A sync that begins now, or after the one running: callers that come while one runs share the next. */
+  function syncSince(): Promise<void> {
+    if (queued) return queued;
+    if (!syncing) return (syncing = runSync());
+    queued = syncing.then(() => {
+      queued = null;
+      return (syncing = runSync());
+    });
+    return queued;
+  }
+  /** A turn that failed before it could say why (`writeLinks` says a host's refusal itself). */
+  const linkFailure = (error: unknown): LinkProblem => ({ status: 502, code: "WRITE_FAILED", message: `The links could not be written: ${error instanceof Error ? error.message : String(error)}` });
+  async function inLinkTurn<T>(work: () => Promise<T>): Promise<T> {
+    let wrote = false;
+    let synced = false;
+    const turn = linkTurn.then(async () => {
+      const metaBefore = metaWrites;
+      const hostBefore = hostWrites;
+      try {
+        return await work();
+      } finally {
+        wrote = metaWrites !== metaBefore || hostWrites !== hostBefore;
+        if (metaWrites !== metaBefore) {
+          await syncSince();
+          synced = true;
+        }
+      }
+    });
+    linkTurn = turn.catch(() => undefined);
+    try {
+      return await turn;
+    } finally {
+      if (wrote && !synced) await syncSince();
+    }
   }
 
   /**
@@ -2398,6 +2459,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       try {
         if (changed.length > 0) await writeFields(ref, { links: delta }, changed);
         if (ownGone.length > 0 && items?.write?.appendLog && ref.host === items.host) {
+          metaWrites++;
           // One of Scope Soup's own blockers, in the Item's log: a newer `blocked` line names the rest, read from the log as it is then.
           await items.write.appendLog(ref, {
             kind: "blocked", by: by(),
@@ -2465,11 +2527,18 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    */
   async function finishAccepted(item: WorkItem, rewrite: Rewrite, answers: readonly string[]): Promise<void> {
     if (acceptedLinks(rewrite, answers).length === 0) return;
+    const failed = (error: unknown): { written: ProposedLink[]; problem: string } => ({ written: [], problem: `the links could not be written: ${error instanceof Error ? error.message : String(error)}` });
     const { written, problem } = await inLinkTurn(async () => {
-      const done = await writeAccepted(item, rewrite, answers);
-      await options.syncNow?.();
-      return done;
-    });
+      // The tick's wait for these counts from now: one that waited its turn behind others is not a board that stopped (#377).
+      store.tx(() => {
+        const jobs = loadJobs(store);
+        const job = jobs[refKey(item.ref)];
+        if (!job || !startLinksWriting(job, rewrite.round, now().toISOString())) return;
+        saveJobs(store, jobs);
+        store.appendEvent({ kind: "orchestrator.links_writing", subject: refKey(item.ref), actor: by().who, data: { reason: `The board writes the links a person accepted for ${item.ref.id}.` } }, now().toISOString());
+      });
+      return writeAccepted(item, rewrite, answers);
+    }).catch(failed);
     store.tx(() => {
       const jobs = loadJobs(store);
       const job = jobs[refKey(item.ref)];
@@ -2583,10 +2652,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const problem = await inLinkTurn(async (): Promise<LinkProblem | null> => {
       const plan = planLinks(changes);
       if (plan.refused[0]) return plan.refused[0].problem;
-      const failed = await writeLinks(plan, who, subject.ref);
-      await options.syncNow?.();
-      return failed;
-    });
+      return writeLinks(plan, who, subject.ref);
+    }).catch(linkFailure);
     options.onRefresh?.();
     if (problem) return sendError(response, problem.status, problem.code, problem.message);
     const said = changes.map((change) => `${change.op === "add" ? "added" : "removed"} ${subject.ref.id} ${LINK_WORDS[change.type]} ${change.other.ref.id}`);
@@ -2712,6 +2779,43 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     return sendJson(response, 200, { settled: outcomes.map((outcome) => ({ id: outcome.id, verdict: outcome.verdict, ...(outcome.item ? { item: refKey(outcome.item) } : {}), ...(outcome.work ? { work: true } : {}) })) });
   }
 
+  /**
+   * `POST /api/item/edit`. A lane edit (Backlog or To do) is a move of the parent: its idle open children go with it, the same way
+   * a pick moves them (J5, #362, #390). The other edits go straight to `editItem`.
+   */
+  async function editItemWithChildren(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    let body: Record<string, unknown>;
+    try {
+      body = await readJson(request);
+    } catch (error) {
+      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
+    }
+    const work = typeof body.ref === "string" ? workByKey(body.ref) : undefined;
+    const target = body.lane === "backlog" || body.lane === "todo" ? body.lane : undefined;
+    if (!work || !target) {
+      const answer = await inProcess(editItem, body);
+      return sendRaw(response, answer.status, answer.text);
+    }
+    const kids = childMoves(work, target);
+    const answer = await inProcess(editItem, body);
+    if (answer.status >= 400 || kids.length === 0) return sendRaw(response, answer.status, answer.text);
+    const children = await moveChildren(work, target, kids);
+    options.onRefresh?.();
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(answer.text) as Record<string, unknown>;
+    } catch {
+      // The edit's answer is not JSON: the children are still reported.
+    }
+    return sendJson(response, answer.status, { ...parsed, children });
+  }
+
+  /** An answer already written by a handler run in process, passed on as it was. */
+  function sendRaw(response: ServerResponse, status: number, text: string): void {
+    response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+    response.end(text);
+  }
+
   /** `{ ref, title?, body?, state?, verification?, labels?, blockedBy? }`: changes what is given, and logs what changed. */
   async function editItem(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const write = items?.write;
@@ -2732,6 +2836,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (stale) return sendError(response, 409, "CHANGED", stale);
 
     const patch: WorkPatch = {};
+    const blockers: LinkChange[] = [];
     const changed: string[] = [];
     const bad = (field: string, what: string) => sendError(response, 400, "BAD_FIELD", `${field} must be ${what}.`);
     if (body.title !== undefined) {
@@ -2805,10 +2910,20 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (body.blockedBy !== undefined) {
       const names = list(body.blockedBy);
       if (names === null) return bad("blockedBy", "a list of item ids");
-      // On the item's own host: a GitHub Item names its blockers as `#12` or `12`.
-      const host = current.ref.host;
-      const refs = names.map((name): Ref => ({ host, kind: "work", id: name.startsWith(`${host}:work:`) ? name.slice(host.length + 6) : name.replace(/^#/, "") }));
-      if (refs.map((each) => each.id).join("\n") !== current.blockedBy.map((each) => each.id).join("\n")) (patch.blockedBy = refs), changed.push("blocked by");
+      // On the item's own host: a GitHub Item names its blockers as `#12` or `12`. Written as link changes against the store's list
+      // (#377): what it adds and what it takes away, applied to the host's blockers as they are then, in the turn for links, so a
+      // blocker the store has not read yet stays.
+      const wanted = [...new Set(names.map((name) => idNamed(current.ref, name)))];
+      const had = current.blockedBy.map((each) => each.id);
+      for (const [op, ids] of [["remove", had.filter((id) => !wanted.includes(id))], ["add", wanted.filter((id) => !had.includes(id))]] as const) {
+        for (const id of ids) {
+          // A blocker taken away may be one the store has no Item for (another repository's, or out of scope): it goes all the same.
+          const other = namedWork(current.ref, id) ?? (op === "remove" ? unknownWork({ host: current.ref.host, kind: "work", id }) : undefined);
+          if (!other) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${id} on ${current.ref.host}.`);
+          if (refKey(other.ref) === refKey(current.ref)) return sendError(response, 400, "SELF_LINK", `${current.ref.id} cannot be blocked by itself.`);
+          blockers.push({ op, subject: current, type: "blockedBy", other });
+        }
+      }
     }
     // The parent (#365): an Item on the same host, or empty to remove it. One that would make a loop is refused before anything is written.
     if (body.parent !== undefined) {
@@ -2840,17 +2955,33 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const next = body.priority === "" ? undefined : (body.priority as Priority);
       if (next !== current.priority) (patch.priority = next ?? null), changed.push("priority");
     }
-    if (changed.length === 0) return sendJson(response, 200, { ref: refKey(current.ref), unchanged: true });
+    if (changed.length === 0 && blockers.length === 0) return sendJson(response, 200, { ref: refKey(current.ref), unchanged: true });
+    // Everything is checked before anything is written.
+    if (onHost && patch.labels !== undefined) return sendError(response, 400, "BAD_FIELD", `The labels of ${current.ref.id} are changed on ${current.ref.host}, not here.`);
+    // Said when a write after the blockers fails: they stay changed.
+    const after = blockers.length > 0 ? "The blockers were changed; then: " : "";
+    if (blockers.length > 0) {
+      const who = by().who;
+      const problem = await inLinkTurn(async (): Promise<LinkProblem | null> => {
+        const plan = planLinks(blockers);
+        if (plan.refused[0]) return plan.refused[0].problem;
+        return writeLinks(plan, who, current.ref);
+      }).catch(linkFailure);
+      if (problem) return sendError(response, problem.status, problem.code, problem.message);
+      if (changed.length === 0) {
+        options.onRefresh?.();
+        return sendJson(response, 200, { ref: refKey(current.ref), shared: "shared", conflict: false });
+      }
+    }
     if (onHost) {
-      // Blockers are written through as issue dependencies; labels are changed on the host.
-      if (patch.labels !== undefined) return sendError(response, 400, "BAD_FIELD", `The labels of ${current.ref.id} are changed on ${current.ref.host}, not here.`);
       try {
+        hostWrites++;
         await hostEdit!.edit(current.ref, patch);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         // The store is not touched: the next poll shows what the host has.
         store.appendEvent({ kind: "orchestrator.host_write_failed", subject: refKey(current.ref), actor: by().who, data: { reason: `Could not change the ${changed.join(", ")} of ${current.ref.id} on ${current.ref.host}: ${reason}` } }, now().toISOString());
-        return sendError(response, 400, "WRITE_REFUSED", reason);
+        return sendError(response, 400, "WRITE_REFUSED", `${after}${reason}`);
       }
       // The re-read into the store.
       return written(response, { work: current.ref, shared: "shared", conflict: false });
@@ -2863,7 +2994,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (patch.state === "todo" && (current.state === "done" || current.state === "abandoned")) await answerByMove(current, "Reopened");
       return written(response, logged);
     } catch (error) {
-      return sendError(response, 400, "WRITE_REFUSED", error instanceof Error ? error.message : String(error));
+      return sendError(response, 400, "WRITE_REFUSED", `${after}${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -3401,7 +3532,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (path === "/api/chat") return chatSend(request, response);
         if (path === "/api/items") return createItem(request, response);
         if (path === "/api/decisions") return settleDecisions(request, response);
-        if (path === "/api/item/edit") return editItem(request, response);
+        if (path === "/api/item/edit") return editItemWithChildren(request, response);
         if (path === "/api/item/link") return linkRequest(request, response);
         if (path === "/api/item/scope") return scopeRequest(request, response);
         if (path === "/api/item/vote") return vote(request, response);

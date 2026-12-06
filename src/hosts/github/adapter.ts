@@ -10,7 +10,9 @@ import { AlreadyAnswered, BodyChanged, COMMENT_LIMIT, NotScopeSoups, PartlyAssig
 import type { Client, FetchLike } from "./client.ts";
 import { GitHubError, createClient, transient } from "./client.ts";
 import type { LogKeep, LogLine, Thread } from "./conventions.ts";
-import { answersBody, assumptionBody, batchBody, claimBody, clipLogFields, rewriteBody, mergedBody, liveClaims, logBody, nextQuestionNumber, questionBody, questionNumber, readMarker, readThread, readVerdicts, waitsForAnswer, withConventions, withdrawnBody } from "./conventions.ts";
+import { appendVerified, inLogTurn, lineFrom, sameLine, withLines } from "../logTurn.ts";
+import type { LogEntry, OpenLog } from "../logTurn.ts";
+import { answersBody, assumptionBody, batchBody, claimBody, clipLogFields, rewriteBody, mergedBody, liveClaims, logBody, logComments, nextQuestionNumber, questionBody, questionNumber, readMarker, readThread, readVerdicts, waitsForAnswer, withConventions, withdrawnBody } from "./conventions.ts";
 import type { Scope } from "./map.ts";
 import { actorOf, ASSUMPTION_LABEL, changeRef, CHECK_GREEN, CLAIMED_LABEL, hasLabel, issueRefFromUrl, issueToWork, labelNames, NEEDS_DECISION_LABEL, pullToChange, runToRun, runnerToRunner, spliceBody, TODO_LABEL, workRef } from "./map.ts";
 import type { RestCheckRun, RestCombinedStatus, RestComment, RestIssue, RestJob, RestLabel, RestPull, RestReview, RestRunner, RestUser, RestWorkflow, RestWorkflowRun } from "./rest.ts";
@@ -556,6 +558,62 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     if (!sent?.id || readMarker(sent.body)?.kind !== "log") throw new Error(`GitHub took the log line on #${subject.id} but does not show it.`);
   }
 
+  /** `withdrawQuestions`, in the issue's turn for log writes. */
+  async function withdraw(subject: Ref, deleted: readonly { question: string; n?: number }[]): Promise<void> {
+    const { comments, self, thread } = await threadOf(subject);
+    const open = new Set(thread.openQuestions.map((question) => question.id));
+    for (const comment of comments) {
+      const marker = readMarker(comment.body);
+      if (!open.has(String(comment.id)) || marker?.kind !== "question") continue;
+      const sent = await client.send<RestComment>("PATCH", r(`/issues/comments/${comment.id}`), { body: withdrawnBody(marker.data) });
+      if (readMarker(sent?.body)?.data.withdrawn !== true) throw new Error(`GitHub took the withdrawal of question comment ${comment.id} on #${subject.id} but does not show it.`);
+    }
+    const old = thread.log;
+    const have = old?.deleted ?? [];
+    const add = deleted.filter((each) => !have.some((one) => one.question === each.question && one.n === each.n));
+    const asked = Math.max(nextQuestionNumber(comments, self, old?.asked ?? 0) - 1, ...deleted.map((each) => each.n ?? 0));
+    if (add.length === 0 && asked === (old?.asked ?? 0)) return;
+    const lines = (old?.lines ?? []).map(({ at, kind, fields }) => ({ at, kind, fields }));
+    await writeLog(subject, old, lines, { asked, deleted: [...have, ...add.map((each) => ({ question: each.question, ...(each.n ? { n: each.n } : {}) }))] });
+  }
+
+  /** The turn of the log writes of one issue in this process (#377). */
+  const logKey = (subject: Ref): string => `github:${config.repo}#${subject.id}`;
+
+  /**
+   * Scope Soup's log comment as it is now: two of them (two writers posted the first line at once) are folded into the first, the others
+   * deleted (#377). With how to write it whole in its place, for `appendVerified`.
+   */
+  async function openLog(subject: Ref): Promise<OpenLog> {
+    let { comments, self, thread } = await threadOf(subject);
+    const logs = logComments(comments, self);
+    // Only when every line of each was read: a comment is never deleted, nor the first rewritten, with a line it does not carry over.
+    if (logs.length > 1 && logs.every((log) => log.whole)) {
+      const [first, ...rest] = logs as [(typeof logs)[number], ...typeof logs];
+      const entries = (lines: readonly LogEntry[]): LogEntry[] => lines.map(({ at, kind, fields }) => ({ at, kind, fields }));
+      let lines = entries(first.lines);
+      for (const each of rest) lines = withLines(lines, entries(each.lines).filter((line) => !lines.some((had) => sameLine(had, line))));
+      const deleted = [...first.deleted];
+      for (const each of rest.flatMap((log) => log.deleted)) if (!deleted.some((had) => had.question === each.question && had.n === each.n)) deleted.push(each);
+      await writeLog(subject, { ...first, dropped: Math.max(...logs.map((log) => log.dropped)) }, lines, { asked: Math.max(...logs.map((log) => log.asked)), deleted });
+      for (const each of rest) {
+        try {
+          await client.send("DELETE", r(`/issues/comments/${each.id}`));
+        } catch (error) {
+          // Another machine folded it first.
+          if (!notFound(error)) throw error;
+        }
+      }
+      ({ comments, self, thread } = await threadOf(subject));
+    }
+    const old = thread.log;
+    return {
+      lines: (old?.lines ?? []).map(({ at, kind, fields }) => ({ at, kind, fields })),
+      dropped: old?.dropped ?? 0,
+      write: (lines) => writeLog(subject, old, lines, { asked: old?.asked ?? 0, deleted: old?.deleted ?? [] }),
+    };
+  }
+
   /** The claim comments on the issue, read now. Without the token's login none can be trusted, so claims cannot be told. */
   async function claimsOf(subject: Ref): Promise<ReturnType<typeof readThread>["claims"]> {
     const { self, thread } = await threadOf(subject);
@@ -656,21 +714,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
      * number), then the log comment keeps the deleted ones and the highest number used, so neither is asked or used again.
      */
     async withdrawQuestions(subject, deleted) {
-      const { comments, self, thread } = await threadOf(subject);
-      const open = new Set(thread.openQuestions.map((question) => question.id));
-      for (const comment of comments) {
-        const marker = readMarker(comment.body);
-        if (!open.has(String(comment.id)) || marker?.kind !== "question") continue;
-        const sent = await client.send<RestComment>("PATCH", r(`/issues/comments/${comment.id}`), { body: withdrawnBody(marker.data) });
-        if (readMarker(sent?.body)?.data.withdrawn !== true) throw new Error(`GitHub took the withdrawal of question comment ${comment.id} on #${subject.id} but does not show it.`);
-      }
-      const old = thread.log;
-      const have = old?.deleted ?? [];
-      const add = deleted.filter((each) => !have.some((one) => one.question === each.question && one.n === each.n));
-      const asked = Math.max(nextQuestionNumber(comments, self, old?.asked ?? 0) - 1, ...deleted.map((each) => each.n ?? 0));
-      if (add.length === 0 && asked === (old?.asked ?? 0)) return;
-      const lines = (old?.lines ?? []).map(({ at, kind, fields }) => ({ at, kind, fields }));
-      await writeLog(subject, old, lines, { asked, deleted: [...have, ...add.map((each) => ({ question: each.question, ...(each.n ? { n: each.n } : {}) }))] });
+      await inLogTurn(logKey(subject), () => withdraw(subject, deleted));
     },
     /** The answer comment, after a fresh look that the question is still open; the re-read must count it as the answer. */
     async answerQuestion(subject, to, given) {
@@ -709,16 +753,13 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     },
     /**
      * One line more in Scope Soup's log comment on the issue: posted with the first line, then edited in place (an edit
-     * notifies nobody). Two calls: the comments (conditional, the ETag the conventions layer shares), then POST or PATCH, whose
-     * answer must carry the new marker. Over the comment limit the oldest lines are dropped and counted.
+     * notifies nobody). The comments (conditional, the ETag the conventions layer shares), then POST or PATCH, whose answer must
+     * carry the new marker, then the comments again: what another write took is written again, and two log comments are folded into
+     * one (#377). Over the comment limit the oldest lines are dropped and counted.
      */
     async logLine(subject, line) {
-      const { thread } = await threadOf(subject);
-      const old = thread.log;
-      const before = (old?.lines ?? []).map(({ at, kind, fields }) => ({ at, kind, fields }));
-      const fields = { ...line.fields, ...(line.fieldsFrom?.(before) ?? {}) };
-      const lines = [...before, { at: new Date(now()).toISOString(), kind: line.kind, fields: clipLogFields(line.kind, fields) }];
-      await writeLog(subject, old, lines, { asked: old?.asked ?? 0, deleted: old?.deleted ?? [] });
+      // In the issue's turn, read back after the write: a line another write took in between is written again (#377).
+      await inLogTurn(logKey(subject), () => appendVerified(() => openLog(subject), (log) => lineFrom(line, log, new Date(now()).toISOString(), clipLogFields)));
     },
     async settleQuestions(subject) {
       await settleQuestions(subject, (await threadOf(subject)).thread);

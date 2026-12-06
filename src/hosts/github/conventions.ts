@@ -427,6 +427,21 @@ function readLogMarker(data: Record<string, unknown>): { lines: LogRecord[]; dro
   return { lines, dropped, asked, deleted };
 }
 
+/**
+ * Every log comment of the token's own login, oldest first (`readThread` reads only the first). Two writers that each posted the first
+ * line at once make two (#377); the log write folds them into the first.
+ */
+export function logComments(comments: readonly RestComment[], self: string | null): ({ id: number; lines: LogRecord[]; dropped: number; whole: boolean } & LogKeep)[] {
+  if (self === null) return [];
+  return comments.flatMap((comment) => {
+    const marker = readMarker(comment.body);
+    if (marker?.kind !== "log" || comment.user?.login?.toLowerCase() !== self) return [];
+    const log = readLogMarker(marker.data);
+    // `whole`: every line of it was read, so writing it elsewhere loses none.
+    return [{ id: comment.id, ...log, whole: Array.isArray(marker.data.lines) && marker.data.lines.length === log.lines.length }];
+  });
+}
+
 /** A line's fields as the log comment keeps them: a session's summary cut to 500 characters, a review's (or a check's) findings to 2,000 in all. */
 export function clipLogFields(kind: string, fields: Record<string, unknown>): Record<string, unknown> {
   const out = { ...fields };

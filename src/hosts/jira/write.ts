@@ -5,6 +5,7 @@
 // or wiki markup that cannot mention, link a page or run a macro (toJira.ts).
 // API details marked "unconfirmed" are from docs/research/jira.md's [known] marks: from memory, not yet checked on a real site.
 
+import { appendVerified, inLogTurn, lineFrom } from "../logTurn.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { changeText } from "../../model/labels.ts";
 import type { Priority, Ref } from "../../model/types.ts";
@@ -209,16 +210,27 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
 
   const logLines = (read: JiraRead): LogLine[] => (read.thread.log?.lines ?? []).map(({ at, kind, fields }) => ({ at, kind, fields }));
 
-  /** One line more in the log, the hidden issue property `scopesoup.log` (silent to watchers). */
-  async function addLogLine(ref: Ref, line: { kind: string; fields: Record<string, unknown>; fieldsFrom?: (log: readonly { kind: string; fields: Record<string, unknown> }[]) => Record<string, unknown> }): Promise<void> {
-    const read = await deps.read(ref);
-    const old = read.thread.log;
-    const before = logLines(read);
-    const fields = { ...line.fields, ...(line.fieldsFrom?.(before) ?? {}) };
-    await writeLog(ref, read, [...before, { at: new Date(deps.now()).toISOString(), kind: line.kind, fields: clipLogFields(line.kind, fields) }], { asked: old?.asked ?? 0, deleted: old?.deleted ?? [] });
+  /** The turn of the log writes of one issue in this process (#377). */
+  const logKey = (ref: Ref): string => `jira:${deps.scope.site}#${ref.id}`;
+
+  /**
+   * One line more in the log, the hidden issue property `scopesoup.log` (silent to watchers), in the issue's turn and read back after the
+   * write: a line another write took in between is written again (#377). A `links` line the same as the newest writes nothing.
+   */
+  async function addLogLine(ref: Ref, line: { kind: string; fields: Record<string, unknown>; fieldsFrom?: (log: readonly { kind: string; fields: Record<string, unknown> }[]) => Record<string, unknown> | null }): Promise<void | { warning: string }> {
+    const written = await inLogTurn(logKey(ref), () => appendVerified(async () => {
+      const read = await deps.read(ref);
+      const old = read.thread.log;
+      return { lines: logLines(read), dropped: old?.dropped ?? 0, write: (lines) => writeLog(ref, read, lines, { asked: old?.asked ?? 0, deleted: old?.deleted ?? [] }) };
+    }, (log) => lineFrom(line, log, new Date(deps.now()).toISOString(), clipLogFields)));
+    if (written?.kind !== "links") return;
     // Writing a property may not change the issue's `updated` (Jira does not say), and the other machines list by it: the links,
-    // which nothing else on the issue shows, are said in a comment too, which does (#368).
-    if (line.kind === "links") await postComment(ref, linksComment(fields));
+    // which nothing else on the issue shows, are said in a comment too, which does (#368). The links are kept without it.
+    try {
+      await postComment(ref, linksComment(written.fields));
+    } catch (error) {
+      return { warning: `The links of ${ref.id} are in its log, but the comment that tells the other machines could not be posted: ${error instanceof Error ? error.message : String(error)} They read it at their next full pass.` };
+    }
   }
 
   // --- transitions ---
@@ -682,12 +694,16 @@ ${note}` : ""}`;
         await editComment(subject, id, markdown, property);
       }
       const self = (await deps.self()).toLowerCase();
-      const old = read.thread.log;
-      const have = old?.deleted ?? [];
-      const add = deleted.filter((each) => !have.some((one) => one.question === each.question && one.n === each.n));
-      const asked = Math.max(nextQuestionNumber(read.comments, self, old?.asked ?? 0) - 1, ...deleted.map((each) => each.n ?? 0));
-      if (add.length === 0 && asked === (old?.asked ?? 0)) return;
-      await writeLog(subject, read, logLines(read), { asked, deleted: [...have, ...add.map((each) => ({ question: each.question, ...(each.n ? { n: each.n } : {}) }))] });
+      // In the issue's turn for log writes, from the log as it is then (#377).
+      await inLogTurn(logKey(subject), async () => {
+        const fresh = await deps.read(subject);
+        const old = fresh.thread.log;
+        const have = old?.deleted ?? [];
+        const add = deleted.filter((each) => !have.some((one) => one.question === each.question && one.n === each.n));
+        const asked = Math.max(nextQuestionNumber(fresh.comments, self, old?.asked ?? 0) - 1, ...deleted.map((each) => each.n ?? 0));
+        if (add.length === 0 && asked === (old?.asked ?? 0)) return;
+        await writeLog(subject, fresh, logLines(fresh), { asked, deleted: [...have, ...add.map((each) => ({ question: each.question, ...(each.n ? { n: each.n } : {}) }))] });
+      });
     },
 
     answerQuestion: (subject, to, given) => answerQuestions(subject, [{ to, answer: given }]),
@@ -719,7 +735,7 @@ ${note}` : ""}`;
 
     /** One line more in the log, the hidden issue property `scopesoup.log` (silent to watchers). */
     async logLine(subject, line) {
-      await addLogLine(subject, line);
+      return addLogLine(subject, line);
     },
 
     async settleQuestions(subject) {

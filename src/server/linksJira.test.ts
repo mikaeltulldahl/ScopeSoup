@@ -90,6 +90,18 @@ for (const deployment of ["cloud", "datacenter"] as const) {
         assert.equal((b.w.fake.issues.get("DEMO-5")?.fields.issuelinks ?? []).length, 0);
         // Writing the property may not change the issue's `updated`, which another machine's listing goes by: a comment does (#377).
         assert.match(JSON.stringify(b.w.fake.comments["DEMO-5"] ?? []), /links of this issue that Jira has no link for: conflicts with DEMO-3/);
+        // A request that changes nothing in the line writes no line and no comment; a comment that fails leaves the link written, with
+        // an event that says so (#377).
+        const comments = (): number => (b.w.fake.comments["DEMO-5"] ?? []).length;
+        const had = comments();
+        assert.equal((await post(b, { ref: "jira:work:DEMO-5", add: { type: "conflictsWith", item: "DEMO-3" } })).status, 200);
+        assert.equal(comments(), had);
+        b.w.fake.fail(/\/issue\/DEMO-5\/comment$/, 500, 1, "POST");
+        assert.equal((await post(b, { ref: "jira:work:DEMO-5", add: { type: "conflictsWith", item: "DEMO-2" } })).status, 200);
+        assert.deepEqual(await links(b, "DEMO-5"), ["conflictsWith DEMO-2 log", "conflictsWith DEMO-3 log"]);
+        assert.equal(comments(), had);
+        assert.match(b.store.eventsOfKinds(["orchestrator.host_write_failed"], 10).map((event) => String((event.data as { reason?: string }).reason)).join(" | "), /The links of DEMO-5 are in its log, but the comment .* could not be posted/);
+        assert.equal((await post(b, { ref: "jira:work:DEMO-5", remove: { type: "conflictsWith", item: "DEMO-2" } })).status, 200);
         // Another machine, with a store of its own, reads it from the issue: its first implement step waits the same (decision 115).
         const other = openStore(":memory:");
         try {

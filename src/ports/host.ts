@@ -420,10 +420,11 @@ export interface WritePort {
   checkRewrite?(work: Ref, rewrite: string): Promise<void>;
   /**
    * Adds a line to Scope Soup's one log comment on the item (GitHub), made with the first line and then edited in place. Its
-   * text is already inert. `fieldsFrom`: fields worked out from the log as the write reads it, merged over `fields`. Throws when the
-   * host refuses or does not show it.
+   * text is already inert. `fieldsFrom`: fields worked out from the log as the write reads it, merged over `fields`; null writes no
+   * line. A line a write in between took is written again (#377). Throws when the host refuses or does not show it; a `warning` is
+   * something after the line that did not go through (Jira's comment of a `links` line).
    */
-  logLine?(work: Ref, line: { kind: string; fields: Record<string, unknown>; fieldsFrom?: (log: readonly { kind: string; fields: Record<string, unknown> }[]) => Record<string, unknown> }): Promise<void>;
+  logLine?(work: Ref, line: { kind: string; fields: Record<string, unknown>; fieldsFrom?: (log: readonly { kind: string; fields: Record<string, unknown> }[]) => Record<string, unknown> | null }): Promise<void | { warning: string }>;
   /** The item stops waiting for an answer (the label goes) when no question is open on it any more, and no triage rewrite waits. */
   settleQuestions?(work: Ref): Promise<void>;
   /**

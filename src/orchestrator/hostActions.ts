@@ -87,6 +87,18 @@ export function createHostActions(deps: HostActionsDeps): Actions {
     if (after) deps.store.put(after, "sync", new Date().toISOString());
   };
   /**
+   * The read-back after a write (#377): a read that fails is an event and nothing more, so it never hides how the write went (the
+   * server's sync after the request reads it again).
+   */
+  const readAfterWrite = async (item: Ref): Promise<void> => {
+    try {
+      await reread(item);
+    } catch (error) {
+      const reason = `Could not read ${item.id} back from ${item.host} after a write: ${error instanceof Error ? error.message : String(error)} The next sync reads it.`;
+      deps.store.appendEvent({ kind: "orchestrator.host_read_failed", subject: refKey(item), actor: "orchestrator", data: { reason } }, new Date().toISOString());
+    }
+  };
+  /**
    * A line in the item's log comment (GitHub). A failed write is `orchestrator.host_write_failed` and nothing more: nothing
    * is queued, and the step it tells of goes on without it (a missing log line costs only a recovery after a store loss).
    */
@@ -105,7 +117,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
     const decisions = (Array.isArray(fields.decisions) ? fields.decisions : []) as AssumptionWrite[];
     try {
       await write.postAssumptions(item, decisions.map((each) => ({ question: inertText(each.question), chosen: inertText(each.chosen), others: each.others.map(inertText), why: inertText(each.why) })));
-      await reread(item);
+      await readAfterWrite(item);
     } catch (error) {
       const reason = `Could not post the implementor's decisions on ${item.id} on ${item.host}: ${error instanceof Error ? error.message : String(error)} The step goes on without them.`;
       deps.store.appendEvent({ kind: "orchestrator.host_write_failed", subject: refKey(item), actor: "orchestrator", data: { reason } }, new Date().toISOString());
@@ -150,7 +162,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       if (write?.claim) {
         // Written, renewed and checked by the host; the re-read goes into the store, so the next tick sees the new `until`.
         const outcome = await write.claim(item, { until, shown: inertText(claimMachine ?? "") });
-        await reread(item);
+        await readAfterWrite(item);
         return outcome;
       }
       if (!write?.appendLog) return { won: true };
@@ -189,13 +201,13 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       if (!mine(item)) return;
       if (write?.releaseClaim) {
         await write.releaseClaim(item, { shown: inertText(claimMachine ?? "") });
-        await reread(item);
+        await readAfterWrite(item);
         return;
       }
       if (!write?.appendLog) return;
       await write.appendLog(item, { kind: "released", by: SCOPESOUP, fields: { reason } });
       // Read back, as a claim is: the store shows the claim gone at once, not only after the next sync.
-      await reread(item);
+      await readAfterWrite(item);
     },
 
     async answerTurn(item, kind, reason) {
@@ -208,7 +220,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       // The meta branch has no issue to close: Scope Soup marks the Item done itself (decision 114).
       if (!write?.closeWork && write?.appendLog && write.editWork) {
         await write.editWork(item, { state: "done" });
-        await reread(item);
+        await readAfterWrite(item);
         return "closed";
       }
       if (!write?.closeWork) return write?.appendLog ? "not-needed" : "by-hand";
@@ -243,7 +255,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
           if (!mine(item) || of.host !== item.host) return false;
           await write.editWork!(item, { state: "abandoned", duplicateOf: of });
           await write.appendLog!(item, { kind: "edited", by: SCOPESOUP, fields: { changed: ["state", "duplicate of"], state: "abandoned", via: "a person's answer" } });
-          await reread(item);
+          await readAfterWrite(item);
           return true;
         },
       }
@@ -266,7 +278,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
           if (!mine(item) || of.host !== item.host) return false;
           await write.editWork!(item, { state: "abandoned", duplicateOf: of });
           await logOnHost(item, "duplicate", { of: of.id });
-          await reread(item);
+          await readAfterWrite(item);
           return true;
         },
         ...(write.logLine
@@ -299,15 +311,16 @@ export function createHostActions(deps: HostActionsDeps): Actions {
               await write.editWork!(item, inert);
             } finally {
               // Read back whatever the write did, so the store and the next request see the host as it is.
-              await reread(item);
+              await readAfterWrite(item);
             }
             const changed = Object.keys(inert).filter((field) => inert[field as keyof WorkPatch] !== undefined).flatMap((field) => (field === "links" ? Object.keys(delta).map((type) => FIELD_WORDS[type] ?? type) : [FIELD_WORDS[field] ?? field]));
             await logOnHost(item, "edited", { changed, via: "board", ...(patch.body !== undefined ? { wasSha: was } : {}) });
           }
           if (logged.length > 0) {
-            const fieldsFrom = (log: readonly { kind: string; fields: Record<string, unknown> }[]): Record<string, unknown> => {
+            // Null when the lists are the newest line's already: then nothing is written (#377).
+            const fieldsFrom = (log: readonly { kind: string; fields: Record<string, unknown> }[]): Record<string, unknown> | null => {
               const newest = [...log].reverse().find((line) => line.kind === "links")?.fields ?? {};
-              return Object.fromEntries(loggedLinkTypes(write).map((type) => {
+              const lists = Object.fromEntries(loggedLinkTypes(write).map((type) => {
                 const had = Array.isArray(newest[type]) ? (newest[type] as unknown[]).filter((id): id is string => typeof id === "string") : [];
                 const change = patch.links![type];
                 if (!change) return [type, had];
@@ -316,11 +329,14 @@ export function createHostActions(deps: HostActionsDeps): Actions {
                 const kept = had.filter((id) => !change.remove.some((ref) => ref.id === id));
                 return [type, [...kept, ...added.filter((id) => !kept.includes(id))]];
               }));
+              const had = (type: string): string => JSON.stringify(Array.isArray(newest[type]) ? newest[type] : []);
+              return loggedLinkTypes(write).every((type) => JSON.stringify(lists[type]) === had(type)) ? null : lists;
             };
             try {
-              await write.logLine!(item, { kind: "links", fields: {}, fieldsFrom });
+              const done = await write.logLine!(item, { kind: "links", fields: {}, fieldsFrom });
+              if (done?.warning) deps.store.appendEvent({ kind: "orchestrator.host_write_failed", subject: refKey(item), actor: "orchestrator", data: { reason: done.warning } }, new Date().toISOString());
             } finally {
-              await reread(item);
+              await readAfterWrite(item);
             }
           }
           return true;
@@ -349,13 +365,13 @@ export function createHostActions(deps: HostActionsDeps): Actions {
               }
               : {}),
           })));
-          await reread(item);
+          await readAfterWrite(item);
           return asked;
         },
         async answerQuestion(item: Ref, to: string | null, answer: AnswerWrite) {
           if (!mine(item)) return null;
           const done = await write.answerQuestion!(item, to, inertAnswer(answer));
-          await reread(item);
+          await readAfterWrite(item);
           return done;
         },
         // The answers of one Send, in one comment.
@@ -364,7 +380,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
             async answerQuestions(item: Ref, answers: { to: string | null; answer: AnswerWrite }[]) {
               if (!mine(item)) return null;
               const done = await write.answerQuestions!(item, answers.map((each) => ({ to: each.to, answer: inertAnswer(each.answer) })));
-              await reread(item);
+              await readAfterWrite(item);
               return done;
             },
           }
@@ -380,7 +396,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
         async withdrawQuestions(item: Ref, deleted: { question: string; n?: number }[]) {
           if (!mine(item)) return;
           await write.withdrawQuestions!(item, deleted.map((each) => ({ ...each, question: inertText(each.question) })));
-          await reread(item);
+          await readAfterWrite(item);
         },
       }
       : {}),
@@ -418,7 +434,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
             const round = rewriteOf(loadJobs(deps.store)[refKey(item)])?.round;
             await logOnHost(item, "edited", { changed: ["labels"], via: round ? `triage, round ${round}` : "triage", ...(done.added.length > 0 ? { added: done.added } : {}), ...(done.removed.length > 0 ? { removed: done.removed } : {}) });
           }
-          await reread(item);
+          await readAfterWrite(item);
           return done;
         },
       }
@@ -507,7 +523,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
               id: outcome.id,
               settled: { verdict: outcome.verdict, at, by, ...(outcome.verdict === "overturned" ? { answer: (picks[index]!.answer ?? "").trim() } : {}), ...(outcome.item ? { item: outcome.item } : {}), ...(outcome.work ? { work: true as const } : {}) },
             })));
-            await reread(item);
+            await readAfterWrite(item);
             return outcomes;
           },
           ...(write.createWork
