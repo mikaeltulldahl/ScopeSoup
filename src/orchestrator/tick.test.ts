@@ -22,7 +22,7 @@ import { readPacing } from "./pacing.ts";
 import type { MergeQueue } from "./mergeQueue.ts";
 import { createLoop } from "./loop.ts";
 import { workspaceKey } from "./paths.ts";
-import { WRAPPED_UP, LINKS_WRITING_MS, noteLinksWritten, keepsOf, answerQuestion, asImplement, asTriage, loadJobs, jobQuestions, releaseJob, resumesStep, saveJobs, settleRewrite, WRITING_WAIT_MS, stepAt, mergeApproved, owesHandOver, parkedOf, sessionIdOf, shouldRoundOf, writingOf, atStep, endSession, release, nextStep, toReview as pickReview, pick, pickedFor, askOf, rewriteOf, settledOf, rewritePosted, parkSet, pushFailing, answeredInLog } from "./jobs.ts";
+import { WRAPPED_UP, LINKS_WRITING_MS, noteLinksWritten, startLinksWriting, keepsOf, answerQuestion, asImplement, asTriage, loadJobs, jobQuestions, releaseJob, resumesStep, saveJobs, settleRewrite, WRITING_WAIT_MS, stepAt, mergeApproved, owesHandOver, parkedOf, sessionIdOf, shouldRoundOf, writingOf, atStep, endSession, release, nextStep, toReview as pickReview, pick, pickedFor, askOf, rewriteOf, settledOf, rewritePosted, parkSet, pushFailing, answeredInLog } from "./jobs.ts";
 import { restructuringOf } from "./restructure.ts";
 import { readProposedRewrites } from "./aboutOthers.ts";
 import { loadOutbox, withOutbox } from "./outbox.ts";
@@ -4940,6 +4940,27 @@ test("an accepted blocker the board could not write parks the Item for a person 
     assert.equal(w.runner.requests.at(-1)?.role, "triage");
     assert.equal(parkedOf(w.job("1")), undefined);
   }
+});
+
+test("accepted links that waited their turn behind other link writes are not taken for a board that stopped: the wait counts from the start of the write (#377)", async () => {
+  const w = world(config(), [item("1"), item("2", { title: "Harbour list", holder: { actor: { id: "p", name: "Pat" } } })]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  const deps = w.depsFor();
+  w.runner.end("1", "succeeded", { ...TRIAGE, questions: [], links: [{ type: "blockedBy", item: "2", reason: "Needs the harbour list." }] });
+  await tick(deps);
+  const at = new Date(w.clock.ms).toISOString();
+  assert.deepEqual(w.store.tx(() => settleRewrite(w.store, ref("1"), ["Accept"], "accept", "Ada", at, parkedOf(w.job("1")!)!.at)), { settled: "accepted" });
+  answerInLog(w, "1", "Accept");
+  // Its turn comes almost the whole wait later; then the write starts, and the tick waits again from there.
+  w.clock.ms += LINKS_WRITING_MS - 1000;
+  const jobs = loadJobs(w.store);
+  assert.equal(startLinksWriting(jobs[refKey(ref("1"))]!, 1, new Date(w.clock.ms).toISOString()), true);
+  saveJobs(w.store, jobs);
+  w.clock.ms += 2000;
+  await tick(deps);
+  assert.equal(parkedOf(w.job("1")), undefined);
+  assert.ok(settledOf(w.job("1"))?.links);
 });
 
 test("a triage with no link proposal goes on at once; one whose links the Items have already proposes nothing, and after a person removed the link it is a new proposal (#368)", async () => {
