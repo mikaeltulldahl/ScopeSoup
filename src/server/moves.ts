@@ -87,6 +87,11 @@ export function moveWhys(input: MoveInput): MoveWhys {
   const { item, job, lane, level } = input;
   const phase = job ? phaseOf(job) : undefined;
   const closed = item.state === "done" || item.state === "abandoned";
+  // A draft (decision 172) gets no session until a person approves it: no move starts or reviews it.
+  if (item.draft && !closed) {
+    const draft = { why: "it is a draft: approve it first" };
+    return { triage: draft, "in-review": draft, ...(level >= 4 ? { "merge-queue": draft } : {}) };
+  }
   const off = busy(input);
   const running = runningRole(input);
   const why = (text: string | undefined) => (text === undefined ? {} : { why: text });

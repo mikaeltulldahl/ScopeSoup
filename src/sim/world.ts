@@ -71,6 +71,11 @@ export type Action =
   | { kind: "inside-tick"; inner: Action }
   | { kind: "queue"; item: string; merge: boolean }
   | { kind: "person-merge"; item: string }
+  /**
+   * A person acts on a draft Item an agent proposed (decision 172): `decide` approves or denies it; without, one of a lane change, a move,
+   * a claim, an assign, Approve or Deny, drawn from `v`. The N rules check that only Approve makes it work.
+   */
+  | { kind: "draft"; item: string; v: number; decide?: "approve" | "deny" }
   | { kind: "fair" };
 
 /** What the fake person sent and the server answered. */
@@ -327,6 +332,7 @@ export class SimWorld {
     return createServer({
       store: this.store, port: 0, now: () => new Date(this.ms), configFile: "/srv/scopesoup/scopesoup.config.json",
       items: { host: this.host.info.id, write: this.host.write!, work: this.host.work! }, machine: this.machine, ...(this.requests ? { requests: this.requests } : {}),
+      drafts: { host: this.draftsHost.info.id, write: this.draftsHost.write!, read: (ref) => this.draftsHost.work!.getWork(ref) },
       planning: () => ({ bugLabels: ["bug"], plannedSessions: this.configNow.settings.maxParallelSessions.value, level: this.configNow.level }),
       syncNow: () => (this.lagRead ? Promise.resolve(void (this.readBackOwed = true)) : this.sync()),
     });
@@ -547,6 +553,8 @@ export class SimWorld {
       }
       case "proposed":
         return this.proposed(action.item, action.v);
+      case "draft":
+        return this.onDraft(action.item, action.v, action.decide);
       case "lane": {
         // Backlog and To do (#221): a person pulls an Item into To do or puts it back, the lane edit the State menu sends (Backlog
         // drops work under way first, or is refused).
@@ -789,11 +797,39 @@ export class SimWorld {
         : roll < 9 ? { verdict: "changes", findings: [{ severity: "must", file: r.pick(PATHS), text: `Fix ${v % 97}.` }] }
           : { verdict: "approve", findings: [{ severity: "should", text: "Tidy the name." }] };
     }
+    // Now and then the agent proposes a new Item (decision 172), single machine only: often the same one again from this Item, which is
+    // not made twice. Drawn from its own generator, so the rest of the run plays as it did until a draft exists.
+    if (!this.fair && !this.shared && status === "succeeded" && typeof output === "object" && output !== null && !(output as { nonsense?: boolean }).nonsense && live.request.message !== WRAP_UP) {
+      const d = random(v * 13 + 5);
+      if (d.chance(0.06)) {
+        const title = d.chance(0.6) ? `Follow-up of ${id}` : `Follow-up of ${id}, part ${d.int(3)}`;
+        output = { ...(output as Record<string, unknown>), drafts: [{ title, description: `Found while doing ${id}.`, verification: "It is done." }] };
+        this.count("draft-proposed");
+      }
+    }
     this.runner.end(sessionId, status, output, extra);
     const out = output as { done?: boolean; nonsense?: boolean } | undefined;
     const settled = status === "succeeded" && !!out && !out.nonsense && (role !== "implement" || out.done === true);
     this.ledger.ended.push({ step: this.step, item: this.key(id), role, session: sessionId, status, ...(merged ? { merged } : {}), settled });
     this.count(`ended-${role}`);
+  }
+
+  /** A person's action on a draft Item (decision 172): see the `draft` action. What the server answered is counted. */
+  private async onDraft(id: string, v: number, decide?: "approve" | "deny"): Promise<void> {
+    const item = this.store.get<WorkItem>(this.ref(id));
+    if (!item?.draft || item.state === "done" || item.state === "abandoned") return this.skip();
+    const what = decide ?? random(v).pick(["lane", "lane", "move", "claim", "assign", "approve", "deny"] as const)!;
+    const counted = (name: string, status: number) => this.count(`draft-${name}${status === 200 ? "" : "-refused"}`);
+    if (what === "approve" || what === "deny") {
+      const got = await this.request("POST", "/api/item/draft", { ref: this.key(id), action: what }, id);
+      // Deny is a person's close of the draft, sent on its own page (C1).
+      if (got.status === 200 && what === "deny") this.ledger.closesAsked.set(this.key(id), this.step);
+      return counted(what, got.status);
+    }
+    if (what === "lane") return counted("lane", (await this.request("POST", "/api/item/edit", { ref: this.key(id), lane: item.backlog ? "todo" : "backlog" }, id)).status);
+    if (what === "move") return counted("move", (await this.request("POST", "/api/item/move", { ref: this.key(id), to: random(v + 1).pick(["triage", "in-review", "todo"] as const)! }, id)).status);
+    if (what === "claim") return counted("claim", (await this.request("POST", "/api/item/claim", { id }, id)).status);
+    return counted("assign", (await this.request("POST", "/api/item/assign", { id, to: "jonas" }, id)).status);
   }
 
   private question(r: Rng, n: number): { question: string; options: DecisionOption[]; recommendation: string } {

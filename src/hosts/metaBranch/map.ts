@@ -83,6 +83,8 @@ export function describeLine(entry: LogEntry): string {
   switch (entry.kind) {
     case "created":
       return typeof d.proposedBy === "string" ? `Proposed as a draft by the ${words(d.role) || "agent"} of ${words(d.proposedBy.split(":").slice(2).join(":"))}.` : "Created the item.";
+    case "approving":
+      return "Began approving the draft: it moves to the project's host.";
     case "approved":
       return "Approved the draft.";
     case "edited":
@@ -252,11 +254,13 @@ function logFacts(work: WorkItem, picture: LogPicture): WorkItem {
     out.needsDecision = true;
   }
   // A draft (decision 172): the `created` line names the Item it was proposed from; it is a draft until an `approved` line, while open.
+  // One whose move to GitHub or Jira closed it before the `approved` line was written stays a draft, so Approve can finish it.
   const created = picture.lines.find((entry) => entry.kind === "created");
   const proposed = created ? proposedOf(created.data) : undefined;
   if (proposed) {
     out.proposedBy = proposed;
-    if (!done && !picture.lines.some((entry) => entry.kind === "approved")) out.draft = true;
+    const has = (kind: string): boolean => picture.lines.some((entry) => entry.kind === kind);
+    if (!has("approved") && (!done || (has("approving") && has("moved")))) out.draft = true;
   }
   const assumptions = assumptionsOf(picture.lines, scope);
   if (assumptions.length > 0) out.assumptions = assumptions;

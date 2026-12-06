@@ -75,14 +75,30 @@ test("an agent's drafts become draft Items linked to their source, once per sour
   assert.equal((await proposeDrafts(store, drafts, source, "implementor", [{ title: "Tidy the parser", description: "Split the tokenizer out.", verification: "" }], { at: AT, actor: "orchestrator" })).made.length, 1);
 });
 
-test("an approved line clears the mark and keeps the link; the drafts host beside GitHub reads only drafts", async () => {
+test("an approved line clears the mark and keeps the link; the drafts host beside GitHub reads only drafts, still drafts or closed", async () => {
   const { store, host, drafts } = setUp();
-  const { made } = await proposeDrafts(store, drafts, source, "triage", [{ title: "Document the cache", description: "", verification: "" }], { at: AT, actor: "orchestrator" });
+  const { made } = await proposeDrafts(store, drafts, source, "triage", [{ title: "Document the cache", description: "", verification: "" }, { title: "Split the importer", description: "", verification: "" }], { at: AT, actor: "orchestrator" });
   const other = await host.write!.createWork!({ title: "A person's Item", log: [{ kind: "created", by: { who: "mira", agent: false } }] });
   await host.write!.appendLog!(made[0]!.ref, { kind: "approved", by: { who: "mira", agent: false } });
   const approved = (await host.work!.getWork(made[0]!.ref))!;
   assert.deepEqual([approved.draft, approved.proposedBy?.item.id, approved.history?.at(-1)?.text], [undefined, "7", "Approved the draft."]);
+  // An open Item there that is no draft is never work on the GitHub project: it is left out until it is closed (moved, on Approve).
   const only = draftsOnly(host as Parameters<typeof draftsOnly>[0]);
-  assert.deepEqual((await only.work!.listWork()).items.map((each) => each.ref.id), ["D-1"]);
+  assert.deepEqual((await only.work!.listWork()).items.map((each) => each.ref.id), ["D-2"]);
   assert.equal(await only.work!.getWork(other.work), null);
+  assert.equal(await only.work!.getWork(made[0]!.ref), null);
+  await host.write!.editWork!(made[0]!.ref, { state: "abandoned" });
+  assert.deepEqual((await only.work!.listWork()).items.map((each) => each.ref.id), ["D-1", "D-2"]);
+});
+
+test("a write that fails part way says which drafts were made and which were not", async () => {
+  const { store, host, drafts } = setUp();
+  let writes = 0;
+  const failing = { ...drafts, write: { ...drafts.write, createWork: async (work: Parameters<NonNullable<typeof drafts.write.createWork>>[0]) => {
+    writes += 1;
+    if (writes === 2) throw new Error("the push was refused");
+    return host.write!.createWork!(work);
+  } } };
+  const result = await proposeDrafts(store, failing, source, "reviewer", ["Tidy the parser", "Document the cache", "Split the importer"].map((title) => ({ title, description: "", verification: "" })), { at: AT, actor: "orchestrator" });
+  assert.deepEqual([result.made.map((each) => each.title), result.failed, result.error], [["Tidy the parser"], ["Document the cache", "Split the importer"], "the push was refused"]);
 });

@@ -389,6 +389,7 @@ export interface Assignee {
 /** Why this person cannot assign the item now; nothing when they can. As Claim: not over, and never from an agent that holds it. */
 export function whyNotAssign(item: WorkItem, now: Date): string | undefined {
   if (!open(item)) return `${wording(item)} is ${item.state}.`;
+  if (item.draft) return `${wording(item)} is a draft an agent proposed: a person approves it on the board first.`;
   const holder = item.holder;
   if (holder && live(item, now) && holder.actor.bot) return agentWorking(item, holder.actor.name);
   return undefined;

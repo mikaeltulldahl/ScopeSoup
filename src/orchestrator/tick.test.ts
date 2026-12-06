@@ -165,14 +165,14 @@ interface World {
 }
 
 /** The open draft Items (decision 172) the store has, oldest first: their source, role, title and text. */
-function openDrafts(store: Store): { from: Ref; role: DraftRole; title: string; description: string; id: string }[] {
+function draftItemsOf(store: Store): { from: Ref; role: DraftRole; title: string; description: string; id: string }[] {
   return store.list<WorkItem>("work").filter((work) => work.draft && work.proposedBy)
     .sort((a, b) => a.ref.id.localeCompare(b.ref.id, undefined, { numeric: true }))
     .map((work) => ({ from: work.proposedBy!.item, role: work.proposedBy!.role, title: work.title, description: work.body ?? "", id: work.ref.id }));
 }
 
 /** Draft Items as a sync reads them from the meta branch, put straight into the store. */
-function fileDrafts(store: Store, from: Ref, role: DraftRole, drafts: { title: string; description: string }[], actor: string, at: string): void {
+function putDraftItems(store: Store, from: Ref, role: DraftRole, drafts: { title: string; description: string }[], actor: string, at: string): void {
   for (const draft of drafts) {
     const id = `D-${store.list<WorkItem>("work").filter((work) => work.proposedBy).length + 1}`;
     store.put({
@@ -1550,14 +1550,14 @@ test("should findings with review.shouldFindings \"fix\" (the default): back to 
   await step(w, "1", "succeeded", approve);
   assert.deepEqual([mergeApproved(w.job("1")!), w.job("1")?.fixRounds, roles(w).at(-1)], [false, 0, "implement"]);
   assert.match(w.job("1")?.resumeWith ?? "", /^The reviewer approves, and asks for these smaller changes before the merge:\n- \[should\] src\/a\.ts: Name the helper/);
-  assert.deepEqual(openDrafts(w.store), []);
+  assert.deepEqual(draftItemsOf(w.store), []);
   w.runner.headSha = "4".repeat(40);
   await step(w, "1", "succeeded", { done: true, summary: "Renamed." });
   assert.equal(roles(w).at(-1), "review");
   // The second approval still says it: the merge goes on, and it becomes one draft.
   await step(w, "1", "succeeded", approve);
   assert.deepEqual([mergeApproved(w.job("1")!), w.job("1")?.fixRounds, parkedOf(w.job("1"))], [true, 0, undefined]);
-  const drafts = openDrafts(w.store);
+  const drafts = draftItemsOf(w.store);
   assert.deepEqual(drafts.map((each) => [each.from.id, each.role, each.title]), [["1", "reviewer", "Follow-ups from the review of #1 (Item 1)"]]);
   assert.equal(w.events("orchestrator.escalated").length, 0);
 });
@@ -1570,7 +1570,7 @@ test("a round for should findings that commits nothing is not \"nothing to chang
   await step(w, "1", "succeeded", { done: true, summary: "The name is fine as it is." });
   assert.deepEqual([parkedOf(w.job("1")), mergeApproved(w.job("1")!), shouldRoundOf(w.job("1")!), roles(w).at(-1)], [undefined, true, false, "implement"]);
   assert.equal(w.runner.requests.filter((request) => request.role === "review").length, 1, "not reviewed again");
-  assert.deepEqual(openDrafts(w.store).map((each) => each.title), ["Follow-ups from the review of #1 (Item 1)"]);
+  assert.deepEqual(draftItemsOf(w.store).map((each) => each.title), ["Follow-ups from the review of #1 (Item 1)"]);
   assert.equal(w.events("orchestrator.escalated").length, 0);
 });
 
@@ -1578,21 +1578,21 @@ test("should findings with review.shouldFindings \"draft\": the change merges an
   const w = await toReview(["src/a.ts"], TRIAGE_OK, { review: { shouldFindings: "draft" } });
   await step(w, "1", "succeeded", { verdict: "approve", findings: [{ severity: "should", file: "src/a.ts", text: "Name the helper @bob likes; fixes #8." }, { severity: "should", text: "Add a test for the empty list." }] });
   assert.deepEqual([mergeApproved(w.job("1")!), roles(w).at(-1)], [true, "implement"]);
-  const drafts = openDrafts(w.store);
+  const drafts = draftItemsOf(w.store);
   assert.equal(drafts.length, 1);
   assert.doesNotMatch(`${drafts[0]!.title} ${drafts[0]!.description}`, /@bob|fixes #8/);
   assert.match(drafts[0]!.description, /these findings should still change:\n\n- `src\/a\.ts`: Name the helper/);
   assert.match(w.reasons("orchestrator.drafts_filed")[0] ?? "", /^The reviewer of 1 proposed a new Item: .* It waits in Backlog as a draft \(D-1\) for a person to approve or deny\./);
   const quiet = await toReview(["src/a.ts"], TRIAGE_OK, { review: { shouldFindings: "draft" } });
   await step(quiet, "1", "succeeded", REVIEW_OK);
-  assert.deepEqual(openDrafts(quiet.store), []);
+  assert.deepEqual(draftItemsOf(quiet.store), []);
 });
 
 test("drafts in the triage's, the implementor's and the reviewer's answers are filed for a person, linked to the Item; nothing goes to the host", async () => {
   const draft = (title: string) => ({ title, description: "Found it while reading.", verification: "It is done." });
   const w = await toReview(["src/a.ts"], { ...TRIAGE_OK, drafts: [draft("Tidy the parser")] });
   await step(w, "1", "succeeded", { ...REVIEW_OK, drafts: [draft("Document the cache"), draft("tidy  the PARSER")] });
-  const drafts = openDrafts(w.store);
+  const drafts = draftItemsOf(w.store);
   assert.deepEqual(drafts.map((each) => [each.role, each.title, each.from.id]), [["triage", "Tidy the parser", "1"], ["reviewer", "Document the cache", "1"]]);
   assert.match(w.reasons("orchestrator.drafts_known")[0] ?? "", /proposed "tidy the PARSER" again: proposed as a draft before, not made twice\./);
   assert.equal(w.hostWrites.some((write) => write.includes("Tidy the parser")), false);
@@ -2673,10 +2673,10 @@ test("merging by queue: an approved change waiting through many ticks for a paus
   await step(w, "1", "succeeded", IMPLEMENT_OK);
   w.store.setValue(KEYS.mergeQueue, "paused");
   await step(w, "1", "succeeded", { verdict: "approve", findings: [{ severity: "should", text: "Name the constant." }] });
-  assert.equal(openDrafts(w.store).length, 1);
+  assert.equal(draftItemsOf(w.store).length, 1);
   const reviews = () => logCalls(w).filter((call) => call.startsWith("appendLog 1 review"));
   const reviewSessions = () => w.lines.filter((line) => line.startsWith("1 session") && line.includes('"role":"review"'));
-  const drafts = openDrafts(w.store).length;
+  const drafts = draftItemsOf(w.store).length;
   const events = w.events().length;
   for (let tick = 0; tick < 20; tick++) {
     w.clock.ms += 30_000;
@@ -2685,7 +2685,7 @@ test("merging by queue: an approved change waiting through many ticks for a paus
   assert.equal(reviews().length, 1, reviews().join("\n"));
   assert.equal(reviewSessions().length, 1, reviewSessions().join("\n"));
   assert.equal(w.runner.requests.filter((request) => request.role === "review").length, 1);
-  assert.equal(openDrafts(w.store).length, drafts, "nothing more is filed while it waits");
+  assert.equal(draftItemsOf(w.store).length, drafts, "nothing more is filed while it waits");
   assert.ok(w.events().length - events <= 2, w.events().slice(events).map((event) => event.kind).join(", "));
   assert.deepEqual(queue.enqueued, []);
   // Once the queue is started, it takes the change; still one review line.
@@ -5421,11 +5421,11 @@ test("an implementor whose Item was closed as a duplicate is not taken from (dec
   const duplicate = await run({ state: "abandoned", duplicateOf: ref("2") });
   assert.deepEqual(duplicate.reasons("orchestrator.result_dropped"), ["1 is abandoned: the result of its implement session s2 is not taken."]);
   assert.deepEqual(duplicate.reasons("orchestrator.about_other_kept"), []);
-  assert.equal(openDrafts(duplicate.store).length, 0);
+  assert.equal(draftItemsOf(duplicate.store).length, 0);
   const done = await run({ state: "done" });
   assert.deepEqual(done.reasons("orchestrator.result_dropped"), []);
   assert.deepEqual(done.reasons("orchestrator.about_other_kept").map((reason) => /about (\d+);/.exec(reason)?.[1]), ["2", "3"]);
-  assert.equal(openDrafts(done.store).length, 1);
+  assert.equal(draftItemsOf(done.store).length, 1);
 });
 
 test("a dropped triage of an abandoned Item deletes a branch with nothing beyond main, and keeps and asks about one with commits (#342)", async () => {
@@ -7229,7 +7229,7 @@ test("the waiting caps: new triage stops while 2 things wait for a person, new w
   const draft = (n: number) => ({ title: `Draft ${n}`, description: `Something ${n}.`, verification: "It works." });
   const w = world(config({ settings: CEILING_4 }), [item("1"), item("2")]);
   w.store.addUsageSample(usage(0.1, 0.1));
-  fileDrafts(w.store, { host: "fake", kind: "work", id: "8" }, "reviewer", [draft(1), draft(2)], "test", new Date(T0).toISOString());
+  putDraftItems(w.store, { host: "fake", kind: "work", id: "8" }, "reviewer", [draft(1), draft(2)], "test", new Date(T0).toISOString());
   const held = await w.run();
   assert.equal(held.started.length, 0);
   assert.match(held.idle ?? "", /new triage waits: 2 things wait for you \(it starts below 2\)/);
@@ -7238,7 +7238,7 @@ test("the waiting caps: new triage stops while 2 things wait for a person, new w
   // Under the caps triage and the first implement step go on.
   const one = world(config({ settings: CEILING_4 }), [item("1")]);
   one.store.addUsageSample(usage(0.1, 0.1));
-  fileDrafts(one.store, { host: "fake", kind: "work", id: "8" }, "reviewer", [draft(1)], "test", new Date(T0).toISOString());
+  putDraftItems(one.store, { host: "fake", kind: "work", id: "8" }, "reviewer", [draft(1)], "test", new Date(T0).toISOString());
   await one.run();
   await step(one, "1", "succeeded", TRIAGE_OK);
   // Item 1's first implement step started (1 waiting is under 5). Five drafts now: no first implement step of a new Item starts.
@@ -7247,14 +7247,14 @@ test("the waiting caps: new triage stops while 2 things wait for a person, new w
   const work = world(config({ settings: { ...CEILING_4, waitingCapTriage: { value: 5, reason: "test" } } }), [item("1")]);
   work.store.addUsageSample(usage(0.1, 0.1));
   await work.run();
-  fileDrafts(work.store, { host: "fake", kind: "work", id: "8" }, "reviewer", [1, 2, 3, 4, 5].map(draft), "test", new Date(T0).toISOString());
+  putDraftItems(work.store, { host: "fake", kind: "work", id: "8" }, "reviewer", [1, 2, 3, 4, 5].map(draft), "test", new Date(T0).toISOString());
   const waits = await step(work, "1", "succeeded", TRIAGE_OK);
   assert.deepEqual(work.runner.requests.map((request) => request.role), ["triage"]);
   assert.match(waits.idle ?? "", /new work waits: 5 things wait for you \(it starts below 5\)/);
   // A size label skips triage, which is new work too.
   const sized = world(config({ settings: { ...CEILING_4, waitingCapTriage: { value: 5, reason: "test" } } }), [item("1", { labels: ["size:small"] })]);
   sized.store.addUsageSample(usage(0.1, 0.1));
-  fileDrafts(sized.store, { host: "fake", kind: "work", id: "8" }, "reviewer", [1, 2, 3, 4, 5].map(draft), "test", new Date(T0).toISOString());
+  putDraftItems(sized.store, { host: "fake", kind: "work", id: "8" }, "reviewer", [1, 2, 3, 4, 5].map(draft), "test", new Date(T0).toISOString());
   assert.equal((await sized.run()).started.length, 0);
 
   // Work under way goes on: review's findings go back to the implementor with 5 things waiting.
@@ -7263,7 +7263,7 @@ test("the waiting caps: new triage stops while 2 things wait for a person, new w
   await under.run();
   await step(under, "1", "succeeded", TRIAGE_OK);
   await step(under, "1", "succeeded", IMPLEMENT_OK);
-  fileDrafts(under.store, { host: "fake", kind: "work", id: "8" }, "reviewer", [1, 2, 3, 4, 5].map(draft), "test", new Date(T0).toISOString());
+  putDraftItems(under.store, { host: "fake", kind: "work", id: "8" }, "reviewer", [1, 2, 3, 4, 5].map(draft), "test", new Date(T0).toISOString());
   await step(under, "1", "succeeded", REVIEW_CHANGES);
   assert.deepEqual(under.runner.requests.map((request) => request.role), ["triage", "implement", "review", "implement"]);
 });

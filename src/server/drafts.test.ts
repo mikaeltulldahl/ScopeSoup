@@ -10,7 +10,7 @@ import { createGitHubHost } from "../hosts/github/index.ts";
 import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
 import type { Ref, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
-import type { Host } from "../ports/host.ts";
+import type { Host, WritePort } from "../ports/host.ts";
 import { proposeDrafts } from "../orchestrator/drafts.ts";
 import { MetaRemote, metaHost } from "../sim/metaHost.ts";
 import { readLinks } from "../store/links.ts";
@@ -21,8 +21,11 @@ import { createServer } from "./server.ts";
 
 const AT = "2026-11-25T10:00:00.000Z";
 
-/** A board over the store, with the drafts on an in-memory meta branch; `syncNow` reads every host into the store. */
-async function setUp(options: { moveTo?: (meta: Host) => DraftsPort["moveTo"]; approveOff?: string; hosts?: Host[] } = {}) {
+/**
+ * A board over the store, with the drafts on an in-memory meta branch; `syncNow` reads every host into the store. `metaProject`: the
+ * project's Items are on that meta branch too; else it is kept beside another host. `write` wraps the meta branch's writes.
+ */
+async function setUp(options: { moveTo?: (meta: Host) => DraftsPort["moveTo"]; approveOff?: string; hosts?: Host[]; metaProject?: true; write?: (write: WritePort) => WritePort } = {}) {
   const store = openStore(":memory:");
   const meta = metaHost({ remote: new MetaRemote(), machine: "laptop-a", idPrefix: "D", now: () => AT });
   const hosts = [meta, ...(options.hosts ?? [])];
@@ -30,9 +33,11 @@ async function setUp(options: { moveTo?: (meta: Host) => DraftsPort["moveTo"]; a
     for (const host of hosts) for (const work of (await host.work!.listWork()).items) store.put(work, "sync", AT);
   };
   const moveTo = options.moveTo?.(meta);
+  const write = options.write ? options.write(meta.write!) : meta.write!;
   const server = createServer({
     store, port: 0, syncNow,
-    drafts: { host: meta.info.id, write: meta.write!, ...(moveTo ? { moveTo } : {}), ...(options.approveOff ? { approveOff: options.approveOff } : {}) },
+    ...(options.metaProject ? { items: { host: meta.info.id, write, work: meta.work! } } : {}),
+    drafts: { host: meta.info.id, write, read: (ref) => meta.work!.getWork(ref), ...(moveTo ? { moveTo } : {}), ...(options.approveOff ? { approveOff: options.approveOff } : {}) },
   });
   const base = (await server.start()).url;
   const call = async (path: string, person?: string, body?: unknown): Promise<{ status: number; body: Record<string, unknown> }> => {
@@ -51,7 +56,7 @@ const activity = (store: Store) => buildActivity({ works: store.list<WorkItem>("
 
 describe("draft Items on a meta branch project", { concurrency: 1 }, () => {
   test("a draft is in every person's Your turn and opens its Item page; Approve needs a person and clears the mark; the link stays", async () => {
-    const s = await setUp();
+    const s = await setUp({ metaProject: true });
     try {
       const source: Ref = { host: "metaBranch", kind: "work", id: "A-1" };
       s.store.put({ ref: source, title: "Parse tide tables", state: "todo", hostState: "todo", labels: [], blockedBy: [], openChildren: 0, updatedAt: AT }, "sync", AT);
@@ -77,13 +82,15 @@ describe("draft Items on a meta branch project", { concurrency: 1 }, () => {
     }
   });
 
-  test("Deny closes it as abandoned, in its history and in History; a pick to start or claim a draft is refused", async () => {
-    const s = await setUp();
+  test("Deny closes it as abandoned, in its history and in History; a pick to start or claim a draft is refused, and so is giving it to someone", async () => {
+    const s = await setUp({ metaProject: true });
     try {
       const [key, other] = await s.propose({ host: "metaBranch", kind: "work", id: "A-1" }, ["Document the cache", "Split the importer"]);
       const page = (await s.call(`/api/item?ref=${encodeURIComponent(other!)}`, "mira")).body as unknown as ItemPage;
       const pick = await s.call("/api/item/pick", "mira", { ref: other, seen: page.item.stamp, steps: [{ kind: "move", to: "triage" }] });
       assert.deepEqual([pick.status, (pick.body.error as { message: string }).message], [409, "D-2 is a draft: approve it first."]);
+      const given = await s.call("/api/item/assign", "mira", { id: "D-2", to: "ola" });
+      assert.deepEqual([given.status, (given.body.error as { message: string }).message], [409, 'D-2 "Split the importer" is a draft an agent proposed: a person approves it on the board first.']);
       const denied = await s.call("/api/item/draft", "ola", { ref: key, action: "deny" });
       assert.equal(denied.status, 200, JSON.stringify(denied.body));
       const closed = s.store.list<WorkItem>("work").find((work) => refKey(work.ref) === key)!;
@@ -98,9 +105,9 @@ describe("draft Items on a meta branch project", { concurrency: 1 }, () => {
 });
 
 describe("draft Items on a GitHub project", { concurrency: 1 }, () => {
-  const github = () => {
-    const fake = fakeIssues("harbour/tides", [7]);
-    Object.assign(fake.issues.get("7")!, { title: "Parse tide tables" });
+  const github = (given?: ReturnType<typeof fakeIssues>) => {
+    const fake = given ?? fakeIssues("harbour/tides", [7]);
+    if (!given) Object.assign(fake.issues.get("7")!, { title: "Parse tide tables" });
     const host = createGitHubHost({ token: "ghp-synthetic", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, machine: "laptop-a" });
     return { fake, host };
   };
@@ -108,7 +115,8 @@ describe("draft Items on a GitHub project", { concurrency: 1 }, () => {
   test("nothing reaches GitHub before Approve; Approve makes exactly one issue, closes the draft and keeps the link to its source", async () => {
     const { fake, host } = github();
     const links: [string, string][] = [];
-    const s = await setUp({ hosts: [host], moveTo: () => ({ kind: "github", host, link: async (item, source) => void links.push([refKey(item), refKey(source)]) }) });
+    let opened = 0;
+    const s = await setUp({ hosts: [host], moveTo: () => ({ kind: "github", open: () => ((opened += 1), { to: github(fake).host }), link: async (item, source) => void links.push([refKey(item), refKey(source)]) }) });
     try {
       await s.syncNow();
       const issues = fake.issues.size;
@@ -127,9 +135,103 @@ describe("draft Items on a GitHub project", { concurrency: 1 }, () => {
       assert.deepEqual(readLinks(s.store).map((link) => [link.from, link.type, link.to]), [[made, "related", "github:work:7"]]);
       const draft = s.store.list<WorkItem>("work").find((work) => refKey(work.ref) === key)!;
       assert.deepEqual([draft.state, draft.draft], ["abandoned", undefined]);
-      // Approve again: it is no draft any more, and nothing more is made.
+      // The move had a GitHub host of its own, not the one the sync reads.
+      assert.equal(opened, 1);
+      // Approve again: it is no draft any more, and nothing more is made; nor is it reopened on the meta branch.
       assert.equal((await s.call("/api/item/draft", "mira", { ref: key, action: "approve" })).status, 409);
       assert.equal(fake.issues.size, issues + 1);
+      const reopen = await s.call("/api/item/edit", "mira", { ref: key, state: "todo" });
+      assert.deepEqual([reopen.status, (reopen.body.error as { message: string }).message], [409, `D-1 moved to ${made.replace("github:work:", "#")} when it was approved: it is not reopened here.`]);
+    } finally {
+      await s.stop();
+    }
+  });
+
+  test("a draft beside GitHub is edited, linked and scoped on its meta branch like any meta branch Item; it has no place in an order", async () => {
+    const { host } = github();
+    const s = await setUp({ hosts: [host], moveTo: () => ({ kind: "github", open: () => ({ to: host }) }) });
+    try {
+      const [key, other] = await s.propose({ host: "github", kind: "work", id: "7" }, ["Tidy the parser", "Document the cache"]);
+      const page = (await s.call(`/api/item?ref=${encodeURIComponent(key!)}`, "mira")).body as unknown as ItemPage & { canEdit?: boolean; states?: string[] };
+      assert.deepEqual([page.canEdit, page.states?.includes("doing"), page.canLink?.keeps.includes("related"), page.canVote, page.scope?.canEdit], [true, true, true, undefined, true]);
+      const edited = await s.call("/api/item/edit", "mira", { ref: key, title: "Tidy the tide parser" });
+      assert.equal(edited.status, 200, JSON.stringify(edited.body));
+      const link = await s.call("/api/item/link", "mira", { ref: key, add: { type: "related", item: other!.split(":").pop()! } });
+      assert.equal(link.status, 200, JSON.stringify(link.body));
+      const scope = await s.call("/api/item/scope", "mira", { ref: key, size: "small", paths: ["src/parser.ts"] });
+      assert.equal(scope.status, 200, JSON.stringify(scope.body));
+      const vote = await s.call("/api/item/vote", "mira", { ref: key, direction: "up" });
+      assert.equal(vote.status, 409);
+      assert.match((vote.body.error as { message: string }).message, /D-1 is a draft: it has no place in the order until a person approves it\./);
+    } finally {
+      await s.stop();
+    }
+  });
+
+  test("a new issue outside the host's filter stops Approve before the draft is closed", async () => {
+    const { fake, host } = github();
+    const s = await setUp({ hosts: [host], moveTo: () => ({ kind: "github", open: () => ({ to: host, outside: async () => "falls outside host.filter (synthetic): Scope Soup would not read, show or touch it." }) }) });
+    try {
+      const [key] = await s.propose({ host: "github", kind: "work", id: "7" }, ["Tidy the parser"]);
+      const issues = fake.issues.size;
+      const done = await s.call("/api/item/draft", "mira", { ref: key, action: "approve" });
+      assert.equal(done.status, 502);
+      assert.match((done.body.error as { message: string }).message, /^Approve stopped: #\d+ falls outside host\.filter/);
+      await s.syncNow();
+      const draft = s.store.list<WorkItem>("work").find((work) => refKey(work.ref) === key)!;
+      assert.deepEqual([draft.state, draft.draft, fake.issues.size], ["todo", true, issues + 1]);
+    } finally {
+      await s.stop();
+    }
+  });
+
+  test("an Approve whose `approved` line failed after the move is finished by Approve again, with no second issue", async () => {
+    const { fake, host } = github();
+    let failOnce = true;
+    const s = await setUp({
+      hosts: [host], moveTo: () => ({ kind: "github", open: () => ({ to: host }) }),
+      write: (write) => ({ ...write, appendLog: async (ref, line) => {
+        if (line.kind === "approved" && failOnce) {
+          failOnce = false;
+          throw new Error("the push was refused");
+        }
+        return write.appendLog!(ref, line);
+      } }),
+    });
+    try {
+      const [key] = await s.propose({ host: "github", kind: "work", id: "7" }, ["Tidy the parser"]);
+      const issues = fake.issues.size;
+      assert.equal((await s.call("/api/item/draft", "mira", { ref: key, action: "approve" })).status, 502);
+      await s.syncNow();
+      const half = s.store.list<WorkItem>("work").find((work) => refKey(work.ref) === key)!;
+      assert.deepEqual([half.state, half.draft], ["abandoned", true], "closed by the move, still a draft until its approved line");
+      assert.equal((await s.call("/api/item/draft", "ola", { ref: key, action: "deny" })).status, 409, "being approved: not denied");
+      const done = await s.call("/api/item/draft", "mira", { ref: key, action: "approve" });
+      assert.equal(done.status, 200, JSON.stringify(done.body));
+      assert.equal(fake.issues.size, issues + 1, "the issue the first Approve made is found again");
+      const after = s.store.list<WorkItem>("work").find((work) => refKey(work.ref) === key)!;
+      assert.deepEqual([after.state, after.draft], ["abandoned", undefined]);
+    } finally {
+      await s.stop();
+    }
+  });
+
+  test("of two machines approving at once, the one whose `approving` line is first moves it; the other is refused", async () => {
+    const { fake, host } = github();
+    const s = await setUp({
+      hosts: [host], moveTo: () => ({ kind: "github", open: () => ({ to: host }) }),
+      // Another machine's Approve reached the remote first: its line is merged in ahead of this one's.
+      write: (write) => ({ ...write, appendLog: async (ref, line) => {
+        if (line.kind === "approving") await write.appendLog!(ref, { kind: "approving", by: { who: "ola", agent: false }, fields: { token: "laptop-b" } });
+        return write.appendLog!(ref, line);
+      } }),
+    });
+    try {
+      const [key] = await s.propose({ host: "github", kind: "work", id: "7" }, ["Tidy the parser"]);
+      const issues = fake.issues.size;
+      const done = await s.call("/api/item/draft", "mira", { ref: key, action: "approve" });
+      assert.deepEqual([done.status, (done.body.error as { message: string }).message], [409, "D-1 is being approved on another machine (by ola): reload it."]);
+      assert.equal(fake.issues.size, issues, "nothing made here");
     } finally {
       await s.stop();
     }

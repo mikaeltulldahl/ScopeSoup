@@ -61,7 +61,7 @@ import type { MergeQueue } from "./orchestrator/mergeQueue.ts";
 import { createMetaBranchHost, type MetaBranchHost } from "./hosts/metaBranch/index.ts";
 import { metaPartOf, type MetaPart } from "./config/edit.ts";
 import { draftsOnly, type DraftsHost } from "./orchestrator/drafts.ts";
-import type { DraftsPort } from "./server/drafts.ts";
+import type { DraftsPort, MoveTarget } from "./server/drafts.ts";
 import { describeMigration, migrateMetaFormat } from "./hosts/metaBranch/migrate.ts";
 import { createHostActions, loggedLinkTypes, SCOPESOUP } from "./orchestrator/hostActions.ts";
 import { createLoop } from "./orchestrator/loop.ts";
@@ -222,6 +222,12 @@ async function main(): Promise<void> {
   const metaItems = configured.find((host): host is MetaBranchHost => "writer" in host && (host as MetaBranchHost).writer !== null && !!host.write?.createWork && !!host.write.editWork && !!host.write.appendLog);
   const draftsAt: MetaBranchHost | undefined = draftsMeta ?? metaItems;
   const drafts: DraftsHost | undefined = draftsAt?.write ? { host: draftsAt.info.id, write: draftsAt.write, read: (ref) => draftsAt.work.getWork(ref) } : undefined;
+  // A draft as the meta branch has it now, for a person's decision: other machines' writes fetched first (a fetch that fails reads
+  // what is here).
+  const draftNow = async (ref: Ref): Promise<WorkItem | null> => {
+    await draftsAt?.writer?.share().catch(() => undefined);
+    return (await draftsAt?.work.getWork(ref)) ?? null;
+  };
   const sync = createSync({
     store,
     hosts: draftsMeta ? [...configured, draftsOnly(draftsMeta)] : configured,
@@ -292,7 +298,8 @@ async function main(): Promise<void> {
     if (writable && actions.changeLabels) labels = { host: writable.info.id, change: actions.changeLabels };
     const editLinks = actions.editItem;
     if (draftsMeta && writable && writable.info.id !== draftsMeta.info.id) {
-      draftsMoveTo = { kind: hostSet.github ? "github" : "jira", host: writable, ...(editLinks ? { link: (item: Ref, source: Ref) => editLinks(item, { links: { related: { add: [source], remove: [] } } }) } : {}) };
+      const labelMade = existsSync(configFile) ? (repo: string, name: string) => void recordInManifest(configFile, [{ kind: "label", repo, name }], "scopesoup") : undefined;
+      draftsMoveTo = { kind: hostSet.github ? "github" : "jira", open: () => draftMoveTarget(hostSet, env, labelMade), ...(editLinks ? { link: (item: Ref, source: Ref) => editLinks(item, { links: { related: { add: [source], remove: [] } } }) } : {}) };
     }
     const settleAssumptions = actions.settleAssumptions;
     if (writable && settleAssumptions) {
@@ -443,7 +450,7 @@ async function main(): Promise<void> {
     ...(first?.config ? { requests: pickRequests(shared, configFile, first.config.machineName) } : {}),
     ...(jiraHost ? { jiraItems: jiraBoard(jiraHost, { now: () => new Date() }) } : {}),
     ...(draftsAt?.write
-      ? { drafts: { host: draftsAt.info.id, write: draftsAt.write, ...(draftsMoveTo ? { moveTo: draftsMoveTo } : draftsMeta ? { approveOff: `Approve moves a draft to ${hostSet.github ? "GitHub" : "Jira"}, and ${readOnly ?? "writes there are off"}: deny it, or file it there by hand.` } : {}) } }
+      ? { drafts: { host: draftsAt.info.id, write: draftsAt.write, read: draftNow, ...(draftsMoveTo ? { moveTo: draftsMoveTo } : draftsMeta ? { approveOff: `Approve moves a draft to ${hostSet.github ? "GitHub" : "Jira"}, and ${readOnly ?? "writes there are off"}: deny it, or file it there by hand.` } : {}) } }
       : {}),
     ...(description ? { description } : {}),
     ...(hostEdit ? { hostEdit } : {}),
@@ -628,6 +635,25 @@ function draftsMetaHost(config: ProjectConfig, configFile: string, multiplayer: 
     repoDir: config.repoPath, allowWrites: true, machine: config.machineName, remote: config.remote, shares: multiplayer, idPrefix: prefix,
     person: part.authorName && part.authorEmail ? { name: part.authorName, email: part.authorEmail } : { name: "Scope Soup", email: "scopesoup@localhost.invalid" },
   });
+}
+
+/**
+ * The project's GitHub or Jira host as one Approve of a draft moves it there (decision 172): new instances, as a Connect makes them, so
+ * the move's full listing leaves the sync's host (its cursor and caches) alone. On Jira with a filter an earlier Approve's issue is
+ * looked for without it, and a new issue outside it stops the move before the draft is closed.
+ */
+function draftMoveTarget(hostSet: HostSettings, env: Record<string, string | undefined>, onLabel?: (repo: string, name: string) => void): MoveTarget {
+  const outside = new Map<string, string>();
+  const base: HostSettings = { from: hostSet.from, ...(hostSet.machine ? { machine: hostSet.machine } : {}) };
+  const jira = hostSet.jira ? (hostSet.jiraLive?.() ?? hostSet.jira) : undefined;
+  const to = createHosts({ ...base, ...(hostSet.github ? { github: hostSet.github } : {}), ...(jira ? { jira } : {}) }, env, () => undefined, onLabel, (key, reason) => outside.set(key, reason))[0]!;
+  const unfiltered = jira?.filter ? (({ filter: _filter, ...rest }) => rest)(jira) : undefined;
+  const find = unfiltered ? createHosts({ ...base, jira: unfiltered }, env, () => undefined)[0]!.work : undefined;
+  return {
+    to,
+    ...(find ? { find } : {}),
+    outside: async (made) => outside.get(made.id) ?? (find && (await to.work!.getWork(made)) === null ? `falls outside host.filter (${String(jira!.filter)}): Scope Soup would not read, show or touch it.` : undefined),
+  };
 }
 
 /**

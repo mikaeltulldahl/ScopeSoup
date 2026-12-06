@@ -95,6 +95,9 @@ export interface ProposedResult {
   made: { ref: Ref; title: string }[];
   /** Titles of drafts proposed before from the same source Item with the same text (open, approved, moved or denied). */
   known: string[];
+  /** A write that failed: the drafts after it (`failed`, their titles) were not made; those before it were. */
+  error?: string;
+  failed?: string[];
 }
 
 /**
@@ -105,7 +108,7 @@ export async function proposeDrafts(store: Store, drafts: DraftsHost, from: Ref,
   const result: ProposedResult = { made: [], known: [] };
   const fromKey = refKey(from);
   const seen = new Set(store.list<WorkItem>("work").flatMap((work) => (work.proposedBy && refKey(work.proposedBy.item) === fromKey ? [work.proposedBy.id] : [])));
-  for (const draft of proposed) {
+  for (const [index, draft] of proposed.entries()) {
     const id = draftId(from, draft);
     if (seen.has(id)) {
       result.known.push(draft.title);
@@ -113,7 +116,12 @@ export async function proposeDrafts(store: Store, drafts: DraftsHost, from: Ref,
     }
     seen.add(id);
     const work = draftWork(from, role, draft, options.label);
-    const done = await drafts.write.createWork!(work);
+    let done;
+    try {
+      done = await drafts.write.createWork!(work);
+    } catch (error) {
+      return { ...result, error: error instanceof Error ? error.message : String(error), failed: proposed.slice(index).map((each) => each.title) };
+    }
     const read = await drafts.read?.(done.work).catch(() => null);
     if (read) store.put(read, options.actor, options.at);
     result.made.push({ ref: done.work, title: work.title });
@@ -122,11 +130,13 @@ export async function proposeDrafts(store: Store, drafts: DraftsHost, from: Ref,
 }
 
 /**
- * A meta branch host as a GitHub or Jira project reads it beside its own host: only its drafts (open or decided), so its other Items (a
- * move's leftovers) stay off the board, and no changes or watch.
+ * A meta branch host as a GitHub or Jira project reads it beside its own host: only its drafts, still drafts or closed (denied, or moved
+ * on Approve), so no open Item there is ever work on this project (an approved draft is its new issue). Its other Items (a move's
+ * leftovers) stay off the board; no changes or watch.
  */
 export function draftsOnly(host: Host & { work: NonNullable<Host["work"]> }): Host {
-  const only = (page: Page<WorkItem>): Page<WorkItem> => ({ ...page, items: page.items.filter((work) => work.proposedBy !== undefined) });
+  const shown = (work: WorkItem): boolean => work.proposedBy !== undefined && (work.draft === true || work.state === "done" || work.state === "abandoned");
+  const only = (page: Page<WorkItem>): Page<WorkItem> => ({ ...page, items: page.items.filter(shown) });
   return {
     info: host.info,
     ...(host.stop ? { stop: () => host.stop!() } : {}),
@@ -134,7 +144,7 @@ export function draftsOnly(host: Host & { work: NonNullable<Host["work"]> }): Ho
       listWork: async (since) => only(await host.work.listWork(since)),
       getWork: async (ref) => {
         const work = await host.work.getWork(ref);
-        return work?.proposedBy ? work : null;
+        return work && shown(work) ? work : null;
       },
     },
     ...(host.write ? { write: host.write } : {}),

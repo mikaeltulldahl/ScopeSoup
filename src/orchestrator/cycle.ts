@@ -1683,6 +1683,7 @@ async function keepDrafts(ctx: Context, job: Job, role: DraftRole, drafts: reado
     ctx.commit("orchestrator.drafts_filed", `The ${role} of ${job.item.id} proposed ${made.made.length === 1 ? "a new Item" : `${made.made.length} new Items`}: ${titles(made.made.map((each) => each.title))}. ${made.made.length === 1 ? "It waits" : "They wait"} in Backlog as ${made.made.length === 1 ? "a draft" : "drafts"} (${made.made.map((each) => each.ref.id).join(", ")}) for a person to approve or deny.`, key, { drafts: made.made.map((each) => refKey(each.ref)) });
   }
   if (made.known.length > 0) ctx.commit("orchestrator.drafts_known", `The ${role} of ${job.item.id} proposed ${titles(made.known)} again: proposed as a draft before, not made twice.`, key, { count: made.known.length });
+  if (made.error) ctx.commit("orchestrator.host_write_failed", `The ${role} of ${job.item.id} proposed ${titles(made.failed ?? [])}; they could not be made drafts on the meta branch: ${made.error}`, key, { count: made.failed?.length ?? 0 });
 }
 
 /**
