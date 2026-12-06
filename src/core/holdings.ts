@@ -26,7 +26,12 @@ export function holdDetails(item: WorkItem, now: Date): HoldDetails | undefined 
   if (!item.holder) return undefined;
   const parts = actorParts(item.holder.actor);
   const log = item.log ?? [];
-  const claimed = [...log].reverse().find((line) => line.kind === "claimed" && line.by.who === parts.who && line.by.machine === parts.machine);
+  // The holder's own claim, or a person's claim `for` them (#370): held since it was given.
+  const claimed = [...log].reverse().find((line) => {
+    if (line.kind !== "claimed") return false;
+    const given = !line.by.agent && typeof line.fields.for === "string" ? line.fields.for.trim() : "";
+    return given ? given === parts.who && parts.machine === undefined : line.by.who === parts.who && line.by.machine === parts.machine;
+  });
   const touched = ms([...log].pop()?.at) ?? ms(item.updatedAt);
   const from = typeof claimed?.fields.from === "string" && claimed.fields.from ? claimed.fields.from : undefined;
   return {

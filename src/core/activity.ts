@@ -144,7 +144,8 @@ export function buildActivity(input: ActivityInput, now: string, limit = MAX_ACT
           break;
         }
         case "claimed":
-          add({ ...base, kind: "item", text: "Took the Item" });
+          // A person's claim `for` another gives the Item to them (#370).
+          add({ ...base, kind: "item", text: str(f.for).trim() && !line.by.agent ? `Gave the Item to ${clip(str(f.for).trim(), 60)}` : "Took the Item" });
           break;
         case "released":
           add({ ...base, kind: "item", text: "Let the Item go", ...(str(f.reason) ? { detail: clip(str(f.reason)) } : {}) });
