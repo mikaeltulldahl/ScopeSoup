@@ -292,6 +292,15 @@ test("the item page names whose turn it is", () => {
   assert.deepEqual(buildItemPage(snap, ref("work", 1), now, undefined, { person: "bob", machine: "b" })?.person, { name: "bob", mine: true });
 });
 
+test("with no person picked no mention is marked as mine, on the card or the item page; the Your turn list is unchanged", () => {
+  const snap = snapshot({ works: [work(1, { holder: { actor: { id: "bob@b", name: "bob on b" } } })] });
+  const board = buildBoard(snap, now);
+  const card = board.lanes.flatMap((lane) => lane.cards).find((c) => c.label === "#1")!;
+  assert.deepEqual([card.person, card.tone], [{ name: "bob", mine: false }, "yours"]);
+  assert.deepEqual(board.yourTurn.map((c) => c.label), ["#1"]);
+  assert.deepEqual(buildItemPage(snap, ref("work", 1), now)?.person, { name: "bob", mine: false });
+});
+
 test("the item page and the item list say a waiting Item waits for a paused triage", () => {
   const snap = { ...snapshot({ works: [work(1), work(2)] }), triage: "paused" as const };
   const notTriaged = new Set(["demo:work:1"]);
