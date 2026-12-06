@@ -273,10 +273,13 @@ a.member:hover { border-color: var(--accent); }
   .members { grid-template-columns: repeat(var(--n), minmax(0, 1fr)); }
 }
 
-.batch-mini { padding: 8px; gap: 6px; }
+.batch-mini { position: relative; padding: 8px; gap: 6px; }
 .batch-mini:hover { border-color: var(--accent); }
+.batch-link { color: inherit; text-decoration: none; }
+.batch-link::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
 .mini-members { display: flex; flex-wrap: wrap; gap: 4px; }
-.mini-member { padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--text); }
+.mini-member { position: relative; z-index: 1; padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--text); text-decoration: none; }
+a.mini-member:hover { border-color: var(--accent); }
 .mini-member.mark-good { border-color: var(--moving); color: var(--moving); }
 .mini-member.mark-in-doubt { border-style: dashed; border-color: var(--blocked); }
 .mini-member.is-suspect, .mini-member.mark-culprit { border-style: solid; border-color: var(--blocked); background: var(--blocked-soft); color: var(--blocked); font-weight: 700; box-shadow: none; }
