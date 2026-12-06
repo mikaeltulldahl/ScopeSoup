@@ -169,7 +169,7 @@ test("a session that succeeds: worktree, arguments, stream file, store, usage", 
   assert.equal(flag("--model"), "sonnet");
   assert.equal(flag("--max-turns"), "80");
   assert.equal(flag("--permission-mode"), "dontAsk");
-  assert.equal(flag("--allowedTools"), "Read,Glob,Grep,Edit,Write,Bash(git *)");
+  assert.match(flag("--allowedTools") ?? "", /^Read,Glob,Grep,Edit,Write,Bash\(git \*\),Bash\(pnpm --dir [^,]+ item list\*\),Bash\(pnpm --dir [^,]+ item show\*\)$/);
   assert.equal((JSON.parse(flag("--json-schema") ?? "") as { required: string[] }).required[0], "done");
   assert.equal(args.includes("--resume"), false);
   // Every session is denied force pushes and skipped hooks, whatever its allowedTools.

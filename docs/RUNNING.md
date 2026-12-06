@@ -529,7 +529,7 @@ scopesoup item claim A-12 [--as "Name"]
 scopesoup item handback A-12 [--note "..."]
 scopesoup item release A-12 [--note "..."]
 scopesoup item assign A-12 --to "Name"
-scopesoup item list [--mine | --free] [--all] [--search "words"] [--json]
+scopesoup item list [--mine | --free] [--all] [--open] [--children-of A-12] [--related-to A-12] [--search "words"] [--json]
 scopesoup item show A-12 [--json]
 ```
 
@@ -540,7 +540,7 @@ In a clone of Scope Soup, `pnpm --dir <Scope Soup> item <verb>` does the same (p
 - **handback** says the work is on the item's branch, `scopesoup/<item>`, pushed to the project's remote (`git push origin scopesoup/A-12` first). The command fetches the branch and records its newest commit; a branch that is not on the remote, or has no commits beyond main, is refused. On the meta branch it writes a `revision` and a `released` line; on GitHub it opens a pull request ("Closes #N") labelled `scopesoup:review` and unassigns. Scope Soup then takes it on as if an implement session had just finished: review from level 3, then the check and the merge (level 4); at level 2 it goes straight to the hand-over, parked for you until main contains the branch.
 - **release** lets go without a branch. Anyone may release anyone's hold. An agent's claim is not released: it ends at its `until`.
 - **assign** makes the named person the holder: anyone the host knows, also someone who never used Scope Soup. The card stays in its lane. On the meta branch it writes a `released` line for the old holder and a `claimed` line with `for`; on GitHub it sets the assignees, on Jira the assignee, and a comment says who assigned whom. It is **refused** on a closed item, while an agent holds it, and when the host does not know the name. The Item page's Hold card has the same as an "Assign to" field.
-- **list** shows the open items and who holds what (`--all` adds finished ones). An item nobody holds that already has a change shows as "in review", not "free", and `--free` leaves it out. **`--search`** keeps the items whose id, title, labels, description or verification hold every word.
+- **list** shows the open items and who holds what (`--all` adds finished ones). An item nobody holds that already has a change shows as "in review", not "free", and `--free` leaves it out. **`--search`** keeps the items whose id, title, labels, description or verification hold every word. **`--open`** keeps the items that are not done or abandoned; **`--children-of`** and **`--related-to`** (any link type, either direction) list the items that relate to one, closed ones included. **show** also lists the item's parent, children and links, each with its state.
 
 The person's name is `--as`, else `SCOPESOUP_PERSON`, else the configured author name, else git's `user.name`. On GitHub the holder is the token's user, and `--as` may only name that user. A session started by Claude Code says so in the claim (`from: claude-code`), and the board shows "from a Claude Code session".
 

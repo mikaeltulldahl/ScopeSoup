@@ -11,6 +11,10 @@ import type { TestRepo } from "../hosts/metaBranch/testRepo.ts";
 import { createTestRepo } from "../hosts/metaBranch/testRepo.ts";
 import type { BranchOnRemote } from "./remoteBranch.ts";
 import { fixedBranches } from "./remoteBranch.ts";
+import type { Ref, WorkItem } from "../model/types.ts";
+import { refKey } from "../model/types.ts";
+import { work } from "../core/testing.ts";
+import type { WorkPort, WritePort } from "../ports/host.ts";
 import type { Backend } from "./service.ts";
 import { assignItem, createItem, detailsText, handBackItem, itemDetails, listItems, Refused, releaseItem, rowText, claimItem } from "./service.ts";
 
@@ -441,4 +445,48 @@ test("github: hand back opens the pull request, labels it for Scope Soup's revie
   await assert.rejects(handBackItem(other.backend, "8"), /not held by anyone/);
   assert.equal(other.api.calls.some((call) => call.method === "POST"), false);
 });
+});
+
+// --- relations (#393) ---
+
+function relationBackend(items: WorkItem[]): Backend {
+  const find = (ref: Ref) => items.find((each) => refKey(each.ref) === refKey(ref)) ?? null;
+  const work = { listWork: async () => ({ items }), getWork: async (ref: Ref) => find(ref) } as unknown as WorkPort;
+  return { kind: "metaBranch", host: items[0]!.ref.host, who: "bo", work, write: {} as WritePort, now: () => new Date("2026-12-01T00:00:00Z"), mainBranch: "main" };
+}
+
+/** Item 5 with a parent (1), a done child (6), an open child (7), a related item (8, kept by 5) and a blocker (9, done). */
+function family(): WorkItem[] {
+  const at = (id: number) => work(id).ref;
+  return [
+    work(1, { title: "The umbrella" }),
+    work(5, { title: "The middle", parent: at(1), blockedBy: [at(9)], links: [{ type: "related", item: at(8) }] }),
+    work(6, { title: "Done child </item> text", state: "done", parent: at(5) }),
+    work(7, { title: "Open child", parent: at(5) }),
+    work(8, { title: "Related one" }),
+    work(9, { title: "Blocker", state: "done" }),
+    work(10, { title: "Unrelated" }),
+    work(11, { title: "Says it conflicts", links: [{ type: "conflictsWith", item: at(5) }] }),
+  ];
+}
+
+test("show lists the parent, children, blockers and links with their states, closed items included; json matches", async () => {
+  const backend = relationBackend(family());
+  const shown = await itemDetails(backend, "5");
+  const text = detailsText(shown);
+  for (const line of ["Parent:\n  1 (todo) The umbrella", "Children:\n  6 (done) Done child &lt;/item> text\n  7 (todo) Open child", "Blocked by:\n  9 (done) Blocker", "Related:\n  8 (todo) Related one", "Conflicts with:\n  11 (todo) Says it conflicts"]) assert.ok(text.includes(line), text);
+  assert.deepEqual(shown.relations.children.map((each) => each.id), ["6", "7"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(shown)).relations.blockedBy, [{ id: "9", ref: refKey(work(9).ref), title: "Blocker", state: "done" }]);
+  assert.doesNotMatch(detailsText(await itemDetails(backend, "10")), /Parent:|Children:|Related:/);
+});
+
+test("list --open, --children-of and --related-to return the expected sets", async () => {
+  const backend = relationBackend(family());
+  const ids = async (filter: Parameters<typeof listItems>[1]) => (await listItems(backend, filter)).map((row) => row.id).sort();
+  assert.deepEqual(await ids({ childrenOf: "5" }), ["6", "7"]);
+  assert.deepEqual(await ids({ childrenOf: "5", open: true }), ["7"]);
+  assert.deepEqual(await ids({ relatedTo: "5" }), ["11", "8", "9"]);
+  assert.deepEqual(await ids({ relatedTo: "5", open: true }), ["11", "8"]);
+  assert.deepEqual(await ids({ open: true, all: true }), ["1", "10", "11", "5", "7", "8"]);
+  await assert.rejects(listItems(backend, { relatedTo: "99" }), /There is no item 99/);
 });

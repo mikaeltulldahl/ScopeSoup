@@ -68,6 +68,7 @@ import type { AnswerWrite, LinkDelta, WorkPatch, WorkPort, WriteOutcome, WritePo
 import { AlreadyAnswered, BodyChanged } from "../ports/host.ts";
 import type { Backend } from "../items/service.ts";
 import type { RemoteBranches } from "../items/remoteBranch.ts";
+import type { Row } from "../items/service.ts";
 import { assignItem, branchCommands, farUntil, handBackItem, holdsIt, itemDetails, itemRef as itemRefOn, listItems, Refused, releaseItem, claimItem, whyNotAssign, whyNotHandBack, whyNotRelease, whyNotClaim } from "../items/service.ts";
 import type { JiraBoard } from "../items/jiraBackend.ts";
 import { connectHost, editConfig, type EditOptions, type HostConnection, type MetaPart, metaPartOf, readConfigView, type SharedSaved } from "../config/edit.ts";
@@ -3633,9 +3634,15 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (path === "/api/item/rows") {
         const who = url.searchParams.get("as")?.trim();
         if (!items?.work || !who) return sendError(response, 400, "BAD_FIELD", "Give ?as=<the person>; the items need a host that can be read here.");
-        const backend: Backend = { kind: "metaBranch", host: items.host, ...(options.machine ? { machine: options.machine } : {}), who, work: items.work, write: items.write, now, mainBranch: "main" };
+        const backend: Backend = { kind: "metaBranch", host: items.host, ...(options.machine ? { machine: options.machine } : {}), who, work: items.work, write: items.write, now, mainBranch: "main", storedLinks: () => readLinks(store) };
         const search = url.searchParams.get("search")?.trim();
-        const rows = await listItems(backend, { mine: url.searchParams.has("mine"), free: url.searchParams.has("free"), all: url.searchParams.has("all"), ...(search ? { search } : {}) });
+        let rows: Row[];
+        try {
+          rows = await listItems(backend, { mine: url.searchParams.has("mine"), free: url.searchParams.has("free"), all: url.searchParams.has("all"), open: url.searchParams.has("open"), ...(url.searchParams.get("childrenOf") ? { childrenOf: url.searchParams.get("childrenOf")! } : {}), ...(url.searchParams.get("relatedTo") ? { relatedTo: url.searchParams.get("relatedTo")! } : {}), ...(search ? { search } : {}) });
+        } catch (error) {
+          if (error instanceof Refused) return sendError(response, 404, "REFUSED", error.message);
+          throw error;
+        }
         return sendJson(response, 200, { rows });
       }
       // Whether the Item's branch is on the remote now, so the Item page shows the right command to start working.
@@ -3659,7 +3666,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (path === "/api/item/show") {
         const id = url.searchParams.get("id")?.trim();
         if (!items?.work || !id) return sendError(response, 400, "BAD_FIELD", "Give ?id=<the item>; the items need a host that can be read here.");
-        const backend: Backend = { kind: "metaBranch", host: items.host, who: url.searchParams.get("as")?.trim() || "someone", work: items.work, write: items.write, now, mainBranch: "main" };
+        const backend: Backend = { kind: "metaBranch", host: items.host, who: url.searchParams.get("as")?.trim() || "someone", work: items.work, write: items.write, now, mainBranch: "main", storedLinks: () => readLinks(store) };
         try {
           return sendJson(response, 200, { item: await itemDetails(backend, id) });
         } catch (error) {
