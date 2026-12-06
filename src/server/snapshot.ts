@@ -9,6 +9,7 @@ import { loadJobs, jobQuestions, resumesStep, parkedOf, stepAt, askOf, answeredO
 import { phaseOf, pickOf } from "../orchestrator/phase.ts";
 import { readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { busyElsewhere, busyItems, sameFilesWait } from "../orchestrator/candidates.ts";
+import { waitsOn } from "../core/sameFiles.ts";
 import { markedParts, partLinked } from "../orchestrator/restructure.ts";
 import { readQueueHealth } from "../orchestrator/queueHealth.ts";
 import { openProposedRewrites } from "../orchestrator/aboutOthers.ts";
@@ -98,8 +99,9 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
       // And the Items another machine's agent holds (#296).
       const busy = [...busyItems(jobs).filter((each) => !closed(each.item)), ...busyElsewhere(store.list<WorkItem>("work"), jobs, now, self)];
       const answers = knownAnswers(store);
+      const works = store.list<WorkItem>("work");
       const sameFiles = Object.values(jobs).flatMap((job) => {
-        const wait = sameFilesWait(job, busy, answers, store.get<WorkItem>(job.item)?.log);
+        const wait = sameFilesWait(job, busy, answers, store.get<WorkItem>(job.item)?.log, waitsOn(works, job.item));
         return wait ? [{ subject: job.item, waitsFor: wait.waitsFor, ...(wait.mayConflict.length > 0 ? { mayConflict: wait.mayConflict } : {}) }] : [];
       });
       return sameFiles.length > 0 ? { sameFiles } : {};
