@@ -3,7 +3,7 @@
 // request per pick, which carries the board's person as every request does).
 
 import { useEffect, useState } from "preact/hooks";
-import { fetchItem, postPick, postPlace, postStep, reloadViews } from "./api.ts";
+import { fetchItem, postPick, postPlace, postStep, postVote, reloadViews } from "./api.ts";
 import type { Shown } from "./drag.ts";
 import { inFlight, stuckNote } from "./drag.ts";
 import { liftCard, VOTE_GLIDE_MS } from "./flip.ts";
@@ -15,8 +15,8 @@ import { words } from "./theme.ts";
 /** A pick that waits: the Item's key, the stamp its page showed (`itemStamp`), the calls to send in order, and the blocker for a `block` step. */
 export interface Change extends Pending {
   itemKey: string;
-  /** The state picked, which the menu shows while it waits. */
-  state: StateKey;
+  /** The state picked, which the menu shows while it waits; none for a vote. */
+  state?: StateKey;
   seen: string;
   steps: Step[];
   /** For `block`: the Item's blockers after the pick, as ids. */
@@ -25,6 +25,8 @@ export interface Change extends Pending {
   shown?: Shown;
   /** Also place it in its lane's order, right above `shown.before` (null: last), after the steps (`/api/item/place`). */
   place?: boolean;
+  /** Vote up or Vote down where the board shows no place for it (the Item page): sent as the vote (`/api/item/vote`). */
+  vote?: "up" | "down";
   /** Moves made together (multi-select, #235) share one toast and one Undo; sent one after the other, in the order queued. */
   group?: number;
 }
@@ -67,6 +69,7 @@ async function send(change: Change): Promise<void> {
         tell();
       }
     }
+    if (change.vote && !change.place) await postVote(change.itemKey, change.vote);
     if (change.place && change.shown && !stuck) {
       const said = await postPlace(change.itemKey, change.shown.before ?? null, change.shown.lane);
       if (said) {
@@ -145,20 +148,6 @@ function undo(id: number): void {
   schedule();
 }
 
-/**
- * Everything that waits goes now, and the answer resolves once every send is done. A vote acts on the order as the server has it,
- * so a drop still in its Undo wait must reach the server first, or the vote moves cards from the old order (#372).
- */
-export function sendWaiting(): Promise<void> {
-  const now = pending;
-  if (now.length === 0) return sending;
-  pending = [];
-  window.clearTimeout(timer);
-  sendNow(now);
-  tell();
-  return sending;
-}
-
 /** Leaving the page: everything that waits goes now, each step as a keepalive request. */
 function flush(): void {
   const now = pending;
@@ -166,6 +155,7 @@ function flush(): void {
   window.clearTimeout(timer);
   for (const change of now) {
     if (change.steps.length > 0) void postStep("/api/item/pick", body(change), true).catch(() => undefined);
+    else if (change.vote && !change.place) void postStep("/api/item/vote", { ref: change.itemKey, direction: change.vote }, true).catch(() => undefined);
     else if (change.place && change.shown) void postStep("/api/item/place", { ref: change.itemKey, before: change.shown.before ?? null, lane: change.shown.lane }, true).catch(() => undefined);
   }
 }
@@ -180,7 +170,7 @@ export function usePendingState(itemKey: string): StateKey | undefined {
     watchers.add(watcher);
     return () => void watchers.delete(watcher);
   }, []);
-  return pending.filter((change) => change.itemKey === itemKey).at(-1)?.state;
+  return pending.filter((change) => change.itemKey === itemKey && change.state !== undefined).at(-1)?.state;
 }
 
 /** Whether the change queued as `id` still stands: from the press on, until it is undone or refused; re-renders when that changes. */

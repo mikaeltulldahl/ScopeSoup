@@ -2,9 +2,11 @@
 
 import { useState } from "preact/hooks";
 import type { CardView, SessionView } from "./api.ts";
-import { fetchItem, postVote, useNow, usePerson } from "./api.ts";
+import { fetchItem, useNow, usePerson } from "./api.ts";
 import { liftCard, VOTE_GLIDE_MS } from "./flip.ts";
-import { queueChange, sendWaiting, useAsked } from "./Pending.tsx";
+import { queueChange, useAsked } from "./Pending.tsx";
+import { boardLanes } from "./boardMoves.ts";
+import { votePick } from "./drag.ts";
 import { triageNow, triageNowText } from "./stateMenu.ts";
 import { cardText, sessionShown } from "./cardText.ts";
 import { ago, dateOf, laneLabel } from "./format.ts";
@@ -46,32 +48,26 @@ export function SessionChip({ session }: { session: SessionView }) {
  * (and, on the Item page, in words beside it). `small`: the card's ▲ ▼ at its side.
  */
 export function VoteButtons({ itemKey, off, small = false }: { itemKey: string; off?: { up?: string; down?: string }; small?: boolean }) {
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState("");
+  // A vote waits its Undo wait like a drop (#372): on the board it is the place one up or down as the board shows it, drawn at
+  // once; on the Item page, the vote. A pick that waits already is sent first (`queueChange`).
   const step = (direction: "up" | "down") => (event: Event) => {
     event.preventDefault();
     event.stopPropagation();
-    setBusy(true);
-    setProblem("");
-    // A move that waits in its Undo wait goes first: the vote acts on the order the board shows (#372).
-    sendWaiting()
-      .then(() => {
-        liftCard(itemKey, VOTE_GLIDE_MS);
-        return postVote(itemKey, direction);
-      })
-      .catch((error: unknown) => setProblem(error instanceof Error ? error.message : String(error)))
-      .finally(() => setBusy(false));
+    liftCard(itemKey, VOTE_GLIDE_MS);
+    const lanes = boardLanes();
+    const pick = lanes ? votePick(lanes, itemKey, direction) : undefined;
+    const label = itemKey.split(":").at(-1) ?? itemKey;
+    queueChange(pick ? { itemKey, seen: "", steps: [], text: pick.text, shown: pick.shown, place: true } : { itemKey, seen: "", steps: [], text: `${label} voted ${direction}`, vote: direction });
   };
   return (
     <span class={small ? "vote vote-small" : "vote"}>
-      <button type="button" class="vote-button" disabled={busy || !!off?.up} title={off?.up ?? "Vote up"} aria-label="Vote up" onClick={step("up")}>
+      <button type="button" class="vote-button" disabled={!!off?.up} title={off?.up ?? "Vote up"} aria-label="Vote up" onClick={step("up")}>
         {small ? "▲" : "Vote up"}
       </button>
-      <button type="button" class="vote-button" disabled={busy || !!off?.down} title={off?.down ?? "Vote down"} aria-label="Vote down" onClick={step("down")}>
+      <button type="button" class="vote-button" disabled={!!off?.down} title={off?.down ?? "Vote down"} aria-label="Vote down" onClick={step("down")}>
         {small ? "▼" : "Vote down"}
       </button>
       {!small && (off?.up || off?.down) && <span class="vote-off">{[off.up, off.down].filter(Boolean).join(" ")}</span>}
-      {problem && <span class={small ? "vote-problem" : "reason"} role="alert" title={problem}>{small ? "!" : problem}</span>}
     </span>
   );
 }

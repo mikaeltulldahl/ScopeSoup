@@ -145,7 +145,7 @@ test("a second action while one waits (#372): the waiting one is sent first, a g
   const group = queueAfterWaiting<Drop>([], [{ id: 3, text: "3 cards", group: 3 }, { id: 4, text: "3 cards", group: 3 }], 1000);
   const after = queueAfterWaiting<Drop>(group.pending, [{ id: 5, text: "A-5 → Done" }], 1500);
   assert.deepEqual([after.send.map((each) => each.id), after.pending.map((each) => each.id)], [[3, 4], [5]]);
-  // The board queues every pick through it (Pending.tsx); a vote, which does not wait, sends what waits first too (Card.tsx).
+  // The board queues every pick through it (Pending.tsx), a vote too (Card.tsx).
   const pendingSource = readFileSync(new URL("../web/src/Pending.tsx", import.meta.url), "utf8");
   assert.match(pendingSource, /export function queueChange[^}]*wait\(/);
   assert.match(pendingSource, /export function queueGroup[^}]*wait\(/);

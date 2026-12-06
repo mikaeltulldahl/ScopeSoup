@@ -159,6 +159,17 @@ export function keyMove(lanes: readonly { lane: string; cards: readonly OrderCar
   return same(cards[index + 1]) ? { lane: lane.lane, before: cards[index + 2]?.key ?? null } : undefined;
 }
 
+/**
+ * A press of Vote up or Vote down on the board (#372): like Alt+arrow, one place within its band in the order as the board shows
+ * it, sent as that place after the Undo wait. Undefined when the board shows no place for it there.
+ */
+export function votePick(lanes: readonly LaneView[], key: string, direction: "up" | "down"): { text: string; shown: Shown } | undefined {
+  const move = keyMove(lanes, key, direction);
+  const card = lanes.flatMap((lane) => lane.cards).find((each) => each.key === key);
+  if (!move || move.before === undefined || !card) return undefined;
+  return { text: `${card.label} voted ${direction}`, shown: { key, lane: move.lane, before: move.before, ...(card.band !== undefined ? { band: card.band } : {}) } };
+}
+
 /** The selected cards among the lanes' shown cards, in board order (lanes left to right, cards top to bottom). */
 export function selectedInOrder(lanes: readonly { cards: readonly Pick<CardView, "key">[] }[], selected: readonly string[]): string[] {
   return lanes.flatMap((lane) => lane.cards.map((card) => card.key)).filter((key) => selected.includes(key));

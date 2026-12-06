@@ -9,7 +9,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { createConfigLoader } from "../config/loader.ts";
 import { metaSettings } from "../config/metaSettings.ts";
-import type { BoardView, CardView } from "../core/views.ts";
+import type { BoardView, CardView, LaneView } from "../core/views.ts";
+import { votePick, withShown } from "../../web/src/drag.ts";
+import type { Shown } from "../../web/src/drag.ts";
+import { cancelPending, duePending, queueAfterWaiting, UNDO_MS } from "../../web/src/stateMenu.ts";
+import type { Pending } from "../../web/src/stateMenu.ts";
 import { openStore } from "../store/store.ts";
 import type { DragEvent, DragState, Measured } from "../../web/src/dragModel.ts";
 import { IDLE, reduce, SLOP } from "../../web/src/dragModel.ts";
@@ -71,6 +75,7 @@ async function demoServer() {
     assert.equal(response.status, 200, await response.text());
   };
   return {
+    lanes: async (): Promise<LaneView[]> => ((await (await fetch(`${base}/api/board`, { headers })).json()) as BoardView).lanes,
     todo: async (): Promise<CardView[]> => ((await (await fetch(`${base}/api/board`, { headers })).json()) as BoardView).lanes.find((lane) => lane.lane === "todo")!.cards,
     place: (key: string, before: string | null) => post("/api/item/place", { ref: key, before, lane: "todo" }),
     vote: (key: string, direction: "up" | "down") => post("/api/item/vote", { ref: key, direction }),
@@ -153,9 +158,47 @@ test("owner's case: a drag, then a vote during its Undo wait: the drop goes to t
   }
 });
 
-test("the board's vote sends the moves that wait before it (Card.tsx, Pending.tsx)", () => {
+test("the board's vote waits its Undo wait like a drop: one place as the board shows it, queued after what waits (Card.tsx)", () => {
   const card = readFileSync(new URL("../../web/src/Card.tsx", import.meta.url), "utf8");
   const vote = card.slice(card.indexOf("export function VoteButtons"), card.indexOf("export function TriageButton"));
-  assert.ok(vote.indexOf("sendWaiting()") >= 0 && vote.indexOf("sendWaiting()") < vote.indexOf("postVote("), "postVote only after sendWaiting");
-  assert.match(vote, /sendWaiting\(\)\s*\.then\(/);
+  assert.match(vote, /votePick\(lanes, itemKey, direction\)/);
+  assert.match(vote, /queueChange\(/);
+  assert.doesNotMatch(vote, /postVote\(/, "never sent past the Undo wait");
+});
+
+test("a vote waits its Undo wait like a drop: Undo sends nothing, and a vote then a drop reach the server in order (#372)", async () => {
+  const { lanes, todo, place, stop } = await demoServer();
+  const key = (label: string) => `demo:work:${label}`;
+  const order = async () => (await todo()).map((card) => card.label).filter((label) => ["#41", "#87", "#52", "#46"].includes(label));
+  type Waiting = Pending & { shown: Shown };
+  // What the board does with what waits: sent in order, each as its place.
+  const sendAll = async (list: readonly Waiting[]) => {
+    for (const change of list) await place(change.shown.key, change.shown.before ?? null);
+  };
+  try {
+    await place(key("52"), key("46"));
+    assert.deepEqual(await order(), ["#41", "#87", "#52", "#46"]);
+    // Vote up on 52: the board shows 41, 52, 87 at once; Undo within the wait sends nothing, so the server's order stays.
+    const board = await lanes();
+    const voted = votePick(board, key("52"), "up")!;
+    assert.equal(voted.text, "#52 voted up");
+    assert.deepEqual(withShown(board, [voted.shown]).find((lane) => lane.lane === "todo")!.cards.map((card) => card.label).filter((label) => ["#41", "#87", "#52", "#46"].includes(label)), ["#41", "#52", "#87", "#46"]);
+    let wait = queueAfterWaiting<Waiting>([], [{ id: 1, text: voted.text, shown: voted.shown }], 1000);
+    await sendAll(wait.send);
+    wait = { send: [], pending: cancelPending(wait.pending, 1) };
+    await sendAll(duePending(wait.pending, 1000 + UNDO_MS).due);
+    assert.deepEqual(await order(), ["#41", "#87", "#52", "#46"], "Undo of a vote: the server's order unchanged");
+    // Vote up on 52, then (in its wait) drag 41 to last of the four: the vote is sent first, then the drop, and the server ends
+    // where the board showed it.
+    wait = queueAfterWaiting<Waiting>([], [{ id: 2, text: voted.text, shown: voted.shown }], 2000);
+    const shownAfterVote = withShown(board, [voted.shown]);
+    const drop: Shown = { key: key("41"), lane: "todo", before: shownAfterVote.find((lane) => lane.lane === "todo")!.cards[shownAfterVote.find((lane) => lane.lane === "todo")!.cards.findIndex((card) => card.label === "#46") + 1]!.key };
+    wait = queueAfterWaiting<Waiting>(wait.pending, [{ id: 3, text: "#41 → below #46", shown: drop }], 2500);
+    assert.deepEqual(wait.send.map((each) => each.id), [2], "the vote goes when the drop is made");
+    await sendAll(wait.send);
+    await sendAll(duePending(wait.pending, 2500 + UNDO_MS).due);
+    assert.deepEqual(await order(), ["#52", "#87", "#46", "#41"]);
+  } finally {
+    await stop();
+  }
 });
