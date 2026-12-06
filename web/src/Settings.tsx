@@ -405,7 +405,6 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
       <form class="panel item-form settings-form" onSubmit={(event) => event.preventDefault()}>
         <div class="panel-head">
           <h3>Settings</h3>
-          <a class="tag-link settings-stop-link" href="#/settings/stop">Stop using Scope Soup for this project</a>
         </div>
         <Folders project={project} />
         <p class="muted">
@@ -857,6 +856,16 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
         />
       )}
       <SettingsHistory open={openHistory} />
+      <section class="danger-zone" aria-labelledby="danger-zone-title">
+        <h3 id="danger-zone-title" class="visually-hidden">Danger zone</h3>
+        <div class="danger-zone-row">
+          <div>
+            <b>Stop using Scope Soup for this project</b>
+            <p class="muted">Shows what Scope Soup left for this project and how to remove it. Nothing is removed from there.</p>
+          </div>
+          <a class="button danger-button" href="#/settings/stop">Stop using Scope Soup for this project</a>
+        </div>
+      </section>
     </div>
   );
 }
