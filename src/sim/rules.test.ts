@@ -778,7 +778,7 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("L2", before, obs({ items: [item("A-1", NOTHING)], requests: assigned("mira") })) ?? "", /assigned to mira, but the host says nobody holds it/);
     assert.match(fires("L2", before, obs({ items: [heldBy("mira", { backlog: true })], requests: assigned("mira") })) ?? "", /assigning A-1 moved its card/);
   });
-  it("N1", "a draft gets a session or an agent's claim (decision 172)", () => {
+  it("N1", "a draft gets a session or an agent's claim (decision 173)", () => {
     const draft = (over = {}, rest: Partial<ItemObs> = {}) => item("DA-1", NOTHING, { item: workItem("DA-1", { draft: true, proposedBy: { item: { host: "metaBranch", kind: "work", id: "A-1" }, role: "reviewer", id: "abc" }, backlog: true, ...over }), ...rest });
     assert.equal(fires("N1", obs({ items: [draft()] })), null);
     assert.match(fires("N1", obs({ items: [draft({}, { live: [{ id: "s1", role: "triage" }] })] })) ?? "", /the draft DA-1 has a triage session/);
@@ -786,7 +786,7 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     // Approved, it is an Item like any other.
     assert.equal(fires("N1", obs({ items: [item("DA-1", NOTHING, { live: [{ id: "s1", role: "triage" }] })] })), null);
   });
-  it("N2", "a draft loses its mark while open without a person's Approve (decision 172)", () => {
+  it("N2", "a draft loses its mark while open without a person's Approve (decision 173)", () => {
     const by = { item: { host: "metaBranch", kind: "work" as const, id: "A-1" }, role: "reviewer" as const, id: "abc" };
     const approvedItem = item("DA-1", NOTHING, { item: workItem("DA-1", { proposedBy: by }) });
     assert.equal(fires("N2", obs({ items: [item("DA-1", NOTHING, { item: workItem("DA-1", { proposedBy: by, draft: true }) })] })), null);
@@ -794,7 +794,7 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("N2", obs({ items: [item("DA-1", NOTHING, { item: workItem("DA-1", { proposedBy: by, state: "abandoned" }) })] })), null);
     assert.match(fires("N2", obs({ items: [approvedItem] })) ?? "", /the draft DA-1 is open and no draft any more, but no person approved it/);
   });
-  it("N3", "the same draft is made twice (decision 172)", () => {
+  it("N3", "the same draft is made twice (decision 173)", () => {
     const by = (id: string) => ({ item: { host: "metaBranch", kind: "work" as const, id: "A-1" }, role: "reviewer" as const, id });
     assert.equal(fires("N3", obs({ items: [item("DA-1", NOTHING, { item: workItem("DA-1", { proposedBy: by("abc") }) }), item("DA-2", NOTHING, { item: workItem("DA-2", { proposedBy: by("def") }) })] })), null);
     assert.match(fires("N3", obs({ items: [item("DA-1", NOTHING, { item: workItem("DA-1", { proposedBy: by("abc") }) }), item("DA-2", NOTHING, { item: workItem("DA-2", { proposedBy: by("abc"), state: "abandoned" }) })] })) ?? "", /DA-1 and DA-2 are the same draft from A-1, made twice/);
@@ -874,7 +874,7 @@ async function holdsOn(id: string, options: Shrunk, actions: Action[]): Promise<
   assert.deepEqual(result.failures.filter((f) => f.rule === id).map((f) => f.message), []);
 }
 
-describe("drafts agents propose (decision 172)", { concurrency: 1 }, () => {
+describe("drafts agents propose (decision 173)", { concurrency: 1 }, () => {
   // The triage of A-1 proposes a draft (end v 78), with room under the waiting caps (a draft counts as waiting for a person); a person picks Triage on it in Backlog, pulls it into To do, tries
   // to start it and give it away, then approves it.
   // Until then no tick starts it (N1; it fails with either guard taken out: `readyItems`, or the tick's job steps together with the

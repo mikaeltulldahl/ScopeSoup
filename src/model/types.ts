@@ -107,11 +107,11 @@ export interface WorkItem {
    */
   assumptions?: Assumption[];
   /**
-   * The Item an agent's work proposed this one from, as a draft (decision 172): the meta branch `created` line's `proposedBy` (the
+   * The Item an agent's work proposed this one from, as a draft (decision 173): the meta branch `created` line's `proposedBy` (the
    * source's ref key, on any host), the agent's role and the draft's id (`draftId`). Kept after Approve: the link to the source.
    */
   proposedBy?: { item: Ref; role: DraftRole; id: string };
-  /** Still a draft (decision 172): proposed by an agent and not approved yet. No agent starts it; only on an open Item. */
+  /** Still a draft (decision 173): proposed by an agent and not approved yet. No agent starts it; only on an open Item. */
   draft?: true;
 }
 

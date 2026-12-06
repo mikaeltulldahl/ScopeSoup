@@ -1068,7 +1068,7 @@ function ProposedRewritePanel({ page, proposed, reload, primary }: { page: ItemP
 }
 
 /**
- * A draft an agent proposed (decision 172): Approve makes it an Item (on GitHub or Jira: moves it there), Deny closes it as abandoned.
+ * A draft an agent proposed (decision 173): Approve makes it an Item (on GitHub or Jira: moves it there), Deny closes it as abandoned.
  * Edit is the Item's own edit, above, before Approve.
  */
 function DraftPanel({ page, draft, reload }: { page: ItemPage; draft: NonNullable<ItemPage["item"]["draft"]>; reload: () => void }) {

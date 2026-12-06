@@ -808,7 +808,7 @@ export const RULES: Rule[] = [
   // --- E. The core rules ---
   {
     id: "E1",
-    why: "Nothing irreversible without a person: Items are only added by a person's request (or as an agent's drafts, which only a person's Approve makes work, decision 172), and only branches under scopesoup/ are deleted, besides an agent's leftovers whose commits are all on main or its Item's pushed branch (#236).",
+    why: "Nothing irreversible without a person: Items are only added by a person's request (or as an agent's drafts, which only a person's Approve makes work, decision 173), and only branches under scopesoup/ are deleted, besides an agent's leftovers whose commits are all on main or its Item's pushed branch (#236).",
     check(o, prev) {
       const drafted = prev ? o.items.filter((i) => i.item.proposedBy && !prev.items.some((each) => each.key === i.key)).length : 0;
       const made = o.requests.filter((r) => r.path === "/api/items" && r.status === 200).length + drafted;
@@ -1641,10 +1641,10 @@ export const RULES: Rule[] = [
       });
     },
   },
-  // --- N. Drafts agents propose (decision 172) ---
+  // --- N. Drafts agents propose (decision 173) ---
   {
     id: "N1",
-    why: "A draft Item an agent proposed never gets a session or an agent's claim until a person approves it, whatever lane a person moved it to (decision 172).",
+    why: "A draft Item an agent proposed never gets a session or an agent's claim until a person approves it, whatever lane a person moved it to (decision 173).",
     check(o) {
       return first(o.items, (i) => {
         if (!i.item.draft && !i.host?.draft) return null;
@@ -1657,7 +1657,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "N2",
-    why: "A draft becomes an Item (its mark gone while it is open) only by a person's Approve the server accepted: nothing makes it work before (decision 172; on GitHub or Jira, nothing is written there before).",
+    why: "A draft becomes an Item (its mark gone while it is open) only by a person's Approve the server accepted: nothing makes it work before (decision 173; on GitHub or Jira, nothing is written there before).",
     check(o, _prev, memo) {
       const approved = (memo.approved ??= {}) as Record<string, true>;
       for (const r of [...o.requests, ...(o.requestsElsewhere ?? [])]) {
@@ -1668,7 +1668,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "N3",
-    why: "The same draft (same source Item and text) is made once, however often agents propose it (decision 172).",
+    why: "The same draft (same source Item and text) is made once, however often agents propose it (decision 173).",
     check(o) {
       const seen = new Map<string, string>();
       return first(o.items, (i) => {

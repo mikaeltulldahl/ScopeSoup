@@ -31,7 +31,7 @@ export interface TickDeps {
   resources?: Resources;
   /** How long the tick that starts the merge queue waits for it before it moves on (default 2000). Tests set it. */
   queueWaitMs?: number;
-  /** Where agents' drafts are made (decision 172): a meta branch with writes on. Without it a proposed draft is dropped, with an event. */
+  /** Where agents' drafts are made (decision 173): a meta branch with writes on. Without it a proposed draft is dropped, with an event. */
   drafts?: DraftsHost;
 }
 

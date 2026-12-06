@@ -487,7 +487,7 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
     }
     saveJobs(store, jobs);
 
-    // Two draft Items wait in Backlog and Your turn (decision 172): a review's should finding of item 66, and something item 63's
+    // Two draft Items wait in Backlog and Your turn (decision 173): a review's should finding of item 66, and something item 63's
     // implementor noticed. Each links to the Item it was proposed from.
     const draftItem = (from: number, role: "reviewer" | "implementor", title: string, description: string, verification: string, when: string): void => {
       const id = String(Math.max(0, ...store.list<WorkItem>("work", "demo").map((each) => Number(each.ref.id)).filter(Number.isFinite)) + 1);
@@ -759,7 +759,7 @@ export function demoItemsHost(store: Store, now: () => Date = () => new Date()):
     if (line.kind === "claimed" && typeof fields.until === "string" && (!held || (assignee ? theirs : own) || (held.actor.bot && held.until !== undefined && Date.parse(held.until) <= Date.parse(at)))) {
       next.holder = { actor: actorOf(holds), until: fields.until };
     }
-    // A draft's `created` line names its source; an `approved` line clears the mark (decision 172), as the meta branch folds them.
+    // A draft's `created` line names its source; an `approved` line clears the mark (decision 173), as the meta branch folds them.
     if (line.kind === "created" && typeof fields.proposedBy === "string" && typeof fields.draft === "string" && (fields.role === "triage" || fields.role === "implementor" || fields.role === "reviewer")) {
       const [sourceHost = "", , ...rest] = fields.proposedBy.split(":");
       next.proposedBy = { item: { host: sourceHost, kind: "work", id: rest.join(":") }, role: fields.role, id: fields.draft };
@@ -810,7 +810,7 @@ export function demoItemsHost(store: Store, now: () => Date = () => new Date()):
       for (const type of ["related", "conflictsWith"] as const) if (patch[type]) links = [...links.filter((link) => link.type !== type), ...patch[type]!.map((other) => ({ type, item: other }))];
       if (patch.duplicateOf !== undefined) links = [...links.filter((link) => link.type !== "duplicateOf"), ...(patch.duplicateOf ? [{ type: "duplicateOf" as const, item: patch.duplicateOf }] : [])];
       const closed = patch.state === "abandoned" ? { state: "abandoned" as const, hostState: "closed" } : patch.state ? { state: patch.state } : {};
-      // A closed draft is no draft (decision 172).
+      // A closed draft is no draft (decision 173).
       if (patch.state === "abandoned") delete rest.draft;
       store.put({
         ...rest, ...closed, ...((patch.vote ?? item.vote) ? { vote: patch.vote ?? item.vote } : {}), ...(backlog ? { backlog } : {}), ...(parent ? { parent } : {}),

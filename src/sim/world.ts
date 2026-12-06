@@ -72,7 +72,7 @@ export type Action =
   | { kind: "queue"; item: string; merge: boolean }
   | { kind: "person-merge"; item: string }
   /**
-   * A person acts on a draft Item an agent proposed (decision 172): `decide` approves or denies it; without, one of a lane change, a move,
+   * A person acts on a draft Item an agent proposed (decision 173): `decide` approves or denies it; without, one of a lane change, a move,
    * a claim, an assign, Approve or Deny, drawn from `v`. The N rules check that only Approve makes it work.
    */
   | { kind: "draft"; item: string; v: number; decide?: "approve" | "deny" }
@@ -271,7 +271,7 @@ export class SimWorld {
     this.configNow = makeConfig(options.level, options.slots, this.machine);
     this.source = { load: () => ({ config: this.configNow, changed: false }) };
     this.host = metaHost({ remote: this.remote, machine: this.machine, idPrefix: machine?.idPrefix ?? "A", now: () => this.now() });
-    // Agents' drafts (decision 172) on the same meta branch, under their own prefix, so the ids of the Items people file stay as they were.
+    // Agents' drafts (decision 173) on the same meta branch, under their own prefix, so the ids of the Items people file stay as they were.
     this.draftsHost = metaHost({ remote: this.remote, machine: this.machine, idPrefix: `D${machine?.idPrefix ?? "A"}`, now: () => this.now() });
     this.actions = createHostActions({ host: this.host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => this.configNow, store: this.store });
     this.runner = this.makeRunner(1);
@@ -797,7 +797,7 @@ export class SimWorld {
         : roll < 9 ? { verdict: "changes", findings: [{ severity: "must", file: r.pick(PATHS), text: `Fix ${v % 97}.` }] }
           : { verdict: "approve", findings: [{ severity: "should", text: "Tidy the name." }] };
     }
-    // Now and then the agent proposes a new Item (decision 172), single machine only: often the same one again from this Item, which is
+    // Now and then the agent proposes a new Item (decision 173), single machine only: often the same one again from this Item, which is
     // not made twice. Drawn from its own generator, so the rest of the run plays as it did until a draft exists.
     if (!this.fair && !this.shared && status === "succeeded" && typeof output === "object" && output !== null && !(output as { nonsense?: boolean }).nonsense && live.request.message !== WRAP_UP) {
       const d = random(v * 13 + 5);
@@ -814,7 +814,7 @@ export class SimWorld {
     this.count(`ended-${role}`);
   }
 
-  /** A person's action on a draft Item (decision 172): see the `draft` action. What the server answered is counted. */
+  /** A person's action on a draft Item (decision 173): see the `draft` action. What the server answered is counted. */
   private async onDraft(id: string, v: number, decide?: "approve" | "deny"): Promise<void> {
     const item = this.store.get<WorkItem>(this.ref(id));
     if (!item?.draft || item.state === "done" || item.state === "abandoned") return this.skip();

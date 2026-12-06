@@ -482,7 +482,7 @@ export interface ItemPage {
     url?: string;
     /** The link to `url` in words, naming the host: "Open on GitHub", "Open in Jira". */
     openWords?: string;
-    /** A draft an agent proposed (decision 172), waiting for a person's Approve or Deny: who proposed it, from which Item. */
+    /** A draft an agent proposed (decision 173), waiting for a person's Approve or Deny: who proposed it, from which Item. */
     draft?: { role: DraftRole; from: ItemLink | { ref: Ref; label: string } };
   };
   /** Null for an abandoned item. */

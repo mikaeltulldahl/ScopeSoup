@@ -164,7 +164,7 @@ interface World {
   job(id: string): ReturnType<typeof loadJobs>[string] | undefined;
 }
 
-/** The open draft Items (decision 172) the store has, oldest first: their source, role, title and text. */
+/** The open draft Items (decision 173) the store has, oldest first: their source, role, title and text. */
 function draftItemsOf(store: Store): { from: Ref; role: DraftRole; title: string; description: string; id: string }[] {
   return store.list<WorkItem>("work").filter((work) => work.draft && work.proposedBy)
     .sort((a, b) => a.ref.id.localeCompare(b.ref.id, undefined, { numeric: true }))
@@ -190,7 +190,7 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
   setRolesForTest(store, "started");
   store.setValue(KEYS.mergeQueue, "started");
   for (const entry of items) store.put(entry, "sync", now());
-  // Agents' drafts go to a meta branch in memory (decision 172).
+  // Agents' drafts go to a meta branch in memory (decision 173).
   const draftsMeta = metaHost({ remote: new MetaRemote(), machine: "laptop-a", idPrefix: "D", now });
   const drafts = { host: draftsMeta.info.id, write: draftsMeta.write!, read: (ref: Ref) => draftsMeta.work!.getWork(ref) };
   let count = 0;
@@ -1598,7 +1598,7 @@ test("drafts in the triage's, the implementor's and the reviewer's answers are f
   assert.equal(w.hostWrites.some((write) => write.includes("Tidy the parser")), false);
 });
 
-test("an agent's proposal makes a draft Item on the meta branch linked to its source; no agent ever starts a draft, even one a person moved to To do (decision 172)", async () => {
+test("an agent's proposal makes a draft Item on the meta branch linked to its source; no agent ever starts a draft, even one a person moved to To do (decision 173)", async () => {
   const w = await toReview(["src/a.ts"], { ...TRIAGE_OK, drafts: [{ title: "Tidy the parser", description: "Found it while reading.", verification: "It is done." }] });
   const made = w.store.list<WorkItem>("work").find((work) => work.draft)!;
   assert.deepEqual([made.ref.host, made.backlog, made.proposedBy?.item.id, made.proposedBy?.role, made.verification], ["metaBranch", true, "1", "triage", "It is done."]);

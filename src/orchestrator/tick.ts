@@ -1262,7 +1262,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   for (const [key, job] of Object.entries(jobs)) {
     const item = itemByKey.get(key);
     // A job that owes its hand-over has no session to start: the next tick repeats the hand-over.
-    // A draft (decision 172) gets no session, whatever its job asked for (a pick made before it was read as one).
+    // A draft (decision 173) gets no session, whatever its job asked for (a pick made before it was read as one).
     if (!item || item.draft || waitingStep(phaseOf(job)) === null) continue;
     // A drop that waits for its work to be pushed (#271): nothing more starts on it.
     if (pickedFor(job, "todo") !== undefined || (item.backlog && !mayWorkInBacklog(job) && phaseOf(job).at !== "merged")) continue;

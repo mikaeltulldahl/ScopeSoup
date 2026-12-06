@@ -451,7 +451,7 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
   // Another Item's triage proposed a rewrite of the description (decision 110): a person's turn while nothing else runs on the Item.
   const proposed = (lane === "backlog" || lane === "todo" || lane === "blocked") && !situation.session ? ctx.index.snapshot.proposedRewrites?.find((each) => refKey(each.subject) === refKey(item.ref)) : undefined;
   if (proposed) return { actor: "anyone", tone: "yours", since: proposed.at, waits: "a rewrite to accept", reason: `Accept, edit or reject the rewrite of the description by ${proposed.askedBy}` };
-  // A draft an agent proposed (decision 172): anyone approves, edits or denies it on its page; no agent starts it meanwhile.
+  // A draft an agent proposed (decision 173): anyone approves, edits or denies it on its page; no agent starts it meanwhile.
   if (item.draft && !(session && isLive(session))) return { actor: "anyone", tone: "yours", waits: "a draft to approve", reason: `Approve, edit or deny this draft${item.proposedBy ? ` the ${item.proposedBy.role} of ${refLabel(item.proposedBy.item)} proposed` : ""}` };
   if (lane === "backlog") return waitsInBacklogTurn(situation, ctx);
   const blockers = openBlockers(item, ctx.index);

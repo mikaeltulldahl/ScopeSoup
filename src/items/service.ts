@@ -42,7 +42,7 @@ export interface Backend {
   onBehalf?: boolean;
   work: WorkPort;
   write: WritePort;
-  /** GitHub or Jira: the meta branch beside the host, whose drafts (decision 172) `list` shows too. */
+  /** GitHub or Jira: the meta branch beside the host, whose drafts (decision 173) `list` shows too. */
   drafts?: WorkPort;
   now: () => Date;
   /** The links only Scope Soup keeps (this machine's record), read when relations are listed; without it only the host's links show. */
@@ -502,7 +502,7 @@ export function matchesSearch(item: WorkItem, search: string): boolean {
 export async function listItems(backend: Backend, filter: ListFilter = {}): Promise<Row[]> {
   const now = backend.now();
   const page = await backend.work.listWork();
-  // A GitHub or Jira project's drafts are on the meta branch beside it (decision 172).
+  // A GitHub or Jira project's drafts are on the meta branch beside it (decision 173).
   const drafts = backend.drafts ? (await backend.drafts.listWork()).items.filter((item) => item.proposedBy) : [];
   const rows: Row[] = [];
   const childrenOf = filter.childrenOf ? refKey(itemRef(backend, filter.childrenOf)) : undefined;
@@ -523,7 +523,7 @@ export async function listItems(backend: Backend, filter: ListFilter = {}): Prom
     // Jira keeps Scope Soup's revisions in its log property (`hostRecord`) and a person's hand-back as `handedBack`.
     const revised = (item.log ?? []).some((line) => line.kind === "revision") || !!item.handedBack || (backend.kind === "jira" && (item.hostRecord?.log ?? []).some((line) => line.kind === "revision"));
     const inReview = open(item) && !held && revised;
-    // A draft (decision 172) is nobody's to take until a person approves it.
+    // A draft (decision 173) is nobody's to take until a person approves it.
     const free = open(item) && !held && !inReview && !item.draft;
     if (filter.mine && !mine) continue;
     if (filter.free && !free) continue;

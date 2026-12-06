@@ -382,7 +382,7 @@ export function buildActivity(input: ActivityInput, now: string, limit = MAX_ACT
         add({ ...base, kind: "settings", text: `Changed this machine's own settings${fields.length > 0 ? `: ${fields.join(", ")}` : ""}` });
         break;
       }
-      // Draft Items (decision 172): an agent's proposal (the subject is the source Item), and a person's Approve or Deny.
+      // Draft Items (decision 173): an agent's proposal (the subject is the source Item), and a person's Approve or Deny.
       case "orchestrator.drafts_filed": {
         const drafts = Array.isArray(data.drafts) ? data.drafts.filter((each): each is string => typeof each === "string") : [];
         add({ ...base, kind: "draft", items: [...items, ...drafts.flatMap((key) => link(key))], who: "agent", agent: true, text: `Proposed ${drafts.length === 1 ? "a new Item as a draft" : `${drafts.length} new Items as drafts`}`, ...(reason ? { detail: clip(reason) } : {}) });

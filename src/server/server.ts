@@ -173,7 +173,7 @@ export interface ServerOptions {
    */
   jiraItems?: JiraBoard;
   /**
-   * The draft Items agents proposed (decision 172): the meta branch they are on (the project's own, or one beside GitHub or Jira),
+   * The draft Items agents proposed (decision 173): the meta branch they are on (the project's own, or one beside GitHub or Jira),
    * where Approve and Deny write, and where an approved one moves. Its drafts are edited on the Item page through it too.
    */
   drafts?: DraftsPort & { write: WritePort };
@@ -1194,7 +1194,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const ref = refKey(work.ref);
     const changed = changedSince(work, seen);
     if (changed) return { ok: false, status: 409, code: "CHANGED", message: changed };
-    // A draft (decision 172) gets no session and no claim until a person approves it: a parent's move leaves it where it is too.
+    // A draft (decision 173) gets no session and no claim until a person approves it: a parent's move leaves it where it is too.
     if (work.draft && typed.some((step) => step.kind === "move" || step.kind === "claim")) return { ok: false, status: 409, code: "REFUSED", message: `${work.ref.id} is a draft: approve it first.` };
     // The Item's work runs on another machine: a pick that acts on that work (a move, or Abandoned, which ends its session) is
     // written on the meta ref for that machine, which carries it out at its next fetch with these same steps (decision 104). A job
@@ -3450,7 +3450,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   const workByKey = (key: string): WorkItem | undefined => loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === key);
   /**
    * The meta branch an Item lives on, with its write port: the project's Items, or the meta branch a GitHub or Jira project keeps its
-   * drafts on (decision 172), so a draft is edited, linked, scoped and closed there like any meta branch Item. Undefined for an Item of
+   * drafts on (decision 173), so a draft is edited, linked, scoped and closed there like any meta branch Item. Undefined for an Item of
    * another host (GitHub, Jira: `hostEdit`). The Item page and every Item endpoint that writes the meta branch ask this.
    */
   const metaOf = (ref: Ref): { host: string; write: WritePort } | undefined =>
@@ -3492,7 +3492,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   const deciding = new Set<string>();
 
   /**
-   * A person approves or denies a draft Item (decision 172): `{ ref, action }` (`src/server/drafts.ts`). An Approve that stopped part way
+   * A person approves or denies a draft Item (decision 173): `{ ref, action }` (`src/server/drafts.ts`). An Approve that stopped part way
    * (the move, or the `approved` line after it) leaves a draft, which Approve again finishes: nothing is made twice.
    */
   async function itemDraft(request: IncomingMessage, response: ServerResponse): Promise<void> {

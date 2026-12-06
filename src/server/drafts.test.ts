@@ -1,4 +1,4 @@
-// Approve and Deny of draft Items (decision 172) over HTTP. On a meta branch project Approve clears the mark; on a GitHub project it
+// Approve and Deny of draft Items (decision 173) over HTTP. On a meta branch project Approve clears the mark; on a GitHub project it
 // moves the draft there (one issue, made only then) and keeps its link to the Item it was proposed from; Deny closes it as abandoned,
 // in History. All names are synthetic; the meta branch is the simulator's in memory and GitHub is the fake one.
 

@@ -45,12 +45,12 @@ export function keptAs(subject: Ref, type: LinkType, other: Ref): { from: Ref; t
   return type === "blocks" ? { from: other, type: "blockedBy", to: subject } : { from: subject, type, to: other };
 }
 
-/** Who made a draft's link to the Item it was proposed from (decision 172). */
+/** Who made a draft's link to the Item it was proposed from (decision 173). */
 export const proposedWords = (role: string): string => `the ${role}, which proposed this draft`;
 
 /**
  * The links an Item keeps itself on its host: its blockers, its `links`, a close as a duplicate, and a draft's Related link to the Item
- * it was proposed from (decision 172, kept in its log's `created` line, on any host).
+ * it was proposed from (decision 173, kept in its log's `created` line, on any host).
  */
 function ownLinks(work: WorkItem): { type: KeptLinkType | "blockedBy"; to: Ref; kept: LinkKept; by?: string }[] {
   const links: { type: KeptLinkType | "blockedBy"; to: Ref; kept: LinkKept; by?: string }[] = [

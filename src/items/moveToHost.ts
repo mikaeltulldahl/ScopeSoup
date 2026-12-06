@@ -67,7 +67,7 @@ export interface MoveOptions {
   beforeClose?: () => string | undefined;
   /** The person who connected, for the log lines. */
   by: string;
-  /** The new issues get the Items' labels too (an approved draft's AI label, decision 172). A Connect leaves them. */
+  /** The new issues get the Items' labels too (an approved draft's AI label, decision 173). A Connect leaves them. */
   labels?: true;
 }
 

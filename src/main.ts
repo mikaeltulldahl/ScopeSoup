@@ -215,7 +215,7 @@ async function main(): Promise<void> {
   // A closed Item's images go `media.keepDaysAfterClose` days after it closed; looked at every hour.
   const mediaTimer = setInterval(() => void media.expire(store.list<WorkItem>("work")).catch(() => undefined), 60 * 60_000);
   mediaTimer.unref();
-  // Agents' drafts are Items on the meta branch (decision 172). A GitHub or Jira project keeps them on a meta branch beside its host:
+  // Agents' drafts are Items on the meta branch (decision 173). A GitHub or Jira project keeps them on a meta branch beside its host:
   // written as this machine's meta part says (its author and prefix, else Scope Soup and a prefix from the machine's name), shared as
   // the shared settings are (singleplayer: on this machine's meta ref only), and read into the store with only its drafts.
   const draftsMeta = first?.config && !setup && !hostSet.meta && (hostSet.github || hostSet.jira) ? draftsMetaHost(first.config, configFile, multiplayer) : undefined;
@@ -625,7 +625,7 @@ async function main(): Promise<void> {
 }
 
 /**
- * The meta branch a GitHub or Jira project keeps its drafts on (decision 172), in the project's clone, with writes on: as this
+ * The meta branch a GitHub or Jira project keeps its drafts on (decision 173), in the project's clone, with writes on: as this
  * machine's `meta` part names its author and id prefix, else as Scope Soup with a prefix made from the machine's name.
  */
 function draftsMetaHost(config: ProjectConfig, configFile: string, multiplayer: () => boolean): MetaBranchHost {
@@ -638,7 +638,7 @@ function draftsMetaHost(config: ProjectConfig, configFile: string, multiplayer: 
 }
 
 /**
- * The project's GitHub or Jira host as one Approve of a draft moves it there (decision 172): new instances, as a Connect makes them, so
+ * The project's GitHub or Jira host as one Approve of a draft moves it there (decision 173): new instances, as a Connect makes them, so
  * the move's full listing leaves the sync's host (its cursor and caches) alone. On Jira with a filter an earlier Approve's issue is
  * looked for without it, and a new issue outside it stops the move before the draft is closed.
  */

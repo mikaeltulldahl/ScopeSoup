@@ -1,4 +1,4 @@
-// Item drafts (decision 172, which replaces decision 95's store-only drafts): a new Item an agent proposes is an Item on the meta
+// Item drafts (decision 173, which replaces decision 95's store-only drafts): a new Item an agent proposes is an Item on the meta
 // branch, in Backlog, marked a draft until a person approves it. Triage, the implementor and the reviewer may list `drafts` in their
 // answer; with `review.shouldFindings: "draft"` an approval's `should` findings are one more. Each is made with its text made inert and
 // a `created` line naming the Item it was proposed from (`proposedBy`, which is also its link to that Item), its role and its id. The

@@ -1659,7 +1659,7 @@ async function shouldNothingNew(ctx: Context, job: Job, item: WorkItem | null): 
 }
 
 /**
- * An agent's `drafts`: each made a draft Item on the meta branch, linked to this Item (decision 172). One proposed before from this Item
+ * An agent's `drafts`: each made a draft Item on the meta branch, linked to this Item (decision 173). One proposed before from this Item
  * is not made again. Without a meta branch that can be written here, they are dropped, with an event that says so.
  */
 async function keepDrafts(ctx: Context, job: Job, role: DraftRole, drafts: readonly ProposedDraft[] | undefined): Promise<void> {

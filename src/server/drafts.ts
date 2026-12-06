@@ -1,4 +1,4 @@
-// A person's Approve or Deny of a draft Item (decision 172), from its Item page (`POST /api/item/draft`). A draft is a meta branch
+// A person's Approve or Deny of a draft Item (decision 173), from its Item page (`POST /api/item/draft`). A draft is a meta branch
 // Item; its text is edited with the Item page's normal edit before Approve. Deny closes it as abandoned (an `edited` line, so History
 // keeps it). Approve on a project whose Items are on the meta branch writes an `approved` line, which clears the mark: it stays in
 // Backlog for a person to move. On a GitHub or Jira project Approve first writes (and pushes) an `approving` line, so of two machines

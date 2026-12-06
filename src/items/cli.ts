@@ -291,7 +291,7 @@ async function open(deps: CliDeps, setup: Setup, values: { as?: string; server?:
 }
 
 /**
- * The drafts of a GitHub or Jira project (decision 172): its meta branch in this clone, read only (what the server fetched last). A
+ * The drafts of a GitHub or Jira project (decision 173): its meta branch in this clone, read only (what the server fetched last). A
  * clone without one has none.
  */
 function draftsBeside(setup: Setup): { drafts?: WorkPort } {

@@ -1,4 +1,4 @@
-// Draft Items (decision 172): read from an answer, made inert, made once per source Item and text as meta branch Items in Backlog,
+// Draft Items (decision 173): read from an answer, made inert, made once per source Item and text as meta branch Items in Backlog,
 // linked to their source; an `approved` line clears the mark. The meta branch is the simulator's, in memory.
 
 import assert from "node:assert/strict";

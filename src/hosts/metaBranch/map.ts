@@ -253,7 +253,7 @@ function logFacts(work: WorkItem, picture: LogPicture): WorkItem {
     }));
     out.needsDecision = true;
   }
-  // A draft (decision 172): the `created` line names the Item it was proposed from; it is a draft until an `approved` line, while open.
+  // A draft (decision 173): the `created` line names the Item it was proposed from; it is a draft until an `approved` line, while open.
   // One whose move to GitHub or Jira closed it before the `approved` line was written stays a draft, so Approve can finish it.
   const created = picture.lines.find((entry) => entry.kind === "created");
   const proposed = created ? proposedOf(created.data) : undefined;

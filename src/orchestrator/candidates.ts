@@ -40,7 +40,7 @@ export function readyItems(items: WorkItem[], changes: Change[], jobs: Jobs, now
     if (item.state === "doing" ? job !== undefined || item.holder !== undefined || item.startedOutside : item.state !== "todo") continue;
     let reason: string | undefined;
     const parked = parkedOf(job);
-    // A draft (decision 172) waits for a person's Approve wherever it is: no agent starts or triages it.
+    // A draft (decision 173) waits for a person's Approve wherever it is: no agent starts or triages it.
     if (item.draft) reason = DRAFT_REASON;
     else if (job) reason = parked ? `parked as "${parked.as}": ${parked.reason}` : `already in work (${stepAt(job)})`;
     // An umbrella is never started or triaged itself.

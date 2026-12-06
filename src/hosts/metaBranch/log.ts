@@ -523,7 +523,7 @@ export function foldLog(log: ParsedLog): LogPicture {
         break;
       }
       case "created":
-      // A person approved a draft, or began to (its move to GitHub or Jira, decision 172); read by `toWork` (map.ts).
+      // A person approved a draft, or began to (its move to GitHub or Jira, decision 173); read by `toWork` (map.ts).
       case "approving":
       case "approved":
       case "session":
