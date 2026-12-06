@@ -9,7 +9,7 @@ import { inFlight, stuckNote } from "./drag.ts";
 import { liftCard, VOTE_GLIDE_MS } from "./flip.ts";
 import { laneLabel } from "./format.ts";
 import type { Pending, StateKey, Step } from "./stateMenu.ts";
-import { addPending, cancelPending, duePending, stillAsked } from "./stateMenu.ts";
+import { cancelPending, duePending, queueAfterWaiting, stillAsked } from "./stateMenu.ts";
 import { words } from "./theme.ts";
 
 /** A pick that waits: the Item's key, the stamp its page showed (`itemStamp`), the calls to send in order, and the blocker for a `block` step. */
@@ -96,34 +96,41 @@ function schedule(): void {
   timer = window.setTimeout(() => {
     const { due, rest } = duePending(pending, Date.now());
     pending = rest;
-    for (const change of due) if (change.shown) flying.start(change);
-    due.forEach((change) => (sending = sending.then(() => send(change))));
+    sendNow(due);
     tell();
     schedule();
   }, Math.max(0, next - Date.now()));
 }
 
-/** Puts a pick in the wait; the answer is its id (`useAsked`). */
-export function queueChange(change: Omit<Change, "id" | "at">): number {
+/** Starts sending `changes` now, in order after anything sending already. */
+function sendNow(changes: readonly Change[]): void {
+  for (const change of changes) if (change.shown) flying.start(change);
+  changes.forEach((change) => (sending = sending.then(() => send(change))));
+}
+
+/** Puts new picks in the wait (`queueAfterWaiting`): what waited already is sent first, as the board shows it done. */
+function wait(entries: readonly Omit<Change, "at">[]): void {
   failure = null;
   notice = null;
-  const id = nextId++;
-  pending = addPending(pending, { ...change, id }, Date.now());
+  const next = queueAfterWaiting<Change>(pending, entries, Date.now());
+  pending = next.pending;
+  sendNow(next.send);
   tell();
   schedule();
+}
+
+/** Puts a pick in the wait; the answer is its id (`useAsked`). */
+export function queueChange(change: Omit<Change, "id" | "at">): number {
+  const id = nextId++;
+  wait([{ ...change, id }]);
   return id;
 }
 
 /** Puts moves made together in the wait: one toast with `text`, one Undo for all of them. */
 export function queueGroup(changes: readonly Omit<Change, "id" | "at" | "group" | "text">[], text: string): void {
   if (changes.length === 0) return;
-  failure = null;
-  notice = null;
   const group = nextId++;
-  const now = Date.now();
-  for (const change of changes) pending = addPending(pending, { ...change, text, group, id: nextId++ }, now);
-  tell();
-  schedule();
+  wait(changes.map((change) => ({ ...change, text, group, id: nextId++ })));
 }
 
 function undo(id: number): void {
@@ -147,8 +154,7 @@ export function sendWaiting(): Promise<void> {
   if (now.length === 0) return sending;
   pending = [];
   window.clearTimeout(timer);
-  for (const change of now) if (change.shown) flying.start(change);
-  now.forEach((change) => (sending = sending.then(() => send(change))));
+  sendNow(now);
   tell();
   return sending;
 }

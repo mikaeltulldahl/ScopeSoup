@@ -2,13 +2,14 @@
 // off, the toast's words in each theme, and the Undo wait.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { THEMES } from "../web/src/theme.ts";
 import { laneOf } from "./core/lanes.ts";
 import { buildIndex } from "./core/snapshot.ts";
 import { ref, snapshot, work } from "./core/testing.ts";
 import type { MenuPage, Pending, StateKey } from "../web/src/stateMenu.ts";
-import { addPending, cancelPending, currentState, duePending, effectNote, implementAnyway, implementToast, requestNote, stillAsked, triageNow, triageNowText, stateOptions, STATE_KEYS, toastText, UNDO_MS, withBlocker } from "../web/src/stateMenu.ts";
+import { addPending, cancelPending, currentState, duePending, queueAfterWaiting, effectNote, implementAnyway, implementToast, requestNote, stillAsked, triageNow, triageNowText, stateOptions, STATE_KEYS, toastText, UNDO_MS, withBlocker } from "../web/src/stateMenu.ts";
 
 const theme = THEMES.default.words;
 const page = (fields: Partial<MenuPage> = {}, item: Partial<MenuPage["item"]> = {}): MenuPage => ({
@@ -125,6 +126,30 @@ test("the Undo wait: due after about 5 s, Undo takes it out unsent, each pick on
   assert.deepEqual([first.due.map((each) => each.id), first.rest.map((each) => each.id)], [[1], [2]]);
   list = cancelPending(first.rest, 2);
   assert.deepEqual(duePending(list, 99_999).due, []);
+});
+
+test("a second action while one waits (#372): the waiting one is sent first, a group together, the new one keeps its own Undo", () => {
+  type Drop = Pending & { group?: number };
+  const sent: number[] = [];
+  // A drop at 1000, then a second drop at 2000, before the first's Undo wait is over.
+  let list = queueAfterWaiting<Drop>([], [{ id: 1, text: "41 → above 52" }], 1000);
+  sent.push(...list.send.map((each) => each.id));
+  list = queueAfterWaiting<Drop>(list.pending, [{ id: 2, text: "87 → above 46" }], 2000);
+  sent.push(...list.send.map((each) => each.id));
+  // The first went at once; the second waits its own 5 s, with its own Undo.
+  assert.deepEqual(sent, [1]);
+  assert.deepEqual(list.pending.map((each) => [each.id, each.at]), [[2, 2000 + UNDO_MS]]);
+  sent.push(...duePending(list.pending, 2000 + UNDO_MS).due.map((each) => each.id));
+  assert.deepEqual(sent, [1, 2], "the first drop reaches the server before the second");
+  // A group waiting goes whole, before the next one; a group queued waits whole.
+  const group = queueAfterWaiting<Drop>([], [{ id: 3, text: "3 cards", group: 3 }, { id: 4, text: "3 cards", group: 3 }], 1000);
+  const after = queueAfterWaiting<Drop>(group.pending, [{ id: 5, text: "A-5 → Done" }], 1500);
+  assert.deepEqual([after.send.map((each) => each.id), after.pending.map((each) => each.id)], [[3, 4], [5]]);
+  // The board queues every pick through it (Pending.tsx); a vote, which does not wait, sends what waits first too (Card.tsx).
+  const pendingSource = readFileSync(new URL("../web/src/Pending.tsx", import.meta.url), "utf8");
+  assert.match(pendingSource, /export function queueChange[^}]*wait\(/);
+  assert.match(pendingSource, /export function queueGroup[^}]*wait\(/);
+  assert.match(pendingSource, /function wait\([^]*?queueAfterWaiting/);
 });
 
 test("Triage now (#321): the State menu's Triage step through the Undo wait; Undo within 5 s sends nothing", () => {
