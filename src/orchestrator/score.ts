@@ -38,6 +38,8 @@ export interface Score {
   key: string;
   /** Had its triage: only these count bugs, size, blocking and having started. */
   triaged: boolean;
+  /** Marked In progress by a person (state doing, held by no one): goes first among the Items with the same triage standing (#379). */
+  inProgress: boolean;
   /** Priority `blocker`: goes first among the Items with the same standing. */
   blocker: boolean;
   points: number;
@@ -53,6 +55,9 @@ export interface ScoreContext {
   jobs: Jobs;
   bugLabels: string[];
 }
+
+/** A person marked it In progress on this board: the state doing, nobody's hold (an agent's claim shows as doing on GitHub and Jira), and not In progress on the host by itself. */
+export const markedInProgress = (item: WorkItem): boolean => item.state === "doing" && item.holder === undefined && !item.startedOutside;
 
 const OPEN = (item: WorkItem): boolean => item.state !== "done" && item.state !== "abandoned";
 
@@ -117,19 +122,19 @@ export function scoreItems(items: WorkItem[], context: ScoreContext): Map<string
       vote,
     };
     const points = Object.values(parts).reduce((sum, each) => sum + each, 0);
-    scores.set(key, { key, triaged, blocker: item.priority === "blocker", points, parts, unblocks: triaged ? unblocks : 0, vote });
+    scores.set(key, { key, triaged, inProgress: markedInProgress(item), blocker: item.priority === "blocker", points, parts, unblocks: triaged ? unblocks : 0, vote });
   }
   return scores;
 }
 
-/** The comparison for `Array.sort`: triage, then a blocker, then the higher score; ties go to the older Item. */
+/** The comparison for `Array.sort`: triage, then In progress (marked by a person, #379), then a blocker, then the higher score; ties go to the older Item. */
 export function compareItems(bugLabels: string[], jobs: Jobs, all: WorkItem[]): (a: WorkItem, b: WorkItem) => number {
   const scores = scoreItems(all, { all, jobs, bugLabels });
   const scoreOf = (item: WorkItem): Score => scores.get(refKey(item.ref)) ?? scoreItems([item], { all: [...all, item], jobs, bugLabels }).get(refKey(item.ref))!;
   return (a, b) => {
     const x = scoreOf(a);
     const y = scoreOf(b);
-    return Number(y.triaged) - Number(x.triaged) || Number(y.blocker) - Number(x.blocker) || y.points - x.points || older(a, b);
+    return Number(y.triaged) - Number(x.triaged) || Number(y.inProgress) - Number(x.inProgress) || Number(y.blocker) - Number(x.blocker) || y.points - x.points || older(a, b);
   };
 }
 
@@ -149,12 +154,12 @@ function moveVote(order: WorkItem[], scores: Map<string, Score>, index: number, 
   const sign = direction === "up" ? 1 : -1;
   const near = order[index - sign];
   const far = order[index - 2 * sign];
-  const group = (score: Score): string => `${score.triaged}/${score.blocker}`;
+  const group = (score: Score): string => `${score.triaged}/${score.inProgress}/${score.blocker}`;
   const edge = direction === "up" ? "first" : "last";
   if (!near) return { ok: false, reason: `Already ${edge} of the backlog.` };
   const nearScore = scoreOf(index - sign);
   if (group(nearScore) !== group(self)) {
-    return { ok: false, reason: self.triaged !== nearScore.triaged ? `Already ${edge} among the Items ${self.triaged ? "triaged" : "not triaged yet"}.` : `Already ${edge} among the ${self.blocker ? "blockers" : "Items that are not blockers"}.` };
+    return { ok: false, reason: self.triaged !== nearScore.triaged ? `Already ${edge} among the Items ${self.triaged ? "triaged" : "not triaged yet"}.` : self.inProgress !== nearScore.inProgress ? `Already ${edge} among the Items ${self.inProgress ? "marked In progress" : "not marked In progress"}.` : `Already ${edge} among the ${self.blocker ? "blockers" : "Items that are not blockers"}.` };
   }
   const farScore = far && group(scoreOf(index - 2 * sign)) === group(self) ? scoreOf(index - 2 * sign) : undefined;
   const base = self.points - self.parts.vote;
@@ -238,6 +243,7 @@ export function explainOrder(order: WorkItem[], context: ScoreContext): Map<stri
       const name = above.ref.id;
       let because: string;
       if (other.triaged !== score.triaged) because = `${name} had its triage`;
+      else if (other.inProgress !== score.inProgress) because = `${name} is marked In progress`;
       else if (other.blocker !== score.blocker) because = `${name} is a blocker`;
       else {
         let best: PartName | undefined;

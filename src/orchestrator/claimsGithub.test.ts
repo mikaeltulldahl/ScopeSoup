@@ -10,6 +10,10 @@ import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
 import type { FakeIssues } from "../hosts/github/fakeIssues.ts";
 import type { Ref } from "../model/types.ts";
 import { openStore } from "../store/store.ts";
+import { laneOf } from "../core/lanes.ts";
+import { buildIndex } from "../core/snapshot.ts";
+import { snapshot } from "../core/testing.ts";
+import { markedInProgress } from "./score.ts";
 import { createHostActions } from "./hostActions.ts";
 
 const R = "/repos/harbour/tides/issues";
@@ -135,7 +139,11 @@ test("a person's hold is the assignee and has no expiry; an agent's claim has on
   const a = instance(fake, "laptop-a");
   fake.issues.get("1")!.assignees = [{ login: "harbour-dev" }] as never;
   const held = (await a.host.work.getWork(ONE))!;
-  assert.deepEqual([held.state, held.holder?.actor.id, held.holder?.until, held.holder?.actor.bot], ["doing", "harbour-dev", undefined, undefined]);
+  assert.deepEqual([held.state, held.holder?.actor.id, held.holder?.until, held.holder?.actor.bot], ["todo", "harbour-dev", undefined, undefined]);
+  // A person's hold does not move the card (#379): it stays where it was (this issue has no To do label: Backlog), and no agent takes it as an In progress Item first.
+  const index = buildIndex(snapshot({ works: [held] }));
+  assert.equal(laneOf(index.snapshot.works[0]!, index), "backlog");
+  assert.equal(markedInProgress(held), false);
   fake.clear();
   assert.deepEqual(await a.actions.claim(ONE, inMinutes(fake, 120), at(fake)), { won: false, why: "held by harbour-dev" });
   assert.equal(fake.calls.some((call) => !call.startsWith("GET")), false);
