@@ -31,7 +31,7 @@ export function defaultSettings(): Settings {
 const READ_ONLY = ["Read", "Glob", "Grep", "Bash(git diff *)", "Bash(git log *)", "Bash(git show *)", "Bash(git status *)"];
 const WRITING = ["Read", "Glob", "Grep", "Edit", "Write", "Bash(git *)"];
 /**
- * The triage searches and reads the other Items with the item commands. `{{scopesoup}}` is the folder Scope Soup is installed
+ * The roles search and read the other Items, and their relations to this one, with the item commands. `{{scopesoup}}` is the folder Scope Soup is installed
  * in, filled in when the configuration is read (`expandScopesoup`); a role's own list in the file may use it too.
  */
 export const ITEM_READING = ["Bash(pnpm --dir {{scopesoup}} item list*)", "Bash(pnpm --dir {{scopesoup}} item show*)"];
@@ -47,8 +47,8 @@ export const DEFAULT_MODELS: Readonly<Record<SessionRole, string>> = { triage: "
 export function defaultRoles(): Record<SessionRole, RoleConfig> {
   return {
     triage: { model: DEFAULT_MODELS.triage, maxTurns: 15, allowedTools: [...READ_ONLY, ...ITEM_READING], permissionMode: "dontAsk" },
-    implement: { model: DEFAULT_MODELS.implement, maxTurns: 80, allowedTools: [...WRITING], permissionMode: "dontAsk" },
-    review: { model: DEFAULT_MODELS.review, maxTurns: 30, allowedTools: [...READ_ONLY], permissionMode: "dontAsk" },
+    implement: { model: DEFAULT_MODELS.implement, maxTurns: 80, allowedTools: [...WRITING, ...ITEM_READING], permissionMode: "dontAsk" },
+    review: { model: DEFAULT_MODELS.review, maxTurns: 30, allowedTools: [...READ_ONLY, ...ITEM_READING], permissionMode: "dontAsk" },
   };
 }
 
