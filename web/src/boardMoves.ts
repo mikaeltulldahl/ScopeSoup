@@ -248,14 +248,14 @@ export interface Selection {
   set: (keys: string[]) => void;
 }
 
-/**
- * Drags the cards (elements with `data-card`) under the element given `ref` to its lanes (elements with `data-lane`, the cards
- * in their `.lane-body`). `lanes`: the lanes' data as drawn. `look` says what each lane draws of the drag.
- */
 /** The board's lanes as drawn (waiting moves shown), while the board is on screen: a vote's place is read from them (`boardLanes`). */
 let drawnLanes: readonly LaneView[] | undefined;
 export const boardLanes = (): readonly LaneView[] | undefined => drawnLanes;
 
+/**
+ * Drags the cards (elements with `data-card`) under the element given `ref` to its lanes (elements with `data-lane`, the cards
+ * in their `.lane-body`). `lanes`: the lanes' data as drawn. `look` says what each lane draws of the drag.
+ */
 export function useBoardDrag(lanes: readonly LaneView[], selection: Selection): { ref: (element: HTMLElement | null) => void; look: (lane: string) => LaneLook | undefined } {
   const root = useRef<HTMLElement | null>(null);
   // The lanes' element as state: the listeners are set up when it is there (the board may first draw without lanes).
