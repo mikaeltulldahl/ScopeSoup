@@ -2,9 +2,11 @@ import { h, render } from "preact";
 import type { ComponentChildren } from "preact";
 import { useCallback, useState } from "preact/hooks";
 import { fetchBoard, post, usePerson, useView } from "./api.ts";
+import { IN_APP } from "./base.ts";
 import { Dialog } from "./Dialog.tsx";
 import { PersonPicker } from "./PersonPicker.tsx";
-import { ProjectHeader, useProjectTab } from "./ProjectHeader.tsx";
+import { FolderButton, ProjectHeader, useProjectTab } from "./ProjectHeader.tsx";
+import { checkoutHover } from "./project.ts";
 import { ActivityPage, CommitsPage } from "./History.tsx";
 import { Usage } from "./Usage.tsx";
 import { Item } from "./Item.tsx";
@@ -73,16 +75,18 @@ function App() {
   return (
     <>
       <header class="top">
-        <a class="brand" href="#/" title={taglineAt(theme.words, new Date())}>
+        {/* In the app its tab bar has the logo, the project's name and who you are. */}
+        {!IN_APP && <a class="brand" href="#/" title={taglineAt(theme.words, new Date())}>
           <svg class={`mark${working > 0 ? " active" : ""}`} viewBox="0 0 32 32" role="img" aria-label={working > 0 ? theme.words.statusOn : theme.words.statusOff}>
             {theme.words.logoHover && <title>{theme.words.logoHover}</title>}
             {theme.mark.map((shape, index) => h(shape.tag, { key: index, class: shape.cls, ...shape.attrs }))}
           </svg>
           Scope Soup
-        </a>
-        {board?.project && <ProjectHeader project={board.project} onError={setFailed} onRenamed={reload} />}
+        </a>}
+        {!IN_APP && board?.project && <ProjectHeader project={board.project} onError={setFailed} onRenamed={reload} />}
+        {IN_APP && board?.project?.folders.includes("checkout") && <FolderButton folder="checkout" onError={setFailed} iconOnly title={checkoutHover(board.project)} />}
         {canWrite && NEW_ITEM_AT === "after-project" && <NewItem />}
-        <PersonPicker known={board?.people ?? []} names={board?.peopleNames} />
+        {!IN_APP && <PersonPicker known={board?.people ?? []} names={board?.peopleNames} />}
         {canWrite && NEW_ITEM_AT === "before-nav" && <NewItem />}
         <nav aria-label="Views">
           <a href="#/" aria-current={route.view === "overview" ? "page" : undefined}>{theme.words.startPage}</a>
@@ -134,7 +138,7 @@ function App() {
       )}
       {!person && (
         <p class="notice notice-person" role="status" id="person-banner">
-          <b>Who are you?</b> Pick your name at the top (or add it). People are equals here: anyone answers Scope Soup's questions, takes and releases Items, and the log records who did.
+          <b>Who are you?</b> Pick your name {IN_APP ? "in Scope Soup's top bar, at the right" : "at the top"} (or add it). People are equals here: anyone answers Scope Soup's questions, takes and releases Items, and the log records who did.
         </p>
       )}
       {/* A switch that changes takes the note off on the server; read it again at once. */}

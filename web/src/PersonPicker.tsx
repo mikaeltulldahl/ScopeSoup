@@ -14,7 +14,8 @@ export function PersonPicker({ known, names }: { known: readonly string[]; names
   const [adding, setAdding] = useState(false);
   const [typed, setTyped] = useState("");
 
-  if (adding || options.length === 0) {
+  // Always a dropdown of the people known and "Someone new…", also when none is known yet; the name field only for a new one.
+  if (adding) {
     const name = cleanName(typed);
     return (
       <form
@@ -30,11 +31,9 @@ export function PersonPicker({ known, names }: { known: readonly string[]; names
         <label for="person-name">You are</label>
         <input id="person-name" type="text" autocomplete="name" maxLength={PERSON_MAX} placeholder="your name" value={typed} onInput={(event) => setTyped(event.currentTarget.value)} />
         <button type="submit" disabled={!name}>Add</button>
-        {options.length > 0 && (
-          <button type="button" onClick={() => setAdding(false)}>
-            Cancel
-          </button>
-        )}
+        <button type="button" onClick={() => setAdding(false)}>
+          Cancel
+        </button>
       </form>
     );
   }

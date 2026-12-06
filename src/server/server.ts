@@ -3787,7 +3787,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (path === "/api/health") {
         // Which project this server serves: the item commands use a server only for their own project.
         const project = projectNow();
-        return sendJson(response, 200, { ok: true, seq: store.lastSeq(), now: now().toISOString(), ...(project ? { project: { name: project.name, repository: project.repository } } : {}) });
+        return sendJson(response, 200, { ok: true, pid: process.pid, seq: store.lastSeq(), now: now().toISOString(), ...(project ? { project: { name: project.name, repository: project.repository } } : {}) });
       }
       if (path === "/api/config") return sendJson(response, 200, readConfigView(options.configFile, configOptions));
       // This machine's meta part too, which the meta branch's dialogs fill in (names and a prefix, nothing secret).

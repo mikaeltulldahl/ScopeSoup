@@ -2,6 +2,8 @@
 // per Item, keyed by question id) until Send, so a reload keeps them. Pure apart from the storage handed in; every access is
 // wrapped, because storage can be missing or refuse (a private window, blocked site data).
 
+import { storageKey } from "./base.ts";
+
 /** What is picked for one question: option labels, and a person's own words when "Other" is chosen (null when it is not). */
 export interface Held {
   picked: string[];
@@ -14,7 +16,7 @@ export type HeldStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 const PREFIX = "scopesoup.heldAnswers.";
 
 /** The storage key of an Item's held answers. */
-export const heldKey = (itemKey: string): string => `${PREFIX}${itemKey}`;
+export const heldKey = (itemKey: string): string => storageKey(`${PREFIX}${itemKey}`);
 
 /** The browser's localStorage, or null where there is none or it cannot be reached. */
 export function browserStorage(): HeldStorage | null {

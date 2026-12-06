@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { CLEAN_DAY_MS, cleanUp, homeOf, launcherCmd, launcherSh, markStarted, previousFolder, readPointer, readState, revertFailedStart, setupHome, switchPointer, versionFolders, writePointer } from "./home.ts";
+import { CLEAN_DAY_MS, cleanUp, foldersInUse, homeOf, markInUse, unmarkInUse, launcherCmd, launcherSh, markStarted, previousFolder, readPointer, readState, revertFailedStart, setupHome, switchPointer, versionFolders, writePointer } from "./home.ts";
 import { fakeReleaseFolder } from "./testRelease.ts";
 
 function withHome(run: (home: string) => void): void {
@@ -103,5 +103,23 @@ describe("Scope Soup's home: the pointer, going back and cleaning up", { concurr
     assert.deepEqual(cleanUp(home, later(1), true), ["scopesoup-0.1.0"]);
     writeFileSync(join(home, "notes.txt"), "kept");
     assert.ok(existsSync(join(home, "notes.txt")), "only release folders are touched");
+  }));
+
+  test("a folder a live process runs from is kept, until that process is gone (the app's other projects after an upgrade)", () => withHome((home) => {
+    fakeReleaseFolder(home, "0.1.0");
+    fakeReleaseFolder(home, "0.2.0");
+    writePointer(home, "scopesoup-0.1.0");
+    switchPointer(home, "scopesoup-0.2.0", T0.toISOString());
+    const live = new Set([4242]);
+    markInUse(home, "scopesoup-0.1.0", 4242);
+    markInUse(home, "scopesoup-0.2.0", 5151);
+    assert.deepEqual([...foldersInUse(home, (pid) => live.has(pid))], ["scopesoup-0.1.0"]);
+    assert.ok(!existsSync(join(home, "in-use", "5151")), "the note of a process that is gone is deleted");
+    assert.deepEqual(cleanUp(home, later(1), true, (pid) => live.has(pid)), [], "still in use");
+    live.delete(4242);
+    assert.deepEqual(cleanUp(home, later(2), true, (pid) => live.has(pid)), ["scopesoup-0.1.0"]);
+    markInUse(home, "scopesoup-0.2.0", 6161);
+    unmarkInUse(home, 6161);
+    assert.ok(!existsSync(join(home, "in-use", "6161")));
   }));
 });

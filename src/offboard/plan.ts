@@ -89,6 +89,8 @@ export interface FoundFolder {
   holdsWork?: string;
   /** Not Scope Soup's: the person's (a pool clone). Listed, never removed. */
   yours?: boolean;
+  /** The computer's, not this project's (the app's shortcuts while other projects are on the list): why it stays. Listed, never removed. */
+  shared?: string;
 }
 
 /** What the scan found now. Everything is optional in the sense that an empty list means nothing was found. */
@@ -240,6 +242,10 @@ function machineGroup(found: Found): PlanEntry[] {
   }
   for (const folder of found.folders) {
     if (!folder.exists) continue;
+    if (folder.shared) {
+      entries.push({ group: "machine", key: `folder ${folder.path}`, what: `${folder.path}: ${folder.what}`, onRemove: `Kept: ${folder.shared}.`, default: "keep", why: folder.shared, action: { do: "none" } });
+      continue;
+    }
     if (folder.yours) {
       entries.push({ group: "machine", key: `folder ${folder.path}`, what: `${folder.path}: ${folder.what}`, onRemove: "Kept: yours, not made by Scope Soup (its scopesoup/* branches are under Work in progress).", default: "keep", why: "not Scope Soup's", action: { do: "none" } });
       continue;

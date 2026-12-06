@@ -123,6 +123,8 @@ export function releaseScripts(): Record<string, string> {
     "setup-home": `node ${NODE_FLAGS} src/scopesoup.ts setup-home`,
     item: `node ${NODE_FLAGS} src/item.ts`,
     open: `node ${NODE_FLAGS} src/open.ts`,
+    stop: `node ${NODE_FLAGS} src/stop.ts`,
+    app: `node ${NODE_FLAGS} src/app/main.ts`,
     shortcut: `node ${NODE_FLAGS} src/shortcut.ts`,
     offboard: `node ${NODE_FLAGS} src/offboard/cli.ts`,
     "config:check": `node ${NODE_FLAGS} src/config/check.ts`,

@@ -17,8 +17,9 @@ import { itemNoun, words } from "./theme.ts";
 import { useTheme } from "./useTheme.ts";
 import { laneSwitch, switchPath, switchTitle, SWITCH_WORDS } from "./switches.ts";
 import type { SwitchName, SwitchState } from "./switches.ts";
+import { storageKey } from "./base.ts";
 
-const STORE_KEY = "scopesoup.closedLanes";
+const STORE_KEY = storageKey("scopesoup.closedLanes");
 
 
 function readClosed(): string[] {

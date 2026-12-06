@@ -405,7 +405,7 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
       <form class="panel item-form settings-form" onSubmit={(event) => event.preventDefault()}>
         <div class="panel-head">
           <h3>Settings</h3>
-          <a class="tag-link settings-stop-link" href="#/settings/stop">Stop using Scope Soup</a>
+          <a class="tag-link settings-stop-link" href="#/settings/stop">Stop using Scope Soup for this project</a>
         </div>
         <Folders project={project} />
         <p class="muted">
