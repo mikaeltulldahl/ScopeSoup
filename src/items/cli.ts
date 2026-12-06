@@ -54,10 +54,13 @@ export const USAGE = `Usage: pnpm item <verb> [options]
       Give the item to someone: they hold it, as their own claim would, so Scope Soup does not start it. A person's hold is
       replaced; an agent's is refused. Anyone may be named, also someone who never used Scope Soup (on GitHub a login, on
       Jira a person it can assign). The host says who gave it to whom. Release gives it back to the agents.
-  list [--mine | --free] [--all] [--search TEXT] [--json]
-      What there is and who holds what. --search keeps the items whose id, title, labels or text hold every word.
+  list [--mine | --free] [--all] [--open] [--children-of ID] [--related-to ID] [--search TEXT] [--json]
+      What there is and who holds what. --search keeps the items whose id, title, labels or text hold every word. --open keeps
+      the items that are not done or abandoned. --children-of and --related-to (any link type, either direction) list the
+      items that relate to ID, closed ones included.
   show ID [--json]
-      One item in full: its facts, description and verification.
+      One item in full: its facts, its relations to other items (parent, children, blocked by, blocks, related, conflicts with,
+      duplicate of, each with its state, closed ones included), description and verification.
   import github --repo OWNER/NAME [--closed N|all] [--comments N|none] [--on-github leave|label|close [--yes]] [--preview]
                 [--github-login LOGIN]
       Import the repository's GitHub Issues once into Items on the meta branch: every open issue (and the N most recently
@@ -199,7 +202,7 @@ function serverDoer(deps: CliDeps, base: string, who: string): Doer {
     release: (id, note) => said("/api/item/release", { id, ...(note ? { note } : {}) }),
     assign: (id, to) => said("/api/item/assign", { id, to }),
     async list(filter) {
-      const query = new URLSearchParams({ as: who, ...(filter.mine ? { mine: "1" } : {}), ...(filter.free ? { free: "1" } : {}), ...(filter.all ? { all: "1" } : {}), ...(filter.search ? { search: filter.search } : {}) });
+      const query = new URLSearchParams({ as: who, ...(filter.mine ? { mine: "1" } : {}), ...(filter.free ? { free: "1" } : {}), ...(filter.all ? { all: "1" } : {}), ...(filter.open ? { open: "1" } : {}), ...(filter.childrenOf ? { childrenOf: filter.childrenOf } : {}), ...(filter.relatedTo ? { relatedTo: filter.relatedTo } : {}), ...(filter.search ? { search: filter.search } : {}) });
       return ((await call("GET", `/api/item/rows?${query}`)) as { rows: Row[] }).rows;
     },
     async show(id) {
@@ -312,6 +315,9 @@ const OPTIONS = {
   all: { type: "boolean" },
   json: { type: "boolean" },
   search: { type: "string" },
+  open: { type: "boolean" },
+  "children-of": { type: "string" },
+  "related-to": { type: "string" },
   repo: { type: "string" },
   closed: { type: "string" },
   preview: { type: "boolean" },
@@ -383,7 +389,7 @@ export async function runItemCli(argv: string[], deps: CliDeps): Promise<number>
         break;
       case "list": {
         if (values.mine && values.free) throw new Refused("--mine and --free together list nothing.");
-        const rows = await doer.list({ ...(values.mine ? { mine: true } : {}), ...(values.free ? { free: true } : {}), ...(values.all ? { all: true } : {}), ...(values.search?.trim() ? { search: values.search.trim() } : {}) });
+        const rows = await doer.list({ ...(values.mine ? { mine: true } : {}), ...(values.free ? { free: true } : {}), ...(values.all ? { all: true } : {}), ...(values.open ? { open: true } : {}), ...(values["children-of"]?.trim() ? { childrenOf: values["children-of"].trim() } : {}), ...(values["related-to"]?.trim() ? { relatedTo: values["related-to"].trim() } : {}), ...(values.search?.trim() ? { search: values.search.trim() } : {}) });
         if (values.json) deps.out(JSON.stringify(rows, null, 2));
         else if (rows.length === 0) deps.out("No items.");
         else for (const row of rows) deps.out(rowText(row));

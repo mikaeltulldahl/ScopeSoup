@@ -27,6 +27,7 @@
     "settings:init": "node --disable-warning=ExperimentalWarning src/config/settingsInit.ts",
     "config:host": "node --disable-warning=ExperimentalWarning src/hostPart.ts",
     "config:setup": "node --disable-warning=ExperimentalWarning src/config/setupScript.ts",
+    "repo:new": "node --disable-warning=ExperimentalWarning src/config/newRepo.ts",
     "meta:accept": "node --disable-warning=ExperimentalWarning src/hosts/metaBranch/accept.ts",
     "web:build": "pnpm --dir web install --frozen-lockfile && pnpm --dir web build"
   },
