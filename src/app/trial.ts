@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { TRIAL_PEOPLE, trialProjects } from "./trialProjects.ts";
+import { TRIAL_ITEMS, trialProjects } from "./trialProjects.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const given = process.argv[2];
@@ -19,7 +19,7 @@ const folder = given ? resolve(process.env.INIT_CWD ?? process.cwd(), given) : m
 const home = join(folder, "home");
 mkdirSync(home, { recursive: true });
 
-const configs = await trialProjects(folder, ["tidepool", "harbour"], TRIAL_PEOPLE);
+const configs = await trialProjects(folder, ["tidepool", "harbour"], TRIAL_ITEMS);
 writeFileSync(join(home, "configs.json"), JSON.stringify({ configs }, null, 2) + "\n");
 
 const port = process.env.SCOPESOUP_APP_PORT || "4340";
