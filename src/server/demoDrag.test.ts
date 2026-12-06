@@ -250,8 +250,10 @@ test("an Item a person holds in To do has a place number and vote buttons, and i
     const cards = await todo();
     const held = cards.find((card) => card.key === pick.key)!;
     assert.ok(held.position !== undefined, "numbered");
-    assert.match(held.why ?? "", /held by ana on laptop-a/, "vote buttons, and its why says whose hold");
-    // Its place is in the band of the Items that cannot start yet; a vote that has a place there moves it one place.
+    assert.ok(held.why, "vote buttons");
+    assert.doesNotMatch(held.why, /ready to start/);
+    assert.equal(held.band, pick.band, "being held is not a band: To do has one order");
+    // A vote that has a place in its band moves it one place.
     const band = cards.filter((card) => card.band === held.band);
     const at = band.findIndex((card) => card.key === held.key);
     const direction = at > 0 ? "up" : at < band.length - 1 ? "down" : undefined;

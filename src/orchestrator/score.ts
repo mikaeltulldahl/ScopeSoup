@@ -55,11 +55,6 @@ export interface ScoreContext {
   all: WorkItem[];
   jobs: Jobs;
   bugLabels: string[];
-  /**
-   * The Items that cannot start yet, with the reason (`waitingReasons`): `planOrder` puts them after the ready ones, so a vote stays
-   * on its side and the words say a person's hold (#372). Absent: every Item counts as ready.
-   */
-  waits?: Map<string, string>;
 }
 
 /** A person marked it In progress on this board: the state doing, nobody's hold (an agent's claim shows as doing on GitHub and Jira), and not In progress on the host by itself. */
@@ -152,27 +147,25 @@ export type VoteMove = { ok: true; vote: number } | { ok: false; reason: string 
 
 /**
  * One press of Vote up or Vote down (decision 79): the vote that puts Item `index` of `order` (the Items in the places the
- * board shows them) exactly one place up or down, within its own group: ready to start or not (`ScoreContext.waits`), the Items
- * that had a triage or those that did not, and a blocker among blockers. The score merges halfway between the two Items on that side (a fixed margin beyond the
+ * board shows them) exactly one place up or down, within its own group: the Items that had a triage, or those that did
+ * not, and a blocker among blockers. The score merges halfway between the two Items on that side (a fixed margin beyond the
  * last one when there is only one), the vote is that score less the Item's other points, rounded to 2 decimals. Pure; nothing
  * about the neighbours is kept.
  */
-function moveVote(order: WorkItem[], scores: Map<string, Score>, index: number, direction: "up" | "down", waits?: Map<string, string>): VoteMove {
+function moveVote(order: WorkItem[], scores: Map<string, Score>, index: number, direction: "up" | "down"): VoteMove {
   const scoreOf = (at: number): Score => scores.get(refKey(order[at]!.ref))!;
-  const waiting = (at: number): boolean => waits?.has(refKey(order[at]!.ref)) ?? false;
   const self = scoreOf(index);
   const sign = direction === "up" ? 1 : -1;
   const near = order[index - sign];
   const far = order[index - 2 * sign];
-  const groupAt = (at: number): string => `${waiting(at)}/${scoreOf(at).triaged}/${scoreOf(at).inProgress}/${scoreOf(at).blocker}`;
+  const group = (score: Score): string => `${score.triaged}/${score.inProgress}/${score.blocker}`;
   const edge = direction === "up" ? "first" : "last";
   if (!near) return { ok: false, reason: `Already ${edge} of the backlog.` };
   const nearScore = scoreOf(index - sign);
-  if (waiting(index) !== waiting(index - sign)) return { ok: false, reason: `Already ${edge} among the Items ${waiting(index) ? "that cannot start yet" : "ready to start"}.` };
-  if (groupAt(index - sign) !== groupAt(index)) {
+  if (group(nearScore) !== group(self)) {
     return { ok: false, reason: self.triaged !== nearScore.triaged ? `Already ${edge} among the Items ${self.triaged ? "triaged" : "not triaged yet"}.` : self.inProgress !== nearScore.inProgress ? `Already ${edge} among the Items ${self.inProgress ? "marked In progress" : "not marked In progress"}.` : `Already ${edge} among the ${self.blocker ? "blockers" : "Items that are not blockers"}.` };
   }
-  const farScore = far && groupAt(index - 2 * sign) === groupAt(index) ? scoreOf(index - 2 * sign) : undefined;
+  const farScore = far && group(scoreOf(index - 2 * sign)) === group(self) ? scoreOf(index - 2 * sign) : undefined;
   const base = cents(self.points - self.parts.vote);
   const midpoint = farScore ? (nearScore.points + farScore.points) / 2 : nearScore.points + sign * WEIGHTS.voteMargin;
   const beyond = farScore ? (direction === "up" ? Math.max(nearScore.points, farScore.points) + WEIGHTS.voteGap : Math.min(nearScore.points, farScore.points) - WEIGHTS.voteGap) : midpoint;
@@ -195,7 +188,7 @@ function moveVote(order: WorkItem[], scores: Map<string, Score>, index: number, 
 export function voteForPlace(order: WorkItem[], key: string, direction: "up" | "down", context: ScoreContext): VoteMove {
   const index = order.findIndex((item) => refKey(item.ref) === key);
   if (index < 0) return { ok: false, reason: "Not in the backlog." };
-  return moveVote(order, scoreItems(order, context), index, direction, context.waits);
+  return moveVote(order, scoreItems(order, context), index, direction);
 }
 
 /** For every Item of `order`, why each button is off (absent when it works): what the board and the Item page show. */
@@ -203,8 +196,8 @@ export function voteLimits(order: WorkItem[], context: ScoreContext): Map<string
   const scores = scoreItems(order, context);
   const limits = new Map<string, { up?: string; down?: string }>();
   order.forEach((item, index) => {
-    const up = moveVote(order, scores, index, "up", context.waits);
-    const down = moveVote(order, scores, index, "down", context.waits);
+    const up = moveVote(order, scores, index, "up");
+    const down = moveVote(order, scores, index, "down");
     limits.set(refKey(item.ref), { ...(up.ok ? {} : { up: up.reason }), ...(down.ok ? {} : { down: down.reason }) });
   });
   return limits;
@@ -239,8 +232,6 @@ export function explainOrder(order: WorkItem[], context: ScoreContext): Map<stri
     const score = scores.get(refKey(item.ref))!;
     const size = jobScope(context.jobs[refKey(item.ref)], logOf(item)).size;
     const reasons: string[] = [];
-    // A person's hold first: Scope Soup does not start it while it lasts (#372).
-    if (item.holder && !item.holder.actor.bot) reasons.push(`held by ${item.holder.actor.name}`);
     if (score.parts.bug > 0) reasons.push(`${item.priority ? `${item.priority} ` : ""}bug`);
     else if (item.priority) reasons.push(item.priority);
     if (score.unblocks > 0) reasons.push(`unblocks ${score.unblocks}`);
@@ -255,9 +246,7 @@ export function explainOrder(order: WorkItem[], context: ScoreContext): Map<stri
       const other = scores.get(refKey(above.ref))!;
       const name = above.ref.id;
       let because: string;
-      const aboveWaits = context.waits?.has(refKey(above.ref)) ?? false;
-      if (aboveWaits !== (context.waits?.has(refKey(item.ref)) ?? false)) because = `${name} is ready to start`;
-      else if (other.triaged !== score.triaged) because = `${name} had its triage`;
+      if (other.triaged !== score.triaged) because = `${name} had its triage`;
       else if (other.inProgress !== score.inProgress) because = `${name} is marked In progress`;
       else if (other.blocker !== score.blocker) because = `${name} is a blocker`;
       else {

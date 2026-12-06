@@ -17,9 +17,9 @@ const works = [
   work(9),
 ];
 
-test("planOrder: ready items in pick order, then held ones in the same order; without triages, oldest first", () => {
-  const order = planOrder(works, [], {}, T0, ["bug"]).map((item) => item.ref.id);
-  assert.deepEqual(order, ["1", "2", "9", "3", "4", "5"]);
+test("planOrder: one order, whether an Item can start or not (#372); without triages, oldest first", () => {
+  const order = planOrder(works, {}, ["bug"]).map((item) => item.ref.id);
+  assert.deepEqual(order, ["1", "2", "3", "4", "5", "9"]);
 });
 
 test("compareItems: Items with a triage first (bugs ahead), then the rest by priority and age", () => {
@@ -39,14 +39,15 @@ test("readyItems holds an umbrella and an all-parts-done item; labels do not mat
   ]);
 });
 
-test("planOrder starts with exactly what the orchestrator would pick", () => {
+test("the orchestrator picks planOrder's ready Items in its order, passing over the ones that cannot start (#372)", () => {
   const readiness = readyItems(works, [], {}, T0);
   const picks = readiness.ready.sort(compareItems(["bug"], {}, works)).map((item) => item.ref.id);
-  const planned = planOrder(works, [], {}, T0, ["bug"]).map((item) => item.ref.id);
-  assert.deepEqual(planned.slice(0, picks.length), picks);
+  const planned = planOrder(works, {}, ["bug"]).map((item) => item.ref.id);
+  assert.deepEqual(planned.filter((id) => picks.includes(id)), picks);
+  assert.deepEqual(picks, ["1", "2", "9"]);
 });
 
-test("readyItems holds a Backlog Item (decision 121) and planOrder keeps it in order among the held", () => {
+test("readyItems holds a Backlog Item (decision 121) and planOrder keeps it in the one order", () => {
   const items = [work(1, { backlog: true, priority: "minor" }), work(2), work(3, { backlog: true, priority: "critical" })];
   const { ready, held } = readyItems(items, [], {}, T0);
   assert.deepEqual(ready.map((item) => item.ref.id), ["2"]);
@@ -54,32 +55,31 @@ test("readyItems holds a Backlog Item (decision 121) and planOrder keeps it in o
     ["1", "is in Backlog: it waits for a person to move it to To do"],
     ["3", "is in Backlog: it waits for a person to move it to To do"],
   ]);
-  assert.deepEqual(planOrder(items, [], {}, T0, ["bug"]).map((item) => item.ref.id), ["2", "3", "1"]);
+  assert.deepEqual(planOrder(items, {}, ["bug"]).map((item) => item.ref.id), ["3", "2", "1"]);
 });
 
 test("the To do column follows the planned order and numbers its cards", () => {
   const snap = snapshot({ works });
-  const keys = planOrder(snap.works, snap.changes, {}, T0, ["bug"]).map((item) => refKey(item.ref));
+  const keys = planOrder(snap.works, {}, ["bug"]).map((item) => refKey(item.ref));
   const board = buildBoard(snap, now, keys);
   const backlog = board.lanes.find((lane) => lane.lane === "todo")!;
   // 3 and 5 are blocked by 9, so they are in the Blocked lane, not in the numbered To do.
   const blocked = board.lanes.find((lane) => lane.lane === "blocked")!;
   assert.deepEqual(blocked.cards.map((card) => card.label).sort(), ["#3", "#5"]);
   assert.deepEqual(backlog.cards.map((card) => card.key), keys.filter((key) => !blocked.cards.some((card) => card.key === key)));
-  assert.deepEqual(backlog.cards.map((card) => card.label), ["#1", "#2", "#9", "#4"]);
+  assert.deepEqual(backlog.cards.map((card) => card.label), ["#1", "#2", "#4", "#9"], "#4 waits for a decision and keeps its place");
   assert.deepEqual(backlog.cards.map((card) => card.position), [1, 2, 3, 4]);
   const other = board.lanes.find((lane) => lane.lane === "in-progress")!;
   assert.ok(other.cards.every((card) => card.position === undefined));
 });
 
-test("orderBands never falls along the planned order, and a held Item sits in a later band than every ready one", () => {
-  // 8 marked In progress by a person (#379): ready, and first among the Items with its triage standing.
-  const items = [...works, work(6, { openChildren: 1, children: 1 }), work(7, { backlog: true }), work(8, { state: "doing" })];
-  const bands = orderBands(items, [], {}, T0, ["bug"]);
-  const along = planOrder(items, [], {}, T0, ["bug"]).map((item) => bands.get(refKey(item.ref))!);
+test("orderBands never falls along the planned order, and whether an Item can start is not a band (#372)", () => {
+  // 8 marked In progress by a person (#379): first among the Items with its triage standing.
+  const held = work(10, { holder: { actor: { id: "bo@a", name: "Bo Ek on a" } } });
+  const items = [...works, work(6, { openChildren: 1, children: 1 }), work(7, { backlog: true }), work(8, { state: "doing" }), held];
+  const bands = orderBands(items, {}, ["bug"]);
+  const along = planOrder(items, {}, ["bug"]).map((item) => bands.get(refKey(item.ref))!);
   assert.deepEqual(along, [...along].sort((a, b) => a - b));
-  const { ready, held } = readyItems(items, [], {}, T0);
-  const lastReady = Math.max(...ready.map((item) => bands.get(refKey(item.ref))!));
-  for (const { item } of held) assert.ok(bands.get(refKey(item.ref))! > lastReady, `held ${item.ref.id}`);
+  for (const other of [held, work(4), work(6), work(7)]) assert.equal(bands.get(refKey(other.ref)), bands.get(refKey(work(1).ref)), `${other.ref.id} shares 1's band`);
   assert.ok(bands.get(refKey(work(8).ref))! < bands.get(refKey(work(1).ref))!, "In progress goes ahead of a plain ready Item");
 });
