@@ -14,7 +14,7 @@ export type StateKey = (typeof STATE_KEYS)[number];
 export type Step =
   | { kind: "release" }
   | { kind: "claim" }
-  | { kind: "state"; state: "todo" | "done" | "abandoned" }
+  | { kind: "state"; state: "todo" | "doing" | "done" | "abandoned" }
   | { kind: "lane"; lane: "backlog" | "todo" }
   | { kind: "move"; to: "triage" | "todo" | "in-review" | "merge-queue" | "implement" }
   | { kind: "block" };
@@ -29,7 +29,7 @@ export interface StateOption {
 
 /** What the menu reads of the Item page. */
 export type MenuPage = Pick<ItemPage, "lane" | "hold" | "moves" | "canEdit" | "remote"> & {
-  item: Pick<ItemPage["item"], "state" | "holder" | "label">;
+  item: Pick<ItemPage["item"], "state" | "holder" | "label"> & Partial<Pick<ItemPage["item"], "ref">>;
   sessions: { live: Pick<ItemPage["sessions"]["live"][number], "role" | "chat">[] };
 };
 
@@ -62,6 +62,8 @@ export function stateOptions(page: MenuPage, theme: ThemeWords): StateOption[] {
   const moves = page.moves;
   const hold = page.hold;
   const other = otherPerson(page);
+  // An agent's claim shows as doing on GitHub and Jira; a person's "started" mark (In progress) is the state alone.
+  const botHeld = page.item.holder?.actor.bot === true;
   // A person's hold goes first when the pick moves the Item on (anyone may release anyone's hold).
   const releasing: Step[] = other && hold?.release && hold.release.why === undefined ? [{ kind: "release" }] : [];
   const move = (to: "triage" | "in-review" | "merge-queue"): Pick<StateOption, "why" | "steps"> => {
@@ -69,7 +71,7 @@ export function stateOptions(page: MenuPage, theme: ThemeWords): StateOption[] {
     if (!moves || !said) return { why: NO_AGENTS, steps: [] };
     return said.why ? { why: said.why, steps: [] } : { steps: [{ kind: "move", to }] };
   };
-  const edit = (state: "todo" | "done" | "abandoned", before: Step[] = []): Pick<StateOption, "why" | "steps"> => (page.canEdit ? { steps: [...before, { kind: "state", state }] } : { why: NO_EDIT, steps: [] });
+  const edit = (state: "todo" | "doing" | "done" | "abandoned", before: Step[] = []): Pick<StateOption, "why" | "steps"> => (page.canEdit ? { steps: [...before, { kind: "state", state }] } : { why: NO_EDIT, steps: [] });
 
   const lane = (to: "backlog" | "todo"): Step => ({ kind: "lane", lane: to });
   // To do: out of Backlog (a person's choice, decision 120), or back from work under way (dropped, so it starts again at triage).
@@ -80,7 +82,7 @@ export function stateOptions(page: MenuPage, theme: ThemeWords): StateOption[] {
     if (drop?.why) return { why: drop.why, steps: [] };
     const steps: Step[] = [...releasing, ...(drop ? [{ kind: "move" as const, to: "todo" as const }] : [])];
     if (other && releasing.length === 0) return { why: hold?.release?.why ?? NO_EDIT, steps: [] };
-    if (page.item.state === "doing" && !page.item.holder) return edit("todo", steps);
+    if (page.item.state === "doing" && !botHeld) return edit("todo", steps);
     if (steps.length > 0) return { steps };
     if (page.lane === "blocked") return { why: "remove its blockers in Edit", steps: [] };
     return { why: "in To do already", steps: [] };
@@ -95,19 +97,20 @@ export function stateOptions(page: MenuPage, theme: ThemeWords): StateOption[] {
     if (drop?.why) return { why: drop.why, steps: [] };
     if (other && releasing.length === 0) return { why: hold?.release?.why ?? NO_EDIT, steps: [] };
     const before: Step[] = [...releasing, ...(drop ? [{ kind: "move" as const, to: "todo" as const }] : [])];
-    if (page.item.state === "doing" && !page.item.holder) {
+    if (page.item.state === "doing" && !botHeld) {
       const steps: Step[] = [...before, { kind: "state", state: "todo" }, lane("backlog")];
       return steps.length > 3 ? { why: "pick To do first", steps: [] } : { steps };
     }
     return { steps: [...before, lane("backlog")] };
   })();
 
+  // In progress (decision 169): "started", the Item's state and no claim: agents take it before anything in To do, unless someone holds it.
+  // A hold is separate from the column, so a hold stays as it is. GitHub keeps no such state without an assignee.
   const inProgress = ((): Pick<StateOption, "why" | "steps"> => {
-    if (hold?.handBack) return { why: "yours already", steps: [] };
-    // Taking over from another person: release, then claim (people are equals). An agent's hold is refused by the claim rules.
-    if (other && releasing.length > 0) return { steps: [...releasing, { kind: "claim" }] };
-    if (!hold?.claim) return { why: closed ? "reopen it first" : NO_EDIT, steps: [] };
-    return hold.claim.why ? { why: hold.claim.why, steps: [] } : { steps: [{ kind: "claim" }] };
+    if (closed) return { why: "reopen it first", steps: [] };
+    if (currentState(page) === "in-progress") return { why: "in progress already", steps: [] };
+    if (page.item.ref?.host === "github") return { why: "GitHub has no In progress without an assignee: use Claim", steps: [] };
+    return edit("doing");
   })();
 
   const options: Record<StateKey, Pick<StateOption, "why" | "steps">> = {
@@ -138,7 +141,7 @@ export function effectNote(key: StateKey, page: MenuPage, theme: ThemeWords): st
   const notes: string[] = [];
   const other = otherPerson(page);
   const steps = stateOptions(page, theme).find((option) => option.key === key)?.steps ?? [];
-  if (other && steps.some((step) => step.kind === "release")) notes.push(key === "in-progress" ? `takes over from ${other}` : `releases ${other}'s hold`);
+  if (other && steps.some((step) => step.kind === "release")) notes.push(`releases ${other}'s hold`);
   const session = liveStep(page);
   const elsewhere = session ? undefined : page.remote?.machine;
   // On another machine the role is told by the column: the reviewer in In review, the triage in Triage, else the implementor.
@@ -168,7 +171,7 @@ export function requestNote(page: MenuPage, theme: ThemeWords, now: number): str
 
 /**
  * Implement anyway (decision 105): a button by triage's not-ready verdict, not a state of the menu (In progress is a person's
- * claim). Undefined when the server offers it not (no verdict of triage to overrule); `why` when it cannot be pressed now. The
+ * mark that it is started). Undefined when the server offers it not (no verdict of triage to overrule); `why` when it cannot be pressed now. The
  * pick waits with the Undo toast like the menu's, shown as In progress meanwhile.
  */
 export function implementAnyway(page: Pick<MenuPage, "moves">): (Pick<StateOption, "why" | "steps"> & { key: StateKey }) | undefined {

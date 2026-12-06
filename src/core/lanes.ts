@@ -115,7 +115,13 @@ function batchFor(change: Change, index: Index): { batch: Batch; member: BatchMe
 function roleLane(role: string, item: WorkItem): Lane {
   if (WORKING_ROLES.has(role)) return "in-progress";
   if (role === "review") return "in-review";
-  return item.backlog ? "backlog" : "todo";
+  return waitLane(item);
+}
+
+/** Where an Item waits before any change: Backlog, In progress when a person marked it (state doing, held by no agent, #379), else To do. */
+function waitLane(item: WorkItem): Lane {
+  if (item.backlog) return "backlog";
+  return item.state === "doing" && !item.holder?.actor.bot ? "in-progress" : "todo";
 }
 
 /**
@@ -129,7 +135,7 @@ function jobLane(job: JobStage, situation: Situation, index: Index): Lane | null
     if (job.stage === "implement") return "in-progress";
     if (job.stage === "review") return "in-review";
     if (job.stage === "queue") return null;
-    return item.backlog ? "backlog" : "todo";
+    return waitLane(item);
   };
   const held = item.holder !== undefined && !item.holder.actor.bot;
   if (held) return atStage();

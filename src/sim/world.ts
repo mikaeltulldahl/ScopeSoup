@@ -50,6 +50,8 @@ export type Action =
   /** A person decides the rewrite of the Item's description another Item's triage proposed (decision 110). */
   | { kind: "proposed"; item: string; v: number }
   | { kind: "lane"; item: string; to: "todo" | "backlog" }
+  /** A person drags the Item to In progress, or picks it in the State menu: the state `doing`, no claim (#379). Pasted runs only. */
+  | { kind: "mark-started"; item: string }
   | { kind: "start-over"; item: string }
   | { kind: "new-item"; v: number }
   | { kind: "switch"; to: "pause" | "resume" | "stop" }
@@ -508,6 +510,11 @@ export class SimWorld {
         const got = await this.request("POST", "/api/item/edit", { ref: this.key(action.item), lane: action.to }, action.item);
         if (got.status === 200) this.count(`lane-${action.to}`);
         if (got.status === 200 && action.to === "backlog" && (kept === "holding" || kept === "wrapping")) this.count("drop-in-hold");
+        return;
+      }
+      case "mark-started": {
+        const got = await this.request("POST", "/api/item/edit", { ref: this.key(action.item), state: "doing" }, action.item);
+        if (got.status === 200) this.count("mark-started");
         return;
       }
       case "start-over": {
