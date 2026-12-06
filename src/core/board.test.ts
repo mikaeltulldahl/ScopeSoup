@@ -281,9 +281,9 @@ test("a person's turn on the board: theirs is yours, another person's names them
   assert.deepEqual([one.actor, one.person, one.tone], ["person", { name: "alice", mine: true }, "yours"]);
   assert.deepEqual([two.actor, two.person, two.tone], ["person", { name: "bob", mine: false }, "waiting"]);
   assert.deepEqual(board.yourTurn.map((card) => card.label), ["#1"]);
-  // Scope Soup never starts an item a person holds, so To do gives it no number.
+  // An item a person holds is numbered like any card in To do (#372): Scope Soup does not start it, but it has its place.
   const planned = buildBoard(snapshot({ works: [work(1, { holder: { actor: { id: "alice@a", name: "alice on a" } } }), work(2)] }), now, ["demo:work:2", "demo:work:1"]);
-  assert.deepEqual(planned.lanes.find((lane) => lane.lane === "todo")!.cards.map((card) => [card.label, card.position]), [["#2", 1], ["#1", undefined]]);
+  assert.deepEqual(planned.lanes.find((lane) => lane.lane === "todo")!.cards.map((card) => [card.label, card.position]), [["#2", 1], ["#1", 2]]);
 });
 
 test("the item page names whose turn it is", () => {

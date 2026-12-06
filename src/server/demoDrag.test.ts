@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { createConfigLoader } from "../config/loader.ts";
 import { metaSettings } from "../config/metaSettings.ts";
 import type { BoardView, CardView, LaneView } from "../core/views.ts";
+import type { WorkItem } from "../model/types.ts";
 import { shownVoteOff, votePick, withShown } from "../../web/src/drag.ts";
 import type { Shown } from "../../web/src/drag.ts";
 import { cancelPending, duePending, queueAfterWaiting, UNDO_MS } from "../../web/src/stateMenu.ts";
@@ -75,6 +76,7 @@ async function demoServer() {
     assert.equal(response.status, 200, await response.text());
   };
   return {
+    store,
     lanes: async (): Promise<LaneView[]> => ((await (await fetch(`${base}/api/board`, { headers })).json()) as BoardView).lanes,
     todo: async (): Promise<CardView[]> => ((await (await fetch(`${base}/api/board`, { headers })).json()) as BoardView).lanes.find((lane) => lane.lane === "todo")!.cards,
     place: (key: string, before: string | null) => post("/api/item/place", { ref: key, before, lane: "todo" }),
@@ -233,6 +235,33 @@ test("the board's vote buttons follow the order as drawn while a vote or a drop 
     const dropped = withShown(drawn, [{ key: above.key, lane: "todo", before: cards[at + 1]?.key ?? null, ...(above.band !== undefined ? { band: above.band } : {}) }]);
     assert.equal(shownVoteOff([todoOf(dropped)], key("52"), card52.voteOff)?.down, undefined);
     assert.ok(shownVoteOff([todoOf(dropped)], above.key, undefined)?.down);
+  } finally {
+    await stop();
+  }
+});
+
+test("an Item a person holds in To do has a place number and vote buttons, and its vote moves it (#372)", async () => {
+  const { store, todo, vote, stop } = await demoServer();
+  try {
+    const before = await todo();
+    const pick = before.find((card) => card.position !== undefined && card.why && !card.heldBy)!;
+    const item = store.get<WorkItem>({ host: "demo", kind: "work", id: pick.key.split(":").at(-1)! })!;
+    store.put({ ...item, holder: { actor: { id: "ana@laptop-a", name: "ana on laptop-a" }, until: new Date(Date.now() + 3600_000).toISOString() } }, "demo", new Date().toISOString());
+    const cards = await todo();
+    const held = cards.find((card) => card.key === pick.key)!;
+    assert.ok(held.position !== undefined, "numbered");
+    assert.match(held.why ?? "", /held by ana on laptop-a/, "vote buttons, and its why says whose hold");
+    // Its place is in the band of the Items that cannot start yet; a vote that has a place there moves it one place.
+    const band = cards.filter((card) => card.band === held.band);
+    const at = band.findIndex((card) => card.key === held.key);
+    const direction = at > 0 ? "up" : at < band.length - 1 ? "down" : undefined;
+    assert.equal(held.voteOff?.up !== undefined, at === 0);
+    assert.equal(held.voteOff?.down !== undefined, at === band.length - 1);
+    if (direction) {
+      await vote(held.key, direction);
+      const after = (await todo()).filter((card) => card.band === held.band).map((card) => card.key);
+      assert.equal(after.indexOf(held.key), at + (direction === "up" ? -1 : 1));
+    }
   } finally {
     await stop();
   }

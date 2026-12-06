@@ -212,6 +212,23 @@ test("vote: kept in the item.md header (meta branch) and in the store (GitHub it
   assert.equal(store.getValue("scopesoup.votes"), "{}");
 });
 
+test("a held Item votes like any card, among the Items that cannot start yet; its why says whose hold it is (#372)", () => {
+  // planOrder's order: 1 and 2 ready, then 3 held by ana and 4 blocked, each part by score.
+  const items = [work(1), work(2), work(3, { holder: { actor: { id: "ana@a", name: "ana on a" } } }), work(4)];
+  const waits = new Map([[refKey(work(3).ref), "held by ana on a"], [refKey(work(4).ref), "blocked by 9"]]);
+  const context = { all: items, jobs: {}, bugLabels: ["bug"], waits };
+  const limits = voteLimits(items, context);
+  assert.deepEqual(limits.get(refKey(work(2).ref)), { down: "Already last among the Items ready to start." });
+  assert.deepEqual(limits.get(refKey(work(3).ref)), { up: "Already first among the Items that cannot start yet." });
+  assert.deepEqual(limits.get(refKey(work(4).ref)), { down: "Already last of the backlog." });
+  const down = voteForPlace(items, refKey(work(3).ref), "down", context);
+  assert.ok(down.ok);
+  assert.deepEqual(order(items.map((item) => (item.ref.id === "3" ? { ...item, vote: down.vote } : item)), {}).slice(2), ["4", "3"]);
+  const why = explainOrder(items, context);
+  assert.equal(why.get(refKey(work(3).ref)), "3rd: held by ana on a; behind 2 because 2 is ready to start");
+  assert.doesNotMatch(why.get(refKey(work(4).ref))!, /blocked|held/, "only a person's hold is said");
+});
+
 test("why: ids with a prefix are ordered by their number and named without a #", () => {
   const a3 = work("A-3", { updatedAt: "2026-01-05T00:00:00Z" });
   const a5 = work("A-5", { updatedAt: "2026-01-01T00:00:00Z" });
