@@ -2,8 +2,11 @@
 
 import { useState } from "preact/hooks";
 import type { CardView, SessionView } from "./api.ts";
-import { fetchItem, postVote, useNow, usePerson } from "./api.ts";
+import { fetchItem, useNow, usePerson } from "./api.ts";
+import { liftCard, VOTE_GLIDE_MS } from "./flip.ts";
 import { queueChange, useAsked } from "./Pending.tsx";
+import { boardLanes } from "./boardMoves.ts";
+import { votePick } from "./drag.ts";
 import { triageNow, triageNowText } from "./stateMenu.ts";
 import { cardText, sessionShown } from "./cardText.ts";
 import { ago, dateOf, laneLabel } from "./format.ts";
@@ -44,26 +47,34 @@ export function SessionChip({ session }: { session: SessionView }) {
  * Vote up and Vote down: each moves the Item one place. At the edge of its group a button is off, with the reason as its title
  * (and, on the Item page, in words beside it). `small`: the card's ▲ ▼ at its side.
  */
-export function VoteButtons({ itemKey, off, small = false }: { itemKey: string; off?: { up?: string; down?: string }; small?: boolean }) {
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState("");
+export function VoteButtons({ itemKey, off, small = false, board = false }: { itemKey: string; off?: { up?: string; down?: string }; small?: boolean; board?: boolean }) {
+  // A vote waits its Undo wait like a drop (#372): on the board it is the place one up or down as the board shows it, drawn at
+  // once (`off` is read from that order too, so a button with no place there is off); on the Item page, the vote. A pick that
+  // waits already is sent first (`queueChange`).
   const step = (direction: "up" | "down") => (event: Event) => {
     event.preventDefault();
     event.stopPropagation();
-    setBusy(true);
-    setProblem("");
-    postVote(itemKey, direction).catch((error: unknown) => setProblem(error instanceof Error ? error.message : String(error))).finally(() => setBusy(false));
+    if (board) {
+      const lanes = boardLanes();
+      const pick = lanes ? votePick(lanes, itemKey, direction) : undefined;
+      if (!pick) return;
+      liftCard(itemKey, VOTE_GLIDE_MS);
+      queueChange({ itemKey, seen: "", steps: [], text: pick.text, shown: pick.shown, place: true });
+      return;
+    }
+    liftCard(itemKey, VOTE_GLIDE_MS);
+    const label = itemKey.split(":").at(-1) ?? itemKey;
+    queueChange({ itemKey, seen: "", steps: [], text: `${label} voted ${direction}`, vote: direction });
   };
   return (
     <span class={small ? "vote vote-small" : "vote"}>
-      <button type="button" class="vote-button" disabled={busy || !!off?.up} title={off?.up ?? "Vote up"} aria-label="Vote up" onClick={step("up")}>
+      <button type="button" class="vote-button" disabled={!!off?.up} title={off?.up ?? "Vote up"} aria-label="Vote up" onClick={step("up")}>
         {small ? "▲" : "Vote up"}
       </button>
-      <button type="button" class="vote-button" disabled={busy || !!off?.down} title={off?.down ?? "Vote down"} aria-label="Vote down" onClick={step("down")}>
+      <button type="button" class="vote-button" disabled={!!off?.down} title={off?.down ?? "Vote down"} aria-label="Vote down" onClick={step("down")}>
         {small ? "▼" : "Vote down"}
       </button>
       {!small && (off?.up || off?.down) && <span class="vote-off">{[off.up, off.down].filter(Boolean).join(" ")}</span>}
-      {problem && <span class={small ? "vote-problem" : "reason"} role="alert" title={problem}>{small ? "!" : problem}</span>}
     </span>
   );
 }
@@ -122,7 +133,7 @@ export function Card({ card, showLane = false }: { card: CardView; showLane?: bo
       <div class="card-head">
         <span class="ref num">{card.label}</span>
         <span class="card-title">{card.title}</span>
-        {card.why && !showLane && <VoteButtons itemKey={card.key} off={card.voteOff} small />}
+        {card.why && !showLane && <VoteButtons itemKey={card.key} off={card.voteOff} small board />}
         {card.lane === "backlog" && !card.session && !showLane && card.actor === "nobody" && <TriageButton itemKey={card.key} label={card.label} />}
       </div>
       {text.kind === "text" && <p class={card.tone === "done" ? "reason epitaph" : "reason"}>{text.text}</p>}

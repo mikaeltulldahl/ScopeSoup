@@ -220,6 +220,15 @@ export const UNDO_MS = 5000;
 /** Adds a pick that is sent `UNDO_MS` from `now`. */
 export const addPending = <T extends Pending>(list: readonly T[], entry: Omit<T, "at">, now: number): T[] => [...list, { ...entry, at: now + UNDO_MS } as T];
 
+/**
+ * A new action on the board (one pick, or the picks moved together as one group): whatever still waits is sent first (`send`), as
+ * the board shows it done already, and the new ones wait their `UNDO_MS` with their own Undo (#372). Sending the waiting ones
+ * later would have the server act on the order before them: a vote or a drop placed against cards that had not moved there yet.
+ */
+export function queueAfterWaiting<T extends Pending>(list: readonly T[], entries: readonly Omit<T, "at">[], now: number): { send: T[]; pending: T[] } {
+  return { send: [...list], pending: entries.reduce<T[]>((all, entry) => addPending(all, entry, now), []) };
+}
+
 /** Undo: the pick goes, nothing is sent. */
 export const cancelPending = <T extends Pending>(list: readonly T[], id: number): T[] => list.filter((entry) => entry.id !== id);
 

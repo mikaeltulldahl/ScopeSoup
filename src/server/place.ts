@@ -2,15 +2,17 @@
 // step instead of pressing Vote up or Vote down place by place. The order is the score order (decision 79, `scoreItems`): the vote
 // is a score offset, so the Item's score is set between the two Items it lands between, as one press does for its neighbours. It
 // stays within its group (the Items that had a triage, or not; a blocker among blockers): a drop past the edge of the group lands
-// at that edge, and the answer says so. Pure; nothing about the neighbours is kept.
+// at that edge, and the answer says so. When no vote of its own fits (neighbours with one score), the Items just above it go up a
+// little too (`nudges`). Pure.
 
 import type { WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { cleanVote } from "../model/vote.ts";
-import { older, scoreItems, WEIGHTS } from "../orchestrator/score.ts";
+import { cents, older, scoreItems, WEIGHTS } from "../orchestrator/score.ts";
 import type { Score, ScoreContext } from "../orchestrator/score.ts";
 
-export type PlaceMove = { ok: true; vote: number; note?: string } | { ok: false; reason: string };
+/** `nudges`: the new votes of Items just above the place, when no vote of the Item alone fits between its neighbours (#372). */
+export type PlaceMove = { ok: true; vote: number; note?: string; nudges?: { key: string; vote: number }[] } | { ok: false; reason: string };
 
 /** The group's rank: triaged before not, marked In progress before the rest, a blocker before the rest (as `compareItems`). */
 const rank = (score: Score): number => (score.triaged ? 0 : 4) + (score.inProgress ? 0 : 2) + (score.blocker ? 0 : 1);
@@ -40,7 +42,7 @@ export function voteToPlace(order: WorkItem[], item: WorkItem, before: string | 
   const same = (each: WorkItem | undefined): WorkItem | undefined => (each && rank(scoreOf(each)) === rank(self) ? each : undefined);
   const above = same(rest[at - 1]);
   const below = same(rest[at]);
-  const base = self.points - self.parts.vote;
+  const base = cents(self.points - self.parts.vote);
   // Ahead of `other` with `points`: the higher score, then the older Item (as `compareItems`).
   const ahead = (points: number, other: WorkItem): boolean => points - scoreOf(other).points > 0 || (points === scoreOf(other).points && older(item, other) < 0);
   const fits = (points: number): boolean => (!above || !ahead(points, above)) && (!below || ahead(points, below));
@@ -53,6 +55,38 @@ export function voteToPlace(order: WorkItem[], item: WorkItem, before: string | 
   else if (below) candidates = [scoreOf(below).points + WEIGHTS.voteMargin];
   else return withNote(self.vote);
   const votes = candidates.map((points) => cleanVote(points - base));
-  const vote = votes.find((each) => fits(base + each)) ?? votes[0]!;
-  return withNote(vote);
+  const vote = votes.find((each) => fits(cents(base + each)));
+  if (vote !== undefined || !below) return withNote(vote ?? votes[0]!);
+  // No vote of its own fits: its neighbours have one score (or 0.01 apart, the vote's step), and age puts it on the wrong side. It
+  // goes just ahead of the one below and the Items above that it would pass go up a cent at a time, in a run; or just behind the
+  // one above and those below go down: whichever moves fewer. The drawn place holds and the others keep their order. The nudges
+  // come farthest first, so each write on its own keeps the order too.
+  const beats = (x: WorkItem, xPoints: number, y: WorkItem, yPoints: number): boolean => xPoints > yPoints || (xPoints === yPoints && older(x, y) < 0);
+  const others = (score: Score): number => cents(score.points - score.parts.vote);
+  /** The smallest change of `each`'s vote (up, or down with `sign` -1) that puts it ahead of (behind) `y` at `yPoints`. */
+  const voteBy = (each: WorkItem, score: Score, y: WorkItem, yPoints: number, sign: 1 | -1): number => {
+    let next = cleanVote(yPoints - others(score));
+    const done = (vote: number) => (sign > 0 ? beats(each, cents(others(score) + vote), y, yPoints) : beats(y, yPoints, each, cents(others(score) + vote)));
+    while (!done(next)) next = cleanVote(next + sign * 0.01);
+    return next;
+  };
+  const chain = (sign: 1 | -1): { own: number; nudges: { key: string; vote: number }[] } => {
+    const next = sign > 0 ? below : above!;
+    const own = voteBy(item, self, next, scoreOf(next).points, sign);
+    const nudges: { key: string; vote: number }[] = [];
+    let last = { item, points: cents(base + own) };
+    for (let index = sign > 0 ? at - 1 : at; index >= 0 && index < rest.length && same(rest[index]); index -= sign) {
+      const each = rest[index]!;
+      const score = scoreOf(each);
+      if (sign > 0 ? beats(each, score.points, last.item, last.points) : beats(last.item, last.points, each, score.points)) break;
+      const vote = voteBy(each, score, last.item, last.points, sign);
+      nudges.unshift({ key: refKey(each.ref), vote });
+      last = { item: each, points: cents(others(score) + vote) };
+    }
+    return { own, nudges };
+  };
+  const up = chain(1);
+  const down = above ? chain(-1) : undefined;
+  const { own, nudges } = down && down.nudges.length < up.nudges.length ? down : up;
+  return { ok: true, vote: own, ...(note ? { note } : {}), ...(nudges.length ? { nudges } : {}) };
 }

@@ -212,6 +212,20 @@ test("vote: kept in the item.md header (meta branch) and in the store (GitHub it
   assert.equal(store.getValue("scopesoup.votes"), "{}");
 });
 
+test("To do has one order: a held Item votes past ready ones, with no edge between them (#372)", () => {
+  const items = [work(1), work(2), work(3, { holder: { actor: { id: "bo@a", name: "Bo Ek" } } }), work(4, { needsDecision: true })];
+  const context = { all: items, jobs: {}, bugLabels: ["bug"] };
+  const limits = voteLimits(items, context);
+  assert.deepEqual(limits.get(refKey(work(2).ref)), {}, "no edge between ready and held");
+  assert.deepEqual(limits.get(refKey(work(3).ref)), {});
+  const up = voteForPlace(items, refKey(work(3).ref), "up", context);
+  assert.ok(up.ok);
+  assert.deepEqual(order(items.map((item) => (item.ref.id === "3" ? { ...item, vote: up.vote } : item)), {}), ["1", "3", "2", "4"]);
+  const why = explainOrder(items, context);
+  assert.equal(why.get(refKey(work(3).ref)), "3rd: behind 2 because 2 is older", "no \"because 2 is ready to start\"");
+  assert.equal(why.get(refKey(work(4).ref)), "4th: behind 3 because 3 is older");
+});
+
 test("why: ids with a prefix are ordered by their number and named without a #", () => {
   const a3 = work("A-3", { updatedAt: "2026-01-05T00:00:00Z" });
   const a5 = work("A-5", { updatedAt: "2026-01-01T00:00:00Z" });

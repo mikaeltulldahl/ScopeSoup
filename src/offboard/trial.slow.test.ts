@@ -141,7 +141,7 @@ test("stand-in: onboard, run one Item, offboard every group; nothing of Scope So
   writeFileSync(join(dataDir, "scopesoup.v1.sqlite"), "synthetic\n");
   const github = fakeGitHub(["bug", "scopesoup:claimed", "scopesoup:needs-decision", "priority:major", "priority:minor"], [{ number: 7, title: "Batch 2", head: batch }]);
 
-  const options = { git: realGit, github: () => github, dataDir, running: async () => false, out: join(dir, "export") };
+  const options = { git: realGit, github: () => github, dataDir, running: async () => false, out: join(dir, "export"), shortcutFolders: [] };
   // The plan only: everything is on it, and nothing is changed.
   const shown = await offboard(configFile, { ...options, remove: new Set(), includeKept: new Set() });
   const text = shown.lines.join("\n");

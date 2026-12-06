@@ -25,7 +25,7 @@ import type { ShareState } from "../core/snapshot.ts";
 import type { SharingReport } from "../hosts/metaBranch/writer.ts";
 import { toStatusView } from "../core/status.ts";
 import { PRIORITIES, isPriority } from "../model/priority.ts";
-import type { CommitView, DiffView, HistoryView, ItemBranchState, ItemPage } from "../core/views.ts";
+import type { CommitView, DiffView, DropView, HistoryView, ItemBranchState, ItemPage } from "../core/views.ts";
 import type { Assumption, CreatedPart, LabelChange, LogWriter, OpenQuestion, OriginalFate, Priority, ProposedPart, Ref, Parked, ParkedQuestion, Restructuring, Session, UsageWindowKind, WorkItem, WorkState } from "../model/types.ts";
 import { isLive } from "../core/lanes.ts";
 import { asParts, asRestructuring, ORIGINAL_FATES, refKey, restructuringProblem, restructuringWords } from "../model/types.ts";
@@ -35,7 +35,7 @@ import { keptAs, LINK_WORDS, parentLoops, refOf, waitsThrough } from "../core/li
 import { dropLink, keepLink, readLinks } from "../store/links.ts";
 import { applyChange, asLabelChange, changeText, isEmptyChange } from "../model/labels.ts";
 import type { OpenDiffResult } from "../orchestrator/diffTool.ts";
-import { planOrder } from "../orchestrator/candidates.ts";
+import { orderBands, planOrder } from "../orchestrator/candidates.ts";
 import { SCOPESOUP } from "../orchestrator/hostActions.ts";
 import { explainOrder, voteForPlace, voteLimits } from "../orchestrator/score.ts";
 import { setVote, voteInStore } from "../store/votes.ts";
@@ -404,6 +404,12 @@ const HANDLED_KEY = "pickRequests.taken";
 const UNANSWERED_KEY = "pickRequests.unanswered";
 
 const STATES: WorkState[] = ["todo", "doing", "waiting", "done", "abandoned"];
+
+/**
+ * A card's band as its lane is drawn (#372): To do draws the Items below its divider (not triaged yet) after all the others, then
+ * each part in planned order, so their bands come after every band above it (`orderBands` has fewer than 32).
+ */
+const drawnBand = (lane: string, planned: number, belowDivider: boolean): number => (lane === "todo" && belowDivider ? 32 : 0) + planned;
 /** A GitHub Item: `waiting` is not mapped there. */
 const HOST_STATES: WorkState[] = STATES.filter((state) => state !== "waiting");
 
@@ -475,10 +481,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (plan.plannedSessions !== undefined) snapshot.plannedSessions = plan.plannedSessions;
     if (plan.level !== undefined) snapshot.level = plan.level;
     const jobs = loadJobs(store);
-    const order = planOrder(snapshot.works, snapshot.changes, jobs, at.toISOString(), plan.bugLabels);
+    const order = planOrder(snapshot.works, jobs, plan.bugLabels);
     // From level 1 To do has a divider above the Items not triaged yet.
     const divided = options.configFile !== undefined && (plan.level ?? 0) >= 1;
-    const board = buildBoard(snapshot, at, order.map((item) => refKey(item.ref)), self(), divided ? withoutTriageKeys(snapshot.works, jobs) : undefined);
+    const notTriaged = divided ? withoutTriageKeys(snapshot.works, jobs) : undefined;
+    const board = buildBoard(snapshot, at, order.map((item) => refKey(item.ref)), self(), notTriaged);
     // The limited resources, who holds their units and what waits for one.
     const resources = plan.resources && plan.resources.length > 0 ? resourcesView(plan.resources, readResourceState(store)) : undefined;
     // Each numbered To do card says why it is where it is.
@@ -486,13 +493,21 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (todo) {
       const byKey = new Map(snapshot.works.map((item) => [refKey(item.ref), item]));
       const numbered = todo.cards.filter((card) => card.position !== undefined);
-      const why = explainOrder(numbered.flatMap((card) => byKey.get(card.key) ?? []), { all: snapshot.works, jobs, bugLabels: plan.bugLabels });
-      const limits = voteLimits(numbered.flatMap((card) => byKey.get(card.key) ?? []), { all: snapshot.works, jobs, bugLabels: plan.bugLabels });
+      const context = { all: snapshot.works, jobs, bugLabels: plan.bugLabels };
+      const why = explainOrder(numbered.flatMap((card) => byKey.get(card.key) ?? []), context);
+      const limits = voteLimits(numbered.flatMap((card) => byKey.get(card.key) ?? []), context);
       todo.cards = todo.cards.map((card) => {
         if (!why.has(card.key)) return card;
         const off = limits.get(card.key);
         return { ...card, why: why.get(card.key)!, ...(off && (off.up || off.down) ? { voteOff: off } : {}) };
       });
+    }
+    // The band of the order each card of To do and Backlog is in, as the lane is drawn: a drop places it only among the cards of its
+    // band (#372). To do draws the Items not triaged yet below its divider first, then the planned order (`buildBoard`).
+    const bands = orderBands(snapshot.works, jobs, plan.bugLabels);
+    for (const lane of board.lanes) {
+      if (lane.lane !== "todo" && lane.lane !== "backlog") continue;
+      lane.cards = lane.cards.map((card) => (bands.has(card.key) ? { ...card, band: drawnBand(lane.lane, bands.get(card.key)!, notTriaged?.has(card.key) ?? false) } : card));
     }
     // On a project that several machines share: which machine merges now.
     const mergeQueue = options.machine ? readMergeQueueNote((key) => store.getValue(key)) : null;
@@ -524,26 +539,80 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /** Keeps an Item's new vote: on the meta branch host a header field written like any edit, on GitHub in Scope Soup's store. */
-  async function saveVote(response: ServerResponse, current: WorkItem, next: number, note?: string): Promise<void> {
+  /**
+   * Keeps the vote of an Item a drop nudged (`voteToPlace`'s `nudges`), quietly: no log line (the person did not touch it, and on the
+   * meta branch a line would change the stamp a pick on it checks), one write. What refused it, if anything.
+   */
+  async function keepVote(item: WorkItem, next: number): Promise<{ status: number; code: string; message: string } | undefined> {
+    const vote = cleanVote(next);
+    if (vote === cleanVote(item.vote)) return undefined;
+    if (voteInStore(item.ref)) {
+      setVote(store, item.ref, vote, picked() ?? "board", now().toISOString());
+      return undefined;
+    }
+    const write = items?.write;
+    if (!write?.editWork || item.ref.host !== items!.host) return { status: 403, code: "READ_ONLY", message: `The vote of ${item.ref.id} cannot be kept: its host is read-only here.` };
+    try {
+      await write.editWork(item.ref, { vote });
+      return undefined;
+    } catch (error) {
+      return { status: 400, code: "WRITE_REFUSED", message: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  /**
+   * Keeps a dropped or voted Item's vote. `nudged`: the drop changed other Items' votes (`voteToPlace`'s nudges), so the drop is
+   * logged on this Item and shared even when its own vote stays.
+   */
+  async function saveVote(response: ServerResponse, current: WorkItem, next: number, note?: string, nudged = false): Promise<void> {
     const said = note ? { note } : {};
     const vote = cleanVote(next);
+    const same = vote === cleanVote(current.vote);
     // A drop where the Item is in the order anyway (one dragged to another lane, say) keeps its vote: nothing to write or log (#312).
-    if (vote === cleanVote(current.vote)) return sendJson(response, 200, { ref: refKey(current.ref), vote, ...said });
+    if (same && !nudged) return sendJson(response, 200, { ref: refKey(current.ref), vote, ...said });
     if (voteInStore(current.ref)) {
-      setVote(store, current.ref, vote, picked() ?? "board", now().toISOString());
+      if (!same) setVote(store, current.ref, vote, picked() ?? "board", now().toISOString());
       return sendJson(response, 200, { ref: refKey(current.ref), vote, ...said });
     }
     const write = metaOf(current.ref)?.write;
     if (!write?.editWork) return sendError(response, 403, "READ_ONLY", `The vote of ${current.ref.id} cannot be kept: its host is read-only here.`);
     try {
-      const done = await write.editWork(current.ref, { vote });
-      const logged = write.appendLog ? await write.appendLog(done.work, { kind: "edited", by: by(), fields: { changed: ["vote"] } }) : done;
+      const done = same ? { work: current.ref, shared: undefined, conflict: undefined } : await write.editWork(current.ref, { vote });
+      // Its own vote the same: the drop moved others around it, so the line says the place changed.
+      const logged = write.appendLog ? await write.appendLog(done.work, { kind: "edited", by: by(), fields: { changed: [same ? "place" : "vote"] } }) : done;
       await options.syncNow?.();
       return sendJson(response, 200, { ref: refKey(logged.work), vote, shared: logged.shared, conflict: logged.conflict, ...said });
     } catch (error) {
       return sendError(response, 400, "WRITE_REFUSED", error instanceof Error ? error.message : String(error));
     }
   }
+
+  /**
+   * The band of the planned order (`orderBands`) an Item would be in after a move to To do and to Backlog (#372), as the move's steps
+   * leave it (`DropPick`): its job (and an agent's claim with it) goes only when they drop its work under way; a person's hold, which
+   * goes when they release it, is not a band. The board's drag picks the one its steps make and offers places only among the cards of that band.
+   */
+  const droppedBands = (snapshot: ReturnType<typeof loadSnapshot>, item: WorkItem | undefined): DropView["bands"] => {
+    const none = { keep: {}, release: {}, drop: {}, both: {} };
+    if (!item) return none;
+    const plan = options.planning?.() ?? { bugLabels: ["bug"] };
+    const key = refKey(item.ref);
+    const all = loadJobs(store);
+    const { [key]: _job, ...unjobbed } = all;
+    const divided = options.configFile !== undefined && (plan.level ?? 0) >= 1;
+    const after = (release: boolean, drop: boolean): { todo?: number; backlog?: number } => {
+      const jobs = drop ? unjobbed : all;
+      const { backlog: _backlog, holder, ...rest } = item;
+      const keeps = holder !== undefined && (holder.actor.bot ? !drop : !release);
+      const left: WorkItem = { ...rest, ...(keeps ? { holder } : {}), state: "todo" };
+      const bandIn = (moved: WorkItem): number | undefined => orderBands(snapshot.works.map((work) => (refKey(work.ref) === key ? moved : work)), jobs, plan.bugLabels).get(key);
+      const planned = bandIn(left);
+      // Below To do's divider when the board draws one and it has no triage.
+      const below = divided && withoutTriageKeys([left], jobs).has(key);
+      return { todo: planned === undefined ? undefined : drawnBand("todo", planned, below), backlog: bandIn({ ...left, backlog: true }) };
+    };
+    return { keep: after(false, false), release: after(true, false), drop: after(false, true), both: after(true, true) };
+  };
 
   /**
    * A drop on the board at a place in To do or Backlog (#222): `{ ref, before }` puts the Item right above the Item `before` (a ref
@@ -567,13 +636,20 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const lanes = boardNow().lanes.filter((each) => each.lane === "todo" || each.lane === "backlog");
     const lane = lanes.find((each) => each.cards.some((card) => card.key === body.ref)) ?? lanes.find((each) => each.lane === body.lane);
     if (!lane) return sendError(response, 409, "NO_ORDER", `${current.ref.id} is not in To do or Backlog: only they have an order to place it in.`);
-    // In To do an umbrella and an Item a person holds have no number: nothing plans them, so they have no place to set.
-    if (lane.lane === "todo" && lane.cards.some((card) => card.key === body.ref && card.position === undefined)) return sendError(response, 409, "NOT_PLANNED", `${current.ref.id} has no place in To do's order: an umbrella or an Item a person holds is not planned.`);
+    // A vote moves an Item only within its band of the planned order (`orderBands`): it is placed among the cards of its band,
+    // umbrellas and held Items included; a `before` outside the band (the first card of the next one) means last in it. One just moved
+    // in that the board does not show there yet: its move's steps are done, so its band as it is now.
+    const band = lane.cards.find((card) => card.key === body.ref)?.band ?? droppedBands(snapshot, current).keep[lane.lane as "todo" | "backlog"];
     const byKey = new Map(snapshot.works.map((work) => [refKey(work.ref), work]));
-    const cards = lane.lane === "todo" ? lane.cards.filter((card) => card.position !== undefined || card.key === body.ref) : lane.cards;
+    const cards = lane.cards.filter((card) => card.band === band || card.key === body.ref);
     const move = voteToPlace(cards.flatMap((card) => byKey.get(card.key) ?? []), current, body.before as string | null, { all: snapshot.works, jobs: loadJobs(store), bugLabels: (options.planning?.() ?? { bugLabels: ["bug"] }).bugLabels });
     if (!move.ok) return sendError(response, 409, "PLACE_OFF", move.reason);
-    return saveVote(response, current, move.vote, move.note);
+    // Farthest first, then its own: each write keeps the order, so a failure or a read in between shows no other card moved.
+    for (const nudge of move.nudges ?? []) {
+      const refused = await keepVote(byKey.get(nudge.key)!, nudge.vote);
+      if (refused) return sendError(response, refused.status, refused.code, refused.message);
+    }
+    return saveVote(response, current, move.vote, move.note, (move.nudges ?? []).length > 0);
   }
 
   /** Where an item's decisions are accepted and overturned, if anywhere. */
@@ -2237,6 +2313,23 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     return hold;
   }
 
+  /**
+   * What an Item's page and the board's drag both read to say where it may go (the State menu's inputs): the hold buttons, the
+   * State menu's moves, and the machine that runs its work with the newest pick requested of it (decision 104).
+   */
+  async function menuParts(snapshot: ReturnType<typeof loadSnapshot>, page: ItemPage) {
+    const work = snapshot.works.find((each) => refKey(each.ref) === refKey(page.item.ref));
+    const ours = items !== undefined && page.item.ref.host === items.host;
+    const hold = ours || page.item.ref.host === options.jiraItems?.host ? await holdButtons(work) : undefined;
+    const moves = work ? moveWhys(moveInput(work, page.lane)) : undefined;
+    const elsewhere = work ? workElsewhere(work) : undefined;
+    const request = work ? lastRequest(refKey(work.ref)) : undefined;
+    const remote = elsewhere || request
+      ? { remote: { ...(elsewhere ? { machine: elsewhere } : {}), ...(request ? { request: { who: request.who, at: request.at, for: request.for, steps: request.steps, state: request.state, ...(request.answer?.why ? { why: request.answer.why } : {}) } } : {}) } }
+      : {};
+    return { hold, moves, elsewhere, remote };
+  }
+
   /** Why `parent` cannot be the parent of `item` (it is the Item itself, or one of its sub-items), or null when it can (#365). */
   function parentLoop(item: Ref, parent: Ref): string | null {
     if (refKey(item) === refKey(parent)) return `${item.id} cannot be its own parent.`;
@@ -3694,7 +3787,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (path === "/api/health") {
         // Which project this server serves: the item commands use a server only for their own project.
         const project = projectNow();
-        return sendJson(response, 200, { ok: true, seq: store.lastSeq(), now: now().toISOString(), ...(project ? { project: { name: project.name, repository: project.repository } } : {}) });
+        return sendJson(response, 200, { ok: true, pid: process.pid, seq: store.lastSeq(), now: now().toISOString(), ...(project ? { project: { name: project.name, repository: project.repository } } : {}) });
       }
       if (path === "/api/config") return sendJson(response, 200, readConfigView(options.configFile, configOptions));
       // This machine's meta part too, which the meta branch's dialogs fill in (names and a prefix, nothing secret).
@@ -3749,6 +3842,29 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (!options.commit) return sendJson(response, 200, { now: now().toISOString(), available: false, reason: "Commits show when Scope Soup runs with a project configuration; this board reads no repository." });
         return sendJson(response, 200, await options.commit(sha));
       }
+      if (path === "/api/item/drop") {
+        // What a drag on the board needs of an Item, much less than its page: where it may be dropped (the State menu's inputs) and
+        // what planning the drop reads (label, stamp). Read-only; the page's rules (`menuParts`) answer it.
+        const ref = url.searchParams.get("ref");
+        if (!ref) return sendError(response, 400, "REF_MISSING", "Give the item as ?ref=host:work:id.");
+        const { snapshot, notTriaged } = triageView();
+        const page = buildItemPage(snapshot, ref, now(), undefined, self(), notTriaged);
+        if (!page) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
+        const ours = items !== undefined && page.item.ref.host === items.host;
+        const onHost = options.hostEdit !== undefined && page.item.ref.host === options.hostEdit.host;
+        const { hold, moves, remote } = await menuParts(snapshot, page);
+        const drop: DropView = {
+          lane: page.lane,
+          item: { state: page.item.state, label: page.item.label, stamp: page.item.stamp, ...(page.item.holder ? { holder: page.item.holder } : {}) },
+          bands: droppedBands(snapshot, snapshot.works.find((work) => refKey(work.ref) === refKey(page.item.ref))),
+          sessions: { live: page.sessions.live.map((session) => ({ role: session.role, ...(session.chat ? { chat: session.chat } : {}) })) },
+          canEdit: (ours && items.write.editWork !== undefined) || onHost,
+          ...(hold ? { hold } : {}),
+          ...(moves && options.configFile !== undefined ? { moves } : {}),
+          ...remote,
+        };
+        return sendJson(response, 200, drop);
+      }
       if (path === "/api/item") {
         const ref = url.searchParams.get("ref");
         if (!ref) return sendError(response, 400, "REF_MISSING", "Give the item as ?ref=host:work:id.");
@@ -3777,24 +3893,17 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (assumptionHost(page.item.ref)) page.canSettle = true;
         // Links are kept on the host where it keeps the type, else in Scope Soup's record: so they can always be made here (#368).
         page.canLink = { keeps: linkKeeps(page.item.ref) };
-        const hold = ours || page.item.ref.host === options.jiraItems?.host ? await holdButtons(snapshot.works.find((each) => refKey(each.ref) === refKey(page.item.ref))) : undefined;
         // The Item's images, and whether everyone with the repository sees them (the page reminds the viewer).
         const images = options.media ? await options.media.list(page.item.ref).catch(() => []) : [];
         if (images.length > 0) page.media = { names: images, shared: options.media!.pushing() };
-        const work = snapshot.works.find((each) => refKey(each.ref) === refKey(page.item.ref));
-        const moves = work ? moveWhys(moveInput(work, page.lane)) : undefined;
-        // The machine that runs the Item's work, and the newest pick requested of it (decision 104).
-        const elsewhere = work ? workElsewhere(work) : undefined;
-        const request = work ? lastRequest(refKey(work.ref)) : undefined;
-        const remote = elsewhere || request
-          ? { remote: { ...(elsewhere ? { machine: elsewhere } : {}), ...(request ? { request: { who: request.who, at: request.at, for: request.for, steps: request.steps, state: request.state, ...(request.answer?.why ? { why: request.answer.why } : {}) } } : {}) } }
-          : {};
+        const { hold, moves, elsewhere, remote } = await menuParts(snapshot, page);
         // Start over acts on this machine's job, which is stale while another machine's agent holds the Item: not offered (#281).
         if (elsewhere && page.parked?.canStartOver) {
           const { canStartOver: _stale, ...rest } = page.parked;
           page.parked = rest;
         }
         // Its size and paths in use, whose they are, and what a later triage proposes instead (#369).
+        const work = snapshot.works.find((each) => refKey(each.ref) === refKey(page.item.ref));
         const scopeLog = logOf(work);
         const inUse = scopeInUse(scopeLog, loadJobs(store)[refKey(page.item.ref)]?.triage);
         const setBy = inUse.from === "person" ? personScope(scopeLog)?.who : undefined;

@@ -187,7 +187,7 @@ Show, in plain words:
 - The first Items to write, when the person picked that optional step (step 3), by title.
 - What the person does themselves: set `SCOPESOUP_GITHUB_TOKEN` for a github host, or for the import; `SCOPESOUP_JIRA_TOKEN` for a Jira host (the variable is named, its value never asked for).
 - A recommendation, when the remote is on GitHub (only said, never done by you): protect the main branch in the repository's settings on GitHub (no force pushes, and required status checks if the project has CI). It is the one guard that holds on the remote whatever an agent CLI can or cannot refuse: a role on GitHub Copilot CLI cannot be refused a flag such as `--no-verify` or `--force`. The board shows one dismissable warning when a GitHub remote's main branch has no protection.
-- On Windows, an optional shortcut (step 6c), offered as: "A Start menu shortcut 'Scope Soup – <project>' that starts Scope Soup and opens the board (also on the desktop? start at login?)". Say it needs no admin rights and no PATH change, goes in the person's own folders, and is removed by offboarding. Not offered elsewhere (`scopesoup open` still works there).
+- On Windows, three optional choices (step 6c): "A Start menu shortcut 'Start Scope Soup' that starts Scope Soup's app and opens it (also on the desktop?)"; asked on its own: "Run on startup?" (Scope Soup starts in the background when you log in to Windows; off unless they say yes); and asked on its own: "A tray icon?" (an icon by the clock to open or quit Scope Soup; turning it on compiles a small program with Windows' own C# compiler; off unless they say yes). Say none needs admin rights or a PATH change; the shortcuts go in the person's own folders and are removed by offboarding; Run on startup and the tray icon can be switched later in the app's menu. Not offered elsewhere (`scopesoup open` still works there).
 - Optional, only if the project has a `README.md` (offer nothing otherwise): "A short part at the end of README.md saying how to open the board (`scopesoup open`)" (step 6d). Say offboarding removes it again.
 - Two optional steps, each only if the person picks it: the plugin in the project's `.claude/settings.json` (step 8), and the Scope Soup section in the project's `CLAUDE.md` (step 9).
 
@@ -253,13 +253,15 @@ When the person picked writing the first Items (step 3), file them now with `pnp
 
 ## 6c. The shortcut (optional, Windows)
 
-Only when the person picked it in the summary. Run, in the person's own clone (the folder the shortcut runs `scopesoup open` in), adding `--desktop` and/or `--startup` only for what they chose:
+Only when the person picked the shortcut, Run on startup or the tray icon in the summary. Run, adding `--desktop`, `--startup` and/or `--tray` only for what they chose:
 
 ```
-pnpm --silent --dir "SCOPESOUP" shortcut --name "<project>" --repo "<the person's clone>" --config "<absolute path to scopesoup.config.json>" [--desktop] [--startup]
+pnpm --silent --dir "SCOPESOUP" shortcut --config "<absolute path to scopesoup.config.json>" [--desktop] [--startup] [--tray]
 ```
 
-It writes "Scope Soup – <project>" into the person's Start menu (and the desktop, and the Startup folder, when asked) and records each file on the manifest. If it says there is no launcher, run `setup-home` (step 6) first.
+With only the tray icon picked, `shortcut --tray` makes no shortcut; it turns the app's tray icon on, and the app shows it within seconds when it runs.
+
+It writes "Start Scope Soup" into the person's Start menu (and the desktop when asked), and "Scope Soup at login" into the Startup folder when asked, and records each file on the manifest. One set serves every project on this machine: a person who has them already from another project needs nothing new. If it says there is no launcher, run `setup-home` (step 6) first.
 
 ## 6d. The README part (optional)
 
@@ -267,7 +269,7 @@ Only when the person picked it in the summary and the project's clone has a `REA
 
 ## 7. How to start Scope Soup
 
-Do not start it unless asked. If the shortcut was made (step 6c), tell the person to click "Scope Soup – <project>" in the Start menu: it starts Scope Soup in the background if needed and opens the board (`scopesoup open` does the same from the project's repository). Otherwise, PowerShell:
+Do not start it unless asked. Tell the person to run `scopesoup open` in the project's repository (or click "Start Scope Soup" in the Start menu, if made in step 6c): it starts Scope Soup's app in the background if needed and opens it on the project's tab, http://127.0.0.1:4310, where Chrome or Edge can install it as an app. A project onboarded while the app runs gets its tab by itself. To run only this project in a terminal instead, PowerShell:
 
 ```
 $env:SCOPESOUP_CONFIG = "<config folder>\scopesoup.config.json"
@@ -275,7 +277,7 @@ $env:SCOPESOUP_DATA = "<config folder>\data"
 & "HOME\bin\scopesoup.cmd" start
 ```
 
-Git Bash: `SCOPESOUP_CONFIG=... SCOPESOUP_DATA=... "HOME/bin/scopesoup" start`. Add `SCOPESOUP_GITHUB_TOKEN` for a github host, `SCOPESOUP_JIRA_TOKEN` for a Jira host. The board is on http://127.0.0.1:4310. Start it with the launcher (`scopesoup start` once `HOME/bin` is on the PATH): the Settings page's Upgrade then restarts it on a new version by itself. It fills and nothing runs. The overview then says how many Items have no triage; for triages the person sets level 1 on the Settings page and presses Start agents.
+Git Bash: `SCOPESOUP_CONFIG=... SCOPESOUP_DATA=... "HOME/bin/scopesoup" start`. Add `SCOPESOUP_GITHUB_TOKEN` for a github host, `SCOPESOUP_JIRA_TOKEN` for a Jira host. The board is on the address it prints. Start it with the launcher (`scopesoup start` once `HOME/bin` is on the PATH): the Settings page's Upgrade then restarts it on a new version by itself. It fills and nothing runs. The overview then says how many Items have no triage; for triages the person sets level 1 on the Settings page and presses Start agents.
 
 ## 8. Optional: suggest the plugin to teammates
 

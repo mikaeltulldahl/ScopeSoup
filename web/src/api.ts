@@ -3,19 +3,20 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { MergeQueueSetup, LevelChoice } from "../../src/config/levels.ts";
 import type { ProjectConfig } from "../../src/config/types.ts";
-import type { ActivityView, BoardView, ChatView, FolderName, CommitView, DiffView, HistoryView, ItemBranchState, ItemListView, ItemPage, SessionDetailsView, UsageView } from "../../src/core/views.ts";
+import type { ActivityView, BoardView, ChatView, FolderName, CommitView, DiffView, HistoryView, ItemBranchState, ItemListView, ItemPage, DropView, SessionDetailsView, UsageView } from "../../src/core/views.ts";
 import type { OriginalFate, ProposedPart } from "../../src/model/types.ts";
 import { currentPerson, onPersonChange, personHeaders } from "./person.ts";
 import type { PickEntry } from "./heldDecisions.ts";
 
 export type { ProjectConfig };
-export type { BoardView, DiffView, ItemPage };
+export type { BoardView, DiffView, DropView, ItemPage };
 export type * from "../../src/core/views.ts";
 import type { SwitchPath } from "./switches.ts";
+import { at } from "./base.ts";
 
 /** Every request names the board's picked person, so the server shows that person's "Your turn" and records who acted. */
 function call(path: string, init: RequestInit = {}): Promise<Response> {
-  return fetch(path, { ...init, headers: { ...((init.headers as Record<string, string> | undefined) ?? {}), ...personHeaders() } });
+  return fetch(at(path), { ...init, headers: { ...((init.headers as Record<string, string> | undefined) ?? {}), ...personHeaders() } });
 }
 
 /** The picked person, kept up to date when someone picks another at the top of the board. */
@@ -36,6 +37,8 @@ export const fetchBoard = () => getJson<BoardView>("/api/board");
 /** The item list; `query` is the filters as a URL query string. */
 export const fetchItems = (query: string) => getJson<ItemListView>(`/api/items${query ? `?${query}` : ""}`);
 export const fetchItem = (key: string) => getJson<ItemPage>(`/api/item?ref=${encodeURIComponent(key)}`);
+/** What a drag needs of an Item (where it may be dropped, its label and stamp): much less than its page. */
+export const fetchDrop = (key: string) => getJson<DropView>(`/api/item/drop?ref=${encodeURIComponent(key)}`);
 /** The files an item's branch changes, with their diffs as plain text. */
 export const fetchDiff = (key: string) => getJson<DiffView>(`/api/diff?ref=${encodeURIComponent(key)}`);
 /** The newest `limit` commits of the project, laid out as lanes. */
@@ -334,14 +337,21 @@ function setLive(live: boolean): void {
 
 function connect(): void {
   if (source || typeof EventSource === "undefined") return;
-  source = new EventSource("/api/events");
+  source = new EventSource(at("/api/events"));
   source.onopen = () => {
     setLive(true);
     notify();
   };
   source.onmessage = notify;
   // The browser reconnects by itself and sends Last-Event-ID; the server replays what was missed.
-  source.onerror = () => setLive(false);
+  // A stream refused with an error status (the app's 502 or 503 while the project's server restarts) is closed for good: open it again later.
+  source.onerror = () => {
+    setLive(false);
+    if (source && source.readyState === EventSource.CLOSED) {
+      source = null;
+      window.setTimeout(connect, 3000);
+    }
+  };
 }
 
 function onChange(listener: Listener): () => void {
