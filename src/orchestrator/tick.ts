@@ -1667,10 +1667,13 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     }
     jobs[key] = target;
     startSession(target, session.ref.id);
-    // Where main is once the session's branch is cut (read after the start, so it holds the cut): a branch head already in it is not
-    // taken for a merge, and one new in it is (a session that merged, told or not). `roundBase` is this round's; `base` the work's first.
+    // Where main is once the session's branch is cut: a branch head already in it is not taken for a merge, and one new in it is (a
+    // session that merged, told or not). `roundBase` is this round's; `base` the work's first. The runner read it before the agent
+    // started; main read here, with the session running, may already hold the session's own merge, which then looks like no work at
+    // all. That read still guards main; it is the base only when the runner gave none.
     if (step === "implement") {
-      const main = await watchMain(ctx, target, `once the implement session for ${entry.item.ref.id} started`);
+      const watched = await watchMain(ctx, target, `once the implement session for ${entry.item.ref.id} started`);
+      const main = session.mainAtStart ?? watched;
       if (main) {
         target.roundBase = main;
         target.base ??= main;

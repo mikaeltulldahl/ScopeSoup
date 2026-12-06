@@ -436,6 +436,7 @@ export function createRunner(deps: RunnerDeps): Runner {
     let command: Launch;
     let hasSchema: boolean;
     let schema: string | undefined;
+    let mainAtStart: string | undefined;
     try {
       if (request.chat && !(request.resume && request.message)) throw new Error("a chat turn needs the session to resume and a person's message");
       const role = loadRole(config.promptsDir, request.role);
@@ -461,6 +462,9 @@ export function createRunner(deps: RunnerDeps): Runner {
         }
       }
       const base = await freshBase(config, cwd, request.subject);
+      // Where main is now, before the agent can push to it: read once the session runs, it may hold the session's own merge.
+      const read = await git(["rev-parse", "--verify", "--quiet", `${base}^{commit}`], cwd);
+      if (read.code === 0) mainAtStart = read.stdout.trim();
       // A fresh worktree gets back the edits the item's last session left uncommitted; the session is told.
       const restored = config.workspaces.kind === "worktree" ? await restoreWip(git, cwd, wipPatchPath(config.streamsDir, request.workspace)) : null;
       const unset = await setUp(config, request, cwd);
@@ -516,6 +520,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       startedAt: iso(startedMs),
       streamPath,
       cwd,
+      ...(mainAtStart ? { mainAtStart } : {}),
     };
     if (request.resume) session.agentSessionId = request.resume;
     if (request.chat) session.chat = true;
