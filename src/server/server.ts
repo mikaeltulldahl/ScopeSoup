@@ -1014,7 +1014,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * Runs one of this server's POST handlers in this process with `body`, as the same person, and returns what it answered: the
    * steps of a State menu pick go through exactly the code their own endpoints run.
    */
-  async function inProcess(handler: (request: IncomingMessage, response: ServerResponse) => Promise<void>, body: Record<string, unknown>): Promise<{ status: number; message?: string }> {
+  async function inProcess(handler: (request: IncomingMessage, response: ServerResponse) => Promise<void>, body: Record<string, unknown>): Promise<{ status: number; message?: string; text: string }> {
     const request = Readable.from([Buffer.from(JSON.stringify(body))]) as unknown as IncomingMessage;
     let status = 500;
     let text = "";
@@ -1042,7 +1042,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     };
     const answer = read();
     const message = answer.error?.message ?? answer.message;
-    return { status, ...(message ? { message } : {}) };
+    return { status, text, ...(message ? { message } : {}) };
   }
 
   /**
@@ -2258,6 +2258,43 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     return sendJson(response, 200, { settled: outcomes.map((outcome) => ({ id: outcome.id, verdict: outcome.verdict, ...(outcome.item ? { item: refKey(outcome.item) } : {}), ...(outcome.work ? { work: true } : {}) })) });
   }
 
+  /**
+   * `POST /api/item/edit`. A lane edit (Backlog or To do) is a move of the parent: its idle open children go with it, the same way
+   * a pick moves them (J5, #362, #390). The other edits go straight to `editItem`.
+   */
+  async function editItemWithChildren(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    let body: Record<string, unknown>;
+    try {
+      body = await readJson(request);
+    } catch (error) {
+      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
+    }
+    const work = typeof body.ref === "string" ? workByKey(body.ref) : undefined;
+    const target = body.lane === "backlog" || body.lane === "todo" ? body.lane : undefined;
+    if (!work || !target) {
+      const answer = await inProcess(editItem, body);
+      return sendRaw(response, answer.status, answer.text);
+    }
+    const kids = childMoves(work, target);
+    const answer = await inProcess(editItem, body);
+    if (answer.status >= 400 || kids.length === 0) return sendRaw(response, answer.status, answer.text);
+    const children = await moveChildren(work, target, kids);
+    options.onRefresh?.();
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(answer.text) as Record<string, unknown>;
+    } catch {
+      // The edit's answer is not JSON: the children are still reported.
+    }
+    return sendJson(response, answer.status, { ...parsed, children });
+  }
+
+  /** An answer already written by a handler run in process, passed on as it was. */
+  function sendRaw(response: ServerResponse, status: number, text: string): void {
+    response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+    response.end(text);
+  }
+
   /** `{ ref, title?, body?, state?, verification?, labels?, blockedBy? }`: changes what is given, and logs what changed. */
   async function editItem(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const write = items?.write;
@@ -2922,7 +2959,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (path === "/api/chat") return chatSend(request, response);
         if (path === "/api/items") return createItem(request, response);
         if (path === "/api/decisions") return settleDecisions(request, response);
-        if (path === "/api/item/edit") return editItem(request, response);
+        if (path === "/api/item/edit") return editItemWithChildren(request, response);
         if (path === "/api/item/vote") return vote(request, response);
         if (path === "/api/item/place") return place(request, response);
         if (path === "/api/item/move") return moveItem(request, response);
