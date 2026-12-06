@@ -1106,8 +1106,8 @@ function LinkForm({ start, busy, words, onSave, onCancel }: { start: { type: Lin
 
 /**
  * Every link of the Item to other Items, from both sides (#368), with who made it, and the triage's proposals waiting for a person. A
- * person adds, changes and removes any type; a type the host does not keep stays in Scope Soup's record on this machine, and the row
- * says so. A Duplicate of offers closing this Item as abandoned, with its own confirm.
+ * person adds, changes and removes any type; a type the host has no link for is kept in Scope Soup's log on the host (or, without one,
+ * in Scope Soup's record on this machine), and the row says so. A Duplicate of offers closing this Item as abandoned, with its own confirm.
  */
 function Relationships({ page, reload }: { page: ItemPage; reload: () => void }) {
   const { busy, error, send } = useSend();

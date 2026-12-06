@@ -545,7 +545,7 @@ export interface KeptLink {
  * the line names is the full list of that type. Ids on the Item's own host.
  */
 export function linksInLog(item: Ref, log: readonly LogRecord[]): KeptLink[] {
-  const line = log.findLast((each) => each.kind === "links");
+  const line = [...log].reverse().find((each) => each.kind === "links");
   if (!line) return [];
   return KEPT_LINK_TYPES.flatMap((type) => {
     const ids = line.fields[type];

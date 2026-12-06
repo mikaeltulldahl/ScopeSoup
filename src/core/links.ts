@@ -122,6 +122,15 @@ export function waitsThrough(from: WorkItem, target: Ref, works: readonly WorkIt
   return false;
 }
 
+/** Whether another Item waits on `target` through open Items' blockers (`waitsThrough`), by its ref; false for one not in `works`. */
+export function waitsOn(works: readonly WorkItem[], target: Ref): (other: Ref) => boolean {
+  const byKey = new Map(works.map((work) => [refKey(work.ref), work]));
+  return (other) => {
+    const work = byKey.get(refKey(other));
+    return !!work && waitsThrough(work, target, works);
+  };
+}
+
 /** Whether making `parent` the parent of `item` would make a loop: `parent` is the Item itself, or one of its descendants. */
 export function parentLoops(item: Ref, parent: Ref, works: readonly WorkItem[]): boolean {
   const byKey = new Map(works.map((work) => [refKey(work.ref), work]));

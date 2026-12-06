@@ -199,6 +199,21 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
       ...(begun ? {} : { triagedAt: log[t]!.at }),
     }];
   });
+  // Whether the Item `from` waits on `target` through the open Items' blockers.
+  const waitsOnKey = (from: string, target: string): boolean => {
+    const seen = new Set<string>([from]);
+    const queue = [from];
+    while (queue.length > 0) {
+      for (const ref of items.find((each) => refKey(each.ref) === queue.shift())?.blockedBy ?? []) {
+        const key = refKey(ref);
+        if (key === target) return true;
+        if (seen.has(key) || !open.has(key)) continue;
+        seen.add(key);
+        queue.push(key);
+      }
+    }
+    return false;
+  };
   const busyFor = (item: WorkItem): { key: string; paths: string[]; conflicts: string[] }[] => {
     const log = item.log ?? [];
     const t = newestTriage(log);
@@ -210,7 +225,8 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
       if (Number.isNaN(theirs) || Number.isNaN(mine)) return Number.isNaN(theirs) && Number.isNaN(mine) ? each.key < refKey(item.ref) : !Number.isNaN(theirs);
       return theirs < mine || (theirs === mine && each.key < refKey(item.ref));
     });
-    return [...busy, ...counted].filter((each) => each.key !== refKey(item.ref));
+    // One that waits on this Item through open Items' blockers holds it back from nothing (the two would wait on each other for good).
+    return [...busy, ...counted].filter((each) => each.key !== refKey(item.ref) && !waitsOnKey(each.key, refKey(item.ref)));
   };
   // Where claims are shared, a job's work that neither this clone, the remote's branch nor main has is on another machine and not pushed
   // yet (#344): the revision its log names, unless a person's restart or a state line (a close, a reopen) came after it there. Read from

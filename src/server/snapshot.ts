@@ -13,7 +13,7 @@ import { markedParts, partLinked } from "../orchestrator/restructure.ts";
 import { readQueueHealth } from "../orchestrator/queueHealth.ts";
 import { openProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { readLinks } from "../store/links.ts";
-import { conflictsOf } from "../core/links.ts";
+import { conflictsOf, waitsOn } from "../core/links.ts";
 import { knownAnswers } from "../store/answers.ts";
 import { loadVotes, withVotes } from "../store/votes.ts";
 import { readControl } from "../store/control.ts";
@@ -103,7 +103,7 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
       const stored = readLinks(store);
       const sameFiles = Object.values(jobs).flatMap((job) => {
         const work = store.get<WorkItem>(job.item);
-        const wait = sameFilesWait(job, busy, work ? conflictsOf(work, works, stored) : [], work?.log);
+        const wait = sameFilesWait(job, busy, work ? conflictsOf(work, works, stored) : [], work?.log, waitsOn(works, job.item));
         return wait ? [{ subject: job.item, waitsFor: wait.waitsFor, ...(wait.mayConflict.length > 0 ? { mayConflict: wait.mayConflict } : {}) }] : [];
       });
       return sameFiles.length > 0 ? { sameFiles } : {};

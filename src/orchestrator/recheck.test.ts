@@ -606,6 +606,17 @@ describe("Items that change the same files", { concurrency: 4 }, () => {
     assert.deepEqual(w.requests.filter((request) => request.subject.id === "2").map((request) => request.role), ["implement"]);
   });
 
+  test("a busy Item that a person made wait on the other one holds it back from nothing: the conflict does not make them wait on each other", async () => {
+    const w = world(config({ level: 3 }), [item("1", { blockedBy: [ref("2")] }), item("2", { links: [{ type: "conflictsWith", item: ref("1") }] })]);
+    const jobs = loadJobs(w.store);
+    jobs[refKey(ref("1"))] = { ...waitingJob("1", ["src/a.ts"]), head: "3".repeat(40), at: atStep("review") };
+    jobs[refKey(ref("2"))] = waitingJob("2", ["src/a.ts"]);
+    w.store.tx(() => saveJobs(w.store, jobs));
+    await w.run();
+    assert.deepEqual(w.requests.map((request) => `${request.role} ${request.subject.id}`), ["implement 2"]);
+    assert.equal(loadSnapshot(w.store, new Date().toISOString()).sameFiles, undefined);
+  });
+
   test("a conflictsWith link kept on the busy Item holds back the Item it names", async () => {
     const w = world(config({ level: 3 }), [item("1", { links: [{ type: "conflictsWith", item: ref("2") }] }), item("2")]);
     const jobs = loadJobs(w.store);
