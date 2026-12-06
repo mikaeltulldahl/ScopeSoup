@@ -6,7 +6,7 @@ import { useEffect, useState } from "preact/hooks";
 import { fetchItem, postPick, postPlace, postStep, reloadViews } from "./api.ts";
 import type { Shown } from "./drag.ts";
 import { inFlight, stuckNote } from "./drag.ts";
-import { liftCard } from "./flip.ts";
+import { liftCard, VOTE_GLIDE_MS } from "./flip.ts";
 import { laneLabel } from "./format.ts";
 import type { Pending, StateKey, Step } from "./stateMenu.ts";
 import { addPending, cancelPending, duePending, stillAsked } from "./stateMenu.ts";
@@ -130,7 +130,7 @@ function undo(id: number): void {
   const undone = pending.find((change) => change.id === id);
   const group = undone?.group;
   // The card going back glides on top, as after a vote or a drop.
-  if (undone?.shown) liftCard(undone.itemKey);
+  if (undone?.shown) liftCard(undone.itemKey, VOTE_GLIDE_MS);
   const rest = group === undefined ? cancelPending(pending, id) : pending.filter((change) => change.group !== group);
   for (const change of pending) if (!rest.includes(change)) dropped.add(change.id);
   pending = rest;

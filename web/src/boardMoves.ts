@@ -12,7 +12,7 @@ import { droppedBand, dropVerdict, groupPlaces, groupToast, keyMoves, laneState,
 import type { Carry, DragEvent, DragState, Effect, LaneLook, Measured, Over, Verdicts } from "./dragModel.ts";
 import { HOLD_MS, IDLE, laneLook, reduce, WAIT_MS } from "./dragModel.ts";
 import type { Box } from "./flip.ts";
-import { GLIDE_EASING, GLIDE_MS, glideBetween, liftCard, topCard } from "./flip.ts";
+import { GLIDE_EASING, glideBetween, glideMs, liftCard, topCard } from "./flip.ts";
 import { laneLabel } from "./format.ts";
 import { MERGE_LANE } from "./mergeLane.ts";
 import type { Change } from "./Pending.tsx";
@@ -55,9 +55,10 @@ export function useFlip(root: { readonly current: HTMLElement | null }): { from:
       if (glide) glides.push({ card, ...glide });
     }
     if (glides.length === 0) return;
+    const duration = glideMs(glides);
     const top = topCard(glides);
     for (const { card, dx, dy, key } of glides) {
-      const glide = card.animate?.([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], { duration: GLIDE_MS, easing: GLIDE_EASING });
+      const glide = card.animate?.([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], { duration, easing: GLIDE_EASING });
       if (!glide) continue;
       glide.id = FLIP_ID;
       // The card that moves goes over the ones it passes (a card is drawn in page order otherwise, so the one above went under).

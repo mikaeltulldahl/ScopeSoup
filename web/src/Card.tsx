@@ -3,7 +3,7 @@
 import { useState } from "preact/hooks";
 import type { CardView, SessionView } from "./api.ts";
 import { fetchItem, postVote, useNow, usePerson } from "./api.ts";
-import { liftCard } from "./flip.ts";
+import { liftCard, VOTE_GLIDE_MS } from "./flip.ts";
 import { queueChange, useAsked } from "./Pending.tsx";
 import { triageNow, triageNowText } from "./stateMenu.ts";
 import { cardText, sessionShown } from "./cardText.ts";
@@ -53,7 +53,7 @@ export function VoteButtons({ itemKey, off, small = false }: { itemKey: string; 
     event.stopPropagation();
     setBusy(true);
     setProblem("");
-    liftCard(itemKey);
+    liftCard(itemKey, VOTE_GLIDE_MS);
     postVote(itemKey, direction).catch((error: unknown) => setProblem(error instanceof Error ? error.message : String(error))).finally(() => setBusy(false));
   };
   return (

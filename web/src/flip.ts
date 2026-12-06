@@ -1,5 +1,6 @@
-// How the board's cards glide to a new place (boardMoves.ts `useFlip`): one movement for a vote, an Undo, a drop and a refresh
-// (#372). Pure (no DOM), so src/webFlip.test.ts can test it.
+// How the board's cards glide to a new place (boardMoves.ts `useFlip`): one movement and easing for a drop, a refresh, a vote and
+// an Undo (#372); a vote and an Undo slower, so the two cards can be followed as they pass. Pure (no DOM), so src/webFlip.test.ts
+// can test it.
 
 /** A card's box on the page. */
 export interface Box {
@@ -16,18 +17,28 @@ export interface Glide {
   dy: number;
 }
 
-/** How long every glide takes, and how it eases. */
+/** How long a glide takes (a drop, a refresh), and how every glide eases. */
 export const GLIDE_MS = 340;
 export const GLIDE_EASING = "cubic-bezier(0.2, 0.8, 0.2, 1)";
+/** A vote or an Undo moves two cards past each other: slow enough to follow (as before #372). */
+export const VOTE_GLIDE_MS = 650;
 
 /** A card's lift lasts this long after the click or the drop, until the board has drawn the new order. */
 const LIFT_FOR_MS = 5000;
 
-let lifting: { key: string; until: number } | undefined;
+let lifting: { key: string; until: number; ms: number } | undefined;
 
-/** The card a person moved (a vote, a drop, an Undo): it passes on top of the cards it overtakes in the glide that follows. */
-export function liftCard(key: string, now: number = Date.now()): void {
-  lifting = { key, until: now + LIFT_FOR_MS };
+/**
+ * The card a person moved (a vote, a drop, an Undo): it passes on top of the cards it overtakes in the glide that follows, which
+ * takes `ms` (VOTE_GLIDE_MS for a vote or an Undo).
+ */
+export function liftCard(key: string, ms: number = GLIDE_MS, now: number = Date.now()): void {
+  lifting = { key, until: now + LIFT_FOR_MS, ms };
+}
+
+/** How long the glides take: the lifted card's time when it is among them, else GLIDE_MS. */
+export function glideMs(glides: readonly Glide[], now: number = Date.now()): number {
+  return lifting && lifting.until >= now && glides.some((glide) => glide.key === lifting!.key) ? lifting.ms : GLIDE_MS;
 }
 
 /** Whether a box was measured: an element not laid out (detached, hidden) has none, and nothing glides from or to it. */
@@ -47,7 +58,7 @@ export function glideBetween(key: string, was: Box | undefined, now: Box | undef
  */
 export function topCard(glides: readonly Glide[], now: number = Date.now()): string | undefined {
   if (lifting && lifting.until >= now && glides.some((glide) => glide.key === lifting!.key)) {
-    lifting = { key: lifting.key, until: now + GLIDE_MS };
+    lifting = { ...lifting, until: now + lifting.ms };
     return lifting.key;
   }
   let best: Glide | undefined;
