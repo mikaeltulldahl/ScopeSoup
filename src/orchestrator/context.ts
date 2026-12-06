@@ -5,6 +5,7 @@ import type { ConfigSource } from "../config/loader.ts";
 import type { ProjectConfig } from "../config/types.ts";
 import { AlreadyAnswered, BodyChanged, NotScopeSoups, TooLarge, WorkGone, WriteLater } from "../ports/host.ts";
 import type { Store } from "../store/store.ts";
+import type { DraftsHost } from "./drafts.ts";
 import type { Jobs } from "./jobs.ts";
 import { saveJobs } from "./jobs.ts";
 import type { Actions, AgentRunner } from "./ports.ts";
@@ -30,6 +31,8 @@ export interface TickDeps {
   resources?: Resources;
   /** How long the tick that starts the merge queue waits for it before it moves on (default 2000). Tests set it. */
   queueWaitMs?: number;
+  /** Where agents' drafts are made (decision 173): a meta branch with writes on. Without it a proposed draft is dropped, with an event. */
+  drafts?: DraftsHost;
 }
 
 export interface Context {

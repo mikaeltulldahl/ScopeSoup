@@ -1,104 +1,141 @@
-// The board's Item drafts (decision 95): listed in Your turn, and a person's Approve or Deny (`POST /api/item-draft`). Approve
-// makes the real Item on the source Item's host through its write port; Deny only records the decision. Both stay in the store (a
-// `draft.updated` event with the decision, which History shows), so the same draft is never filed again.
+// A person's Approve or Deny of a draft Item (decision 173), from its Item page (`POST /api/item/draft`). A draft is a meta branch
+// Item; its text is edited with the Item page's normal edit before Approve. Deny closes it as abandoned (an `edited` line, so History
+// keeps it). Approve on a project whose Items are on the meta branch writes an `approved` line, which clears the mark: it stays in
+// Backlog for a person to move. On a GitHub or Jira project Approve first writes (and pushes) an `approving` line and reads it back:
+// while another machine's line is under five minutes old, Approve and Deny are refused (two at once both stop); then it moves this one Item there through the move a Connect uses (`src/items/moveToHost.ts`:
+// one new issue, found again on a retry, its history as a comment, the draft closed) on a host of its own, writes the `approved` line,
+// and the Related link from the new issue to the Item the draft was proposed from. A move that stopped part way, or an `approved` line
+// that was not written, is finished by Approve again: the draft stays one until that line.
 
-import type { DraftView } from "../core/views.ts";
-import type { ItemDraft, Ref, WorkItem } from "../model/types.ts";
+import { randomUUID } from "node:crypto";
+import { proposedWords } from "../core/links.ts";
+import type { Ref, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
-import type { WriteOutcome, WritePort } from "../ports/host.ts";
+import type { Host, WorkPort, WritePort } from "../ports/host.ts";
+import { moveItems } from "../items/moveToHost.ts";
+import { keepLink } from "../store/links.ts";
 import type { Store } from "../store/store.ts";
-import { decideDraft, DRAFT_HOST, draftMarker, draftRef, draftWork, madeFrom, openDrafts } from "../orchestrator/drafts.ts";
 
-/** A host an approved draft's Item is made on: the same hosts a restructuring makes its parts on. */
-export interface DraftHost {
+/** The project's host as one Approve moves a draft to it: its own instance, so the sync's reads of the host are not disturbed. */
+export interface MoveTarget {
+  to: Host;
+  /** Where an earlier Approve's issue is looked for: the project without its filter (Jira). Default `to.work`. */
+  find?: WorkPort;
+  /** Why the new issue falls outside the host's filter, or undefined. */
+  outside?(made: Ref): Promise<string | undefined>;
+}
+
+/** Where the drafts are, and where an approved one goes. */
+export interface DraftsPort {
+  /** The meta branch host the drafts are on. */
   host: string;
-  write: WritePort;
-  verificationInBody?: boolean;
-  issueNumbers?: boolean;
+  write: Pick<WritePort, "editWork" | "appendLog">;
+  /** This machine's name, as its log lines name it: its own `approving` lines do not hold its Approve back. */
+  machine?: string;
+  /** A draft as the meta branch has it now, other machines' writes fetched first. Absent: the store's copy is decided on. */
+  read?(ref: Ref): Promise<WorkItem | null>;
+  /**
+   * On a GitHub or Jira project: the project's host an approved draft moves to (a new instance for each Approve, with writes on), and
+   * how the Related link to its source is written there (the board's edit of that host). Absent on a meta branch project, where
+   * Approve only clears the mark.
+   */
+  moveTo?: { kind: "github" | "jira"; open(): MoveTarget; link?(item: Ref, source: Ref): Promise<unknown> };
+  /** Why Approve cannot be done here (the project's host is read-only): Deny still can. */
+  approveOff?: string;
 }
 
-/** Why Approve is not offered for a draft from an Item on `host`, or undefined when it is. */
-export function readOnlyWhy(host: string, hosts: readonly DraftHost[]): string | undefined {
-  return hosts.some((each) => each.host === host && each.write.createWork) ? undefined : `Scope Soup cannot create Items on ${host} from here (it is read-only), so Approve is not offered: file it there by hand, or Deny it.`;
-}
-
-/** The drafts waiting for a person, as the board shows them. */
-export function draftViews(store: Store, works: readonly WorkItem[], hosts: readonly DraftHost[]): DraftView[] {
-  const byKey = new Map(works.map((work) => [refKey(work.ref), work]));
-  return openDrafts(store).map((draft) => {
-    const key = refKey(draft.from);
-    const work = byKey.get(key);
-    const readOnly = readOnlyWhy(draft.from.host, hosts);
-    return {
-      id: draft.ref.id, title: draft.title, description: draft.description, verification: draft.verification, role: draft.role, at: draft.at,
-      from: { key, id: draft.from.id, ...(work ? { title: work.title } : {}) },
-      ...(readOnly ? { readOnly } : {}),
-    };
-  });
-}
+export type DraftAction = "approve" | "deny";
 
 export type DraftDecision =
-  | { ok: true; message: string; item?: Ref; outcome?: WriteOutcome }
+  | { ok: true; message: string; item: Ref }
   | { ok: false; status: number; code: string; message: string };
 
-/** What a person sends: the draft, Approve or Deny, and with Approve their edit of its text (each optional). */
-export interface DraftRequest {
-  id: string;
-  action: "approve" | "deny";
-  title?: string;
-  description?: string;
-  verification?: string;
+/** Reads `POST /api/item/draft`'s body: `{ ref, action }`, or what is wrong with it. */
+export function draftRequest(body: Record<string, unknown>): { ref: string; action: DraftAction } | string {
+  if (typeof body.ref !== "string" || !body.ref.trim() || (body.action !== "approve" && body.action !== "deny")) return 'Give { "ref": "host:work:id", "action": "approve" | "deny" }.';
+  return { ref: body.ref.trim(), action: body.action };
 }
 
-/** Reads `POST /api/item-draft`'s body, or says what is wrong with it. */
-export function draftRequest(body: Record<string, unknown>): DraftRequest | string {
-  const usage = 'Give { "id": "the draft", "action": "approve" | "deny", "title"?, "description"?, "verification"? }.';
-  if (typeof body.id !== "string" || !body.id.trim() || (body.action !== "approve" && body.action !== "deny")) return usage;
-  for (const key of ["title", "description", "verification"] as const) if (body[key] !== undefined && typeof body[key] !== "string") return `${key} is text. ${usage}`;
-  if (typeof body.title === "string" && !body.title.trim()) return "Give the Item a title.";
-  return {
-    id: body.id.trim(), action: body.action,
-    ...(typeof body.title === "string" ? { title: body.title } : {}),
-    ...(typeof body.description === "string" ? { description: body.description } : {}),
-    ...(typeof body.verification === "string" ? { verification: body.verification } : {}),
-  };
-}
+/** How long an Approve's `approving` line keeps the draft for its machine: after it, another machine may take over, or Deny it. */
+export const APPROVING_MS = 5 * 60_000;
 
-/**
- * A person's decision on a draft. Deny records it. Approve first records that it is approving (`approving`), then makes the Item on
- * the source Item's host (the text made inert, ending in the draft's marker line) and records it with the Item. An Item whose last line
- * is that marker, not taken by another draft's decision, is taken instead of making a second; on a retry after an Approve that did not
- * finish, the store is brought up to date from the host first (`refresh`), so an Item made then is found. Refused for a draft that is
- * gone or decided, and Approve for a host that cannot be written.
- */
-export async function decide(store: Store, hosts: readonly DraftHost[], request: DraftRequest, by: string, at: () => string, refresh?: () => Promise<void>, aiLabel?: string): Promise<DraftDecision> {
-  const draft = store.get<ItemDraft>(draftRef(request.id));
-  if (!draft) return { ok: false, status: 404, code: "NO_DRAFT", message: `There is no draft ${request.id}.` };
-  if (draft.decided) return { ok: false, status: 409, code: "DECIDED", message: `${by === draft.decided.by ? "You" : draft.decided.by} ${draft.decided.verdict} this draft already.` };
-  if (request.action === "deny") {
-    decideDraft(store, draft.ref.id, "denied", by, at());
-    return { ok: true, message: `Denied the draft "${draft.title}".` };
-  }
-  const host = hosts.find((each) => each.host === draft.from.host && each.write.createWork);
-  if (!host) return { ok: false, status: 403, code: "READ_ONLY", message: readOnlyWhy(draft.from.host, hosts)! };
-  const marker = draftMarker(draft.from, draft.ref.id, host.issueNumbers === true);
-  const made = (): Ref | undefined => {
-    const taken = new Set(store.list<ItemDraft>("draft", DRAFT_HOST).flatMap((each) => (each.ref.id !== draft.ref.id && each.decided?.item ? [refKey(each.decided.item)] : [])));
-    return store.list<WorkItem>("work", host.host).find((work) => madeFrom(work.body, marker) && !taken.has(refKey(work.ref)))?.ref;
+const refused = (status: number, code: string, message: string): DraftDecision => ({ ok: false, status, code, message });
+
+/** A person's decision on the draft `given`. Refused for an Item that is not a draft (any more), and Approve where it cannot be done. */
+export async function decideDraft(store: Store, drafts: DraftsPort, given: WorkItem, action: DraftAction, who: string, at: string): Promise<DraftDecision> {
+  const notDraft = (id: string) => refused(409, "NOT_A_DRAFT", `${id} is not a draft (any more): reload it.`);
+  if (given.ref.host !== drafts.host) return notDraft(given.ref.id);
+  // As the meta branch has it now: another machine may have decided it since this one's last sync.
+  const draft = drafts.read ? await drafts.read(given.ref) : given;
+  if (!draft?.draft) return notDraft(given.ref.id);
+  const by = { who, agent: false };
+  // Another machine's Approve under way: its `approving` line, written less than APPROVING_MS ago (this machine's own does not count).
+  // The age is by that machine's clock: under clock skew two Approves may both go on, and then the move's search for the issue
+  // carrying the draft's marker (and an `approving` line naming one already made) is what keeps them to one issue.
+  const othersApproving = (work: WorkItem, token?: string) => (work.log ?? []).find((line) => line.kind === "approving" && line.fields.token !== token
+    && (drafts.machine === undefined || line.by.machine !== drafts.machine) && Date.parse(at) - Date.parse(line.at) < APPROVING_MS);
+  const busy = (line: { by: { who: string; machine?: string } }) => refused(409, "DECIDING", `${draft.ref.id} is being approved on ${line.by.machine ?? "another machine"} (by ${line.by.who}): try again in a few minutes.`);
+  const moved = (draft.log ?? []).some((line) => line.kind === "moved");
+  // The issue an Approve made, as its `moved` line, else an `approving` line written right after the issue was made, names it.
+  const madeBefore = (work: WorkItem): string | undefined => {
+    const lines = [...(work.log ?? [])].reverse();
+    const named = lines.find((line) => line.kind === "moved" && typeof line.fields.to === "string") ?? lines.find((line) => line.kind === "approving" && typeof line.fields.to === "string");
+    return named ? String(named.fields.to) : undefined;
   };
-  let item = made();
-  // An Approve before this one did not finish: the Item may be on the host and not in the store yet.
-  if (!item && draft.approving && refresh) {
-    await refresh();
-    item = made();
+  if (action === "deny") {
+    // Moved already: Approve finishes it. An Approve that keeps failing is denied once its line is old.
+    if (moved) return refused(409, "DECIDING", `${draft.ref.id} has moved to the project's host on Approve: Approve again finishes it; it cannot be denied now.`);
+    const recent = (draft.log ?? []).find((line) => line.kind === "approving" && Date.parse(at) - Date.parse(line.at) < APPROVING_MS);
+    if (recent) return busy(recent);
+    await drafts.write.editWork!(draft.ref, { state: "abandoned" });
+    await drafts.write.appendLog!(draft.ref, { kind: "edited", by, fields: { changed: ["state"], state: "abandoned", via: "draft denied" } });
+    // An Approve that stopped after making its issue: that issue stays on the host, for a person to close there.
+    const orphan = madeBefore(draft);
+    const left = orphan ? ` An Approve that stopped had already made ${orphan} on the project's host for it: close that issue there.` : "";
+    return { ok: true, message: `Denied the draft ${draft.ref.id} "${draft.title}": it is closed as abandoned.${left}`, item: draft.ref };
   }
-  let outcome: WriteOutcome | undefined;
-  if (!item) {
-    if (!draft.approving) store.put({ ...draft, approving: { by, at: at() } }, by, at());
-    const given = { title: request.title ?? draft.title, description: request.description ?? draft.description, verification: request.verification ?? draft.verification };
-    outcome = await host.write.createWork!(draftWork(draft, given, { verificationInBody: host.verificationInBody === true, issueNumbers: host.issueNumbers === true, ...(aiLabel ? { label: aiLabel } : {}), by: { who: by, agent: false } }));
-    item = outcome.work;
+  if (drafts.approveOff) return refused(403, "READ_ONLY", drafts.approveOff);
+  const move = drafts.moveTo;
+  if (!move) {
+    await drafts.write.appendLog!(draft.ref, { kind: "approved", by });
+    return { ok: true, message: `Approved the draft ${draft.ref.id} "${draft.title}": it is an Item in Backlog now.`, item: draft.ref };
   }
-  decideDraft(store, draft.ref.id, "approved", by, at(), item);
-  return { ok: true, message: `Approved: ${item.id} was filed from the draft "${draft.title}".`, item, ...(outcome ? { outcome } : {}) };
+  // Another machine approves it now: refused until its line is old (then this one takes over, and the move finds that one's issue).
+  const before = othersApproving(draft);
+  if (before) return busy(before);
+  // This Approve's `approving` line, pushed; then read back: another machine's recent line there means both approve at once, and
+  // neither goes on (the one the push order put first may be on its way; both may try again later). A push that did not land stops it.
+  const token = randomUUID();
+  const wrote = await drafts.write.appendLog!(draft.ref, { kind: "approving", by, fields: { token } });
+  if (wrote.shared === "pending") return refused(502, "NOT_SHARED", `${draft.ref.id} is not approved: the approval could not be shared with the other machines (the push did not land). Try again.`);
+  const moving = drafts.read ? await drafts.read(draft.ref) : draft;
+  if (!moving) return notDraft(draft.ref.id);
+  const other = othersApproving(moving, token);
+  if (other) return busy(other);
+  if (!moving.draft) return notDraft(draft.ref.id);
+  const target = move.open();
+  const report = await moveItems({
+    kind: move.kind, items: [moving], all: store.list<WorkItem>("work", drafts.host), from: drafts.write, to: target.to, by: who, labels: true, retry: "Approve again",
+    ...(madeBefore(moving) ? { known: new Map([[moving.ref.id, madeBefore(moving)!]]) } : {}),
+    created: (_item, name) => drafts.write.appendLog!(draft.ref, { kind: "approving", by, fields: { token, to: name } }),
+    ...(target.find ? { find: target.find } : {}), ...(target.outside ? { outside: target.outside } : {}),
+  });
+  const row = report.rows[0];
+  if (report.failed || !row?.to) throw new Error(`Approve stopped: ${report.failed?.message ?? "the new issue was not made"}. Approve again finishes it; nothing is made twice.`);
+  const made: Ref = { host: target.to.info.id, kind: "work", id: move.kind === "github" ? row.to.replace(/^#/, "") : row.to };
+  await drafts.write.appendLog!(draft.ref, { kind: "approved", by, fields: { to: row.to } });
+  const where = move.kind === "github" ? "GitHub" : "Jira";
+  // The link to the Item it was proposed from stays: written on the new issue, with who made it in Scope Soup's record. The draft is
+  // approved either way; a link that could not be written is said, for a person to add.
+  const source = moving.proposedBy?.item;
+  let note = "";
+  if (source) {
+    try {
+      await move.link?.(made, source);
+      keepLink(store, { from: refKey(made), type: "related", to: refKey(source), by: `${proposedWords(moving.proposedBy!.role)}; approved by ${who}`, at, kept: "host" }, who, `${who} approved the draft ${draft.ref.id}, which became ${row.to}: it stays linked to ${source.id}.`);
+    } catch (error) {
+      note = ` Its Related link to ${source.id} could not be written (${error instanceof Error ? error.message : String(error)}): add it on its Item page.`;
+    }
+  }
+  return { ok: true, message: `Approved the draft ${draft.ref.id}: it is ${row.to} on ${where} now.${note}`, item: made };
 }

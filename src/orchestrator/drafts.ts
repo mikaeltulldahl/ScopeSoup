@@ -1,17 +1,16 @@
-// Item drafts (decision 95): new Items agents propose wait in this machine's store for a person's yes. Triage, the implementor
-// and the reviewer may list `drafts` in their answer; with `review.shouldFindings: "draft"` an approval's `should` findings are one
-// more. Each is linked to the Item it was found on, its text made inert, and filed once per source Item and title. The board shows
-// them in Your turn: Approve makes the real Item on the source Item's host, Deny drops it. Nothing reaches a host before Approve.
+// Item drafts (decision 173, which replaces decision 95's store-only drafts): a new Item an agent proposes is an Item on the meta
+// branch, in Backlog, marked a draft until a person approves it. Triage, the implementor and the reviewer may list `drafts` in their
+// answer; with `review.shouldFindings: "draft"` an approval's `should` findings are one more. Each is made with its text made inert and
+// a `created` line naming the Item it was proposed from (`proposedBy`, which is also its link to that Item), its role and its id. The
+// same draft (same source Item, normalized title and description) is made once, whatever became of the first. Nothing reaches GitHub
+// or Jira before Approve (`src/server/drafts.ts`).
 
 import { createHash } from "node:crypto";
-import type { ItemDraft, Ref } from "../model/types.ts";
+import type { DraftRole, Ref, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
-import type { LogLineInput, NewWork } from "../ports/host.ts";
+import type { Host, NewWork, Page, WritePort } from "../ports/host.ts";
 import type { Store } from "../store/store.ts";
 import { inertText, withoutMarks } from "./hostText.ts";
-
-/** Where drafts are kept in the store: never a host's. */
-export const DRAFT_HOST = "scopesoup";
 
 /** A draft as an agent gave it. Text from an agent: data. */
 export interface ProposedDraft {
@@ -53,100 +52,101 @@ export function draftId(from: Ref, draft: Pick<ProposedDraft, "title" | "descrip
 /** A zero-width space: breaks a word or a marker for a host's parser, invisible to a reader. */
 const ZWSP = String.fromCharCode(0x200b);
 
-export const draftRef = (id: string): Ref => ({ host: DRAFT_HOST, kind: "draft", id });
-
 /** Lines shaped like a restructuring part's marker (`inertPart` in restructure.ts) or a draft's. */
 const MARKER_LINES = /^(\s*)(P)(art \d+ of restructuring)|^(\s*)(F)(ound while working on)/gim;
 
-/**
- * Agent text made inert: no mention or closing keyword, no hidden mark, no line that could pose as a part's or a draft's marker, and
- * no "(draft <id>)" anywhere.
- */
+/** Agent text made inert: no mention or closing keyword, no hidden mark, and no line that could pose as a part's or a draft's marker. */
 export function inertDraft(value: string): string {
   return withoutMarks(inertText(value))
-    .replace(MARKER_LINES, (_all: string, a?: string, b?: string, c?: string, d?: string, e?: string, f?: string) => (b ? `${a}${b}${ZWSP}${c}` : `${d}${e}${ZWSP}${f}`))
-    .replace(/[(]draft(?=[ ]+[0-9a-f])/gi, (found) => `${found}${ZWSP}`);
+    .replace(MARKER_LINES, (_all: string, a?: string, b?: string, c?: string, d?: string, e?: string, f?: string) => (b ? `${a}${b}${ZWSP}${c}` : `${d}${e}${ZWSP}${f}`));
 }
 
-/** The last line of an approved draft's Item: the Item it came from (`#N` on GitHub, which links it) and the draft's id. */
-export function draftMarker(from: Ref, id: string, issueNumbers: boolean): string {
-  return `Found while working on ${issueNumbers ? `#${from.id}` : from.id} (draft ${id}).`;
+/** The last line of a draft's text: the Item it came from (`#N` on GitHub, which links it there once the draft moves). */
+export function draftMarker(from: Ref): string {
+  return `Found while working on ${from.host === "github" ? `#${from.id}` : from.id}.`;
 }
 
-/** True when an Item's last line, trimmed, is exactly this marker (`draftMarker`): the Item an approval made, found again after a failed record. */
-export function madeFrom(body: string | undefined, marker: string): boolean {
-  const lines = (body ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
-  return lines.at(-1) === marker;
-}
-
-export interface FiledDrafts {
-  filed: ItemDraft[];
-  /** Titles of drafts filed before for this source Item with the same text (open, approved or denied). */
-  known: string[];
+/** Where drafts are made: a meta branch host with writes on (the project's own, or one kept for drafts beside GitHub or Jira). */
+export interface DraftsHost {
+  host: string;
+  write: Pick<WritePort, "createWork" | "editWork" | "appendLog">;
+  /** Reads a draft back, so the store has it before the next sync (and the same draft is not made twice meanwhile). */
+  read?(ref: Ref): Promise<WorkItem | null>;
 }
 
 /**
- * Files an agent's drafts for the Item `from`, each made inert, in one transaction (a `draft.created` event each). One with the same
- * source Item, normalized title and description as a draft filed before (decided or not) is left out.
+ * The new meta branch Item a proposed draft becomes: in Backlog, its text made inert and ending in the draft's marker line, the AI label
+ * where the project keeps one, and a `created` line by the agent naming the source Item, the role and the draft's id.
  */
-export function fileDrafts(store: Store, from: Ref, role: ItemDraft["role"], drafts: readonly ProposedDraft[], actor: string, at: string): FiledDrafts {
-  const result: FiledDrafts = { filed: [], known: [] };
-  store.tx(() => {
-    const seen = new Set<string>();
-    for (const draft of drafts) {
-      const id = draftId(from, draft);
-      if (seen.has(id) || store.get<ItemDraft>(draftRef(id))) {
-        result.known.push(draft.title);
-        continue;
-      }
-      seen.add(id);
-      const made: ItemDraft = {
-        ref: draftRef(id), from: { host: from.host, kind: from.kind, id: from.id }, role,
-        title: inertDraft(draft.title), description: inertDraft(draft.description), verification: inertDraft(draft.verification), at,
-      };
-      store.put(made, actor, at);
-      result.filed.push(made);
-    }
-  });
-  return result;
-}
-
-/** The drafts waiting for a person, oldest first. */
-export function openDrafts(store: Store): ItemDraft[] {
-  return store.list<ItemDraft>("draft", DRAFT_HOST).filter((draft) => !draft.decided).sort((a, b) => a.at.localeCompare(b.at) || a.ref.id.localeCompare(b.ref.id));
-}
-
-/** A person's text for the draft at Approve (their edit), else the draft's own. */
-export interface DraftText {
-  title: string;
-  description: string;
-  verification: string;
-}
-
-/**
- * The new Item an approved draft makes on the source Item's host. A host without a verification field (GitHub) gets it as a section
- * of the text. The text, made inert again (a person's edit keeps the same rules), ends with the draft's marker line.
- */
-export function draftWork(draft: ItemDraft, given: DraftText, options: { verificationInBody?: boolean; issueNumbers?: boolean; label?: string; by: LogLineInput["by"] }): NewWork {
-  const verification = inertDraft(given.verification);
-  const inBody = options.verificationInBody && verification ? `\n\n## Verification\n\n${verification}` : "";
-  const body = `${inertDraft(given.description)}${inBody}\n\n${draftMarker(draft.from, draft.ref.id, options.issueNumbers === true)}`.trim();
+export function draftWork(from: Ref, role: DraftRole, draft: ProposedDraft, label?: string): NewWork {
+  const verification = inertDraft(draft.verification);
   return {
-    title: inertDraft(given.title).replace(/\s+/g, " ").slice(0, 200),
-    body,
-    labels: options.label ? [options.label] : [],
-    ...(!options.verificationInBody && verification ? { verification } : {}),
-    log: [{ kind: "created", by: options.by, fields: { via: `draft from ${draft.role === "triage" ? "the triage" : `the ${draft.role}`} of ${draft.from.id}` } }],
+    title: inertDraft(draft.title).replace(/\s+/g, " ").slice(0, 200),
+    body: `${inertDraft(draft.description)}\n\n${draftMarker(from)}`.trim(),
+    ...(verification ? { verification } : {}),
+    lane: "backlog",
+    labels: label ? [label] : [],
+    log: [{ kind: "created", by: { who: "scopesoup", agent: true }, fields: { proposedBy: refKey(from), role, draft: draftId(from, draft) } }],
   };
 }
 
-/** Records a person's decision on an open draft (a `draft.updated` event carrying it). False when it is gone or decided already. */
-export function decideDraft(store: Store, id: string, verdict: "approved" | "denied", by: string, at: string, item?: Ref): boolean {
-  return store.tx(() => {
-    const draft = store.get<ItemDraft>(draftRef(id));
-    if (!draft || draft.decided) return false;
-    const { approving: _approving, ...rest } = draft;
-    store.put({ ...rest, decided: { verdict, by, at, ...(item ? { item } : {}) } }, by, at);
-    return true;
-  });
+export interface ProposedResult {
+  /** The drafts made now. */
+  made: { ref: Ref; title: string }[];
+  /** Titles of drafts proposed before from the same source Item with the same text (open, approved, moved or denied). */
+  known: string[];
+  /** A write that failed: the drafts after it (`failed`, their titles) were not made; those before it were. */
+  error?: string;
+  failed?: string[];
+}
+
+/**
+ * Makes an agent's drafts for the Item `from` on the drafts host, one write each. One the store has already from the same source (the
+ * same draft id, on an Item whatever its state) is left out; so is a second equal one in the same answer.
+ */
+export async function proposeDrafts(store: Store, drafts: DraftsHost, from: Ref, role: DraftRole, proposed: readonly ProposedDraft[], options: { label?: string; at: string; actor: string }): Promise<ProposedResult> {
+  const result: ProposedResult = { made: [], known: [] };
+  const fromKey = refKey(from);
+  const seen = new Set(store.list<WorkItem>("work").flatMap((work) => (work.proposedBy && refKey(work.proposedBy.item) === fromKey ? [work.proposedBy.id] : [])));
+  for (const [index, draft] of proposed.entries()) {
+    const id = draftId(from, draft);
+    if (seen.has(id)) {
+      result.known.push(draft.title);
+      continue;
+    }
+    seen.add(id);
+    const work = draftWork(from, role, draft, options.label);
+    let done;
+    try {
+      done = await drafts.write.createWork!(work);
+    } catch (error) {
+      return { ...result, error: error instanceof Error ? error.message : String(error), failed: proposed.slice(index).map((each) => each.title) };
+    }
+    const read = await drafts.read?.(done.work).catch(() => null);
+    if (read) store.put(read, options.actor, options.at);
+    result.made.push({ ref: done.work, title: work.title });
+  }
+  return result;
+}
+
+/**
+ * A meta branch host as a GitHub or Jira project reads it beside its own host: only its drafts, still drafts or closed (denied, or moved
+ * on Approve), so no open Item there is ever work on this project (an approved draft is its new issue). Its other Items (a move's
+ * leftovers) stay off the board; no changes or watch.
+ */
+export function draftsOnly(host: Host & { work: NonNullable<Host["work"]> }): Host {
+  const shown = (work: WorkItem): boolean => work.proposedBy !== undefined && (work.draft === true || work.state === "done" || work.state === "abandoned");
+  const only = (page: Page<WorkItem>): Page<WorkItem> => ({ ...page, items: page.items.filter(shown) });
+  return {
+    info: host.info,
+    ...(host.stop ? { stop: () => host.stop!() } : {}),
+    work: {
+      listWork: async (since) => only(await host.work.listWork(since)),
+      getWork: async (ref) => {
+        const work = await host.work.getWork(ref);
+        return work && shown(work) ? work : null;
+      },
+    },
+    ...(host.write ? { write: host.write } : {}),
+  };
 }

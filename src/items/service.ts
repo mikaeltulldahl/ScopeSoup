@@ -42,6 +42,8 @@ export interface Backend {
   onBehalf?: boolean;
   work: WorkPort;
   write: WritePort;
+  /** GitHub or Jira: the meta branch beside the host, whose drafts (decision 173) `list` shows too. */
+  drafts?: WorkPort;
   now: () => Date;
   /** The links only Scope Soup keeps (this machine's record), read when relations are listed; without it only the host's links show. */
   storedLinks?: () => readonly StoredLink[];
@@ -125,6 +127,7 @@ const agentWorking = (item: WorkItem, name: string): string => `${wording(item)}
  */
 export function whyNotClaim(backend: Who, item: WorkItem, now: Date, board = false): string | undefined {
   if (!open(item)) return `${wording(item)} is ${item.state}.`;
+  if (item.draft) return `${wording(item)} is a draft an agent proposed: a person approves it on the board first.`;
   if (!item.holder || !live(item, now) || isMe(backend, item)) return undefined;
   const who = item.holder.actor;
   if (who.bot) return agentWorking(item, who.name);
@@ -390,6 +393,7 @@ export interface Assignee {
 /** Why this person cannot assign the item now; nothing when they can. As Claim: not over, and never from an agent that holds it. */
 export function whyNotAssign(item: WorkItem, now: Date): string | undefined {
   if (!open(item)) return `${wording(item)} is ${item.state}.`;
+  if (item.draft) return `${wording(item)} is a draft an agent proposed: a person approves it on the board first.`;
   const holder = item.holder;
   if (holder && live(item, now) && holder.actor.bot) return agentWorking(item, holder.actor.name);
   return undefined;
@@ -498,16 +502,18 @@ export function matchesSearch(item: WorkItem, search: string): boolean {
 export async function listItems(backend: Backend, filter: ListFilter = {}): Promise<Row[]> {
   const now = backend.now();
   const page = await backend.work.listWork();
+  // A GitHub or Jira project's drafts are on the meta branch beside it (decision 173).
+  const drafts = backend.drafts ? (await backend.drafts.listWork()).items.filter((item) => item.proposedBy) : [];
   const rows: Row[] = [];
   const childrenOf = filter.childrenOf ? refKey(itemRef(backend, filter.childrenOf)) : undefined;
   const relatedTo = filter.relatedTo ? itemRef(backend, filter.relatedTo) : undefined;
   const related = new Set<string>();
   if (relatedTo) {
-    const subject = page.items.find((each) => refKey(each.ref) === refKey(relatedTo));
+    const subject = [...page.items, ...drafts].find((each) => refKey(each.ref) === refKey(relatedTo));
     if (!subject) throw new Refused(`There is no item ${relatedTo.id}.`);
-    for (const link of linksOf(subject, page.items, backend.storedLinks?.() ?? [])) related.add(refKey(link.other));
+    for (const link of linksOf(subject, [...page.items, ...drafts], backend.storedLinks?.() ?? [])) related.add(refKey(link.other));
   }
-  for (const item of page.items) {
+  for (const item of [...page.items, ...drafts]) {
     if (filter.open ? !open(item) : !filter.all && !childrenOf && !relatedTo && !open(item)) continue;
     if (childrenOf && !(item.parent && refKey(item.parent) === childrenOf)) continue;
     if (relatedTo && !related.has(refKey(item.ref))) continue;
@@ -517,11 +523,12 @@ export async function listItems(backend: Backend, filter: ListFilter = {}): Prom
     // Jira keeps Scope Soup's revisions in its log property (`hostRecord`) and a person's hand-back as `handedBack`.
     const revised = (item.log ?? []).some((line) => line.kind === "revision") || !!item.handedBack || (backend.kind === "jira" && (item.hostRecord?.log ?? []).some((line) => line.kind === "revision"));
     const inReview = open(item) && !held && revised;
-    const free = open(item) && !held && !inReview;
+    // A draft (decision 173) is nobody's to take until a person approves it.
+    const free = open(item) && !held && !inReview && !item.draft;
     if (filter.mine && !mine) continue;
     if (filter.free && !free) continue;
     rows.push({
-      id: item.ref.id, ref: refKey(item.ref), title: item.title, state: item.state, ...(item.priority ? { priority: item.priority } : {}),
+      id: item.ref.id, ref: refKey(item.ref), title: item.title, state: item.draft ? "draft" : item.state, ...(item.priority ? { priority: item.priority } : {}),
       ...(held ? { holder: held.actor.name, holderKind: held.actor.bot ? ("agent" as const) : ("person" as const) } : {}),
       mine, free, ...(inReview ? { inReview } : {}),
     });

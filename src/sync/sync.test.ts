@@ -307,3 +307,15 @@ test("each cycle writes what the board reads: the runners as one list and how th
   assert.deepEqual(loadSnapshot(t.store, new Date().toISOString()).sync, { lastAt: good.lastAt, error: "fake work: host is down" });
   t.sync.stop();
 });
+
+test("a host named in fullFirst gets a full pass at the first cycle: what it no longer lists leaves the store at start", async () => {
+  for (const first of [true, false]) {
+    const t = setup({ fullEvery: 0, ...(first ? { fullFirst: ["fake"] } : {}) });
+    for (const id of ["1", "2"]) t.store.put(work(id), "sync", "2026-11-16T09:00:00Z");
+    t.store.setValue(cursorKey("fake", "work"), "w0");
+    t.state.workPages.push({ items: [work("1")], cursor: "w1" });
+    await t.sync.refreshNow();
+    assert.deepEqual(t.state.asked.filter((asked) => asked.includes("Work")), first ? ["listWork -", "getWork 2"] : ["listWork w0"]);
+    assert.deepEqual(t.store.list<WorkItem>("work").map((item) => item.ref.id), first ? ["1"] : ["1", "2"]);
+  }
+});

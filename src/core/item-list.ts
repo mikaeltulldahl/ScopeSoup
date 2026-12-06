@@ -114,6 +114,7 @@ export function buildItemList(snapshot: Snapshot, query: ItemListQuery, now: Dat
       ...(item.issueType ? { issueType: item.issueType } : {}),
       ...(item.holder ? { holder: item.holder.actor.name } : {}),
       ...(change ? { change: { label: refLabel(change.ref), state: change.state } } : {}),
+      ...(item.draft ? { draft: true as const } : {}),
     });
   }
   if (query.keys) {

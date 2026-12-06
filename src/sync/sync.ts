@@ -25,6 +25,8 @@ export interface SyncOptions {
   maxBackoffMs?: number;
   /** Every this many cycles the cursors are ignored and everything is listed and reconciled. 0: never. Default 120. */
   fullEvery?: number;
+  /** Hosts (by id) whose first cycle is a full pass too: what the store has from them that they no longer list goes at start. */
+  fullFirst?: readonly string[];
   /** Refresh at once when a host's WatchPort reports a change. Default true. */
   useWatch?: boolean;
 }
@@ -101,6 +103,7 @@ export function createSync(options: SyncOptions): Sync {
 
   async function cycle(): Promise<void> {
     const full = fullEvery > 0 && cycles > 0 && cycles % fullEvery === 0;
+    const first = cycles === 0;
     cycles += 1;
     let clean = true;
     const errors: string[] = [];
@@ -109,7 +112,7 @@ export function createSync(options: SyncOptions): Sync {
         const failures = await syncHost(
           store,
           host,
-          { pipelines: options.pipelines ?? [], recentLimit: options.recentLimit ?? 20, batchLimit: options.batchLimit ?? 20, full },
+          { pipelines: options.pipelines ?? [], recentLimit: options.recentLimit ?? 20, batchLimit: options.batchLimit ?? 20, full: full || (first && (options.fullFirst ?? []).includes(host.info.id)) },
           now,
         );
         for (const failure of failures) {

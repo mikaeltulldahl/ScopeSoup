@@ -14,7 +14,6 @@ import type { Session, SessionRole, UsageWindowKind, WorkItem } from "../model/t
 import { refKey } from "../model/types.ts";
 import { KEYS } from "../store/keys.ts";
 import type { Store } from "../store/store.ts";
-import { openDrafts } from "./drafts.ts";
 import type { Jobs } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import { parkedForPerson } from "../core/phase.ts";
@@ -122,7 +121,7 @@ export function pacer(store: Store, config: ProjectConfig, at: string): Pacer {
 }
 
 /** How many things wait for a person (decision 133): Items parked for one here or read as such from another machine, Items with decisions to look at, drafts. */
-export function waitingForPerson(store: Store, items: readonly WorkItem[], jobs: Jobs): number {
+export function waitingForPerson(items: readonly WorkItem[], jobs: Jobs): number {
   const open = items.filter((item) => item.state !== "done" && item.state !== "abandoned");
   return countWaiting(open.map((item) => {
     const job = jobs[refKey(item.ref)];
@@ -130,7 +129,7 @@ export function waitingForPerson(store: Store, items: readonly WorkItem[], jobs:
       asks: job ? parkedForPerson(phaseOf(job)) : item.needsDecision === true,
       openDecisions: (item.assumptions ?? []).filter((each) => !each.settled).length,
     };
-  }), openDrafts(store).length);
+  }), open.filter((item) => item.draft).length);
 }
 
 /** The caps on new triage and new work from the configuration. */

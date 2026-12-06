@@ -37,7 +37,7 @@ export const ACTIVITY_EVENTS: readonly string[] = [
   "scopesoup.upgraded", "scopesoup.went_back", "scopesoup.upgrade_failed",
   "orchestrator.rewrite_accepted", "orchestrator.rewrite_edited", "orchestrator.rewrite_rejected", "orchestrator.rewrite_answered",
   "orchestrator.questions_asked", "person.answered", "person.claimed", "person.handed_back", "person.released", "person.moved", "orchestrator.merged", "config.changed", "media.deleted", "media.expired",
-  "orchestrator.leftover_kept", "orchestrator.leftover_unjudged", "draft.created", "draft.updated",
+  "orchestrator.leftover_kept", "orchestrator.leftover_unjudged", "orchestrator.drafts_filed", "person.draft_decided",
 ];
 
 /** Most rows in one view. */
@@ -382,20 +382,15 @@ export function buildActivity(input: ActivityInput, now: string, limit = MAX_ACT
         add({ ...base, kind: "settings", text: `Changed this machine's own settings${fields.length > 0 ? `: ${fields.join(", ")}` : ""}` });
         break;
       }
-      // Item drafts (decision 95): an agent's proposal, and a person's Approve or Deny. The draft is linked to its source Item.
-      case "draft.created": {
-        const from = obj(data.from);
-        const key = str(from.host) ? `${str(from.host)}:work:${str(from.id)}` : undefined;
-        add({ ...base, kind: "draft", items: link(key), who: str(data.role) || "agent", agent: true, text: `Proposed a new Item as a draft: ${clip(str(data.title), 120)}` });
+      // Draft Items (decision 173): an agent's proposal (the subject is the source Item), and a person's Approve or Deny.
+      case "orchestrator.drafts_filed": {
+        const drafts = Array.isArray(data.drafts) ? data.drafts.filter((each): each is string => typeof each === "string") : [];
+        add({ ...base, kind: "draft", items: [...items, ...drafts.flatMap((key) => link(key))], who: "agent", agent: true, text: `Proposed ${drafts.length === 1 ? "a new Item as a draft" : `${drafts.length} new Items as drafts`}`, ...(reason ? { detail: clip(reason) } : {}) });
         break;
       }
-      case "draft.updated": {
-        const decided = obj(data.decided);
-        if (!str(decided.verdict)) break;
-        const from = obj(data.from);
-        const made = obj(decided.item);
-        const keys = [str(from.host) ? `${str(from.host)}:work:${str(from.id)}` : "", str(made.host) ? `${str(made.host)}:work:${str(made.id)}` : ""].filter(Boolean);
-        add({ ...base, kind: "draft", items: keys.flatMap((key) => link(key)), who: str(decided.by) || event.actor, agent: false, text: `${decided.verdict === "approved" ? "Approved" : "Denied"} the draft: ${clip(str(data.title), 120)}`, ...(decided.verdict === "approved" ? { tone: "good" as const } : {}) });
+      case "person.draft_decided": {
+        const approved = data.verdict === "approved";
+        add({ ...base, kind: "draft", items: [...items, ...link(str(data.made) || undefined)], who: event.actor, agent: false, text: `${approved ? "Approved" : "Denied"} the draft: ${clip(str(data.title), 120)}`, ...(approved ? { tone: "good" as const } : {}) });
         break;
       }
       case "media.deleted":

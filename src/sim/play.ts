@@ -110,7 +110,10 @@ export function draw(world: SimWorld, rnd: Rng, options: RunOptions): Action {
   const kind = rnd.weighted(weights);
   // An abandoned Item asks whether to throw its branch away (#342): its question is answered as any other.
   const asking = [...open.filter((i) => parkedOf(jobs[`metaBranch:work:${i.ref.id}`]) || (i.openQuestions ?? []).length > 0), ...items.filter((i) => i.state === "abandoned" && openBranchQuestion(i))].map((i) => i.ref.id);
+  // Drafts agents proposed (decision 173): a person acts on one now and then. No draw while there is none, so runs without stay as they were.
+  const drafts = open.filter((i) => i.draft).map((i) => i.ref.id);
   const person = (): Action => {
+    if (drafts.length > 0 && rnd.chance(0.3)) return { kind: "draft", item: rnd.pick(drafts)!, v: v() };
     const roll = rnd.int(16);
     const id = rnd.pick(open.length > 0 ? open.map((i) => i.ref.id) : ids) ?? "A-1";
     if (roll < 3) return { kind: "edit", item: id, v: v() };
@@ -145,7 +148,8 @@ export function draw(world: SimWorld, rnd: Rng, options: RunOptions): Action {
       const roll = rnd.int(7);
       if (roll === 0) return { kind: "main-commit", v: v() };
       if (roll === 1) return { kind: "host-down", steps: 1 + rnd.int(3) };
-      if (roll === 2) return { kind: "foreign-claim", item: rnd.pick(open.map((i) => i.ref.id)) ?? "A-1" };
+      // Another machine's agent claims an Item; never a draft, which no agent claims anywhere (decision 173, N1).
+      if (roll === 2) return { kind: "foreign-claim", item: rnd.pick(open.filter((i) => !i.draft).map((i) => i.ref.id)) ?? "A-1" };
       if (roll === 3) {
         const which = rnd.int(10);
         return which < 4 ? { kind: "usage", reserve: true } : which < 7 ? { kind: "usage", reserve: false, pace: true } : { kind: "usage", reserve: false };
@@ -201,6 +205,14 @@ export function fairRound(world: SimWorld, round: number): Action[] {
     const id = item.ref.id;
     const job = jobs[`metaBranch:work:${id}`];
     if (item.holder && item.holder.actor.bot !== true) out.push({ kind: "release", item: id });
+    // A draft (decision 173): under Fair a person first pulls it into To do, where it waits six rounds of ticks without being started (N1);
+    // then they approve two of three, and deny the rest.
+    if (item.draft) {
+      const deny = Number(id.split("-").pop()) % 3 === 0;
+      if (item.backlog) out.push({ kind: "lane", item: id, to: "todo" });
+      else if (round >= 6) out.push({ kind: "draft", item: id, v: round, decide: deny ? "deny" : "approve" });
+      continue;
+    }
     // Backlog and To do (#221): under Fair a person pulls every Item into To do.
     if (round === 0) out.push({ kind: "lane", item: id, to: "todo" });
     if (world.liveFor(id)) out.push({ kind: "end", item: id, v: round * 31 + Number(id.slice(2)) });

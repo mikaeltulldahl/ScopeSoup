@@ -1,164 +1,306 @@
-// The board's Item drafts: in every person's Your turn, Approve makes the Item on the source Item's host (once), Deny drops it,
-// History has both, and a host Scope Soup cannot write offers no Approve. All names are synthetic; the host is a fake.
+// Approve and Deny of draft Items (decision 173) over HTTP. On a meta branch project Approve clears the mark; on a GitHub project it
+// moves the draft there (one issue, made only then) and keeps its link to the Item it was proposed from; Deny closes it as abandoned,
+// in History. All names are synthetic; the meta branch is the simulator's in memory and GitHub is the fake one.
 
 import assert from "node:assert/strict";
-import { after, before, describe, test } from "node:test";
+import { describe, test } from "node:test";
 import { buildActivity } from "../core/activity.ts";
-import { work } from "../core/testing.ts";
-import type { BoardView } from "../core/views.ts";
-import type { ItemDraft, WorkItem } from "../model/types.ts";
+import type { BoardView, ItemPage } from "../core/views.ts";
+import { createGitHubHost } from "../hosts/github/index.ts";
+import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
+import type { Ref, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
-import type { NewWork, WritePort } from "../ports/host.ts";
-import { draftRef, fileDrafts, openDrafts } from "../orchestrator/drafts.ts";
-import { decide } from "./drafts.ts";
+import type { Host, WritePort } from "../ports/host.ts";
+import { proposeDrafts } from "../orchestrator/drafts.ts";
+import { MetaRemote, metaHost } from "../sim/metaHost.ts";
+import { readLinks } from "../store/links.ts";
 import type { Store } from "../store/store.ts";
 import { openStore } from "../store/store.ts";
-import type { ScopeSoupServer } from "./server.ts";
+import type { DraftsPort } from "./drafts.ts";
 import { createServer } from "./server.ts";
 
 const AT = "2026-11-25T10:00:00.000Z";
 
-describe("Item drafts over HTTP", { concurrency: 1 }, () => {
-  let store: Store;
-  let server: ScopeSoupServer;
-  let base: string;
-  const made: NewWork[] = [];
-  let refuse = false;
-
-  const write: WritePort = {
-    async createWork(input) {
-      if (refuse) throw new Error("The host refused: 403");
-      made.push(input);
-      const ref = { host: "github", kind: "work" as const, id: String(40 + made.length) };
-      store.put({ ...work(40 + made.length), ref, title: input.title, body: input.body }, "test", AT);
-      return { work: ref, shared: "shared", conflict: false };
-    },
+/**
+ * A board over the store, with the drafts on an in-memory meta branch; `syncNow` reads every host into the store. `metaProject`: the
+ * project's Items are on that meta branch too; else it is kept beside another host. `write` wraps the meta branch's writes.
+ */
+async function setUp(options: { moveTo?: (meta: Host) => DraftsPort["moveTo"]; approveOff?: string; hosts?: Host[]; metaProject?: true; write?: (write: WritePort) => WritePort; now?: () => Date } = {}) {
+  const store = openStore(":memory:");
+  const remote = new MetaRemote();
+  const meta = metaHost({ remote, machine: "laptop-a", idPrefix: "D", now: () => AT });
+  // Another machine with the same meta branch.
+  const other = metaHost({ remote, machine: "laptop-b", idPrefix: "E", now: () => AT });
+  const hosts = [meta, ...(options.hosts ?? [])];
+  const syncNow = async () => {
+    for (const host of hosts) for (const work of (await host.work!.listWork()).items) store.put(work, "sync", AT);
   };
+  const moveTo = options.moveTo?.(meta);
+  const write = options.write ? options.write(meta.write!) : meta.write!;
+  const server = createServer({
+    store, port: 0, syncNow, ...(options.now ? { now: options.now } : {}),
+    ...(options.metaProject ? { items: { host: meta.info.id, write, work: meta.work! } } : {}),
+    drafts: { host: meta.info.id, write, read: (ref) => meta.work!.getWork(ref), machine: "laptop-a", ...(moveTo ? { moveTo } : {}), ...(options.approveOff ? { approveOff: options.approveOff } : {}) },
+  });
+  const base = (await server.start()).url;
   const call = async (path: string, person?: string, body?: unknown): Promise<{ status: number; body: Record<string, unknown> }> => {
     const headers: Record<string, string> = person ? { "X-ScopeSoup-Person": person } : {};
     const response = await fetch(base + path, body === undefined ? { headers } : { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
     return { status: response.status, body: (await response.json()) as Record<string, unknown> };
   };
-  const board = async (person = "mira") => (await call("/api/board", person)).body as unknown as BoardView;
-  /** The board's drafts by title (drafts filed at the same time come in no set order). */
-  const draftsOf = async (person = "mira") => new Map(((await board(person)).drafts ?? []).map((each) => [each.title, each]));
+  const propose = async (from: Ref, titles: string[]) => {
+    const made = await proposeDrafts(store, { host: meta.info.id, write: meta.write!, read: (ref) => meta.work!.getWork(ref) }, from, "reviewer", titles.map((title) => ({ title, description: `Why ${title}.`, verification: "It is done." })), { at: AT, actor: "orchestrator" });
+    return made.made.map((each) => refKey(each.ref));
+  };
+  return { store, meta, other, call, propose, syncNow, stop: () => server.stop() };
+}
 
-  before(async () => {
-    store = openStore(":memory:");
-    store.put({ ...work(7), ref: { host: "github", kind: "work", id: "7" }, title: "Parse tide tables" }, "test", AT);
-    store.put({ ...work(8), ref: { host: "jira", kind: "work", id: "DEMO-8" }, title: "On a host read here only" }, "test", AT);
-    fileDrafts(store, { host: "github", kind: "work", id: "7" }, "reviewer", [
-      { title: "Tidy the parser", description: "Ask @bob first.", verification: "The parser has one entry point." },
-      { title: "Document the cache", description: "", verification: "" },
-    ], "orchestrator", AT);
-    fileDrafts(store, { host: "jira", kind: "work", id: "DEMO-8" }, "triage", [{ title: "Split the importer", description: "", verification: "" }], "orchestrator", AT);
-    server = createServer({ store, port: 0, restructure: [{ host: "github", write, verificationInBody: true, issueNumbers: true }] });
-    base = (await server.start()).url;
-  });
-  after(() => server.stop());
+const activity = (store: Store) => buildActivity({ works: store.list<WorkItem>("work"), changes: [], sessions: [], batches: [], events: store.eventsAfter(0, 1000), settings: [] }, AT).rows.map((row) => `${row.who}: ${row.text}`);
 
-  test("drafts are in every person's Your turn with their source Item; one from a host Scope Soup cannot write says Approve is not offered", async () => {
-    for (const person of ["mira", "ola"]) {
-      const drafts = [...(await draftsOf(person)).values()];
-      assert.deepEqual(drafts.map((each) => [each.title, each.from.id, each.role]).sort(), [["Document the cache", "7", "reviewer"], ["Split the importer", "DEMO-8", "triage"], ["Tidy the parser", "7", "reviewer"]]);
+describe("draft Items on a meta branch project", { concurrency: 1 }, () => {
+  test("a draft is in every person's Your turn and opens its Item page; Approve needs a person and clears the mark; the link stays", async () => {
+    const s = await setUp({ metaProject: true });
+    try {
+      const source: Ref = { host: "metaBranch", kind: "work", id: "A-1" };
+      s.store.put({ ref: source, title: "Parse tide tables", state: "todo", hostState: "todo", labels: [], blockedBy: [], openChildren: 0, updatedAt: AT }, "sync", AT);
+      const [key] = await s.propose(source, ["Tidy the parser"]);
+      for (const person of ["mira", "ola"]) {
+        const board = (await s.call("/api/board", person)).body as unknown as BoardView;
+        assert.deepEqual(board.yourTurn.map((card) => [card.key, card.reason]), [[key, "Approve, edit or deny this draft the reviewer of A-1 proposed"]]);
+      }
+      const page = (await s.call(`/api/item?ref=${encodeURIComponent(key!)}`, "mira")).body as unknown as ItemPage;
+      assert.deepEqual([page.item.draft?.role, page.item.draft && "key" in page.item.draft.from ? page.item.draft.from.key : undefined], ["reviewer", refKey(source)]);
+      assert.equal((await s.call("/api/item/draft", undefined, { ref: key, action: "approve" })).status, 400);
+      const done = await s.call("/api/item/draft", "mira", { ref: key, action: "approve" });
+      assert.equal(done.status, 200, JSON.stringify(done.body));
+      const approved = s.store.list<WorkItem>("work").find((work) => refKey(work.ref) === key)!;
+      assert.deepEqual([approved.draft, approved.backlog, approved.state, approved.proposedBy?.item.id], [undefined, true, "todo", "A-1"]);
+      const after = (await s.call(`/api/item?ref=${encodeURIComponent(key!)}`, "mira")).body as unknown as ItemPage;
+      assert.deepEqual(after.links.map((link) => [link.side, link.item.label, link.by]), [["related", "A-1", "the reviewer, which proposed this draft"]]);
+      const again = await s.call("/api/item/draft", "ola", { ref: key, action: "deny" });
+      assert.deepEqual([again.status, (again.body.error as { code: string }).code], [409, "NOT_A_DRAFT"]);
+      assert.ok(activity(s.store).includes("mira: Approved the draft: Tidy the parser"), activity(s.store).join("\n"));
+    } finally {
+      await s.stop();
     }
-    const drafts = await draftsOf();
-    const tidy = drafts.get("Tidy the parser")!;
-    assert.equal(tidy.from.title, "Parse tide tables");
-    assert.equal(tidy.description.includes("@bob"), false);
-    assert.equal(tidy.readOnly, undefined);
-    assert.match(drafts.get("Split the importer")!.readOnly ?? "", /^Scope Soup cannot create Items on jira from here \(it is read-only\), so Approve is not offered/);
   });
 
-  test("Approve needs a person, makes the Item on the host once with the person's edit and the source named, and records who", async () => {
-    const id = (await draftsOf()).get("Tidy the parser")!.id;
-    assert.equal((await call("/api/item-draft", undefined, { id, action: "approve" })).status, 400);
-    refuse = true;
-    const refused = await call("/api/item-draft", "mira", { id, action: "approve" });
-    assert.deepEqual([refused.status, (refused.body.error as { code: string }).code], [502, "WRITE_REFUSED"]);
-    assert.equal(openDrafts(store).length, 3, "a refused write leaves the draft open");
-    refuse = false;
-    const done = await call("/api/item-draft", "mira", { id, action: "approve", title: "Tidy the tide parser" });
-    assert.equal(done.status, 200, JSON.stringify(done.body));
-    assert.equal(done.body.ref, "github:work:41");
-    assert.equal(made.length, 1);
-    assert.equal(made[0]!.title, "Tidy the tide parser");
-    assert.match(made[0]!.body ?? "", /^Ask @​bob first\.\n\n## Verification\n\nThe parser has one entry point\.\n\nFound while working on #7 \(draft [0-9a-f]{12}\)\.$/);
-    assert.deepEqual(made[0]!.log?.[0]?.by, { who: "mira", agent: false });
-    const again = await call("/api/item-draft", "ola", { id, action: "deny" });
-    assert.deepEqual([again.status, (again.body.error as { message: string }).message], [409, "mira approved this draft already."]);
-    assert.equal((await board()).drafts!.length, 2);
-  });
-
-  test("Deny drops it without touching the host; Approve is refused for a host Scope Soup cannot write; History has both decisions", async () => {
-    const drafts = await draftsOf();
-    const denied = await call("/api/item-draft", "ola", { id: drafts.get("Document the cache")!.id, action: "deny" });
-    assert.equal(denied.status, 200);
-    assert.equal(made.length, 1);
-    const readOnly = await call("/api/item-draft", "ola", { id: drafts.get("Split the importer")!.id, action: "approve" });
-    assert.deepEqual([readOnly.status, (readOnly.body.error as { code: string }).code], [403, "READ_ONLY"]);
-    assert.deepEqual((await board()).drafts!.map((each) => each.title), ["Split the importer"]);
-    assert.equal((await call("/api/item-draft", "ola", { id: "nope", action: "deny" })).status, 404);
-    const rows = buildActivity({ works: store.list<WorkItem>("work"), changes: [], sessions: [], batches: [], events: store.eventsAfter(0, 1000), settings: [] }, AT).rows;
-    const texts = rows.map((row) => `${row.who}: ${row.text}`);
-    assert.ok(texts.includes("mira: Approved the draft: Tidy the parser"), texts.join("\n"));
-    assert.ok(texts.includes("ola: Denied the draft: Document the cache"), texts.join("\n"));
-    assert.ok(texts.includes("reviewer: Proposed a new Item as a draft: Tidy the parser"), texts.join("\n"));
-    const approved = rows.find((row) => row.text === "Approved the draft: Tidy the parser");
-    assert.deepEqual(approved?.items.map((each) => each.key), ["github:work:7", refKey({ host: "github", kind: "work", id: "41" })]);
+  test("Deny closes it as abandoned, in its history and in History; a pick to start or claim a draft is refused, and so is giving it to someone", async () => {
+    const s = await setUp({ metaProject: true });
+    try {
+      const [key, other] = await s.propose({ host: "metaBranch", kind: "work", id: "A-1" }, ["Document the cache", "Split the importer"]);
+      const page = (await s.call(`/api/item?ref=${encodeURIComponent(other!)}`, "mira")).body as unknown as ItemPage;
+      const pick = await s.call("/api/item/pick", "mira", { ref: other, seen: page.item.stamp, steps: [{ kind: "move", to: "triage" }] });
+      assert.deepEqual([pick.status, (pick.body.error as { message: string }).message], [409, "D-2 is a draft: approve it first."]);
+      const given = await s.call("/api/item/assign", "mira", { id: "D-2", to: "ola" });
+      assert.deepEqual([given.status, (given.body.error as { message: string }).message], [409, 'D-2 "Split the importer" is a draft an agent proposed: a person approves it on the board first.']);
+      const denied = await s.call("/api/item/draft", "ola", { ref: key, action: "deny" });
+      assert.equal(denied.status, 200, JSON.stringify(denied.body));
+      const closed = s.store.list<WorkItem>("work").find((work) => refKey(work.ref) === key)!;
+      assert.deepEqual([closed.state, closed.draft], ["abandoned", undefined]);
+      assert.match(closed.history?.at(-1)?.text ?? "", /^Changed state \(draft denied\)\./);
+      assert.ok(activity(s.store).includes("ola: Denied the draft: Document the cache"), activity(s.store).join("\n"));
+      assert.equal((await s.call("/api/item/draft", "ola", { ref: "metaBranch:work:nope", action: "deny" })).status, 404);
+    } finally {
+      await s.stop();
+    }
   });
 });
 
-describe("Approve finds the Item it made, and only that one", () => {
-  const from = { host: "github", kind: "work" as const, id: "7" };
-  const setup = () => {
-    const store = openStore(":memory:");
-    const remote: WorkItem[] = [];
-    let calls = 0;
-    let timeout = false;
-    const write: WritePort = {
-      async createWork(input) {
-        calls++;
-        const ref = { host: "github", kind: "work" as const, id: String(50 + calls) };
-        // The host made it; the answer never came back, so the store does not know it yet.
-        remote.push({ ...work(50 + calls), ref, title: input.title, body: input.body });
-        if (timeout) throw new Error("The request timed out.");
-        store.put(remote.at(-1)!, "test", AT);
-        return { work: ref, shared: "shared", conflict: false };
-      },
-    };
-    const hosts = [{ host: "github", write, issueNumbers: true, verificationInBody: true }];
-    const refresh = async () => {
-      for (const each of remote) store.put(each, "sync", AT);
-    };
-    return { store, hosts, refresh, calls: () => calls, setTimeout: (on: boolean) => void (timeout = on) };
+describe("draft Items on a GitHub project", { concurrency: 1 }, () => {
+  const github = (given?: ReturnType<typeof fakeIssues>) => {
+    const fake = given ?? fakeIssues("harbour/tides", [7]);
+    if (!given) Object.assign(fake.issues.get("7")!, { title: "Parse tide tables" });
+    const host = createGitHubHost({ token: "ghp-synthetic", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, machine: "laptop-a" });
+    return { fake, host };
   };
 
-  test("an Item that only quotes a draft's marker, or one another draft's approval took, is not taken: a new Item is made", async () => {
-    const { store, hosts, calls } = setup();
-    const [one, two] = fileDrafts(store, from, "reviewer", [{ title: "One", description: "", verification: "" }, { title: "Two", description: "", verification: "" }], "orchestrator", AT).filed;
-    const marker = `Found while working on #7 (draft ${one!.ref.id}).`;
-    store.put({ ...work(30), ref: { host: "github", kind: "work", id: "30" }, title: "Quotes it", body: `Someone pasted: ${marker} here.` }, "test", AT);
-    const first = await decide(store, hosts, { id: one!.ref.id, action: "approve" }, "mira", () => AT);
-    assert.deepEqual([first.ok && first.item?.id, calls()], ["51", 1]);
-    // Item 51 is draft one's, whatever its text says now: draft two does not take it, only an Item no other draft took.
-    store.put({ ...work(31), ref: { host: "github", kind: "work", id: "31" }, title: "Forged", body: `Two's text.\n\nFound while working on #7 (draft ${two!.ref.id}).` }, "test", AT);
-    store.put({ ...store.get<WorkItem>({ host: "github", kind: "work", id: "31" })!, ref: { host: "github", kind: "work", id: "51" }, body: `Found while working on #7 (draft ${two!.ref.id}).` }, "test", AT);
-    const second = await decide(store, hosts, { id: two!.ref.id, action: "approve" }, "mira", () => AT);
-    assert.equal(second.ok && second.item?.id, "31", "an Item whose last line is the marker and no other draft took is adopted");
-    assert.equal(calls(), 1);
+  test("nothing reaches GitHub before Approve; Approve makes exactly one issue, closes the draft and keeps the link to its source", async () => {
+    const { fake, host } = github();
+    const links: [string, string][] = [];
+    let opened = 0;
+    const s = await setUp({ hosts: [host], moveTo: () => ({ kind: "github", open: () => ((opened += 1), { to: github(fake).host }), link: async (item, source) => void links.push([refKey(item), refKey(source)]) }) });
+    try {
+      await s.syncNow();
+      const issues = fake.issues.size;
+      const [key] = await s.propose({ host: "github", kind: "work", id: "7" }, ["Tidy the parser"]);
+      assert.equal(fake.issues.size, issues, "a draft is not on GitHub");
+      assert.equal(fake.calls.some((call) => call.startsWith("POST")), false);
+      const done = await s.call("/api/item/draft", "mira", { ref: key, action: "approve" });
+      assert.equal(done.status, 200, JSON.stringify(done.body));
+      assert.equal(fake.issues.size, issues + 1, "exactly one issue");
+      const made = done.body.ref as string;
+      const issue = fake.issues.get(made.split(":").pop()!)!;
+      assert.equal(issue.title, "Tidy the parser");
+      assert.match(issue.body ?? "", /Found while working on #7\./);
+      assert.match(issue.body ?? "", /Moved from Scope Soup's meta branch: Item D-1\.$/);
+      assert.deepEqual(links, [[made, "github:work:7"]]);
+      assert.deepEqual(readLinks(s.store).map((link) => [link.from, link.type, link.to]), [[made, "related", "github:work:7"]]);
+      const draft = s.store.list<WorkItem>("work").find((work) => refKey(work.ref) === key)!;
+      assert.deepEqual([draft.state, draft.draft], ["abandoned", undefined]);
+      // The move had a GitHub host of its own, not the one the sync reads.
+      assert.equal(opened, 1);
+      // Approve again: it is no draft any more, and nothing more is made; nor is it reopened on the meta branch.
+      assert.equal((await s.call("/api/item/draft", "mira", { ref: key, action: "approve" })).status, 409);
+      assert.equal(fake.issues.size, issues + 1);
+      const reopen = await s.call("/api/item/edit", "mira", { ref: key, state: "todo" });
+      assert.deepEqual([reopen.status, (reopen.body.error as { message: string }).message], [409, `D-1 moved to ${made.replace("github:work:", "#")} when it was approved: it is not reopened here.`]);
+    } finally {
+      await s.stop();
+    }
   });
 
-  test("an Approve cut off after the host made the Item: the retry brings the store up to date and takes it, making no second", async () => {
-    const { store, hosts, refresh, calls, setTimeout } = setup();
-    const [draft] = fileDrafts(store, from, "implementor", [{ title: "Tidy", description: "Why.", verification: "" }], "orchestrator", AT).filed;
-    setTimeout(true);
-    await assert.rejects(decide(store, hosts, { id: draft!.ref.id, action: "approve" }, "mira", () => AT, refresh), /timed out/);
-    assert.deepEqual(store.get<ItemDraft>(draftRef(draft!.ref.id))?.approving, { by: "mira", at: AT });
-    setTimeout(false);
-    const retry = await decide(store, hosts, { id: draft!.ref.id, action: "approve" }, "ola", () => AT, refresh);
-    assert.deepEqual([retry.ok && retry.item?.id, calls()], ["51", 1]);
-    const decided = store.get<ItemDraft>(draftRef(draft!.ref.id));
-    assert.deepEqual([decided?.decided?.verdict, decided?.decided?.by, decided?.approving], ["approved", "ola", undefined]);
+  test("a draft beside GitHub is edited, linked and scoped on its meta branch like any meta branch Item; it has no place in an order", async () => {
+    const { host } = github();
+    const s = await setUp({ hosts: [host], moveTo: () => ({ kind: "github", open: () => ({ to: host }) }) });
+    try {
+      const [key, other] = await s.propose({ host: "github", kind: "work", id: "7" }, ["Tidy the parser", "Document the cache"]);
+      const page = (await s.call(`/api/item?ref=${encodeURIComponent(key!)}`, "mira")).body as unknown as ItemPage & { canEdit?: boolean; states?: string[] };
+      assert.deepEqual([page.canEdit, page.states?.includes("doing"), page.canLink?.keeps.includes("related"), page.canVote, page.scope?.canEdit], [true, true, true, undefined, true]);
+      const edited = await s.call("/api/item/edit", "mira", { ref: key, title: "Tidy the tide parser" });
+      assert.equal(edited.status, 200, JSON.stringify(edited.body));
+      const link = await s.call("/api/item/link", "mira", { ref: key, add: { type: "related", item: other!.split(":").pop()! } });
+      assert.equal(link.status, 200, JSON.stringify(link.body));
+      const scope = await s.call("/api/item/scope", "mira", { ref: key, size: "small", paths: ["src/parser.ts"] });
+      assert.equal(scope.status, 200, JSON.stringify(scope.body));
+      const vote = await s.call("/api/item/vote", "mira", { ref: key, direction: "up" });
+      assert.equal(vote.status, 409);
+      assert.match((vote.body.error as { message: string }).message, /D-1 is a draft: it has no place in the order until a person approves it\./);
+    } finally {
+      await s.stop();
+    }
+  });
+
+  test("a new issue outside the host's filter stops Approve before the draft is closed", async () => {
+    const { fake, host } = github();
+    const s = await setUp({ hosts: [host], moveTo: () => ({ kind: "github", open: () => ({ to: host, outside: async () => "falls outside host.filter (synthetic): Scope Soup would not read, show or touch it." }) }) });
+    try {
+      const [key] = await s.propose({ host: "github", kind: "work", id: "7" }, ["Tidy the parser"]);
+      const issues = fake.issues.size;
+      const done = await s.call("/api/item/draft", "mira", { ref: key, action: "approve" });
+      assert.equal(done.status, 502);
+      assert.match((done.body.error as { message: string }).message, /^Approve stopped: #\d+ falls outside host\.filter/);
+      await s.syncNow();
+      const draft = s.store.list<WorkItem>("work").find((work) => refKey(work.ref) === key)!;
+      assert.deepEqual([draft.state, draft.draft, fake.issues.size], ["todo", true, issues + 1]);
+    } finally {
+      await s.stop();
+    }
+  });
+
+  test("an Approve whose `approved` line failed after the move is finished by Approve again, with no second issue, even once that issue is closed", async () => {
+    const { fake, host } = github();
+    let failOnce = true;
+    const s = await setUp({
+      hosts: [host], moveTo: () => ({ kind: "github", open: () => ({ to: host }) }),
+      write: (write) => ({ ...write, appendLog: async (ref, line) => {
+        if (line.kind === "approved" && failOnce) {
+          failOnce = false;
+          throw new Error("the push was refused");
+        }
+        return write.appendLog!(ref, line);
+      } }),
+    });
+    try {
+      const [key] = await s.propose({ host: "github", kind: "work", id: "7" }, ["Tidy the parser"]);
+      const issues = fake.issues.size;
+      assert.equal((await s.call("/api/item/draft", "mira", { ref: key, action: "approve" })).status, 502);
+      await s.syncNow();
+      const half = s.store.list<WorkItem>("work").find((work) => refKey(work.ref) === key)!;
+      assert.deepEqual([half.state, half.draft], ["abandoned", true], "closed by the move, still a draft until its approved line");
+      assert.equal((await s.call("/api/item/draft", "ola", { ref: key, action: "deny" })).status, 409, "being approved: not denied");
+      // Someone closed the new issue meanwhile: the retry takes it from the draft's `moved` line, not from a search of open issues.
+      const madeNow = [...fake.issues.values()].find((each) => each.title === "Tidy the parser")!;
+      Object.assign(madeNow, { state: "closed", state_reason: "completed" });
+      const done = await s.call("/api/item/draft", "mira", { ref: key, action: "approve" });
+      assert.equal(done.status, 200, JSON.stringify(done.body));
+      assert.equal(fake.issues.size, issues + 1, "the issue the first Approve made is found again");
+      const after = s.store.list<WorkItem>("work").find((work) => refKey(work.ref) === key)!;
+      assert.deepEqual([after.state, after.draft], ["abandoned", undefined]);
+    } finally {
+      await s.stop();
+    }
+  });
+
+  test("another machine's recent Approve holds this one and Deny back; after five minutes this machine takes over and finds its issue", async () => {
+    const { fake, host } = github();
+    let clock = Date.parse(AT) + 60_000;
+    const s = await setUp({ hosts: [host], moveTo: () => ({ kind: "github", open: () => ({ to: host }) }), now: () => new Date(clock) });
+    try {
+      const [key] = await s.propose({ host: "github", kind: "work", id: "7" }, ["Tidy the parser"]);
+      const ref = { host: "metaBranch", kind: "work" as const, id: "D-1" };
+      await s.other.write!.appendLog!(ref, { kind: "approving", by: { who: "ola", agent: false }, fields: { token: "laptop-b's" } });
+      const issues = fake.issues.size;
+      for (const action of ["approve", "deny"]) {
+        const held = await s.call("/api/item/draft", "mira", { ref: key, action });
+        assert.deepEqual([held.status, (held.body.error as { message: string }).message], [409, "D-1 is being approved on laptop-b (by ola): try again in a few minutes."]);
+      }
+      assert.equal(fake.issues.size, issues, "nothing made here");
+      clock += 5 * 60_000;
+      const done = await s.call("/api/item/draft", "mira", { ref: key, action: "approve" });
+      assert.equal(done.status, 200, JSON.stringify(done.body));
+      assert.equal(fake.issues.size, issues + 1);
+    } finally {
+      await s.stop();
+    }
+  });
+
+  test("of two machines approving at once neither goes on; a push that did not land stops Approve", async () => {
+    const { fake, host } = github();
+    let pending = false;
+    const s = await setUp({
+      hosts: [host], moveTo: () => ({ kind: "github", open: () => ({ to: host }) }),
+      write: (write) => ({ ...write, appendLog: async (ref, line) => {
+        // laptop-b's Approve pushes its line in the same moment as this one's.
+        if (line.kind === "approving" && !pending) await s.other.write!.appendLog!(ref, { kind: "approving", by: { who: "ola", agent: false }, fields: { token: "laptop-b's" } });
+        const done = await write.appendLog!(ref, line);
+        return pending && line.kind === "approving" ? { ...done, shared: "pending" as const } : done;
+      } }),
+      now: () => new Date(Date.parse(AT) + 1000),
+    });
+    try {
+      const [key, other] = await s.propose({ host: "github", kind: "work", id: "7" }, ["Tidy the parser", "Document the cache"]);
+      const issues = fake.issues.size;
+      const both = await s.call("/api/item/draft", "mira", { ref: key, action: "approve" });
+      assert.deepEqual([both.status, (both.body.error as { message: string }).message], [409, "D-1 is being approved on laptop-b (by ola): try again in a few minutes."]);
+      pending = true;
+      const unshared = await s.call("/api/item/draft", "mira", { ref: other, action: "approve" });
+      assert.deepEqual([unshared.status, (unshared.body.error as { code: string }).code], [502, "NOT_SHARED"]);
+      assert.equal(fake.issues.size, issues, "nothing made");
+    } finally {
+      await s.stop();
+    }
+  });
+
+  test("an Approve that keeps failing leaves a draft a person may deny once its line is old", async () => {
+    const { host } = github();
+    let clock = Date.parse(AT) + 1000;
+    const s = await setUp({ hosts: [host], moveTo: () => ({ kind: "github", open: () => ({ to: host, outside: async () => "falls outside host.filter (synthetic): Scope Soup would not read, show or touch it." }) }), now: () => new Date(clock) });
+    try {
+      const [key] = await s.propose({ host: "github", kind: "work", id: "7" }, ["Tidy the parser"]);
+      const failed = await s.call("/api/item/draft", "mira", { ref: key, action: "approve" });
+      assert.equal(failed.status, 502);
+      assert.match((failed.body.error as { message: string }).message, /Approve again: the issues made so far are found again/);
+      assert.equal((await s.call("/api/item/draft", "ola", { ref: key, action: "deny" })).status, 409, "its Approve is recent");
+      clock += 5 * 60_000;
+      const denied = await s.call("/api/item/draft", "ola", { ref: key, action: "deny" });
+      assert.equal(denied.status, 200);
+      // The issue that Approve made before its filter check stopped it is named, for a person to close.
+      assert.match(String(denied.body.message), /An Approve that stopped had already made #\d+ on the project's host for it: close that issue there\.$/);
+    } finally {
+      await s.stop();
+    }
+  });
+
+  test("with writes off on GitHub, Approve says why and Deny still works", async () => {
+    const s = await setUp({ approveOff: "Approve moves a draft to GitHub, and writes there are off." });
+    try {
+      const [key] = await s.propose({ host: "github", kind: "work", id: "7" }, ["Tidy the parser"]);
+      const refused = await s.call("/api/item/draft", "mira", { ref: key, action: "approve" });
+      assert.deepEqual([refused.status, (refused.body.error as { code: string }).code], [403, "READ_ONLY"]);
+      assert.equal((await s.call("/api/item/draft", "mira", { ref: key, action: "deny" })).status, 200);
+    } finally {
+      await s.stop();
+    }
   });
 });

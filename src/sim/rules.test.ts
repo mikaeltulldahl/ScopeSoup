@@ -182,6 +182,9 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const host = workItem("A-1", { openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true }, question: "Close A-2 as a duplicate of A-1?", options: [] }] });
     const o = obs({ items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { host }), item("A-2", NOTHING, { item: workItem("A-2", { state: "abandoned" }) })] });
     assert.match(fires("B4", o) ?? "", /about A-2, which is closed/);
+    // An open Item's title quoted in the question names no Item, even when it mentions a closed one (the long simulator's seed 1).
+    const quoted = workItem("A-1", { openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true }, question: 'Triage proposes a link: A-1 is blocked by DA-1 "Follow-up of A-2".', options: [] }] });
+    assert.equal(fires("B4", obs({ items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { host: quoted }), item("DA-1", NOTHING), item("A-2", NOTHING, { item: workItem("A-2", { state: "done" }) })] })), null);
   });
   it("B4", "with several machines: a close first read in the tick that asked waits for the next tick; another machine's question is its own (#284)", () => {
     const asks = (machine: string) => workItem("A-1", { openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true, machine }, question: "Close A-2 as a duplicate of A-1?", options: [] }] });
@@ -778,6 +781,27 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("L2", before, obs({ items: [item("A-1", NOTHING)], requests: assigned("mira") })) ?? "", /assigned to mira, but the host says nobody holds it/);
     assert.match(fires("L2", before, obs({ items: [heldBy("mira", { backlog: true })], requests: assigned("mira") })) ?? "", /assigning A-1 moved its card/);
   });
+  it("N1", "a draft gets a session or an agent's claim (decision 173)", () => {
+    const draft = (over = {}, rest: Partial<ItemObs> = {}) => item("DA-1", NOTHING, { item: workItem("DA-1", { draft: true, proposedBy: { item: { host: "metaBranch", kind: "work", id: "A-1" }, role: "reviewer", id: "abc" }, backlog: true, ...over }), ...rest });
+    assert.equal(fires("N1", obs({ items: [draft()] })), null);
+    assert.match(fires("N1", obs({ items: [draft({}, { live: [{ id: "s1", role: "triage" }] })] })) ?? "", /the draft DA-1 has a triage session/);
+    assert.match(fires("N1", obs({ items: [draft({ holder: { actor: { id: "scopesoup@laptop-a", name: "scopesoup@laptop-a", bot: true } } })] })) ?? "", /the draft DA-1 is claimed by/);
+    // Approved, it is an Item like any other.
+    assert.equal(fires("N1", obs({ items: [item("DA-1", NOTHING, { live: [{ id: "s1", role: "triage" }] })] })), null);
+  });
+  it("N2", "a draft loses its mark while open without a person's Approve (decision 173)", () => {
+    const by = { item: { host: "metaBranch", kind: "work" as const, id: "A-1" }, role: "reviewer" as const, id: "abc" };
+    const approvedItem = item("DA-1", NOTHING, { item: workItem("DA-1", { proposedBy: by }) });
+    assert.equal(fires("N2", obs({ items: [item("DA-1", NOTHING, { item: workItem("DA-1", { proposedBy: by, draft: true }) })] })), null);
+    assert.equal(fires("N2", obs({ items: [approvedItem], requests: [{ step: 1, path: "/api/item/draft", body: { ref: key("DA-1"), action: "approve" }, status: 200, response: {} }] })), null);
+    assert.equal(fires("N2", obs({ items: [item("DA-1", NOTHING, { item: workItem("DA-1", { proposedBy: by, state: "abandoned" }) })] })), null);
+    assert.match(fires("N2", obs({ items: [approvedItem] })) ?? "", /the draft DA-1 is open and no draft any more, but no person approved it/);
+  });
+  it("N3", "the same draft is made twice (decision 173)", () => {
+    const by = (id: string) => ({ item: { host: "metaBranch", kind: "work" as const, id: "A-1" }, role: "reviewer" as const, id });
+    assert.equal(fires("N3", obs({ items: [item("DA-1", NOTHING, { item: workItem("DA-1", { proposedBy: by("abc") }) }), item("DA-2", NOTHING, { item: workItem("DA-2", { proposedBy: by("def") }) })] })), null);
+    assert.match(fires("N3", obs({ items: [item("DA-1", NOTHING, { item: workItem("DA-1", { proposedBy: by("abc") }) }), item("DA-2", NOTHING, { item: workItem("DA-2", { proposedBy: by("abc"), state: "abandoned" }) })] })) ?? "", /DA-1 and DA-2 are the same draft from A-1, made twice/);
+  });
   it("J4", "Scope Soup chooses to triage again an Item in Backlog (#217)", () => {
     const before = obs({ lanes: LANES, items: [item("A-1", NOTHING, { card: card("A-1", { lane: "backlog" }), job: job("A-1", { at: atStep("implement") }) })] });
     const chose = { ...event(key("A-1"), "orchestrator", "orchestrator.triage_again"), data: { background: true } };
@@ -852,6 +876,24 @@ async function holdsOn(id: string, options: Shrunk, actions: Action[]): Promise<
   const result = await play(1, options as RunOptions, actions, RULES.filter((each) => each.id === id));
   assert.deepEqual(result.failures.filter((f) => f.rule === id).map((f) => f.message), []);
 }
+
+describe("drafts agents propose (decision 173)", { concurrency: 1 }, () => {
+  // The triage of A-1 proposes a draft (end v 78), with room under the waiting caps (a draft counts as waiting for a person); a person picks Triage on it in Backlog, pulls it into To do, tries
+  // to start it and give it away, then approves it.
+  // Until then no tick starts it (N1; it fails with either guard taken out: `readyItems`, or the tick's job steps together with the
+  // moves' refusal); only the Approve clears its mark (N2); proposed again, it is not made twice (N3).
+  const steps: Action[] = [
+    { kind: "caps", triage: 5, work: 5 }, { kind: "tick" }, { kind: "end", item: "A-1", v: 78 }, { kind: "tick" }, { kind: "sync" }, { kind: "move", item: "DA-1", v: 3 }, { kind: "tick" },
+    { kind: "lane", item: "DA-1", to: "todo" }, { kind: "tick" }, { kind: "clock", ms: 60_000 }, { kind: "tick" },
+    { kind: "draft", item: "DA-1", v: 1 }, { kind: "move", item: "DA-1", v: 3 }, { kind: "claim", item: "DA-1" }, { kind: "tick" }, { kind: "tick" },
+    { kind: "draft", item: "DA-1", v: 0, decide: "approve" }, { kind: "tick" },
+  ];
+  test("N1, N2 and N3 hold on a draft a person moves, tries to start, and approves", async () => {
+    const result = await play(1, { items: 1, level: 3, slots: 2, steps: 20, profile: "calm" }, steps, RULES.filter((each) => each.id.startsWith("N")));
+    assert.deepEqual(result.failures, []);
+    assert.deepEqual(["draft-proposed", "lane-todo", "draft-approve"].map((what) => result.seen.get(what) ?? 0), [1, 1, 1]);
+  });
+});
 
 describe("runs the simulator shrank, held since their fix", { concurrency: 1 }, () => {
   // Fixed (#379): a free slot started the triages of To do Items (the older ones) while A-3, marked In progress, waited for its own.
