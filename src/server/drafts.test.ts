@@ -97,6 +97,10 @@ describe("draft Items on a meta branch project", { concurrency: 1 }, () => {
       const again = await s.decide(key, "ola", "deny");
       assert.deepEqual([again.status, (again.body.error as { code: string }).code], [404, "QUESTION_NOT_FOUND"], "answered: no question is open");
       assert.deepEqual(after.questions, []);
+      // Sent from a page read before, naming no question: refused, and no answer is written on the Item another person approved.
+      const stale = await s.call("/api/answers", "ola", { ref: key, answers: [{ answer: "Deny: It is closed as abandoned." }] });
+      assert.deepEqual([stale.status, (stale.body.error as { message: string }).message], [409, "D-1 is not a draft any more: reload it."]);
+      assert.ok(!(await s.meta.work!.getWork(approved.ref))!.log!.some((line) => line.kind === "answer"), "no answer line");
       assert.ok(activity(s.store).includes("mira: Approved the draft: Tidy the parser"), activity(s.store).join("\n"));
     } finally {
       await s.stop();

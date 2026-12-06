@@ -742,6 +742,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const subject: Ref = item.ref;
     // A draft's one question, Approve or Deny (decision 173): the answer is the decision, nothing else is recorded.
     if (item.draft) return answerDraft(response, item, entries);
+    // Its Approve or Deny sent after the draft was decided elsewhere (a page read before), naming no question: not another Item's answer.
+    if (item.proposedBy && entries.some((each) => each.to === undefined && each.index === undefined && draftAction(each.text) !== undefined)) return sendError(response, 409, "NOT_A_DRAFT", `${item.ref.id} is not a draft any more: reload it.`);
     const parked = (snapshot.parked ?? []).find((each) => refKey(each.subject) === ref);
     if (options.questions && subject.host === options.questions.host) return answerOnHost(response, item, parked, entries, parkedAt);
     const several = parked?.questions ?? [];

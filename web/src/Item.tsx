@@ -1070,6 +1070,15 @@ function ProposedRewritePanel({ page, proposed, reload, primary }: { page: ItemP
   );
 }
 
+/** The Item a draft was proposed from, beside its question (decision 173). */
+function DraftSource({ draft }: { draft: NonNullable<ItemPage["item"]["draft"]> }) {
+  return (
+    <p class="muted">
+      Proposed by the {draft.role} of {"key" in draft.from ? <a href={itemHref(draft.from.key)}><span class="ref num">{draft.from.label}</span> {draft.from.title}</a> : <span class="ref num">{draft.from.label}</span>}.
+    </p>
+  );
+}
+
 /** A link as it reads from this Item, in words (#368). */
 const SIDE_WORDS: Record<ItemPage["links"][number]["side"], string> = { blockedBy: "Blocked by", blocks: "Blocks", related: "Related", duplicateOf: "Duplicate of", duplicatedBy: "Duplicated by", conflictsWith: "Conflicts with" };
 /** The link types a person adds, in words. */
@@ -1692,7 +1701,7 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
       {page.parked?.rewrite && <RewritePanel key={page.parked.at} page={page} rewrite={page.parked.rewrite} reload={reload} primary={primary === "rewrite"} />}
       {page.proposedRewrite && <ProposedRewritePanel key={page.proposedRewrite.at} page={page} proposed={page.proposedRewrite} reload={reload} primary={primary === "proposed-rewrite"} />}
 
-      {showQuestions && <QuestionsPanel note={page.media && imagesInQuestions ? <MediaNote media={page.media} error={mediaError} /> : null} key={`${page.parked?.at ?? ""}:${questions.map((question) => question.id).join(",")}`} page={page} questions={questions} now={now} reload={reload} primary={primary === "questions"} />}
+      {showQuestions && <QuestionsPanel note={<>{item.draft && <DraftSource draft={item.draft} />}{page.media && imagesInQuestions ? <MediaNote media={page.media} error={mediaError} /> : null}</>} key={`${page.parked?.at ?? ""}:${questions.map((question) => question.id).join(",")}`} page={page} questions={questions} now={now} reload={reload} primary={primary === "questions"} />}
 
       {page.assumptions.length > 0 && (
         <section class={`panel${page.assumptions.some((decision) => !decision.settled) ? " panel-yours" : ""}`}>
