@@ -332,7 +332,7 @@ export class SimWorld {
     return createServer({
       store: this.store, port: 0, now: () => new Date(this.ms), configFile: "/srv/scopesoup/scopesoup.config.json",
       items: { host: this.host.info.id, write: this.host.write!, work: this.host.work! }, machine: this.machine, ...(this.requests ? { requests: this.requests } : {}),
-      drafts: { host: this.draftsHost.info.id, write: this.draftsHost.write!, read: (ref) => this.draftsHost.work!.getWork(ref) },
+      drafts: { host: this.draftsHost.info.id, write: this.draftsHost.write!, read: (ref) => this.draftsHost.work!.getWork(ref), machine: this.machine },
       planning: () => ({ bugLabels: ["bug"], plannedSessions: this.configNow.settings.maxParallelSessions.value, level: this.configNow.level }),
       syncNow: () => (this.lagRead ? Promise.resolve(void (this.readBackOwed = true)) : this.sync()),
     });
@@ -797,9 +797,9 @@ export class SimWorld {
         : roll < 9 ? { verdict: "changes", findings: [{ severity: "must", file: r.pick(PATHS), text: `Fix ${v % 97}.` }] }
           : { verdict: "approve", findings: [{ severity: "should", text: "Tidy the name." }] };
     }
-    // Now and then the agent proposes a new Item (decision 173), single machine only: often the same one again from this Item, which is
+    // Now and then the agent proposes a new Item (decision 173), on every machine: often the same one again from this Item, which is
     // not made twice. Drawn from its own generator, so the rest of the run plays as it did until a draft exists.
-    if (!this.fair && !this.shared && status === "succeeded" && typeof output === "object" && output !== null && !(output as { nonsense?: boolean }).nonsense && live.request.message !== WRAP_UP) {
+    if (!this.fair && status === "succeeded" && typeof output === "object" && output !== null && !(output as { nonsense?: boolean }).nonsense && live.request.message !== WRAP_UP) {
       const d = random(v * 13 + 5);
       if (d.chance(0.06)) {
         const title = d.chance(0.6) ? `Follow-up of ${id}` : `Follow-up of ${id}, part ${d.int(3)}`;

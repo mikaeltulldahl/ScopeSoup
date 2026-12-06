@@ -134,6 +134,8 @@ export interface CardView extends ItemLink {
   unblocks: number;
   priority?: Priority;
   needsDecision: boolean;
+  /** A draft an agent proposed (decision 173): the card has a dashed border. */
+  draft?: true;
   /** To do only: 1 is the item the orchestrator starts next. */
   position?: number;
   /** To do only: the place and the reasons for it in words ("2nd: major bug, ...; behind #41 because ..."). */
@@ -390,6 +392,8 @@ export interface ItemListRow {
   holder?: string;
   change?: { label: string; state: "open" | "merged" | "closed" };
   updatedAt: string;
+  /** A draft an agent proposed (decision 173): the row has a dashed border. */
+  draft?: true;
 }
 
 /** `GET /api/items`: the matching items, newest change first; `total` counts all of them, `items` stops at a bound. */

@@ -231,6 +231,8 @@ async function main(): Promise<void> {
   const sync = createSync({
     store,
     hosts: draftsMeta ? [...configured, draftsOnly(draftsMeta)] : configured,
+    // The drafts beside GitHub or Jira: an Item there the store still has that is no draft any more leaves at start, not at the next full pass.
+    ...(draftsMeta ? { fullFirst: [draftsMeta.info.id] } : {}),
     intervalMs: Number(env.SCOPESOUP_POLL_SECONDS ?? 20) * 1000,
     pipelines: (env.SCOPESOUP_PIPELINES ?? "").split(",").map((name) => name.trim()).filter(Boolean),
   });
@@ -450,7 +452,7 @@ async function main(): Promise<void> {
     ...(first?.config ? { requests: pickRequests(shared, configFile, first.config.machineName) } : {}),
     ...(jiraHost ? { jiraItems: jiraBoard(jiraHost, { now: () => new Date() }) } : {}),
     ...(draftsAt?.write
-      ? { drafts: { host: draftsAt.info.id, write: draftsAt.write, read: draftNow, ...(draftsMoveTo ? { moveTo: draftsMoveTo } : draftsMeta ? { approveOff: `Approve moves a draft to ${hostSet.github ? "GitHub" : "Jira"}, and ${readOnly ?? "writes there are off"}: deny it, or file it there by hand.` } : {}) } }
+      ? { drafts: { host: draftsAt.info.id, write: draftsAt.write, read: draftNow, ...(draftsAt.info.machine ? { machine: draftsAt.info.machine } : {}), ...(draftsMoveTo ? { moveTo: draftsMoveTo } : draftsMeta ? { approveOff: `Approve moves a draft to ${hostSet.github ? "GitHub" : "Jira"}, and ${readOnly ?? "writes there are off"}: deny it, or file it there by hand.` } : {}) } }
       : {}),
     ...(description ? { description } : {}),
     ...(hostEdit ? { hostEdit } : {}),

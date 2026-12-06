@@ -1,8 +1,8 @@
 // A person's Approve or Deny of a draft Item (decision 173), from its Item page (`POST /api/item/draft`). A draft is a meta branch
 // Item; its text is edited with the Item page's normal edit before Approve. Deny closes it as abandoned (an `edited` line, so History
 // keeps it). Approve on a project whose Items are on the meta branch writes an `approved` line, which clears the mark: it stays in
-// Backlog for a person to move. On a GitHub or Jira project Approve first writes (and pushes) an `approving` line, so of two machines
-// approving at once the first line wins; then it moves this one Item there through the move a Connect uses (`src/items/moveToHost.ts`:
+// Backlog for a person to move. On a GitHub or Jira project Approve first writes (and pushes) an `approving` line and reads it back:
+// while another machine's line is under five minutes old, Approve and Deny are refused (two at once both stop); then it moves this one Item there through the move a Connect uses (`src/items/moveToHost.ts`:
 // one new issue, found again on a retry, its history as a comment, the draft closed) on a host of its own, writes the `approved` line,
 // and the Related link from the new issue to the Item the draft was proposed from. A move that stopped part way, or an `approved` line
 // that was not written, is finished by Approve again: the draft stays one until that line.
@@ -30,6 +30,8 @@ export interface DraftsPort {
   /** The meta branch host the drafts are on. */
   host: string;
   write: Pick<WritePort, "editWork" | "appendLog">;
+  /** This machine's name, as its log lines name it: its own `approving` lines do not hold its Approve back. */
+  machine?: string;
   /** A draft as the meta branch has it now, other machines' writes fetched first. Absent: the store's copy is decided on. */
   read?(ref: Ref): Promise<WorkItem | null>;
   /**
@@ -54,8 +56,8 @@ export function draftRequest(body: Record<string, unknown>): { ref: string; acti
   return { ref: body.ref.trim(), action: body.action };
 }
 
-/** The first `approving` line of a draft: whose Approve moves it. */
-const approvingOf = (work: WorkItem) => (work.log ?? []).find((line) => line.kind === "approving");
+/** How long an Approve's `approving` line keeps the draft for its machine: after it, another machine may take over, or Deny it. */
+export const APPROVING_MS = 5 * 60_000;
 
 const refused = (status: number, code: string, message: string): DraftDecision => ({ ok: false, status, code, message });
 
@@ -67,9 +69,16 @@ export async function decideDraft(store: Store, drafts: DraftsPort, given: WorkI
   const draft = drafts.read ? await drafts.read(given.ref) : given;
   if (!draft?.draft) return notDraft(given.ref.id);
   const by = { who, agent: false };
-  const approving = approvingOf(draft);
+  // Another machine's Approve under way: its `approving` line, written less than APPROVING_MS ago (this machine's own does not count).
+  const othersApproving = (work: WorkItem, token?: string) => (work.log ?? []).find((line) => line.kind === "approving" && line.fields.token !== token
+    && (drafts.machine === undefined || line.by.machine !== drafts.machine) && Date.parse(at) - Date.parse(line.at) < APPROVING_MS);
+  const busy = (line: { by: { who: string; machine?: string } }) => refused(409, "DECIDING", `${draft.ref.id} is being approved on ${line.by.machine ?? "another machine"} (by ${line.by.who}): try again in a few minutes.`);
+  const moved = (draft.log ?? []).some((line) => line.kind === "moved");
   if (action === "deny") {
-    if (approving) return refused(409, "DECIDING", `${draft.ref.id} is being approved (by ${approving.by.who}): Approve finishes it; it cannot be denied now.`);
+    // Moved already: Approve finishes it. An Approve that keeps failing is denied once its line is old.
+    if (moved) return refused(409, "DECIDING", `${draft.ref.id} has moved to the project's host on Approve: Approve again finishes it; it cannot be denied now.`);
+    const recent = (draft.log ?? []).find((line) => line.kind === "approving" && Date.parse(at) - Date.parse(line.at) < APPROVING_MS);
+    if (recent) return busy(recent);
     await drafts.write.editWork!(draft.ref, { state: "abandoned" });
     await drafts.write.appendLog!(draft.ref, { kind: "edited", by, fields: { changed: ["state"], state: "abandoned", via: "draft denied" } });
     return { ok: true, message: `Denied the draft ${draft.ref.id} "${draft.title}": it is closed as abandoned.`, item: draft.ref };
@@ -80,20 +89,22 @@ export async function decideDraft(store: Store, drafts: DraftsPort, given: WorkI
     await drafts.write.appendLog!(draft.ref, { kind: "approved", by });
     return { ok: true, message: `Approved the draft ${draft.ref.id} "${draft.title}": it is an Item in Backlog now.`, item: draft.ref };
   }
-  // The `approving` line first, pushed: of two machines approving at once, the one whose line is first moves it.
-  let moving = draft;
-  if (!approving) {
-    const token = randomUUID();
-    await drafts.write.appendLog!(draft.ref, { kind: "approving", by, fields: { token } });
-    const now = drafts.read ? await drafts.read(draft.ref) : { ...draft, log: [...(draft.log ?? []), { kind: "approving", at, by, fields: { token } }] };
-    const first = now ? approvingOf(now) : undefined;
-    if (!now || first?.fields.token !== token) return refused(409, "DECIDING", `${draft.ref.id} is being approved on another machine${first ? ` (by ${first.by.who})` : ""}: reload it.`);
-    if (!now.draft) return notDraft(draft.ref.id);
-    moving = now;
-  }
+  // Another machine approves it now: refused until its line is old (then this one takes over, and the move finds that one's issue).
+  const before = othersApproving(draft);
+  if (before) return busy(before);
+  // This Approve's `approving` line, pushed; then read back: another machine's recent line there means both approve at once, and
+  // neither goes on (the one the push order put first may be on its way; both may try again later). A push that did not land stops it.
+  const token = randomUUID();
+  const wrote = await drafts.write.appendLog!(draft.ref, { kind: "approving", by, fields: { token } });
+  if (wrote.shared === "pending") return refused(502, "NOT_SHARED", `${draft.ref.id} is not approved: the approval could not be shared with the other machines (the push did not land). Try again.`);
+  const moving = drafts.read ? await drafts.read(draft.ref) : draft;
+  if (!moving) return notDraft(draft.ref.id);
+  const other = othersApproving(moving, token);
+  if (other) return busy(other);
+  if (!moving.draft) return notDraft(draft.ref.id);
   const target = move.open();
   const report = await moveItems({
-    kind: move.kind, items: [moving], all: store.list<WorkItem>("work", drafts.host), from: drafts.write, to: target.to, by: who, labels: true,
+    kind: move.kind, items: [moving], all: store.list<WorkItem>("work", drafts.host), from: drafts.write, to: target.to, by: who, labels: true, retry: "Approve again",
     ...(target.find ? { find: target.find } : {}), ...(target.outside ? { outside: target.outside } : {}),
   });
   const row = report.rows[0];

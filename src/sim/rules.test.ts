@@ -182,6 +182,9 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const host = workItem("A-1", { openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true }, question: "Close A-2 as a duplicate of A-1?", options: [] }] });
     const o = obs({ items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { host }), item("A-2", NOTHING, { item: workItem("A-2", { state: "abandoned" }) })] });
     assert.match(fires("B4", o) ?? "", /about A-2, which is closed/);
+    // An open Item's title quoted in the question names no Item, even when it mentions a closed one (the long simulator's seed 1).
+    const quoted = workItem("A-1", { openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true }, question: 'Triage proposes a link: A-1 is blocked by DA-1 "Follow-up of A-2".', options: [] }] });
+    assert.equal(fires("B4", obs({ items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { host: quoted }), item("DA-1", NOTHING), item("A-2", NOTHING, { item: workItem("A-2", { state: "done" }) })] })), null);
   });
   it("B4", "with several machines: a close first read in the tick that asked waits for the next tick; another machine's question is its own (#284)", () => {
     const asks = (machine: string) => workItem("A-1", { openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true, machine }, question: "Close A-2 as a duplicate of A-1?", options: [] }] });

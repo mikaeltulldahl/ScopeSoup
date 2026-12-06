@@ -25,9 +25,12 @@ const AT = "2026-11-25T10:00:00.000Z";
  * A board over the store, with the drafts on an in-memory meta branch; `syncNow` reads every host into the store. `metaProject`: the
  * project's Items are on that meta branch too; else it is kept beside another host. `write` wraps the meta branch's writes.
  */
-async function setUp(options: { moveTo?: (meta: Host) => DraftsPort["moveTo"]; approveOff?: string; hosts?: Host[]; metaProject?: true; write?: (write: WritePort) => WritePort } = {}) {
+async function setUp(options: { moveTo?: (meta: Host) => DraftsPort["moveTo"]; approveOff?: string; hosts?: Host[]; metaProject?: true; write?: (write: WritePort) => WritePort; now?: () => Date } = {}) {
   const store = openStore(":memory:");
-  const meta = metaHost({ remote: new MetaRemote(), machine: "laptop-a", idPrefix: "D", now: () => AT });
+  const remote = new MetaRemote();
+  const meta = metaHost({ remote, machine: "laptop-a", idPrefix: "D", now: () => AT });
+  // Another machine with the same meta branch.
+  const other = metaHost({ remote, machine: "laptop-b", idPrefix: "E", now: () => AT });
   const hosts = [meta, ...(options.hosts ?? [])];
   const syncNow = async () => {
     for (const host of hosts) for (const work of (await host.work!.listWork()).items) store.put(work, "sync", AT);
@@ -35,9 +38,9 @@ async function setUp(options: { moveTo?: (meta: Host) => DraftsPort["moveTo"]; a
   const moveTo = options.moveTo?.(meta);
   const write = options.write ? options.write(meta.write!) : meta.write!;
   const server = createServer({
-    store, port: 0, syncNow,
+    store, port: 0, syncNow, ...(options.now ? { now: options.now } : {}),
     ...(options.metaProject ? { items: { host: meta.info.id, write, work: meta.work! } } : {}),
-    drafts: { host: meta.info.id, write, read: (ref) => meta.work!.getWork(ref), ...(moveTo ? { moveTo } : {}), ...(options.approveOff ? { approveOff: options.approveOff } : {}) },
+    drafts: { host: meta.info.id, write, read: (ref) => meta.work!.getWork(ref), machine: "laptop-a", ...(moveTo ? { moveTo } : {}), ...(options.approveOff ? { approveOff: options.approveOff } : {}) },
   });
   const base = (await server.start()).url;
   const call = async (path: string, person?: string, body?: unknown): Promise<{ status: number; body: Record<string, unknown> }> => {
@@ -49,7 +52,7 @@ async function setUp(options: { moveTo?: (meta: Host) => DraftsPort["moveTo"]; a
     const made = await proposeDrafts(store, { host: meta.info.id, write: meta.write!, read: (ref) => meta.work!.getWork(ref) }, from, "reviewer", titles.map((title) => ({ title, description: `Why ${title}.`, verification: "It is done." })), { at: AT, actor: "orchestrator" });
     return made.made.map((each) => refKey(each.ref));
   };
-  return { store, meta, call, propose, syncNow, stop: () => server.stop() };
+  return { store, meta, other, call, propose, syncNow, stop: () => server.stop() };
 }
 
 const activity = (store: Store) => buildActivity({ works: store.list<WorkItem>("work"), changes: [], sessions: [], batches: [], events: store.eventsAfter(0, 1000), settings: [] }, AT).rows.map((row) => `${row.who}: ${row.text}`);
@@ -185,7 +188,7 @@ describe("draft Items on a GitHub project", { concurrency: 1 }, () => {
     }
   });
 
-  test("an Approve whose `approved` line failed after the move is finished by Approve again, with no second issue", async () => {
+  test("an Approve whose `approved` line failed after the move is finished by Approve again, with no second issue, even once that issue is closed", async () => {
     const { fake, host } = github();
     let failOnce = true;
     const s = await setUp({
@@ -206,6 +209,9 @@ describe("draft Items on a GitHub project", { concurrency: 1 }, () => {
       const half = s.store.list<WorkItem>("work").find((work) => refKey(work.ref) === key)!;
       assert.deepEqual([half.state, half.draft], ["abandoned", true], "closed by the move, still a draft until its approved line");
       assert.equal((await s.call("/api/item/draft", "ola", { ref: key, action: "deny" })).status, 409, "being approved: not denied");
+      // Someone closed the new issue meanwhile: the retry takes it from the draft's `moved` line, not from a search of open issues.
+      const madeNow = [...fake.issues.values()].find((each) => each.title === "Tidy the parser")!;
+      Object.assign(madeNow, { state: "closed", state_reason: "completed" });
       const done = await s.call("/api/item/draft", "mira", { ref: key, action: "approve" });
       assert.equal(done.status, 200, JSON.stringify(done.body));
       assert.equal(fake.issues.size, issues + 1, "the issue the first Approve made is found again");
@@ -216,22 +222,68 @@ describe("draft Items on a GitHub project", { concurrency: 1 }, () => {
     }
   });
 
-  test("of two machines approving at once, the one whose `approving` line is first moves it; the other is refused", async () => {
+  test("another machine's recent Approve holds this one and Deny back; after five minutes this machine takes over and finds its issue", async () => {
     const { fake, host } = github();
-    const s = await setUp({
-      hosts: [host], moveTo: () => ({ kind: "github", open: () => ({ to: host }) }),
-      // Another machine's Approve reached the remote first: its line is merged in ahead of this one's.
-      write: (write) => ({ ...write, appendLog: async (ref, line) => {
-        if (line.kind === "approving") await write.appendLog!(ref, { kind: "approving", by: { who: "ola", agent: false }, fields: { token: "laptop-b" } });
-        return write.appendLog!(ref, line);
-      } }),
-    });
+    let clock = Date.parse(AT) + 60_000;
+    const s = await setUp({ hosts: [host], moveTo: () => ({ kind: "github", open: () => ({ to: host }) }), now: () => new Date(clock) });
     try {
       const [key] = await s.propose({ host: "github", kind: "work", id: "7" }, ["Tidy the parser"]);
+      const ref = { host: "metaBranch", kind: "work" as const, id: "D-1" };
+      await s.other.write!.appendLog!(ref, { kind: "approving", by: { who: "ola", agent: false }, fields: { token: "laptop-b's" } });
       const issues = fake.issues.size;
-      const done = await s.call("/api/item/draft", "mira", { ref: key, action: "approve" });
-      assert.deepEqual([done.status, (done.body.error as { message: string }).message], [409, "D-1 is being approved on another machine (by ola): reload it."]);
+      for (const action of ["approve", "deny"]) {
+        const held = await s.call("/api/item/draft", "mira", { ref: key, action });
+        assert.deepEqual([held.status, (held.body.error as { message: string }).message], [409, "D-1 is being approved on laptop-b (by ola): try again in a few minutes."]);
+      }
       assert.equal(fake.issues.size, issues, "nothing made here");
+      clock += 5 * 60_000;
+      const done = await s.call("/api/item/draft", "mira", { ref: key, action: "approve" });
+      assert.equal(done.status, 200, JSON.stringify(done.body));
+      assert.equal(fake.issues.size, issues + 1);
+    } finally {
+      await s.stop();
+    }
+  });
+
+  test("of two machines approving at once neither goes on; a push that did not land stops Approve", async () => {
+    const { fake, host } = github();
+    let pending = false;
+    const s = await setUp({
+      hosts: [host], moveTo: () => ({ kind: "github", open: () => ({ to: host }) }),
+      write: (write) => ({ ...write, appendLog: async (ref, line) => {
+        // laptop-b's Approve pushes its line in the same moment as this one's.
+        if (line.kind === "approving" && !pending) await s.other.write!.appendLog!(ref, { kind: "approving", by: { who: "ola", agent: false }, fields: { token: "laptop-b's" } });
+        const done = await write.appendLog!(ref, line);
+        return pending && line.kind === "approving" ? { ...done, shared: "pending" as const } : done;
+      } }),
+      now: () => new Date(Date.parse(AT) + 1000),
+    });
+    try {
+      const [key, other] = await s.propose({ host: "github", kind: "work", id: "7" }, ["Tidy the parser", "Document the cache"]);
+      const issues = fake.issues.size;
+      const both = await s.call("/api/item/draft", "mira", { ref: key, action: "approve" });
+      assert.deepEqual([both.status, (both.body.error as { message: string }).message], [409, "D-1 is being approved on laptop-b (by ola): try again in a few minutes."]);
+      pending = true;
+      const unshared = await s.call("/api/item/draft", "mira", { ref: other, action: "approve" });
+      assert.deepEqual([unshared.status, (unshared.body.error as { code: string }).code], [502, "NOT_SHARED"]);
+      assert.equal(fake.issues.size, issues, "nothing made");
+    } finally {
+      await s.stop();
+    }
+  });
+
+  test("an Approve that keeps failing leaves a draft a person may deny once its line is old", async () => {
+    const { host } = github();
+    let clock = Date.parse(AT) + 1000;
+    const s = await setUp({ hosts: [host], moveTo: () => ({ kind: "github", open: () => ({ to: host, outside: async () => "falls outside host.filter (synthetic): Scope Soup would not read, show or touch it." }) }), now: () => new Date(clock) });
+    try {
+      const [key] = await s.propose({ host: "github", kind: "work", id: "7" }, ["Tidy the parser"]);
+      const failed = await s.call("/api/item/draft", "mira", { ref: key, action: "approve" });
+      assert.equal(failed.status, 502);
+      assert.match((failed.body.error as { message: string }).message, /Approve again: the issues made so far are found again/);
+      assert.equal((await s.call("/api/item/draft", "ola", { ref: key, action: "deny" })).status, 409, "its Approve is recent");
+      clock += 5 * 60_000;
+      assert.equal((await s.call("/api/item/draft", "ola", { ref: key, action: "deny" })).status, 200);
     } finally {
       await s.stop();
     }

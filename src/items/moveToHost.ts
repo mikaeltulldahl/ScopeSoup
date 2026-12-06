@@ -67,6 +67,8 @@ export interface MoveOptions {
   beforeClose?: () => string | undefined;
   /** The person who connected, for the log lines. */
   by: string;
+  /** What finishes a move that stopped, in its words. Default "Connect again" (an approved draft's: "Approve again"). */
+  retry?: string;
   /** The new issues get the Items' labels too (an approved draft's AI label, decision 173). A Connect leaves them. */
   labels?: true;
 }
@@ -108,10 +110,18 @@ export async function moveItems(options: MoveOptions): Promise<MoveReport> {
     if (name) names.set(item.ref.id, name);
   }
 
-  // 1. Find what an earlier run made (by the marker), make the rest.
+  // 1. Find what an earlier run made: the issue an Item's `moved` line names (closed since, perhaps), else by the marker; make the rest.
   const made = new Map<string, Ref>();
+  const retry = options.retry ?? "Connect again";
+  const named = new Set<string>();
+  for (const item of items) {
+    const name = movedTo(item);
+    if (!name) continue;
+    made.set(item.ref.id, { host: to.info.id, kind: "work", id: kind === "github" ? name.replace(/^#/, "") : name });
+    named.add(item.ref.id);
+  }
   try {
-    for (const work of (await (options.find ?? to.work).listWork()).items) {
+    for (const work of items.every((item) => named.has(item.ref.id)) ? [] : (await (options.find ?? to.work).listWork()).items) {
       for (const match of `${work.body ?? ""}\n${work.verification ?? ""}`.matchAll(MARKER)) {
         const item = items.find((each) => each.ref.id === match[1]);
         if (item && !made.has(item.ref.id) && work.title.trim() === item.title.trim()) made.set(item.ref.id, work.ref);
@@ -140,11 +150,11 @@ export async function moveItems(options: MoveOptions): Promise<MoveReport> {
     names.set(item.ref.id, row.to);
     let why: string | undefined;
     try {
-      why = await options.outside?.(ref);
+      if (!named.has(item.ref.id)) why = await options.outside?.(ref);
     } catch (error) {
       return fail(item.ref.id, `${row.to} could not be read back through the host's filter: ${messageOf(error)}`);
     }
-    if (why) return fail(item.ref.id, `${row.to} ${why} No old Item was closed. Change the filter (or the components new Items get) so new issues fall within it, then Connect again: the issues made so far are found again, not made twice`);
+    if (why) return fail(item.ref.id, `${row.to} ${why} No old Item was closed. Change the filter (or the components new Items get) so new issues fall within it, then ${retry}: the issues made so far are found again, not made twice`);
   }
 
   // 2. References to moved Items, rewritten in every moved Item whose text names one (an earlier one's issue too).
@@ -193,7 +203,7 @@ export async function moveItems(options: MoveOptions): Promise<MoveReport> {
 
   // 4. The old Items closed, last.
   const blocked = options.beforeClose?.();
-  if (blocked) return fail(items[0]?.ref.id ?? "", `${blocked} No old Item was closed; Connect again finishes it`);
+  if (blocked) return fail(items[0]?.ref.id ?? "", `${blocked} No old Item was closed; ${retry} finishes it`);
   for (const item of items) {
     if (item.state === "abandoned" || item.state === "done") continue;
     try {

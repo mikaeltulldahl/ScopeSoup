@@ -7,7 +7,7 @@ import { batchProgress } from "./estimates.ts";
 import type { Self } from "./holdings.ts";
 import { actorParts, holdDetails, isSelfPerson } from "./holdings.ts";
 import type { Situation } from "./lanes.ts";
-import { currentVerdicts, isApproved, isLive, openBlockers, parkedForPerson, situate } from "./lanes.ts";
+import { currentVerdicts, isApproved, isLive, openBlockers, parkedForPerson, pickedTriage, situate } from "./lanes.ts";
 import type { Index } from "./snapshot.ts";
 import { durationWords, ms, refLabel } from "./snapshot.ts";
 import { sameFilesWords } from "./sameFiles.ts";
@@ -454,7 +454,7 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
   // A draft an agent proposed (decision 173): anyone approves, edits or denies it on its page; no agent starts it meanwhile.
   if (item.draft && !(session && isLive(session))) return { actor: "anyone", tone: "yours", waits: "a draft to approve", reason: `Approve, edit or deny this draft${item.proposedBy ? ` the ${item.proposedBy.role} of ${refLabel(item.proposedBy.item)} proposed` : ""}` };
   if (lane === "backlog") return waitsInBacklogTurn(situation, ctx);
-  const blockers = openBlockers(item, ctx.index);
+  const blockers = pickedTriage(ctx.index.jobByWork.get(key)) ? [] : openBlockers(item, ctx.index);
   if (blockers.length > 0 && (lane === "blocked" || lane === "todo" || (lane === "in-progress" && !change && !session))) {
     const words = blockers.map((blocker) => `${refLabel(blocker.ref)}${blocker.needsDecision ? " (needs your decision)" : ""}`);
     return { actor: "nobody", tone: "blocked", reason: `blocked by ${list(words)}` };

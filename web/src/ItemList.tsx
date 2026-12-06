@@ -47,7 +47,7 @@ const PRIORITIES = ["blocker", "critical", "major", "minor"];
 function Row({ row, now }: { row: ItemListRow; now: number }) {
   return (
     <li>
-      <a class={`card tone-${row.tone}`} href={itemHref(row.key)}>
+      <a class={`card tone-${row.tone}${row.draft ? " is-draft" : ""}`} href={itemHref(row.key)}>
         <div class="card-head">
           <span class="ref num">{row.label}</span>
           <span class="card-title">{row.title}</span>

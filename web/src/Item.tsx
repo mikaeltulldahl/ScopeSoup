@@ -1605,7 +1605,7 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
 
   return (
     <MediaContext.Provider value={media}>
-    <article class="item">
+    <article class={item.draft ? "item is-draft" : "item"}>
       <header class={`item-head tone-${page.tone}`}>
         <h2>
           <span class="ref num">{item.label}</span> {item.title}

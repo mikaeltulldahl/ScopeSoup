@@ -418,7 +418,9 @@ export const RULES: Rule[] = [
         // Another machine's question is that machine's to withdraw, and its own check of this rule judges it (multiplayer).
         const elsewhere = (q: { by: { agent?: boolean; machine?: string } }): boolean => !!o.machine && !!q.by.agent && !!q.by.machine && q.by.machine !== o.machine;
         for (const q of (i.host.openQuestions ?? []).filter((each) => !/^Asked by /.test(each.question) && !elsewhere(each))) {
-          const named = closed.find((id) => new RegExp(`\\b${id}\\b`).test(q.question));
+          // An Item's title quoted in the question ("Follow-up of A-2") names no Item: only the ids outside quotes count.
+          const words = q.question.replace(/"[^"]*"/g, '""');
+          const named = closed.find((id) => new RegExp(`\\b${id}\\b`).test(words));
           if (named && i.id !== named) return `${i.id} still asks "${q.question.slice(0, 60)}", about ${named}, which is closed`;
         }
         return null;
