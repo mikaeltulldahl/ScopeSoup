@@ -295,7 +295,8 @@ function progressTurn(situation: Situation, ctx: TurnContext): Draft {
   if (job) return nextStepTurn(situation, ctx, { actor: "agent", tone: "waiting", reason: `its ${job.step} step waits for a free agent slot` });
   if (session) return sessionTurn(session, ctx);
   if (item.holder) return heldTurn(item, ctx);
-  return { actor: "agent", tone: "blocked", reason: "marked in progress on the host, but nobody holds it and no session is running" };
+  // Marked In progress by a person (#379): agents start it before anything in To do, when a slot is free.
+  return { actor: "agent", tone: "waiting", reason: "marked In progress; waiting for a free agent slot, ahead of To do" };
 }
 
 function reviewTurn(situation: Situation, change: Change, ctx: TurnContext): Draft {
@@ -452,7 +453,7 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
   if (proposed) return { actor: "anyone", tone: "yours", since: proposed.at, waits: "a rewrite to accept", reason: `Accept, edit or reject the rewrite of the description by ${proposed.askedBy}` };
   if (lane === "backlog") return waitsInBacklogTurn(situation, ctx);
   const blockers = openBlockers(item, ctx.index);
-  if (blockers.length > 0 && (lane === "blocked" || lane === "todo")) {
+  if (blockers.length > 0 && (lane === "blocked" || lane === "todo" || (lane === "in-progress" && !change && !session))) {
     const words = blockers.map((blocker) => `${refLabel(blocker.ref)}${blocker.needsDecision ? " (needs your decision)" : ""}`);
     return { actor: "nobody", tone: "blocked", reason: `blocked by ${list(words)}` };
   }

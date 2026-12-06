@@ -150,7 +150,7 @@ function productDiffers(i: ItemObs): string | null {
 }
 
 // A triage runs in To do, or in Backlog when a person asked for one there (#221).
-const roleLane = (role: string, item: ItemObs["item"]): string => (role === "triage" ? (item.backlog ? "backlog" : "todo") : role === "implement" ? "in-progress" : "in-review");
+const roleLane = (role: string, item: ItemObs["item"]): string => (role === "triage" ? (item.backlog ? "backlog" : item.state === "doing" && !item.holder?.actor.bot ? "in-progress" : "todo") : role === "implement" ? "in-progress" : "in-review");
 
 export const RULES: Rule[] = [
   // --- A. One truth ---
@@ -996,7 +996,7 @@ export const RULES: Rule[] = [
   // --- G. Restart and recovery ---
   {
     id: "G1",
-    why: "Restart: every switch is paused, and after the first tick each Item's W is what it was, except that a session became a wait to start the same step (not counted as a failure), or questions that waited for the session to end were written, or the restarts in a row reached the attempts' limit and a person is asked, or questions waiting to be posted again were posted, or a person on another machine's board answered it (#248).",
+    why: "Restart: every switch is paused, and after the first tick each Item's W is what it was, except that a session became a wait to start the same step (not counted as a failure), or questions that waited for the session to end were written, or the restarts in a row reached the attempts' limit and a person is asked, or questions waiting to be posted again were posted, or a person on another machine's board answered it (#248), or an answer given before the restart that waited for its push settles it (#337).",
     check(o, prev, memo) {
       if (o.action.kind === "restart" && prev) {
         const on = (["triage", "implement", "review"] as const).find((r) => o.switches[r] === "started");
@@ -1008,6 +1008,9 @@ export const RULES: Rule[] = [
         memo.dropped = prev.items.filter((i) => pickedFor(i.job, "todo") !== undefined).map((i) => i.key);
         // A step a person picked over the running session (Triage, Review: its `ending`) is the step that comes next, restart or not (#268).
         memo.picked = Object.fromEntries(prev.items.filter((i) => i.job?.pick?.ending !== undefined).map((i) => [i.key, stepAt(i.job!)]));
+        // A park answered here already, which its answer could not release then (its work was only here and the push failed, #337 step
+        // 4): the first tick pushes and settles it from the log, restart or not.
+        memo.answered = prev.items.filter((i) => i.job && parkedOf(i.job) && answeredInLog(i.job, i.item)).map((i) => i.key);
         return null;
       }
       const before = memo.before as Record<string, W> | undefined;
@@ -1046,6 +1049,7 @@ export const RULES: Rule[] = [
         const asked = o.events.some((e) => (e.kind === "orchestrator.about_other_written" || e.kind === "orchestrator.restart_limit" || (e.kind === "orchestrator.claim_lost" && i.w.kind === "person" && i.w.why === "escalated" && lapsedTo(i, o.machine))
           || (e.kind === "orchestrator.job_dropped" && (e.data as { holder?: unknown }).holder !== undefined && i.w.kind === "not-started" && lapsedTo(i, o.machine))) && e.subject === i.key);
         if (asked) return null;
+        if (((memo.answered as string[] | undefined) ?? []).includes(i.key) && o.events.some((e) => e.kind === "orchestrator.job_released" && e.subject === i.key)) return null;
         // A person on another machine's board answered what it waited for (#248): the first tick settles it from the log.
         if (w.kind === "person" && answersElsewhere(i.item, o.machine, prevOf(prev, i.key)?.job).length > 0) return null;
         // The level was lowered below the step while its session or the queue's run was in flight: once that ends (a restart ends it),
@@ -1455,6 +1459,23 @@ export const RULES: Rule[] = [
     },
   },
   {
+    id: "M1",
+    why: "In progress is work to start first: a free slot never starts a triage on a To do Item while a ready In progress Item (state doing, held by no one, no job, not blocked, not asking) waits for its triage (#379).",
+    check(o, prev) {
+      if (!prev) return null;
+      return first(o.started.filter((s) => s.role === "triage"), (s) => {
+        const x = prevOf(prev, s.item);
+        if (!x || x.item.state !== "todo" || x.job) return null;
+        const ready = (i: ItemObs): boolean => {
+          const w = i.item;
+          return w.state === "doing" && !w.holder && !i.job && i.live.length === 0 && !w.backlog && !w.needsDecision && w.openChildren === 0 && !(w.children && w.children > 0) && i.w.kind === "not-started";
+        };
+        const waiting = prev.items.find((i) => i.key !== s.item && ready(i) && !o.started.some((each) => each.item === i.key));
+        return waiting ? `a triage started on ${x.id}, in To do, while ${waiting.id} waits in In progress for one` : null;
+      });
+    },
+  },
+  {
     id: "J5",
     why: "A parent's move takes its open children with it: after a person moves a parent to To do or Backlog, no idle open child is left behind it (in Backlog behind a parent in To do, in To do behind a parent in Backlog), unless a person holds it. Work under way is never moved, so a running child is never behind (#362).",
     check(o) {
@@ -1489,22 +1510,43 @@ export const RULES: Rule[] = [
     id: "K3",
     why: "A link change a person's page answered with OK is on the host: what it added is there (an edit that removes and adds the same link keeps it), and what it only removed is gone (#368).",
     check(o) {
-      return first(o.requests.filter((r) => r.path === "/api/item/link" && r.status === 200), (r) => {
-        const id = r.item ?? String(r.body.ref ?? "").split(":").pop()!;
+      const answered = o.requests.filter((r) => r.path === "/api/item/link" && r.status === 200);
+      const idOf = (r: (typeof answered)[number]): string => r.item ?? String(r.body.ref ?? "").split(":").pop()!;
+      const same = (a: { from: string; type: string; to: string } | null, b: { from: string; type: string; to: string } | null): boolean => !!a && !!b && a.from === b.from && a.type === b.type && a.to === b.to;
+      // Requests of one step may run at the same time (#377): one that undoes another's change in the same step is not checked against it.
+      const undone = (r: (typeof answered)[number], link: { from: string; type: string; to: string }, side: "add" | "remove"): boolean =>
+        answered.some((other) => other !== r && same(keptLink(idOf(other), other.body[side === "add" ? "remove" : "add"]), link));
+      return first(answered, (r) => {
+        const id = idOf(r);
         const added = keptLink(id, r.body.add);
         const removed = keptLink(id, r.body.remove);
+        if (added && undone(r, added, "add")) return null;
+        if (removed && undone(r, removed, "remove")) return null;
         if (added && !onHost(o, added)) return `${id}'s link "${added.from} ${added.type} ${added.to}" was answered as added, but the host does not have it`;
-        const same = added && removed && added.from === removed.from && added.type === removed.type && added.to === removed.to;
-        if (removed && !same && onHost(o, removed)) return `${id}'s link "${removed.from} ${removed.type} ${removed.to}" was answered as removed, but the host still has it`;
+        const keeps = same(added, removed);
+        if (removed && !keeps && onHost(o, removed)) return `${id}'s link "${removed.from} ${removed.type} ${removed.to}" was answered as removed, but the host still has it`;
         return null;
       });
     },
   },
   {
     id: "K4",
-    why: "A triage's link a person accepted is on the host once the answer is taken, or why not is said in an event and the Item does not go on as if it were (#368).",
-    check(o, prev) {
+    why: "A triage's link a person accepted is on the host once the answer is taken, or why not is said in an event and the Item does not go on as if it were: it parks for a person before any step past triage (#368).",
+    check(o, prev, memo) {
       if (!prev) return null;
+      // Accepted links not on the host, by Item: until they are there, or the Item parks for a person or leaves its job, it does not go on.
+      const owed = (memo.notWritten ??= {}) as Record<string, { from: string; type: string; to: string }[]>;
+      const wentOn = first(Object.keys(owed), (id) => {
+        const i = o.items.find((each) => each.id === id);
+        const at = i?.job?.at;
+        if (!i || !at || isClosed(i) || at.kind === "parked" || owed[id]!.every((link) => onHost(o, link))) {
+          delete owed[id];
+          return null;
+        }
+        const step = at.kind === "hand-over" || at.kind === "merged" ? at.step : at.kind;
+        return step === "triage" ? null : `${id} went on to ${step} without its accepted link "${owed[id]![0]!.from} ${owed[id]![0]!.type} ${owed[id]![0]!.to}" on the host, and no person was asked`;
+      });
+      if (wentOn) return wentOn;
       return first(o.requests.filter((r) => r.path === "/api/rewrite" && r.status === 200 && Array.isArray(r.body.answers)), (r) => {
         const id = r.item ?? String(r.body.ref ?? "").split(":").pop()!;
         const rewrite = parkedRewrite(prevOf(prev, `metaBranch:work:${id}`)?.job);
@@ -1515,9 +1557,10 @@ export const RULES: Rule[] = [
           const answer = typeof answers[index] === "string" ? (answers[index] as string) : "";
           if (!link || !(picks(answer, "Accept") || (question.stopsOn !== undefined && picks(answer, question.stopsOn)))) return [];
           const kept = keptLink(id, { type: link.type, item: link.item.id })!;
-          return onHost(o, kept) ? [] : [`${kept.from} ${kept.type} ${kept.to}`];
+          return onHost(o, kept) ? [] : [kept];
         });
-        return missing.length > 0 && !said ? `${id}'s accepted link "${missing[0]}" is not on the host, and no event says why` : null;
+        if (missing.length > 0) owed[id] = missing;
+        return missing.length > 0 && !said ? `${id}'s accepted link "${missing[0]!.from} ${missing[0]!.type} ${missing[0]!.to}" is not on the host, and no event says why` : null;
       });
     },
   },

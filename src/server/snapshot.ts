@@ -10,11 +10,12 @@ import { loadJobs, jobQuestions, resumesStep, parkedOf, stepAt, askOf, answeredO
 import { phaseOf, pickOf } from "../orchestrator/phase.ts";
 import { readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { busyElsewhere, busyItems, sameFilesWait } from "../orchestrator/candidates.ts";
+import { waitsOn } from "../core/sameFiles.ts";
 import { markedParts, partLinked } from "../orchestrator/restructure.ts";
 import { readQueueHealth } from "../orchestrator/queueHealth.ts";
 import { openProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { readLinks } from "../store/links.ts";
-import { conflictsOf, waitsOn } from "../core/links.ts";
+import { conflictsOf } from "../core/links.ts";
 import { knownAnswers } from "../store/answers.ts";
 import { loadVotes, withVotes } from "../store/votes.ts";
 import { readControl } from "../store/control.ts";

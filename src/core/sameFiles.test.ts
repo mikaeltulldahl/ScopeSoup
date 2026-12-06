@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { LogRecord, Ref } from "../model/types.ts";
-import { holdsBack, mayConflictWith, namedInLog, pathsOverlap, sameFilesAs, sameFilesWords, triageTime } from "./sameFiles.ts";
+import type { LogRecord, Ref, WorkItem } from "../model/types.ts";
+import { holdsBack, mayConflictWith, namedInLog, pathsOverlap, sameFilesAs, sameFilesWords, triageTime, waitsOn } from "./sameFiles.ts";
 
 const ref = (id: string): Ref => ({ host: "fake", kind: "work", id });
 
@@ -88,4 +88,17 @@ test("a triage time that is not a time sorts after every time, so the order is t
   assert.ok(!holdsBack(held("2", bad), ref("1"), bad));
   // A candidate whose own time is not known is held back by a good time, as a bad one is.
   assert.ok(holdsBack(held("1", good), ref("2"), undefined));
+});
+
+test("an Item waits on another through open Items' blockers, also through several; a closed blocker breaks the chain", () => {
+  const work = (id: string, blockers: string[], state: WorkItem["state"] = "todo"): WorkItem => ({
+    ref: ref(id), title: id, state, hostState: state, labels: [], blockedBy: blockers.map(ref), openChildren: 0, updatedAt: "2026-11-18T10:00:00.000Z",
+  });
+  const items = [work("1", ["3"]), work("2", []), work("3", ["2"]), work("4", ["5"]), work("5", ["2"], "done"), work("6", ["6"])];
+  const on2 = waitsOn(items, ref("2"));
+  assert.ok(on2(ref("3")), "a direct blocker");
+  assert.ok(on2(ref("1")), "through 3");
+  assert.ok(!on2(ref("4")), "5 is done: 4 waits on nothing open that waits on 2");
+  assert.ok(!on2(ref("2")) && !on2(ref("7")), "not on itself; an unknown Item waits on nothing");
+  assert.ok(!waitsOn(items, ref("1"))(ref("6")), "a ring of its own ends");
 });

@@ -436,6 +436,27 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     return { add, remove };
   }
 
+  /**
+   * Adds and removes blockers against the issue's dependencies as GitHub has them now (#368): one this machine has not read yet stays.
+   * Returns what the re-read must show.
+   */
+  async function changeBlockers(subject: Ref, change: { add: Ref[]; remove: Ref[] }): Promise<{ add: Map<number, string>; remove: Map<number, string> }> {
+    const have = new Map((await dependencies(subject.id, "blocked_by")).map((issue) => [refKey(issueRef(issue)), issue]));
+    const add = new Map<number, string>();
+    const remove = new Map<number, string>();
+    for (const blocker of change.add) {
+      if (blocker.id === subject.id || have.has(refKey(blocker)) || [...add.values()].includes(blocker.id)) continue;
+      add.set(await databaseId(blocker), blocker.id);
+    }
+    for (const blocker of change.remove) {
+      const issue = have.get(refKey(blocker));
+      if (issue) remove.set(issue.id, issueRef(issue).id);
+    }
+    for (const id of add.keys()) await client.send("POST", r(`/issues/${subject.id}/dependencies/blocked_by`), { issue_id: id });
+    for (const id of remove.keys()) await client.send("DELETE", r(`/issues/${subject.id}/dependencies/blocked_by/${id}`));
+    return { add, remove };
+  }
+
   /** What the re-read of the issue's blockers does not show of `planned`. */
   async function blockersNotApplied(subject: Ref, planned: { add: Map<number, string>; remove: Map<number, string> }): Promise<string[]> {
     if (planned.add.size === 0 && planned.remove.size === 0) return [];
@@ -694,7 +715,9 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     async logLine(subject, line) {
       const { thread } = await threadOf(subject);
       const old = thread.log;
-      const lines = [...(old?.lines ?? []).map(({ at, kind, fields }) => ({ at, kind, fields })), { at: new Date(now()).toISOString(), kind: line.kind, fields: clipLogFields(line.kind, line.fields) }];
+      const before = (old?.lines ?? []).map(({ at, kind, fields }) => ({ at, kind, fields }));
+      const fields = { ...line.fields, ...(line.fieldsFrom?.(before) ?? {}) };
+      const lines = [...before, { at: new Date(now()).toISOString(), kind: line.kind, fields: clipLogFields(line.kind, fields) }];
       await writeLog(subject, old, lines, { asked: old?.asked ?? 0, deleted: old?.deleted ?? [] });
     },
     async settleQuestions(subject) {
@@ -816,7 +839,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
      * `blockedBy` is the open blockers wanted, written as issue dependencies (`setBlockers`).
      */
     async editWork(subject, patch) {
-      const other = (["labels", "related", "conflictsWith"] as const).filter((field) => patch[field] !== undefined);
+      const other = [...(["labels", "related", "conflictsWith"] as const).filter((field) => patch[field] !== undefined), ...(["related", "conflictsWith", "duplicateOf"] as const).filter((type) => patch.links?.[type]).map((type) => `${type} links`)];
       if (other.length > 0) throw new Error(`Scope Soup does not change the ${other.join(", ")} of a GitHub issue here.`);
       if (patch.duplicateOf === null) throw new Error(`#${subject.id}: GitHub keeps a duplicate only as the way an issue was closed.`);
       if (patch.duplicateOf && patch.state !== "abandoned") throw new Error(`#${subject.id}: a duplicate is closed as abandoned.`);
@@ -864,7 +887,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
       for (const name of add) await ensureLabel(name);
       if (add.length > 0) await client.send("POST", r(`/issues/${subject.id}/labels`), { labels: add });
       await removeLabels(subject, remove);
-      const planned = patch.blockedBy !== undefined ? await setBlockers(subject, patch.blockedBy) : null;
+      const planned = patch.blockedBy !== undefined ? await setBlockers(subject, patch.blockedBy) : patch.links?.blockedBy ? await changeBlockers(subject, patch.links.blockedBy) : null;
       // The parent is a sub-issue link (#365): set or moved with `replace_parent`, removed from the parent it has.
       if (patch.parent !== undefined) {
         const had = issueRefFromUrl(scope, issue.parent_issue_url);

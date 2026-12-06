@@ -2047,12 +2047,12 @@ export async function afterRewrite(ctx: Context, job: Job): Promise<void> {
   const links = settled?.links;
   if (links) {
     const why = "refused" in links ? links.refused : `the board that took the answer stopped before it wrote them (since ${links.writing}).`;
-    return park(ctx, job, "escalated", `A person accepted the triage's links for ${job.item.id}, but not all are written: ${why} Add them on the Item's page, or answer here to go on without them.`, "escalation");
+    return park(ctx, job, "escalated", `A person accepted the triage's links for ${job.item.id}, but not all are written: ${why} Add them on the Item's page, then answer here: its triage runs again with the links there (without them, it may propose them again).`, "escalation");
   }
-  // A blocker a person accepted, written by the board that took the answer and read back: the Item waits in Blocked.
-  const own = ctx.deps.store.get<WorkItem>(job.item)?.blockedBy ?? [];
+  // A blocker a person accepted, written by the board that took the answer (`accepted` holds only those it wrote; the store may not
+  // have read them back yet): the Item waits in Blocked.
   const blockers = (settled?.accepted ?? [])
-    .filter((link) => link.type === "blockedBy" && own.some((each) => refKey(each) === refKey(link.item)))
+    .filter((link) => link.type === "blockedBy")
     .map((link) => ctx.deps.store.get<WorkItem>(link.item)).filter((other): other is WorkItem => !!other && !finishedItem(ctx, other));
   if (!stop && blockers.length > 0) {
     const names = blockers.map((each) => each.ref.id).join(", ");

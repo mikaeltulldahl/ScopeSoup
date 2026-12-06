@@ -19,7 +19,7 @@ export interface Readiness {
 }
 
 /**
- * Ready: state todo, in To do (not Backlog), not blocked, nobody holds it, no decision pending, no open change, no job.
+ * Ready: state todo (or doing, held by no one, with no job: marked In progress), in To do (not Backlog), not blocked, nobody holds it, no decision pending, no open change, no job.
  * Every Item in To do is a candidate: there is no invite label.
  */
 export function readyItems(items: WorkItem[], changes: Change[], jobs: Jobs, now: string): Readiness {
@@ -33,9 +33,11 @@ export function readyItems(items: WorkItem[], changes: Change[], jobs: Jobs, now
   const at = Date.parse(now);
   const result: Readiness = { ready: [], held: [] };
   for (const item of items) {
-    if (item.state !== "todo") continue;
     const key = refKey(item.ref);
     const job = jobs[key];
+    // In progress (state doing) is a person's mark that it is started: with no job and no hold it is ready like a To do Item, and goes
+    // first (`compareItems`, #379). Work under way, or held, is not a candidate.
+    if (item.state === "doing" ? job !== undefined || item.holder !== undefined || item.startedOutside : item.state !== "todo") continue;
     let reason: string | undefined;
     const parked = parkedOf(job);
     if (job) reason = parked ? `parked as "${parked.as}": ${parked.reason}` : `already in work (${stepAt(job)})`;

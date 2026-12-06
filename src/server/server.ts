@@ -64,7 +64,7 @@ import type { Media } from "../orchestrator/media.ts";
 import type { Chat } from "../orchestrator/chat.ts";
 import { requestQueueResume } from "../orchestrator/queueHealth.ts";
 import { acceptRestructuring, adoptFound, currentRestructuring, finishRestructuring, goesWords, intoBody, intoWritten, keptPatch, markedParts, partWork, recordPart, restructuringText, stopRestructuring } from "../orchestrator/restructure.ts";
-import type { AnswerWrite, WorkPatch, WorkPort, WriteOutcome, WritePort } from "../ports/host.ts";
+import type { AnswerWrite, LinkDelta, WorkPatch, WorkPort, WriteOutcome, WritePort } from "../ports/host.ts";
 import { AlreadyAnswered, BodyChanged } from "../ports/host.ts";
 import type { Backend } from "../items/service.ts";
 import type { RemoteBranches } from "../items/remoteBranch.ts";
@@ -1117,7 +1117,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (typeof step !== "object" || step === null) return false;
       const each = step as Record<string, unknown>;
       if (each.kind === "release" || each.kind === "claim" || each.kind === "block") return true;
-      if (each.kind === "state") return each.state === "todo" || each.state === "done" || each.state === "abandoned";
+      if (each.kind === "state") return each.state === "todo" || each.state === "doing" || each.state === "done" || each.state === "abandoned";
       if (each.kind === "lane") return each.lane === "backlog" || each.lane === "todo";
       return each.kind === "move" && isMove(each.to);
     };
@@ -2267,6 +2267,14 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     throw new Error(`writes to ${ref.host} are off.`);
   }
 
+  /** The turn link changes take, one at a time (plan, write, read back): `inLinkTurn` runs `work` once the ones before it are done. */
+  let linkTurn: Promise<unknown> = Promise.resolve();
+  function inLinkTurn<T>(work: () => Promise<T>): Promise<T> {
+    const mine = linkTurn.then(work, work);
+    linkTurn = mine.catch(() => undefined);
+    return mine;
+  }
+
   /**
    * The link changes of one request, planned against one read of the store (#368): each Item's links as kept (its header blockers, its
    * own blockers from its log on the meta branch, and per other type the Items, on the host or in Scope Soup's record) before and after
@@ -2373,25 +2381,32 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     for (const slot of plan.slots) {
       const ref = slot.work.ref;
       const keeps = linkKeeps(ref);
-      const patch: WorkPatch = {};
+      // What changed, as adds and removes: the host applies them to the links it has when it writes, so a link this machine's store has
+      // not read yet (another machine's, or one made on the host) is neither removed nor lost.
+      const delta: LinkDelta = {};
       const changed: string[] = [];
-      const moved = (a: readonly Ref[], b: readonly Ref[]): boolean => minus(a, b).length > 0 || minus(b, a).length > 0;
-      if (moved(slot.was.header, slot.now.header)) {
-        patch.blockedBy = slot.now.header;
-        changed.push(LINK_WORDS.blockedBy);
-      }
-      for (const type of KEPT_LINK_TYPES) {
-        if (!keeps.includes(type) || !moved(slot.was.lists[type], slot.now.lists[type])) continue;
-        if (type === "duplicateOf") patch.duplicateOf = slot.now.lists.duplicateOf[0] ?? null;
-        else patch[type] = slot.now.lists[type];
+      const note = (type: "blockedBy" | KeptLinkType, was: readonly Ref[], then: readonly Ref[]): void => {
+        const add = minus(then, was);
+        const remove = minus(was, then);
+        if (add.length === 0 && remove.length === 0) return;
+        delta[type] = { add, remove };
         changed.push(LINK_WORDS[type]);
-      }
-      const ownMoved = moved(slot.was.own, slot.now.own);
+      };
+      note("blockedBy", slot.was.header, slot.now.header);
+      for (const type of KEPT_LINK_TYPES) if (keeps.includes(type)) note(type, slot.was.lists[type], slot.now.lists[type]);
+      const ownGone = minus(slot.was.own, slot.now.own).map((each) => each.id);
       try {
-        if (changed.length > 0) await writeFields(ref, patch, changed);
-        if (ownMoved && items?.write?.appendLog && ref.host === items.host) {
-          const on = slot.now.own.map((each) => each.id);
-          await items.write.appendLog(ref, { kind: "blocked", by: by(), fields: { on }, fieldsFrom: (log) => ({ after: log.filter((line) => line.kind === "blocked").length }) });
+        if (changed.length > 0) await writeFields(ref, { links: delta }, changed);
+        if (ownGone.length > 0 && items?.write?.appendLog && ref.host === items.host) {
+          // One of Scope Soup's own blockers, in the Item's log: a newer `blocked` line names the rest, read from the log as it is then.
+          await items.write.appendLog(ref, {
+            kind: "blocked", by: by(),
+            fieldsFrom: (log) => {
+              const lines = log.filter((line) => line.kind === "blocked");
+              const had = lines.at(-1)?.fields.on;
+              return { on: (Array.isArray(had) ? had : []).filter((id) => typeof id === "string" && !ownGone.includes(id)), after: lines.length };
+            },
+          });
         }
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
@@ -2450,8 +2465,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    */
   async function finishAccepted(item: WorkItem, rewrite: Rewrite, answers: readonly string[]): Promise<void> {
     if (acceptedLinks(rewrite, answers).length === 0) return;
-    const { written, problem } = await writeAccepted(item, rewrite, answers);
-    await options.syncNow?.();
+    const { written, problem } = await inLinkTurn(async () => {
+      const done = await writeAccepted(item, rewrite, answers);
+      await options.syncNow?.();
+      return done;
+    });
     store.tx(() => {
       const jobs = loadJobs(store);
       const job = jobs[refKey(item.ref)];
@@ -2560,17 +2578,17 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (refKey(other.ref) === refKey(subject.ref)) return sendError(response, 400, "SELF_LINK", `${subject.ref.id} cannot be linked to itself.`);
       changes.push({ op, subject, type: link.type, other });
     }
-    const plan = planLinks(changes);
-    const refused = plan.refused[0];
-    if (refused) return sendError(response, refused.problem.status, refused.problem.code, refused.problem.message);
-    const failed = await writeLinks(plan, who, subject.ref);
-    if (failed) {
+    // Planned and written in the server's one turn for links, read back before the next plan: two requests at once cannot both plan
+    // against the same read and lose a link or make a ring.
+    const problem = await inLinkTurn(async (): Promise<LinkProblem | null> => {
+      const plan = planLinks(changes);
+      if (plan.refused[0]) return plan.refused[0].problem;
+      const failed = await writeLinks(plan, who, subject.ref);
       await options.syncNow?.();
-      options.onRefresh?.();
-      return sendError(response, failed.status, failed.code, failed.message);
-    }
-    await options.syncNow?.();
+      return failed;
+    });
     options.onRefresh?.();
+    if (problem) return sendError(response, problem.status, problem.code, problem.message);
     const said = changes.map((change) => `${change.op === "add" ? "added" : "removed"} ${subject.ref.id} ${LINK_WORDS[change.type]} ${change.other.ref.id}`);
     return sendJson(response, 200, { ref: refKey(subject.ref), message: `${said.join("; ")}.` });
   }

@@ -246,3 +246,33 @@ test("a Save that names the parent the Item has goes through, even when this mac
   assert.match(header(child), /^title: Tide graph, hourly$/m);
   assert.match(header(child), new RegExp(`^parent: ${idOf(parent)}$`, "m"));
 });
+
+test("link requests at the same time take turns: both Related adds are kept, an accept and a page add both write, and a ring is refused", async () => {
+  const a = await make("Swell table");
+  const b = await make("Swell chart");
+  const c = await make("Swell units");
+  const both = await Promise.all([
+    post("/api/item/link", { ref: a, add: { type: "related", item: idOf(b) } }),
+    post("/api/item/link", { ref: a, add: { type: "related", item: idOf(c) } }),
+  ]);
+  assert.deepEqual(both.map((each) => each.status), [200, 200]);
+  assert.match(header(a), new RegExp(`^related: ${idOf(b)}, ${idOf(c)}$`, "m"));
+
+  const d = await make("Swell import", { body: "Old text." });
+  const at = parkLinks(d, [{ type: "blockedBy", item: b }]);
+  const [accepted, added] = await Promise.all([
+    post("/api/rewrite", { ref: d, parkedAt: at, answers: ["Accept"], action: "accept" }),
+    post("/api/item/link", { ref: d, add: { type: "blockedBy", item: idOf(c) } }),
+  ]);
+  assert.deepEqual([accepted.status, added.status], [200, 200], JSON.stringify([accepted.body, added.body]));
+  assert.match(header(d), new RegExp(`^blockedBy: (${idOf(b)}, ${idOf(c)}|${idOf(c)}, ${idOf(b)})$`, "m"));
+
+  const e = await make("Swell export");
+  const f = await make("Swell schema");
+  const ring = await Promise.all([
+    post("/api/item/link", { ref: e, add: { type: "blockedBy", item: idOf(f) } }),
+    post("/api/item/link", { ref: f, add: { type: "blockedBy", item: idOf(e) } }),
+  ]);
+  assert.deepEqual(ring.map((each) => each.status).sort(), [200, 409]);
+  assert.equal([header(e), header(f)].filter((text) => /^blockedBy:/m.test(text)).length, 1);
+});

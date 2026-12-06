@@ -456,6 +456,17 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const restarted = obs({ action: { kind: "restart" }, switches: paused, items: implementing.items });
     assert.equal(fires("G1", implementing, restarted, triageNext), null);
     assert.match(fires("G1", implementing, restarted, { ...triageNext, items: [item("A-1", { kind: "start", role: "review", cause: "switch" })] }) ?? "", /had a implement session before the restart/);
+    // An escalated review answered here while its push failed: the answer waited for the push. After the restart the first tick pushes,
+    // settles the park from the log and forgets the job, so the Item starts again at triage (#337 step 4; seed 52 on a branch).
+    const escalated = job("A-2", { parks: 2, at: { kind: "parked", step: "review", parked: { as: "escalated", reason: "Stuck.", at: AT } } });
+    const answer = { at: AT, by: { who: "Ada", agent: false, machine: "laptop-a" }, kind: "answer", fields: { toSet: `2@${AT}`, answer: "Go on with it." } };
+    const waited = obs({ items: [item("A-2", { kind: "person", why: "escalated" }, { job: escalated, item: workItem("A-2", { log: [answer] }) })] });
+    const down = obs({ action: { kind: "restart" }, switches: paused, items: waited.items });
+    const settled = obs({ action: tick, switches: paused, events: [event(key("A-2"), "Ada", "orchestrator.job_released")], items: [item("A-2", { kind: "not-started" })] });
+    assert.equal(fires("G1", waited, down, settled), null);
+    assert.match(fires("G1", waited, down, { ...settled, events: [] }) ?? "", /was person\(escalated\) before the restart and is not-started/);
+    const unanswered = obs({ items: [item("A-2", { kind: "person", why: "escalated" }, { job: escalated })] });
+    assert.match(fires("G1", unanswered, { ...down, items: unanswered.items }, settled) ?? "", /was person\(escalated\) before the restart/);
   });
   it("G2", "the tick threw", () => {
     assert.match(fires("G2", obs({ tickError: "boom" })) ?? "", /threw: boom/);
@@ -699,8 +710,12 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const fromB = [item("A-1", NOTHING), item("A-2", NOTHING, { item: workItem("A-2", { links: [{ type: "related", item: ref("A-1") }] }) })];
     assert.equal(fires("K3", obs({ items: fromB, requests: asked({ add: { type: "related", item: "A-2" } }) })), null);
     assert.match(fires("K3", obs({ items: holding([]), requests: asked({ add: { type: "blocks", item: "A-2" } }) })) ?? "", /"A-2 blockedBy A-1" was answered as added/);
+    // Two requests at once, the second adding back what the first removed: the host has it, as the second answered.
+    const back = [item("A-1", NOTHING), item("A-2", NOTHING, { item: workItem("A-2", { blockedBy: [ref("A-1")] }) })];
+    const both = [...asked({ remove: { type: "blocks", item: "A-2" } }), { step: 1, path: "/api/item/link", status: 200, body: { ref: key("A-2"), add: { type: "blockedBy", item: "A-1" } }, response: {}, item: "A-2" }] as never;
+    assert.equal(fires("K3", obs({ items: back, requests: both })), null);
   });
-  it("K4", "a link a person accepted in a triage's rewrite is not on the host, and no event says why (#368)", () => {
+  it("K4", "a link a person accepted in a triage's rewrite is not on the host, and no event says why, or the Item goes on without it (#368)", () => {
     const ref = (id: string) => ({ host: "metaBranch", kind: "work" as const, id });
     const question = { question: "Triage proposes: A-1 is blocked by A-2.", options: [{ label: "Accept", description: "" }, { label: "Reject", description: "" }], recommendation: "Accept", link: { type: "blockedBy", item: ref("A-2") } };
     const parkedJob = job("A-1", { at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "r", at: AT }, ask: { is: "rewrite", rewrite: { original: "", text: "", round: 1, questions: [question] } } } as unknown as JobAt });
@@ -711,6 +726,11 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("K4", asked, obs({ items: [item("A-1", NOTHING, { item: workItem("A-1", { blockedBy: [ref("A-2")] }) }), item("A-2", NOTHING)], requests: answer(["Accept"]) })), null);
     assert.equal(fires("K4", asked, obs({ items: unwritten, requests: answer(["Accept"]), events: [event(key("A-1"), "Ada", "orchestrator.link_refused")] })), null);
     assert.equal(fires("K4", asked, obs({ items: unwritten, requests: answer(["Reject"]) })), null);
+    // Said in an event, the Item still must not go on past triage until the link is there or it parks for a person.
+    const said = obs({ items: [item("A-1", NOTHING, { job: job("A-1", { at: { kind: "triage", run: { is: "waiting" } } as unknown as JobAt }) }), item("A-2", NOTHING)], requests: answer(["Accept"]), events: [event(key("A-1"), "Ada", "orchestrator.link_refused")] });
+    const at = (jobAt: unknown) => obs({ items: [item("A-1", NOTHING, { job: job("A-1", { at: jobAt as JobAt }) }), item("A-2", NOTHING)] });
+    assert.match(fires("K4", asked, said, at({ kind: "implement", run: { is: "waiting" } })) ?? "", /A-1 went on to implement without its accepted link "A-1 blockedBy A-2"/);
+    assert.equal(fires("K4", asked, said, at({ kind: "parked", step: "triage", parked: { as: "escalated", reason: "r", at: AT } }), at({ kind: "implement", run: { is: "waiting" } })), null);
   });
   it("K5", "open Items' blockers make a ring (decision 106)", () => {
     const blocked = (id: string, on: string) => item(id, NOTHING, { item: workItem(id, { blockedBy: [{ host: "metaBranch", kind: "work", id: on }] }) });
@@ -788,6 +808,21 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("J5", obs({ requests: to(backlog), items: [parent("backlog"), running] })), null);
     assert.equal(fires("J5", obs({ requests: to(backlog), items: [parent("backlog"), { ...child("C-3", "todo"), job: job("C-3") }] })), null);
   });
+  it("M1", "a triage starts on a To do Item while a ready In progress Item waits for one (#379)", () => {
+    const todo = item("A-1", NOTHING, { item: workItem("A-1") });
+    const doing = (over: Partial<WorkItem> = {}, itemOver: Partial<ItemObs> = {}) => item("A-2", { kind: "not-started" }, { item: workItem("A-2", { state: "doing", ...over }), ...itemOver });
+    const run = (waiting: ItemObs) => fires("M1", obs({ items: [todo, waiting] }), obs({ items: [todo, waiting], started: [started("A-1", "triage")] }));
+    assert.match(run(doing()) ?? "", /triage started on A-1, in To do, while A-2 waits in In progress/);
+    // Not ready: held by someone, blocked, asking, in Backlog, or already worked on (a job).
+    assert.equal(run(doing({ holder: { actor: { id: "Ada@laptop-a", name: "Ada" } } })), null);
+    assert.equal(run(doing({ needsDecision: true })), null);
+    assert.equal(run(doing({ backlog: true })), null);
+    assert.equal(run(doing({}, { job: job("A-2") })), null);
+    assert.equal(run(doing({}, { w: { kind: "blocker", on: ["x"] } })), null);
+    // The In progress Item started first: nothing is passed over.
+    const both = obs({ items: [todo, doing()], started: [started("A-2", "triage"), started("A-1", "triage")] });
+    assert.equal(fires("M1", obs({ items: [todo, doing()] }), both), null);
+  });
 });
 
 type Shrunk = Omit<RunOptions, "items" | "level" | "slots"> & { items: number; level: number; slots: number };
@@ -819,6 +854,11 @@ async function holdsOn(id: string, options: Shrunk, actions: Action[]): Promise<
 }
 
 describe("runs the simulator shrank, held since their fix", { concurrency: 1 }, () => {
+  // Fixed (#379): a free slot started the triages of To do Items (the older ones) while A-3, marked In progress, waited for its own.
+  test("M1: a triage never starts on a To do Item while a ready In progress Item waits for one", async () => {
+    await holdsOn("M1", { items: 3, level: 3, slots: 2, steps: 10, profile: "calm" }, [{ kind: "mark-started", item: "A-3" }, { kind: "tick" }]);
+  });
+
   // Fixed (#277): a Triage move named the session line its board had read by machine and time; the triage it asked for wrote its line
   // in the same instant on the same machine, so the restart still held, the job was dropped and rebuilt as a new triage over the cap.
   test("D9: a Triage move over a parked triage, and the triage it asks for in the same instant", async () => {

@@ -42,7 +42,7 @@ export const REQUEST_AHEAD_MS = 2 * 60_000;
 /** A pick's steps as the board's `POST /api/item/pick` takes them. */
 export type RequestStep =
   | { kind: "release" | "claim" | "block" }
-  | { kind: "state"; state: "todo" | "done" | "abandoned" }
+  | { kind: "state"; state: "todo" | "doing" | "done" | "abandoned" }
   | { kind: "lane"; lane: "backlog" | "todo" }
   | { kind: "move"; to: "triage" | "todo" | "in-review" | "merge-queue" | "implement" };
 
