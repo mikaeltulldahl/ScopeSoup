@@ -68,6 +68,11 @@ export function readyItems(items: WorkItem[], changes: Change[], jobs: Jobs, now
 /** Why a draft is not started, in words. */
 export const DRAFT_REASON = "is a draft an agent proposed: it waits for a person to approve it";
 
+/** The Items that cannot start yet (`readyItems`' held), each with the reason in words: the planned order's second group. */
+export function waitingReasons(items: WorkItem[], changes: Change[], jobs: Jobs, now: string): Map<string, string> {
+  return new Map(readyItems(items, foreignChanges(changes), jobs, now).held.map(({ item, reason }) => [refKey(item.ref), reason]));
+}
+
 /** Why a Backlog Item is not started, in words. */
 export const BACKLOG_REASON = "is in Backlog: it waits for a person to move it to To do";
 

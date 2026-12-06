@@ -170,6 +170,18 @@ export function votePick(lanes: readonly LaneView[], key: string, direction: "up
   return { text: `${card.label} voted ${direction}`, shown: { key, lane: move.lane, before: move.before, ...(card.band !== undefined ? { band: card.band } : {}) } };
 }
 
+/**
+ * Whether the board's Vote up and Vote down are off for a card, read from the order as the board shows it (waiting moves in, #372):
+ * a direction with no place in its band is off. The reason is the server's (`server`, from its order) when it is off there too,
+ * else the board's own words. The server's order lags a move that waits, so its on/off alone would be stale.
+ */
+export function shownVoteOff(lanes: readonly LaneView[], key: string, server: { up?: string; down?: string } | undefined): { up?: string; down?: string } | undefined {
+  const off = (direction: "up" | "down", edge: string): string | undefined => (votePick(lanes, key, direction) ? undefined : (server?.[direction] ?? `Already ${edge} in its group.`));
+  const up = off("up", "first");
+  const down = off("down", "last");
+  return up || down ? { ...(up ? { up } : {}), ...(down ? { down } : {}) } : undefined;
+}
+
 /** The selected cards among the lanes' shown cards, in board order (lanes left to right, cards top to bottom). */
 export function selectedInOrder(lanes: readonly { cards: readonly Pick<CardView, "key">[] }[], selected: readonly string[]): string[] {
   return lanes.flatMap((lane) => lane.cards.map((card) => card.key)).filter((key) => selected.includes(key));

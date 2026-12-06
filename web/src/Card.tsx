@@ -47,17 +47,24 @@ export function SessionChip({ session }: { session: SessionView }) {
  * Vote up and Vote down: each moves the Item one place. At the edge of its group a button is off, with the reason as its title
  * (and, on the Item page, in words beside it). `small`: the card's ▲ ▼ at its side.
  */
-export function VoteButtons({ itemKey, off, small = false }: { itemKey: string; off?: { up?: string; down?: string }; small?: boolean }) {
+export function VoteButtons({ itemKey, off, small = false, board = false }: { itemKey: string; off?: { up?: string; down?: string }; small?: boolean; board?: boolean }) {
   // A vote waits its Undo wait like a drop (#372): on the board it is the place one up or down as the board shows it, drawn at
-  // once; on the Item page, the vote. A pick that waits already is sent first (`queueChange`).
+  // once (`off` is read from that order too, so a button with no place there is off); on the Item page, the vote. A pick that
+  // waits already is sent first (`queueChange`).
   const step = (direction: "up" | "down") => (event: Event) => {
     event.preventDefault();
     event.stopPropagation();
+    if (board) {
+      const lanes = boardLanes();
+      const pick = lanes ? votePick(lanes, itemKey, direction) : undefined;
+      if (!pick) return;
+      liftCard(itemKey, VOTE_GLIDE_MS);
+      queueChange({ itemKey, seen: "", steps: [], text: pick.text, shown: pick.shown, place: true });
+      return;
+    }
     liftCard(itemKey, VOTE_GLIDE_MS);
-    const lanes = boardLanes();
-    const pick = lanes ? votePick(lanes, itemKey, direction) : undefined;
     const label = itemKey.split(":").at(-1) ?? itemKey;
-    queueChange(pick ? { itemKey, seen: "", steps: [], text: pick.text, shown: pick.shown, place: true } : { itemKey, seen: "", steps: [], text: `${label} voted ${direction}`, vote: direction });
+    queueChange({ itemKey, seen: "", steps: [], text: `${label} voted ${direction}`, vote: direction });
   };
   return (
     <span class={small ? "vote vote-small" : "vote"}>
@@ -126,7 +133,7 @@ export function Card({ card, showLane = false }: { card: CardView; showLane?: bo
       <div class="card-head">
         <span class="ref num">{card.label}</span>
         <span class="card-title">{card.title}</span>
-        {card.why && !showLane && <VoteButtons itemKey={card.key} off={card.voteOff} small />}
+        {card.why && !showLane && <VoteButtons itemKey={card.key} off={card.voteOff} small board />}
         {card.lane === "backlog" && !card.session && !showLane && card.actor === "nobody" && <TriageButton itemKey={card.key} label={card.label} />}
       </div>
       {text.kind === "text" && <p class={card.tone === "done" ? "reason epitaph" : "reason"}>{text.text}</p>}

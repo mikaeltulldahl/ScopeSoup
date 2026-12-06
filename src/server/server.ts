@@ -35,7 +35,7 @@ import { keptAs, LINK_WORDS, parentLoops, refOf, waitsThrough } from "../core/li
 import { dropLink, keepLink, readLinks } from "../store/links.ts";
 import { applyChange, asLabelChange, changeText, isEmptyChange } from "../model/labels.ts";
 import type { OpenDiffResult } from "../orchestrator/diffTool.ts";
-import { orderBands, planOrder } from "../orchestrator/candidates.ts";
+import { orderBands, planOrder, waitingReasons } from "../orchestrator/candidates.ts";
 import { SCOPESOUP } from "../orchestrator/hostActions.ts";
 import { explainOrder, voteForPlace, voteLimits } from "../orchestrator/score.ts";
 import { setVote, voteInStore } from "../store/votes.ts";
@@ -488,13 +488,14 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const board = buildBoard(snapshot, at, order.map((item) => refKey(item.ref)), self(), notTriaged);
     // The limited resources, who holds their units and what waits for one.
     const resources = plan.resources && plan.resources.length > 0 ? resourcesView(plan.resources, readResourceState(store)) : undefined;
-    // Each numbered To do card says why it is where it is.
+    // Each numbered To do card says why it is where it is, a held one too (#372).
     const todo = board.lanes.find((lane) => lane.lane === "todo");
     if (todo) {
       const byKey = new Map(snapshot.works.map((item) => [refKey(item.ref), item]));
       const numbered = todo.cards.filter((card) => card.position !== undefined);
-      const why = explainOrder(numbered.flatMap((card) => byKey.get(card.key) ?? []), { all: snapshot.works, jobs, bugLabels: plan.bugLabels });
-      const limits = voteLimits(numbered.flatMap((card) => byKey.get(card.key) ?? []), { all: snapshot.works, jobs, bugLabels: plan.bugLabels });
+      const context = { all: snapshot.works, jobs, bugLabels: plan.bugLabels, waits: waitingReasons(snapshot.works, snapshot.changes, jobs, at.toISOString()) };
+      const why = explainOrder(numbered.flatMap((card) => byKey.get(card.key) ?? []), context);
+      const limits = voteLimits(numbered.flatMap((card) => byKey.get(card.key) ?? []), context);
       todo.cards = todo.cards.map((card) => {
         if (!why.has(card.key)) return card;
         const off = limits.get(card.key);
@@ -532,7 +533,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
     const byKey = new Map(snapshot.works.map((work) => [refKey(work.ref), work]));
     const todo = boardNow().lanes.find((lane) => lane.lane === "todo")?.cards.filter((card) => card.position !== undefined).sort((a, b) => a.position! - b.position!) ?? [];
-    const move = voteForPlace(todo.flatMap((card) => byKey.get(card.key) ?? []), body.ref, body.direction, { all: snapshot.works, jobs: loadJobs(store), bugLabels: (options.planning?.() ?? { bugLabels: ["bug"] }).bugLabels });
+    const jobs = loadJobs(store);
+    const waits = waitingReasons(snapshot.works, snapshot.changes, jobs, snapshotNow());
+    const move = voteForPlace(todo.flatMap((card) => byKey.get(card.key) ?? []), body.ref, body.direction, { all: snapshot.works, jobs, bugLabels: (options.planning?.() ?? { bugLabels: ["bug"] }).bugLabels, waits });
     if (!move.ok) return sendError(response, 409, "VOTE_OFF", move.reason);
     return saveVote(response, current, move.vote);
   }

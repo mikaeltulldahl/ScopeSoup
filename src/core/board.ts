@@ -205,8 +205,9 @@ function planBacklog(cards: CardView[], planned: string[]): CardView[] {
  */
 export function buildBoard(snapshot: Snapshot, now: Date, planned?: string[], self?: Self, notTriaged?: Set<string>): BoardView {
   const index = buildIndex(snapshot);
-  // Not in the plan: an umbrella, whose work happens in its open children, and an item a person holds: Scope Soup never starts it.
-  const unplanned = new Set(snapshot.works.filter((item) => item.openChildren > 0 || (item.holder !== undefined && !item.holder.actor.bot)).map((item) => refKey(item.ref)));
+  // Not in the plan: an umbrella, whose work happens in its open children. An Item a person holds is numbered and votes like any
+  // card (#372): Scope Soup does not start it, but its place is right when the person lets go.
+  const unplanned = new Set(snapshot.works.filter((item) => item.openChildren > 0).map((item) => refKey(item.ref)));
   const cards = assessAll(index, now, notTriaged).map((assessment) => ({ ...personCard(cardView(assessment, index.parkedByWork), assessment, self), turn: assessment.turn }));
   const queue = buildQueue(index, now);
   const unshared = unsharedNotice(snapshot.share, now);
