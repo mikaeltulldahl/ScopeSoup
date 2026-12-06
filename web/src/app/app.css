@@ -30,7 +30,8 @@ body { overflow: hidden; }
 .app-person { align-self: center; display: flex; padding: 0 8px 4px; }
 .app-menu-wrap { align-self: center; display: flex; }
 .app-down { align-self: center; color: #ffb4a8; font-size: 0.85rem; padding: 0 8px; }
-.app-menu-button { margin-bottom: 4px; min-height: 30px; padding: 2px 12px; background: transparent; color: var(--bar-text); border-color: var(--bar-line); }
+.app-menu-button { display: inline-flex; align-items: center; margin-bottom: 4px; min-height: 30px; padding: 2px 9px; background: transparent; color: var(--bar-text); border-color: var(--bar-line); }
+.app-menu-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }
 .app-menu { position: fixed; right: 8px; top: 44px; z-index: 20; width: min(26em, calc(100vw - 16px)); padding: 8px 0; border-radius: var(--radius); border: 1px solid var(--line); background: var(--surface); color: var(--text); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25); white-space: normal; }
 .app-menu-row { display: flex; align-items: center; gap: 8px; padding: 6px 14px; font-size: 0.9rem; }
 .app-problem { color: var(--blocked); }
