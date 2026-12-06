@@ -519,8 +519,11 @@ export function logBody(lines: readonly LogLine[], dropped: number, keep: LogKee
   while (body.length > COMMENT_LIMIT && kept.length > 1) {
     // About as many lines as the excess needs, at least one; then built again.
     const cut = Math.min(kept.length - 1, Math.max(1, Math.floor(((body.length - COMMENT_LIMIT) / body.length) * kept.length)));
-    kept = dropOldest(kept, cut);
-    gone += cut;
+    const next = dropOldest(kept, cut);
+    // Only pinned lines left: nothing more can go (the comment is then over the limit, and GitHub says so).
+    if (next.length === kept.length) break;
+    gone += kept.length - next.length;
+    kept = next;
     body = build();
   }
   return body;
