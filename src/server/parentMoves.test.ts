@@ -165,3 +165,43 @@ test("a parent moved to To do or to triage leaves a child under way running and 
   assert.equal(loadJobs(store)[waiting.key]?.pick?.to, "triage");
   assert.equal(loadJobs(store)[busy.key]?.pick, undefined);
 });
+
+async function edit(key: string, lane: "backlog" | "todo"): Promise<{ status: number; body: Record<string, unknown> }> {
+  return post("/api/item/edit", { ref: key, seen: (await pageOf(key)).item.stamp, lane }, undefined, agentsBase);
+}
+
+test("the State menu's lane edit to Backlog takes the idle child and leaves a running child where it is (J5, #390)", async () => {
+  const parent = await make("Paint the fence");
+  const running = await make("Sand the fence", parent.ref);
+  const idle = await make("Buy the paint", parent.ref);
+  assert.equal((await pick(parent.key, [{ kind: "lane", lane: "todo" }])).status, 200);
+  saveJobs(store, { ...loadJobs(store), [running.key]: { item: running.ref, workspace: "w", branch: "scopesoup/x", failures: 0, fixRounds: 0, startedAt: "2026-11-18T09:00:00Z", at: atStep("implement", { is: "running", session: "s9" }) } });
+  await refresh();
+
+  const moved = await edit(parent.key, "backlog");
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  const children = moved.body.children as { moved: string[]; stayed: { item: string; why: string }[] };
+  assert.deepEqual(children.moved, [idle.ref.id]);
+  assert.deepEqual(children.stayed, [{ item: running.ref.id, why: "under way" }]);
+  assert.equal((await pageOf(parent.key)).lane, "backlog");
+  assert.equal((await pageOf(idle.key)).lane, "backlog");
+  assert.notEqual((await pageOf(running.key)).lane, "backlog");
+  assert.ok(loadJobs(store)[running.key], "its job runs on");
+});
+
+test("the State menu's lane edit to To do takes the idle child and leaves a running child where it is (J5, #390)", async () => {
+  const parent = await make("Oil the deck");
+  const running = await make("Clean the deck", parent.ref);
+  const idle = await make("Buy the oil", parent.ref);
+  saveJobs(store, { ...loadJobs(store), [running.key]: { item: running.ref, workspace: "w", branch: "scopesoup/x", failures: 0, fixRounds: 0, startedAt: "2026-11-18T09:00:00Z", at: atStep("implement", { is: "running", session: "s9" }) } });
+  await refresh();
+  const runningLane = (await pageOf(running.key)).lane;
+
+  const moved = await edit(parent.key, "todo");
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.deepEqual((moved.body.children as { moved: string[] }).moved, [idle.ref.id]);
+  assert.equal((await pageOf(parent.key)).lane, "todo");
+  assert.equal((await pageOf(idle.key)).lane, "todo");
+  assert.equal((await pageOf(running.key)).lane, runningLane);
+  assert.ok(loadJobs(store)[running.key], "its job runs on");
+});
