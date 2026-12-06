@@ -101,24 +101,27 @@ describe("a GitHub Item's links and parent on its page (#368, #365)", () => {
     for (const id of ["1", "2", "3"]) store.put(work(id), "sync", at);
     for (const issue of fake.issues.values()) issue.parent_issue_url = null;
     fake.clear();
-    assert.equal((await postJson("/api/item/edit", { ref: "github:work:3", parent: "1" })).status, 200);
-    assert.equal((await postJson("/api/item/edit", { ref: "github:work:3", parent: "#2" })).status, 200);
+    // The parent is a link (decision 175): added, edited (a remove and an add in one request) and removed.
+    assert.equal((await postJson("/api/item/link", { ref: "github:work:3", add: { type: "parent", item: "1" } })).status, 200);
+    store.put(work("3", { parent: ref("1") }), "sync", at);
+    assert.equal((await postJson("/api/item/link", { ref: "github:work:3", remove: { type: "parent", item: "1" }, add: { type: "parent", item: "#2" } })).status, 200);
     store.put(work("3", { parent: ref("2") }), "sync", at);
-    assert.equal((await postJson("/api/item/edit", { ref: "github:work:3", parent: "" })).status, 200);
+    assert.equal((await postJson("/api/item/link", { ref: "github:work:2", remove: { type: "child", item: "3" } })).status, 200);
+    store.put(work("3"), "sync", at);
     assert.deepEqual(fake.sent.filter((each) => each.call.includes("sub_issue")), [
       { call: `POST ${R}/1/sub_issues`, body: { sub_issue_id: 9003 } },
       { call: `POST ${R}/2/sub_issues`, body: { sub_issue_id: 9003, replace_parent: true } },
       { call: `DELETE ${R}/2/sub_issue`, body: { sub_issue_id: 9003 } },
     ]);
     fake.refusesSubIssues = true;
-    const refused = await postJson("/api/item/edit", { ref: "github:work:3", parent: "1" });
+    const refused = await postJson("/api/item/link", { ref: "github:work:3", add: { type: "parent", item: "1" } });
     fake.refusesSubIssues = false;
     assert.equal(refused.status, 400);
     assert.match(refused.message, /Resource not accessible by personal access token/);
     // A loop is refused before anything is sent.
     store.put(work("1", { parent: ref("3") }), "sync", at);
     fake.clear();
-    assert.equal((await postJson("/api/item/edit", { ref: "github:work:3", parent: "1" })).status, 409);
+    assert.equal((await postJson("/api/item/link", { ref: "github:work:3", add: { type: "parent", item: "1" } })).status, 409);
     assert.deepEqual(fake.calls.filter((call) => !call.startsWith("GET")), []);
   });
 });

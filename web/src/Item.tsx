@@ -689,7 +689,7 @@ function useSend(): { busy: boolean; error: string | null; send: (write: () => P
 /** Where a part goes, as the board says it. */
 const GOES_LABEL: Record<PartGoes, string> = { original: "Stays in this item", child: "New sub-item", related: "New related item", unlinked: "New item, not linked", into: "Into an existing item" };
 /** What becomes of this item, as the board says it. */
-const FATE_LABEL: Record<OriginalFate, string> = { keeps: "Keeps one part", umbrella: "Becomes an umbrella", replaced: "Is closed, replaced by the parts" };
+const FATE_LABEL: Record<OriginalFate, string> = { keeps: "Keeps one part", umbrella: "Becomes the parent of the parts", replaced: "Is closed, replaced by the parts" };
 
 /** An existing Item a part goes into, as it stands. */
 type IntoTarget = { key: string; label: string; title: string; state: string; busy?: string };
@@ -1091,13 +1091,13 @@ function DraftPanel({ page, draft, reload }: { page: ItemPage; draft: NonNullabl
 }
 
 /** A link as it reads from this Item, in words (#368). */
-const SIDE_WORDS: Record<ItemPage["links"][number]["side"], string> = { blockedBy: "Blocked by", blocks: "Blocks", related: "Related", duplicateOf: "Duplicate of", duplicatedBy: "Duplicated by", conflictsWith: "Conflicts with" };
+const SIDE_WORDS: Record<ItemPage["links"][number]["side"], string> = { parent: "Parent", child: "Child", blockedBy: "Blocked by", blocks: "Blocks", related: "Related", duplicateOf: "Duplicate of", duplicatedBy: "Duplicated by", conflictsWith: "Conflicts with" };
 /** The link types a person adds, in words. */
-const TYPE_WORDS: Record<LinkKind, string> = { blockedBy: "Blocked by", blocks: "Blocks", related: "Related", duplicateOf: "Duplicate of", conflictsWith: "Conflicts with" };
+const TYPE_WORDS: Record<LinkKind, string> = { blockedBy: "Blocked by", blocks: "Blocks", related: "Related", duplicateOf: "Duplicate of", conflictsWith: "Conflicts with", parent: "Parent", child: "Child" };
 const TYPES = Object.keys(TYPE_WORDS) as LinkKind[];
 
-/** Another Item in a row of the relationships or the children card: its number and title as a link, where it stands. */
-function OtherRow({ item, words, children }: { item: ItemPage["children"][number]; words?: string; children?: ComponentChildren }) {
+/** Another Item in a row of the relationships card: its number and title as a link, where it stands. */
+function OtherRow({ item, words, children }: { item: ItemPage["links"][number]["item"]; words?: string; children?: ComponentChildren }) {
   return (
     <li class="row">
       <div class="row-head">
@@ -1131,6 +1131,7 @@ function LinkForm({ start, busy, words, onSave, onCancel }: { start: { type: Lin
  * Every link of the Item to other Items, from both sides (#368), with who made it, and the triage's proposals waiting for a person. A
  * person adds, changes and removes any type; a type the host has no link for is kept in Scope Soup's log on the host (or, without one,
  * in Scope Soup's record on this machine), and the row says so. A Duplicate of offers closing this Item as abandoned, with its own confirm.
+ * The parent is a link too, and the children its other side (decision 175): an Item waits while a child is open.
  */
 function Relationships({ page, reload }: { page: ItemPage; reload: () => void }) {
   const { busy, error, send } = useSend();
@@ -1161,7 +1162,10 @@ function Relationships({ page, reload }: { page: ItemPage; reload: () => void })
     <section class="panel">
       <div class="panel-head">
         <h3>Relationships</h3>
-        {can && !adding && <button type="button" onClick={() => setAdding(true)} disabled={busy}>Add a link</button>}
+        <span>
+          {can && !adding && <button type="button" onClick={() => setAdding(true)} disabled={busy}>Add a link</button>}
+          {can && page.canEdit && !finished && <>{" "}<button type="button" onClick={() => newChild(id)}>New child {itemNoun()}</button></>}
+        </span>
       </div>
       {adding && <LinkForm start={{ type: "blockedBy", item: "" }} busy={busy} words="Add" onSave={(link) => write(() => postLink(page.item.key, { add: link }))} onCancel={() => setAdding(false)} />}
       {page.links.length === 0 && page.proposals.length === 0 && !adding && <p class="empty">No links to other {itemNoun(true)}.</p>}
@@ -1199,20 +1203,6 @@ function Relationships({ page, reload }: { page: ItemPage; reload: () => void })
   );
 }
 
-/** The Items under this one (#365), each where it stands, and the way to make another. */
-function Children({ page }: { page: ItemPage }) {
-  const can = page.canLink !== undefined && page.canEdit === true;
-  if (page.children.length === 0 && !can) return null;
-  return (
-    <section class="panel">
-      <div class="panel-head">
-        <h3>Child {itemNoun(true)}</h3>
-        {can && <button type="button" onClick={() => newChild(page.item.ref.id)}>New child {itemNoun()}</button>}
-      </div>
-      {page.children.length === 0 ? <p class="empty">None.</p> : <ul class="rows">{page.children.map((child) => <OtherRow key={child.key} item={child} />)}</ul>}
-    </section>
-  );
-}
 
 const SIZES = ["small", "medium", "large"] as const;
 
@@ -1640,7 +1630,6 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
               verification: item.verification ?? "",
               labels: item.labels.join(", "),
               priority: item.priority ?? "",
-              parent: item.parent?.ref.id ?? "",
             }}
             submitWords="Save"
             onSubmit={(fields) =>
@@ -1667,11 +1656,6 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
         {item.verification && (
           <p class="verification">
             <b>Verification:</b> {item.verification}
-          </p>
-        )}
-        {item.parent && (
-          <p class="parent-of">
-            Child of {"key" in item.parent ? <a href={itemHref(item.parent.key)}><span class="ref num">{item.parent.label}</span> {item.parent.title}</a> : <span class="ref num">{item.parent.label}</span>}
           </p>
         )}
         {page.why && <Place page={page} />}
@@ -1705,7 +1689,6 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
       </section>
 
       <Relationships page={page} reload={reload} />
-      <Children page={page} />
       <Scope page={page} reload={reload} />
 
       {/* What waits for you, each with the orange border while it is open. */}

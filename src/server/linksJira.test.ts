@@ -42,7 +42,7 @@ const post = async (b: Board, body: unknown): Promise<{ status: number; message:
   return { status: response.status, message: answer.error?.message ?? answer.message ?? "" };
 };
 const page = async (b: Board, id: string): Promise<ItemPage> => (await (await fetch(`${b.base}/api/item?ref=jira:work:${id}`)).json()) as ItemPage;
-const links = async (b: Board, id: string): Promise<string[]> => (await page(b, id)).links.filter((link) => link.side !== "blockedBy" && link.side !== "blocks").map((link) => `${link.side} ${link.item.ref.id} ${link.kept}`).sort();
+const links = async (b: Board, id: string): Promise<string[]> => (await page(b, id)).links.filter((link) => !["blockedBy", "blocks", "parent", "child"].includes(link.side)).map((link) => `${link.side} ${link.item.ref.id} ${link.kept}`).sort();
 /** The issue's links of `type` as the fake Jira keeps them: the other issue, and `>` when this issue is the outward side. */
 const onJira = (b: Board, id: string, type: string): string[] =>
   (b.w.fake.issues.get(id)?.fields.issuelinks ?? []).filter((link) => link.type.name === type).map((link) => (link.outwardIssue ? `>${link.outwardIssue.key}` : `<${link.inwardIssue?.key}`)).sort();
@@ -55,6 +55,8 @@ for (const deployment of ["cloud", "datacenter"] as const) {
         assert.deepEqual((await page(b, "DEMO-3")).canLink?.keeps, ["blockedBy", "blocks", "related", "duplicateOf", "conflictsWith"]);
         // DEMO-1 and DEMO-2 are related already on Jira.
         assert.deepEqual(await links(b, "DEMO-1"), ["related DEMO-2 host"]);
+        // The parent field is a link too (decision 175).
+        assert.deepEqual((await page(b, "DEMO-5")).links.filter((link) => link.side === "parent").map((link) => link.item.ref.id), ["DEMO-1"]);
         const added = await post(b, { ref: "jira:work:DEMO-3", add: { type: "related", item: "DEMO-5" } });
         assert.equal(added.status, 200, added.message);
         assert.deepEqual(onJira(b, "DEMO-3", "Relates"), [">DEMO-5"]);

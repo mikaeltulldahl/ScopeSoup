@@ -154,11 +154,11 @@ test("the board's snapshot shows the meta branch's items with the right state, h
   assert.deepEqual(where("A-4"), ["todo", "anyone", "Answer the question: the item needs a decision"]);
   assert.deepEqual(where("A-5"), ["done", "nobody", "done"]);
   assert.deepEqual(where("A-6"), ["in-review", "agent", "it has a new revision since the last review; waiting for a reviewer session"]);
-  assert.deepEqual(where("A-7"), ["todo", "nobody", "1 open child"]);
+  assert.deepEqual(where("A-7"), ["blocked", "nobody", "waits for its 1 open child (A-2)"]);
   assert.equal(card(cards, "A-3").change?.label, "A-3");
   assert.equal(card(cards, "A-4").needsDecision, true);
   // Robin's board has a person's turn and robin's hold; a board with no person has every person's.
-  assert.deepEqual(buildBoard(snapshot, NOW, undefined, { person: "robin", machine: "laptop-a" }).yourTurn.map((entry) => entry.key), ["metaBranch:work:A-4", "metaBranch:work:A-2"]);
+  assert.deepEqual(buildBoard(snapshot, NOW, undefined, { person: "robin", machine: "laptop-a" }).yourTurn.map((entry) => entry.key), ["metaBranch:work:A-2", "metaBranch:work:A-4"]);
   assert.deepEqual(board.yourTurn.map((entry) => entry.key).sort(), ["metaBranch:work:A-2", "metaBranch:work:A-4"]);
 
   // A malformed item.md and a malformed log line do not break the read; both are counted.

@@ -614,7 +614,7 @@ export function questionBody(n: number, ask: { question: string; options: Decisi
 /** Where a part goes, as a question comment says it. */
 const GOES_WORDS: Record<PartGoes, string> = { original: "stays in this Item", child: "new sub-issue", related: "new related issue", unlinked: "new issue", into: "added to" };
 /** What becomes of the Item, as a question comment says it. */
-const FATE_WORDS: Record<OriginalFate, string> = { keeps: "keeps the part that stays in it", umbrella: "becomes an umbrella over its sub-issues", replaced: "is closed as replaced by the parts" };
+const FATE_WORDS: Record<OriginalFate, string> = { keeps: "keeps the part that stays in it", umbrella: "becomes the parent of its sub-issues", replaced: "is closed as replaced by the parts" };
 
 /** A question comment withdrawn by Scope Soup: one line saying so, then its marker with `withdrawn`, which keeps its number used. */
 export function withdrawnBody(data: Record<string, unknown>): string {

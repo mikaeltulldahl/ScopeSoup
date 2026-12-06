@@ -747,6 +747,18 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("K2", loop) ?? "", /A-1 is in a loop of parents/);
     assert.match(fires("K2", obs({ items: [item("A-1", NOTHING, { item: workItem("A-1", parent("A-1")) })] })) ?? "", /loop/);
   });
+  it("K6", "a parent's step starts while a child of it is open (decision 175)", () => {
+    const under = (id: string, over: Partial<WorkItem> = {}) => item(id, NOTHING, { item: workItem(id, { parent: { host: "metaBranch", kind: "work", id: "P-1" }, ...over }) });
+    const before = obs({ items: [item("P-1", NOTHING), under("C-1")] });
+    assert.match(fires("K6", before, obs({ items: [item("P-1", NOTHING), under("C-1")], started: [started("P-1", "implement")] })) ?? "", /implement session started on P-1 while its child C-1 is open/);
+    // Its children done: it starts like any Item; a child's own start is no parent's.
+    const done = obs({ items: [item("P-1", NOTHING), under("C-1", { state: "done" })] });
+    assert.equal(fires("K6", done, obs({ items: [item("P-1", NOTHING), under("C-1", { state: "done" })], started: [started("P-1", "implement")] })), null);
+    assert.equal(fires("K6", before, obs({ items: [item("P-1", NOTHING), under("C-1")], started: [started("C-1", "implement")] })), null);
+    // A person's Triage pick runs anyway (decision 104).
+    const pick = [{ step: 1, path: "/api/item/pick", body: { steps: [{ kind: "move", to: "triage" }] }, status: 200, response: {}, item: "P-1" }] as never;
+    assert.equal(fires("K6", before, obs({ items: [item("P-1", NOTHING), under("C-1")], started: [started("P-1", "triage")], requests: pick })), null);
+  });
   it("L1", "an Item stays held for a split while a person's size is medium (#369)", () => {
     const tooLarge = job("A-1", { at: { kind: "parked", step: "triage", parked: { as: "not-ready", reason: TOO_LARGE, at: AT, verdict: true } } as unknown as JobAt });
     // Rebuilt from the log: no verdict, held all the same.
@@ -828,6 +840,8 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     // Back to Backlog: an idle child in To do is left behind; one under way (a job) is never behind.
     const backlog = [{ kind: "lane", lane: "backlog" }];
     assert.match(fires("J5", obs({ requests: to(backlog), items: [parent("backlog"), child("C-1", "todo")] })) ?? "", /stayed in To do/);
+    // A child that waits in Blocked on a child of its own is in To do as well (decision 175).
+    assert.match(fires("J5", obs({ requests: to(backlog), items: [parent("backlog"), child("C-1", "blocked")] })) ?? "", /stayed in To do/);
     const running = child("C-2", "in-progress");
     assert.equal(fires("J5", obs({ requests: to(backlog), items: [parent("backlog"), running] })), null);
     assert.equal(fires("J5", obs({ requests: to(backlog), items: [parent("backlog"), { ...child("C-3", "todo"), job: job("C-3") }] })), null);

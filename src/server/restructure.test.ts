@@ -1,5 +1,5 @@
 // A proposed restructuring from triage, decided on the item page (`POST /api/proposal`): accepting makes each part where it goes
-// (a child, a related or an unlinked Item, or text added to an existing Item), then the item keeps a part, becomes an umbrella, or
+// (a child, a related or an unlinked Item, or text added to an existing Item), then the item keeps a part, becomes the parent of the parts, or
 // is closed as replaced. On a read-only host nothing is made and it is given as text. A failure halfway, or a second press, makes
 // no part twice. Names are synthetic.
 
@@ -153,7 +153,7 @@ describe("a proposed restructuring on a writable host", { concurrency: 4 }, () =
     }
   });
 
-  test("into children under an umbrella: on the item page with its parts; accepting makes them in order as children, with the decisions carried over", async () => {
+  test("into children under the Item as their parent: on the item page with its parts; accepting makes them in order as children, with the decisions carried over", async () => {
     const store = storeWith(proposalJob());
     const host = fakeHost();
     const board = await serve(store, { restructure: hostOf(host, store, { verificationInBody: true }) });
@@ -176,21 +176,19 @@ describe("a proposed restructuring on a writable host", { concurrency: 4 }, () =
         assert.match(made.body ?? "", new RegExp(`^${PARTS[index]!.description}\\n\\n## Decisions carried over from 7\\n\\n- Asked: Which format\\?\\n  Answered: Keep the old one readable\\.\\n\\n## Verification\\n\\n${PARTS[index]!.verification}\\n\\nPart ${index + 1} of restructuring abc12345 of fake:work:7\\.$`));
         assert.equal(made.verification, undefined, "GitHub keeps the verification in the text");
       }
-      assert.deepEqual(host.edits, [], "an umbrella is not changed");
-      // The item parked as an umbrella, with what was made; the answer is kept for the sessions.
-      const job = loadJobs(store)[KEY]!;
-      assert.equal(parkedOf(job)?.as, "not-ready");
-      assert.equal(restructuringOf(job), undefined);
-      assert.match(parkedOf(job)?.reason ?? "", /^Restructured into 101 \(a new sub-item of 7\), 102 .*\.$/);
-      assert.match(loadAnswers(store)[0]!.answer, /Accepted the proposed restructuring: 101 .* 7 is an umbrella/);
+      assert.deepEqual(host.edits, [], "the parent is not changed");
+      // Released, as one that keeps a part (decision 175): it waits on its children, and is triaged again once they are done.
+      assert.equal(loadJobs(store)[KEY], undefined);
+      assert.match(loadAnswers(store)[0]!.answer, /Accepted the proposed restructuring: 101 .* 7 is the parent of the new parts and waits until they are done\./);
       const done = store.eventsAfter(0, 1000).filter((event) => event.kind === "orchestrator.restructure_done");
       assert.deepEqual(done.map((event) => (event.data as { created: string[] }).created), [["fake:work:101", "fake:work:102", "fake:work:103"]]);
-      // Once the host reports the open children, the item is an umbrella and nobody's turn.
+      // Once the host reports the open children, it waits on them in Blocked, nobody's turn.
       store.put(parent({ openChildren: 3 }), "sync", AT);
-      const umbrella = await board.page();
-      assert.equal(umbrella.proposal, undefined);
-      assert.equal(umbrella.actor, "nobody");
-      assert.match(umbrella.reason, /^3 open children$/);
+      const waiting = await board.page();
+      assert.equal(waiting.proposal, undefined);
+      assert.equal(waiting.actor, "nobody");
+      assert.equal(waiting.lane, "blocked");
+      assert.match(waiting.reason, /^waits for its 3 open children/);
       // Pressed again: nothing is waiting, and nothing is made twice.
       assert.equal((await board.post({ ref: KEY, action: "accept" })).status, 404);
       assert.equal(host.made.length, 3);
@@ -314,7 +312,7 @@ describe("a proposed restructuring on a writable host", { concurrency: 4 }, () =
       assert.equal(again.status, 200, JSON.stringify(again.body));
       assert.deepEqual(again.body.created, ["fake:work:101", "fake:work:102", "fake:work:103"]);
       assert.deepEqual(host.made.map((each) => each.title), PARTS.map((each) => each.title), "each part made once, in order");
-      assert.equal(parkedOf(loadJobs(store)[KEY])?.as, "not-ready");
+      assert.equal(loadJobs(store)[KEY], undefined, "released: the parent waits on its children (decision 175)");
     } finally {
       await board.stop();
       store.close();
@@ -447,7 +445,7 @@ describe("a proposed restructuring on a writable host", { concurrency: 4 }, () =
       await refused({ parts: [{ title: " ", description: "", verification: "", goes: "child" }] }, /each with a title/);
       await refused({ parts: [{ title: "A", description: "", verification: "", goes: "sideways" }] }, /goes: "original"/);
       await refused({ original: "keeps", parts: [{ title: "A", description: "", verification: "", goes: "child" }] }, /exactly one part goes to it/);
-      await refused({ original: "umbrella", parts: [{ title: "A", description: "", verification: "", goes: "related" }] }, /An umbrella needs at least one child part/);
+      await refused({ original: "umbrella", parts: [{ title: "A", description: "", verification: "", goes: "related" }] }, /An Item that becomes the parent of the parts needs at least one child part/);
       const mine = [
         { title: "Stays here", description: "The smaller job.", verification: "It works.", goes: "original" },
         { title: "Only part", description: "All of it, smaller.", verification: "It works.", goes: "related" },
@@ -483,7 +481,7 @@ describe("a proposed restructuring on a writable host", { concurrency: 4 }, () =
       assert.equal(into.length, 1, "one write for both parts");
       const body = host.bodies.get("9")!;
       assert.match(body, /^Old files stay readable\.\n\nAlso the backups\.\n\n## Added from fake:work:7: Old files readable\n\n[^]*Part 2 of restructuring abc12345 of fake:work:7\.\n\n## Added from fake:work:7: Old files listed\n\n[^]*Part 3 of restructuring abc12345 of fake:work:7\.$/);
-      assert.deepEqual(parkedOf(loadJobs(store)[KEY])?.as, "not-ready");
+      assert.equal(loadJobs(store)[KEY], undefined, "the parent of the parts is released (decision 175)");
     } finally {
       await board.stop();
       store.close();
@@ -626,7 +624,7 @@ describe("a proposed restructuring on a writable host", { concurrency: 4 }, () =
       assert.equal(stopped.body.stopped, true);
       const text = stopped.body.text as string;
       assert.ok(!text.includes("Read the old format"), "the part made is not in the rest");
-      assert.match(text, /### 2\. Write the new format[^]*### 3\. Switch over[^]*Then: 7 becomes an umbrella over its sub-items\.$/);
+      assert.match(text, /### 2\. Write the new format[^]*### 3\. Switch over[^]*Then: 7 becomes the parent of the parts\.$/);
       const job = loadJobs(store)[KEY]!;
       assert.equal(parkedOf(job)?.as, "not-ready");
       assert.equal(restructuringOf(job), undefined);
@@ -649,7 +647,7 @@ describe("a proposed restructuring on a writable host", { concurrency: 4 }, () =
       assert.equal(rejected.body.released, true);
       assert.equal(host.made.length, 0);
       assert.equal(loadJobs(store)[KEY], undefined);
-      assert.match(loadAnswers(store)[0]!.answer, /Rejected the proposed restructuring of the item \(3 new child Items; the Item becomes an umbrella;.*Do not propose it again/);
+      assert.match(loadAnswers(store)[0]!.answer, /Rejected the proposed restructuring of the item \(3 new child Items; the Item becomes their parent;.*Do not propose it again/);
     } finally {
       await board.stop();
       store.close();
@@ -673,7 +671,7 @@ test("on a read-only host, accepting makes nothing and gives the restructuring a
     }
     assert.match(text, /### 1\. Read the old format \(a new sub-item of 7\)/);
     assert.match(text, /## Decisions carried over from 7/);
-    assert.match(text, /Then: 7 becomes an umbrella over its sub-items\.$/);
+    assert.match(text, /Then: 7 becomes the parent of the parts\.$/);
     const job = loadJobs(store)[KEY]!;
     assert.equal(parkedOf(job)?.as, "not-ready");
     assert.match(parkedOf(job)?.reason ?? "", /carry it out by hand/);

@@ -208,8 +208,8 @@ export interface ItemFields {
   body: string;
   verification: string;
   labels: string;
-  /** The parent Item's id (#365); empty for none. */
-  parent: string;
+  /** The parent Item's id (#365); empty for none. Only a new Item's: an Item's parent is changed with its links (decision 175). */
+  parent?: string;
   /** blocker, critical, major or minor; empty for none. */
   priority: string;
 }
@@ -231,8 +231,8 @@ export const postItemDraft = (ref: string, action: "approve" | "deny") => postJs
 export const postItem = (fields: ItemFields, todo = false) => postJson("/api/items", { ...fields, ...(todo ? { todo: true } : {}) });
 /** Changes an item's fields. */
 export const postEdit = (ref: string, fields: Partial<ItemFields> & { state?: string; duplicateOf?: string }) => postJson("/api/item/edit", { ref, ...fields });
-/** A link type as the server takes it (#368). */
-export type LinkKind = "blockedBy" | "blocks" | "related" | "duplicateOf" | "conflictsWith";
+/** A link type as the server takes it (#368); `parent` and `child` set or take away a parent (decision 175). */
+export type LinkKind = "blockedBy" | "blocks" | "related" | "duplicateOf" | "conflictsWith" | "parent" | "child";
 /** Adds, removes or changes (both: the remove first) a link of an Item to another, named by its id (#368). */
 export const postLink = (ref: string, change: { add?: { type: LinkKind; item: string }; remove?: { type: LinkKind; item: string } }) => postJson("/api/item/link", { ref, ...change });
 

@@ -1,4 +1,4 @@
-// The board's drag on the demo's own To do (#372): the board as the server draws it (the divider, umbrellas, held Items), every
+// The board's drag on the demo's own To do (#372): the board as the server draws it (the divider, held Items), every
 // card dragged with the drag model over the whole lane, and every slot it offered dropped through the server. The slot drawn,
 // the place sent and the order the server then shows must be the same.
 
@@ -95,9 +95,10 @@ test("the demo's To do: every slot the drag offers each card is where the server
   try {
     const start = await todo();
     const keys = start.map((card) => card.key);
-    // The owner's board: a divider with cards below it, an umbrella above it, every card with a band, rising down the lane.
+    // The owner's board: a divider with cards below it, every card with a band, rising down the lane. The parent #55 waits on its open
+    // children in Blocked (decision 175), not in To do.
     assert.ok(start.some((card) => card.band! >= 32) && start.some((card) => card.band! < 32), keys.join(" "));
-    assert.ok(start.some((card) => card.label === "#55"));
+    assert.ok(!start.some((card) => card.label === "#55"));
     const bands = start.map((card) => card.band!);
     assert.deepEqual(bands, [...bands].sort((a, b) => a - b), "bands rise down the lane as it is drawn");
     let drops = 0;

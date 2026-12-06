@@ -42,10 +42,12 @@ export function ItemForm({ start, submitWords, onSubmit, onCancel, onDirty, also
         Labels, separated by commas
         <input type="text" value={fields.labels} onInput={set("labels")} disabled={busy} />
       </label>
-      <label>
-        Parent: the id of the item this one is under; empty for none
-        <input type="text" value={fields.parent} onInput={set("parent")} disabled={busy} />
-      </label>
+      {start.parent !== undefined && (
+        <label>
+          Parent: the id of the item this one is under; empty for none
+          <input type="text" value={fields.parent} onInput={set("parent")} disabled={busy} />
+        </label>
+      )}
       <label>
         Priority
         <select value={fields.priority} onChange={set("priority")} disabled={busy}>

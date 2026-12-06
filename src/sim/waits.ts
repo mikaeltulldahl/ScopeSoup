@@ -28,7 +28,7 @@ export interface WaitInput {
   settling?: boolean;
   /** That session's role, which may differ from the job's step: a person's pick over it changed the step (#268). */
   settlingRole?: Role;
-  /** Open items by ref key, for blockers. */
+  /** Open items by ref key, for blockers and children. */
   open: ReadonlyMap<string, WorkItem>;
   switches: Record<Role, string>;
   level: number;
@@ -109,7 +109,10 @@ export function waitsFor(input: WaitInput): W {
   // In Backlog with no work under way, nothing starts until a person moves it to To do, whatever else holds it back (decision 121): the
   // board shows it in Backlog, blocked or not (a person's Triage pick there that found a blocker, say).
   if (!job && item.backlog) return { kind: "not-started" };
-  const blockers = item.blockedBy.map((ref) => `${ref.host}:${ref.kind}:${ref.id}`).filter((key) => input.open.has(key));
+  const self = `${item.ref.host}:${item.ref.kind}:${item.ref.id}`;
+  // A parent waits on its open children as on its blockers (decision 175).
+  const children = [...input.open.entries()].filter(([, other]) => other.parent && `${other.parent.host}:${other.parent.kind}:${other.parent.id}` === self).map(([key]) => key);
+  const blockers = [...item.blockedBy.map((ref) => `${ref.host}:${ref.kind}:${ref.id}`).filter((key) => input.open.has(key)), ...children];
   // A person's Triage pick runs on a blocked Item too (decision 104): they asked for a look at it as it is, blockers and all (#243, A4).
   const pickedTriage = role === "triage" && pickedFor(job, "triage") !== undefined;
   if (blockers.length > 0 && !pickedTriage) return { kind: "blocker", on: [...new Set(blockers)] };

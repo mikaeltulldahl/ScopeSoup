@@ -230,6 +230,21 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       return "closed";
     },
 
+    async closeDone(item, reason) {
+      if (!mine(item)) return "by-hand";
+      // The meta branch has no issue to close: Scope Soup marks the Item done itself, with an `edited` line that says why.
+      if (!write?.closeWork && write?.appendLog && write.editWork) {
+        await write.editWork(item, { state: "done" });
+        await write.appendLog(item, { kind: "edited", by: SCOPESOUP, fields: { changed: ["state"], state: "done", via: "an approving review with nothing to change" } });
+        await readAfterWrite(item);
+        return "closed";
+      }
+      if (!write?.closeWork) return "by-hand";
+      await write.closeWork(item, inertText(reason) + SIGNATURE);
+      await readAfterWrite(item);
+      return "closed";
+    },
+
     // Where Scope Soup keeps the item's log (meta branch) its blockers are a line there (`keepsLog`). On GitHub (decision 49) the blockers are the issue's
     // dependencies, only added (a triage never removes one); the re-read goes into the store at once, so the tick that wrote
     // it sees the Item blocked.

@@ -10,7 +10,7 @@ import type { Change, DraftRole, LabelChange, RecordedAnswer, Ref, RepoLabel, Se
 import { changeText, isEmptyChange, keepProposal } from "../model/labels.ts";
 import { optionText, refKey, restructuringWords } from "../model/types.ts";
 import { closeAnswer, duplicatePair, reusableAnswer } from "../core/answerReuse.ts";
-import { hasLink } from "../core/links.ts";
+import { childMap, hasLink } from "../core/links.ts";
 import { readLinks } from "../store/links.ts";
 import { answersText, knownAnswers } from "../store/answers.ts";
 import { CHECKED_OUT, COMMIT_REFUSED, MERGE_CONFLICTS, pushStuck } from "../core/turns.ts";
@@ -1565,8 +1565,17 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
         return;
       }
     }
-    // Done with nothing committed. On the first build the implementor found nothing to change in the code: no retry would find
-    // more, so it goes to a person to close it (or to answer, which runs the step again). In a fix round the step failed.
+    // Done with nothing committed, on the first build or in a round a review of that sent back (decision 175): the review checks that
+    // nothing is left, and its approval closes the Item as done without a person. Where no review runs, it goes to a person to close
+    // it (or to answer, which runs the step again). In any other fix round the step failed.
+    if (empty && (job.fixRounds === 0 || job.nothingLeft) && ctx.config.level >= 3) {
+      delete job.resumeWith;
+      job.nothingLeft = { summary: clipText(answer.summary.trim() || "nothing", 600) };
+      if (overturnsBack(ctx, job)) return;
+      dropMark(job, "merge");
+      return next(ctx, job, "review", `Nothing committed: the implementer reported the work done and found nothing to change. Next: review checks that nothing is left.`);
+    }
+    if (!empty) delete job.nothingLeft;
     if (empty && job.fixRounds === 0) {
       return parkByStep(
         ctx, job, "escalated",
@@ -1593,14 +1602,21 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     const answer = asReview(record.output);
     if (!answer) return failed(ctx, job, "The reviewer's answer does not have the expected shape, or has tool-call markup inside a string.");
     job.review = answer;
+    // A review of nothing committed (decision 175) while the branch still has nothing: there is no revision to write or approve.
+    const nothing = job.nothingLeft !== undefined && (await emptyBranch(ctx, job)) !== null;
+    if (!nothing) delete job.nothingLeft;
     // The head the reviewer saw: one a fresh session's catch-up moved (work another machine pushed, merged in before the review, #282)
     // is a revision of its own, and the one reviewed.
-    await writeRevision(ctx, job);
+    if (!nothing) await writeRevision(ctx, job);
     if (job.head !== undefined) job.reviewedHead = job.head;
     else delete job.reviewedHead;
     await writeReview(ctx, job, answer);
     await keepDrafts(ctx, job, "reviewer", answer.drafts);
     const must = answer.findings.filter((finding) => finding.severity === "must");
+    if (nothing && answer.verdict === "approve" && must.length === 0) {
+      if (overturnsBack(ctx, job)) return;
+      return closeNothingLeft(ctx, job, item);
+    }
     if (answer.verdict === "approve" && must.length === 0) {
       // An approval starts the review rounds' progress afresh; the merge's stays.
       if (job.progress?.mergeQueue) job.progress = { mergeQueue: job.progress.mergeQueue };
@@ -1644,6 +1660,35 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
       `The review asks for changes (${plural(answer.findings.length, "finding")}). Next: the implementor fixes them, round ${job.fixRounds} of ${max}.`,
     );
   }
+}
+
+/**
+ * The implementor committed nothing and the review agrees nothing is left (decision 175): the Item is closed as done without a person,
+ * with what the implementor said; a reopen undoes it. Scope Soup's claim goes first, as after a merge. Where writes are off, it parks
+ * for a person to close it.
+ */
+async function closeNothingLeft(ctx: Context, job: Job, item: WorkItem | null): Promise<void> {
+  const { actions } = ctx.deps;
+  const key = refKey(job.item);
+  const said = job.nothingLeft?.summary ?? "nothing";
+  const reason = `Nothing to change: the implementer found nothing left to do, and the review agrees. It said: ${said} Closing this Item as done; reopen it if something is left.`;
+  let result: "closed" | "by-hand" = "by-hand";
+  if (actions.closeDone) {
+    if (actions.claims) await ctx.act("release the claim", key, () => actions.release(job.item, "closed as done: nothing to change"));
+    let failed = false;
+    await ctx.act("close the item as done", key, async () => {
+      try {
+        result = await actions.closeDone!(job.item, reason);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    });
+    if (failed) return park(ctx, job, "escalated", `${reason} Closing it on ${job.item.host} failed: close it by hand, or answer here to have the implementer try again.`, "escalation");
+  }
+  if (result === "by-hand") return park(ctx, job, "escalated", `${reason} Writes to ${job.item.host} are off: close it there by hand, or answer here to have the implementer try again.`, "escalation");
+  delete job.resumeWith;
+  ctx.commit("orchestrator.item_closed", `${job.item.id} was closed as done: its implementer committed nothing, and the review agrees nothing is left.`, key, { nothingLeft: true, ...(item ? { title: item.title } : {}) });
 }
 
 /**
@@ -1774,17 +1819,18 @@ const finishedItem = (ctx: Context, work: WorkItem): boolean =>
   !isOpenItem(work) || (work.merged !== undefined && work.merged.reopened === undefined) || ctx.jobs[refKey(work.ref)]?.at.kind === "merged";
 
 /**
- * True when `from` already waits on `target`, directly or through other open Items' `blockedBy` (Scope Soup's own blockers too). A
- * blocker of `target` on `from` would then close a cycle.
+ * True when `from` already waits on `target`, directly or through other open Items' `blockedBy` (Scope Soup's own blockers too) and
+ * open children (a parent waits on them, decision 175). A blocker of `target` on `from` would then close a cycle.
  */
 function waitsOn(ctx: Context, from: WorkItem, target: Ref): boolean {
   const { store } = ctx.deps;
+  const children = childMap(store.list<WorkItem>("work"));
   const goal = refKey(target);
   const seen = new Set<string>([refKey(from.ref)]);
   const queue: WorkItem[] = [from];
   while (queue.length > 0) {
     const work = queue.shift()!;
-    for (const ref of work.blockedBy) {
+    for (const ref of [...work.blockedBy, ...(children.get(refKey(work.ref)) ?? []).filter((child) => !finishedItem(ctx, child)).map((child) => child.ref)]) {
       const key = refKey(ref);
       if (key === goal) return true;
       if (seen.has(key)) continue;

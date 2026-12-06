@@ -260,6 +260,11 @@ export interface Actions {
    * "by-hand": the host keeps the item but writes are off; "not-needed": the host's own log already says it merged.
    */
   closeMerged?(item: Ref, merged: { sha: string; target: string; batch?: number }): Promise<"closed" | "by-hand" | "not-needed">;
+  /**
+   * Closes the item as done with nothing merged (decision 175): its implementor committed nothing and the review agreed nothing is left.
+   * `reason` says so in the close (a comment on the host, or the meta branch log's `edited` line). "by-hand": writes are off.
+   */
+  closeDone?(item: Ref, reason: string): Promise<"closed" | "by-hand">;
   /** True where nothing closes an item when its change merges but Scope Soup itself (meta branch, writes on): a merge by a person is looked for too. */
   closesItself?: true;
   /**

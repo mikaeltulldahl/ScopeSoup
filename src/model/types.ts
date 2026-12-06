@@ -632,7 +632,7 @@ export interface Restructuring {
 
 /**
  * What becomes of the Item: `keeps` the part that goes "original" (its text narrowed to that part, and triaged again), becomes an
- * `umbrella` over its child parts, or is `replaced` (closed, naming the Items that took its parts; a duplicate is replaced with
+ * `umbrella`, the parent of its child parts (decision 175: it waits on them, then is worked on like any Item), or is `replaced` (closed, naming the Items that took its parts; a duplicate is replaced with
  * only a part "into" an existing Item).
  */
 export type OriginalFate = "keeps" | "umbrella" | "replaced";
@@ -666,7 +666,7 @@ export interface ProposedPart {
 
 /**
  * Why these parts and this fate do not make a restructuring, or undefined when they do. The Item keeps a part exactly when its fate is
- * `keeps`, and then something else goes too; an umbrella has a child; a part into an existing Item names it.
+ * `keeps`, and then something else goes too; `umbrella` has a child; a part into an existing Item names it.
  */
 export function restructuringProblem(original: OriginalFate, parts: readonly ProposedPart[]): string | undefined {
   if (parts.length === 0) return "A restructuring needs at least one part.";
@@ -674,18 +674,18 @@ export function restructuringProblem(original: OriginalFate, parts: readonly Pro
   if (original === "keeps" && kept !== 1) return "When the Item keeps a part, exactly one part goes to it.";
   if (original === "keeps" && parts.length < 2) return "When the Item keeps a part, at least one other part goes elsewhere.";
   if (original !== "keeps" && kept > 0) return "A part goes to the Item only when the Item keeps a part.";
-  if (original === "umbrella" && !parts.some((part) => part.goes === "child")) return "An umbrella needs at least one child part.";
+  if (original === "umbrella" && !parts.some((part) => part.goes === "child")) return "An Item that becomes the parent of the parts needs at least one child part.";
   const unnamed = parts.findIndex((part) => part.goes === "into" && !part.into);
   if (unnamed >= 0) return `Part ${unnamed + 1} goes into an existing Item but names none.`;
   return undefined;
 }
 
-/** The restructuring in a few words: "2 new child Items, 1 into #12; the Item becomes an umbrella". */
+/** The restructuring in a few words: "2 new child Items, 1 into #12; the Item becomes their parent". */
 export function restructuringWords(original: OriginalFate, parts: readonly ProposedPart[]): string {
   const count = (goes: PartGoes): number => parts.filter((part) => part.goes === goes).length;
   const made = (["child", "related", "unlinked"] as const).flatMap((goes) => (count(goes) > 0 ? [`${count(goes)} new ${goes} Item${count(goes) === 1 ? "" : "s"}`] : []));
   const into = parts.filter((part) => part.goes === "into").map((part) => `1 into ${/^\d+$/.test(part.into ?? "") ? "#" : ""}${part.into}`);
-  const fate = original === "keeps" ? "the Item keeps one part" : original === "umbrella" ? "the Item becomes an umbrella" : "the Item is closed as replaced";
+  const fate = original === "keeps" ? "the Item keeps one part" : original === "umbrella" ? "the Item becomes their parent" : "the Item is closed as replaced";
   return `${[...made, ...into].join(", ") || "no other part"}; ${fate}`;
 }
 

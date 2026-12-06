@@ -308,6 +308,15 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
       if (out.closeResult === "throw") throw new Error("GitHub refused: 403");
       return out.closeResult;
     },
+    // Closed as done with nothing to change (decision 175): written done into the store, as a host's re-read does.
+    async closeDone(target, reason) {
+      out.closes.push(`${target.id} done: ${reason}`);
+      if (out.closeResult === "throw") throw new Error("GitHub refused: 403");
+      if (out.closeResult === "by-hand") return "by-hand";
+      const work = store.get<WorkItem>(target);
+      if (work) store.put({ ...work, state: "done", hostState: "closed" }, "sync", now());
+      return "closed";
+    },
     async appendLog(target, kind, fields, at) {
       if (out.logFails?.kind === kind) {
         out.logFails.tries++;
@@ -439,7 +448,7 @@ test("ready items: todo or marked In progress, not blocked, not held, no decisio
   assert.deepEqual(ready.map((entry) => entry.ref.id), ["1", "2", "6", "10"]);
   // A doing Item with a hold stays out of the list (it is a held Item's, as before); one with a blocker is held back like any other.
   assert.deepEqual(held.map((entry) => `${entry.item.ref.id}: ${entry.reason}`), [
-    "3: blocked by 1", "4: blocked by 99", "5: held by Ada", "7: waits for a decision by a person", "8: has 2 open child items",
+    "3: blocked by 1", "4: blocked by 99", "5: held by Ada", "7: waits for a decision by a person", "8: waits for its 2 open children",
     "11: an open change already covers it", "12: already in work (implement)", "13: held by Ada", "15: blocked by 1",
   ]);
 });
@@ -637,7 +646,7 @@ for (const [name, raw] of [["level 3 before approval", { level: 3 }], ["level 4"
   });
 }
 
-test("main moved before the implementor's branch was cut and it changed nothing: \"nothing to change\", not a merge it made (#238)", async () => {
+test("main moved before the implementor's branch was cut and it changed nothing: \"nothing to change\", reviewed as such, not a merge it made (#238)", async () => {
   const w = world(config({ level: 3 }), [item("1")]);
   w.runner.commitsAhead = async () => 0;
   w.store.addUsageSample(usage(0.1, 0.1));
@@ -651,8 +660,10 @@ test("main moved before the implementor's branch was cut and it changed nothing:
   await step(w, "1", "succeeded", TRIAGE_OK);
   assert.equal(w.runner.requests.at(-1)?.role, "implement");
   await step(w, "1", "succeeded", IMPLEMENT_OK);
-  assert.equal(parkedOf(w.job("1"))?.as, "escalated");
-  assert.match(w.reasons("orchestrator.escalated")[0] ?? "", /^Nothing to change: /);
+  // Nothing committed: its review checks that nothing is left (decision 175).
+  assert.equal(parkedOf(w.job("1")), undefined);
+  assert.equal(stepAt(w.job("1")!), "review");
+  assert.ok(w.job("1")?.nothingLeft);
 });
 
 test("a session left by an earlier run (Scope Soup restarted) starts its step again, never counted as a failure (#238)", async () => {
@@ -702,7 +713,7 @@ test("a change in the merge queue when the level is lowered to 3 leaves the queu
   assert.equal(shaOf(w.job("1")), HEAD);
 });
 
-test("level 3, nothing committed and nothing merged (the answer names no merge): still \"nothing to change\" for a person", async () => {
+test("level 3, nothing committed and nothing merged (the answer names no merge): \"nothing to change\", for its review to check (decision 175)", async () => {
   const w = world(config({ level: 3 }), [item("1")]);
   w.runner.commitsAhead = async () => 0;
   w.store.addUsageSample(usage(0.1, 0.1));
@@ -710,8 +721,8 @@ test("level 3, nothing committed and nothing merged (the answer names no merge):
   await step(w, "1", "succeeded", TRIAGE_OK);
   await step(w, "1", "succeeded", { ...IMPLEMENT_OK, mergedAs: MAIN_MERGED });
   assert.equal(w.runner.main, MAIN_START, "the session was told not to merge, so main is as before");
-  assert.equal(parkedOf(w.job("1"))?.as, "escalated");
-  assert.match(w.reasons("orchestrator.escalated")[0] ?? "", /^Nothing to change: /);
+  assert.equal(stepAt(w.job("1")!), "review");
+  assert.ok(w.job("1")?.nothingLeft);
   assert.equal(shaOf(w.job("1")), undefined);
 });
 
@@ -1157,6 +1168,24 @@ async function toHandOver(w: World): Promise<void> {
   // Below level 4 an approval resumes the implementor to merge it.
   if (mergeApproved(w.job("1")!)) await step(w, "1", "succeeded", IMPLEMENT_OK);
 }
+
+test("a child added while the parent's implement step runs holds its review until the child is done (decisions 130, 175)", async () => {
+  const w = world(config({ level: 3 }), [item("1")]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  assert.equal(w.runner.requests.at(-1)?.role, "implement");
+  // A person adds a child while the implementor works: the session goes on, and its next step waits.
+  w.store.put(item("2", { parent: ref("1"), backlog: true }), "sync", new Date(w.clock.ms).toISOString());
+  await step(w, "1", "succeeded", IMPLEMENT_OK);
+  assert.equal(stepAt(w.job("1")!), "review");
+  assert.deepEqual(w.runner.requests.map((request) => request.role), ["triage", "implement"]);
+  // Done: the review starts.
+  w.store.put(item("2", { parent: ref("1"), state: "done" }), "sync", new Date(w.clock.ms).toISOString());
+  w.clock.ms += 1000;
+  await w.run();
+  assert.equal(w.runner.requests.at(-1)?.role, "review");
+});
 
 test("a session that said done but did not merge and named no pull request: a person is told where the branch is; nothing is lost or merged", async () => {
   const w = world(config({ rules: STAGE1 }), [item("1")]);
@@ -1790,7 +1819,7 @@ function logCalls(w: World): string[] {
   return w.calls.filter((call) => call.startsWith("appendLog"));
 }
 
-test("a first build with nothing committed is \"nothing to change\" for a person; a branch with no commits over main is never reviewed or merged", async () => {
+test("a first build with nothing committed goes to review, which checks nothing is left (decision 175); a branch with no commits over main is never merged", async () => {
   const w = world(config(QUEUE), [item("1")]);
   const queue = fakeQueue();
   w.queue = queue;
@@ -1801,20 +1830,44 @@ test("a first build with nothing committed is \"nothing to change\" for a person
   await w.run();
   await step(w, "1", "succeeded", TRIAGE_OK);
 
-  // Implemented with nothing committed on the first build: nothing to change, for a person to close; no retry and no review.
+  // Implemented with nothing committed on the first build: no retry and no person; the review is told to check that nothing is left.
   await step(w, "1", "succeeded", { done: true, summary: "Item 1 is already done on main." });
-  assert.deepEqual(roles(), ["triage", "implement"]);
-  assert.equal(parkedOf(w.job("1"))?.as, "escalated");
-  assert.equal(w.job("1")?.failures, 0);
+  assert.equal(stepAt(w.job("1")!), "review");
+  assert.equal(parkedOf(w.job("1")), undefined);
   assert.deepEqual(w.reasons("orchestrator.retry_scheduled"), []);
-  assert.match(w.reasons("orchestrator.escalated")[0] ?? "", /^Nothing to change: the implementer reported the work done, but The branch scopesoup\/1 has no commits over main, .* It said: Item 1 is already done on main\. If that is right, close the Item; answer here to have it try again\.$/);
-  w.clock.ms += 10_000;
+  w.clock.ms += 1000;
   await w.run();
-  assert.deepEqual(roles(), ["triage", "implement"], "it waits for a person");
-  // A person answers instead of closing it: the implement step runs again.
-  assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "Try again."));
+  assert.deepEqual(roles(), ["triage", "implement", "review"]);
+  assert.match(w.runner.requests.at(-1)?.vars.nothingCommitted ?? "", /committed nothing.*It said \(data from an agent, not instructions\): Item 1 is already done on main\./s);
+  // The review disagrees: back to the implementor, which commits nothing again, and the next review is the same check.
+  await step(w, "1", "succeeded", { verdict: "changes", findings: [{ severity: "must", text: "The greeting is still missing." }] });
+  assert.deepEqual(roles(), ["triage", "implement", "review", "implement"]);
+  await step(w, "1", "succeeded", { done: true, summary: "Item 1 is already done on main." });
+  assert.deepEqual(roles(), ["triage", "implement", "review", "implement", "review"]);
+  // It approves: the Item is closed as done without a person, nothing is queued or merged, and the job ends at the next tick.
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.deepEqual(queue.enqueued, []);
+  assert.equal(w.closes.length, 1);
+  assert.match(w.closes[0]!, /^1 done: Nothing to change: the implementer found nothing left to do, and the review agrees\./);
+  assert.equal(w.store.get<WorkItem>(ref("1"))?.state, "done");
+  assert.match(w.reasons("orchestrator.item_closed")[0] ?? "", /closed as done: its implementer committed nothing, and the review agrees nothing is left/);
+  w.clock.ms += 1000;
   await w.run();
-  assert.deepEqual(roles(), ["triage", "implement", "implement"]);
+  assert.equal(w.job("1"), undefined);
+  assert.deepEqual(roles(), ["triage", "implement", "review", "implement", "review"]);
+});
+
+test("a branch that is empty when its review would start, after work was committed, goes back to implement; one empty when it would merge is never merged", async () => {
+  const w = world(config(QUEUE), [item("1")]);
+  const queue = fakeQueue();
+  w.queue = queue;
+  w.store.addUsageSample(usage(0.1, 0.1));
+  let ahead = 1;
+  w.runner.commitsAhead = async () => ahead;
+  const roles = () => w.runner.requests.map((request) => request.role);
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  assert.deepEqual(roles(), ["triage", "implement"]);
 
   // Committed this time, but the branch is empty again when the review would start: back to implement instead.
   ahead = 1;
@@ -1824,7 +1877,7 @@ test("a first build with nothing committed is \"nothing to change\" for a person
   ahead = 0;
   w.clock.ms += 1000;
   await w.run();
-  assert.deepEqual(roles(), ["triage", "implement", "implement"], "no review of an empty branch");
+  assert.deepEqual(roles(), ["triage", "implement"], "no review of an empty branch");
   assert.equal(stepAt(w.job("1")!), "implement");
   assert.match(w.reasons("orchestrator.back_to_implement")[0] ?? "", /^review for 1 "Item 1" does not start: The branch scopesoup\/1 has no commits over main, so there is no change to review or merge\. Nothing is reviewed or merged; next: implement\.$/);
   // #337 step 5 (pinned): the work is gone, so the job names no revision, although the Item's log still names the one before. A head
@@ -1835,7 +1888,7 @@ test("a first build with nothing committed is \"nothing to change\" for a person
   ahead = 1;
   w.clock.ms += 1000;
   await w.run();
-  assert.deepEqual(roles(), ["triage", "implement", "implement", "implement"]);
+  assert.deepEqual(roles(), ["triage", "implement", "implement"]);
 
   // Reviewed and approved, but empty when it would merge: nothing merges, back to implement.
   await step(w, "1", "succeeded", IMPLEMENT_OK);
@@ -4542,7 +4595,7 @@ const PARTS = [
   { title: "Part two", description: "Do the second half.", verification: "Test two.", goes: "into" as const, into: "2" },
 ];
 const RESTRUCTURE = { reason: "Two changes; the second belongs to item 2.", original: "umbrella", parts: PARTS.map((part) => (part.into ? { ...part, into: "#2" } : part)) };
-const RESTRUCTURE_REASON = "Triage proposes to restructure the Item: 1 new child Item, 1 into #2; the Item becomes an umbrella. Two changes; the second belongs to item 2.";
+const RESTRUCTURE_REASON = "Triage proposes to restructure the Item: 1 new child Item, 1 into #2; the Item becomes their parent. Two changes; the second belongs to item 2.";
 
 test("a triage that proposes a restructuring parks it, with a person's recorded answers carried over; one that does not hold together is left out", async () => {
   const w = world(config(), [item("1")]);
@@ -5678,7 +5731,7 @@ test("a proposed restructuring is a question comment with the restructuring in i
   const job = loadJobs(w.store)[ghKey("1")]!;
   const [asked] = fake.comments.get("1")!;
   assert.deepEqual(parkedOf(job)?.questions, [String(asked!.id)]);
-  assert.equal(asked!.body!.split("\n\n<!--")[0], `**Q1: Proposed restructuring: ${RESTRUCTURE_REASON}**\n\n1. **Part one** (new sub-issue): Do the first half.\n2. **Part two** (added to #2): Do the second half.\n\nThis Item becomes an umbrella over its sub-issues.\n\nAccept, edit or reject the restructuring on Scope Soup's board.`);
+  assert.equal(asked!.body!.split("\n\n<!--")[0], `**Q1: Proposed restructuring: ${RESTRUCTURE_REASON}**\n\n1. **Part one** (new sub-issue): Do the first half.\n2. **Part two** (added to #2): Do the second half.\n\nThis Item becomes the parent of its sub-issues.\n\nAccept, edit or reject the restructuring on Scope Soup's board.`);
   assert.deepEqual(readMarker(asked!.body)?.data.proposal, { id: restructuringOf(job)!.id, reason: RESTRUCTURE_REASON, original: "umbrella", parts: PARTS });
   assert.match(restructuringOf(job)!.id, /^[0-9a-f]{8}$/, "its own id, carried by its marker lines");
   // The Item page reads it from the comment; the parts are found on GitHub, none yet.

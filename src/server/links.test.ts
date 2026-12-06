@@ -102,29 +102,41 @@ test("links that would make a ring, link an Item to itself or name an unknown It
   assert.doesNotMatch(header(b), /blockedBy/);
 });
 
-test("the parent: set when made, changed, removed on the Item page; a loop is refused; the parent's page lists its children", async () => {
+test("the parent is a link (decision 175): set when made, added, changed and removed as a link from either side; a second parent, a loop and a ring are refused", async () => {
   const top = await make("First-run screens");
   const other = await make("Settings screens");
   const child = await make("Welcome tour", { parent: idOf(top) });
   const grandchild = await make("Tour illustration", { parent: idOf(child) });
   assert.equal((await post("/api/items", { title: "Orphan", parent: "A-999" })).status, 404);
   assert.match(header(child), new RegExp(`^parent: ${idOf(top)}$`, "m"));
-  const topPage = await page(top);
-  assert.deepEqual(topPage.children.map((each) => [each.ref.id, each.title, each.state]), [[idOf(child), "Welcome tour", "todo"]]);
-  assert.equal((await page(grandchild)).item.parent?.ref.id, idOf(child));
+  const sides = async (ref: string): Promise<string[]> => (await page(ref)).links.filter((link) => link.side === "parent" || link.side === "child").map((link) => `${link.side} ${link.item.ref.id}`);
+  // The parent and the children show on the Relationships card, with the other links.
+  assert.deepEqual(await sides(top), [`child ${idOf(child)}`]);
+  assert.deepEqual(await sides(child), [`parent ${idOf(top)}`, `child ${idOf(grandchild)}`]);
 
   // A loop: the Item under its own grandchild, or under itself.
-  const loop = await post("/api/item/edit", { ref: top, parent: idOf(grandchild) });
+  const loop = await post("/api/item/link", { ref: top, add: { type: "parent", item: idOf(grandchild) } });
   assert.equal(loop.status, 409, JSON.stringify(loop.body));
-  assert.equal((await post("/api/item/edit", { ref: top, parent: idOf(top) })).status, 409);
+  assert.equal((await post("/api/item/link", { ref: top, add: { type: "parent", item: idOf(top) } })).status, 400);
   assert.doesNotMatch(header(top), /^parent:/m);
-
-  assert.equal((await post("/api/item/edit", { ref: child, parent: idOf(other) })).status, 200);
-  assert.deepEqual((await page(other)).children.map((each) => each.ref.id), [idOf(child)]);
-  assert.deepEqual((await page(top)).children, []);
-  assert.equal((await post("/api/item/edit", { ref: child, parent: "" })).status, 200);
+  // At most one parent: a second one is refused until the first is taken away (an edit of the link does both).
+  const second = await post("/api/item/link", { ref: other, add: { type: "child", item: idOf(child) } });
+  assert.equal(second.status, 409, JSON.stringify(second.body));
+  assert.match(String((second.body.error as { message: string }).message), /at most one parent/);
+  assert.equal((await post("/api/item/link", { ref: child, remove: { type: "parent", item: idOf(top) }, add: { type: "parent", item: idOf(other) } })).status, 200);
+  assert.deepEqual(await sides(other), [`child ${idOf(child)}`]);
+  assert.deepEqual(await sides(top), []);
+  // A ring of waits: a parent waits on its open children, so a child blocked by its parent, or a parent of its own blocker, is refused.
+  assert.equal((await post("/api/item/link", { ref: child, add: { type: "blockedBy", item: idOf(other) } })).status, 409);
+  assert.equal((await post("/api/item/link", { ref: other, add: { type: "blockedBy", item: idOf(top) } })).status, 200);
+  const ring = await post("/api/item/link", { ref: top, add: { type: "child", item: idOf(other) } });
+  assert.equal(ring.status, 409, JSON.stringify(ring.body));
+  assert.match(String((ring.body.error as { message: string }).message), /wait on each other/);
+  // Taken away from the parent's side; the edit no longer takes a parent.
+  assert.equal((await post("/api/item/link", { ref: other, remove: { type: "child", item: idOf(child) } })).status, 200);
   assert.doesNotMatch(header(child), /^parent:/m);
   assert.equal((await page(child)).item.parent, undefined);
+  assert.equal((await post("/api/item/edit", { ref: child, parent: idOf(top) })).status, 400);
 });
 
 test("a triage's proposal shows only on its own Item; accepted, the link is written and shows on both, made by triage", async () => {
@@ -235,16 +247,6 @@ test("proposals on the same field accepted together are all written; a blocker a
   const refused = store.eventsOfKinds(["orchestrator.link_refused"], 100).filter((event) => event.subject === d);
   assert.equal(refused.length, 1);
   assert.match(String((refused[0]?.data as { reason?: string } | undefined)?.reason), new RegExp(`${idOf(d)} blocks ${idOf(e)}, but it is not written`));
-});
-
-test("a Save that names the parent the Item has goes through, even when this machine's store does not have the parent", async () => {
-  const parent = await make("Tide screens");
-  const child = await make("Tide graph", { parent: idOf(parent) });
-  store.remove({ host: "metaBranch", kind: "work", id: idOf(parent) }, "test", clock());
-  const saved = await post("/api/item/edit", { ref: child, title: "Tide graph, hourly", parent: idOf(parent) });
-  assert.equal(saved.status, 200, JSON.stringify(saved.body));
-  assert.match(header(child), /^title: Tide graph, hourly$/m);
-  assert.match(header(child), new RegExp(`^parent: ${idOf(parent)}$`, "m"));
 });
 
 test("link requests at the same time take turns: both Related adds are kept, an accept and a page add both write, and a ring is refused", async () => {

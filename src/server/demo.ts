@@ -350,7 +350,7 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
     });
     item(44, "Export a harbour's table as PDF", { blockedBy: [ref("work", 52)] });
     item(47, "Offline copy of the last viewed harbour", { blockedBy: [ref("work", 44)] });
-    // Item 55 is an umbrella with real sub-items in three lanes, one of them with sub-items of its own.
+    // Item 55 is a parent with children in three lanes, one of them with children of its own: it waits on the open ones (decision 175).
     const subItems: { id: number; title: string; parent: number; over: Partial<WorkItem> }[] = [
       { id: 90, title: "Welcome tour of the three main screens", parent: 55, over: { backlog: true } },
       { id: 91, title: "Ask for the home harbour on first launch", parent: 55, over: {} },

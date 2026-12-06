@@ -2,6 +2,7 @@
 
 import type { AgentsState, MergeQueueState } from "../model/types.ts";
 import type { StoredLink } from "./links.ts";
+import { childMap } from "./links.ts";
 import type { Batch, Change, RecordedAnswer, Ref, Parked, Run, Runner, Session, UsageSample, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Phase, Step } from "./phase.ts";
@@ -152,6 +153,8 @@ export interface Index {
   mergedWork: Set<string>;
   /** Where each item's job is, by item key. */
   jobByWork: Map<string, JobStage>;
+  /** The Items under each parent, by the parent's key (decision 175: a parent waits on its open children). */
+  children: Map<string, WorkItem[]>;
 }
 
 function push<T>(map: Map<string, T[]>, key: string, value: T): void {
@@ -183,6 +186,7 @@ export function buildIndex(snapshot: Snapshot): Index {
     parkedByWork: new Map((snapshot.parked ?? []).map((parked) => [refKey(parked.subject), parked])),
     mergedWork: mergedKeys(snapshot),
     jobByWork: new Map((snapshot.jobs ?? []).map((job) => [refKey(job.subject), job])),
+    children: childMap(snapshot.works),
     changesByWork: new Map(),
     batchesByChange: new Map(),
     sessionsBySubject: new Map(),

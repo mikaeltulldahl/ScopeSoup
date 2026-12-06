@@ -312,7 +312,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "A5",
-    why: "What is said to have happened did happen: queued means the queue has it, handed over means the branch exists, Done means merged or closed by a person.",
+    why: "What is said to have happened did happen: queued means the queue has it, handed over means the branch exists, Done means merged, closed by a person, or closed after its implementor committed nothing and a review approved that (decision 175).",
     check(o, prev) {
       return first(o.items, (i) => {
         // A change that left the queue for a person's hold, let go since: its job hands over no revision and goes back to review at the
@@ -320,8 +320,8 @@ export const RULES: Rule[] = [
         const leftForHold = i.job?.at.kind === "parked" && i.job.queued === undefined && leavingQueue(o, prev);
         if (i.w.kind === "queue" && !o.queued.includes(i.key) && i.job?.at.kind !== "merged" && !leftForHold) return `${i.id} is parked as queued, but the queue does not have it`;
         if (i.w.kind === "person" && i.w.why === "merge" && i.job && !o.git.branches.has(i.job.branch)) return `${i.id} is handed over, but ${i.job.branch} does not exist`;
-        if (i.item.state === "done" && !o.ledger.closesAsked.has(i.key)) {
-          if (!o.git.mainMoves.some((m) => m.item === i.key)) return `${i.id} is Done, but its change is not on main and no person closed it`;
+        if (i.item.state === "done" && !o.ledger.closesAsked.has(i.key) && !nothingLeftApproved(o, i.key)) {
+          if (!o.git.mainMoves.some((m) => m.item === i.key)) return `${i.id} is Done, but its change is not on main, no person closed it, and no review approved that nothing was left`;
         }
         return null;
       });
@@ -630,7 +630,7 @@ export const RULES: Rule[] = [
   // --- C. Closed Items ---
   {
     id: "C1",
-    why: "An Item is closed only by a person's close of that Item (sent on its own page, decision 8) or by its merge (#209, #183).",
+    why: "An Item is closed only by a person's close of that Item (sent on its own page, decision 8), by its merge (#209, #183), or as done when its implementor committed nothing and a review approved that (decision 175).",
     check(o, prev, memo) {
       const answeredOn = (memo.answeredOn ??= {}) as Record<string, boolean>;
       for (const r of o.requests) if (r.status === 200 && r.item && /answer|rewrite|proposal/.test(r.path)) answeredOn[r.item] = true;
@@ -640,6 +640,7 @@ export const RULES: Rule[] = [
         if (o.ledger.closesAsked.has(i.key)) return null;
         if (o.git.mainMoves.some((m) => m.item === i.key)) return null;
         if (answeredOn[i.id]) return null;
+        if (i.item.state === "done" && nothingLeftApproved(o, i.key)) return null;
         return `${i.id} was closed (${i.item.state}) with no person's close of it and no merge`;
       });
     },
@@ -798,12 +799,14 @@ export const RULES: Rule[] = [
   },
   {
     id: "D8",
-    why: "A session runs on the Item's newest work: a review reads a branch with commits over main.",
+    why: "A session runs on the Item's newest work: a review reads a branch with commits over main, or, after its implementor said done and committed nothing, the empty branch, to check that nothing is left (decision 175).",
     check(o) {
       return first(o.started, (s) => {
         if (s.role !== "review") return null;
         const head = o.git.branches.get(s.request.branch);
-        return !head || o.git.contains(head, o.git.main) === true ? `a review started on ${s.item.split(":").pop()} with an empty branch` : null;
+        const empty = !head || o.git.contains(head, o.git.main) === true;
+        const lastImplement = o.ledger.ended.filter((e) => e.item === s.item && e.role === "implement" && e.settled).at(-1);
+        return empty && !lastImplement?.nothing ? `a review started on ${s.item.split(":").pop()} with an empty branch` : null;
       });
     },
   },
@@ -1471,7 +1474,7 @@ export const RULES: Rule[] = [
         if (!x || x.item.state !== "todo" || x.job) return null;
         const ready = (i: ItemObs): boolean => {
           const w = i.item;
-          return w.state === "doing" && !w.holder && !i.job && i.live.length === 0 && !w.backlog && !w.needsDecision && w.openChildren === 0 && !(w.children && w.children > 0) && i.w.kind === "not-started";
+          return w.state === "doing" && !w.holder && !i.job && i.live.length === 0 && !w.backlog && !w.needsDecision && i.w.kind === "not-started";
         };
         const waiting = prev.items.find((i) => i.key !== s.item && ready(i) && !o.started.some((each) => each.item === i.key));
         return waiting ? `a triage started on ${x.id}, in To do, while ${waiting.id} waits in In progress for one` : null;
@@ -1480,7 +1483,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "J5",
-    why: "A parent's move takes its open children with it: after a person moves a parent to To do or Backlog, no idle open child is left behind it (in Backlog behind a parent in To do, in To do behind a parent in Backlog), unless a person holds it. Work under way is never moved, so a running child is never behind (#362).",
+    why: "A parent's move takes its open children with it: after a person moves a parent to To do or Backlog, no idle open child is left behind it (in Backlog behind a parent in To do, in To do or Blocked behind a parent in Backlog), unless a person holds it. Work under way is never moved, so a running child is never behind (#362).",
     check(o) {
       return first(o.requests.filter((r) => r.status === 200 && r.item), (r) => {
         const to = movedTo(r);
@@ -1488,7 +1491,8 @@ export const RULES: Rule[] = [
         if (!to || !parent) return null;
         const left = o.items.find((child) => child.item.parent && refKey(child.item.parent) === parent.key && !isClosed(child)
           && !(child.item.holder && !child.item.holder.actor.bot)
-          && (to === "todo" && child.card?.lane === "backlog" || to === "backlog" && child.card?.lane === "todo" && !child.job));
+          // Behind a parent in Backlog: any idle child out of Backlog, one that waits in Blocked on blockers or children of its own too (decision 175).
+          && (to === "todo" && child.card?.lane === "backlog" || to === "backlog" && !child.item.backlog && (child.card?.lane === "todo" || child.card?.lane === "blocked") && !child.job));
         return left ? `${parent.id} was moved to ${to} at step ${r.step}, and its open child ${left.id} stayed ${to === "backlog" ? "in To do" : "in Backlog"}` : null;
       });
     },
@@ -1583,6 +1587,22 @@ export const RULES: Rule[] = [
           queue.push(...open.get(at)!);
         }
         return null;
+      });
+    },
+  },
+  {
+    id: "K6",
+    why: "A parent waits on its open children as on its blockers (decision 175): no session of its starts while a child of it is open, before and after the step; only a person's Triage pick runs anyway (decision 104). Its work starts like any Item's once they are done.",
+    check(o, prev) {
+      if (!prev) return null;
+      const openChild = (items: readonly ItemObs[], parent: string): string | undefined =>
+        items.find((child) => child.item.parent && refKey(child.item.parent) === parent && !isClosed(child))?.id;
+      return first(o.started, (s) => {
+        const child = openChild(prev.items, s.item);
+        if (!child || openChild(o.items, s.item) === undefined) return null;
+        const id = s.item.split(":").pop();
+        const asked = s.role === "triage" && [...o.requests, ...o.ledger.requests, ...(o.requestsElsewhere ?? [])].some((r) => r.item === id && personTriage(r));
+        return asked ? null : `a ${s.role} session started on ${id} while its child ${child} is open`;
       });
     },
   },
@@ -1691,7 +1711,8 @@ function keptLink(id: string, value: unknown): { from: string; type: string; to:
   const { type, item } = value as Record<string, unknown>;
   const to = typeof item === "string" ? item.split(":").pop()!.replace(/^#/, "") : "";
   if (typeof type !== "string" || !to) return null;
-  return type === "blocks" ? { from: to, type: "blockedBy", to: id } : { from: id, type, to };
+  // Blocks is the other's Blocked by, and Child the other's Parent (decision 175).
+  return type === "blocks" ? { from: to, type: "blockedBy", to: id } : type === "child" ? { from: to, type: "parent", to: id } : { from: id, type, to };
 }
 
 /** Whether the host has the link (Related and Conflicts with read the same from either Item). */
@@ -1704,9 +1725,9 @@ function onHost(o: Observation, link: { from: string; type: string; to: string }
   return (link.type === "related" || link.type === "conflictsWith") && words(link.to).includes(`${link.type} ${link.from}`);
 }
 
-/** An Item's links to other Items as words (`blockedBy A-3`, `related A-4`): its blockers and the links its host keeps. */
-function linkWords(work: { blockedBy: { id: string }[]; links?: { type: string; item: { id: string } }[] }): string[] {
-  return [...work.blockedBy.map((each) => `blockedBy ${each.id}`), ...(work.links ?? []).map((link) => `${link.type} ${link.item.id}`)];
+/** An Item's links to other Items as words (`blockedBy A-3`, `parent A-1`, `related A-4`): its blockers, its parent and the links its host keeps. */
+function linkWords(work: { blockedBy: { id: string }[]; parent?: { id: string }; links?: { type: string; item: { id: string } }[] }): string[] {
+  return [...work.blockedBy.map((each) => `blockedBy ${each.id}`), ...(work.parent ? [`parent ${work.parent.id}`] : []), ...(work.links ?? []).map((link) => `${link.type} ${link.item.id}`)];
 }
 
 /**
@@ -1765,6 +1786,17 @@ function personIntoTodo(r: { path: string; body: Record<string, unknown> }): boo
 }
 
 /** A person's Triage on the board: the move, or a pick with that step (asked of another machine: 202). */
+/**
+ * The Item's newest settled review approved, after an implementor that said done and committed nothing (decision 175): Scope Soup may
+ * then close it as done without a person.
+ */
+function nothingLeftApproved(o: Observation, key: string): boolean {
+  const ended = o.ledger.ended.filter((e) => e.item === key && e.settled && (e.role === "review" || e.role === "implement"));
+  const review = ended.findLastIndex((e) => e.role === "review");
+  const implement = ended.findLastIndex((e) => e.role === "implement");
+  return review > implement && implement >= 0 && ended[review]!.approved === true && ended[implement]!.nothing === true;
+}
+
 function personTriage(r: { path: string; status: number; body: Record<string, unknown> }): boolean {
   if (r.path === "/api/item/move") return r.status === 200 && r.body.to === "triage";
   if (r.path !== "/api/item/pick" || (r.status !== 200 && r.status !== 202)) return false;

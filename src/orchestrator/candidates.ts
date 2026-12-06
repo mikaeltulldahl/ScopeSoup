@@ -6,6 +6,7 @@ import { refKey } from "../model/types.ts";
 import type { Job, Jobs } from "./jobs.ts";
 import type { NamedFiles } from "../core/sameFiles.ts";
 import { holdsBack, mayConflictWith, namedInLog, sameFilesAs, triageTime } from "../core/sameFiles.ts";
+import { childMap, openChildrenOf, openChildrenWords } from "../core/links.ts";
 import { awaitsImplement } from "./recheck.ts";
 import type { Phase } from "../core/phase.ts";
 import { sessionOf } from "../core/phase.ts";
@@ -19,11 +20,12 @@ export interface Readiness {
 }
 
 /**
- * Ready: state todo (or doing, held by no one, with no job: marked In progress), in To do (not Backlog), not blocked, nobody holds it, no decision pending, no open change, no job.
+ * Ready: state todo (or doing, held by no one, with no job: marked In progress), in To do (not Backlog), not blocked and no open child, nobody holds it, no decision pending, no open change, no job.
  * Every Item in To do is a candidate: there is no invite label.
  */
 export function readyItems(items: WorkItem[], changes: Change[], jobs: Jobs, now: string): Readiness {
   const byKey = new Map(items.map((item) => [refKey(item.ref), item]));
+  const childrenByParent = childMap(items);
   const touched = new Set<string>();
   const merged = new Set<string>();
   for (const change of changes) {
@@ -43,9 +45,6 @@ export function readyItems(items: WorkItem[], changes: Change[], jobs: Jobs, now
     // A draft (decision 173) waits for a person's Approve wherever it is: no agent starts or triages it.
     if (item.draft) reason = DRAFT_REASON;
     else if (job) reason = parked ? `parked as "${parked.as}": ${parked.reason}` : `already in work (${stepAt(job)})`;
-    // An umbrella is never started or triaged itself.
-    else if (item.openChildren > 0) reason = `has ${plural(item.openChildren, "open child item")}`;
-    else if ((item.children ?? 0) > 0) reason = "all its child items are done; waiting for a person to close it";
     else if (item.needsDecision) reason = "waits for a decision by a person";
     else if (item.holder && holdStands(item.holder, at)) reason = `held by ${item.holder.actor.name}`;
     else if (touched.has(key)) reason = "an open change already covers it";
@@ -57,7 +56,10 @@ export function readyItems(items: WorkItem[], changes: Change[], jobs: Jobs, now
         const other = byKey.get(refKey(blocker));
         return !other || (other.state !== "done" && other.state !== "abandoned");
       });
-      if (open.length > 0) reason = `blocked by ${open.map((blocker) => blocker.id).join(", ")}`;
+      // A parent waits on its open children as on its blockers (decision 175); once they are done it is started like any Item.
+      const children = openChildrenOf(item, childrenByParent);
+      const waits = [...(open.length > 0 ? [`blocked by ${open.map((blocker) => blocker.id).join(", ")}`] : []), ...(children.count > 0 ? [`waits for its ${openChildrenWords(children)}`] : [])];
+      if (waits.length > 0) reason = waits.join("; ");
     }
     if (reason) result.held.push({ item, reason });
     else result.ready.push(item);
@@ -73,7 +75,6 @@ export const BACKLOG_REASON = "is in Backlog: it waits for a person to move it t
 
 export { compareItems, hasTriage } from "./score.ts";
 import { compareItems, scoreItems } from "./score.ts";
-import { plural } from "../model/plural.ts";
 import { parkedOf, stepAt } from "./jobs.ts";
 
 /**
