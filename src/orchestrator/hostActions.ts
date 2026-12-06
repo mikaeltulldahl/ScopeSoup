@@ -41,7 +41,7 @@ const inertAnswer = (answer: AnswerWrite): AnswerWrite => ({
  * The lines Scope Soup writes to an item's log comment on GitHub. Questions, answers, claims and merges have comments of their
  * own. `duplicate` names the issue a duplicate was closed for, which GitHub does not say; `links` the links it has no link for (#368).
  */
-const HOST_LOG_KINDS = new Set(["session", "revision", "review", "check", "edited", "duplicate", "links"]);
+const HOST_LOG_KINDS = new Set(["session", "revision", "review", "check", "edited", "duplicate", "links", "scope"]);
 
 /**
  * The link types a host with Scope Soup's log keeps there (#368): those it has no link for (`keepsLinks` names the ones it has). None
@@ -269,6 +269,16 @@ export function createHostActions(deps: HostActionsDeps): Actions {
           await reread(item);
           return true;
         },
+        ...(write.logLine
+          ? {
+            async writeScope(item: Ref, scope: { size: string; paths: string[]; person: string }) {
+              if (!mine(item)) return false;
+              await write.logLine!(item, { kind: "scope", fields: inertFields(scope) as Record<string, unknown> });
+              await reread(item);
+              return true;
+            },
+          }
+          : {}),
         async editItem(item: Ref, patch: WorkPatch) {
           if (!mine(item)) return false;
           const inert: WorkPatch = { ...patch };

@@ -92,6 +92,8 @@ export function describeLine(entry: LogEntry): string {
       return typeof d.for === "string" && d.for.trim() ? `Gave the item to ${d.for.trim()}.` : `Took the item until ${words(d.until)}.`;
     case "released":
       return `Let the item go.${tail("", d.reason)}`;
+    case "scope":
+      return `Set the size to ${words(d.size) || "?"} and the paths to ${Array.isArray(d.paths) && d.paths.length > 0 ? words(d.paths) : "none"}.`;
     case "session":
       return `Session${tail("", d.role)}${tail("ended: ", d.outcome)}.${tail("", d.summary)}`;
     case "question":

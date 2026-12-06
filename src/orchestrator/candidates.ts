@@ -10,6 +10,7 @@ import { awaitsImplement } from "./recheck.ts";
 import type { Phase } from "../core/phase.ts";
 import { sessionOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
+import { jobScope } from "./scope.ts";
 
 export interface Readiness {
   ready: WorkItem[];
@@ -92,16 +93,16 @@ export function planOrder(items: WorkItem[], changes: Change[], jobs: Jobs, now:
 }
 
 /**
- * The busy Items, with the paths and links their triage named: a running or started implement step, a review, or a change that
+ * The busy Items, with the paths in use (a person's, else what their triage named, #369): a running or started implement step, a review, or a change that
  * exists and is not on main yet (in the merge queue, handed over, or parked for a person after a revision was written), and an implement
  * step that began and parked on a question or an escalation before any commit. A job
  * parked before any change exists (a triage question, a rewrite, not ready) holds nothing back; a merged one is over.
  */
-export function busyItems(jobs: Jobs): NamedFiles[] {
+export function busyItems(jobs: Jobs, logs: (item: Ref) => readonly LogRecord[] = () => []): NamedFiles[] {
   return Object.values(jobs).flatMap((job) => {
     if (!isBusy(job, phaseOf(job))) return [];
-    const paths = (job.triage?.paths ?? []).filter((path) => path.trim());
-    return [{ item: job.item, paths }];
+    // The paths in use: a person's from the Item's log (`logs`), else its triage's (#369).
+    return [{ item: job.item, paths: jobScope(job, logs(job.item)).paths }];
   });
 }
 
@@ -160,7 +161,7 @@ export function sameFilesWait(job: Job, all: readonly NamedFiles[], conflicts: r
   const triagedAt = triageTime(log);
   // A busy Item that waits on this one through blockers (`waitsOnIt`) holds it back from nothing: the two would wait on each other for good.
   const busy = all.filter((each) => holdsBack(each, job.item, triagedAt) && !waitsOnIt(each.item));
-  const self: NamedFiles = { item: job.item, paths: (job.triage?.paths ?? []).filter((path) => path.trim()) };
+  const self: NamedFiles = { item: job.item, paths: jobScope(job, log).paths };
   const waitsFor = sameFilesAs(self, busy);
   const mayConflict = mayConflictWith(self, busy, conflicts).filter((ref) => !waitsFor.some((each) => refKey(each) === refKey(ref)));
   return waitsFor.length + mayConflict.length > 0 ? { waitsFor, mayConflict } : null;

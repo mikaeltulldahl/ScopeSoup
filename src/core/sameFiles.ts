@@ -6,6 +6,7 @@
 import type { LogRecord, Ref } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { refLabel } from "./snapshot.ts";
+import { personScope } from "./scope.ts";
 
 /** An Item and the paths its triage named. */
 export interface NamedFiles {
@@ -43,7 +44,8 @@ export function namedInLog(item: Ref, log: readonly LogRecord[]): NamedFiles | n
   const at = newestTriage(log);
   if (at < 0) return null;
   const line = log[at]!;
-  const paths = (Array.isArray(line.fields.paths) ? line.fields.paths : []).filter((path): path is string => typeof path === "string" && path.trim() !== "");
+  // A person's paths, when the log has them, count over the triage's (#369).
+  const paths = personScope(log)?.paths ?? (Array.isArray(line.fields.paths) ? line.fields.paths : []).filter((path): path is string => typeof path === "string" && path.trim() !== "");
   // Only work that surely makes that machine's step no first one: a failed session may leave its job at a first implement step there (one
   // no process backs after a restart), which would then wait for this machine's Item while this one waits for it (wide seed 178).
   const begun = log.slice(at + 1).some((each) => each.kind === "revision" || each.kind === "review" || (each.kind === "session" && each.fields.outcome === "succeeded" && (each.fields.role === "implement" || each.fields.role === "review")));

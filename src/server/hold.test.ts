@@ -164,6 +164,10 @@ describe("the hold buttons over HTTP", { concurrency: 1 }, () => {
     assert.equal(after.backlog, before.backlog);
     assert.deepEqual(after.log!.slice(-1).map((line) => [line.kind, line.by.who, line.fields.for]), [["claimed", "Bo", "jonas"]]);
     assert.deepEqual(store.eventsOfKinds(["person.assigned"], 10).map((event) => [event.actor, (event.data as { to?: string }).to]), [["Bo", "jonas"]]);
+    // In jonas's Your turn, and not in Bo's.
+    const turnOf = async (person: string) => ((await call(base, "/api/board", person)).body as { yourTurn: { key: string }[] }).yourTurn.map((card) => card.key);
+    assert.ok((await turnOf("jonas")).includes("metaBranch:work:A-2"));
+    assert.ok(!(await turnOf("Bo")).includes("metaBranch:work:A-2"));
     // jonas sees it as his: Hand back and Release, not Claim.
     assert.deepEqual(await hold("A-2", "jonas"), { handBack: {}, release: {}, branch: { ...A1, name: "scopesoup/A-2", start: A1.start.replaceAll("A-1", "A-2"), resume: A1.resume.replaceAll("A-1", "A-2"), push: A1.push.replaceAll("A-1", "A-2") } });
     assert.deepEqual(refusal(await call(base, "/api/item/assign", "Bo", { id: "A-2" })).slice(0, 2), [409, "REFUSED"]);

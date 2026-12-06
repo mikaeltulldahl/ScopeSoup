@@ -47,6 +47,10 @@ import { acceptedLinks, LINK_TYPES, parkSet, adoptWritten, answerQuestion, await
 import { restartedSince, workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { applyMove, childPlan, isMove, MOVES, moveWhys, openDescendants, pickTarget, ROLE_WORDS, runningRole } from "./moves.ts";
+import { personScope, readScope, scopeInUse, scopeProposal } from "../core/scope.ts";
+import { TOO_LARGE } from "../orchestrator/cycle.ts";
+import { logOf } from "../orchestrator/scope.ts";
+import { nextStep, release as releasePark } from "../orchestrator/jobs.ts";
 import type { ChildPlan, Target } from "./moves.ts";
 import { voteToPlace } from "./place.ts";
 import { holdStands } from "../model/people.ts";
@@ -246,7 +250,11 @@ export interface ServerOptions {
    */
   /** `links`: the link types the host keeps besides the blockers (Jira's Related and Duplicate of, #368). */
   /** `links`: the link types the host keeps as links besides the blockers; `logsLinks`: those it keeps in Scope Soup's log on it (#368). */
-  hostEdit?: { host: string; edit(item: Ref, patch: WorkPatch): Promise<boolean>; links?: readonly ("related" | "duplicateOf")[]; logsLinks?: readonly KeptLinkType[] };
+  hostEdit?: {
+    host: string; edit(item: Ref, patch: WorkPatch): Promise<boolean>; links?: readonly ("related" | "duplicateOf")[]; logsLinks?: readonly KeptLinkType[];
+    /** A person's size and paths in Scope Soup's log on the issue (#369). */
+    scope?(item: Ref, scope: { size: string; paths: string[]; person: string }): Promise<boolean>;
+  };
   /** The open Items an Item blocks, asked of its host (GitHub's `dependencies/blocking`) once when its page opens. */
   blocking?: { host: string; list(item: Ref): Promise<Ref[]> };
   /**
@@ -2459,6 +2467,64 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * it; one that cannot be made writes nothing. Types: blockedBy, blocks, related, duplicateOf, conflictsWith; the other Item by number,
    * id or ref key.
    */
+  /**
+   * A person's size and paths for an Item (#369): `{ ref, size, paths? }`. Written as a `scope` line in the Item's log, where triage's
+   * answers are (the meta branch's log, or Scope Soup's log on a GitHub or Jira issue), so every machine reads it; from then on it is what
+   * Scope Soup uses, and a later triage that says otherwise only proposes. A size other than large ends triage's "too large" park here:
+   * its question is answered in the log, and the implement step goes next, as the level says.
+   */
+  async function scopeRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    let body: Record<string, unknown>;
+    try {
+      body = await readJson(request);
+    } catch (error) {
+      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
+    }
+    if (typeof body.ref !== "string") return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "size": "small" | "medium" | "large", "paths"?: ["src/..."] }.');
+    const scope = readScope(body.size, body.paths);
+    if ("problem" in scope) return sendError(response, 400, "BAD_FIELD", scope.problem);
+    const work = workByKey(body.ref);
+    if (!work) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${body.ref}.`);
+    if (work.state === "done" || work.state === "abandoned") return sendError(response, 409, "REFUSED", `${work.ref.id} is ${work.state}.`);
+    const who = by().who;
+    if (!who) return sendError(response, 400, "BAD_FIELD", "Pick who you are at the top of the board first.");
+    const write = items?.write;
+    try {
+      if (write?.appendLog && work.ref.host === items!.host) await write.appendLog(work.ref, { kind: "scope", by: by(), fields: { size: scope.size, paths: scope.paths } });
+      else if (options.hostEdit?.scope && work.ref.host === options.hostEdit.host) {
+        if (!(await options.hostEdit.scope(work.ref, { size: scope.size, paths: scope.paths, person: who }))) throw new Error(`${work.ref.id} cannot be written on ${work.ref.host}.`);
+      } else return sendError(response, 403, "READ_ONLY", `${work.ref.id}'s size and paths cannot be written here: its host keeps no log Scope Soup can write.`);
+    } catch (error) {
+      return sendError(response, 502, "WRITE_REFUSED", error instanceof Error ? error.message : String(error));
+    }
+    await options.syncNow?.();
+    const said = `${who} set ${work.ref.id}'s size to ${scope.size} and its paths to ${scope.paths.length > 0 ? scope.paths.join(", ") : "none"}.`;
+    // Triage's "too large" verdict here is over once a person says it is not large: no longer held for a split.
+    const parked = parkedOf(loadJobs(store)[refKey(work.ref)]);
+    let freed = "";
+    if (scope.size !== "large" && parked?.as === "not-ready" && parked.verdict && parked.reason === TOO_LARGE) {
+      const fresh = workByKey(body.ref) ?? work;
+      const problem = await answerByMove(fresh, `Size set to ${scope.size} by ${who}: no longer held for a split.`);
+      if (problem) freed = ` It stays held for a split: its question could not be answered in its log (${problem}).`;
+      else {
+        store.tx(() => {
+          const jobs = loadJobs(store);
+          const job = jobs[refKey(work.ref)];
+          if (!job || parkedOf(job)?.reason !== TOO_LARGE) return;
+          releasePark(job);
+          nextStep(job, "implement");
+          delete job.resumeWith;
+          job.failures = 0;
+          saveJobs(store, jobs);
+          freed = " It is no longer held for a split: its implement step is next.";
+        });
+      }
+    }
+    store.appendEvent({ kind: "person.scoped", subject: refKey(work.ref), actor: who, data: { size: scope.size, paths: scope.paths, reason: `${said}${freed}`, via: "board" } }, now().toISOString());
+    options.onRefresh?.();
+    return sendJson(response, 200, { ref: refKey(work.ref), message: `${said}${freed}` });
+  }
+
   async function linkRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
     let body: Record<string, unknown>;
     try {
@@ -3313,6 +3379,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (path === "/api/decisions") return settleDecisions(request, response);
         if (path === "/api/item/edit") return editItem(request, response);
         if (path === "/api/item/link") return linkRequest(request, response);
+        if (path === "/api/item/scope") return scopeRequest(request, response);
         if (path === "/api/item/vote") return vote(request, response);
         if (path === "/api/item/place") return place(request, response);
         if (path === "/api/item/move") return moveItem(request, response);
@@ -3528,6 +3595,13 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
           const { canStartOver: _stale, ...rest } = page.parked;
           page.parked = rest;
         }
+        // Its size and paths in use, whose they are, and what a later triage proposes instead (#369).
+        const scopeLog = logOf(work);
+        const inUse = scopeInUse(scopeLog, loadJobs(store)[refKey(page.item.ref)]?.triage);
+        const setBy = inUse.from === "person" ? personScope(scopeLog)?.who : undefined;
+        const proposal = scopeProposal(scopeLog);
+        const scopeWritable = page.item.state !== "done" && page.item.state !== "abandoned" && ((ours && items.write.appendLog !== undefined) || (options.hostEdit?.scope !== undefined && page.item.ref.host === options.hostEdit.host));
+        page.scope = { ...inUse, ...(setBy ? { by: setBy } : {}), ...(proposal ? { proposal: { size: proposal.size, paths: proposal.paths } } : {}), ...(scopeWritable ? { canEdit: true } : {}) };
         return sendJson(response, 200, { ...page, canEdit: (ours && items.write.editWork !== undefined) || onHost, ...(hold ? { hold } : {}), states: onHost ? HOST_STATES : STATES, ...(moves && options.configFile !== undefined ? { moves } : {}), ...remote });
       }
       return sendError(response, 404, "NOT_FOUND", `No such endpoint: GET ${path}`);

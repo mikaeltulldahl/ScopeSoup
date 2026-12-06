@@ -473,6 +473,9 @@ function lineInWords(line: LogLine): string {
     said = `edited ${changed || "the item"}${words(f.via) ? ` via ${words(f.via)}` : ""}.`;
   } else if (line.kind === "duplicate") {
     said = `closed as a duplicate of #${words(f.of)}.`;
+  } else if (line.kind === "scope") {
+    const paths = Array.isArray(f.paths) ? f.paths.map(words).filter(Boolean) : [];
+    said = `${words(f.person) || "a person"} set the size to ${words(f.size) || "?"} and the paths to ${paths.length > 0 ? paths.join(", ") : "none"}.`;
   } else if (line.kind === "links") {
     const named = KEPT_LINK_TYPES.flatMap((type) => (Array.isArray(f[type]) ? [`${LINKS_LINE_WORDS[type]} ${(f[type] as unknown[]).map((id) => `#${words(id)}`).join(", ") || "none"}`] : []));
     said = `links: ${named.join("; ") || "none"}.`;
@@ -483,13 +486,13 @@ function lineInWords(line: LogLine): string {
 const LINKS_LINE_WORDS: Record<string, string> = { related: "related to", conflictsWith: "conflicts with", duplicateOf: "duplicate of" };
 
 /**
- * `lines` without their `cut` oldest, apart from the newest `links` line: it holds the links the host has no link for (#368), which
- * nothing else keeps, so it is never dropped.
+ * `lines` without their `cut` oldest, apart from the newest `links` line and the newest `scope` line: they hold the links the host has
+ * no link for (#368) and a person's size and paths (#369), which nothing else keeps, so they are never dropped.
  */
 export function dropOldest<T extends { kind: string }>(lines: readonly T[], cut: number): T[] {
-  const pinned = lines.findLastIndex((line) => line.kind === "links");
+  const pinned = new Set([lines.findLastIndex((line) => line.kind === "links"), lines.findLastIndex((line) => line.kind === "scope")]);
   let left = cut;
-  return lines.filter((_line, index) => index === pinned || left-- <= 0);
+  return lines.filter((_line, index) => pinned.has(index) || left-- <= 0);
 }
 
 /**

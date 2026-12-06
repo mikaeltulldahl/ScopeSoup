@@ -5,6 +5,7 @@
 // reviewed change through the merge queue; no change waits for a person's approval.
 // Every other end parks the Item with a reason: needs a decision, not ready, escalated.
 
+import { jobScope, logOf } from "./scope.ts";
 import type { Change, LabelChange, RecordedAnswer, Ref, RepoLabel, Session, WorkItem } from "../model/types.ts";
 import { changeText, isEmptyChange, keepProposal } from "../model/labels.ts";
 import { optionText, refKey, restructuringWords } from "../model/types.ts";
@@ -943,8 +944,10 @@ const FENCE_GO = "Go on as it is";
  * one that named no paths: the fence does not apply. A change that cannot be read is an event, and the change goes on.
  */
 async function fenced(ctx: Context, job: Job): Promise<boolean> {
-  const look = job.triage;
-  if (!look || look.paths.every((path) => !path.trim())) return false;
+  // The size and paths in use: a person's, else the triage's (#369).
+  const used = jobScope(job, logOf(ctx.deps.store.get<WorkItem>(job.item)));
+  const look = used.size ? { size: used.size, paths: used.paths } : undefined;
+  if (!look || look.paths.length === 0) return false;
   const { runner } = ctx.deps;
   const key = refKey(job.item);
   let change: ChangedFile[];
@@ -1701,9 +1704,14 @@ async function afterTriage(ctx: Context, job: Job, answer: TriageAnswer, settled
   if (answer.restructure) return parkRestructure(ctx, job, answer.restructure, answer.ready ? undefined : answer.notReadyReason);
   const blockers = answer.blockers?.length ? ` Blockers: ${answer.blockers.join("; ")}.` : "";
   if (!answer.ready) return parkVerdict(ctx, job, `Triage: not ready. ${answer.notReadyReason ?? "No reason given."}${blockers}`);
-  if (answer.size === "large") return parkVerdict(ctx, job, "Triage: too large for one change (large means a story), and it proposed no split. Split it into smaller Items first, or answer here to have triage propose the split.");
-  return next(ctx, job, "implement", `Triage: ready, ${answer.size}.${blockers}${settled} Next: implement.`);
+  // The size in use: a person's, when they set one, else this triage's (#369). Triage's only proposes over a person's.
+  const size = jobScope(job, logOf(ctx.deps.store.get<WorkItem>(job.item))).size ?? answer.size;
+  if (size === "large") return parkVerdict(ctx, job, TOO_LARGE);
+  return next(ctx, job, "implement", `Triage: ready, ${size}.${blockers}${settled} Next: implement.`);
 }
+
+/** Triage's "too large" verdict, which a person's smaller size ends (#369). */
+export const TOO_LARGE = "Triage: too large for one change (large means a story), and it proposed no split. Split it into smaller Items first, or answer here to have triage propose the split.";
 
 /** Triage's own not-ready verdict: a person may overrule it with Implement anyway (`verdict`; not on a person's own stop). */
 function parkVerdict(ctx: Context, job: Job, reason: string): Promise<void> {

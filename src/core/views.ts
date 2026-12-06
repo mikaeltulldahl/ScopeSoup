@@ -588,6 +588,11 @@ export interface ItemPage {
    * the Item to anyone (#370), with the people to offer: those Scope Soup knows, or on Jira those it can assign (`id` is what is sent).
    */
   hold?: { claim?: HoldAction; handBack?: HoldAction; release?: HoldAction; assign?: HoldAction & { people: { id: string; name: string }[] }; branch?: ItemBranch };
+  /**
+   * Set by the server (#369): the size and paths in use, and whose (`person`, with `by`, or `triage`; `none` before a triage), what a
+   * triage after a person's values proposes instead (Accept writes them as a person's), and whether a person may set them here.
+   */
+  scope?: { size?: "small" | "medium" | "large"; paths: string[]; from: "person" | "triage" | "none"; by?: string; proposal?: { size: "small" | "medium" | "large"; paths: string[] }; canEdit?: true };
   /** Set by the server: the states an edit may choose (a GitHub Item has no `waiting`). */
   states?: string[];
   /**

@@ -1,5 +1,6 @@
 // Reads everything the board needs from the store in one go.
 
+import { logOf } from "../orchestrator/scope.ts";
 import { loadOutbox, withOutbox } from "../orchestrator/outbox.ts";
 import type { JobStage, Snapshot, RunnerState, SyncState } from "../core/snapshot.ts";
 import type { Batch, Change, CreatedPart, ProposedPart, Ref, Parked, ParkedQuestion, Run, Session, WorkItem } from "../model/types.ts";
@@ -98,12 +99,12 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
       // A closed Item's job is busy no more, though the tick drops it only later.
       const closed = (ref: Ref): boolean => ["done", "abandoned"].includes(store.get<WorkItem>(ref)?.state ?? "");
       // And the Items another machine's agent holds (#296).
-      const busy = [...busyItems(jobs).filter((each) => !closed(each.item)), ...busyElsewhere(store.list<WorkItem>("work"), jobs, now, self)];
+      const busy = [...busyItems(jobs, (ref) => logOf(store.get<WorkItem>(ref))).filter((each) => !closed(each.item)), ...busyElsewhere(store.list<WorkItem>("work"), jobs, now, self)];
       const works = store.list<WorkItem>("work");
       const stored = readLinks(store);
       const sameFiles = Object.values(jobs).flatMap((job) => {
         const work = store.get<WorkItem>(job.item);
-        const wait = sameFilesWait(job, busy, work ? conflictsOf(work, works, stored) : [], work?.log, waitsOn(works, job.item));
+        const wait = sameFilesWait(job, busy, work ? conflictsOf(work, works, stored) : [], logOf(work), waitsOn(works, job.item));
         return wait ? [{ subject: job.item, waitsFor: wait.waitsFor, ...(wait.mayConflict.length > 0 ? { mayConflict: wait.mayConflict } : {}) }] : [];
       });
       return sameFiles.length > 0 ? { sameFiles } : {};
