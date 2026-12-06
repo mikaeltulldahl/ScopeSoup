@@ -3,7 +3,7 @@
 // to change the same files. So does an Item linked to a busy one with `conflictsWith`, unless a person said to go on with both. An Item
 // another machine's agent holds is read from its log: the paths and links its newest triage's `session` line named (#296). Pure.
 
-import type { ItemLinkAnswer, LinkType, LogRecord, RecordedAnswer, Ref } from "../model/types.ts";
+import type { ItemLinkAnswer, LinkType, LogRecord, RecordedAnswer, Ref, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { wentOnWithBoth } from "./answerReuse.ts";
 import { refLabel } from "./snapshot.ts";
@@ -102,6 +102,30 @@ export function pathsOverlap(a: readonly string[], b: readonly string[]): boolea
     }
   }
   return false;
+}
+
+/**
+ * Whether an Item waits on `target` through the blockers of open Items (`items`), by its ref: `target` is among its open blockers, or
+ * among theirs, and so on. A busy Item that does holds `target` back from nothing (`sameFilesWait`): else the two wait on each other
+ * for good. False for an Item not in `items`.
+ */
+export function waitsOn(items: readonly WorkItem[], target: Ref): (other: Ref) => boolean {
+  const open = new Map(items.filter((item) => item.state !== "done" && item.state !== "abandoned").map((item) => [refKey(item.ref), item]));
+  const goal = refKey(target);
+  return (other) => {
+    const seen = new Set<string>([refKey(other)]);
+    const todo = [refKey(other)];
+    while (todo.length > 0) {
+      for (const blocker of open.get(todo.pop()!)?.blockedBy ?? []) {
+        const key = refKey(blocker);
+        if (key === goal) return true;
+        if (seen.has(key) || !open.has(key)) continue;
+        seen.add(key);
+        todo.push(key);
+      }
+    }
+    return false;
+  };
 }
 
 /** The Items of `busy` whose named paths overlap `candidate`'s, in `busy`'s order. None when the candidate named no paths. */

@@ -455,6 +455,17 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const restarted = obs({ action: { kind: "restart" }, switches: paused, items: implementing.items });
     assert.equal(fires("G1", implementing, restarted, triageNext), null);
     assert.match(fires("G1", implementing, restarted, { ...triageNext, items: [item("A-1", { kind: "start", role: "review", cause: "switch" })] }) ?? "", /had a implement session before the restart/);
+    // An escalated review answered here while its push failed: the answer waited for the push. After the restart the first tick pushes,
+    // settles the park from the log and forgets the job, so the Item starts again at triage (#337 step 4; seed 52 on a branch).
+    const escalated = job("A-2", { parks: 2, at: { kind: "parked", step: "review", parked: { as: "escalated", reason: "Stuck.", at: AT } } });
+    const answer = { at: AT, by: { who: "Ada", agent: false, machine: "laptop-a" }, kind: "answer", fields: { toSet: `2@${AT}`, answer: "Go on with it." } };
+    const waited = obs({ items: [item("A-2", { kind: "person", why: "escalated" }, { job: escalated, item: workItem("A-2", { log: [answer] }) })] });
+    const down = obs({ action: { kind: "restart" }, switches: paused, items: waited.items });
+    const settled = obs({ action: tick, switches: paused, events: [event(key("A-2"), "Ada", "orchestrator.job_released")], items: [item("A-2", { kind: "not-started" })] });
+    assert.equal(fires("G1", waited, down, settled), null);
+    assert.match(fires("G1", waited, down, { ...settled, events: [] }) ?? "", /was person\(escalated\) before the restart and is not-started/);
+    const unanswered = obs({ items: [item("A-2", { kind: "person", why: "escalated" }, { job: escalated })] });
+    assert.match(fires("G1", unanswered, { ...down, items: unanswered.items }, settled) ?? "", /was person\(escalated\) before the restart/);
   });
   it("G2", "the tick threw", () => {
     assert.match(fires("G2", obs({ tickError: "boom" })) ?? "", /threw: boom/);

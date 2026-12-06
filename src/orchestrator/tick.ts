@@ -17,7 +17,7 @@ import { refKey } from "../model/types.ts";
 import { providerFor } from "./providers/index.ts";
 import { loadVotes, withVotes } from "../store/votes.ts";
 import { BACKLOG_REASON, busyElsewhere, busyItems, compareItems, foreignChanges, readyItems, sameFilesWait } from "./candidates.ts";
-import { sameFilesWords } from "../core/sameFiles.ts";
+import { sameFilesWords, waitsOn } from "../core/sameFiles.ts";
 import { earlierText } from "../core/earlier.ts";
 import { familyText, inertTags, LINKED_TYPES, linkedText } from "../core/linked.ts";
 import { linkedItem } from "./aboutOthers.ts";
@@ -1478,7 +1478,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       // now: one started earlier in this tick is busy, one dropped for another machine earlier in it is not (#293). So are the Items another
       // machine's agent holds, read from their logs (#296).
       const busy = [...busyItems(jobs), ...busyElsewhere(items, jobs, at, deps.actions.claimant)];
-      const wait = sameFilesWait(entry.job, busy, allAnswers, entry.item.log);
+      const wait = sameFilesWait(entry.job, busy, allAnswers, entry.item.log, waitsOn(items, entry.item.ref));
       if (wait) {
         reasons.push(`${entry.item.ref.id} ${sameFilesWords(wait.waitsFor, wait.mayConflict)}`);
         continue;
