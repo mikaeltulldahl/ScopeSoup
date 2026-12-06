@@ -739,6 +739,16 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("L1", unread, held(tooLarge, { kind: "tick" })), null);
     assert.match(fires("L1", held(tooLarge), held(tooLarge, { kind: "tick" })) ?? "", /Ada set its size to medium/);
     assert.match(fires("L1", held(rebuilt), held(rebuilt, { kind: "tick" })) ?? "", /held for a split/);
+    // Excused: the remote is down, a write failed, work waits to be pushed, another machine asked, the board said why it stays held.
+    const down = { refusedRewrites: 0, down: true, items: 0, retries: 0 };
+    assert.equal(fires("L1", { ...held(tooLarge), remote: down }, { ...held(tooLarge, { kind: "tick" }), remote: down }), null);
+    assert.equal(fires("L1", held(tooLarge), { ...held(tooLarge, { kind: "tick" }), events: [event(key("A-1"), "orchestrator", "orchestrator.host_write_failed")] }), null);
+    const unpushed = { ...tooLarge, unpushed: { since: AT } } as Job;
+    assert.equal(fires("L1", held(unpushed), held(unpushed, { kind: "tick" })), null);
+    const asked = (j: Job, action: Observation["action"] = { kind: "sync" }) => obs({ machine: "laptop-a", action, items: [item("A-1", NOTHING, { item: { ...scoped("medium"), openQuestions: [{ at: AT, by: { who: "scopesoup", machine: "laptop-b", agent: true }, question: TOO_LARGE, options: [] }] }, job: j })] });
+    assert.equal(fires("L1", asked(tooLarge), asked(tooLarge, { kind: "tick" })), null);
+    const stays = [{ step: 1, path: "/api/item/scope", body: { ref: key("A-1"), size: "medium", paths: [] }, status: 200, response: { message: "Ada set A-1's size to medium. It stays held for a split: its question could not be answered in its log (offline)." }, item: "A-1" }] as never;
+    assert.equal(fires("L1", obs({ items: [item("A-1", NOTHING, { item: scoped("medium"), job: tooLarge })], requests: stays })), null);
   });
   it("L2", "an assign answered with OK is not on the host, or it moved the card (#370)", () => {
     const assigned = (to: string) => [{ step: 1, path: "/api/item/assign", body: { id: "A-1", to }, status: 200, response: {}, item: "A-1" }] as never;

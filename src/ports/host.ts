@@ -317,6 +317,14 @@ export class WriteLater extends Error {
   }
 }
 
+/** The person named was assigned, but the others could not all be taken off: the item has more assignees than the one named (#370). */
+export class PartlyAssigned extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PartlyAssigned";
+  }
+}
+
 /** The comment would be over the host's comment limit (`COMMENT_LIMIT` on GitHub); nothing was posted. */
 export class TooLarge extends Error {
   /** The host's limit, in characters. */

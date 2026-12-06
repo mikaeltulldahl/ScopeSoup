@@ -48,7 +48,7 @@ import { restartedSince, workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { applyMove, childPlan, isMove, MOVES, moveWhys, openDescendants, pickTarget, ROLE_WORDS, runningRole } from "./moves.ts";
 import { personScope, readScope, scopeInUse, scopeProposal } from "../core/scope.ts";
-import { heldForSplit } from "../orchestrator/cycle.ts";
+import { freeingForSplit as freeing, heldForSplit } from "../orchestrator/cycle.ts";
 import { logOf } from "../orchestrator/scope.ts";
 import { nextStep, release as releasePark } from "../orchestrator/jobs.ts";
 import type { ChildPlan, Target } from "./moves.ts";
@@ -2473,8 +2473,6 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * Scope Soup uses, and a later triage that says otherwise only proposes. A size other than large ends triage's "too large" park here:
    * its question is answered in the log, and the implement step goes next, as the level says.
    */
-  /** Items whose park for a split a scope request is ending now (#369). */
-  const freeing = new Set<string>();
 
   async function scopeRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
     let body: Record<string, unknown>;

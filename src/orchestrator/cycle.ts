@@ -1716,6 +1716,9 @@ export const TOO_LARGE = "Triage: too large for one change (large means a story)
 /** The same park when the large size is a person's, not triage's (#369). */
 export const SET_LARGE = "Size set to large by a person: too large for one change (large means a story), and triage proposed no split. Split it into smaller Items first, set a smaller size, or answer here to have triage propose the split.";
 
+/** Items whose park for a split a person's request on this board is ending now: the tick leaves them to it, so one answer is written (#369). */
+export const freeingForSplit = new Set<string>();
+
 /** The job is held for a split: parked not ready because the size in use was large (#369). */
 export function heldForSplit(job: Job | undefined): boolean {
   const parked = job ? parkedOf(job) : undefined;
@@ -1728,7 +1731,10 @@ export function heldForSplit(job: Job | undefined): boolean {
  * log, and the implement step is next. True when it went on; a write that failed is said, and the next tick tries again.
  */
 export async function endHeldForSplit(ctx: Context, job: Job, item: WorkItem): Promise<boolean> {
-  if (!heldForSplit(job)) return false;
+  if (!heldForSplit(job) || freeingForSplit.has(refKey(job.item))) return false;
+  // Another machine asked about the park: its tick ends its own question and goes on (a job here, rebuilt from the log, would only be
+  // dropped again for that machine's question).
+  if (othersAsk(ctx, item)) return false;
   const used = jobScope(job, logOf(item));
   if (!used.size || used.size === "large") return false;
   const why = `Size set to ${used.size}${used.by ? ` by ${used.by}` : ""}: no longer held for a split.`;

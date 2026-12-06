@@ -314,7 +314,8 @@ function fakeApi(issues: Record<number, { title: string; assignees: string[]; st
       status = 201;
     } else if (method === "DELETE" && /\/assignees$/.test(path)) {
       const number = Number(/issues\/(\d+)\//.exec(path)![1]);
-      issues[number]!.assignees = issues[number]!.assignees.filter((login) => !(body?.assignees as string[]).includes(login));
+      // One GitHub will not take off (a login it no longer knows, say) stays.
+      issues[number]!.assignees = issues[number]!.assignees.filter((login) => login.startsWith("stuck") || !(body?.assignees as string[]).includes(login));
     } else if (method === "GET" && path.startsWith("/repos/o/r/pulls?")) json = [];
     else if (method === "POST" && path === "/repos/o/r/pulls") {
       status = 201;
@@ -401,6 +402,11 @@ test("github: given to one person, an issue with several assignees keeps only th
   assert.match((await assignItem(backend, "1", { id: "jonas" })).message, /to jonas, in place of bo/);
   assert.deepEqual(api.calls.filter((call) => call.method === "DELETE").map((call) => call.body), [{ assignees: ["bo", "cy"] }]);
   assert.deepEqual((await listItems(backend, {})).map((row) => row.holder), ["jonas"]);
+});
+
+test("github: an assign whose add took but whose other assignees stayed says so, not that it did not assign (#370)", async () => {
+  const { backend } = await github({ 1: { title: "Ring the bell", assignees: ["stuck-bo"] } });
+  await assert.rejects(assignItem(backend, "1", { id: "jonas" }), (error) => error instanceof Refused && /jonas was given 1 "Ring the bell", but GitHub kept its other assignees/.test(error.message) && !/did not assign/.test(error.message));
 });
 
 test("github: list --search and show read the issues through the same backend", async () => {

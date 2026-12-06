@@ -1564,11 +1564,18 @@ export const RULES: Rule[] = [
         if (!heldForSplit(i.job)) return null;
         const person = personScope(logOf(i.item));
         if (!person || person.size === "large") return null;
-        const setHere = o.requests.some((r) => r.path === "/api/item/scope" && r.status === 200 && (r.item ?? "") === i.id && r.body.size === person.size);
-        // A tick that read the person's line (this board's store had it before the tick) lets the park go, whoever's park it was.
+        // The board it was set on lets it go at once, unless it said why not (its question could not be answered in the log).
+        const setHere = o.requests.some((r) => r.path === "/api/item/scope" && r.status === 200 && (r.item ?? "") === i.id && r.body.size === person.size
+          && !/stays held/.test(String((r.response as { message?: unknown } | null)?.message ?? "")));
+        // A tick that read the person's line (this board's store had it before the tick) lets the park go. Not when it could not write
+        // (the remote is down, a write failed), nor on a tick that leaves the job alone by design: a session or a person's chat turn on
+        // it, work only here waiting to be pushed, a To do pick whose going waits, or a question another machine asked about the park.
         const before = prev ? prevOf(prev, i.key) : undefined;
         const read = before ? personScope(logOf(before.item)) : undefined;
-        const ticked = o.action.kind === "tick" && read !== undefined && read.size !== "large";
+        const others = (i.item.openQuestions ?? []).some((q) => q.by.agent && !!q.by.machine && q.by.machine !== o.machine);
+        const failed = o.events.some((e) => e.subject === i.key && /host_write_failed|push_failed|push_stuck|push_owed/.test(e.kind));
+        const leftAlone = !!before?.job && (before.job.unpushed !== undefined || pickedFor(before.job, "todo") || before.live.length > 0 || i.live.length > 0);
+        const ticked = o.action.kind === "tick" && read !== undefined && read.size !== "large" && !o.remote.down && !(prev?.remote.down ?? false) && !failed && !leftAlone && !others;
         return setHere || ticked ? `${i.id} is held for a split, but ${person.who} set its size to ${person.size}` : null;
       });
     },

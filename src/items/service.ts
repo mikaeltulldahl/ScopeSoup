@@ -11,6 +11,7 @@ import { refKey } from "../model/types.ts";
 import { inertText } from "../orchestrator/hostText.ts";
 import { workBranch } from "../orchestrator/paths.ts";
 import type { WorkPort, WriteOutcome, WritePort } from "../ports/host.ts";
+import { PartlyAssigned } from "../ports/host.ts";
 import type { RemoteBranches } from "./remoteBranch.ts";
 
 export { FROM_CLAUDE_CODE, HANDBACK_LABEL };
@@ -425,6 +426,7 @@ export async function assignItem(backend: Backend, name: string, to: Assignee): 
       try {
         await write.assignOnly(ref, person.id);
       } catch (error) {
+        if (error instanceof PartlyAssigned) throw new Refused(`${shownTo} was given ${wording(item)}, but GitHub kept its other assignees, so it may still show as theirs: ${error.message}. Take them off on GitHub.`);
         throw new Refused(`GitHub did not assign ${shownTo} to ${wording(item)}: is it a login with access to the repository? (${error instanceof Error ? error.message : String(error)})`);
       }
     } else await write.setAssignees(ref, [person.id], holder ? [holder.actor.id] : []);

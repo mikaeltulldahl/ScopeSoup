@@ -6,7 +6,7 @@ import { changeText } from "../../model/labels.ts";
 import type { Actor, Change, Ref, RepoLabel, Run, Runner, WorkItem } from "../../model/types.ts";
 import { refKey } from "../../model/types.ts";
 import type { AnswerWrite, Capability, ChangePort, CiPort, Cursor, ExternalCheck, Host, HostEvent, HostInfo, Page, QueueCiPort, RepositoryPort, WatchPort, WorkPort, WritePort } from "../../ports/host.ts";
-import { AlreadyAnswered, BodyChanged, COMMENT_LIMIT, NotScopeSoups, TooLarge, WorkGone, WriteLater } from "../../ports/host.ts";
+import { AlreadyAnswered, BodyChanged, COMMENT_LIMIT, NotScopeSoups, PartlyAssigned, TooLarge, WorkGone, WriteLater } from "../../ports/host.ts";
 import type { Client, FetchLike } from "./client.ts";
 import { GitHubError, createClient, transient } from "./client.ts";
 import type { LogKeep, LogLine, Thread } from "./conventions.ts";
@@ -900,8 +900,12 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
       failIf(work, notApplied(added, { add: [], remove: [] }, { add: [login], remove: [] }));
       const others = (added.assignees ?? []).map((user) => user.login).filter((each) => each.toLowerCase() !== login.toLowerCase());
       if (others.length === 0) return;
-      await client.send("DELETE", r(`/issues/${work.id}/assignees`), { assignees: others });
-      failIf(work, notApplied(await reread(work), { add: [], remove: [] }, { add: [], remove: others }));
+      try {
+        await client.send("DELETE", r(`/issues/${work.id}/assignees`), { assignees: others });
+        failIf(work, notApplied(await reread(work), { add: [], remove: [] }, { add: [], remove: others }));
+      } catch (error) {
+        throw new PartlyAssigned(`${login} is assigned to #${work.id}, but ${others.join(", ")} could not be taken off: ${error instanceof Error ? error.message : String(error)}`);
+      }
     },
     async openChange(input) {
       const owner = config.repo.split("/")[0] ?? "";
