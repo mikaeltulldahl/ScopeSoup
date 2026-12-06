@@ -2231,12 +2231,13 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   async function writeFields(ref: Ref, patch: WorkPatch, changed: string[], via?: string): Promise<void> {
     const write = items?.write;
     if (write?.editWork && ref.host === items!.host) {
-      stale = true;
+      metaWrites++;
       const done = await write.editWork(ref, patch);
       if (write.appendLog) await write.appendLog(done.work, { kind: "edited", by: by(), fields: { changed, ...(via ? { via } : {}) } });
       return;
     }
     if (options.hostEdit && ref.host === options.hostEdit.host) {
+      hostWrites++;
       if (!(await options.hostEdit.edit(ref, patch))) throw new Error(`${ref.id} cannot be written on ${ref.host}.`);
       return;
     }
@@ -2247,14 +2248,16 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * The turn link changes take, one at a time (plan, write): `inLinkTurn` runs `work` once the ones before it are done, and answers only
    * once a sync that began after its write is done, so the page and the tick see it (#377). A turn that wrote on the meta branch syncs
    * before the next turn plans, since the plan reads the store; turns through `hostEdit` read their Items back themselves and share the
-   * sync after them (`syncSince`). Host calls time out in the clients, so no turn waits for good.
+   * sync after them (`syncSince`). A turn that wrote nothing answers at once. The writes are counted, and a turn compares the counts
+   * from its start with those from its end, so no other sync can clear the sign of its write. Host calls time out in the clients, so no
+   * turn waits for good.
    */
   let linkTurn: Promise<unknown> = Promise.resolve();
-  let stale = false;
+  let metaWrites = 0;
+  let hostWrites = 0;
   let syncing: Promise<void> | null = null;
   let queued: Promise<void> | null = null;
   function runSync(): Promise<void> {
-    stale = false;
     const done = (async () => {
       try {
         await options.syncNow?.();
@@ -2280,12 +2283,16 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   /** A turn that failed before it could say why (`writeLinks` says a host's refusal itself). */
   const linkFailure = (error: unknown): LinkProblem => ({ status: 502, code: "WRITE_FAILED", message: `The links could not be written: ${error instanceof Error ? error.message : String(error)}` });
   async function inLinkTurn<T>(work: () => Promise<T>): Promise<T> {
+    let wrote = false;
     let synced = false;
     const turn = linkTurn.then(async () => {
+      const metaBefore = metaWrites;
+      const hostBefore = hostWrites;
       try {
         return await work();
       } finally {
-        if (stale) {
+        wrote = metaWrites !== metaBefore || hostWrites !== hostBefore;
+        if (metaWrites !== metaBefore) {
           await syncSince();
           synced = true;
         }
@@ -2295,7 +2302,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     try {
       return await turn;
     } finally {
-      if (!synced) await syncSince();
+      if (wrote && !synced) await syncSince();
     }
   }
 
@@ -2422,7 +2429,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       try {
         if (changed.length > 0) await writeFields(ref, { links: delta }, changed);
         if (ownGone.length > 0 && items?.write?.appendLog && ref.host === items.host) {
-          stale = true;
+          metaWrites++;
           // One of Scope Soup's own blockers, in the Item's log: a newer `blocked` line names the rest, read from the log as it is then.
           await items.write.appendLog(ref, {
             kind: "blocked", by: by(),
@@ -2874,6 +2881,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     }
     if (onHost) {
       try {
+        hostWrites++;
         await hostEdit!.edit(current.ref, patch);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
