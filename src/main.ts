@@ -4,7 +4,8 @@
 // Settings that belong to this installation (not to the project) come from the environment:
 //   SCOPESOUP_DATA           directory for the database (default: "data" beside the config file found, else ./data; refused inside a git working tree)
 //   SCOPESOUP_HOST           address to listen on (default 127.0.0.1)
-//   SCOPESOUP_PORT           port (default 4310)
+//   SCOPESOUP_PORT           port (default 0: one the system picks, written to scopesoup.server.json in the data folder)
+//   SCOPESOUP_APP_CHILD      "1" when the app runs it: a line "quit" on the input, or the input closing, stops it
 //   SCOPESOUP_ALLOW_LAN      "1" to allow an address other than loopback; there is no login yet
 //   SCOPESOUP_META_REPO      a git repository (path) whose meta ref holds the items (docs/DESIGN.md,
 //                         "Items on a meta branch"); read straight from its object store; fetched and
@@ -42,6 +43,8 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startDataDir } from "./dataDir.ts";
+import { quitOnInput, stopOnce } from "./stopOnce.ts";
+import { alreadyRunning, removeServerFile, writeServerFile } from "./serverFile.ts";
 import { createMedia } from "./orchestrator/media.ts";
 import { createConfigLoader } from "./config/loader.ts";
 import { findConfig } from "./config/locate.ts";
@@ -106,7 +109,7 @@ import { NEWER_STORE, STORE_VERSION } from "./store/schema.ts";
 import { openStore } from "./store/store.ts";
 import type { Store } from "./store/store.ts";
 import { createSync } from "./sync/index.ts";
-import { homeOf, revertFailedStart } from "./upgrade/home.ts";
+import { homeOf, markInUse, revertFailedStart, unmarkInUse } from "./upgrade/home.ts";
 import { DEFAULT_REPO } from "./upgrade/releases.ts";
 import { createUpgrader } from "./upgrade/upgrader.ts";
 import type { Upgrader } from "./upgrade/upgrader.ts";
@@ -133,6 +136,14 @@ async function main(): Promise<void> {
   if (!data.ok) throw new Error(data.error);
   const dataDir = data.dir;
   mkdirSync(dataDir, { recursive: true });
+  // Two servers on one data folder would run two orchestrators on one store: the second refuses.
+  // Not a failed start of a new version: the version pointer stays as it is.
+  const twice = await alreadyRunning(dataDir);
+  if (twice) {
+    console.error(twice);
+    process.exitCode = 1;
+    return;
+  }
   const storePath = join(dataDir, "scopesoup.sqlite");
   const store = openStore(storePath);
   // A newer database is read only: the server writes from its first tick, so it does not start on one.
@@ -141,6 +152,8 @@ async function main(): Promise<void> {
     throw new Error(`${storePath} is version ${store.format.version} and this Scope Soup knows versions 0 to ${STORE_VERSION}: ${NEWER_STORE}. Nothing was changed.`);
   }
   store.appendEvent({ kind: "scopesoup.started", actor: "scopesoup", data: { pid: process.pid, version } }, iso());
+  // This version's folder stays while this runs, whatever another project's upgrade cleans up (decision 174).
+  if (home) markInUse(home, basename(root));
   // Jobs an older Scope Soup stored go now, each with its event, before the board can make a job at the same Item (decision 137).
   store.tx(() => dropUnreadable(store, iso()));
   console.log(`Scope Soup ${version}${checkout ? " (development checkout)" : home ? ` from ${home}` : ""}.`);
@@ -421,7 +434,8 @@ async function main(): Promise<void> {
     ...(chat ? { chat } : {}),
     ...(existsSync(staticDir) ? { staticDir } : {}),
     ...(env.SCOPESOUP_HOST ? { host: env.SCOPESOUP_HOST } : {}),
-    ...(env.SCOPESOUP_PORT ? { port: Number(env.SCOPESOUP_PORT) } : {}),
+    // A port the system picks unless SCOPESOUP_PORT names one: a project runs beside the app (4310) and beside other projects.
+    port: env.SCOPESOUP_PORT ? Number(env.SCOPESOUP_PORT) : 0,
     allowLan: env.SCOPESOUP_ALLOW_LAN === "1",
     ...(itemHost?.write ? { items: { host: itemHost.info.id, write: itemHost.write, ...(itemHost.work ? { work: itemHost.work } : {}) } } : {}),
     ...(itemHost?.info.machine ? { machine: itemHost.info.machine } : {}),
@@ -571,14 +585,13 @@ async function main(): Promise<void> {
   // The orchestrator came up paused: start again what Get latest or Go back paused, as it was before.
   upgrader.restore();
   console.log(`Scope Soup is listening on ${where.url}`);
+  writeServerFile(dataDir, where.url);
   console.log(describeHosts(hostSet));
   console.log(loop ? `Orchestrator on, configuration ${configFile}.` : `Orchestrator off: no ${configFile}.`);
   if (!existsSync(staticDir)) console.log("The web app is not built (pnpm web:build): only the API is served.");
 
-  let stopping = false;
-  const stop = async (signal: string): Promise<void> => {
-    if (stopping) return;
-    stopping = true;
+  // One stop, whichever way in: each waits for the one under way (src/stopOnce.ts).
+  const stopper = stopOnce(async (signal: string): Promise<void> => {
     console.log(`${signal}: stopping.`);
     sync.stop();
     upgrader.stop();
@@ -593,10 +606,16 @@ async function main(): Promise<void> {
     await server.stop();
     store.appendEvent({ kind: "scopesoup.stopped", actor: "scopesoup", data: { signal } }, iso());
     store.close();
-  };
-  restartAfterStop = () => void stop("upgrade").then(() => process.exit(RESTART_EXIT_CODE));
-  process.on("SIGINT", () => void stop("SIGINT"));
-  process.on("SIGTERM", () => void stop("SIGTERM"));
+    removeServerFile(dataDir);
+    if (home) unmarkInUse(home);
+  });
+  /** An upgrade asks the launcher to start the new version; any other stop ends here. */
+  const exitCodeFor = (reason: string): number => (reason === "upgrade" ? RESTART_EXIT_CODE : 0);
+  restartAfterStop = () => void stopper.stop("upgrade").then(() => process.exit(exitCodeFor(stopper.reason() ?? "upgrade")));
+  process.on("SIGINT", () => void stopper.stop("SIGINT"));
+  process.on("SIGTERM", () => void stopper.stop("SIGTERM"));
+  // Run by the app (src/app/supervisor.ts): a line "quit" on the input, or the input closing (the app is gone), stops it as Ctrl-C does.
+  if (env.SCOPESOUP_APP_CHILD === "1") quitOnInput(process.stdin, stopper, (code) => process.exit(code), exitCodeFor);
 }
 
 /**

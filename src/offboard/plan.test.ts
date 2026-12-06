@@ -133,3 +133,10 @@ describe("shortcuts on the manifest", () => {
     assert.deepEqual(entry?.action, { do: "delete-path", path: lnk });
   });
 });
+
+test("the app's shortcuts stay while other projects use them, and are never acted on then", () => {
+  const plan = offboardPlan(found({ folders: [{ path: "C:/Startup/Scope Soup at login.lnk", what: "Scope Soup's shortcut (Startup folder)", exists: true, shared: "the computer's: 1 other project on this machine's list use it" }] }));
+  const entry = byKey(plan.groups.flatMap((group) => group.entries)).get("folder C:/Startup/Scope Soup at login.lnk")!;
+  assert.equal(entry.default, "keep");
+  assert.deepEqual(entry.action, { do: "none" });
+});

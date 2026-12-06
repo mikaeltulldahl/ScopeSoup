@@ -49,11 +49,16 @@ function samePath(a: string, b: string): boolean {
 
 /** The configs on the list, as absolute paths; an unreadable list is an empty one. */
 export function knownConfigs(home: string): string[] {
+  return readKnownConfigs(home) ?? [];
+}
+
+/** The configs on the list, or null when the list is not there, cannot be read or is not a list (the app then changes nothing). */
+export function readKnownConfigs(home: string): string[] | null {
   try {
     const raw = JSON.parse(readFileSync(knownConfigsPath(home), "utf8")) as { configs?: unknown };
-    return Array.isArray(raw.configs) ? raw.configs.filter((path): path is string => typeof path === "string" && isAbsolute(path)) : [];
+    return Array.isArray(raw.configs) ? raw.configs.filter((path): path is string => typeof path === "string" && isAbsolute(path)) : null;
   } catch {
-    return [];
+    return null;
   }
 }
 

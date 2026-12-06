@@ -33,6 +33,7 @@ import { itemHref } from "./route.ts";
 import type { Held } from "./heldAnswers.ts";
 import { stepsOnLeave, stepsOnPick } from "./stepper.ts";
 import { answerText, isAnswered, browserStorage, clearHeld, dropOther, loadHeld, pick, pickOther, saveHeld } from "./heldAnswers.ts";
+import { at } from "./base.ts";
 
 /** A session's details behind its row: what its stream shows, and the way to its chat. Loaded when opened. */
 function SessionDetails({ id, now, onTalk }: { id: string; now: number; onTalk?: () => void }) {
@@ -1566,7 +1567,7 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
   const [mediaError, setMediaError] = useState<string | null>(null);
   const media: MediaView | null = page.media
     ? {
-      base: `/media/${encodeURIComponent(item.key)}/`,
+      base: at(`/media/${encodeURIComponent(item.key)}/`),
       names: new Set(page.media.names),
       onDelete: (name) => {
         if (!confirm(`Delete the image ${name}? It goes from this machine${page.media?.shared ? " and from the project's remote" : ""}, and cannot be brought back here.`)) return;
@@ -1599,7 +1600,7 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
             <span class="tag" key={label}>{label}</span>
           ))}
           {item.url && item.openWords && (
-            <a class="tag tag-link" href={item.url} rel="noreferrer">
+            <a class="tag tag-link" href={item.url} target="_blank" rel="noreferrer noopener">
               {item.openWords}
             </a>
           )}
@@ -1705,7 +1706,7 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
           <p>{page.decision.words}</p>
           {item.url && (
             <p>
-              <a href={item.url} rel="noreferrer">
+              <a href={item.url} target="_blank" rel="noreferrer noopener">
                 Open the discussion
               </a>
             </p>
@@ -1747,7 +1748,7 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
                   <span class="row-title">{change.title}</span>
                   <span class="tag">{change.draft ? "draft PR" : change.state}</span>
                   {change.url ? (
-                    <a class="tag tag-link" href={change.url} rel="noreferrer">
+                    <a class="tag tag-link" href={change.url} target="_blank" rel="noreferrer noopener">
                       diff {change.label}
                     </a>
                   ) : (

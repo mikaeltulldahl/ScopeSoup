@@ -6,7 +6,7 @@
 //
 // Without --remove it only shows the plan. With it, only the groups named are acted on, and in each only the entries whose
 // default is "remove"; --include-kept names the groups whose kept entries (unmerged branches, open pull requests, folders with
-// work in them) go too. Acting needs Scope Soup stopped: it refuses while the board answers on SCOPESOUP_PORT (default 4310).
+// work in them) go too. Acting needs Scope Soup stopped: it refuses while the project's server runs (its `scopesoup.server.json`, a board on SCOPESOUP_PORT when that is set, or the app running it).
 // `record` is how the onboarding skill notes what it changed in the project (the manifest, `src/config/manifest.ts`).
 // Exit code 0 when everything asked was done, 1 when something was not, 2 for a wrong command line.
 
@@ -14,7 +14,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { writeFileSync } from "node:fs";
+import { projectSlug } from "../app/projects.ts";
 import { findConfig, installHome } from "../config/locate.ts";
+import { appUrl } from "../open.ts";
+import { answeringServer } from "../serverFile.ts";
 import { recordInManifest, type ManifestThing } from "../config/manifest.ts";
 import { realGit, type Git } from "../orchestrator/process.ts";
 import { act, reportText } from "./act.ts";
@@ -35,6 +38,8 @@ export interface PlanOptions {
   install?: string;
   /** Scope Soup's home, whose list of configs the config is taken off; default `installHome()`, null for none. */
   home?: string | null;
+  /** Where the last project's offboarding looks for the app's shortcuts by name; default: this user's own folders. */
+  shortcutFolders?: readonly string[];
 }
 
 /** Reads and scans, then plans: what the CLI prints and the Settings page shows. Reads only. */
@@ -43,7 +48,7 @@ export async function planFor(configFile: string, options: PlanOptions = {}): Pr
   const setup = await readSetup(configFile, git);
   const token = process.env.SCOPESOUP_GITHUB_TOKEN;
   const github = setup.githubRepo ? (options.github ? options.github(setup.githubRepo) : token ? githubPort(token, setup.githubRepo) : null) : null;
-  const found = await scan(setup, { git, github, install: options.install ?? INSTALL, home: options.home === undefined ? installHome() : options.home, ...(options.dataDir ? { dataDir: options.dataDir } : {}) });
+  const found = await scan(setup, { git, github, install: options.install ?? INSTALL, home: options.home === undefined ? installHome() : options.home, ...(options.shortcutFolders ? { shortcutFolders: options.shortcutFolders } : {}), ...(options.dataDir ? { dataDir: options.dataDir } : {}) });
   const plan = offboardPlan(found);
   if (setup.problems.length > 0) plan.notes.push(...setup.problems);
   return { setup, plan, github };
@@ -71,6 +76,23 @@ export async function boardRunning(port: number): Promise<boolean> {
   }
 }
 
+/**
+ * True when Scope Soup's app (decision 174) runs this project: its slug is on the app's status and not ended. The app's own
+ * address answers no /api/health, and the project's server is on a port the system picked, so the board check alone misses it.
+ */
+export async function runsInApp(configFile: string, url: string = appUrl(process.env), fetchImpl: typeof fetch = fetch): Promise<boolean> {
+  try {
+    const response = await fetchImpl(`${url}/app/api/status`, { signal: AbortSignal.timeout(1500) });
+    if (!response.ok) return false;
+    const status = (await response.json()) as { app?: unknown; projects?: { slug?: unknown; state?: unknown }[] };
+    if (status.app !== "scopesoup" || !Array.isArray(status.projects)) return false;
+    const slug = projectSlug(configFile);
+    return status.projects.some((project) => project.slug === slug && project.state !== "stopped" && project.state !== "failed");
+  } catch {
+    return false;
+  }
+}
+
 export interface RunOptions extends PlanOptions {
   remove: Set<Group>;
   includeKept: Set<Group>;
@@ -92,8 +114,13 @@ export async function offboard(configFile: string, options: RunOptions): Promise
     };
   }
   const lines = [`Removing: ${[...options.remove].join(", ")}${options.includeKept.size > 0 ? `; kept entries too in: ${[...options.includeKept].join(", ")}` : ""}.`];
-  if (await (options.running ?? (() => boardRunning(Number(process.env.SCOPESOUP_PORT ?? 4310))))()) {
-    lines.push("Scope Soup is still running (its board answers). Press Stop on the board, end the program, and run this again. Nothing was changed.");
+  // Its server is where its data folder says (`src/serverFile.ts`), on SCOPESOUP_PORT when that is set, or in the app.
+  const running = options.running ?? (async () =>
+    (await answeringServer(options.dataDir ?? join(setup.configFolder, "data"))) !== null
+    || (process.env.SCOPESOUP_PORT ? await boardRunning(Number(process.env.SCOPESOUP_PORT)) : false)
+    || (await runsInApp(configFile)));
+  if (await running()) {
+    lines.push("Scope Soup is still running this project (its board answers, or the app runs it). Press Stop on the board, quit Scope Soup (`scopesoup stop`, or Quit Scope Soup in the app's menu), and run this again. Nothing was changed.");
     return { ok: false, lines };
   }
   const out = resolve(options.out ?? defaultOutFolder(setup.configFolder));

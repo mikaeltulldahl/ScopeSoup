@@ -14,6 +14,8 @@ export const COMMANDS: Readonly<Record<string, string>> = {
   start: "src/main.ts",
   item: "src/item.ts",
   open: "src/open.ts",
+  stop: "src/stop.ts",
+  app: "src/app/main.ts",
   shortcut: "src/shortcut.ts",
   "config:check": "src/config/check.ts",
   "config:register": "src/config/register.ts",
@@ -27,16 +29,17 @@ export const COMMANDS: Readonly<Record<string, string>> = {
 
 const USAGE = [
   "usage: scopesoup <command> [...]",
-  "  start           start Scope Soup (the board on http://127.0.0.1:4310)",
+  "  open            open Scope Soup's app (a tab per project, http://127.0.0.1:4310), starting it in the background if it is not running; in a project's repository, on that project's tab",
+  "  stop            quit Scope Soup's app and every project it runs",
+  "  start           run one project's Scope Soup in this terminal (on a port the system picks, printed; SCOPESOUP_PORT sets one)",
   "  item ...        file, claim, hand back and list Items",
-  "  open            start Scope Soup for the project in the background if it is not running, and open the board in the browser",
-  "  shortcut        make a Start menu shortcut (--desktop, --startup too) that does `open` (Windows)",
+  "  shortcut        make the Start menu shortcut \"Start Scope Soup\" (--desktop too; --startup / --no-startup: Run on startup or not; --tray / --no-tray: the tray icon) (Windows)",
   "  config:check    check this machine's scopesoup.config.json",
   "  config:register put a project's scopesoup.config.json on this machine's list, so commands run in its repository find it",
   "  demo            the board over made-up data, on http://127.0.0.1:4320; touches no project",
   "  version         print the version that runs",
   "  setup-home      make this release Scope Soup's current version and write the launcher (once, after unpacking)",
-  `  also: ${Object.keys(COMMANDS).filter((name) => !["start", "item", "open", "shortcut", "config:check", "config:register", "demo"].includes(name)).join(", ")}`,
+  `  also: ${Object.keys(COMMANDS).filter((name) => !["start", "item", "open", "stop", "shortcut", "config:check", "config:register", "demo"].includes(name)).join(", ")}`,
 ].join("\n");
 
 async function main(args: string[]): Promise<void> {

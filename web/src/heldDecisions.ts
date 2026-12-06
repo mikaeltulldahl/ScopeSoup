@@ -3,6 +3,7 @@
 // until Send, so a reload keeps them. Pure apart from the storage handed in; every access is wrapped.
 
 import type { HeldStorage } from "./heldAnswers.ts";
+import { storageKey } from "./base.ts";
 
 /** A pick on one decision: Accept, or Overturn with a person's decision (the text may still be empty while it is written). */
 export interface HeldPick {
@@ -20,7 +21,7 @@ export interface PickEntry {
 const PREFIX = "scopesoup.heldDecisions.";
 
 /** The storage key of an Item's held picks. */
-export const picksKey = (itemKey: string): string => `${PREFIX}${itemKey}`;
+export const picksKey = (itemKey: string): string => storageKey(`${PREFIX}${itemKey}`);
 
 function isPick(value: unknown): value is HeldPick {
   if (typeof value !== "object" || value === null) return false;

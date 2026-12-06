@@ -9,6 +9,7 @@
 //     scopesoup-0.5.0/                a release, unpacked as it came
 //     scopesoup-0.4.2/                the version before it (kept for "Go back", at most one)
 //     backups/                     the database and config copies made before a switch
+//     in-use/<pid>                 the release folder each running Scope Soup process runs from: kept by cleanUp while it runs
 //
 // The launcher owns the restart: Scope Soup exits with RESTART_EXIT_CODE and the launcher starts the pointer's version.
 
@@ -148,13 +149,15 @@ export function revertFailedStart(home: string, folder: string, at: string): str
  * returns to is deleted; that one too after the current one has run cleanly for a day (`now`), or when `beforeUpgrade`.
  * Returns the folders deleted.
  */
-export function cleanUp(home: string, now: Date, beforeUpgrade = false): string[] {
+export function cleanUp(home: string, now: Date, beforeUpgrade = false, alive: (pid: number) => boolean = isAlive): string[] {
   const current = readPointer(home);
   if (!current) return [];
   const state = readState(home);
   const previous = previousFolder(home);
   const cleanDay = state?.startedAt !== undefined && !state.failedStart && now.getTime() - Date.parse(state.startedAt) >= CLEAN_DAY_MS;
-  const keep = new Set([current, ...(previous && !beforeUpgrade && !cleanDay ? [previous] : [])]);
+  // A folder a live process runs from stays, whatever the policy says: the app and its other projects keep their version
+  // until they are restarted (decision 174), when one project upgraded.
+  const keep = new Set([current, ...(previous && !beforeUpgrade && !cleanDay ? [previous] : []), ...foldersInUse(home, alive)]);
   const removed: string[] = [];
   for (const folder of versionFolders(home)) {
     if (keep.has(folder)) continue;
@@ -163,6 +166,59 @@ export function cleanUp(home: string, now: Date, beforeUpgrade = false): string[
   }
   if (state && previous && removed.includes(previous)) writeState(home, { ...state, removedFrom: now.toISOString() });
   return removed;
+}
+
+/** The folder in the home where each running Scope Soup process notes the release folder it runs from: a file per process id. */
+export const IN_USE = "in-use";
+
+/** Whether process `pid` runs (one this user may not signal runs too). */
+export function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** Notes that process `pid` runs from the release folder `folder`, so `cleanUp` keeps it. Never throws. */
+export function markInUse(home: string, folder: string, pid: number = process.pid): void {
+  try {
+    mkdirSync(join(home, IN_USE), { recursive: true });
+    writeFileSync(join(home, IN_USE, String(pid)), folder);
+  } catch {
+    // Without the note the folder may be deleted a day after an upgrade while this runs; nothing else depends on it.
+  }
+}
+
+/** Takes the note of `pid` away (it stops). Never throws. */
+export function unmarkInUse(home: string, pid: number = process.pid): void {
+  rmSync(join(home, IN_USE, String(pid)), { force: true });
+}
+
+/** The release folders live processes run from; the notes of processes that are gone are deleted. */
+export function foldersInUse(home: string, alive: (pid: number) => boolean = isAlive): Set<string> {
+  const folders = new Set<string>();
+  let names: string[] = [];
+  try {
+    names = readdirSync(join(home, IN_USE));
+  } catch {
+    return folders;
+  }
+  for (const name of names) {
+    const file = join(home, IN_USE, name);
+    if (!/^\d+$/.test(name) || !alive(Number(name))) {
+      rmSync(file, { force: true });
+      continue;
+    }
+    try {
+      const folder = readFileSync(file, "utf8").trim();
+      if (versionOfFolder(folder)) folders.add(folder);
+    } catch {
+      // Unreadable: as if it were not there.
+    }
+  }
+  return folders;
 }
 
 /** The Windows launcher: runs the version `current` names, and starts it again when it exits asking for a restart. */
