@@ -3,13 +3,13 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { MergeQueueSetup, LevelChoice } from "../../src/config/levels.ts";
 import type { ProjectConfig } from "../../src/config/types.ts";
-import type { ActivityView, BoardView, DraftView, ChatView, FolderName, CommitView, DiffView, HistoryView, ItemBranchState, ItemListView, ItemPage, SessionDetailsView, UsageView } from "../../src/core/views.ts";
+import type { ActivityView, BoardView, ChatView, FolderName, CommitView, DiffView, HistoryView, ItemBranchState, ItemListView, ItemPage, SessionDetailsView, UsageView } from "../../src/core/views.ts";
 import type { OriginalFate, ProposedPart } from "../../src/model/types.ts";
 import { currentPerson, onPersonChange, personHeaders } from "./person.ts";
 import type { PickEntry } from "./heldDecisions.ts";
 
 export type { ProjectConfig };
-export type { BoardView, DiffView, DraftView, ItemPage };
+export type { BoardView, DiffView, ItemPage };
 export type * from "../../src/core/views.ts";
 import type { SwitchPath } from "./switches.ts";
 
@@ -221,8 +221,8 @@ async function postJson(path: string, body: unknown): Promise<{ ref: string; mes
 /** Deletes one of an Item's images: here and, when it was pushed, from its media ref (the server records who). */
 export const postMediaDelete = (ref: string, name: string) => postJson("/api/item/media/delete", { ref, name });
 
-/** A person's Approve (with their edit of the text, if any) or Deny of an Item draft. Approve resolves with the new Item's ref key. */
-export const postItemDraft = (id: string, action: "approve" | "deny", text: { title?: string; description?: string; verification?: string } = {}) => postJson("/api/item-draft", { id, action, ...text });
+/** A person's Approve or Deny of a draft Item (decision 172); its text is edited with the Item page's normal edit first. */
+export const postItemDraft = (ref: string, action: "approve" | "deny") => postJson("/api/item/draft", { ref, action });
 
 /** Creates an item, in Backlog, or in To do with `todo` (decision 120). Resolves with its ref key. */
 export const postItem = (fields: ItemFields, todo = false) => postJson("/api/items", { ...fields, ...(todo ? { todo: true } : {}) });

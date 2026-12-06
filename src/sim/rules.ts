@@ -1640,6 +1640,20 @@ export const RULES: Rule[] = [
       });
     },
   },
+  // --- N. Drafts agents propose (decision 172) ---
+  {
+    id: "N1",
+    why: "A draft Item an agent proposed never gets a session or an agent's claim until a person approves it, whatever lane a person moved it to (decision 172).",
+    check(o) {
+      return first(o.items, (i) => {
+        if (!i.item.draft && !i.host?.draft) return null;
+        if (i.live.length > 0) return `the draft ${i.id} has a ${i.live[0]!.role} session`;
+        const holder = (i.host ?? i.item).holder;
+        if (holder?.actor.bot) return `the draft ${i.id} is claimed by ${holder.actor.name}`;
+        return null;
+      });
+    },
+  },
 ];
 
 /** The link a request names (`add` or `remove` of `/api/item/link`), as kept: on which Item, of which type, to which. Blocks is the other's Blocked by. */

@@ -6,7 +6,7 @@
 // Every other end parks the Item with a reason: needs a decision, not ready, escalated.
 
 import { jobScope, logOf } from "./scope.ts";
-import type { Change, LabelChange, RecordedAnswer, Ref, RepoLabel, Session, WorkItem } from "../model/types.ts";
+import type { Change, DraftRole, LabelChange, RecordedAnswer, Ref, RepoLabel, Session, WorkItem } from "../model/types.ts";
 import { changeText, isEmptyChange, keepProposal } from "../model/labels.ts";
 import { optionText, refKey, restructuringWords } from "../model/types.ts";
 import { closeAnswer, duplicatePair, reusableAnswer } from "../core/answerReuse.ts";
@@ -39,10 +39,10 @@ import type { ChangedFile } from "../core/fence.ts";
 import { FENCE_OUTSIDE_FILES, fenceBreach, proposedSplit } from "../core/fence.ts";
 import { restructuringId } from "./restructure.ts";
 import { findingKey, noProgress, shouldDraft } from "./progress.ts";
-import type { ProposedDraft } from "./drafts.ts";
-import { fileDrafts } from "./drafts.ts";
+import type { ProposedDraft, ProposedResult } from "./drafts.ts";
+import { proposeDrafts } from "./drafts.ts";
 import type { ProjectConfig } from "../config/types.ts";
-import { reviewSettings } from "../config/types.ts";
+import { aiLabelOf, reviewSettings } from "../config/types.ts";
 import { busyWhy, duplicateAsked, duplicatePairSettled, workingWhy, isOpenItem, keepAboutOthers, linkedItem as namedItem, proposeRewrite, readWaitingAbouts, reportedDuplicates, writeWaitingAbouts } from "./aboutOthers.ts";
 import type { WaitingAbout } from "./aboutOthers.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
@@ -1490,7 +1490,7 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     if (!answer) return failed(ctx, job, `The triage answer does not have the expected shape, has tool-call markup inside a string, or gives no reason for "not ready" or no question for "needs decision". The answer was: ${JSON.stringify(record.output ?? null).slice(0, 4000)}`);
     job.triage = answer;
     keepAboutOthers(ctx, job, "triage", answer.aboutOthers);
-    keepDrafts(ctx, job, "triage", answer.drafts);
+    await keepDrafts(ctx, job, "triage", answer.drafts);
     // What this triage saw, so it is taken again once that is out of date.
     const text = job.triaging ?? (item ? triagedText(item) : undefined);
     if (text) job.triaged = triagedNow(text, item, ctx.deps.store.list<WorkItem>("work"), ctx.at, main, answer.links ?? []);
@@ -1534,7 +1534,7 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
       return false;
     });
     keepAboutOthers(ctx, job, "implement", about);
-    keepDrafts(ctx, job, "implementor", answer.drafts);
+    await keepDrafts(ctx, job, "implementor", answer.drafts);
     // The decisions it took itself go on the Item first, whether it finished or stopped to ask.
     if (answer.decisions?.length) await recordDecisions(ctx, job, answer.decisions);
     // Stopped without a question after a command was refused: a setting for a person, not a question.
@@ -1599,7 +1599,7 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     if (job.head !== undefined) job.reviewedHead = job.head;
     else delete job.reviewedHead;
     await writeReview(ctx, job, answer);
-    keepDrafts(ctx, job, "reviewer", answer.drafts);
+    await keepDrafts(ctx, job, "reviewer", answer.drafts);
     const must = answer.findings.filter((finding) => finding.severity === "must");
     if (answer.verdict === "approve" && must.length === 0) {
       // An approval starts the review rounds' progress afresh; the merge's stays.
@@ -1617,7 +1617,7 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
           { shouldRound: true },
         );
       }
-      if (should.length > 0) draftShould(ctx, job, item, should);
+      if (should.length > 0) await draftShould(ctx, job, item, should);
       if (ctx.config.level >= 4) return handOver(ctx, job, item);
       // Level 3: Scope Soup merges nothing below level 4. The implementor's own session is resumed to merge it.
       return backToImplementor(ctx, job, APPROVED, "The review approves. Next: the implementor merges it as the project's CLAUDE.md says.", { merge: true });
@@ -1653,31 +1653,46 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
 async function shouldNothingNew(ctx: Context, job: Job, item: WorkItem | null): Promise<void> {
   delete job.resumeWith;
   const should = (job.review?.findings ?? []).filter((finding) => finding.severity === "should" && finding.text.trim());
-  if (should.length > 0) draftShould(ctx, job, item, should);
+  if (should.length > 0) await draftShould(ctx, job, item, should);
   if (ctx.config.level >= 4) return handOver(ctx, job, item);
   return backToImplementor(ctx, job, APPROVED, "The implementor committed nothing for the review's `should` findings; the approved change goes on. Next: the implementor merges it as the project's CLAUDE.md says.", { merge: true });
 }
 
-/** An agent's `drafts`: filed as Item drafts for a person, linked to this Item (decision 95). One filed before is not filed again. */
-function keepDrafts(ctx: Context, job: Job, role: "triage" | "implementor" | "reviewer", drafts: readonly ProposedDraft[] | undefined): void {
+/**
+ * An agent's `drafts`: each made a draft Item on the meta branch, linked to this Item (decision 172). One proposed before from this Item
+ * is not made again. Without a meta branch that can be written here, they are dropped, with an event that says so.
+ */
+async function keepDrafts(ctx: Context, job: Job, role: DraftRole, drafts: readonly ProposedDraft[] | undefined): Promise<void> {
   if (!drafts || drafts.length === 0) return;
   const key = refKey(job.item);
-  const made = fileDrafts(ctx.deps.store, job.item, role, drafts, ACTOR, ctx.at);
   const titles = (list: readonly string[]): string => list.map((title) => `"${clipText(title, 120)}"`).join(", ");
-  if (made.filed.length > 0) {
-    ctx.commit("orchestrator.drafts_filed", `The ${role} of ${job.item.id} proposed ${made.filed.length === 1 ? "a new Item" : `${made.filed.length} new Items`}: ${titles(made.filed.map((each) => each.title))}. ${made.filed.length === 1 ? "It waits" : "They wait"} in Your turn as ${made.filed.length === 1 ? "a draft" : "drafts"} for a person to approve or deny.`, key, { drafts: made.filed.map((each) => each.ref.id) });
+  const host = ctx.deps.drafts;
+  if (!host) {
+    ctx.commit("orchestrator.drafts_dropped", `The ${role} of ${job.item.id} proposed ${titles(drafts.map((each) => each.title))}, but no meta branch can be written here to keep drafts on: they are dropped.`, key, { count: drafts.length });
+    return;
   }
-  if (made.known.length > 0) ctx.commit("orchestrator.drafts_known", `The ${role} of ${job.item.id} proposed ${titles(made.known)} again: filed as a draft before, not filed twice.`, key, { count: made.known.length });
+  let made: ProposedResult;
+  try {
+    const label = aiLabelOf(ctx.config);
+    made = await proposeDrafts(ctx.deps.store, host, job.item, role, drafts, { ...(label ? { label } : {}), at: ctx.at, actor: ACTOR });
+  } catch (error) {
+    ctx.commit("orchestrator.host_write_failed", `The ${role} of ${job.item.id} proposed ${titles(drafts.map((each) => each.title))}; they could not be made drafts on the meta branch: ${error instanceof Error ? error.message : String(error)}`, key, { count: drafts.length });
+    return;
+  }
+  if (made.made.length > 0) {
+    ctx.commit("orchestrator.drafts_filed", `The ${role} of ${job.item.id} proposed ${made.made.length === 1 ? "a new Item" : `${made.made.length} new Items`}: ${titles(made.made.map((each) => each.title))}. ${made.made.length === 1 ? "It waits" : "They wait"} in Backlog as ${made.made.length === 1 ? "a draft" : "drafts"} (${made.made.map((each) => each.ref.id).join(", ")}) for a person to approve or deny.`, key, { drafts: made.made.map((each) => refKey(each.ref)) });
+  }
+  if (made.known.length > 0) ctx.commit("orchestrator.drafts_known", `The ${role} of ${job.item.id} proposed ${titles(made.known)} again: proposed as a draft before, not made twice.`, key, { count: made.known.length });
 }
 
 /**
  * The `should` findings of an approved change, with `review.shouldFindings` "draft" or after their one round back ("fix"), become one
  * draft from the reviewer; the merge goes on.
  */
-function draftShould(ctx: Context, job: Job, item: WorkItem | null, should: readonly Finding[]): void {
+async function draftShould(ctx: Context, job: Job, item: WorkItem | null, should: readonly Finding[]): Promise<void> {
   const listed = should.map((finding) => clipText(`${finding.file ? `${finding.file}: ` : ""}${finding.text.trim()}`, 300)).join(" / ");
   ctx.commit("orchestrator.should_drafted", `The review approved with ${plural(should.length, "\`should\` finding")}; they become a draft for a person, and the merge goes on: ${listed}`, refKey(job.item), { findings: should.length });
-  keepDrafts(ctx, job, "reviewer", [shouldDraft(item ?? { ref: job.item, title: job.item.id }, should)]);
+  await keepDrafts(ctx, job, "reviewer", [shouldDraft(item ?? { ref: job.item, title: job.item.id }, should)]);
 }
 
 /**

@@ -40,7 +40,9 @@ export function readyItems(items: WorkItem[], changes: Change[], jobs: Jobs, now
     if (item.state === "doing" ? job !== undefined || item.holder !== undefined || item.startedOutside : item.state !== "todo") continue;
     let reason: string | undefined;
     const parked = parkedOf(job);
-    if (job) reason = parked ? `parked as "${parked.as}": ${parked.reason}` : `already in work (${stepAt(job)})`;
+    // A draft (decision 172) waits for a person's Approve wherever it is: no agent starts or triages it.
+    if (item.draft) reason = DRAFT_REASON;
+    else if (job) reason = parked ? `parked as "${parked.as}": ${parked.reason}` : `already in work (${stepAt(job)})`;
     // An umbrella is never started or triaged itself.
     else if (item.openChildren > 0) reason = `has ${plural(item.openChildren, "open child item")}`;
     else if ((item.children ?? 0) > 0) reason = "all its child items are done; waiting for a person to close it";
@@ -62,6 +64,9 @@ export function readyItems(items: WorkItem[], changes: Change[], jobs: Jobs, now
   }
   return result;
 }
+
+/** Why a draft is not started, in words. */
+export const DRAFT_REASON = "is a draft an agent proposed: it waits for a person to approve it";
 
 /** Why a Backlog Item is not started, in words. */
 export const BACKLOG_REASON = "is in Backlog: it waits for a person to move it to To do";

@@ -67,6 +67,8 @@ export interface MoveOptions {
   beforeClose?: () => string | undefined;
   /** The person who connected, for the log lines. */
   by: string;
+  /** The new issues get the Items' labels too (an approved draft's AI label, decision 172). A Connect leaves them. */
+  labels?: true;
 }
 
 export interface MoveRow {
@@ -126,7 +128,7 @@ export async function moveItems(options: MoveOptions): Promise<MoveReport> {
     } else {
       try {
         const { body, verification } = text(item);
-        const done = await write.createWork({ title: item.title.trim(), body: `${body}\n\n${movedMarker(item.ref.id)}`.trim(), ...(verification ? { verification } : {}), lane: item.backlog ? "backlog" : "todo" });
+        const done = await write.createWork({ title: item.title.trim(), body: `${body}\n\n${movedMarker(item.ref.id)}`.trim(), ...(verification ? { verification } : {}), lane: item.backlog ? "backlog" : "todo", ...(options.labels && item.labels.length > 0 ? { labels: item.labels } : {}) });
         made.set(item.ref.id, done.work);
         row.did.push("created");
       } catch (error) {

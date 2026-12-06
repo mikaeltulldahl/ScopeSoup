@@ -1218,7 +1218,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   const waitsFor: Record<SessionRole, number> = { triage: 0, implement: 0, review: 0 };
   // The pace and what waits for a person (decision 133): read once per tick, kept for the Usage tab when the tick ends.
   const pace = pacer(store, config, at);
-  const waitingNow = waitingForPerson(store, store.list<WorkItem>("work"), jobs);
+  const waitingNow = waitingForPerson(store.list<WorkItem>("work"), jobs);
   const caps = waitingCaps(config);
   const capWaits = new Set<string>();
   let retriageShare: RetriageBudget | undefined;
@@ -1291,7 +1291,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   for (const [key, job] of Object.entries(jobs)) {
     const item = itemByKey.get(key);
     // A job that owes its hand-over has no session to start: the next tick repeats the hand-over.
-    if (!item || waitingStep(phaseOf(job)) === null) continue;
+    // A draft (decision 172) gets no session, whatever its job asked for (a pick made before it was read as one).
+    if (!item || item.draft || waitingStep(phaseOf(job)) === null) continue;
     // A drop that waits for its work to be pushed (#271): nothing more starts on it.
     if (pickedFor(job, "todo") !== undefined || (item.backlog && !mayWorkInBacklog(job) && phaseOf(job).at !== "merged")) continue;
     // A rewrite a person settled after this tick passed the job, read into the map with another job's save: the next tick goes on from

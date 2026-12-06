@@ -1,7 +1,6 @@
 // Overview: the your-turn list first (what waits on a person, not the details), then the lanes. Columns on a wide screen, stacked
 // and collapsible on a phone.
 
-import { DraftCard } from "./DraftCard.tsx";
 import { Fragment } from "preact";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -176,8 +175,7 @@ export function Overview({ board: loaded, busy, onSwitch }: { board: BoardView; 
   const level = board.status.level;
   const states = { triage: board.status.triage, implement: board.status.implement, review: board.status.review, mergeQueue: board.status.mergeQueue };
   const control = (lane: string): LaneControl => ({ own: laneSwitch(lane, level), states, busy, onSwitch });
-  const drafts = board.drafts ?? [];
-  const waiting = board.yourTurn.length + drafts.length;
+  const waiting = board.yourTurn.length;
   const empty = board.lanes.every((lane) => lane.total === 0) && waiting === 0;
   if (empty) {
     return (
@@ -207,9 +205,6 @@ export function Overview({ board: loaded, busy, onSwitch }: { board: BoardView; 
           <div class="your-turn-list">
             {board.yourTurn.map((card) => (
               <Card key={card.key} card={card} showLane />
-            ))}
-            {drafts.map((draft) => (
-              <DraftCard key={draft.id} draft={draft} />
             ))}
           </div>
         )}

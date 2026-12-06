@@ -17,7 +17,9 @@ import { openStore } from "../store/store.ts";
 import type { Store } from "../store/store.ts";
 import { compareItems, readyItems } from "./candidates.ts";
 import { backoffMs, freeingForSplit, SET_LARGE, TOO_LARGE } from "./cycle.ts";
-import { fileDrafts, openDrafts } from "./drafts.ts";
+import { draftId } from "./drafts.ts";
+import { MetaRemote, metaHost } from "../sim/metaHost.ts";
+import type { DraftRole } from "../model/types.ts";
 import { readPacing } from "./pacing.ts";
 import type { MergeQueue } from "./mergeQueue.ts";
 import { createLoop } from "./loop.ts";
@@ -162,6 +164,24 @@ interface World {
   job(id: string): ReturnType<typeof loadJobs>[string] | undefined;
 }
 
+/** The open draft Items (decision 172) the store has, oldest first: their source, role, title and text. */
+function openDrafts(store: Store): { from: Ref; role: DraftRole; title: string; description: string; id: string }[] {
+  return store.list<WorkItem>("work").filter((work) => work.draft && work.proposedBy)
+    .sort((a, b) => a.ref.id.localeCompare(b.ref.id, undefined, { numeric: true }))
+    .map((work) => ({ from: work.proposedBy!.item, role: work.proposedBy!.role, title: work.title, description: work.body ?? "", id: work.ref.id }));
+}
+
+/** Draft Items as a sync reads them from the meta branch, put straight into the store. */
+function fileDrafts(store: Store, from: Ref, role: DraftRole, drafts: { title: string; description: string }[], actor: string, at: string): void {
+  for (const draft of drafts) {
+    const id = `D-${store.list<WorkItem>("work").filter((work) => work.proposedBy).length + 1}`;
+    store.put({
+      ref: { host: "metaBranch", kind: "work", id }, title: draft.title, body: draft.description, state: "todo", hostState: "todo", labels: [], blockedBy: [], openChildren: 0,
+      backlog: true, updatedAt: at, proposedBy: { item: from, role, id: draftId(from, draft) }, draft: true,
+    }, actor, at);
+  }
+}
+
 function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World {
   const store = openStore(":memory:");
   const clock = { ms: T0 };
@@ -170,6 +190,9 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
   setRolesForTest(store, "started");
   store.setValue(KEYS.mergeQueue, "started");
   for (const entry of items) store.put(entry, "sync", now());
+  // Agents' drafts go to a meta branch in memory (decision 172).
+  const draftsMeta = metaHost({ remote: new MetaRemote(), machine: "laptop-a", idPrefix: "D", now });
+  const drafts = { host: draftsMeta.info.id, write: draftsMeta.write!, read: (ref: Ref) => draftsMeta.work!.getWork(ref) };
   let count = 0;
   const sessions = new Map<string, Session>();
   const runner: FakeRunner = {
@@ -325,7 +348,7 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
   const events = (prefix = "orchestrator.") => store.eventsAfter(0, 10_000).filter((event) => event.kind.startsWith(prefix));
   const out: World = {
     store, runner, clock, calls, hostWrites, lines, events, claim: { won: true }, closeResult: "closed", closes: [], blocked: [],
-    depsFor: () => ({ store, runner, config: source, actions, now, ...(out.queue ? { queue: out.queue } : {}), ...(out.mergeQueue ? { mergeQueue: out.mergeQueue } : {}) }),
+    depsFor: () => ({ store, runner, config: source, actions, now, drafts, ...(out.queue ? { queue: out.queue } : {}), ...(out.mergeQueue ? { mergeQueue: out.mergeQueue } : {}) }),
     run: () => tick(out.depsFor()),
     reasons: (kind) => events(kind).map((event) => (event.data as { reason: string }).reason),
     job: (id) => loadJobs(store)[refKey(ref(id))],
@@ -1559,7 +1582,7 @@ test("should findings with review.shouldFindings \"draft\": the change merges an
   assert.equal(drafts.length, 1);
   assert.doesNotMatch(`${drafts[0]!.title} ${drafts[0]!.description}`, /@bob|fixes #8/);
   assert.match(drafts[0]!.description, /these findings should still change:\n\n- `src\/a\.ts`: Name the helper/);
-  assert.match(w.reasons("orchestrator.drafts_filed")[0] ?? "", /^The reviewer of 1 proposed a new Item: .* It waits in Your turn as a draft for a person to approve or deny\./);
+  assert.match(w.reasons("orchestrator.drafts_filed")[0] ?? "", /^The reviewer of 1 proposed a new Item: .* It waits in Backlog as a draft \(D-1\) for a person to approve or deny\./);
   const quiet = await toReview(["src/a.ts"], TRIAGE_OK, { review: { shouldFindings: "draft" } });
   await step(quiet, "1", "succeeded", REVIEW_OK);
   assert.deepEqual(openDrafts(quiet.store), []);
@@ -1571,8 +1594,21 @@ test("drafts in the triage's, the implementor's and the reviewer's answers are f
   await step(w, "1", "succeeded", { ...REVIEW_OK, drafts: [draft("Document the cache"), draft("tidy  the PARSER")] });
   const drafts = openDrafts(w.store);
   assert.deepEqual(drafts.map((each) => [each.role, each.title, each.from.id]), [["triage", "Tidy the parser", "1"], ["reviewer", "Document the cache", "1"]]);
-  assert.match(w.reasons("orchestrator.drafts_known")[0] ?? "", /proposed "tidy the PARSER" again: filed as a draft before, not filed twice\./);
+  assert.match(w.reasons("orchestrator.drafts_known")[0] ?? "", /proposed "tidy the PARSER" again: proposed as a draft before, not made twice\./);
   assert.equal(w.hostWrites.some((write) => write.includes("Tidy the parser")), false);
+});
+
+test("an agent's proposal makes a draft Item on the meta branch linked to its source; no agent ever starts a draft, even one a person moved to To do (decision 172)", async () => {
+  const w = await toReview(["src/a.ts"], { ...TRIAGE_OK, drafts: [{ title: "Tidy the parser", description: "Found it while reading.", verification: "It is done." }] });
+  const made = w.store.list<WorkItem>("work").find((work) => work.draft)!;
+  assert.deepEqual([made.ref.host, made.backlog, made.proposedBy?.item.id, made.proposedBy?.role, made.verification], ["metaBranch", true, "1", "triage", "It is done."]);
+  assert.match(made.body ?? "", /Found it while reading\.\n\nFound while working on 1\.$/);
+  assert.match(made.history?.[0]?.text ?? "", /^Proposed as a draft by the triage of 1\./);
+  // A person moves it to To do: it stays a draft, and no session starts on it.
+  const todo = world(config(), [{ ...made, backlog: undefined } as WorkItem]);
+  todo.store.addUsageSample(usage(0.1, 0.1));
+  const report = await todo.run();
+  assert.deepEqual([report.started.length, todo.runner.requests.length], [0, 0]);
 });
 
 test("a session cut off by the limit is resumed after the reset, not counted as a failure", async () => {
@@ -2640,7 +2676,7 @@ test("merging by queue: an approved change waiting through many ticks for a paus
   assert.equal(openDrafts(w.store).length, 1);
   const reviews = () => logCalls(w).filter((call) => call.startsWith("appendLog 1 review"));
   const reviewSessions = () => w.lines.filter((line) => line.startsWith("1 session") && line.includes('"role":"review"'));
-  const drafts = w.store.list("draft").length;
+  const drafts = openDrafts(w.store).length;
   const events = w.events().length;
   for (let tick = 0; tick < 20; tick++) {
     w.clock.ms += 30_000;
@@ -2649,7 +2685,7 @@ test("merging by queue: an approved change waiting through many ticks for a paus
   assert.equal(reviews().length, 1, reviews().join("\n"));
   assert.equal(reviewSessions().length, 1, reviewSessions().join("\n"));
   assert.equal(w.runner.requests.filter((request) => request.role === "review").length, 1);
-  assert.equal(w.store.list("draft").length, drafts, "nothing more is filed while it waits");
+  assert.equal(openDrafts(w.store).length, drafts, "nothing more is filed while it waits");
   assert.ok(w.events().length - events <= 2, w.events().slice(events).map((event) => event.kind).join(", "));
   assert.deepEqual(queue.enqueued, []);
   // Once the queue is started, it takes the change; still one review line.

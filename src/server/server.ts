@@ -78,7 +78,8 @@ import { type MetaTarget, moveBack, type MoveBackReport, moveBackLines } from ".
 import type { MachineSetup } from "../hostSetup.ts";
 import type { SettingsLogEntry, SharedSettings } from "../config/shared.ts";
 import { activityView } from "./activity.ts";
-import { decide as decideItemDraft, draftRequest, draftViews } from "./drafts.ts";
+import type { DraftsPort } from "./drafts.ts";
+import { decideDraft, draftRequest } from "./drafts.ts";
 import type { MergeQueueOptions } from "../config/mergeQueue.ts";
 import { addAnswer, loadAnswers } from "../store/answers.ts";
 import { applyControl, mergeQueueOn, pauseRemembering, startAgain } from "../store/control.ts";
@@ -170,6 +171,11 @@ export interface ServerOptions {
    * board's picked person, through the server's token (`src/items/jiraBackend.ts`).
    */
   jiraItems?: JiraBoard;
+  /**
+   * The draft Items agents proposed (decision 172): the meta branch they are on (the project's own, or one beside GitHub or Jira),
+   * where Approve and Deny write, and where an approved one moves. Its drafts are edited on the Item page through it too.
+   */
+  drafts?: DraftsPort & { write: WritePort };
   /**
    * The machine this board runs on. With it, the board shows who holds what across machines. The person is not the
    * server's: each request names who is at the board (`X-ScopeSoup-Person`, from the board's picker).
@@ -1129,6 +1135,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const changed = changedSince(work, seen);
     if (changed) return sendError(response, 409, "CHANGED", changed);
     const typed = steps as PickStep[];
+    // A draft (decision 172) gets no session and no claim until a person approves it.
+    if (work.draft && typed.some((step) => step.kind === "move" || step.kind === "claim")) return sendError(response, 409, "REFUSED", `${work.ref.id} is a draft: approve it first.`);
     const target = pickTarget(typed);
     // A parent's move takes its open children with it (#362); children under way stay.
     const kids = target ? childMoves(work, target) : [];
@@ -2818,9 +2826,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
 
   /** `{ ref, title?, body?, state?, verification?, labels?, blockedBy? }`: changes what is given, and logs what changed. */
   async function editItem(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const write = items?.write;
+    // A draft on the meta branch beside GitHub or Jira (decision 172) is edited there, as any meta branch Item.
+    const draftWrite = options.drafts && options.drafts.host !== items?.host ? options.drafts.write : undefined;
+    let write = items?.write;
     const hostEdit = options.hostEdit;
-    if (!write?.editWork && !hostEdit) return sendError(response, 403, "READ_ONLY", "Items cannot be written here: the project's host is read-only.");
+    if (!write?.editWork && !hostEdit && !draftWrite?.editWork) return sendError(response, 403, "READ_ONLY", "Items cannot be written here: the project's host is read-only.");
     let body: Record<string, unknown>;
     try {
       body = await readJson(request);
@@ -2829,7 +2839,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     }
     if (typeof body.ref !== "string") return sendError(response, 400, "REF_MISSING", 'Give { "ref": "host:work:id", ... }.');
     const current: WorkItem | undefined = loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === body.ref);
-    const onItems = !!write?.editWork && current?.ref.host === items!.host;
+    if (draftWrite?.editWork && current?.ref.host === options.drafts!.host) write = draftWrite;
+    const onItems = !!write?.editWork && (write === draftWrite || current?.ref.host === items!.host);
     const onHost = !onItems && hostEdit !== undefined && current?.ref.host === hostEdit.host;
     if (!current || (!onItems && !onHost)) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${body.ref} that can be edited here.`);
     const stale = changedSince(current, body.seen);
@@ -3424,7 +3435,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   };
 
   /** The POST endpoints that record who did it; the board names its picked person, or the request is refused. */
-  const NEEDS_PERSON = new Set(["/api/answer", "/api/answers", "/api/proposal", "/api/rewrite", "/api/proposed-rewrite", "/api/start-over", "/api/chat", "/api/decisions", "/api/item/edit", "/api/item/link", "/api/item/vote", "/api/item/place", "/api/item/resolve", "/api/item/media/delete", "/api/item-draft", "/api/item/move", "/api/item/pick"]);
+  const NEEDS_PERSON = new Set(["/api/answer", "/api/answers", "/api/proposal", "/api/rewrite", "/api/proposed-rewrite", "/api/start-over", "/api/chat", "/api/decisions", "/api/item/edit", "/api/item/link", "/api/item/vote", "/api/item/place", "/api/item/resolve", "/api/item/media/delete", "/api/item/draft", "/api/item/move", "/api/item/pick"]);
 
   /** The Item a request names by its key, as the store has it. */
   const workByKey = (key: string): WorkItem | undefined => loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === key);
@@ -3458,12 +3469,12 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     response.end(headOnly ? undefined : found.bytes);
   }
 
-  /** Drafts being approved now: a second click waits for the first instead of making a second Item. */
-  const approving = new Set<string>();
+  /** Drafts being decided now: a second click waits for the first instead of moving the draft twice. */
+  const deciding = new Set<string>();
 
   /**
-   * A person approves or denies an Item draft (decision 95): `{ id, action, title?, description?, verification? }` (`src/server/drafts.ts`).
-   * Approve makes the Item on the source Item's host and brings the store up to date; a host that refuses leaves the draft open.
+   * A person approves or denies a draft Item (decision 172): `{ ref, action }` (`src/server/drafts.ts`). A write that fails leaves the
+   * draft as it was; Approve again finishes a move that stopped part way.
    */
   async function itemDraft(request: IncomingMessage, response: ServerResponse): Promise<void> {
     let body: Record<string, unknown>;
@@ -3474,18 +3485,25 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     }
     const given = draftRequest(body);
     if (typeof given === "string") return sendError(response, 400, "BAD_FIELD", given);
-    if (approving.has(given.id)) return sendError(response, 409, "APPROVING", "This draft is being approved now.");
-    approving.add(given.id);
+    const drafts = options.drafts;
+    if (!drafts) return sendError(response, 403, "READ_ONLY", "No meta branch can be written here, so drafts cannot be decided.");
+    const draft = workByKey(given.ref);
+    if (!draft) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${given.ref}.`);
+    if (deciding.has(given.ref)) return sendError(response, 409, "DECIDING", "This draft is being decided now.");
+    deciding.add(given.ref);
     try {
-      const done = await decideItemDraft(store, options.restructure ?? [], given, by().who, () => now().toISOString(), options.syncNow, options.aiLabel?.());
+      const done = await decideDraft(store, drafts, draft, given.action, by().who, now().toISOString());
       if (!done.ok) return sendError(response, done.status, done.code, done.message);
-      if (done.outcome) return written(response, done.outcome, done.message);
-      return sendJson(response, 200, { message: done.message, ...(done.item ? { ref: refKey(done.item) } : {}) });
+      const made = refKey(done.item) !== given.ref ? { made: refKey(done.item) } : {};
+      store.appendEvent({ kind: "person.draft_decided", subject: given.ref, actor: by().who, data: { verdict: given.action === "approve" ? "approved" : "denied", title: draft.title, reason: done.message, ...made } }, now().toISOString());
+      await options.syncNow?.();
+      return sendJson(response, 200, { message: done.message, ref: refKey(done.item) });
     } catch (error) {
-      store.appendEvent({ kind: "orchestrator.host_write_failed", actor: by().who, data: { reason: `Could not file the Item from draft ${given.id}: ${error instanceof Error ? error.message : String(error)}` } }, now().toISOString());
+      store.appendEvent({ kind: "orchestrator.host_write_failed", subject: given.ref, actor: by().who, data: { reason: `Could not ${given.action} the draft ${draft.ref.id}: ${error instanceof Error ? error.message : String(error)}` } }, now().toISOString());
+      await options.syncNow?.();
       return sendError(response, 502, "WRITE_REFUSED", error instanceof Error ? error.message : String(error));
     } finally {
-      approving.delete(given.id);
+      deciding.delete(given.ref);
     }
   }
 
@@ -3527,7 +3545,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (path === "/api/proposal") return proposal(request, response);
         if (path === "/api/rewrite") return rewriteRequest(request, response);
         if (path === "/api/proposed-rewrite") return proposedRewriteRequest(request, response);
-        if (path === "/api/item-draft") return itemDraft(request, response);
+        if (path === "/api/item/draft") return itemDraft(request, response);
         if (path === "/api/start-over") return startOver(request, response);
         if (path === "/api/chat") return chatSend(request, response);
         if (path === "/api/items") return createItem(request, response);
@@ -3590,7 +3608,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
         const without = withoutTriageNow(snapshot);
         const project = projectNow();
-        return sendJson(response, 200, { ...boardNow(), ...(project ? { project: { ...projectView(project), ...(options.configFile !== undefined ? { renamable: true } : {}) } } : {}), canWrite: items?.write.createWork !== undefined, ...((drafts) => (drafts.length > 0 ? { drafts } : {}))(draftViews(store, snapshot.works, options.restructure ?? [])), people: knownPeople(snapshot.works, loadAnswers(store), options.jiraItems?.host), ...(Object.keys(peopleNames(snapshot.works, options.jiraItems?.host)).length > 0 ? { peopleNames: peopleNames(snapshot.works, options.jiraItems?.host) } : {}), ...(without > 0 ? { withoutTriage: without } : {}) });
+        return sendJson(response, 200, { ...boardNow(), ...(project ? { project: { ...projectView(project), ...(options.configFile !== undefined ? { renamable: true } : {}) } } : {}), canWrite: items?.write.createWork !== undefined, people: knownPeople(snapshot.works, loadAnswers(store), options.jiraItems?.host), ...(Object.keys(peopleNames(snapshot.works, options.jiraItems?.host)).length > 0 ? { peopleNames: peopleNames(snapshot.works, options.jiraItems?.host) } : {}), ...(without > 0 ? { withoutTriage: without } : {}) });
       }
       if (path === "/api/items") return sendJson(response, 200, (({ snapshot, notTriaged }) => buildItemList(snapshot, parseListQuery(url.searchParams), now(), picked(), notTriaged))(triageView()));
       // The item commands' list: who holds what, as one person sees it (`?as=name`).

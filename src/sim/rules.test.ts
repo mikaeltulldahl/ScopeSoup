@@ -778,6 +778,14 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("L2", before, obs({ items: [item("A-1", NOTHING)], requests: assigned("mira") })) ?? "", /assigned to mira, but the host says nobody holds it/);
     assert.match(fires("L2", before, obs({ items: [heldBy("mira", { backlog: true })], requests: assigned("mira") })) ?? "", /assigning A-1 moved its card/);
   });
+  it("N1", "a draft gets a session or an agent's claim (decision 172)", () => {
+    const draft = (over = {}, rest: Partial<ItemObs> = {}) => item("DA-1", NOTHING, { item: workItem("DA-1", { draft: true, proposedBy: { item: { host: "metaBranch", kind: "work", id: "A-1" }, role: "reviewer", id: "abc" }, backlog: true, ...over }), ...rest });
+    assert.equal(fires("N1", obs({ items: [draft()] })), null);
+    assert.match(fires("N1", obs({ items: [draft({}, { live: [{ id: "s1", role: "triage" }] })] })) ?? "", /the draft DA-1 has a triage session/);
+    assert.match(fires("N1", obs({ items: [draft({ holder: { actor: { id: "scopesoup@laptop-a", name: "scopesoup@laptop-a", bot: true } } })] })) ?? "", /the draft DA-1 is claimed by/);
+    // Approved, it is an Item like any other.
+    assert.equal(fires("N1", obs({ items: [item("DA-1", NOTHING, { live: [{ id: "s1", role: "triage" }] })] })), null);
+  });
   it("J4", "Scope Soup chooses to triage again an Item in Backlog (#217)", () => {
     const before = obs({ lanes: LANES, items: [item("A-1", NOTHING, { card: card("A-1", { lane: "backlog" }), job: job("A-1", { at: atStep("implement") }) })] });
     const chose = { ...event(key("A-1"), "orchestrator", "orchestrator.triage_again"), data: { background: true } };

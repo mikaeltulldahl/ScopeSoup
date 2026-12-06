@@ -13,7 +13,7 @@ import type { ProjectConfig } from "../config/types.ts";
 import type { FetchLike } from "../hosts/github/client.ts";
 import { createClient } from "../hosts/github/client.ts";
 import type { MetaBranchHost } from "../hosts/metaBranch/index.ts";
-import { DEFAULT_META_REF } from "../hosts/metaBranch/index.ts";
+import { createMetaBranchHost, DEFAULT_META_REF } from "../hosts/metaBranch/index.ts";
 import { createHosts, hostSettings } from "../hostSetup.ts";
 import type { HostSettings } from "../hostSetup.ts";
 import { FROM_CLAUDE_CODE } from "../model/people.ts";
@@ -21,7 +21,7 @@ import type { Git } from "../orchestrator/process.ts";
 import { realGit } from "../orchestrator/process.ts";
 import type { JiraHost } from "../hosts/jira/index.ts";
 import { jiraBackend, jiraBoard } from "./jiraBackend.ts";
-import type { Host } from "../ports/host.ts";
+import type { Host, WorkPort } from "../ports/host.ts";
 import { gitRemoteUrl } from "../config/mergeQueue.ts";
 import { DEFAULT_PORT } from "../server/server.ts";
 import { projectInfo, sameProject } from "../server/project.ts";
@@ -259,7 +259,7 @@ async function open(deps: CliDeps, setup: Setup, values: { as?: string; server?:
     // On Jira, as on GitHub, the person is the token's account: the assignee is whoever the token acts as.
     const me = await host.info.whoami();
     if (values.as && values.as !== me.id && values.as !== me.name) throw new Refused(`On Jira the item is held by the token's account, ${me.name}; --as ${values.as} cannot hold it.`);
-    const backend = jiraBackend(host, { person: me, now, mainBranch: setup.mainBranch, branches: branchesOf(deps, setup), ...(deps.sleep ? { sleep: deps.sleep } : {}) });
+    const backend = { ...jiraBackend(host, { person: me, now, mainBranch: setup.mainBranch, branches: branchesOf(deps, setup), ...(deps.sleep ? { sleep: deps.sleep } : {}) }), ...draftsBeside(setup) };
     // Who `assign --to` names: a person Jira can assign, by account id, user name or display name.
     const board = jiraBoard(host, { now });
     const resolveTo = async (name: string): Promise<Assignee> => {
@@ -283,8 +283,30 @@ async function open(deps: CliDeps, setup: Setup, values: { as?: string; server?:
   // On GitHub the person is the token's user: the assignee is whoever the token acts as.
   const login = (await host.info.whoami()).id;
   if (values.as && values.as !== login) throw new Refused(`On GitHub the item is held by the token's user, ${login}; --as ${values.as} cannot hold it.`);
-  const backend: Backend = { kind: "github", host: host.info.id, who: login, work: host.work, write: host.write ?? {}, now, mainBranch: setup.mainBranch, branches: branchesOf(deps, setup) };
+  const backend: Backend = { kind: "github", host: host.info.id, who: login, work: host.work, write: host.write ?? {}, now, mainBranch: setup.mainBranch, branches: branchesOf(deps, setup), ...draftsBeside(setup) };
   return { doer: hostDoer(backend, host), via: `GitHub ${github.repo} as ${login}`, kind: "github" };
+}
+
+/**
+ * The drafts of a GitHub or Jira project (decision 172): its meta branch in this clone, read only (what the server fetched last). A
+ * clone without one has none.
+ */
+function draftsBeside(setup: Setup): { drafts?: WorkPort } {
+  if (!setup.config) return {};
+  const meta = createMetaBranchHost({ repoDir: setup.config.repoPath });
+  return {
+    drafts: {
+      listWork: async () => {
+        try {
+          const page = await meta.work.listWork();
+          return { ...page, items: page.items.filter((item) => item.proposedBy) };
+        } catch {
+          return { items: [], cursor: "" };
+        }
+      },
+      getWork: async () => null,
+    },
+  };
 }
 
 // --- the branch of a hand-back ---

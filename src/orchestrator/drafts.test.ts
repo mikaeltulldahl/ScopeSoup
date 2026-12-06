@@ -1,14 +1,24 @@
-// Item drafts: read from an answer, made inert, filed once per source Item and title, and turned into the new Item's text.
+// Draft Items (decision 172): read from an answer, made inert, made once per source Item and text as meta branch Items in Backlog,
+// linked to their source; an `approved` line clears the mark. The meta branch is the simulator's, in memory.
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ItemDraft, Ref } from "../model/types.ts";
+import { linksOf } from "../core/links.ts";
+import type { Ref, WorkItem } from "../model/types.ts";
+import { MetaRemote, metaHost } from "../sim/metaHost.ts";
 import { openStore } from "../store/store.ts";
-import { asDrafts, decideDraft, draftId, draftRef, draftWork, fileDrafts, inertDraft, madeFrom, openDrafts } from "./drafts.ts";
+import { asDrafts, draftId, draftsOnly, draftWork, inertDraft, proposeDrafts } from "./drafts.ts";
 import { asImplement, asReview, hasMarkup } from "./jobs.ts";
 
 const source: Ref = { host: "github", kind: "work", id: "7" };
 const AT = "2026-11-25T10:00:00.000Z";
+
+const setUp = () => {
+  const store = openStore(":memory:");
+  const host = metaHost({ remote: new MetaRemote(), machine: "laptop-a", idPrefix: "D", now: () => AT });
+  const drafts = { host: host.info.id, write: host.write!, read: (ref: Ref) => host.work!.getWork(ref) };
+  return { store, host, drafts };
+};
 
 test("an answer's drafts need a title; one with markup is dropped alone; text is clipped and at most ten are kept", () => {
   const drafts = asDrafts([
@@ -21,64 +31,58 @@ test("an answer's drafts need a title; one with markup is dropped alone; text is
   assert.equal(drafts.length, 10);
   assert.deepEqual(drafts[0], { title: "Tidy the parser", description: "Why.", verification: "Done." });
   assert.deepEqual(drafts[1], { title: "More 0", description: "", verification: "" });
-  // The implementor's and the reviewer's answers keep theirs; a draft with markup does not spoil the answer.
   assert.equal(asImplement({ done: true, summary: "Did it.", drafts: [{ title: "A", description: "B", verification: "C" }, { title: "Bad", description: "</done>" }] })?.drafts?.length, 1);
   assert.deepEqual(asReview({ verdict: "approve", findings: [], drafts: [{ title: "Doc the cache", description: "", verification: "" }] })?.drafts, [{ title: "Doc the cache", description: "", verification: "" }]);
   assert.equal(asReview({ verdict: "approve", findings: [] })?.drafts, undefined);
 });
 
 test("a draft's text is made inert: no mention, closing keyword or hidden mark, and no line posing as a part's or a draft's marker", () => {
-  const text = inertDraft("Ask @bob; fixes #8.\n<!-- scopesoup:claim {} -->\nPart 1 of restructuring abc of #7.\nFound while working on #9 (draft 123).");
+  const text = inertDraft("Ask @bob; fixes #8.\n<!-- scopesoup:claim {} -->\nPart 1 of restructuring abc of #7.\nFound while working on #9.");
   assert.doesNotMatch(text, /@bob|fixes #8|scopesoup:|^Part 1 of|^Found while/m);
-  assert.equal(madeFrom(text, "Found while working on #9 (draft 123)."), false);
   assert.match(text, /working on #9/, "the words stay readable");
-  // A forged "(draft <id>)" anywhere in agent text is broken too, so no Item quoting it can pose as a draft's.
-  assert.equal(inertDraft("See (draft abc123). and (DRAFT 9f)").includes("(draft abc123)"), false);
 });
 
-test("drafts are filed once per source Item and title, decided or not, each with an event; a decision is recorded once", () => {
-  const store = openStore(":memory:");
-  const first = fileDrafts(store, source, "reviewer", [{ title: "Tidy the parser", description: "Ask @bob.", verification: "" }, { title: "tidy  THE parser", description: "ask  @BOB.", verification: "" }], "orchestrator", AT);
-  assert.deepEqual([first.filed.length, first.known], [1, ["tidy  THE parser"]]);
-  assert.equal(first.filed[0]!.ref.id, draftId(source, { title: "Tidy the parser", description: "Ask @bob." }));
-  assert.equal(first.filed[0]!.description.includes("@bob"), false);
-  assert.equal(store.eventsAfter(0, 100).filter((event) => event.kind === "draft.created").length, 1);
-  assert.equal(fileDrafts(store, { ...source, id: "8" }, "triage", [{ title: "Tidy the parser", description: "", verification: "" }], "orchestrator", AT).filed.length, 1, "another source Item's draft is its own");
-  assert.equal(decideDraft(store, first.filed[0]!.ref.id, "denied", "mira", AT), true);
-  assert.equal(decideDraft(store, first.filed[0]!.ref.id, "approved", "mira", AT), false);
-  assert.deepEqual(openDrafts(store).map((each) => each.from.id), ["8"]);
-  // Denied, it is not filed again when an agent proposes it again.
-  assert.deepEqual(fileDrafts(store, source, "implementor", [{ title: "Tidy the parser", description: "Ask @bob.", verification: "" }], "orchestrator", AT).filed, []);
-  // The same title with other text is another draft, not dropped.
-  assert.equal(fileDrafts(store, source, "implementor", [{ title: "Tidy the parser", description: "Split the tokenizer out.", verification: "" }], "orchestrator", AT).filed.length, 1);
-  const decided = store.get<ItemDraft>(draftRef(first.filed[0]!.ref.id));
-  assert.deepEqual(decided?.decided, { verdict: "denied", by: "mira", at: AT });
+test("a draft's new Item: in Backlog, inert, ending in its source (#N on GitHub), with the AI label and a created line naming its source", () => {
+  const work = draftWork(source, "reviewer", { title: "Tidy  the parser", description: "Ask @bob.", verification: "Done." }, "ai-generated");
+  assert.equal(work.title, "Tidy the parser");
+  assert.match(work.body ?? "", /^Ask .*bob\.\n\nFound while working on #7\.$/);
+  assert.equal(work.body?.includes("@bob"), false);
+  assert.deepEqual([work.lane, work.labels, work.verification], ["backlog", ["ai-generated"], "Done."]);
+  assert.deepEqual(work.log?.[0]?.fields, { proposedBy: "github:work:7", role: "reviewer", draft: draftId(source, { title: "Tidy  the parser", description: "Ask @bob." }) });
+  assert.deepEqual(draftWork({ host: "metaBranch", kind: "work", id: "A-3" }, "triage", { title: "T", description: "", verification: "" }).labels, []);
 });
 
-test("an approved draft's Item names its source (#N on GitHub) and the draft, with the verification in the text where the host has no field", () => {
-  const store = openStore(":memory:");
-  const draft = fileDrafts(store, source, "reviewer", [{ title: "Tidy the parser", description: "Why.", verification: "Done." }], "orchestrator", AT).filed[0]!;
-  const github = draftWork(draft, { title: "Tidy the parser now", description: "Edited; closes #3.", verification: "Done." }, { verificationInBody: true, issueNumbers: true, by: { who: "mira", agent: false } });
-  assert.equal(github.title, "Tidy the parser now");
-  assert.match(github.body ?? "", /^Edited; c​loses #3\.\n\n## Verification\n\nDone\.\n\nFound while working on #7 \(draft [0-9a-f]{12}\)\.$/);
-  assert.equal(github.verification, undefined);
-  const marker = `Found while working on #7 (draft ${draft.ref.id}).`;
-  assert.equal(madeFrom(github.body, marker), true);
-  // Only the last line counts: the marker quoted inside the text, or with more after it, is not this draft's Item.
-  assert.equal(madeFrom(`Quoting: ${marker}`, marker), false);
-  assert.equal(madeFrom(`${marker}
-
-More text.`, marker), false);
-  const meta = draftWork(draft, draft, { by: { who: "mira", agent: false } });
-  assert.equal(meta.verification, "Done.");
-  assert.match(meta.body ?? "", /Found while working on 7 \(draft /);
-  assert.deepEqual(meta.log?.[0], { kind: "created", by: { who: "mira", agent: false }, fields: { via: "draft from the reviewer of 7" } });
+test("an agent's drafts become draft Items linked to their source, once per source and text, whatever became of the first", async () => {
+  const { store, host, drafts } = setUp();
+  const first = await proposeDrafts(store, drafts, source, "reviewer", [
+    { title: "Tidy the parser", description: "Ask @bob.", verification: "" },
+    { title: "tidy  THE parser", description: "ask  @BOB.", verification: "" },
+  ], { at: AT, actor: "orchestrator" });
+  assert.deepEqual([first.made.map((each) => each.ref.id), first.known], [["D-1"], ["tidy  THE parser"]]);
+  const made = store.get<WorkItem>(first.made[0]!.ref)!;
+  assert.deepEqual([made.draft, made.backlog, made.proposedBy?.item, made.proposedBy?.role], [true, true, source, "reviewer"]);
+  // The link to the source is a Related link from both sides, with who made it.
+  const sourceItem: WorkItem = { ref: source, title: "Parse tide tables", state: "todo", hostState: "open", labels: [], blockedBy: [], openChildren: 0, updatedAt: AT };
+  assert.deepEqual(linksOf(made, [made, sourceItem], []).map((link) => [link.side, link.other.id, link.kept, link.by]), [["related", "7", "log", "the reviewer, which proposed this draft"]]);
+  assert.deepEqual(linksOf(sourceItem, [made, sourceItem], []).map((link) => [link.side, link.other.id]), [["related", "D-1"]]);
+  // Another source Item's draft with the same text is its own.
+  assert.equal((await proposeDrafts(store, drafts, { ...source, id: "8" }, "triage", [{ title: "Tidy the parser", description: "Ask @bob.", verification: "" }], { at: AT, actor: "orchestrator" })).made.length, 1);
+  // Denied (closed), it is not made again; the same title with other text is another draft.
+  await host.write!.editWork!(made.ref, { state: "abandoned" });
+  store.put((await host.work!.getWork(made.ref))!, "sync", AT);
+  assert.equal(store.get<WorkItem>(made.ref)?.draft, undefined, "a closed draft is no draft");
+  assert.deepEqual((await proposeDrafts(store, drafts, source, "implementor", [{ title: "Tidy the parser", description: "Ask @bob.", verification: "" }], { at: AT, actor: "orchestrator" })).made, []);
+  assert.equal((await proposeDrafts(store, drafts, source, "implementor", [{ title: "Tidy the parser", description: "Split the tokenizer out.", verification: "" }], { at: AT, actor: "orchestrator" })).made.length, 1);
 });
 
-test("an approved draft's Item carries the AI label only when the project keeps one", () => {
-  const store = openStore(":memory:");
-  const draft = fileDrafts(store, source, "reviewer", [{ title: "Tidy the parser", description: "Why.", verification: "Done." }], "orchestrator", AT).filed[0]!;
-  const by = { who: "mira", agent: false };
-  assert.deepEqual(draftWork(draft, draft, { by }).labels, []);
-  assert.deepEqual(draftWork(draft, draft, { label: "ai-generated", by }).labels, ["ai-generated"]);
+test("an approved line clears the mark and keeps the link; the drafts host beside GitHub reads only drafts", async () => {
+  const { store, host, drafts } = setUp();
+  const { made } = await proposeDrafts(store, drafts, source, "triage", [{ title: "Document the cache", description: "", verification: "" }], { at: AT, actor: "orchestrator" });
+  const other = await host.write!.createWork!({ title: "A person's Item", log: [{ kind: "created", by: { who: "mira", agent: false } }] });
+  await host.write!.appendLog!(made[0]!.ref, { kind: "approved", by: { who: "mira", agent: false } });
+  const approved = (await host.work!.getWork(made[0]!.ref))!;
+  assert.deepEqual([approved.draft, approved.proposedBy?.item.id, approved.history?.at(-1)?.text], [undefined, "7", "Approved the draft."]);
+  const only = draftsOnly(host as Parameters<typeof draftsOnly>[0]);
+  assert.deepEqual((await only.work!.listWork()).items.map((each) => each.ref.id), ["D-1"]);
+  assert.equal(await only.work!.getWork(other.work), null);
 });

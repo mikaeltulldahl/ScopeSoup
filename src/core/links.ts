@@ -45,12 +45,19 @@ export function keptAs(subject: Ref, type: LinkType, other: Ref): { from: Ref; t
   return type === "blocks" ? { from: other, type: "blockedBy", to: subject } : { from: subject, type, to: other };
 }
 
-/** The links an Item keeps itself on its host: its blockers, its `links`, and a close as a duplicate. */
-function ownLinks(work: WorkItem): { type: KeptLinkType | "blockedBy"; to: Ref; kept: LinkKept }[] {
-  const links: { type: KeptLinkType | "blockedBy"; to: Ref; kept: LinkKept }[] = [
+/** Who made a draft's link to the Item it was proposed from (decision 172). */
+export const proposedWords = (role: string): string => `the ${role}, which proposed this draft`;
+
+/**
+ * The links an Item keeps itself on its host: its blockers, its `links`, a close as a duplicate, and a draft's Related link to the Item
+ * it was proposed from (decision 172, kept in its log's `created` line, on any host).
+ */
+function ownLinks(work: WorkItem): { type: KeptLinkType | "blockedBy"; to: Ref; kept: LinkKept; by?: string }[] {
+  const links: { type: KeptLinkType | "blockedBy"; to: Ref; kept: LinkKept; by?: string }[] = [
     ...work.blockedBy.map((to) => ({ type: "blockedBy" as const, to, kept: "host" as const })),
     ...(work.links ?? []).map((link) => ({ type: link.type, to: link.item, kept: link.inLog ? ("log" as const) : ("host" as const) })),
   ];
+  if (work.proposedBy) links.push({ type: "related", to: work.proposedBy.item, kept: "log", by: proposedWords(work.proposedBy.role) });
   if (work.duplicateOf && !links.some((link) => link.type === "duplicateOf" && refKey(link.to) === refKey(work.duplicateOf!))) links.push({ type: "duplicateOf", to: work.duplicateOf, kept: "host" });
   return links;
 }
@@ -60,17 +67,17 @@ export function linksOf(item: WorkItem, works: readonly WorkItem[], stored: read
   const key = refKey(item.ref);
   const found = new Map<string, LinkOf>();
   const said = (from: string, type: string, to: string): StoredLink | undefined => stored.find((each) => each.from === from && each.type === type && each.to === to);
-  const add = (side: LinkSide, other: Ref, kept: LinkKept, record: StoredLink | undefined): void => {
+  const add = (side: LinkSide, other: Ref, kept: LinkKept, record: StoredLink | undefined, by?: string): void => {
     if (refKey(other) === key) return;
     const id = `${side} ${refKey(other)}`;
     if (found.has(id)) return;
-    found.set(id, { side, other, kept, ...(record ? { by: record.by, at: record.at, ...(record.reason ? { reason: record.reason } : {}) } : {}) });
+    found.set(id, { side, other, kept, ...(record ? { by: record.by, at: record.at, ...(record.reason ? { reason: record.reason } : {}) } : by ? { by } : {}) });
   };
-  for (const link of ownLinks(item)) add(SIDES[link.type][0], link.to, link.kept, said(key, link.type, refKey(link.to)));
+  for (const link of ownLinks(item)) add(SIDES[link.type][0], link.to, link.kept, said(key, link.type, refKey(link.to)), link.by);
   for (const work of works) {
     const from = refKey(work.ref);
     if (from === key) continue;
-    for (const link of ownLinks(work)) if (refKey(link.to) === key) add(SIDES[link.type][1], work.ref, link.kept, said(from, link.type, key));
+    for (const link of ownLinks(work)) if (refKey(link.to) === key) add(SIDES[link.type][1], work.ref, link.kept, said(from, link.type, key), link.by);
   }
   for (const record of stored) {
     if (record.kept !== "scopesoup") continue;

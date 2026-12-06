@@ -30,7 +30,7 @@ import type { Chat, ChatRunner, ChatTurn } from "../orchestrator/chat.ts";
 import { chatKey, createChat } from "../orchestrator/chat.ts";
 import type { Decision, Job, Jobs } from "../orchestrator/jobs.ts";
 import { atStep, loadJobs, saveJobs } from "../orchestrator/jobs.ts";
-import { fileDrafts } from "../orchestrator/drafts.ts";
+import { draftId, draftMarker } from "../orchestrator/drafts.ts";
 import { workspaceKey } from "../orchestrator/paths.ts";
 import { allowancePlans } from "../orchestrator/allowance.ts";
 import { allowanceReserve, usageBudget } from "../orchestrator/tick.ts";
@@ -487,17 +487,22 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
     }
     saveJobs(store, jobs);
 
-    // Two Item drafts wait in Your turn (decision 95): a review's should finding of item 66, and something item 63's implementor noticed.
-    fileDrafts(store, ref("work", 66), "reviewer", [{
-      title: "After #66: show the sunrise row in the harbour's own time zone",
-      description: "The review of #66 approved its change and said this finding should still change:\n\n- `src/day/sun.ts`: the times use the phone's time zone, not the harbour's.",
-      verification: "A harbour two time zones away shows its own sunrise time.",
-    }], "orchestrator", at(-14));
-    fileDrafts(store, ref("work", 63), "implementor", [{
-      title: "Harbour names with accents sort after Z",
-      description: "While making search forgive typos, the list of harbours sorted names with accents (Ålesund, Évian) after Z. A collation by locale would fix it.",
-      verification: "Ålesund sorts with the A names in the harbour list.",
-    }], "orchestrator", at(-6));
+    // Two draft Items wait in Backlog and Your turn (decision 172): a review's should finding of item 66, and something item 63's
+    // implementor noticed. Each links to the Item it was proposed from.
+    const draftItem = (from: number, role: "reviewer" | "implementor", title: string, description: string, verification: string, when: string): void => {
+      const id = String(Math.max(0, ...store.list<WorkItem>("work", "demo").map((each) => Number(each.ref.id)).filter(Number.isFinite)) + 1);
+      const source = ref("work", from);
+      store.put({
+        ...work(id, { title, updatedAt: when }), body: `${description}\n\n${draftMarker(source)}`, verification, backlog: true,
+        proposedBy: { item: source, role, id: draftId(source, { title, description }) }, draft: true,
+      }, "orchestrator", when);
+    };
+    draftItem(66, "reviewer", "After #66: show the sunrise row in the harbour's own time zone",
+      "The review of #66 approved its change and said this finding should still change:\n\n- `src/day/sun.ts`: the times use the phone's time zone, not the harbour's.",
+      "A harbour two time zones away shows its own sunrise time.", at(-14));
+    draftItem(63, "implementor", "Harbour names with accents sort after Z",
+      "While making search forgive typos, the list of harbours sorted names with accents (Ålesund, Évian) after Z. A collation by locale would fix it.",
+      "Ålesund sorts with the A names in the harbour list.", at(-6));
 
     // History for the estimate: ten green suites of about six and a half minutes.
     for (let i = 0; i < 10; i++) {
@@ -754,6 +759,13 @@ export function demoItemsHost(store: Store, now: () => Date = () => new Date()):
     if (line.kind === "claimed" && typeof fields.until === "string" && (!held || (assignee ? theirs : own) || (held.actor.bot && held.until !== undefined && Date.parse(held.until) <= Date.parse(at)))) {
       next.holder = { actor: actorOf(holds), until: fields.until };
     }
+    // A draft's `created` line names its source; an `approved` line clears the mark (decision 172), as the meta branch folds them.
+    if (line.kind === "created" && typeof fields.proposedBy === "string" && typeof fields.draft === "string" && (fields.role === "triage" || fields.role === "implementor" || fields.role === "reviewer")) {
+      const [sourceHost = "", , ...rest] = fields.proposedBy.split(":");
+      next.proposedBy = { item: { host: sourceHost, kind: "work", id: rest.join(":") }, role: fields.role, id: fields.draft };
+      next.draft = true;
+    }
+    if (line.kind === "approved") delete next.draft;
     if (line.kind === "released" && held && (own || (!held.actor.bot && !by.agent && fields.of === held.actor.id))) delete next.holder;
     if (line.kind === "revision" && typeof fields.sha === "string") {
       store.put(change(100 + Number(item.ref.id), [item.ref.id], {
@@ -798,6 +810,8 @@ export function demoItemsHost(store: Store, now: () => Date = () => new Date()):
       for (const type of ["related", "conflictsWith"] as const) if (patch[type]) links = [...links.filter((link) => link.type !== type), ...patch[type]!.map((other) => ({ type, item: other }))];
       if (patch.duplicateOf !== undefined) links = [...links.filter((link) => link.type !== "duplicateOf"), ...(patch.duplicateOf ? [{ type: "duplicateOf" as const, item: patch.duplicateOf }] : [])];
       const closed = patch.state === "abandoned" ? { state: "abandoned" as const, hostState: "closed" } : patch.state ? { state: patch.state } : {};
+      // A closed draft is no draft (decision 172).
+      if (patch.state === "abandoned") delete rest.draft;
       store.put({
         ...rest, ...closed, ...((patch.vote ?? item.vote) ? { vote: patch.vote ?? item.vote } : {}), ...(backlog ? { backlog } : {}), ...(parent ? { parent } : {}),
         ...(links.length > 0 ? { links } : {}), ...(patch.blockedBy ? { blockedBy: patch.blockedBy } : {}), ...(patch.state === "abandoned" && patch.duplicateOf ? { duplicateOf: patch.duplicateOf } : item.duplicateOf && patch.duplicateOf !== null ? { duplicateOf: item.duplicateOf } : {}),
@@ -1068,8 +1082,9 @@ async function main(): Promise<void> {
     chat: createDemoChat(store, configFile, dir, undefined, settings),
     assumptions: [demoAssumptionHost(store)],
     items: demoItemsHost(store),
-    // Approve on a draft makes its Item here (`src/server/drafts.ts`).
     restructure: [demoItemsHost(store)],
+    // Approve on a draft clears its mark here, as on a meta branch project (`src/server/drafts.ts`).
+    drafts: demoItemsHost(store),
     branches: demoBranches(store),
     diff: async (item) => demoDiff(store, item, new Date()),
     // A synthetic commit history: the demo has no repository of the project.

@@ -217,6 +217,8 @@ export class SimWorld {
   store: Store;
   remote: MetaRemote;
   host: Host;
+  /** Where agents' drafts are made: the same remote, another id prefix. */
+  draftsHost: Host;
   git: FakeGit;
   /** This machine's name, as its claims name it (`scopesoup@<machine>`). */
   machine: string;
@@ -264,6 +266,8 @@ export class SimWorld {
     this.configNow = makeConfig(options.level, options.slots, this.machine);
     this.source = { load: () => ({ config: this.configNow, changed: false }) };
     this.host = metaHost({ remote: this.remote, machine: this.machine, idPrefix: machine?.idPrefix ?? "A", now: () => this.now() });
+    // Agents' drafts (decision 172) on the same meta branch, under their own prefix, so the ids of the Items people file stay as they were.
+    this.draftsHost = metaHost({ remote: this.remote, machine: this.machine, idPrefix: `D${machine?.idPrefix ?? "A"}`, now: () => this.now() });
     this.actions = createHostActions({ host: this.host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => this.configNow, store: this.store });
     this.runner = this.makeRunner(1);
     this.queue = this.makeQueue();
@@ -421,7 +425,7 @@ export class SimWorld {
         this.tickError = null;
         const seq = this.store.lastSeq();
         try {
-          this.lastTick = await tick({ store: this.store, runner: this.runner, config: this.source, actions: this.actions, now: () => this.now(), queue: this.queue, queueWaitMs: 0 });
+          this.lastTick = await tick({ store: this.store, runner: this.runner, config: this.source, actions: this.actions, now: () => this.now(), queue: this.queue, queueWaitMs: 0, drafts: { host: this.draftsHost.info.id, write: this.draftsHost.write!, read: (ref) => this.draftsHost.work!.getWork(ref) } });
         } catch (error) {
           this.tickError = error instanceof Error ? error.message : String(error);
         }

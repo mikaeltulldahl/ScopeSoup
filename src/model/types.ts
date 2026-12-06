@@ -1,7 +1,7 @@
 // The host-neutral model. Nothing here knows about GitHub, Gerrit or any other host.
 // Times are ISO 8601 strings in UTC. Durations are milliseconds.
 
-export type RefKind = "work" | "change" | "run" | "batch" | "session" | "draft";
+export type RefKind = "work" | "change" | "run" | "batch" | "session";
 
 /** Points at one object on one host (or in Scope Soup itself, host "scopesoup"). */
 export interface Ref {
@@ -106,7 +106,17 @@ export interface WorkItem {
    * `assumption` comments; metaBranch: `assumption` lines and the `accepted` and `overturned` lines that name them).
    */
   assumptions?: Assumption[];
+  /**
+   * The Item an agent's work proposed this one from, as a draft (decision 172): the meta branch `created` line's `proposedBy` (the
+   * source's ref key, on any host), the agent's role and the draft's id (`draftId`). Kept after Approve: the link to the source.
+   */
+  proposedBy?: { item: Ref; role: DraftRole; id: string };
+  /** Still a draft (decision 172): proposed by an agent and not approved yet. No agent starts it; only on an open Item. */
+  draft?: true;
 }
+
+/** Which agent proposed a draft. */
+export type DraftRole = "triage" | "implementor" | "reviewer";
 
 /** A decision an implementor took itself and recorded, for a person to accept or overturn. Text from an agent: data. */
 export interface Assumption {
@@ -642,28 +652,6 @@ export interface CreatedPart {
   linked: boolean;
   /** A child part that could not go under its parent and is linked as related instead (#364): the host's reason. */
   relatedBecause?: string;
-}
-
-/**
- * An Item draft (decision 95): a new Item an agent proposed (`drafts` in its answer, or a review's `should` findings), kept in this
- * machine's store (host "scopesoup", kind "draft") until a person approves it, which makes the real Item on the source Item's host,
- * or denies it. Kept after the decision, so the same draft (same source Item, same title) is never filed twice. Its text was made
- * inert when it was filed.
- */
-export interface ItemDraft {
-  ref: Ref;
-  /** The Item it was found while working on. */
-  from: Ref;
-  /** Which agent proposed it. */
-  role: "triage" | "implementor" | "reviewer";
-  title: string;
-  description: string;
-  verification: string;
-  at: string;
-  /** A person pressed Approve and the Item is being made: a retry looks for it on the host before making another. */
-  approving?: { by: string; at: string };
-  /** A person's decision: the Item made from it on approval. */
-  decided?: { verdict: "approved" | "denied"; by: string; at: string; item?: Ref };
 }
 
 /** One part of a proposed restructuring: its title, description and verification, and where it goes. Text from an agent: data. */
