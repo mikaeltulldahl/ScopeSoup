@@ -8,7 +8,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useId, useRef, useState } from "preact/hooks";
 import type { LinkKind } from "./api.ts";
 import { newChild } from "./NewItem.tsx";
-import { fetchChat, postItemDraft, fetchDiff, fetchItem, fetchItemBranch, fetchItems, fetchSession, postAnswers, postChat, postRewrite, postEdit, postLink, postHandBack, postOpenDiff, postProposal, postProposedRewrite, postRelease, postResolve, postStartOver, postClaim, postAssign, postScope, postMediaDelete, useNow, usePerson, useView } from "./api.ts";
+import { fetchChat, fetchDiff, fetchItem, fetchItemBranch, fetchItems, fetchSession, postAnswers, postChat, postRewrite, postEdit, postLink, postHandBack, postOpenDiff, postProposal, postProposedRewrite, postRelease, postResolve, postStartOver, postClaim, postAssign, postScope, postMediaDelete, useNow, usePerson, useView } from "./api.ts";
 import { actorClass, actorWords, Mention, VoteButtons } from "./Card.tsx";
 import { placeText, statusText } from "./cardText.ts";
 import { ItemForm } from "./ItemForm.tsx";
@@ -1068,28 +1068,6 @@ function ProposedRewritePanel({ page, proposed, reload, primary }: { page: ItemP
   );
 }
 
-/**
- * A draft an agent proposed (decision 173): Approve makes it an Item (on GitHub or Jira: moves it there), Deny closes it as abandoned.
- * Edit is the Item's own edit, above, before Approve.
- */
-function DraftPanel({ page, draft, reload }: { page: ItemPage; draft: NonNullable<ItemPage["item"]["draft"]>; reload: () => void }) {
-  const { busy, error, send } = useSend();
-  const decide = (action: "approve" | "deny") => send(() => postItemDraft(page.item.key, action).then(reload));
-  return (
-    <section class="panel panel-yours">
-      <h3>Draft</h3>
-      <p>
-        The {draft.role} of {"key" in draft.from ? <a href={itemHref(draft.from.key)}><span class="ref num">{draft.from.label}</span> {draft.from.title}</a> : <span class="ref num">{draft.from.label}</span>} proposed this Item. No agent starts it until a person approves it. Edit its text first if you like.
-      </p>
-      <p>
-        <button type="button" class="primary" onClick={() => decide("approve")} disabled={busy}>{busy ? "Working…" : "Approve"}</button>{" "}
-        <button type="button" onClick={() => decide("deny")} disabled={busy}>Deny</button>
-      </p>
-      {error && <p class="error">{error}</p>}
-    </section>
-  );
-}
-
 /** A link as it reads from this Item, in words (#368). */
 const SIDE_WORDS: Record<ItemPage["links"][number]["side"], string> = { blockedBy: "Blocked by", blocks: "Blocks", related: "Related", duplicateOf: "Duplicate of", duplicatedBy: "Duplicated by", conflictsWith: "Conflicts with" };
 /** The link types a person adds, in words. */
@@ -1709,7 +1687,6 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
       <Scope page={page} reload={reload} />
 
       {/* What waits for you, each with the orange border while it is open. */}
-      {item.draft && <DraftPanel page={page} draft={item.draft} reload={reload} />}
       {page.parked?.rewrite && <RewritePanel key={page.parked.at} page={page} rewrite={page.parked.rewrite} reload={reload} primary={primary === "rewrite"} />}
       {page.proposedRewrite && <ProposedRewritePanel key={page.proposedRewrite.at} page={page} proposed={page.proposedRewrite} reload={reload} primary={primary === "proposed-rewrite"} />}
 

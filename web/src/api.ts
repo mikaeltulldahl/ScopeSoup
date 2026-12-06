@@ -224,9 +224,6 @@ async function postJson(path: string, body: unknown): Promise<{ ref: string; mes
 /** Deletes one of an Item's images: here and, when it was pushed, from its media ref (the server records who). */
 export const postMediaDelete = (ref: string, name: string) => postJson("/api/item/media/delete", { ref, name });
 
-/** A person's Approve or Deny of a draft Item (decision 173); its text is edited with the Item page's normal edit first. */
-export const postItemDraft = (ref: string, action: "approve" | "deny") => postJson("/api/item/draft", { ref, action });
-
 /** Creates an item, in Backlog, or in To do with `todo` (decision 120). Resolves with its ref key. */
 export const postItem = (fields: ItemFields, todo = false) => postJson("/api/items", { ...fields, ...(todo ? { todo: true } : {}) });
 /** Changes an item's fields. */

@@ -80,7 +80,8 @@ import type { MachineSetup } from "../hostSetup.ts";
 import type { SettingsLogEntry, SharedSettings } from "../config/shared.ts";
 import { activityView } from "./activity.ts";
 import type { DraftsPort } from "./drafts.ts";
-import { decideDraft, draftRequest } from "./drafts.ts";
+import { decideDraft } from "./drafts.ts";
+import { draftAction, draftQuestion } from "../core/draftQuestion.ts";
 import type { MergeQueueOptions } from "../config/mergeQueue.ts";
 import { addAnswer, loadAnswers } from "../store/answers.ts";
 import { applyControl, mergeQueueOn, pauseRemembering, startAgain } from "../store/control.ts";
@@ -739,6 +740,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const item = snapshot.works.find((work) => refKey(work.ref) === ref);
     if (!item) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const subject: Ref = item.ref;
+    // A draft's one question, Approve or Deny (decision 173): the answer is the decision, nothing else is recorded.
+    if (item.draft) return answerDraft(response, item, entries);
     const parked = (snapshot.parked ?? []).find((each) => refKey(each.subject) === ref);
     if (options.questions && subject.host === options.questions.host) return answerOnHost(response, item, parked, entries, parkedAt);
     const several = parked?.questions ?? [];
@@ -3537,7 +3540,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   };
 
   /** The POST endpoints that record who did it; the board names its picked person, or the request is refused. */
-  const NEEDS_PERSON = new Set(["/api/answer", "/api/answers", "/api/proposal", "/api/rewrite", "/api/proposed-rewrite", "/api/start-over", "/api/chat", "/api/decisions", "/api/item/edit", "/api/item/link", "/api/item/vote", "/api/item/place", "/api/item/resolve", "/api/item/media/delete", "/api/item/draft", "/api/item/move", "/api/item/pick"]);
+  const NEEDS_PERSON = new Set(["/api/answer", "/api/answers", "/api/proposal", "/api/rewrite", "/api/proposed-rewrite", "/api/start-over", "/api/chat", "/api/decisions", "/api/item/edit", "/api/item/link", "/api/item/vote", "/api/item/place", "/api/item/resolve", "/api/item/media/delete", "/api/item/move", "/api/item/pick"]);
 
   /** The Item a request names by its key, as the store has it. */
   const workByKey = (key: string): WorkItem | undefined => loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === key);
@@ -3581,41 +3584,39 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     response.end(headOnly ? undefined : found.bytes);
   }
 
-  /** Drafts being decided now: a second click waits for the first instead of moving the draft twice. */
+  /** Drafts being decided now: a second answer waits for the first instead of moving the draft twice. */
   const deciding = new Set<string>();
 
   /**
-   * A person approves or denies a draft Item (decision 173): `{ ref, action }` (`src/server/drafts.ts`). An Approve that stopped part way
-   * (the move, or the `approved` line after it) leaves a draft, which Approve again finishes: nothing is made twice.
+   * A person's answer to a draft's question (decision 173): Approve or Deny (`src/server/drafts.ts`). A refused one writes no answer,
+   * so the question stays open and the reply says why. An Approve that stopped part way (the move, or the `approved` line after it)
+   * leaves a draft, which Approve again finishes: nothing is made twice.
    */
-  async function itemDraft(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
-    const given = draftRequest(body);
-    if (typeof given === "string") return sendError(response, 400, "BAD_FIELD", given);
+  async function answerDraft(response: ServerResponse, draft: WorkItem, entries: AnswerEntry[]): Promise<void> {
+    const key = refKey(draft.ref);
+    const asked = draftQuestion(draft);
+    const entry = entries[0];
+    if (!asked || !entry || entries.length > 1) return sendError(response, 400, "DUPLICATE_ANSWER", `${draft.ref.id} is a draft: its one question is answered Approve or Deny.`);
+    if (entry.index !== undefined || (entry.to !== undefined && Date.parse(entry.to) !== Date.parse(asked.at))) return sendError(response, 404, "QUESTION_NOT_FOUND", `No open question ${entry.to ?? entry.index} on ${key}: reload the item.`);
+    const action = draftAction(entry.text);
+    if (!action) return sendError(response, 400, "BAD_ANSWER", `${draft.ref.id} is a draft: answer Approve or Deny. Edit its text first with Edit.`);
     const drafts = options.drafts;
     if (!drafts) return sendError(response, 403, "READ_ONLY", "No meta branch can be written here, so drafts cannot be decided.");
-    const draft = workByKey(given.ref);
-    if (!draft) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${given.ref}.`);
-    if (deciding.has(given.ref)) return sendError(response, 409, "DECIDING", "This draft is being decided now.");
-    deciding.add(given.ref);
+    if (deciding.has(key)) return sendError(response, 409, "DECIDING", "This draft is being decided now.");
+    deciding.add(key);
     try {
-      const done = await decideDraft(store, drafts, draft, given.action, by().who, now().toISOString());
+      const done = await decideDraft(store, drafts, draft, action, by().who, now().toISOString());
       if (!done.ok) return sendError(response, done.status, done.code, done.message);
-      const made = refKey(done.item) !== given.ref ? { made: refKey(done.item) } : {};
-      store.appendEvent({ kind: "person.draft_decided", subject: given.ref, actor: by().who, data: { verdict: given.action === "approve" ? "approved" : "denied", title: draft.title, reason: done.message, ...made } }, now().toISOString());
+      const made = refKey(done.item) !== key ? { made: refKey(done.item) } : {};
+      store.appendEvent({ kind: "person.draft_decided", subject: key, actor: by().who, data: { verdict: action === "approve" ? "approved" : "denied", title: draft.title, reason: done.message, ...made } }, now().toISOString());
       await options.syncNow?.();
-      return sendJson(response, 200, { message: done.message, ref: refKey(done.item) });
+      return sendJson(response, 200, { recorded: true, released: false, message: done.message, ref: refKey(done.item) });
     } catch (error) {
-      store.appendEvent({ kind: "orchestrator.host_write_failed", subject: given.ref, actor: by().who, data: { reason: `Could not ${given.action} the draft ${draft.ref.id}: ${error instanceof Error ? error.message : String(error)}` } }, now().toISOString());
+      store.appendEvent({ kind: "orchestrator.host_write_failed", subject: key, actor: by().who, data: { reason: `Could not ${action} the draft ${draft.ref.id}: ${error instanceof Error ? error.message : String(error)}` } }, now().toISOString());
       await options.syncNow?.();
       return sendError(response, 502, "WRITE_REFUSED", error instanceof Error ? error.message : String(error));
     } finally {
-      deciding.delete(given.ref);
+      deciding.delete(key);
     }
   }
 
@@ -3657,7 +3658,6 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (path === "/api/proposal") return proposal(request, response);
         if (path === "/api/rewrite") return rewriteRequest(request, response);
         if (path === "/api/proposed-rewrite") return proposedRewriteRequest(request, response);
-        if (path === "/api/item/draft") return itemDraft(request, response);
         if (path === "/api/start-over") return startOver(request, response);
         if (path === "/api/chat") return chatSend(request, response);
         if (path === "/api/items") return createItem(request, response);
