@@ -992,7 +992,7 @@ export const RULES: Rule[] = [
   // --- G. Restart and recovery ---
   {
     id: "G1",
-    why: "Restart: every switch is paused, and after the first tick each Item's W is what it was, except that a session became a wait to start the same step (not counted as a failure), or questions that waited for the session to end were written, or the restarts in a row reached the attempts' limit and a person is asked, or questions waiting to be posted again were posted, or a person on another machine's board answered it (#248).",
+    why: "Restart: every switch is paused, and after the first tick each Item's W is what it was, except that a session became a wait to start the same step (not counted as a failure), or questions that waited for the session to end were written, or the restarts in a row reached the attempts' limit and a person is asked, or questions waiting to be posted again were posted, or a person on another machine's board answered it (#248), or an answer given before the restart that waited for its push settles it (#337).",
     check(o, prev, memo) {
       if (o.action.kind === "restart" && prev) {
         const on = (["triage", "implement", "review"] as const).find((r) => o.switches[r] === "started");
@@ -1004,6 +1004,9 @@ export const RULES: Rule[] = [
         memo.dropped = prev.items.filter((i) => pickedFor(i.job, "todo") !== undefined).map((i) => i.key);
         // A step a person picked over the running session (Triage, Review: its `ending`) is the step that comes next, restart or not (#268).
         memo.picked = Object.fromEntries(prev.items.filter((i) => i.job?.pick?.ending !== undefined).map((i) => [i.key, stepAt(i.job!)]));
+        // A park answered here already, which its answer could not release then (its work was only here and the push failed, #337 step
+        // 4): the first tick pushes and settles it from the log, restart or not.
+        memo.answered = prev.items.filter((i) => i.job && parkedOf(i.job) && answeredInLog(i.job, i.item)).map((i) => i.key);
         return null;
       }
       const before = memo.before as Record<string, W> | undefined;
@@ -1042,6 +1045,7 @@ export const RULES: Rule[] = [
         const asked = o.events.some((e) => (e.kind === "orchestrator.about_other_written" || e.kind === "orchestrator.restart_limit" || (e.kind === "orchestrator.claim_lost" && i.w.kind === "person" && i.w.why === "escalated" && lapsedTo(i, o.machine))
           || (e.kind === "orchestrator.job_dropped" && (e.data as { holder?: unknown }).holder !== undefined && i.w.kind === "not-started" && lapsedTo(i, o.machine))) && e.subject === i.key);
         if (asked) return null;
+        if (((memo.answered as string[] | undefined) ?? []).includes(i.key) && o.events.some((e) => e.kind === "orchestrator.job_released" && e.subject === i.key)) return null;
         // A person on another machine's board answered what it waited for (#248): the first tick settles it from the log.
         if (w.kind === "person" && answersElsewhere(i.item, o.machine, prevOf(prev, i.key)?.job).length > 0) return null;
         // The level was lowered below the step while its session or the queue's run was in flight: once that ends (a restart ends it),
