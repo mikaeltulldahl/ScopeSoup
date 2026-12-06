@@ -69,6 +69,14 @@ export interface MoveOptions {
   by: string;
   /** What finishes a move that stopped, in its words. Default "Connect again" (an approved draft's: "Approve again"). */
   retry?: string;
+  /**
+   * The issue each Item's own earlier run made, by Item id (`#12`, `DEMO-7`), as the caller knows it from its own record: taken as it is,
+   * closed or not, with no search and no filter check (an approved draft's retry). A Connect gives none: an old `moved` line may name an
+   * issue of an earlier, undone move.
+   */
+  known?: ReadonlyMap<string, string>;
+  /** Right after an issue is made, before anything else: the caller records it, so a retry or a Deny knows of it (an approved draft's). */
+  created?(item: WorkItem, name: string): Promise<unknown>;
   /** The new issues get the Items' labels too (an approved draft's AI label, decision 173). A Connect leaves them. */
   labels?: true;
 }
@@ -110,12 +118,12 @@ export async function moveItems(options: MoveOptions): Promise<MoveReport> {
     if (name) names.set(item.ref.id, name);
   }
 
-  // 1. Find what an earlier run made: the issue an Item's `moved` line names (closed since, perhaps), else by the marker; make the rest.
+  // 1. Find what an earlier run made: the issue the caller knows of (closed since, perhaps), else by the marker; make the rest.
   const made = new Map<string, Ref>();
   const retry = options.retry ?? "Connect again";
   const named = new Set<string>();
   for (const item of items) {
-    const name = movedTo(item);
+    const name = options.known?.get(item.ref.id);
     if (!name) continue;
     made.set(item.ref.id, { host: to.info.id, kind: "work", id: kind === "github" ? name.replace(/^#/, "") : name });
     named.add(item.ref.id);
@@ -141,6 +149,7 @@ export async function moveItems(options: MoveOptions): Promise<MoveReport> {
         const done = await write.createWork({ title: item.title.trim(), body: `${body}\n\n${movedMarker(item.ref.id)}`.trim(), ...(verification ? { verification } : {}), lane: item.backlog ? "backlog" : "todo", ...(options.labels && item.labels.length > 0 ? { labels: item.labels } : {}) });
         made.set(item.ref.id, done.work);
         row.did.push("created");
+        await options.created?.(item, newName(kind, done.work));
       } catch (error) {
         return fail(item.ref.id, messageOf(error));
       }

@@ -84,7 +84,7 @@ export function describeLine(entry: LogEntry): string {
     case "created":
       return typeof d.proposedBy === "string" ? `Proposed as a draft by the ${words(d.role) || "agent"} of ${words(d.proposedBy.split(":").slice(2).join(":"))}.` : "Created the item.";
     case "approving":
-      return "Began approving the draft: it moves to the project's host.";
+      return typeof d.to === "string" ? `Made ${words(d.to)} for the draft on the project's host.` : "Began approving the draft: it moves to the project's host.";
     case "approved":
       return "Approved the draft.";
     case "edited":

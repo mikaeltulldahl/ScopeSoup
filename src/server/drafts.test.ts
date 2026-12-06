@@ -283,7 +283,10 @@ describe("draft Items on a GitHub project", { concurrency: 1 }, () => {
       assert.match((failed.body.error as { message: string }).message, /Approve again: the issues made so far are found again/);
       assert.equal((await s.call("/api/item/draft", "ola", { ref: key, action: "deny" })).status, 409, "its Approve is recent");
       clock += 5 * 60_000;
-      assert.equal((await s.call("/api/item/draft", "ola", { ref: key, action: "deny" })).status, 200);
+      const denied = await s.call("/api/item/draft", "ola", { ref: key, action: "deny" });
+      assert.equal(denied.status, 200);
+      // The issue that Approve made before its filter check stopped it is named, for a person to close.
+      assert.match(String(denied.body.message), /An Approve that stopped had already made #\d+ on the project's host for it: close that issue there\.$/);
     } finally {
       await s.stop();
     }

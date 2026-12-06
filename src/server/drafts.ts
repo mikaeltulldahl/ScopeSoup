@@ -70,10 +70,18 @@ export async function decideDraft(store: Store, drafts: DraftsPort, given: WorkI
   if (!draft?.draft) return notDraft(given.ref.id);
   const by = { who, agent: false };
   // Another machine's Approve under way: its `approving` line, written less than APPROVING_MS ago (this machine's own does not count).
+  // The age is by that machine's clock: under clock skew two Approves may both go on, and then the move's search for the issue
+  // carrying the draft's marker (and an `approving` line naming one already made) is what keeps them to one issue.
   const othersApproving = (work: WorkItem, token?: string) => (work.log ?? []).find((line) => line.kind === "approving" && line.fields.token !== token
     && (drafts.machine === undefined || line.by.machine !== drafts.machine) && Date.parse(at) - Date.parse(line.at) < APPROVING_MS);
   const busy = (line: { by: { who: string; machine?: string } }) => refused(409, "DECIDING", `${draft.ref.id} is being approved on ${line.by.machine ?? "another machine"} (by ${line.by.who}): try again in a few minutes.`);
   const moved = (draft.log ?? []).some((line) => line.kind === "moved");
+  // The issue an Approve made, as its `moved` line, else an `approving` line written right after the issue was made, names it.
+  const madeBefore = (work: WorkItem): string | undefined => {
+    const lines = [...(work.log ?? [])].reverse();
+    const named = lines.find((line) => line.kind === "moved" && typeof line.fields.to === "string") ?? lines.find((line) => line.kind === "approving" && typeof line.fields.to === "string");
+    return named ? String(named.fields.to) : undefined;
+  };
   if (action === "deny") {
     // Moved already: Approve finishes it. An Approve that keeps failing is denied once its line is old.
     if (moved) return refused(409, "DECIDING", `${draft.ref.id} has moved to the project's host on Approve: Approve again finishes it; it cannot be denied now.`);
@@ -81,7 +89,10 @@ export async function decideDraft(store: Store, drafts: DraftsPort, given: WorkI
     if (recent) return busy(recent);
     await drafts.write.editWork!(draft.ref, { state: "abandoned" });
     await drafts.write.appendLog!(draft.ref, { kind: "edited", by, fields: { changed: ["state"], state: "abandoned", via: "draft denied" } });
-    return { ok: true, message: `Denied the draft ${draft.ref.id} "${draft.title}": it is closed as abandoned.`, item: draft.ref };
+    // An Approve that stopped after making its issue: that issue stays on the host, for a person to close there.
+    const orphan = madeBefore(draft);
+    const left = orphan ? ` An Approve that stopped had already made ${orphan} on the project's host for it: close that issue there.` : "";
+    return { ok: true, message: `Denied the draft ${draft.ref.id} "${draft.title}": it is closed as abandoned.${left}`, item: draft.ref };
   }
   if (drafts.approveOff) return refused(403, "READ_ONLY", drafts.approveOff);
   const move = drafts.moveTo;
@@ -105,6 +116,8 @@ export async function decideDraft(store: Store, drafts: DraftsPort, given: WorkI
   const target = move.open();
   const report = await moveItems({
     kind: move.kind, items: [moving], all: store.list<WorkItem>("work", drafts.host), from: drafts.write, to: target.to, by: who, labels: true, retry: "Approve again",
+    ...(madeBefore(moving) ? { known: new Map([[moving.ref.id, madeBefore(moving)!]]) } : {}),
+    created: (_item, name) => drafts.write.appendLog!(draft.ref, { kind: "approving", by, fields: { token, to: name } }),
     ...(target.find ? { find: target.find } : {}), ...(target.outside ? { outside: target.outside } : {}),
   });
   const row = report.rows[0];
