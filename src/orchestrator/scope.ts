@@ -17,5 +17,5 @@ export function jobScope(job: Pick<Job, "triage"> | undefined, log: readonly Log
   const person = personScope(log);
   if (person) return { size: person.size, paths: person.paths };
   const triage = job?.triage;
-  return triage ? { size: triage.size, paths: triage.paths.filter((path) => path.trim()) } : { paths: [] };
+  return triage ? { size: triage.size, paths: (triage.paths ?? []).filter((path) => path.trim()) } : { paths: [] };
 }
