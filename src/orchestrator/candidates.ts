@@ -67,7 +67,7 @@ export function readyItems(items: WorkItem[], changes: Change[], jobs: Jobs, now
 export const BACKLOG_REASON = "is in Backlog: it waits for a person to move it to To do";
 
 export { compareItems, hasTriage } from "./score.ts";
-import { compareItems } from "./score.ts";
+import { compareItems, scoreItems } from "./score.ts";
 import { plural } from "../model/plural.ts";
 import { parkedOf, stepAt } from "./jobs.ts";
 
@@ -81,17 +81,27 @@ export function foreignChanges(changes: Change[]): Change[] {
 }
 
 /**
- * The planned order of execution, next first: ready items in `compareItems` order, then items that
- * cannot start yet (blocked, waiting on a person, ...) in the same order, then the rest.
- * The orchestrator's pick order is the first part of this, so the board shows what will be picked.
+ * The planned order, next first: every Item in `compareItems` order, one order whether it can start or not (#372). Held Items, ones
+ * waiting for a decision and the like keep their place; the tick picks the first ready one (`readyItems`) and passes over the rest.
  */
-export function planOrder(items: WorkItem[], changes: Change[], jobs: Jobs, now: string, bugLabels: string[]): WorkItem[] {
-  const compare = compareItems(bugLabels, jobs, items);
-  const readiness = readyItems(items, foreignChanges(changes), jobs, now);
-  const held = readiness.held.map((entry) => entry.item);
-  const listed = new Set([...readiness.ready, ...held]);
-  const rest = items.filter((item) => !listed.has(item));
-  return [...readiness.ready.sort(compare), ...held.sort(compare), ...rest.sort(compare)];
+export function planOrder(items: WorkItem[], jobs: Jobs, bugLabels: string[]): WorkItem[] {
+  return [...items].sort(compareItems(bugLabels, jobs, items));
+}
+
+/**
+ * The band of the planned order each Item is in (#372): triaged or not, marked In progress or not and a blocker or not, the keys
+ * `compareItems` sorts by before the score. A vote cannot move an Item across them, so a lane in planned order has its bands in
+ * rising order and a drop on the board places a card only among those of its band. Whether it can start is not a band.
+ */
+export function orderBands(items: WorkItem[], jobs: Jobs, bugLabels: string[]): Map<string, number> {
+  const scores = scoreItems(items, { all: items, jobs, bugLabels });
+  const bands = new Map<string, number>();
+  for (const item of items) {
+    const key = refKey(item.ref);
+    const score = scores.get(key)!;
+    bands.set(key, (score.triaged ? 0 : 4) + (score.inProgress ? 0 : 2) + (score.blocker ? 0 : 1));
+  }
+  return bands;
 }
 
 /**

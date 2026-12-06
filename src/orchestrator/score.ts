@@ -60,6 +60,9 @@ export interface ScoreContext {
 /** A person marked it In progress on this board: the state doing, nobody's hold (an agent's claim shows as doing on GitHub and Jira), and not In progress on the host by itself. */
 export const markedInProgress = (item: WorkItem): boolean => item.state === "doing" && item.holder === undefined && !item.startedOutside;
 
+/** Points to the cent: every part is a whole number of cents, so a sum is exact once rounded, and two sums compare as the order does (#372). */
+export const cents = (points: number): number => Math.round(points * 100) / 100 || 0;
+
 const OPEN = (item: WorkItem): boolean => item.state !== "done" && item.state !== "abandoned";
 
 /**
@@ -122,7 +125,7 @@ export function scoreItems(items: WorkItem[], context: ScoreContext): Map<string
       size: triaged ? -WEIGHTS.size[jobScope(job, logOf(item)).size ?? "medium"] : 0,
       vote,
     };
-    const points = Object.values(parts).reduce((sum, each) => sum + each, 0);
+    const points = cents(Object.values(parts).reduce((sum, each) => sum + each, 0));
     scores.set(key, { key, triaged, inProgress: markedInProgress(item), blocker: item.priority === "blocker", points, parts, unblocks: triaged ? unblocks : 0, vote });
   }
   return scores;
@@ -163,7 +166,7 @@ function moveVote(order: WorkItem[], scores: Map<string, Score>, index: number, 
     return { ok: false, reason: self.triaged !== nearScore.triaged ? `Already ${edge} among the Items ${self.triaged ? "triaged" : "not triaged yet"}.` : self.inProgress !== nearScore.inProgress ? `Already ${edge} among the Items ${self.inProgress ? "marked In progress" : "not marked In progress"}.` : `Already ${edge} among the ${self.blocker ? "blockers" : "Items that are not blockers"}.` };
   }
   const farScore = far && group(scoreOf(index - 2 * sign)) === group(self) ? scoreOf(index - 2 * sign) : undefined;
-  const base = self.points - self.parts.vote;
+  const base = cents(self.points - self.parts.vote);
   const midpoint = farScore ? (nearScore.points + farScore.points) / 2 : nearScore.points + sign * WEIGHTS.voteMargin;
   const beyond = farScore ? (direction === "up" ? Math.max(nearScore.points, farScore.points) + WEIGHTS.voteGap : Math.min(nearScore.points, farScore.points) - WEIGHTS.voteGap) : midpoint;
   const compare = (a: WorkItem, aPoints: number, b: WorkItem, bPoints: number): number => bPoints - aPoints || older(a, b);
@@ -171,7 +174,7 @@ function moveVote(order: WorkItem[], scores: Map<string, Score>, index: number, 
   // Where the Item merges against its two neighbours with `vote`: the first candidate that gives exactly one place wins; two
   // neighbours with one score and no age between them leave only the small gap beyond both.
   const merges = (vote: number): boolean => {
-    const points = base + vote;
+    const points = cents(base + vote);
     const passes = direction === "up" ? compare(item, points, order[index - 1]!, nearScore.points) < 0 : compare(order[index + 1]!, nearScore.points, item, points) < 0;
     const stops = !farScore || (direction === "up" ? compare(far!, farScore.points, item, points) < 0 : compare(item, points, far!, farScore.points) < 0);
     return passes && stops;
