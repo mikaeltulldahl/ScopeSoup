@@ -135,6 +135,11 @@ export interface CardView extends ItemLink {
   needsDecision: boolean;
   /** To do only: 1 is the item the orchestrator starts next. */
   position?: number;
+  /**
+   * To do and Backlog: the band of the planned order the card is in (ready, held, the rest; triaged or not; a blocker or not). A
+   * vote moves an Item only within its band, so a drop on the board places it only among the cards of its band (#372).
+   */
+  band?: number;
   /** To do only: the place and the reasons for it in words ("2nd: major bug, ...; behind #41 because ..."). */
   why?: string;
   /** To do only: why Vote up or Vote down is off (the Item is at the edge of its group), in a few words. */
@@ -476,10 +481,12 @@ export interface RunView {
 
 /**
  * What the board's drag reads of an Item (`GET /api/item/drop?ref=`), far less than its page: the State menu's inputs (where it
- * may be dropped) and what planning a drop needs (`label`, `stamp`; `holder` and `openChildren`: whether it has a place in To do's order).
+ * may be dropped) and what planning a drop needs (`label`, `stamp`, the band it would be in).
  */
 export type DropView = Pick<ItemPage, "lane" | "canEdit" | "hold" | "moves" | "remote"> & {
-  item: Pick<ItemPage["item"], "state" | "label" | "stamp" | "holder" | "openChildren">;
+  item: Pick<ItemPage["item"], "state" | "label" | "stamp" | "holder">;
+  /** The band of the planned order (`CardView.band`) it would be in after a move to To do and to Backlog. */
+  bands: { todo?: number; backlog?: number };
   sessions: { live: Pick<ItemPage["sessions"]["live"][number], "role" | "chat">[] };
 };
 

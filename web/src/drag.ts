@@ -3,7 +3,7 @@
 // same Undo wait. To do and Backlog have an order: a drop there also places the card right above another one (`/api/item/place`).
 // The drag itself is dragModel.ts. Pure (no DOM), so src/webDrag.test.ts can test it.
 
-import type { CardView, DropView, LaneView } from "../../src/core/views.ts";
+import type { CardView, LaneView } from "../../src/core/views.ts";
 import { MERGE_LANE } from "./mergeLane.ts";
 import type { StateKey, StateOption } from "./stateMenu.ts";
 
@@ -18,20 +18,10 @@ export function laneState(lane: string): StateKey | undefined {
 }
 
 /**
- * What a drop on a lane does: nothing new (its own lane: only the place), the option's steps, or why it is refused. `unplaced`:
- * the lane takes the card but it has no place in the lane's order (an umbrella or a person's Item in To do): it goes there with
- * no place, and the lane takes it as a whole.
+ * What a drop on a lane does: nothing new (its own lane: only the place), the option's steps, or why it is refused. `band`: in a
+ * lane with an order, the band of the planned order the card would be in there (`CardView.band`): it is placed only in that band.
  */
-export type Verdict = { ok: true; option?: StateOption; unplaced?: boolean } | { ok: false; why: string };
-
-/**
- * Whether an Item has no place in To do's order: an umbrella (open children) or an Item a person holds, which nothing plans
- * (the board gives them no number, `buildBoard`). Such an Item is moved to To do without a place, never refused.
- */
-export const placeless = (page: Pick<DropView, "item">): boolean => page.item.openChildren > 0 || (page.item.holder !== undefined && page.item.holder.actor.bot !== true);
-
-/** The lanes where a place in the order is not set for a placeless Item. */
-export const PLACED_BY_PLAN: readonly string[] = ["todo"];
+export type Verdict = { ok: true; option?: StateOption; band?: number } | { ok: false; why: string };
 
 /** The verdict for dropping on `lane`, from the State menu's options and the column the Item is in (`currentState`). */
 export function dropVerdict(options: readonly StateOption[], current: StateKey, lane: string): Verdict {
@@ -46,38 +36,11 @@ export function dropVerdict(options: readonly StateOption[], current: StateKey, 
   return { ok: true, option };
 }
 
-/** Whether the card has a place in its lane's order: in To do the numbered ones (an umbrella or a person's Item is not planned). */
-export const inOrder = (card: Pick<CardView, "position" | "lane">): boolean => card.lane !== "todo" || card.position !== undefined;
-
-/**
- * The card a drop at `index` of the lane's shown cards (without the dragged ones) lands right above, for `/api/item/place`: the
- * first one at or after it that is in the order (in To do the numbered ones), or null for last.
- */
-export function beforeKey(cards: readonly Pick<CardView, "key" | "position" | "lane">[], index: number): string | null {
-  return cards.slice(index).find(inOrder)?.key ?? null;
-}
-
-/**
- * Where a drop at `index` is drawn while it waits: right above the card at the gap, whether that one is in the order or not (null:
- * last). The server only knows the numbered cards (`beforeKey`), so a card dropped between a numbered card and an umbrella goes
- * above the next numbered one there; drawn at the gap it sits right below the numbered card above it, as it was dropped.
- */
-export const shownBefore = (cards: readonly Pick<CardView, "key">[], index: number): string | null => cards[index]?.key ?? null;
-
-/** The server's `before` for a drop at `index`, and where it is drawn (`show`, only when that is another card). */
-function place(cards: readonly Pick<CardView, "key" | "position" | "lane">[], index: number): { before: string | null; show?: string | null } {
-  const before = beforeKey(cards, index);
-  const show = shownBefore(cards, index);
-  return show === before ? { before } : { before, show };
-}
-
 /** A move waiting in the Undo wait that the board shows already: the card in `lane`, above `before` (null: last; absent: first). */
 export interface Shown {
   key: string;
   lane: string;
   before?: string | null;
-  /** Moved with no place in the lane's order (an umbrella to To do): once the board has it in the lane, it is left where the board puts it. */
-  noPlace?: boolean;
 }
 
 /**
@@ -90,16 +53,14 @@ export function withShown(lanes: readonly LaneView[], shown: readonly Shown[]): 
     const target = result.find((lane) => lane.lane === move.lane);
     const from = result.find((lane) => lane.cards.some((card) => card.key === move.key));
     const card = from?.cards.find((each) => each.key === move.key);
-    if (!target || !from || !card || (move.noPlace && from === target)) continue;
+    if (!target || !from || !card) continue;
     result = result.map((lane) => (lane === from ? { ...lane, cards: lane.cards.filter((each) => each.key !== move.key), total: lane.total - 1 } : lane));
     const into = result.find((lane) => lane.lane === move.lane)!;
-    // With no place it goes above To do's Items not triaged yet (their divider counts the last cards).
-    const last = into.cards.length - (move.noPlace ? (into.notTriaged ?? 0) : 0);
-    const at = move.before === undefined ? 0 : move.before === null ? last : Math.max(0, into.cards.findIndex((each) => each.key === move.before));
+    const at = move.before === undefined ? 0 : move.before === null ? into.cards.length : Math.max(0, into.cards.findIndex((each) => each.key === move.before));
     // In another lane the server's reason is the old lane's ("in Backlog: ...") until it is sent: the card says nothing meanwhile,
     // except a person's hold, which goes along (#313).
     const held = card.heldBy !== undefined && card.reason === `held by ${card.heldBy}`;
-    const placed: CardView = from === target ? card : { ...card, lane: target.lane, position: undefined, why: undefined, voteOff: undefined, ...(held ? {} : { reason: "", waits: undefined }) };
+    const placed: CardView = from === target ? card : { ...card, lane: target.lane, position: undefined, band: undefined, why: undefined, voteOff: undefined, ...(held ? {} : { reason: "", waits: undefined }) };
     const cards = [...into.cards.slice(0, at), placed, ...into.cards.slice(at)];
     result = result.map((lane) => (lane === into ? { ...lane, cards, total: lane.total + 1 } : lane));
   }
@@ -159,11 +120,14 @@ export function placeText(before: string | null, laneLabel: string): string {
   return before === null ? `last in ${laneLabel}` : `above ${before}`;
 }
 
+type OrderCard = Pick<CardView, "key" | "band">;
+
 /**
- * Alt and an arrow key on a focused card: up and down move it one place in an ordered lane (the card it lands above, null for
- * last; undefined when it cannot move), left and right to the lane beside (undefined at the edge).
+ * Alt and an arrow key on a focused card: up and down move it one place in an ordered lane, within its band of the planned order
+ * (`CardView.band`: a vote moves it no further), as `before`: the card it lands above, null for last; undefined when it cannot
+ * move. Left and right go to the lane beside (undefined at the edge).
  */
-export function keyMove(lanes: readonly { lane: string; cards: readonly Pick<CardView, "key" | "position" | "lane">[] }[], key: string, arrow: "up" | "down" | "left" | "right"): { lane: string; before?: string | null; show?: string | null } | undefined {
+export function keyMove(lanes: readonly { lane: string; cards: readonly OrderCard[] }[], key: string, arrow: "up" | "down" | "left" | "right"): { lane: string; before?: string | null } | undefined {
   const at = lanes.findIndex((lane) => lane.cards.some((card) => card.key === key));
   const lane = lanes[at];
   if (!lane) return undefined;
@@ -174,14 +138,9 @@ export function keyMove(lanes: readonly { lane: string; cards: readonly Pick<Car
   if (!ORDERED_LANES.includes(lane.lane)) return undefined;
   const cards = lane.cards;
   const index = cards.findIndex((card) => card.key === key);
-  if (!inOrder(cards[index]!)) return undefined;
-  const rest = cards.filter((card) => card.key !== key);
-  if (arrow === "up") {
-    if (index === 0) return undefined;
-    return { lane: lane.lane, ...place(rest, index - 1) };
-  }
-  if (index >= cards.length - 1) return undefined;
-  return { lane: lane.lane, ...place(rest, index + 1) };
+  const same = (card: OrderCard | undefined): boolean => card !== undefined && card.band === cards[index]!.band;
+  if (arrow === "up") return same(cards[index - 1]) ? { lane: lane.lane, before: cards[index - 1]!.key } : undefined;
+  return same(cards[index + 1]) ? { lane: lane.lane, before: cards[index + 2]?.key ?? null } : undefined;
 }
 
 /** The selected cards among the lanes' shown cards, in board order (lanes left to right, cards top to bottom). */
@@ -206,16 +165,14 @@ export interface GroupMove {
   key: string;
   lane: string;
   before?: string | null;
-  /** Where the move is drawn while it waits (`shownBefore`); `before` when absent. */
-  show?: string | null;
 }
 
 /**
  * Alt and an arrow key with several cards selected: left and right take each to the lane beside it; up and down move the cards of
- * each ordered lane together, as one block, one place (above the card that was above the first one, or below the last one).
- * With one card selected it is `keyMove`.
+ * each ordered lane together, as one block, one place within the band of the first of them (above the card above the first one,
+ * or below the one below the last one); selected cards of another band stay. With one card selected it is `keyMove`.
  */
-export function keyMoves(lanes: readonly { lane: string; cards: readonly Pick<CardView, "key" | "position" | "lane">[] }[], keys: readonly string[], arrow: "up" | "down" | "left" | "right"): GroupMove[] {
+export function keyMoves(lanes: readonly { lane: string; cards: readonly OrderCard[] }[], keys: readonly string[], arrow: "up" | "down" | "left" | "right"): GroupMove[] {
   if (keys.length === 1) {
     const move = keyMove(lanes, keys[0]!, arrow);
     return move ? [{ key: keys[0]!, ...move }] : [];
@@ -230,23 +187,18 @@ export function keyMoves(lanes: readonly { lane: string; cards: readonly Pick<Ca
   }
   for (const lane of lanes) {
     if (!ORDERED_LANES.includes(lane.lane)) continue;
-    const mine = lane.cards.filter((card) => keys.includes(card.key) && inOrder(card));
-    if (mine.length === 0) continue;
+    const selected = lane.cards.filter((card) => keys.includes(card.key));
+    if (selected.length === 0) continue;
+    const band = selected[0]!.band;
+    const mine = selected.filter((card) => card.band === band);
     const rest = lane.cards.filter((card) => !keys.includes(card.key));
-    const first = lane.cards.findIndex((card) => card.key === mine[0]!.key);
-    const last = lane.cards.findIndex((card) => card.key === mine[mine.length - 1]!.key);
-    const restBefore = lane.cards.slice(0, last).filter((card) => !keys.includes(card.key)).length;
-    let at: number;
-    if (arrow === "up") {
-      const above = lane.cards.slice(0, first).filter((card) => !keys.includes(card.key)).length;
-      if (above === 0) continue;
-      at = above - 1;
-    } else {
-      if (restBefore >= rest.length) continue;
-      at = restBefore + 1;
-    }
-    const where = place(rest, at);
-    for (const card of mine) moves.push({ key: card.key, lane: lane.lane, ...where });
+    const first = lane.cards.indexOf(mine[0]!);
+    const last = lane.cards.indexOf(mine[mine.length - 1]!);
+    // The card passed: the one not selected right above the first, or right below the last; it must be in the band.
+    const passed = arrow === "up" ? rest.filter((card) => lane.cards.indexOf(card) < first).at(-1) : rest.find((card) => lane.cards.indexOf(card) > last);
+    if (!passed || passed.band !== band) continue;
+    const before = arrow === "up" ? passed.key : (rest[rest.indexOf(passed) + 1]?.key ?? null);
+    for (const card of mine) moves.push({ key: card.key, lane: lane.lane, before });
   }
   return moves;
 }

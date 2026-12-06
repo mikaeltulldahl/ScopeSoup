@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CardView, LaneView } from "./core/views.ts";
-import { beforeKey, dropVerdict, inFlight, placeless, shownBefore, keyMove, groupToast, keyMoves, laneState, placeText, stuckNote, rangeKeys, selectedInOrder, withShown } from "../web/src/drag.ts";
+import { dropVerdict, inFlight, keyMove, groupToast, keyMoves, laneState, placeText, stuckNote, rangeKeys, selectedInOrder, withShown } from "../web/src/drag.ts";
 import type { MenuPage } from "../web/src/stateMenu.ts";
 import { cardText } from "../web/src/cardText.ts";
 import { currentState, stateOptions } from "../web/src/stateMenu.ts";
@@ -55,17 +55,14 @@ test("drag: the board's lanes map onto the menu's states; the merge queue's lane
 
 const card = (key: string, lane: CardView["lane"] = "todo", position?: number): CardView => ({ key, label: key, lane, ...(position !== undefined ? { position } : {}) }) as CardView;
 
-test("drag: a drop lands above the card under the pointer, skipping cards outside To do's order", () => {
-  const todo = [card("a", "todo", 1), card("umbrella"), card("b", "todo", 2)];
-  assert.equal(beforeKey(todo, 0), "a");
-  assert.equal(beforeKey(todo, 1), "b");
-  assert.equal(beforeKey(todo, 3), null);
-  assert.equal(beforeKey([card("x", "backlog")], 0), "x");
+test("drag: the toast's words for a place", () => {
   assert.equal(placeText(null, "To do"), "last in To do");
   assert.equal(placeText("A-5", "To do"), "above A-5");
 });
 
 const lane = (name: LaneView["lane"], cards: CardView[]): LaneView => ({ lane: name, title: name, total: cards.length, cards });
+/** A To do card in a band of the planned order (`CardView.band`). */
+const banded = (key: string, band: number, position?: number): CardView => ({ ...card(key, "todo", position), band });
 
 test("drag: a move that waits shows on the board already, and nothing else moves", () => {
   const lanes = [lane("backlog", [card("x", "backlog"), card("y", "backlog")]), lane("todo", [card("a", "todo", 1), card("b", "todo", 2)])];
@@ -104,8 +101,9 @@ test("drag: Alt and the arrow keys move a card one place in its lane, or to the 
   assert.deepEqual(keyMove(lanes, "a", "left"), { lane: "backlog" });
   assert.deepEqual(keyMove(lanes, "a", "right"), { lane: "in-progress" });
   assert.equal(keyMove(lanes, "x", "left"), undefined);
-  // An umbrella in To do has no number: it has no place to move to.
-  assert.equal(keyMove([lane("todo", [card("a", "todo", 1), card("u", "todo")])], "u", "up"), undefined);
+  // A card moves only within its band of the planned order: an umbrella (held) does not pass a ready card.
+  assert.equal(keyMove([lane("todo", [banded("a", 1), banded("u", 5)])], "u", "up"), undefined);
+  assert.equal(keyMove([lane("todo", [banded("a", 1), banded("u", 5)])], "a", "down"), undefined);
   // A lane without an order: no up or down.
   assert.equal(keyMove([lane("in-progress", [card("p", "in-progress"), card("q", "in-progress")])], "q", "up"), undefined);
 });
@@ -168,40 +166,29 @@ test("drag: a move the server took but the Item's page does not show is said, no
   assert.equal(stuckNote("#63", "merge-queue", "queued", names), undefined);
 });
 
-test("drag: dragging 41 one slot down in To do 52, 41, 46, 55 (umbrella) lands it below 46, drawn above 55", () => {
-  const todo = [card("52", "todo", 1), card("41", "todo", 2), card("46", "todo", 3), card("55"), card("60", "todo", 4)];
+test("owner's case B: Alt+Down past the end of a band stops there: one place, the same for the server and on the board", () => {
+  // 52, 41, 46 are ready (band 1); the umbrella 55 and 66 are held (band 5): a vote cannot put 41 below 55.
+  const todo = [banded("52", 1, 1), banded("41", 1, 2), banded("46", 1, 3), banded("55", 5), banded("66", 5, 4)];
   const lanes = [lane("todo", todo)];
-  // With Alt and the arrow: the server gets the next numbered card, the board draws it above the umbrella.
-  const move = keyMove(lanes, "41", "down");
-  assert.deepEqual(move, { lane: "todo", before: "60", show: "55" });
-  const shown = withShown(lanes, [{ key: "41", lane: "todo", before: move!.show }]);
-  assert.deepEqual(shown[0]!.cards.map((each) => each.key), ["52", "46", "41", "55", "60"]);
-  // As the pointer sees it: the gap is at slot 2 of the cards without 41.
-  const rest = todo.filter((each) => each.key !== "41");
-  assert.equal(shownBefore(rest, 2), "55");
-  assert.equal(beforeKey(rest, 2), "60");
-  assert.equal(shownBefore(rest, 4), null);
-  // Umbrella last: the server gets null (last of the numbered), the board still draws it above the umbrella.
-  const tail = [card("52", "todo", 1), card("41", "todo", 2), card("46", "todo", 3), card("55")];
-  assert.deepEqual(keyMove([lane("todo", tail)], "41", "down"), { lane: "todo", before: null, show: "55" });
-  // Where the two agree, no extra field.
-  assert.deepEqual(keyMove([lane("todo", [card("a", "todo", 1), card("b", "todo", 2)])], "a", "down"), { lane: "todo", before: null });
+  // Down: below 46, which is above 55: the server gets 55, outside the band, so last in it; the board draws it there too.
+  assert.deepEqual(keyMove(lanes, "41", "down"), { lane: "todo", before: "55" });
+  assert.deepEqual(withShown(lanes, [{ key: "41", lane: "todo", before: "55" }])[0]!.cards.map((each) => each.key), ["52", "46", "41", "55", "66"]);
+  // From there, no further: 55 is in the next band.
+  assert.equal(keyMove([lane("todo", [banded("52", 1), banded("46", 1), banded("41", 1), banded("55", 5), banded("66", 5)])], "41", "down"), undefined);
+  // The umbrella moves among the held cards.
+  assert.deepEqual(keyMove(lanes, "55", "down"), { lane: "todo", before: null });
+  assert.equal(keyMove(lanes, "55", "up"), undefined);
 });
 
-test("drag: several cards moved down past an umbrella are drawn above it too", () => {
-  const lanes = [lane("todo", [card("a", "todo", 1), card("b", "todo", 2), card("c", "todo", 3), card("u"), card("d", "todo", 4)])];
+test("drag: several cards moved together stay in the band of the first", () => {
+  const lanes = [lane("todo", [banded("a", 1), banded("b", 1), banded("c", 1), banded("u", 5), banded("d", 5)])];
   assert.deepEqual(keyMoves(lanes, ["a", "b"], "down"), [
-    { key: "a", lane: "todo", before: "d", show: "u" },
-    { key: "b", lane: "todo", before: "d", show: "u" },
+    { key: "a", lane: "todo", before: "u" },
+    { key: "b", lane: "todo", before: "u" },
   ]);
-});
-
-test("drag: an umbrella or a person's Item has no place in To do's order; a bot's hold does not take it away", () => {
-  const item = (fields: object) => ({ item: { state: "backlog", label: "#90", stamp: "s", openChildren: 0, ...fields } }) as unknown as Parameters<typeof placeless>[0];
-  assert.equal(placeless(item({ openChildren: 1 })), true);
-  assert.equal(placeless(item({ holder: { actor: { id: "ana", name: "ana" } } })), true);
-  assert.equal(placeless(item({ holder: { actor: { id: "bot", name: "bot", bot: true } } })), false);
-  assert.equal(placeless(item({})), false);
+  assert.deepEqual(keyMoves(lanes, ["b", "c"], "down"), []);
+  // A selected card of another band stays.
+  assert.deepEqual(keyMoves(lanes, ["b", "c", "d"], "up"), [{ key: "b", lane: "todo", before: "a" }, { key: "c", lane: "todo", before: "a" }]);
 });
 
 test("owner's case: #90 (an umbrella, child #94) to To do settles once: no hop back while it is sent and its child moves along", () => {
@@ -209,14 +196,15 @@ test("owner's case: #90 (an umbrella, child #94) to To do settles once: no hop b
   const todo = (cards: CardView[]) => lane("todo", cards);
   const b90 = card("90", "backlog");
   const b94 = card("94", "backlog");
-  const move = { key: "90", lane: "todo", before: null, noPlace: true };
-  // The boards as they come in: before the send, after the pick moved #90 (the server puts it among its unnumbered cards), then
-  // after its child #94 came along, then the reload after the send.
+  // Dropped as the first of the held band (above 82): the slot offered only that band.
+  const move = { key: "90", lane: "todo", before: "82" };
+  // The boards as they come in: before the send, after the pick moved #90, after the place and its child #94 coming along, then
+  // the reload after the send.
   const boards = [
-    [backlog([b90, b94]), todo([card("81", "todo", 1), card("82", "todo", 2)])],
-    [backlog([b94]), todo([card("81", "todo", 1), card("90"), card("82", "todo", 2)])],
-    [backlog([]), todo([card("81", "todo", 1), card("90"), card("94"), card("82", "todo", 2)])],
-    [backlog([]), todo([card("81", "todo", 1), card("90"), card("94"), card("82", "todo", 2)])],
+    [backlog([b90, b94]), todo([banded("81", 1, 1), banded("82", 5)])],
+    [backlog([b94]), todo([banded("81", 1, 1), banded("82", 5), banded("90", 5)])],
+    [backlog([]), todo([banded("81", 1, 1), banded("90", 5), banded("82", 5), banded("94", 5)])],
+    [backlog([]), todo([banded("81", 1, 1), banded("90", 5), banded("82", 5), banded("94", 5)])],
   ];
   const flying = inFlight<typeof move>();
   const drawn: string[] = [];
@@ -224,7 +212,7 @@ test("owner's case: #90 (an umbrella, child #94) to To do settles once: no hop b
     flying.board(board);
     drawn.push(withShown(board, flying.list()).map((each) => `${each.lane}:${each.cards.map((one) => one.key).join(",")}`).join(" "));
   };
-  // While it waits in its Undo wait (not part of this) it is drawn last in To do; then it is due and sent.
+  // It is due and sent.
   flying.start(move);
   draw(boards[0]!);
   draw(boards[1]!);
@@ -233,31 +221,22 @@ test("owner's case: #90 (an umbrella, child #94) to To do settles once: no hop b
   draw(boards[2]!);
   draw(boards[3]!);
   assert.deepEqual(drawn, [
-    "backlog:94 todo:81,82,90",
     "backlog:94 todo:81,90,82",
-    "backlog: todo:81,90,94,82",
-    "backlog: todo:81,90,94,82",
-    "backlog: todo:81,90,94,82",
+    "backlog:94 todo:81,90,82",
+    "backlog: todo:81,90,82,94",
+    "backlog: todo:81,90,82,94",
+    "backlog: todo:81,90,82,94",
   ]);
   assert.ok(drawn.every((line) => !line.startsWith("backlog:90")), "never back in Backlog");
   assert.deepEqual(flying.list(), []);
-  // A move with a place keeps it while it is sent, whatever the boards in between show.
+  // The board drawn again is not a new one: the move stays shown until one loaded after the send.
   const placed = { key: "90", lane: "todo", before: "82" };
   const other = inFlight<typeof placed>();
   other.start(placed);
   other.board(boards[1]!);
-  assert.deepEqual(withShown(boards[1]!, other.list())[1]!.cards.map((one) => one.key), ["81", "90", "82"]);
   other.finish(placed);
   other.board(boards[1]!);
   assert.equal(other.list().length, 1, "the board drawn again is not a new one");
   other.board(boards[3]!);
   assert.deepEqual(other.list(), []);
-});
-
-test("drag: a card moved to To do with no place is drawn above the Items not triaged yet, and left where the board has it", () => {
-  const todo: LaneView = { ...lane("todo", [card("81", "todo", 1), card("82", "todo", 2), card("91")]), notTriaged: 1 };
-  const lanes = [lane("backlog", [card("90", "backlog")]), todo];
-  assert.deepEqual(withShown(lanes, [{ key: "90", lane: "todo", before: null, noPlace: true }])[1]!.cards.map((one) => one.key), ["81", "82", "90", "91"]);
-  const there = [lane("backlog", []), { ...todo, cards: [card("81", "todo", 1), card("90"), card("82", "todo", 2), card("91")] }];
-  assert.deepEqual(withShown(there, [{ key: "90", lane: "todo", before: null, noPlace: true }])[1]!.cards.map((one) => one.key), ["81", "90", "82", "91"]);
 });

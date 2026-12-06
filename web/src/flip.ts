@@ -42,14 +42,13 @@ export function glideBetween(key: string, was: Box | undefined, now: Box | undef
 }
 
 /**
- * The card drawn on top while the cards glide: the one lifted if it moves (its lift is then spent), else the one that travels
- * furthest. Undefined for no glide.
+ * The card drawn on top while the cards glide: the one lifted if it moves, else the one that travels furthest. Undefined for no
+ * glide. Once its glide starts the lift lasts as long as the glide, so a render that restarts the glides keeps it on top.
  */
 export function topCard(glides: readonly Glide[], now: number = Date.now()): string | undefined {
   if (lifting && lifting.until >= now && glides.some((glide) => glide.key === lifting!.key)) {
-    const key = lifting.key;
-    lifting = undefined;
-    return key;
+    lifting = { key: lifting.key, until: now + GLIDE_MS };
+    return lifting.key;
   }
   let best: Glide | undefined;
   for (const glide of glides) if (!best || Math.hypot(glide.dx, glide.dy) > Math.hypot(best.dx, best.dy)) best = glide;

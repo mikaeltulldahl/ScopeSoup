@@ -42,7 +42,7 @@ test("the drop view says what the page's State menu says, with the label and sta
   const page = (await (await fetch(`${base}/api/item?ref=${key}`)).json()) as ItemPage;
   assert.equal(drop.item.stamp, page.item.stamp);
   assert.equal(drop.item.label, page.item.label);
-  assert.equal(drop.item.openChildren, page.item.openChildren, "whether it has a place in To do's order (#372)");
+  assert.deepEqual([typeof drop.bands.todo, typeof drop.bands.backlog], ["number", "number"], "the band it would be in after a move (#372)");
   assert.deepEqual([drop.lane, drop.canEdit, drop.moves, drop.hold], [page.lane, page.canEdit, page.moves, page.hold]);
   // Every lane's verdict from the small view is the one from the whole page.
   const theme = THEMES.default.words;

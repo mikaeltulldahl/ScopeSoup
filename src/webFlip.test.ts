@@ -17,14 +17,16 @@ test("flip: the card a person moved (a vote, a drop, an Undo) is drawn on top, e
   assert.equal(topCard(glides, 1001), "a");
 });
 
-test("flip: without a lift the card that travels furthest is on top; a stale lift is forgotten, a used one is spent", () => {
+test("flip: without a lift the card that travels furthest is on top; a stale lift is forgotten, a used one lasts its glide", () => {
   const glides = [{ key: "a", dx: 0, dy: 40 }, { key: "b", dx: 0, dy: -120 }];
   assert.equal(topCard(glides, 1), "b");
   liftCard("a", 1000);
   assert.equal(topCard(glides, 1000 + 10_000), "b");
   liftCard("a", 1000);
   assert.equal(topCard(glides, 1001), "a");
-  assert.equal(topCard(glides, 1002), "b");
+  // A render that restarts the glides keeps it on top while it glides (each restart glides GLIDE_MS again); then it is spent.
+  assert.equal(topCard(glides, 1100), "a");
+  assert.equal(topCard(glides, 1100 + GLIDE_MS + 1), "b");
   assert.equal(topCard([], 1), undefined);
   // A lift waits through glides that do not move its card (the drag's own, say) until the one that does.
   liftCard("c", 1000);

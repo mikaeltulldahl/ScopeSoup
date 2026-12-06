@@ -31,7 +31,7 @@ import { isLive } from "../core/lanes.ts";
 import { asParts, asRestructuring, ORIGINAL_FATES, refKey, restructuringProblem, restructuringWords } from "../model/types.ts";
 import { applyChange, asLabelChange, changeText, isEmptyChange } from "../model/labels.ts";
 import type { OpenDiffResult } from "../orchestrator/diffTool.ts";
-import { planOrder } from "../orchestrator/candidates.ts";
+import { orderBands, planOrder } from "../orchestrator/candidates.ts";
 import { SCOPESOUP } from "../orchestrator/hostActions.ts";
 import { explainOrder, voteForPlace, voteLimits } from "../orchestrator/score.ts";
 import { setVote, voteInStore } from "../store/votes.ts";
@@ -434,6 +434,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         return { ...card, why: why.get(card.key)!, ...(off && (off.up || off.down) ? { voteOff: off } : {}) };
       });
     }
+    // The band of the planned order each card of To do and Backlog is in: a drop places it only among the cards of its band (#372).
+    const bands = orderBands(snapshot.works, snapshot.changes, jobs, at.toISOString(), plan.bugLabels);
+    for (const lane of board.lanes) if (lane.lane === "todo" || lane.lane === "backlog") lane.cards = lane.cards.map((card) => (bands.has(card.key) ? { ...card, band: bands.get(card.key)! } : card));
     // On a project that several machines share: which machine merges now.
     const mergeQueue = options.machine ? readMergeQueueNote((key) => store.getValue(key)) : null;
     return { ...board, ...(mergeQueue ? { queue: { ...board.queue, mergeQueue } } : {}), ...(resources ? { resources } : {}) };
@@ -484,6 +487,21 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /**
+   * The band of the planned order (`orderBands`) an Item would be in after a move to To do and to Backlog (#372): the board's drag
+   * offers places only among the cards of that band.
+   */
+  const droppedBands = (snapshot: ReturnType<typeof loadSnapshot>, item: WorkItem | undefined): { todo?: number; backlog?: number } => {
+    if (!item) return {};
+    const plan = options.planning?.() ?? { bugLabels: ["bug"] };
+    const jobs = loadJobs(store);
+    const at = now().toISOString();
+    const key = refKey(item.ref);
+    const { backlog: _backlog, ...rest } = item;
+    const bandIn = (moved: WorkItem): number | undefined => orderBands(snapshot.works.map((work) => (refKey(work.ref) === key ? moved : work)), snapshot.changes, jobs, at, plan.bugLabels).get(key);
+    return { todo: bandIn({ ...rest, state: "todo" }), backlog: bandIn({ ...rest, state: "todo", backlog: true }) };
+  };
+
+  /**
    * A drop on the board at a place in To do or Backlog (#222): `{ ref, before }` puts the Item right above the Item `before` (a ref
    * key), or last for null, by setting its vote (`voteToPlace`), computed from the order now. In To do the order is its numbered
    * cards. The answer is the new vote, and a `note` when the Item stays at the edge of its group instead.
@@ -503,10 +521,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const lanes = boardNow().lanes.filter((each) => each.lane === "todo" || each.lane === "backlog");
     const lane = lanes.find((each) => each.cards.some((card) => card.key === body.ref)) ?? lanes.find((each) => each.lane === body.lane);
     if (!lane) return sendError(response, 409, "NO_ORDER", `${current.ref.id} is not in To do or Backlog: only they have an order to place it in.`);
-    // In To do an umbrella and an Item a person holds have no number: nothing plans them, so they have no place to set.
-    if (lane.lane === "todo" && lane.cards.some((card) => card.key === body.ref && card.position === undefined)) return sendError(response, 409, "NOT_PLANNED", `${current.ref.id} has no place in To do's order: an umbrella or an Item a person holds is not planned.`);
+    // A vote moves an Item only within its band of the planned order (`orderBands`): it is placed among the cards of its band,
+    // umbrellas and held Items included; a `before` outside the band (the first card of the next one) means last in it.
+    const band = lane.cards.find((card) => card.key === body.ref)?.band ?? droppedBands(snapshot, current)[lane.lane as "todo" | "backlog"];
     const byKey = new Map(snapshot.works.map((work) => [refKey(work.ref), work]));
-    const cards = lane.lane === "todo" ? lane.cards.filter((card) => card.position !== undefined || card.key === body.ref) : lane.cards;
+    const cards = lane.cards.filter((card) => card.band === band || card.key === body.ref);
     const move = voteToPlace(cards.flatMap((card) => byKey.get(card.key) ?? []), current, body.before as string | null, { all: snapshot.works, jobs: loadJobs(store), bugLabels: (options.planning?.() ?? { bugLabels: ["bug"] }).bugLabels });
     if (!move.ok) return sendError(response, 409, "PLACE_OFF", move.reason);
     return saveVote(response, current, move.vote, move.note);
@@ -3123,7 +3142,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         const { hold, moves, remote } = await menuParts(snapshot, page);
         const drop: DropView = {
           lane: page.lane,
-          item: { state: page.item.state, label: page.item.label, stamp: page.item.stamp, openChildren: page.item.openChildren, ...(page.item.holder ? { holder: page.item.holder } : {}) },
+          item: { state: page.item.state, label: page.item.label, stamp: page.item.stamp, ...(page.item.holder ? { holder: page.item.holder } : {}) },
+          bands: droppedBands(snapshot, snapshot.works.find((work) => refKey(work.ref) === refKey(page.item.ref))),
           sessions: { live: page.sessions.live.map((session) => ({ role: session.role, ...(session.chat ? { chat: session.chat } : {}) })) },
           canEdit: (ours && items.write.editWork !== undefined) || onHost,
           ...(hold ? { hold } : {}),

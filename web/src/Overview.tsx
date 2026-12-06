@@ -101,13 +101,19 @@ function Lane({ lane, closed, toggle, control, drag }: { lane: LaneView; closed:
   const firstBelow = divideAt < 0 ? undefined : lane.cards.slice(divideAt).find((card) => cards.includes(card))?.key;
   return (
     <LaneFrame id={lane.lane} title={`${laneIcon(lane.lane)}${laneLabel(lane.lane)}`} count={lane.total} closed={closed} toggle={toggle} control={control} drag={drag}>
-      {cards.map((card) => (
-        <Fragment key={card.key}>
-          {card.key === firstBelow && <Divider title="Their triages run in this order: oldest first, a higher priority ahead" words="Not triaged yet" count={below} />}
-          {drag?.slot?.before === card.key && <Slot height={drag.slot.height} />}
-          <Card card={card} />
-        </Fragment>
-      ))}
+      {cards.map((card) => {
+        // A slot right above this card: above the divider when it ends the band above (the card is in another band).
+        const slot = drag?.slot?.before === card.key ? drag.slot : undefined;
+        const above = slot !== undefined && slot.band !== card.band;
+        return (
+          <Fragment key={card.key}>
+            {slot && above && <Slot height={slot.height} />}
+            {card.key === firstBelow && <Divider title="Their triages run in this order: oldest first, a higher priority ahead" words="Not triaged yet" count={below} />}
+            {slot && !above && <Slot height={slot.height} />}
+            <Card card={card} />
+          </Fragment>
+        );
+      })}
       {slotLast(cards, drag) && <Slot height={drag!.slot!.height} />}
       {lane.total > lane.cards.length && <p class="empty">and {lane.total - lane.cards.length} older</p>}
     </LaneFrame>

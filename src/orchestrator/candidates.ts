@@ -64,7 +64,7 @@ export function readyItems(items: WorkItem[], changes: Change[], jobs: Jobs, now
 export const BACKLOG_REASON = "is in Backlog: it waits for a person to move it to To do";
 
 export { compareItems, hasTriage } from "./score.ts";
-import { compareItems } from "./score.ts";
+import { compareItems, scoreItems } from "./score.ts";
 import { plural } from "../model/plural.ts";
 import { parkedOf, stepAt } from "./jobs.ts";
 
@@ -89,6 +89,26 @@ export function planOrder(items: WorkItem[], changes: Change[], jobs: Jobs, now:
   const listed = new Set([...readiness.ready, ...held]);
   const rest = items.filter((item) => !listed.has(item));
   return [...readiness.ready.sort(compare), ...held.sort(compare), ...rest.sort(compare)];
+}
+
+/**
+ * The group of the planned order each Item is in (#372): ready, held (umbrellas, held, blocked, Backlog...) or the rest, as
+ * `planOrder` concatenates them, then triaged or not and a blocker or not, as `compareItems` sorts. A lane in planned order
+ * has its bands in rising order, and a vote moves an Item only within its band: a drop on the board places it only there.
+ */
+export function orderBands(items: WorkItem[], changes: Change[], jobs: Jobs, now: string, bugLabels: string[]): Map<string, number> {
+  const readiness = readyItems(items, foreignChanges(changes), jobs, now);
+  const group = new Map<string, number>();
+  for (const item of readiness.ready) group.set(refKey(item.ref), 0);
+  for (const { item } of readiness.held) group.set(refKey(item.ref), 1);
+  const scores = scoreItems(items, { all: items, jobs, bugLabels });
+  const bands = new Map<string, number>();
+  for (const item of items) {
+    const key = refKey(item.ref);
+    const score = scores.get(key)!;
+    bands.set(key, (group.get(key) ?? 2) * 4 + (score.triaged ? 0 : 2) + (score.blocker ? 0 : 1));
+  }
+  return bands;
 }
 
 /**

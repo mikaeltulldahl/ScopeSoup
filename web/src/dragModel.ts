@@ -5,9 +5,11 @@
 // would be without a slot (`restLanes`). Where the slot is and which card the pointer is in are worked out from that, never from
 // the cards as drawn, which glide while the slot moves.
 //
-// The one rule, up and down: when the pointer enters a card (it is in the card now and was not on its last move, both in the
-// layout with the slot where it is), the card moves past the slot: the slot takes its place. Above the lane's first card the slot
-// goes first, below its last one last.
+// The one rule, up and down: a card the pointer enters moves past the slot, and the slot takes its place. Entering is crossing
+// the card's edge on the side the pointer comes from (its top going down, its bottom going up), both in the layout with the slot
+// where it is; a fast move that crosses several cards moves the slot past the last one. Above the lane's first card the slot goes
+// first, below its last one last. In To do and Backlog the slot stays within the carried card's band of the planned order
+// (`CardView.band`): a vote, and so a drop, cannot place it anywhere else.
 
 import type { Verdict } from "./drag.ts";
 
@@ -16,14 +18,16 @@ export const SLOP = 5;
 /** A finger that moves this far before it has held still `HOLD_MS` scrolls the page instead. */
 export const TOUCH_SLOP = 8;
 export const HOLD_MS = 350;
+/** How long a card dropped before the server answered waits before it goes back, as refused. */
+export const WAIT_MS = 8000;
 
 /** One element in a lane's body as drawn, measured without any glide under way (`offsetTop`), relative to the body. */
 export interface MeasuredItem {
   key: string;
   top: number;
   height: number;
-  /** Whether the card has a place in its lane's order (`inOrder`): an umbrella in To do has not. */
-  inOrder: boolean;
+  /** In To do and Backlog: the card's band of the planned order. */
+  band?: number;
   /** The slot drawn during a drag (it has no key of its own). */
   slot?: boolean;
 }
@@ -42,7 +46,7 @@ export interface ModelCard {
   key: string;
   top: number;
   height: number;
-  inOrder: boolean;
+  band?: number;
 }
 
 /** A lane in the steady layout: its cards without the carried ones, their tops as without a slot. */
@@ -69,10 +73,9 @@ export interface Over {
   y: number;
 }
 
-/** A place in an ordered lane: `before` for the server (the next card in the order, null: last), `show` where it is drawn. */
+/** A place in an ordered lane: right above `before` (null: last), the same for the server and on the board. */
 export interface Place {
   before: string | null;
-  show: string | null;
 }
 
 export type Verdicts = Readonly<Record<string, Verdict>>;
@@ -83,10 +86,10 @@ export interface Carry {
   grabbed: string;
   from: string;
   home: Slot;
+  /** The grabbed card's band in its own lane. */
+  band?: number;
   /** The slot's height: the carried cards with the gaps between them. */
   height: number;
-  /** One card that has no place in its own lane's order (an umbrella in To do): there it keeps its slot where it is. */
-  placeless: boolean;
   lanes: Readonly<Record<string, LaneModel>>;
 }
 
@@ -98,13 +101,15 @@ interface Point {
 export type DragState =
   | { phase: "idle" }
   | { phase: "pressed"; carry: Carry; start: Point; touch: boolean; verdicts: Verdicts | null }
-  | { phase: "dragging"; carry: Carry; target: Target; over: Over | null; prevY: number | null; verdicts: Verdicts | null }
-  /** Dropped before the server answered: the card waits where it was let go until `verdicts` arrive. */
-  | { phase: "waiting"; carry: Carry; lane: string; place?: Place };
+  /** `moved`: the pointer has moved in a lane since the pick-up (the first move only records where it is). */
+  | { phase: "dragging"; carry: Carry; target: Target; over: Over | null; prevY: number | null; moved: boolean; verdicts: Verdicts | null }
+  /** Dropped before the server answered: the card waits where it was let go (at `y` in `lane`) until `verdicts` arrive. */
+  | { phase: "waiting"; carry: Carry; lane: string; y: number; place?: Place };
 
 export type DragEvent =
   | { type: "down"; keys: readonly string[]; grabbed: string; from: string; x: number; y: number; touch: boolean; layout: readonly Measured[] }
-  | { type: "move"; x: number; y: number; over: Over | null }
+  /** `over`: the lane under the pointer; null between lanes (`inLanes`) or off the lanes altogether. */
+  | { type: "move"; x: number; y: number; over: Over | null; inLanes?: boolean }
   | { type: "hold" }
   | { type: "up" }
   | { type: "cancel" }
@@ -129,7 +134,7 @@ export function restLanes(layout: readonly Measured[], carried: ReadonlySet<stri
     const cards: ModelCard[] = [];
     for (const item of lane.items) {
       if (item.slot || carried.has(item.key)) shift += item.height + lane.gap;
-      else cards.push({ key: item.key, top: item.top - shift, height: item.height, inOrder: item.inOrder });
+      else cards.push({ key: item.key, top: item.top - shift, height: item.height, ...(item.band !== undefined ? { band: item.band } : {}) });
     }
     lanes[lane.lane] = { lane: lane.lane, ordered: lane.ordered, closed: lane.closed, gap: lane.gap, cards };
   }
@@ -142,6 +147,15 @@ const indexOf = (lane: LaneModel, before: string | null): number => {
   return index < 0 ? lane.cards.length : index;
 };
 
+/** The slot places a card of `band` may take in the lane: from after the cards of lower bands to before those of higher ones. */
+export function bandRange(lane: LaneModel, band: number | undefined): [number, number] {
+  if (band === undefined) return [0, lane.cards.length];
+  const below = lane.cards.filter((card) => card.band !== undefined && card.band < band).length;
+  const within = lane.cards.filter((card) => card.band === band).length;
+  return [below, below + within];
+}
+const clamp = (index: number, [low, high]: [number, number]): number => Math.min(high, Math.max(low, index));
+
 /** The top of the slot at `index` of the lane's cards. */
 function slotTop(lane: LaneModel, index: number): number {
   const { cards } = lane;
@@ -153,61 +167,73 @@ function slotTop(lane: LaneModel, index: number): number {
 /** Card `j`'s top with the slot (`height` high) at `index`: the cards from the slot on are pushed down by it. */
 const topWith = (lane: LaneModel, j: number, index: number, height: number): number => lane.cards[j]!.top + (j >= index ? height + lane.gap : 0);
 
-/** The slot's place when the pointer comes into a lane: above the first card whose middle is below the pointer. */
-export function entryIndex(lane: LaneModel, y: number): number {
-  return lane.cards.filter((card) => card.top + card.height / 2 < y).length;
+/** The slot's place when the pointer comes into a lane: above the first card whose middle is below the pointer, within the band. */
+export function entryIndex(lane: LaneModel, y: number, band?: number): number {
+  return clamp(lane.cards.filter((card) => card.top + card.height / 2 < y).length, bandRange(lane, band));
 }
 
 /**
- * The slot's next place in its lane: `index` now, the pointer from `prevY` (null: no move in this lane yet) to `y`. A card the
- * pointer enters moves past the slot; above the first card the slot is first, below the last one last; anything else keeps it.
+ * The slot's next place in its lane: `index` now, the pointer from `prevY` to `y`. `prevY` null: the pointer has just come
+ * (back) into the lane, so the card it is in counts as entered; `still`: the drag's first move, which enters nothing.
  */
-export function stepSlot(lane: LaneModel, index: number, height: number, prevY: number | null, y: number): number {
+export function stepSlot(lane: LaneModel, index: number, height: number, prevY: number | null, y: number, band?: number, still = false): number {
   const { cards } = lane;
   const n = cards.length;
+  const range = bandRange(lane, band);
   if (n === 0) return 0;
-  if (y < cards[0]!.top) return 0;
+  if (y < cards[0]!.top) return clamp(0, range);
   const bottom = Math.max(topWith(lane, n - 1, index, height) + cards[n - 1]!.height, slotTop(lane, index) + height);
-  if (y >= bottom) return n;
-  if (prevY === null) return index;
-  const inside = (j: number, at: number) => {
-    const top = topWith(lane, j, index, height);
-    return at >= top && at < top + cards[j]!.height;
-  };
-  for (let j = 0; j < n; j++) if (inside(j, y) && !inside(j, prevY)) return j < index ? j : j + 1;
-  return index;
+  if (y >= bottom) return clamp(n, range);
+  if (still) return index;
+  const top = (j: number) => topWith(lane, j, index, height);
+  const end = (j: number) => top(j) + cards[j]!.height;
+  let entered: number | undefined;
+  if (prevY === null) {
+    for (let j = 0; j < n; j++) if (y >= top(j) && y < end(j)) entered = j;
+  } else if (y > prevY) {
+    // Down: the last card whose top edge the pointer crossed.
+    for (let j = 0; j < n; j++) if (prevY < top(j) && top(j) <= y) entered = j;
+  } else if (y < prevY) {
+    // Up: the first card whose bottom edge the pointer crossed.
+    for (let j = n - 1; j >= 0; j--) if (y < end(j) && end(j) <= prevY) entered = j;
+  }
+  if (entered === undefined) return index;
+  return clamp(entered < index ? entered : entered + 1, range);
 }
 
-/** The place for the server and for the board of a slot at `index`. */
-export function placeAt(lane: LaneModel, index: number): Place {
-  return { before: lane.cards.slice(index).find((card) => card.inOrder)?.key ?? null, show: lane.cards[index]?.key ?? null };
-}
+/** The place for the server and the board of a slot at `index`. */
+export const placeAt = (lane: LaneModel, index: number): Place => ({ before: lane.cards[index]?.key ?? null });
 
-const verdictFor = (carry: Carry, verdicts: Verdicts | null, lane: string): Verdict | undefined => (lane === carry.from ? { ok: true, ...(carry.placeless ? { unplaced: true } : {}) } : verdicts?.[lane]);
-/** Whether a drop in `lane` sets a place in its order: an ordered lane, open, and the cards have a place in it. */
-const placed = (lane: LaneModel, verdict: Verdict | undefined): boolean => lane.ordered && !lane.closed && !(verdict?.ok && verdict.unplaced);
+const verdictFor = (carry: Carry, verdicts: Verdicts | null, lane: string): Verdict | undefined => (lane === carry.from ? { ok: true, ...(carry.band !== undefined ? { band: carry.band } : {}) } : verdicts?.[lane]);
+const bandOf = (verdict: Verdict | undefined): number | undefined => (verdict?.ok ? verdict.band : undefined);
 const sameSlot = (a: Slot, b: Slot): boolean => a.lane === b.lane && a.before === b.before;
 const homeTarget = (carry: Carry): Target => ({ kind: "slot", slot: carry.home });
+/** Whether a drop in `lane` sets a place in its order. */
+const placed = (lane: LaneModel): boolean => lane.ordered && !lane.closed;
 
 type Dragging = Extract<DragState, { phase: "dragging" }>;
 
-/** Where the drop goes with the pointer at `over`. Off the lanes nothing changes; a lane that refuses or has not said yet: home. */
-function aim(state: Dragging, over: Over | null): Dragging {
-  if (!over) return { ...state, over: null, prevY: null };
+/**
+ * Where the drop goes with the pointer at `over`. Between lanes nothing changes; off the lanes, or over a lane that refuses or
+ * has not said yet: home.
+ */
+function aim(state: Dragging, over: Over | null, inLanes = true): Dragging {
+  if (!over) return { ...state, over: null, prevY: null, ...(inLanes ? {} : { target: homeTarget(state.carry) }) };
   const { carry } = state;
   const lane = carry.lanes[over.lane];
   const verdict = verdictFor(carry, state.verdicts, over.lane);
   if (!lane || !verdict?.ok) return { ...state, over, prevY: null, target: homeTarget(carry) };
-  if (!placed(lane, verdict)) return { ...state, over, prevY: null, target: over.lane === carry.from ? homeTarget(carry) : { kind: "lane", lane: over.lane } };
+  if (!placed(lane)) return { ...state, over, prevY: null, moved: true, target: over.lane === carry.from ? homeTarget(carry) : { kind: "lane", lane: over.lane } };
+  const band = bandOf(verdict);
   const here = state.target.kind === "slot" && state.target.slot.lane === over.lane;
   const index = here
-    ? stepSlot(lane, indexOf(lane, (state.target as { slot: Slot }).slot.before), carry.height, state.over?.lane === over.lane ? state.prevY : null, over.y)
-    : entryIndex(lane, over.y);
-  return { ...state, over, prevY: over.y, target: { kind: "slot", slot: { lane: over.lane, before: lane.cards[index]?.key ?? null } } };
+    ? stepSlot(lane, indexOf(lane, (state.target as { slot: Slot }).slot.before), carry.height, state.over?.lane === over.lane ? state.prevY : null, over.y, band, !state.moved)
+    : entryIndex(lane, over.y, band);
+  return { ...state, over, prevY: over.y, moved: true, target: { kind: "slot", slot: { lane: over.lane, before: lane.cards[index]?.key ?? null } } };
 }
 
 function begin(state: Extract<DragState, { phase: "pressed" }>): Dragging {
-  return { phase: "dragging", carry: state.carry, target: homeTarget(state.carry), over: null, prevY: null, verdicts: state.verdicts };
+  return { phase: "dragging", carry: state.carry, target: homeTarget(state.carry), over: null, prevY: null, moved: false, verdicts: state.verdicts };
 }
 
 /** The drop at the pointer's last place. */
@@ -216,23 +242,18 @@ function drop(state: Dragging): Step {
   const overLane = over ? carry.lanes[over.lane] : undefined;
   const verdict = over ? verdictFor(carry, verdicts, over.lane) : undefined;
   // Over another lane that has not said yet: the card waits there for the answer.
-  if (over && overLane && verdict === undefined) {
-    const place = overLane.ordered && !overLane.closed ? placeAt(overLane, entryIndex(overLane, over.y)) : undefined;
-    return { state: { phase: "waiting", carry, lane: over.lane, ...(place ? { place } : {}) } };
-  }
+  if (over && overLane && verdict === undefined) return { state: { phase: "waiting", carry, lane: over.lane, y: over.y } };
   if (over && verdict && !verdict.ok) return { state: IDLE, effect: { kind: "settle", lane: over.lane, why: verdict.why } };
   if (target.kind === "slot" && sameSlot(target.slot, carry.home)) return { state: IDLE, effect: { kind: "settle" } };
   const lane = target.kind === "slot" ? target.slot.lane : target.lane;
   const model = carry.lanes[lane];
-  const place = target.kind === "slot" && model && placed(model, verdictFor(carry, verdicts, lane)) ? placeAt(model, indexOf(model, target.slot.before)) : undefined;
+  const place = target.kind === "slot" && model && placed(model) ? placeAt(model, indexOf(model, target.slot.before)) : undefined;
   // Its own lane with one card needs nothing from the server; anything else waits for the Item pages.
-  if (verdicts === null && !(carry.keys.length === 1 && lane === carry.from)) return { state: { phase: "waiting", carry, lane, ...(place ? { place } : {}) } };
+  if (verdicts === null && !(carry.keys.length === 1 && lane === carry.from)) return { state: { phase: "waiting", carry, lane, y: over?.y ?? 0, ...(place ? { place } : {}) } };
   return { state: IDLE, effect: { kind: "move", keys: carry.keys, lane, ...(place ? { place } : {}) } };
 }
 
-function sameLanes(a: Readonly<Record<string, LaneModel>>, b: Readonly<Record<string, LaneModel>>): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
+const sameLanes = (a: Readonly<Record<string, LaneModel>>, b: Readonly<Record<string, LaneModel>>): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 /** The model's one step: the state after `event`, and what the board does. An event that changes nothing returns the same state. */
 export function reduce(state: DragState, event: DragEvent): Step {
@@ -247,8 +268,8 @@ export function reduce(state: DragState, event: DragEvent): Step {
       const next = at < 0 ? undefined : items.slice(at + 1).find((item) => !item.slot && !carried.has(item.key));
       const sizes = event.layout.flatMap((lane) => lane.items.filter((item) => carried.has(item.key)).map((item) => item.height));
       const height = sizes.reduce((sum, each) => sum + each, 0) + Math.max(0, sizes.length - 1) * (fromLane?.gap ?? 0);
-      const placeless = event.keys.length === 1 && fromLane?.ordered === true && items[at]?.inOrder === false;
-      const carry: Carry = { keys: event.keys, grabbed: event.grabbed, from: event.from, home: { lane: event.from, before: next?.key ?? null }, height, placeless, lanes };
+      const band = items[at]?.band;
+      const carry: Carry = { keys: event.keys, grabbed: event.grabbed, from: event.from, home: { lane: event.from, before: next?.key ?? null }, ...(band !== undefined ? { band } : {}), height, lanes };
       return { state: { phase: "pressed", carry, start: { x: event.x, y: event.y }, touch: event.touch, verdicts: null } };
     }
     case "move": {
@@ -256,9 +277,9 @@ export function reduce(state: DragState, event: DragEvent): Step {
         const far = Math.hypot(event.x - state.start.x, event.y - state.start.y);
         if (state.touch) return far > TOUCH_SLOP ? { state: IDLE } : { state };
         if (far < SLOP) return { state };
-        return { state: aim(begin(state), event.over) };
+        return { state: aim(begin(state), event.over, event.inLanes ?? true) };
       }
-      if (state.phase === "dragging") return { state: aim(state, event.over) };
+      if (state.phase === "dragging") return { state: aim(state, event.over, event.inLanes ?? true) };
       return { state };
     }
     case "hold":
@@ -275,9 +296,12 @@ export function reduce(state: DragState, event: DragEvent): Step {
       if (state.phase === "pressed") return { state: { ...state, verdicts: event.verdicts } };
       if (state.phase === "dragging") return { state: aim({ ...state, verdicts: event.verdicts }, state.over) };
       if (state.phase === "waiting") {
-        const verdict = verdictFor(state.carry, event.verdicts, state.lane) ?? { ok: false, why: "no answer" };
+        const verdict = verdictFor(state.carry, event.verdicts, state.lane) ?? { ok: false, why: "the server did not answer" };
         if (!verdict.ok) return { state: IDLE, effect: { kind: "settle", lane: state.lane, why: verdict.why } };
-        return { state: IDLE, effect: { kind: "move", keys: state.carry.keys, lane: state.lane, ...(state.place && !verdict.unplaced ? { place: state.place } : {}) } };
+        const lane = state.carry.lanes[state.lane];
+        // Dropped on a lane before it answered: the place where it was let go, now that its band there is known.
+        const place = state.place ?? (lane && placed(lane) ? placeAt(lane, entryIndex(lane, state.y, bandOf(verdict))) : undefined);
+        return { state: IDLE, effect: { kind: "move", keys: state.carry.keys, lane: state.lane, ...(place ? { place } : {}) } };
       }
       return { state };
     }
@@ -293,7 +317,8 @@ export function reduce(state: DragState, event: DragEvent): Step {
 /** What one lane draws of a drag: the carried cards left out, the slot (above `before`, null: last), and its outline. */
 export interface LaneLook {
   hidden: ReadonlySet<string>;
-  slot?: { before: string | null; height: number };
+  /** `band`: the carried card's band in this lane: at the edge between two bands the slot goes with its own (above or below a divider). */
+  slot?: { before: string | null; height: number; band?: number };
   /** "takes": the drop goes to this lane; "checking": the server has not said yet (grey, with a spinner); "refused": it does not take it. */
   look?: "takes" | "checking" | "refused";
   why?: string;
@@ -303,9 +328,11 @@ export function laneLook(state: DragState, lane: string): LaneLook | undefined {
   if (state.phase === "idle" || state.phase === "pressed") return undefined;
   const { carry } = state;
   const hidden = new Set(carry.keys);
-  const slotHere = (slot: Slot) => (slot.lane === lane ? { slot: { before: slot.before, height: carry.height } } : {});
+  const verdicts = state.phase === "dragging" ? state.verdicts : null;
+  const band = bandOf(verdictFor(carry, verdicts, lane));
+  const slotHere = (slot: Slot) => (slot.lane === lane ? { slot: { before: slot.before, height: carry.height, ...(band !== undefined ? { band } : {}) } } : {});
   if (state.phase === "waiting") return { hidden, ...slotHere(carry.home), ...(lane === state.lane && lane !== carry.from ? { look: "checking" as const } : {}) };
-  const { target, over, verdicts } = state;
+  const { target, over } = state;
   const slot = target.kind === "slot" ? slotHere(target.slot) : {};
   const targetLane = target.kind === "slot" ? target.slot.lane : target.lane;
   if (lane !== carry.from && over?.lane === lane) {

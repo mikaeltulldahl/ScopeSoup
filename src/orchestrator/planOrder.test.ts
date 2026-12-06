@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { buildBoard } from "../core/board.ts";
 import { refKey } from "../model/types.ts";
 import { ref, snapshot, T0, work } from "../core/testing.ts";
-import { compareItems, planOrder, readyItems } from "./candidates.ts";
+import { compareItems, orderBands, planOrder, readyItems } from "./candidates.ts";
 
 const now = new Date(T0);
 
@@ -70,4 +70,14 @@ test("the To do column follows the planned order and numbers its cards", () => {
   assert.deepEqual(backlog.cards.map((card) => card.position), [1, 2, 3, 4]);
   const other = board.lanes.find((lane) => lane.lane === "in-progress")!;
   assert.ok(other.cards.every((card) => card.position === undefined));
+});
+
+test("orderBands never falls along the planned order, and a held Item sits in a later band than every ready one", () => {
+  const items = [...works, work(6, { openChildren: 1, children: 1 }), work(7, { backlog: true })];
+  const bands = orderBands(items, [], {}, T0, ["bug"]);
+  const along = planOrder(items, [], {}, T0, ["bug"]).map((item) => bands.get(refKey(item.ref))!);
+  assert.deepEqual(along, [...along].sort((a, b) => a - b));
+  const { ready, held } = readyItems(items, [], {}, T0);
+  const lastReady = Math.max(...ready.map((item) => bands.get(refKey(item.ref))!));
+  for (const { item } of held) assert.ok(bands.get(refKey(item.ref))! > lastReady, `held ${item.ref.id}`);
 });

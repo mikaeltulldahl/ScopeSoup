@@ -12,11 +12,11 @@ import { IDLE, laneLook, reduce, restLanes, SLOP, stepSlot } from "../web/src/dr
 const GAP = 8;
 const ORDERED = ["todo", "backlog"];
 
-/** A lane as the board measures it: cards stacked from the top with GAP between. `[key, height, inOrder]`. */
-function lane(name: string, cards: readonly (readonly [string, number, boolean?])[]): Measured {
+/** A lane as the board measures it: cards stacked from the top with GAP between. `[key, height, band]`. */
+function lane(name: string, cards: readonly (readonly [string, number, number?])[]): Measured {
   let top = 0;
-  const items = cards.map(([key, height, inOrder = true]) => {
-    const item = { key, top, height, inOrder };
+  const items = cards.map(([key, height, band]) => {
+    const item = { key, top, height, ...(band !== undefined ? { band } : {}) };
     top += height + GAP;
     return item;
   });
@@ -41,6 +41,10 @@ class Run {
   /** The pointer at height `y` of `laneName`'s body (the bodies start at the window's top here). */
   at(laneName: string | null, y: number): this {
     return this.send({ type: "move", x: laneName ? X[laneName]! : 5, y, over: laneName ? { lane: laneName, y } : null });
+  }
+  /** The pointer off the lanes altogether (the header, the page's margin). */
+  outside(): this {
+    return this.send({ type: "move", x: 5, y: -50, over: null, inLanes: false });
   }
   /** The pointer moved one pixel at a time from `from` to `to` in a lane: the heights at which the slot moved, and where to. */
   sweep(laneName: string, from: number, to: number): { y: number; before: string | null }[] {
@@ -180,7 +184,13 @@ describe("drag model: one rule, no flip-flopping", () => {
     // Slot (40 high) at 1: a 0-40, slot 48-88, b 96-196, c 204-244.
     assert.equal(stepSlot(todo, 1, 40, 90, 96), 2);
     assert.equal(stepSlot(todo, 1, 40, 96, 150), 1, "inside b already: nothing new entered");
-    assert.equal(stepSlot(todo, 1, 40, null, 150), 1, "no move in this lane yet");
+    assert.equal(stepSlot(todo, 1, 40, null, 150, undefined, true), 1, "the drag's first move enters nothing");
+    assert.equal(stepSlot(todo, 1, 40, null, 150), 2, "coming back into the lane inside b enters b");
+    // Within a band: the slot stops at its edges.
+    const banded = restLanes([lane("todo", [["a", 40, 1], ["b", 100, 1], ["c", 40, 5]])], new Set()).todo!;
+    assert.equal(stepSlot(banded, 1, 40, 200, 230, 1), 2);
+    assert.equal(stepSlot(banded, 1, 40, 200, 260, 1), 2);
+    assert.equal(stepSlot(banded, 3, 40, 300, -3, 5), 2);
     assert.equal(stepSlot(todo, 1, 40, 45, 39), 0);
     assert.equal(stepSlot(todo, 1, 40, 10, -3), 0);
     assert.equal(stepSlot(todo, 1, 40, 200, 260), 3);
@@ -191,26 +201,54 @@ describe("drag model: one rule, no flip-flopping", () => {
 });
 
 describe("drag model: landing and lanes", () => {
-  const umbrella = (): Measured[] => [lane("todo", [["52", 40], ["41", 40], ["46", 40], ["55", 40, false], ["60", 40]]), lane("in-progress", [])];
+  /** To do as in the demo: 52, 41, 46 ready (band 1), the umbrella 55 and 66 held (band 5), then the not triaged 81 (band 7). */
+  const demo = (): Measured[] => [lane("todo", [["52", 40, 1], ["41", 40, 1], ["46", 40, 1], ["55", 40, 5], ["66", 40, 5], ["81", 40, 7]]), lane("in-progress", [])];
   const todoView = (): LaneView[] => [
-    { lane: "todo", title: "todo", total: 5, cards: [card("52", 1), card("41", 2), card("46", 3), card("55"), card("60", 4)] },
+    { lane: "todo", title: "todo", total: 6, cards: [card("52", 1), card("41", 1), card("46", 1), card("55", 5), card("66", 5), card("81", 7)] },
   ];
-  function card(key: string, position?: number): CardView {
-    return { key, label: key, lane: "todo", ...(position !== undefined ? { position } : {}) } as CardView;
+  function card(key: string, band: number): CardView {
+    return { key, label: key, lane: "todo", band } as CardView;
   }
 
-  test("the card lands exactly where the slot is: past an umbrella the server gets the next numbered card, the board the slot's place", () => {
-    // 41 (48-88) dragged down into 46 (96-136): the slot goes below 46, above the umbrella 55; the same as Alt+Down.
-    const run = new Run().down(umbrella(), "41", "todo", 60).at("todo", 66).at("todo", 100);
-    assert.equal(run.slot(), "todo:55");
+  test("owner's case A: the slot stays in the card's band, so the drop lands where it shows, the same place for the server", () => {
+    // 41 (48-88) dragged down through 46 and on over the umbrella 55 and 66: the slot stops below 46, the end of the ready band.
+    const run = new Run().down(demo(), "41", "todo", 60).at("todo", 66);
+    assert.deepEqual(run.sweep("todo", 66, 300), [{ y: 96, before: "55" }]);
+    assert.deepEqual(laneLook(run.state, "todo"), { hidden: new Set(["41"]), slot: { before: "55", height: 40, band: 1 } });
     run.send({ type: "up" });
-    assert.deepEqual(run.effects, [{ kind: "move", keys: ["41"], lane: "todo", place: { before: "60", show: "55" } }]);
-    assert.deepEqual(keyMove(todoView(), "41", "down"), { lane: "todo", before: "60", show: "55" });
-    // To the top and to the end.
-    const top = new Run().down(umbrella(), "46", "todo", 100).at("todo", 106).at("todo", 30).send({ type: "up" });
-    assert.deepEqual(top.effects[0], { kind: "move", keys: ["46"], lane: "todo", place: { before: "52", show: "52" } });
-    const end = new Run().down(umbrella(), "52", "todo", 10).at("todo", 16).at("todo", 300).send({ type: "up" });
-    assert.deepEqual(end.effects[0], { kind: "move", keys: ["52"], lane: "todo", place: { before: null, show: null } });
+    // The board draws it right above 55; the server, given 55 (outside the band), puts it last in the band: the same place.
+    assert.deepEqual(run.effects, [{ kind: "move", keys: ["41"], lane: "todo", place: { before: "55" } }]);
+    assert.deepEqual(keyMove(todoView(), "41", "down"), { lane: "todo", before: "55" });
+    // To the top and to the end of its band.
+    const top = new Run().down(demo(), "46", "todo", 100).at("todo", 106).at("todo", 30).send({ type: "up" });
+    assert.deepEqual(top.effects[0], { kind: "move", keys: ["46"], lane: "todo", place: { before: "52" } });
+  });
+
+  test("owner's case B: after a vote down (52, 46, 41, 55, 66) the slot cannot go below the umbrella; the drop there settles back", () => {
+    const voted = [lane("todo", [["52", 40, 1], ["46", 40, 1], ["41", 40, 1], ["55", 40, 5], ["66", 40, 5]])];
+    const run = new Run().down(voted, "41", "todo", 110).at("todo", 116);
+    assert.deepEqual(run.sweep("todo", 116, 240), []);
+    run.send({ type: "up" });
+    assert.deepEqual(run.effects, [{ kind: "settle" }]);
+  });
+
+  test("the umbrella moves among the held cards only; a not triaged card stays below the divider", () => {
+    const umbrella = new Run().down(demo(), "55", "todo", 150).at("todo", 156);
+    assert.deepEqual(umbrella.sweep("todo", 156, 0), []);
+    assert.deepEqual(umbrella.sweep("todo", 0, 400), [{ y: 192, before: "81" }]);
+    const below = new Run().down(demo(), "81", "todo", 250).at("todo", 256);
+    assert.deepEqual(below.sweep("todo", 256, 0), []);
+    // A card from Backlog lands in the band its page says it takes in To do (here the held one).
+    const layout = [lane("backlog", [["90", 60], ["86", 40]]), ...demo()];
+    const from = new Run().down(layout, "90", "backlog", 20).at("backlog", 30).send({ type: "verdicts", verdicts: { ...ok, todo: { ok: true, band: 5 } } }).at("todo", 10);
+    assert.equal(from.slot(), "todo:55");
+    from.at("todo", 280);
+    assert.equal(from.slot(), "todo:81");
+    from.send({ type: "up" });
+    assert.deepEqual(from.effects, [{ kind: "move", keys: ["90"], lane: "todo", place: { before: "81" } }]);
+    // Dropped there before the answer: the place is worked out in the band once the answer says which.
+    const early = new Run().down(layout, "90", "backlog", 20).at("backlog", 30).at("todo", 10).send({ type: "up" }).send({ type: "verdicts", verdicts: { ...ok, todo: { ok: true, band: 5 } } });
+    assert.deepEqual(early.effects, [{ kind: "move", keys: ["90"], lane: "todo", place: { before: "55" } }]);
   });
 
   test("its own lane shows the slot at once; another ordered lane opens it once the answer says it takes the card", () => {
@@ -226,7 +264,7 @@ describe("drag model: landing and lanes", () => {
     assert.deepEqual(laneLook(run.state, "backlog"), { hidden: new Set(["b"]), slot: { before: "y", height: 40 }, look: "takes" });
     assert.deepEqual(laneLook(run.state, "todo"), { hidden: new Set(["b"]) });
     run.send({ type: "up" });
-    assert.deepEqual(run.effects, [{ kind: "move", keys: ["b"], lane: "backlog", place: { before: "y", show: "y" } }]);
+    assert.deepEqual(run.effects, [{ kind: "move", keys: ["b"], lane: "backlog", place: { before: "y" } }]);
   });
 
   test("a lane without an order shows no slot and lights up as a whole; off the lanes the drop keeps going there", () => {
@@ -262,16 +300,16 @@ describe("drag model: landing and lanes", () => {
     early.send({ type: "up" }).send({ type: "cancel" }).at("todo", 5);
     assert.equal(early.phase, "waiting", "nothing but the answer ends the wait");
     early.send({ type: "verdicts", verdicts: ok });
-    assert.deepEqual(early.effects, [{ kind: "move", keys: ["b"], lane: "backlog", place: { before: "y", show: "y" } }]);
+    assert.deepEqual(early.effects, [{ kind: "move", keys: ["b"], lane: "backlog", place: { before: "y" } }]);
     const refused = new Run().down(four(), "b", "todo", 60).at("todo", 66).at("in-review", 30).send({ type: "up" }).send({ type: "verdicts", verdicts: ok });
     assert.deepEqual(refused.effects, [{ kind: "settle", lane: "in-review", why: "nothing to review yet" }]);
     // A card moved within its own lane needs nothing from the server; several carried together wait for their pages.
     const own = new Run().down(four(), "b", "todo", 60).at("todo", 66).at("todo", 100).send({ type: "up" });
-    assert.deepEqual(own.effects, [{ kind: "move", keys: ["b"], lane: "todo", place: { before: "d", show: "d" } }]);
+    assert.deepEqual(own.effects, [{ kind: "move", keys: ["b"], lane: "todo", place: { before: "d" } }]);
     const group = new Run().down(four(), "b", "todo", 60, ["a", "b"]).at("todo", 66).at("todo", 150).send({ type: "up" });
     assert.equal(group.phase, "waiting");
     group.send({ type: "verdicts", verdicts: ok });
-    assert.deepEqual(group.effects, [{ kind: "move", keys: ["a", "b"], lane: "todo", place: { before: null, show: null } }]);
+    assert.deepEqual(group.effects, [{ kind: "move", keys: ["a", "b"], lane: "todo", place: { before: null } }]);
   });
 
   test("cards carried together: one slot as tall as all of them with the gaps between", () => {
@@ -294,23 +332,32 @@ describe("drag model: landing and lanes", () => {
     assert.deepEqual(escape.effects, [{ kind: "settle" }]);
   });
 
-  test("owner's case: an umbrella dragged to To do goes there with no place: the lane lights as a whole, never a refusal", () => {
-    const placeless: Verdicts = { ...ok, todo: { ok: true, unplaced: true } };
-    const layout = [lane("backlog", [["90", 60], ["86", 40]]), lane("todo", [["81", 40], ["82", 40]]), lane("in-progress", [])];
-    const run = new Run().down(layout, "90", "backlog", 20).at("backlog", 30).send({ type: "verdicts", verdicts: placeless }).at("todo", 50);
-    assert.equal(run.slot(), "todo=");
-    assert.deepEqual(laneLook(run.state, "todo"), { hidden: new Set(["90"]), look: "takes" });
-    run.send({ type: "up" });
-    assert.deepEqual(run.effects, [{ kind: "move", keys: ["90"], lane: "todo" }]);
-    // Dropped before the answer: it waits, then goes with no place.
-    const early = new Run().down(layout, "90", "backlog", 20).at("backlog", 30).at("todo", 50).send({ type: "up" }).send({ type: "verdicts", verdicts: placeless });
-    assert.deepEqual(early.effects, [{ kind: "move", keys: ["90"], lane: "todo" }]);
-    // An umbrella already in To do keeps its slot where it is: no place to move to there, and no refusal.
-    const own = new Run().down(umbrella(), "55", "todo", 150).at("todo", 156);
-    assert.equal(run.state.phase, "idle");
-    own.sweep("todo", 156, 0);
-    assert.equal(own.slot(), "todo:60");
-    own.send({ type: "up" });
-    assert.deepEqual(own.effects, [{ kind: "settle" }]);
+  test("coming back into its lane, the card the pointer is in counts as entered; a fast move into a gap passes the cards crossed", () => {
+    const six = () => [lane("todo", [["a", 40], ["b", 40], ["c", 40], ["d", 40], ["e", 40], ["f", 40]]), lane("backlog", [["x", 40]])];
+    // Out between the lanes and back three cards lower, inside e (192-232 with the slot at 1): e moves past the slot.
+    const back = new Run().down(six(), "b", "todo", 60).at("todo", 60 + SLOP).at(null, 60).at("todo", 200);
+    assert.equal(back.slot(), "todo:f");
+    back.send({ type: "up" });
+    assert.deepEqual(back.effects, [{ kind: "move", keys: ["b"], lane: "todo", place: { before: "f" } }]);
+    // A fast move into the gap between e and f (232-240): c, d and e were crossed, the slot is below e.
+    const gap = new Run().down(six(), "b", "todo", 60).at("todo", 60 + SLOP).at("todo", 236);
+    assert.equal(gap.slot(), "todo:f");
+  });
+
+  test("let go off the lanes altogether, the card settles home; between two lanes the drop keeps its target", () => {
+    const off = new Run().down(four(), "b", "todo", 60).at("todo", 66).send({ type: "verdicts", verdicts: ok }).at("backlog", 10);
+    assert.equal(off.slot(), "backlog:x");
+    off.outside();
+    assert.equal(off.slot(), "todo:c");
+    off.send({ type: "up" });
+    assert.deepEqual(off.effects, [{ kind: "settle" }]);
+  });
+
+  test("a card dropped before the answer goes back when the answer never comes (the board's timeout sends no verdicts)", () => {
+    const run = new Run().down(four(), "b", "todo", 60).at("todo", 66).at("backlog", 30).send({ type: "up" });
+    assert.equal(run.phase, "waiting");
+    run.send({ type: "verdicts", verdicts: {} });
+    assert.equal(run.phase, "idle");
+    assert.deepEqual(run.effects, [{ kind: "settle", lane: "backlog", why: "the server did not answer" }]);
   });
 });

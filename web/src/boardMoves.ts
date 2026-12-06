@@ -8,9 +8,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { DropView, LaneView } from "./api.ts";
 import { fetchDrop } from "./api.ts";
 import type { GroupMove, Verdict } from "./drag.ts";
-import { beforeKey, dropVerdict, groupToast, inOrder, keyMoves, laneState, ORDERED_LANES, PLACED_BY_PLAN, placeless, placeText, rangeKeys, selectedInOrder } from "./drag.ts";
+import { dropVerdict, groupToast, keyMoves, laneState, ORDERED_LANES, placeText, rangeKeys, selectedInOrder } from "./drag.ts";
 import type { Carry, DragEvent, DragState, Effect, LaneLook, Measured, Over, Verdicts } from "./dragModel.ts";
-import { HOLD_MS, IDLE, laneLook, reduce } from "./dragModel.ts";
+import { HOLD_MS, IDLE, laneLook, reduce, WAIT_MS } from "./dragModel.ts";
 import type { Box } from "./flip.ts";
 import { GLIDE_EASING, GLIDE_MS, glideBetween, liftCard, topCard } from "./flip.ts";
 import { laneLabel } from "./format.ts";
@@ -50,20 +50,21 @@ export function useFlip(root: { readonly current: HTMLElement | null }): { from:
     const glides: { card: HTMLElement; dx: number; dy: number; key: string }[] = [];
     for (const card of cardsIn(root.current)) {
       for (const running of card.getAnimations?.() ?? []) if (running.id === FLIP_ID) running.cancel();
+      card.classList.remove("card-gliding");
       const glide = glideBetween(card.dataset.card!, old.get(card.dataset.card!), card.isConnected ? pageBox(card) : undefined);
       if (glide) glides.push({ card, ...glide });
     }
+    if (glides.length === 0) return;
     const top = topCard(glides);
     for (const { card, dx, dy, key } of glides) {
       const glide = card.animate?.([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], { duration: GLIDE_MS, easing: GLIDE_EASING });
       if (!glide) continue;
       glide.id = FLIP_ID;
       // The card that moves goes over the ones it passes (a card is drawn in page order otherwise, so the one above went under).
+      // Only this glide's end takes the mark off: a glide cancelled by a new render does not fire it.
       if (key === top) {
         card.classList.add("card-gliding");
-        const done = () => card.classList.remove("card-gliding");
-        glide.addEventListener("finish", done);
-        glide.addEventListener("cancel", done);
+        glide.addEventListener("finish", () => card.classList.remove("card-gliding"));
       }
     }
   });
@@ -92,31 +93,29 @@ const drawnLane = (lane: string): string => (laneState(lane) === "merge-queue" ?
 type Planned = { change: Omit<Change, "id" | "at">; label: string } | { stay: { label: string; why: string; text: string } } | undefined;
 
 /**
- * Plans one card's move to `lane`. `before`: the card it lands above, in an ordered lane; `show`: where it is drawn meanwhile.
- * `judged` is missing only for a card moved within its own lane before its page answered: that needs nothing from the page.
+ * Plans one card's move to `lane`. `before`: the card it lands right above in an ordered lane (null: last), the same for the
+ * server and on the board. `judged` is missing for a card moved within its own lane when its page has not answered (or failed):
+ * that needs nothing from the page.
  */
-function planMove(judged: Judged | undefined, lanes: readonly LaneView[], key: string, lane: string, before: string | null | undefined, together = false, show: string | null | undefined = before): Planned {
+function planMove(judged: Judged | undefined, lanes: readonly LaneView[], key: string, lane: string, before: string | null | undefined, together = false): Planned {
   const theme = words();
   const card = cardOf(lanes, key);
   const label = judged?.page.item.label ?? card?.label ?? key;
   const own = typeof card?.lane === "string" && drawnLane(card.lane) === lane;
   const verdict: Verdict = judged ? judged.verdict(lane) : own ? { ok: true } : { ok: false, why: "its page did not answer" };
   if (!verdict.ok) return { stay: { label, why: verdict.why, text: `${label} can't go to ${laneName(lane)}: ${verdict.why}.` } };
-  // An umbrella or a person's Item has no place in To do's order: it goes there with no place, where the board shows such cards.
-  const noPlace = PLACED_BY_PLAN.includes(lane) && (judged ? placeless(judged.page) : card !== undefined && card.lane === lane && !inOrder(card));
-  const ordered = ORDERED_LANES.includes(lane) && before !== undefined && !noPlace;
+  const ordered = ORDERED_LANES.includes(lane) && before !== undefined;
   const labelOf = (other: string | null): string | null => (other === null ? null : (cardOf(lanes, other)?.label ?? other));
   const where = ordered ? placeText(labelOf(before!), laneName(lane)) : "";
-  // Without a place it is drawn last in an ordered lane until the board shows where it went (first in a lane without an order).
-  const shown = { key, lane, ...(ordered ? { before: show } : noPlace ? { before: null, noPlace: true } : {}) };
+  const shown = { key, lane, ...(ordered ? { before } : {}) };
   const state: StateKey = judged ? currentState(judged.page) : (laneState(lane) ?? "todo");
   if (!verdict.option) {
     if (!ordered) return undefined;
-    // Its own lane: only the place changes; a drop where it is does nothing.
+    // Its own lane: only the place changes; a drop where it is does nothing. (Cards moved together are not compared: the others
+    // carried are in the way of what this one is above.)
     const cards = lanes.find((each) => each.lane === lane)?.cards ?? [];
     const index = cards.findIndex((each) => each.key === key);
-    // (Cards moved together are not compared: the others carried are in the way of what this one is above.)
-    if (!together && index >= 0 && beforeKey(cards.filter((each) => each.key !== key), index) === before) return undefined;
+    if (!together && index >= 0 && (cards[index + 1]?.key ?? null) === before) return undefined;
     return { label, change: { itemKey: key, state, seen: judged?.page.item.stamp ?? "", steps: [], text: `${label} → ${where}`, shown, place: true } };
   }
   const option = verdict.option;
@@ -125,20 +124,21 @@ function planMove(judged: Judged | undefined, lanes: readonly LaneView[], key: s
 }
 
 /**
- * Moves the cards to `lane`, in their order, from what their pages said (an Error: the page did not answer). Each is judged on
- * its own, so one the lane does not take stays where it is and the toast says which and why. Moves made together share one toast
- * and one Undo.
+ * Moves the cards to `lane`, in their order, from what their pages said (an Error: the page did not answer, which only a move
+ * within the card's own lane does without). Each is judged on its own, so one the lane does not take stays where it is and the
+ * toast says which and why. Moves made together share one toast and one Undo.
  */
-function moveCards(said: readonly (readonly [string, Judged | Error | undefined])[], lanes: readonly LaneView[], lane: string, before: string | null | undefined, show: string | null | undefined = before): void {
+function moveCards(said: readonly (readonly [string, Judged | Error | undefined])[], lanes: readonly LaneView[], lane: string, before: string | null | undefined): void {
   const moves: { change: Omit<Change, "id" | "at">; label: string }[] = [];
   const stays: { label: string; why: string; text: string }[] = [];
   for (const [key, judged] of said) {
-    if (judged instanceof Error) {
-      const label = cardOf(lanes, key)?.label ?? key;
+    const card = cardOf(lanes, key);
+    if (judged instanceof Error && !(typeof card?.lane === "string" && drawnLane(card.lane) === lane)) {
+      const label = card?.label ?? key;
       stays.push({ label, why: judged.message, text: `${label}: ${judged.message}` });
       continue;
     }
-    const planned = planMove(judged, lanes, key, lane, before, said.length > 1, show);
+    const planned = planMove(judged instanceof Error ? undefined : judged, lanes, key, lane, before, said.length > 1);
     if (!planned) continue;
     if ("stay" in planned) stays.push(planned.stay);
     else moves.push(planned);
@@ -152,13 +152,11 @@ function moveCards(said: readonly (readonly [string, Judged | Error | undefined]
   }
   if (moves.length === 1 && stays.length === 0) return void queueChange(moves[0]!.change);
   // Queued back to front. In a lane with an order each card goes right above the one after it (the last above `before`), so
-  // the cards keep their order even when `before` is out of their group's reach and the server lands the first at the edge;
-  // in a lane without an order each goes to the top, so the last queued ends up first.
+  // the cards keep their order; in a lane without an order each goes to the top, so the last queued ends up first.
   const queued = moves.map((move) => move.change).reverse();
   if (ordered) {
-    let next = show!;
+    let next = before!;
     for (const change of queued) {
-      if (!change.place) continue;
       change.shown = { ...change.shown!, before: next };
       next = change.itemKey;
     }
@@ -166,7 +164,10 @@ function moveCards(said: readonly (readonly [string, Judged | Error | undefined]
   queueGroup(queued, text);
 }
 
-/** Per lane, whether it takes the cards: when it takes any of them; otherwise why the first is refused. */
+/**
+ * Per lane, whether it takes the cards: when it takes any of them; otherwise why the first is refused. In an ordered lane the
+ * verdict carries the grabbed card's band there (the first page in `said`), so the slot offers only places in that band.
+ */
 function laneVerdicts(said: readonly (Judged | Error)[], lanes: readonly string[]): Verdicts {
   const pages = said.filter((each): each is Judged => !(each instanceof Error));
   const failed = said.find((each): each is Error => each instanceof Error);
@@ -176,15 +177,15 @@ function laneVerdicts(said: readonly (Judged | Error)[], lanes: readonly string[
       const each = pages.map((page) => page.verdict(lane));
       const taken = each.find((verdict) => verdict.ok);
       if (!taken) return [lane, each[0]!];
-      // The lane takes them as a whole when none of them has a place in its order.
-      return [lane, PLACED_BY_PLAN.includes(lane) && pages.every((page) => placeless(page.page)) ? { ...taken, unplaced: true } : taken];
+      const band = (pages[0]!.page.bands as Record<string, number | undefined>)[lane];
+      return [lane, band === undefined ? taken : { ...taken, band }];
     }),
   );
 }
 
 /** The lanes as drawn under `root`: each card's and the slot's place in its lane's body, without any glide (`offsetTop`). */
 function measure(root: HTMLElement, lanes: readonly LaneView[]): Measured[] {
-  const ranked = new Map(lanes.flatMap((lane) => lane.cards.map((card) => [card.key, inOrder(card)] as const)));
+  const bands = new Map(lanes.flatMap((lane) => lane.cards.map((card) => [card.key, card.band] as const)));
   return Array.from(root.querySelectorAll<HTMLElement>("[data-lane]")).map((section) => {
     const lane = section.dataset.lane!;
     const body = section.querySelector<HTMLElement>(".lane-body");
@@ -194,8 +195,8 @@ function measure(root: HTMLElement, lanes: readonly LaneView[]): Measured[] {
       ? []
       : Array.from(body!.querySelectorAll<HTMLElement>(":scope > [data-card], :scope > [data-slot]")).map((element) =>
           element.dataset.card === undefined
-            ? { key: "", top: element.offsetTop, height: element.offsetHeight, inOrder: false, slot: true }
-            : { key: element.dataset.card, top: element.offsetTop, height: element.offsetHeight, inOrder: ranked.get(element.dataset.card) ?? true },
+            ? { key: "", top: element.offsetTop, height: element.offsetHeight, slot: true }
+            : { key: element.dataset.card, top: element.offsetTop, height: element.offsetHeight, ...(bands.get(element.dataset.card) !== undefined ? { band: bands.get(element.dataset.card)! } : {}) },
         );
     return { lane, ordered: ORDERED_LANES.includes(lane), closed, gap, items };
   });
@@ -336,7 +337,7 @@ export function useBoardDrag(lanes: readonly LaneView[], selection: Selection): 
         showNotice(`${who.length <= 3 ? who.join(", ") : `${who.length} cards`} can't go to ${laneName(effect.lane)}: ${effect.why}.`);
         return;
       }
-      moveCards(effect.keys.map((key) => [key, answers.get(key)] as const), shownNow, effect.lane, effect.place?.before, effect.place?.show);
+      moveCards(effect.keys.map((key) => [key, answers.get(key)] as const), shownNow, effect.lane, effect.place?.before);
     };
 
     const dispatch = (event: DragEvent) => {
@@ -345,7 +346,12 @@ export function useBoardDrag(lanes: readonly LaneView[], selection: Selection): 
       if (after === before && !effect) return;
       stateNow.current = after;
       if (before.phase === "pressed" && after.phase === "dragging") pickUp(after.carry);
-      if (after.phase === "waiting" && before.phase === "dragging") ghostWaits();
+      if (after.phase === "waiting" && before.phase === "dragging") {
+        ghostWaits();
+        // An answer that never comes counts as a refusal: the card goes back and the board takes drags again.
+        const mine = token;
+        window.setTimeout(() => mine === token && dispatch({ type: "verdicts", verdicts: {} }), WAIT_MS);
+      }
       if (after.phase !== "pressed" && after.phase !== "dragging") stopListening();
       if (after.phase === "idle" && (before.phase === "dragging" || before.phase === "waiting")) putDown(before.carry);
       if (effect && before.phase !== "idle") perform(effect, before.carry);
@@ -354,7 +360,10 @@ export function useBoardDrag(lanes: readonly LaneView[], selection: Selection): 
     dispatchNow.current = dispatch;
 
     const feed = () => {
-      dispatch({ type: "move", x: last.x, y: last.y, over: overAt(element, last.x, last.y) });
+      // Between two lanes (in the lanes' box) nothing changes; off the lanes the card would go home.
+      const box = element.getBoundingClientRect();
+      const inLanes = last.x >= box.left && last.x <= box.right && last.y >= box.top && last.y <= box.bottom;
+      dispatch({ type: "move", x: last.x, y: last.y, over: overAt(element, last.x, last.y), inLanes });
       placeGhost();
       if (stateNow.current.phase === "dragging" && !scroll) scroll = window.requestAnimationFrame(autoScroll);
     };
@@ -429,7 +438,7 @@ export function useBoardDrag(lanes: readonly LaneView[], selection: Selection): 
       answers = said;
       void Promise.all(keys.map((each) => judge(each).then((judged) => void said.set(each, judged), (problem: unknown) => void said.set(each, problem instanceof Error ? problem : new Error(String(problem)))))).then(() => {
         if (mine !== token) return;
-        dispatch({ type: "verdicts", verdicts: laneVerdicts([...said.values()], [...lanesNow.current.map((each) => drawnLane(each.lane)), MERGE_LANE]) });
+        dispatch({ type: "verdicts", verdicts: laneVerdicts([key, ...keys.filter((each) => each !== key)].map((each) => said.get(each)!), [...lanesNow.current.map((each) => drawnLane(each.lane)), MERGE_LANE]) });
       });
     };
 
@@ -503,7 +512,7 @@ export function useBoardDrag(lanes: readonly LaneView[], selection: Selection): 
         void Promise.allSettled(group.map((one) => judge(one.key))).then((settled) => {
           liftCard(key);
           const said = settled.map((result, at) => [group[at]!.key, result.status === "fulfilled" ? result.value : result.reason instanceof Error ? result.reason : new Error(String(result.reason))] as const);
-          moveCards(said, shownNow, group[0]!.lane, group[0]!.before, group[0]!.show);
+          moveCards(said, shownNow, group[0]!.lane, group[0]!.before);
         });
       }
     };
