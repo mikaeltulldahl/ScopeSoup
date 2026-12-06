@@ -206,6 +206,18 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
 
   const logLines = (read: JiraRead): LogLine[] => (read.thread.log?.lines ?? []).map(({ at, kind, fields }) => ({ at, kind, fields }));
 
+  /** One line more in the log, the hidden issue property `scopesoup.log` (silent to watchers). */
+  async function addLogLine(ref: Ref, line: { kind: string; fields: Record<string, unknown>; fieldsFrom?: (log: readonly { kind: string; fields: Record<string, unknown> }[]) => Record<string, unknown> }): Promise<void> {
+    const read = await deps.read(ref);
+    const old = read.thread.log;
+    const before = logLines(read);
+    const fields = { ...line.fields, ...(line.fieldsFrom?.(before) ?? {}) };
+    await writeLog(ref, read, [...before, { at: new Date(deps.now()).toISOString(), kind: line.kind, fields: clipLogFields(line.kind, fields) }], { asked: old?.asked ?? 0, deleted: old?.deleted ?? [] });
+    // Writing a property may not change the issue's `updated` (Jira does not say), and the other machines list by it: the links,
+    // which nothing else on the issue shows, are said in a comment too, which does (#368).
+    if (line.kind === "links") await postComment(ref, linksComment(fields));
+  }
+
   // --- transitions ---
 
   async function transitionTo(ref: Ref, target: TransitionTarget, resolution?: string): Promise<void> {
@@ -507,6 +519,9 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
         const resolution = patch.state === "done" ? settings.resolutions.done : patch.state === "abandoned" ? (patch.duplicateOf ? settings.resolutions.duplicate : settings.resolutions.abandoned) : undefined;
         await transitionTo(subject, patch.state, resolution);
       }
+      // A person's In progress on the board (the only state edit to doing) is marked in the log, so agents take it first; any later state
+      // edit from here ends the mark. In progress set on Jira itself has no such line (`startedOutside`, #379).
+      if (patch.state !== undefined && (patch.state === "doing" || state === "doing")) await addLogLine(subject, { kind: "marked", fields: { state: patch.state } });
       // Backlog and To do are two statuses of the To Do category (decision 121), moved to after the state.
       if (patch.lane !== undefined && (patch.state ?? state) === "todo") {
         const now = patch.state !== undefined && patch.state !== state ? await issueOf(subject) : issue;
@@ -701,14 +716,7 @@ ${note}` : ""}`;
 
     /** One line more in the log, the hidden issue property `scopesoup.log` (silent to watchers). */
     async logLine(subject, line) {
-      const read = await deps.read(subject);
-      const old = read.thread.log;
-      const before = logLines(read);
-      const fields = { ...line.fields, ...(line.fieldsFrom?.(before) ?? {}) };
-      await writeLog(subject, read, [...before, { at: new Date(deps.now()).toISOString(), kind: line.kind, fields: clipLogFields(line.kind, fields) }], { asked: old?.asked ?? 0, deleted: old?.deleted ?? [] });
-      // Writing a property may not change the issue's `updated` (Jira does not say), and the other machines list by it: the links,
-      // which nothing else on the issue shows, are said in a comment too, which does (#368).
-      if (line.kind === "links") await postComment(subject, linksComment(fields));
+      await addLogLine(subject, line);
     },
 
     async settleQuestions(subject) {

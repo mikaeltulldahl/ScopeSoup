@@ -12,9 +12,9 @@ import type { Score, ScoreContext } from "../orchestrator/score.ts";
 
 export type PlaceMove = { ok: true; vote: number; note?: string } | { ok: false; reason: string };
 
-/** The group's rank: triaged before not, a blocker before the rest (as `compareItems`). */
-const rank = (score: Score): number => (score.triaged ? 0 : 2) + (score.blocker ? 0 : 1);
-const groupWords = (score: Score): string => (score.blocker ? (score.triaged ? "the blockers" : "the blockers not triaged yet") : score.triaged ? "the Items triaged" : "the Items not triaged yet");
+/** The group's rank: triaged before not, marked In progress before the rest, a blocker before the rest (as `compareItems`). */
+const rank = (score: Score): number => (score.triaged ? 0 : 4) + (score.inProgress ? 0 : 2) + (score.blocker ? 0 : 1);
+const groupWords = (score: Score): string => (score.inProgress ? "the Items marked In progress" : score.blocker ? (score.triaged ? "the blockers" : "the blockers not triaged yet") : score.triaged ? "the Items triaged" : "the Items not triaged yet");
 
 /**
  * The vote that puts `item` right above the Item with key `before` in `order` (the lane's Items in the places the board shows them),

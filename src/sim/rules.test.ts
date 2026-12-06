@@ -762,6 +762,21 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("J5", obs({ requests: to(backlog), items: [parent("backlog"), running] })), null);
     assert.equal(fires("J5", obs({ requests: to(backlog), items: [parent("backlog"), { ...child("C-3", "todo"), job: job("C-3") }] })), null);
   });
+  it("M1", "a triage starts on a To do Item while a ready In progress Item waits for one (#379)", () => {
+    const todo = item("A-1", NOTHING, { item: workItem("A-1") });
+    const doing = (over: Partial<WorkItem> = {}, itemOver: Partial<ItemObs> = {}) => item("A-2", { kind: "not-started" }, { item: workItem("A-2", { state: "doing", ...over }), ...itemOver });
+    const run = (waiting: ItemObs) => fires("M1", obs({ items: [todo, waiting] }), obs({ items: [todo, waiting], started: [started("A-1", "triage")] }));
+    assert.match(run(doing()) ?? "", /triage started on A-1, in To do, while A-2 waits in In progress/);
+    // Not ready: held by someone, blocked, asking, in Backlog, or already worked on (a job).
+    assert.equal(run(doing({ holder: { actor: { id: "Ada@laptop-a", name: "Ada" } } })), null);
+    assert.equal(run(doing({ needsDecision: true })), null);
+    assert.equal(run(doing({ backlog: true })), null);
+    assert.equal(run(doing({}, { job: job("A-2") })), null);
+    assert.equal(run(doing({}, { w: { kind: "blocker", on: ["x"] } })), null);
+    // The In progress Item started first: nothing is passed over.
+    const both = obs({ items: [todo, doing()], started: [started("A-2", "triage"), started("A-1", "triage")] });
+    assert.equal(fires("M1", obs({ items: [todo, doing()] }), both), null);
+  });
 });
 
 type Shrunk = Omit<RunOptions, "items" | "level" | "slots"> & { items: number; level: number; slots: number };
@@ -793,6 +808,11 @@ async function holdsOn(id: string, options: Shrunk, actions: Action[]): Promise<
 }
 
 describe("runs the simulator shrank, held since their fix", { concurrency: 1 }, () => {
+  // Fixed (#379): a free slot started the triages of To do Items (the older ones) while A-3, marked In progress, waited for its own.
+  test("M1: a triage never starts on a To do Item while a ready In progress Item waits for one", async () => {
+    await holdsOn("M1", { items: 3, level: 3, slots: 2, steps: 10, profile: "calm" }, [{ kind: "mark-started", item: "A-3" }, { kind: "tick" }]);
+  });
+
   // Fixed (#277): a Triage move named the session line its board had read by machine and time; the triage it asked for wrote its line
   // in the same instant on the same machine, so the restart still held, the job was dropped and rebuilt as a new triage over the cap.
   test("D9: a Triage move over a parked triage, and the triage it asks for in the same instant", async () => {

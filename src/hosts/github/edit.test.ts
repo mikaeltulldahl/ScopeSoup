@@ -199,8 +199,8 @@ describe("the body and state as Scope Soup reads them", () => {
     const item = issueToWork(scope, issueOf({ assignees: [{ login: "robin" }] }));
     assert.equal(item.body, "Show the tides.");
     assert.equal(item.verification, "The table shows metres.");
-    assert.equal(item.state, "doing");
-    assert.equal(issueToWork(scope, issueOf({ assignees: [{ login: "robin" }], labels: [{ name: "scopesoup:needs-decision" }] })).state, "doing");
+    assert.equal(item.state, "todo");
+    assert.equal(issueToWork(scope, issueOf({ assignees: [{ login: "robin" }], labels: [{ name: "scopesoup:needs-decision" }] })).state, "todo");
     assert.equal(issueToWork(scope, issueOf({ labels: [{ name: "scopesoup:needs-decision" }] })).state, "todo");
     assert.equal(issueToWork(scope, issueOf({ state: "closed", state_reason: "completed", labels: [{ name: "scopesoup:needs-decision" }] })).state, "done");
   });

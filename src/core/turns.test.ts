@@ -141,14 +141,17 @@ test("a held Item whose triage session runs says that a session runs, not that n
   assert.match(turnOf(snap, 2).reason, /^held by scopesoup on laptop-a; no session is running here$/);
 });
 
-test("in progress without a session: a held item, an expired claim, nobody at all", () => {
+test("in progress without a session: a held item, an expired claim, marked by a person", () => {
   const holder = { actor: { id: "w", name: "worker-2", bot: true } };
   const snap = snapshot({
     works: [work(1, { state: "doing", holder }), work(2, { state: "doing", holder: { ...holder, until: at(-30) } }), work(3, { state: "doing" })],
   });
   assert.match(turnOf(snap, 1).reason, /^held by worker-2; no session/);
   assert.match(turnOf(snap, 2).reason, /claim ran out 30 min ago/);
-  assert.match(turnOf(snap, 3).reason, /nobody holds it/);
+  assert.match(turnOf(snap, 3).reason, /marked In progress; waiting for a free agent slot, ahead of To do/);
+  // With an open blocker it says what blocks it.
+  const blocked = snapshot({ works: [work(1), work(2, { state: "doing", blockedBy: [ref("work", 1)] })] });
+  assert.match(turnOf(blocked, 2).reason, /^blocked by/);
 });
 
 test("review reasons: waiting for a reviewer, findings, failed checks, a new revision", () => {
