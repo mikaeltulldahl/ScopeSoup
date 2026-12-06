@@ -95,9 +95,38 @@ export function patched(current: ItemFields, patch: WorkPatch, idOf: (ref: Ref) 
   else if (patch.priority !== undefined) next.priority = patch.priority;
   if (patch.vote === 0) delete next.vote;
   else if (patch.vote !== undefined) next.vote = patch.vote;
-  if (patch.duplicateOf !== undefined) next.duplicateOf = idOf(patch.duplicateOf);
-  // Only an abandoned item is a duplicate: a reopen drops it.
-  if (next.state !== "abandoned") delete next.duplicateOf;
+  if (patch.duplicateOf === null) delete next.duplicateOf;
+  else if (patch.duplicateOf !== undefined) next.duplicateOf = idOf(patch.duplicateOf);
+  // On an open item `duplicateOf` is a link a person keeps (#368); a reopen keeps it as that.
+  if (patch.related !== undefined) {
+    if (patch.related.length > 0) next.related = patch.related.map(idOf);
+    else delete next.related;
+  }
+  if (patch.conflictsWith !== undefined) {
+    if (patch.conflictsWith.length > 0) next.conflictsWith = patch.conflictsWith.map(idOf);
+    else delete next.conflictsWith;
+  }
+  // Links added and removed against the header as it is now (#368): one another machine wrote since this one read stays.
+  const delta = patch.links ?? {};
+  const moved = (have: readonly string[], change: { add: Ref[]; remove: Ref[] } | undefined): string[] => {
+    if (!change) return [...have];
+    const gone = new Set(change.remove.map(idOf));
+    const kept = have.filter((id) => !gone.has(id));
+    for (const id of change.add.map(idOf)) if (!kept.includes(id)) kept.push(id);
+    return kept;
+  };
+  if (delta.blockedBy) next.blockedBy = moved(next.blockedBy, delta.blockedBy);
+  for (const type of ["related", "conflictsWith"] as const) {
+    if (!delta[type]) continue;
+    const list = moved(next[type] ?? [], delta[type]);
+    if (list.length > 0) next[type] = list;
+    else delete next[type];
+  }
+  if (delta.duplicateOf) {
+    const added = delta.duplicateOf.add.at(-1);
+    if (added) next.duplicateOf = idOf(added);
+    else if (next.duplicateOf !== undefined && delta.duplicateOf.remove.some((ref) => idOf(ref) === next.duplicateOf)) delete next.duplicateOf;
+  }
   // Backlog is only before work starts (decision 121): an Item taken, done or abandoned leaves it, and comes back in To do.
   if (next.state !== "todo") delete next.lane;
   return next;

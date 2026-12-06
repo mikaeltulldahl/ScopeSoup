@@ -11,7 +11,7 @@ import type { W } from "./waits.ts";
 import { implementBegun, isBusy, newWork, personHolds, stageLane, wText } from "./waits.ts";
 import { CHECKED_OUT, MERGE_CONFLICTS } from "../core/turns.ts";
 import { branchAnswer, branchAsked } from "../model/branchQuestion.ts";
-import { answeredInLog, askOf, keepsOf, pushFailing, parkedOf, pickedFor, sessionIdOf, stepAt, STEP_PICK, waitingOf, writingOf } from "../orchestrator/jobs.ts";
+import { answeredInLog, askOf, keepsOf, parkedRewrite, picks, pushFailing, parkedOf, pickedFor, sessionIdOf, stepAt, STEP_PICK, waitingOf, writingOf } from "../orchestrator/jobs.ts";
 import type { Job, JobStep } from "../orchestrator/jobs.ts";
 
 /** The person who picked the step `role` runs (Triage, In review, Implement anyway), if the job carries that pick. */
@@ -1472,7 +1472,7 @@ export const RULES: Rule[] = [
     },
   },
   {
-    id: "K1",
+    id: "J5",
     why: "A parent's move takes its open children with it: after a person moves a parent to To do or Backlog, no idle open child is left behind it (in Backlog behind a parent in To do, in To do behind a parent in Backlog), unless a person holds it. Work under way is never moved, so a running child is never behind (#362).",
     check(o) {
       return first(o.requests.filter((r) => r.status === 200 && r.item), (r) => {
@@ -1486,7 +1486,174 @@ export const RULES: Rule[] = [
       });
     },
   },
+  // --- K. Links between Items and the hierarchy (#365, #368) ---
+  {
+    id: "K1",
+    why: "A link triage names is only a proposal: no Item is blocked by, related to, in conflict with or a duplicate of another before a person put the link there or accepted it (#368).",
+    check(o, prev, memo) {
+      const accepted = linksAccepted(o, prev, memo);
+      if (!prev) return null;
+      return first(o.items, (i) => {
+        const before = prevOf(prev, i.key);
+        if (!before) return null;
+        const had = new Set(linkWords(before.item));
+        const gained = linkWords(i.item).find((words) => !had.has(words) && !accepted[`${i.id} ${words}`]);
+        return gained ? `${i.id} gained the link "${gained}" that no person made or accepted` : null;
+      });
+    },
+  },
+  {
+    id: "K3",
+    why: "A link change a person's page answered with OK is on the host: what it added is there (an edit that removes and adds the same link keeps it), and what it only removed is gone (#368).",
+    check(o) {
+      const answered = o.requests.filter((r) => r.path === "/api/item/link" && r.status === 200);
+      const idOf = (r: (typeof answered)[number]): string => r.item ?? String(r.body.ref ?? "").split(":").pop()!;
+      const same = (a: { from: string; type: string; to: string } | null, b: { from: string; type: string; to: string } | null): boolean => !!a && !!b && a.from === b.from && a.type === b.type && a.to === b.to;
+      // Requests of one step may run at the same time (#377): one that undoes another's change in the same step is not checked against it.
+      const undone = (r: (typeof answered)[number], link: { from: string; type: string; to: string }, side: "add" | "remove"): boolean =>
+        answered.some((other) => other !== r && same(keptLink(idOf(other), other.body[side === "add" ? "remove" : "add"]), link));
+      return first(answered, (r) => {
+        const id = idOf(r);
+        const added = keptLink(id, r.body.add);
+        const removed = keptLink(id, r.body.remove);
+        if (added && undone(r, added, "add")) return null;
+        if (removed && undone(r, removed, "remove")) return null;
+        if (added && !onHost(o, added)) return `${id}'s link "${added.from} ${added.type} ${added.to}" was answered as added, but the host does not have it`;
+        const keeps = same(added, removed);
+        if (removed && !keeps && onHost(o, removed)) return `${id}'s link "${removed.from} ${removed.type} ${removed.to}" was answered as removed, but the host still has it`;
+        return null;
+      });
+    },
+  },
+  {
+    id: "K4",
+    why: "A triage's link a person accepted is on the host once the answer is taken, or why not is said in an event and the Item does not go on as if it were: it parks for a person before any step past triage (#368).",
+    check(o, prev, memo) {
+      if (!prev) return null;
+      // Accepted links not on the host, by Item: until they are there, or the Item parks for a person or leaves its job, it does not go on.
+      const owed = (memo.notWritten ??= {}) as Record<string, { from: string; type: string; to: string }[]>;
+      const wentOn = first(Object.keys(owed), (id) => {
+        const i = o.items.find((each) => each.id === id);
+        const at = i?.job?.at;
+        if (!i || !at || isClosed(i) || at.kind === "parked" || owed[id]!.every((link) => onHost(o, link))) {
+          delete owed[id];
+          return null;
+        }
+        const step = at.kind === "hand-over" || at.kind === "merged" ? at.step : at.kind;
+        return step === "triage" ? null : `${id} went on to ${step} without its accepted link "${owed[id]![0]!.from} ${owed[id]![0]!.type} ${owed[id]![0]!.to}" on the host, and no person was asked`;
+      });
+      if (wentOn) return wentOn;
+      return first(o.requests.filter((r) => r.path === "/api/rewrite" && r.status === 200 && Array.isArray(r.body.answers)), (r) => {
+        const id = r.item ?? String(r.body.ref ?? "").split(":").pop()!;
+        const rewrite = parkedRewrite(prevOf(prev, `metaBranch:work:${id}`)?.job);
+        const answers = r.body.answers as unknown[];
+        const said = o.events.some((e) => e.subject === `metaBranch:work:${id}` && (e.kind === "orchestrator.link_refused" || e.kind === "orchestrator.host_write_failed"));
+        const missing = (rewrite?.questions ?? []).flatMap((question, index) => {
+          const link = (question as { link?: { type: string; item: { id: string } } }).link;
+          const answer = typeof answers[index] === "string" ? (answers[index] as string) : "";
+          if (!link || !(picks(answer, "Accept") || (question.stopsOn !== undefined && picks(answer, question.stopsOn)))) return [];
+          const kept = keptLink(id, { type: link.type, item: link.item.id })!;
+          return onHost(o, kept) ? [] : [kept];
+        });
+        if (missing.length > 0) owed[id] = missing;
+        return missing.length > 0 && !said ? `${id}'s accepted link "${missing[0]!.from} ${missing[0]!.type} ${missing[0]!.to}" is not on the host, and no event says why` : null;
+      });
+    },
+  },
+  {
+    id: "K5",
+    why: "Blockers never make a ring: no open Item waits, through the open Items' blockers, on itself (decision 106, #368).",
+    check(o) {
+      const open = new Map(o.items.filter((i) => !isClosed(i)).map((i) => [i.id, (i.host ?? i.item).blockedBy.map((each) => each.id)]));
+      return first([...open.keys()], (start) => {
+        const seen = new Set<string>();
+        const queue = [...(open.get(start) ?? [])];
+        while (queue.length > 0) {
+          const at = queue.shift()!;
+          if (at === start) return `${start} waits on itself through blockers`;
+          if (seen.has(at) || !open.has(at)) continue;
+          seen.add(at);
+          queue.push(...open.get(at)!);
+        }
+        return null;
+      });
+    },
+  },
+  {
+    id: "K2",
+    why: "No Item is ever its own parent or ancestor: a parent that would make a loop is refused before anything is written (#365).",
+    check(o) {
+      const parents = new Map(o.items.map((i) => [i.id, (i.host ?? i.item).parent?.id]));
+      return first(o.items, (i) => {
+        const seen = new Set<string>([i.id]);
+        for (let at = parents.get(i.id); at !== undefined; at = parents.get(at)) {
+          if (seen.has(at)) return `${i.id} is in a loop of parents (${[...seen].join(" < ")} < ${at})`;
+          seen.add(at);
+        }
+        return null;
+      });
+    },
+  },
 ];
+
+/** The link a request names (`add` or `remove` of `/api/item/link`), as kept: on which Item, of which type, to which. Blocks is the other's Blocked by. */
+function keptLink(id: string, value: unknown): { from: string; type: string; to: string } | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { type, item } = value as Record<string, unknown>;
+  const to = typeof item === "string" ? item.split(":").pop()!.replace(/^#/, "") : "";
+  if (typeof type !== "string" || !to) return null;
+  return type === "blocks" ? { from: to, type: "blockedBy", to: id } : { from: id, type, to };
+}
+
+/** Whether the host has the link (Related and Conflicts with read the same from either Item). */
+function onHost(o: Observation, link: { from: string; type: string; to: string }): boolean {
+  const words = (id: string): string[] => {
+    const i = o.items.find((each) => each.id === id);
+    return i ? linkWords(i.host ?? i.item) : [];
+  };
+  if (words(link.from).includes(`${link.type} ${link.to}`)) return true;
+  return (link.type === "related" || link.type === "conflictsWith") && words(link.to).includes(`${link.type} ${link.from}`);
+}
+
+/** An Item's links to other Items as words (`blockedBy A-3`, `related A-4`): its blockers and the links its host keeps. */
+function linkWords(work: { blockedBy: { id: string }[]; links?: { type: string; item: { id: string } }[] }): string[] {
+  return [...work.blockedBy.map((each) => `blockedBy ${each.id}`), ...(work.links ?? []).map((link) => `${link.type} ${link.item.id}`)];
+}
+
+/**
+ * The links people made or accepted so far in the run (`<item> <type> <other>`), kept in the memo: a link added on an Item's page (Blocks
+ * as the other's Blocked by), a hold of the State menu, and a link question of a triage's rewrite answered with Accept or with the answer
+ * that closes it as a duplicate, by the questions the job was parked on before the step.
+ */
+function linksAccepted(o: Observation, prev: Observation | undefined, memo: Record<string, unknown>): Record<string, true> {
+  const accepted = (memo.linksAccepted ??= {}) as Record<string, true>;
+  const name = (value: unknown): string => (typeof value === "string" ? value.split(":").pop()!.replace(/^#/, "") : "");
+  for (const r of [...o.requests, ...(o.requestsElsewhere ?? [])]) {
+    if (r.status !== 200 && r.status !== 202) continue;
+    const id = r.item ?? name(r.body.ref);
+    const blockers = Array.isArray(r.body.blockedBy) ? r.body.blockedBy : [];
+    if (r.path === "/api/item/pick" || r.path === "/api/item/edit") for (const each of blockers) accepted[`${id} blockedBy ${name(each)}`] = true;
+    if (r.path === "/api/item/link" && typeof r.body.add === "object" && r.body.add !== null) {
+      const add = r.body.add as Record<string, unknown>;
+      if (add.type === "blocks") accepted[`${name(add.item)} blockedBy ${id}`] = true;
+      else accepted[`${id} ${String(add.type)} ${name(add.item)}`] = true;
+    }
+    if (r.path === "/api/rewrite" && Array.isArray(r.body.answers)) {
+      const rewrite = parkedRewrite(prevOf(prev, `metaBranch:work:${id}`)?.job);
+      const answers = r.body.answers as unknown[];
+      rewrite?.questions.forEach((question, index) => {
+        const answer = typeof answers[index] === "string" ? (answers[index] as string) : "";
+        const link = (question as { link?: { type: string; item: { id: string } } }).link;
+        const stops = question.stopsOn !== undefined && picks(answer, question.stopsOn);
+        if (link && (picks(answer, "Accept") || stops)) {
+          if (link.type === "blocks") accepted[`${link.item.id} blockedBy ${id}`] = true;
+          else accepted[`${id} ${link.type} ${link.item.id}`] = true;
+        }
+      });
+    }
+  }
+  return accepted;
+}
 
 /** Where a person's request moves an Item (the move, a pick's steps, the lane edit): triage, todo or backlog; none for the other requests. */
 function movedTo(r: { path: string; body: Record<string, unknown> }): "triage" | "todo" | "backlog" | undefined {

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LogRecord, Ref, WorkItem } from "../model/types.ts";
-import { conflictQuestion, GO_ON_WITH_BOTH } from "./answerReuse.ts";
 import { holdsBack, mayConflictWith, namedInLog, pathsOverlap, sameFilesAs, sameFilesWords, triageTime, waitsOn } from "./sameFiles.ts";
 
 const ref = (id: string): Ref => ({ host: "fake", kind: "work", id });
@@ -26,16 +25,12 @@ test("an Item waits for each busy Item whose paths overlap, never for itself; th
   assert.equal(sameFilesWords([ref("A-5"), ref("6"), ref("7")]), "waits for A-5, #6 and #7, which change the same files");
 });
 
-test("an Item may conflict with a busy Item a conflictsWith link names, either way, until a person says to go on with both", () => {
-  const busy = [
-    { item: ref("5"), paths: [] },
-    { item: ref("6"), paths: [], links: [{ type: "conflictsWith" as const, item: "#8" }] },
-    { item: ref("7"), paths: [], links: [{ type: "related" as const, item: "8" }] },
-  ];
-  const candidate = { item: ref("8"), paths: [], links: [{ type: "conflictsWith" as const, item: "fake:work:5" }, { type: "related" as const, item: "#7" }] };
-  assert.deepEqual(mayConflictWith(candidate, busy, []), [ref("5"), ref("6")]);
-  const answers = [{ subject: ref("6"), question: conflictQuestion("6", "8", "Six"), answer: GO_ON_WITH_BOTH, by: "Ada", at: "2026-11-01T00:00:00Z" }];
-  assert.deepEqual(mayConflictWith(candidate, busy, answers), [ref("5")]);
+test("an Item may conflict with a busy Item its conflictsWith links name, from either side (#368)", () => {
+  const busy = [{ item: ref("5"), paths: [] }, { item: ref("6"), paths: [] }, { item: ref("7"), paths: [] }];
+  const candidate = { item: ref("8"), paths: [] };
+  assert.deepEqual(mayConflictWith(candidate, busy, [ref("6"), ref("5"), ref("9")]), [ref("5"), ref("6")]);
+  assert.deepEqual(mayConflictWith(candidate, busy, []), []);
+  assert.deepEqual(mayConflictWith({ item: ref("5"), paths: [] }, busy, [ref("5")]), [], "never itself");
   assert.equal(sameFilesWords([], [ref("5")]), "waits for #5, which may conflict with it");
   assert.equal(sameFilesWords([ref("A-5")], [ref("6"), ref("7")]), "waits for A-5, which changes the same files, and #6 and #7, which may conflict with it");
 });
@@ -49,7 +44,7 @@ test("an Item held elsewhere is named by its newest triage line in the log; begu
   assert.equal(namedInLog(ref("1"), [failed]), null, "no finished triage");
   assert.equal(triageTime([old, triage, failed]), triage.at);
   assert.deepEqual(namedInLog(ref("1"), [old, triage, failed]), {
-    item: ref("1"), paths: ["src/a.ts"], links: [{ type: "conflictsWith", item: "github:work:7" }, { type: "blockedBy", item: "#3" }], triagedAt: triage.at,
+    item: ref("1"), paths: ["src/a.ts"], triagedAt: triage.at,
   });
   const begun = namedInLog(ref("1"), [triage, line("2026-11-29T11:00:00.000Z", "session", { role: "implement", outcome: "succeeded" })])!;
   assert.equal(begun.triagedAt, undefined);

@@ -205,7 +205,8 @@ export interface ItemFields {
   body: string;
   verification: string;
   labels: string;
-  blockedBy: string;
+  /** The parent Item's id (#365); empty for none. */
+  parent: string;
   /** blocker, critical, major or minor; empty for none. */
   priority: string;
 }
@@ -226,7 +227,11 @@ export const postItemDraft = (id: string, action: "approve" | "deny", text: { ti
 /** Creates an item, in Backlog, or in To do with `todo` (decision 120). Resolves with its ref key. */
 export const postItem = (fields: ItemFields, todo = false) => postJson("/api/items", { ...fields, ...(todo ? { todo: true } : {}) });
 /** Changes an item's fields. */
-export const postEdit = (ref: string, fields: ItemFields) => postJson("/api/item/edit", { ref, ...fields });
+export const postEdit = (ref: string, fields: Partial<ItemFields> & { state?: string; duplicateOf?: string }) => postJson("/api/item/edit", { ref, ...fields });
+/** A link type as the server takes it (#368). */
+export type LinkKind = "blockedBy" | "blocks" | "related" | "duplicateOf" | "conflictsWith";
+/** Adds, removes or changes (both: the remove first) a link of an Item to another, named by its id (#368). */
+export const postLink = (ref: string, change: { add?: { type: LinkKind; item: string }; remove?: { type: LinkKind; item: string } }) => postJson("/api/item/link", { ref, ...change });
 
 /**
  * One call of the State menu (#154), after its Undo wait: `path` with `body` as JSON, as the board's person. `keepalive` lets it

@@ -7,6 +7,7 @@ import type { ForecastPoint, UsageAttribution, UsagePlot } from "./usage.ts";
 import type { UsageForecast } from "./forecast.ts";
 import type { Progress } from "./estimates.ts";
 import type { Lane } from "./lanes.ts";
+import type { LinkKept, LinkSide } from "./links.ts";
 import type { AgentsState, MergeQueueState, QueueHealth, ShareState } from "./snapshot.ts";
 import type { Tone } from "./turns.ts";
 
@@ -474,6 +475,9 @@ export interface RunView {
   url?: string;
 }
 
+/** Another Item as a link or a child shows it: where it stands. */
+export type OtherItem = ItemLink & { state: WorkState; lane: Lane | null };
+
 export interface ItemPage {
   now: string;
   item: ItemLink & {
@@ -539,8 +543,21 @@ export interface ItemPage {
    * `POST /api/proposed-rewrite`, naming `at`. The Item's work goes on meanwhile. Text from an agent: data.
    */
   proposedRewrite?: { askedBy: string; original: string; text: string; at: string };
-  /** The triage's typed links to other Items: the other Item when it is known here, else the id as written. Text from an agent: data. */
-  links?: { type: LinkType; item: ItemLink | { label: string }; reason?: string }[];
+  /**
+   * The Item's links to other Items, from both sides (#368): how each reads from here, the other Item where it stands, where the link is
+   * kept (on the host, or only in Scope Soup's record on this machine), and who made it, with triage's reason when it was a proposal a
+   * person accepted. Text from an agent: data.
+   */
+  links: { side: LinkSide; item: OtherItem; kept: LinkKept; by?: string; reason?: string; at?: string }[];
+  /**
+   * The links the triage proposed on this Item that wait for a person (#368): the rewrite's question at `index`, answered Accept or
+   * Reject (`close`: the answer that also closes this Item as a duplicate). Only on the Item triage ran on. Text from an agent: data.
+   */
+  proposals: { index: number; type: LinkType; item: OtherItem; reason?: string; close?: string }[];
+  /** The Items under this one (#365), each where it stands. */
+  children: OtherItem[];
+  /** Set by the server: links can be added, changed and removed here, and the parent set; `keeps` the link types the host keeps. */
+  canLink?: { keeps: LinkType[] };
   /** What a person has answered on this item, oldest first. */
   answers: { question?: string; answer: string; by: string; at: string }[];
   blockedBy: (ItemLink & { open: boolean })[];

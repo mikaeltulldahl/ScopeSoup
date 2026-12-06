@@ -71,8 +71,8 @@ export interface FakeJira {
   limit(times: number, headers: Record<string, string>): void;
   /** Paths (method and status) requested since the last call of this. */
   take(): string[];
-  /** The next `times` requests whose path matches `path` are answered with `status`. */
-  fail(path: RegExp, status: number, times: number): void;
+  /** The next `times` requests whose path matches `path` (and of `method`, when given) are answered with `status`. */
+  fail(path: RegExp, status: number, times: number, method?: string): void;
 }
 
 const KEY_NUMBER = (key: string): number => Number(/-(\d+)$/.exec(key)?.[1] ?? 0);
@@ -141,7 +141,7 @@ export function fakeJira(setup: FakeJiraSetup): FakeJira {
   };
   const calls: FakeJiraCall[] = [];
   const limits: { times: number; headers: Record<string, string> }[] = [];
-  const failures: { path: RegExp; status: number; times: number }[] = [];
+  const failures: { path: RegExp; status: number; times: number; method?: string }[] = [];
   let taken = 0;
 
   const answer = (status: number, body: unknown, headers: Record<string, string> = {}): FetchResponse => {
@@ -247,8 +247,8 @@ export function fakeJira(setup: FakeJiraSetup): FakeJira {
     limit(times, headers) {
       limits.push({ times, headers });
     },
-    fail(path, status, times) {
-      failures.push({ path, status, times });
+    fail(path, status, times, method) {
+      failures.push({ path, status, times, ...(method ? { method } : {}) });
     },
     take() {
       const fresh = calls.slice(taken).map((call) => `${call.status} ${call.method} ${call.path}`);
@@ -265,8 +265,8 @@ export function fakeJira(setup: FakeJiraSetup): FakeJira {
       const limited = limits[0];
       if (!url.startsWith(`${site}/`)) response = refuse(404, "Another site.");
       else if (!accounts.has(headers.Authorization ?? "")) response = answer(401, "Unauthorized");
-      else if (failures.some((each) => each.times > 0 && each.path.test(path))) {
-        const failure = failures.find((each) => each.times > 0 && each.path.test(path))!;
+      else if (failures.some((each) => each.times > 0 && each.path.test(path) && (!each.method || each.method === method))) {
+        const failure = failures.find((each) => each.times > 0 && each.path.test(path) && (!each.method || each.method === method))!;
         failure.times -= 1;
         response = refuse(failure.status, "The fake was told to fail this request.");
       } else if (limited) {

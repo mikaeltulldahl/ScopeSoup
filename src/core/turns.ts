@@ -189,7 +189,7 @@ function sessionTurn(session: Session, ctx: TurnContext): Draft {
 }
 
 function umbrellaTurn(item: WorkItem): Draft {
-  return { actor: "nobody", tone: "waiting", reason: `has ${item.openChildren} open sub-item${item.openChildren === 1 ? "" : "s"}; the work happens there` };
+  return { actor: "nobody", tone: "waiting", reason: `${item.openChildren} open ${item.openChildren === 1 ? "child" : "children"}` };
 }
 
 function allPartsDoneTurn(item: WorkItem): Draft {

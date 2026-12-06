@@ -1,7 +1,7 @@
 // Pure mapping from Jira's REST shapes to the model. The text readers are adf.ts (Cloud) and wiki.ts (Data Center).
 
 import { isPriority } from "../../model/priority.ts";
-import type { Actor, Priority, Ref, WorkItem, WorkState } from "../../model/types.ts";
+import type { Actor, KeptLink, Priority, Ref, WorkItem, WorkState } from "../../model/types.ts";
 import { splitBody } from "../github/map.ts";
 import { adfToMarkdown } from "./adf.ts";
 import type { Deployment } from "./client.ts";
@@ -36,6 +36,9 @@ export interface JiraScope {
   priorities: Readonly<Record<string, Priority>>;
   abandonedResolutions: readonly string[];
   blocksLink: string;
+  /** The link types of Related and Duplicate of (#368); absent, those links are not read. */
+  relatesLink?: string;
+  duplicateLink?: string;
   /** The status (category To Do) that is Backlog (decision 121): `transitions.backlog` in the config. Default "Backlog". */
   backlogStatus?: string;
 }
@@ -100,6 +103,22 @@ export function blockersOf(scope: JiraScope, issue: JiraIssue): Ref[] {
   return found;
 }
 
+/**
+ * The Related and Duplicate of links of an issue (#368): a "relates to" link either way round, and a Duplicate link where this issue is
+ * the one that duplicates (the outward side, as `link` in write.ts makes it).
+ */
+export function keptLinksOf(scope: JiraScope, issue: JiraIssue): KeptLink[] {
+  const found: KeptLink[] = [];
+  const same = (a: string, b: string | undefined): boolean => !!b && a.toLowerCase() === b.toLowerCase();
+  for (const link of issue.fields.issuelinks ?? []) {
+    const other = link.inwardIssue?.key ?? link.outwardIssue?.key;
+    if (!other || other === issue.key) continue;
+    const type = same(link.type.name, scope.relatesLink) ? "related" : same(link.type.name, scope.duplicateLink) && link.outwardIssue ? "duplicateOf" : undefined;
+    if (type && !found.some((each) => each.type === type && each.item.id === other)) found.push({ type, item: workRef(scope, other) });
+  }
+  return found;
+}
+
 /** An issue as a work item, and what its description's conversion simplified. */
 export function issueToWork(scope: JiraScope, issue: JiraIssue): { item: WorkItem; simplified: string[] } {
   const fields = issue.fields;
@@ -121,6 +140,8 @@ export function issueToWork(scope: JiraScope, issue: JiraIssue): { item: WorkIte
   if (priority) item.priority = priority;
   if (fields.issuetype?.name) item.issueType = fields.issuetype.name;
   if (fields.parent?.key) item.parent = workRef(scope, fields.parent.key);
+  const links = keptLinksOf(scope, issue);
+  if (links.length > 0) item.links = links;
   // An assignee is a person's hold. Agents' holds are an issue property, read by the conventions layer (a later slice).
   if (fields.assignee) item.holder = { actor: actorOf(fields.assignee) };
   const text = textOf(scope, fields.description);

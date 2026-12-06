@@ -4,7 +4,7 @@
 import { branchAsked } from "../../model/branchQuestion.ts";
 import { asLabelChange, changeText, isEmptyChange } from "../../model/labels.ts";
 import type { Actor, Assumption, AssumptionSettled, DecisionOption, HostRewrite, LabelChange, HostRecord, LogRecord, OpenQuestion, OriginalFate, PartGoes, RecordedAnswer, ProposedPart, Ref, WorkItem } from "../../model/types.ts";
-import { asOptions, asRestructuringRecord, optionText } from "../../model/types.ts";
+import { asOptions, asRestructuringRecord, KEPT_LINK_TYPES, linksInLog, optionText } from "../../model/types.ts";
 import type { WorkPort } from "../../ports/host.ts";
 import { COMMENT_LIMIT, WorkGone } from "../../ports/host.ts";
 import type { Client } from "./client.ts";
@@ -427,6 +427,21 @@ function readLogMarker(data: Record<string, unknown>): { lines: LogRecord[]; dro
   return { lines, dropped, asked, deleted };
 }
 
+/**
+ * Every log comment of the token's own login, oldest first (`readThread` reads only the first). Two writers that each posted the first
+ * line at once make two (#377); the log write folds them into the first.
+ */
+export function logComments(comments: readonly RestComment[], self: string | null): ({ id: number; lines: LogRecord[]; dropped: number; whole: boolean } & LogKeep)[] {
+  if (self === null) return [];
+  return comments.flatMap((comment) => {
+    const marker = readMarker(comment.body);
+    if (marker?.kind !== "log" || comment.user?.login?.toLowerCase() !== self) return [];
+    const log = readLogMarker(marker.data);
+    // `whole`: every line of it was read, so writing it elsewhere loses none.
+    return [{ id: comment.id, ...log, whole: Array.isArray(marker.data.lines) && marker.data.lines.length === log.lines.length }];
+  });
+}
+
 /** A line's fields as the log comment keeps them: a session's summary cut to 500 characters, a review's (or a check's) findings to 2,000 in all. */
 export function clipLogFields(kind: string, fields: Record<string, unknown>): Record<string, unknown> {
   const out = { ...fields };
@@ -473,8 +488,29 @@ function lineInWords(line: LogLine): string {
     said = `edited ${changed || "the item"}${words(f.via) ? ` via ${words(f.via)}` : ""}.`;
   } else if (line.kind === "duplicate") {
     said = `closed as a duplicate of #${words(f.of)}.`;
+  } else if (line.kind === "links") {
+    const named = KEPT_LINK_TYPES.flatMap((type) => (Array.isArray(f[type]) ? [`${LINKS_LINE_WORDS[type]} ${(f[type] as unknown[]).map((id) => `#${words(id)}`).join(", ") || "none"}`] : []));
+    said = `links: ${named.join("; ") || "none"}.`;
   } else said = `${words(line.kind)}.`;
   return `- ${line.at.slice(0, 16).replace("T", " ")} UTC: ${said}`;
+}
+
+const LINKS_LINE_WORDS: Record<string, string> = { related: "related to", conflictsWith: "conflicts with", duplicateOf: "duplicate of" };
+
+/** A `links` line's links in words, for a comment on a host whose log is not shown (Jira's property): "Conflicts with DEMO-3." */
+export function linksComment(fields: Record<string, unknown>): string {
+  const named = KEPT_LINK_TYPES.flatMap((type) => (Array.isArray(fields[type]) && fields[type].length > 0 ? [`${LINKS_LINE_WORDS[type]} ${(fields[type] as unknown[]).map(words).join(", ")}`] : []));
+  return `Scope Soup's links of this issue that Jira has no link for: ${named.join("; ") || "none any more"}.`;
+}
+
+/**
+ * `lines` without their `cut` oldest, apart from the newest `links` line: it holds the links the host has no link for (#368), which
+ * nothing else keeps, so it is never dropped.
+ */
+export function dropOldest<T extends { kind: string }>(lines: readonly T[], cut: number): T[] {
+  const pinned = lines.findLastIndex((line) => line.kind === "links");
+  let left = cut;
+  return lines.filter((_line, index) => index === pinned || left-- <= 0);
 }
 
 /**
@@ -501,7 +537,7 @@ export function logBody(lines: readonly LogLine[], dropped: number, keep: LogKee
   while (body.length > COMMENT_LIMIT && kept.length > 1) {
     // About as many lines as the excess needs, at least one; then built again.
     const cut = Math.min(kept.length - 1, Math.max(1, Math.floor(((body.length - COMMENT_LIMIT) / body.length) * kept.length)));
-    kept = kept.slice(cut);
+    kept = dropOldest(kept, cut);
     gone += cut;
     body = build();
   }
@@ -666,6 +702,9 @@ export function applyThread(item: WorkItem, thread: Thread, bodyKnown: (sha: str
   // GitHub does not say which issue a duplicate duplicates; Scope Soup's log comment does.
   const duplicate = item.hostState === "closed:duplicate" ? thread.log?.lines.filter((line) => line.kind === "duplicate" && str(line.fields.of)).pop() : undefined;
   if (duplicate) item.duplicateOf = { host: item.ref.host, kind: "work", id: str(duplicate.fields.of) };
+  // The links the host has no link for, in Scope Soup's log (#368), next to those it keeps.
+  const logged = linksInLog(item.ref, thread.log?.lines ?? []);
+  if (logged.length > 0) item.links = [...(item.links ?? []).filter((link) => !logged.some((each) => each.type === link.type)), ...logged];
   return item;
 }
 

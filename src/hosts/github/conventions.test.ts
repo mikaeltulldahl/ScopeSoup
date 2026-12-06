@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createGitHubHost } from "./adapter.ts";
-import { answerBody, answersBody, applyThread, claimBody, hostRecordOf, liveClaims, readMarker, readReplies, readReply, readThread, rewriteBody, withMarker, writeMarker } from "./conventions.ts";
+import { answerBody, answersBody, applyThread, dropOldest, logBody, claimBody, hostRecordOf, liveClaims, readMarker, readReplies, readReply, readThread, rewriteBody, withMarker, writeMarker } from "./conventions.ts";
 import { FAKE_API, fakeGitHub } from "./fakeFetch.ts";
 import { R, REPO, issue } from "./fixtures.ts";
 import type { RestComment } from "./rest.ts";
@@ -245,4 +245,14 @@ test("the rounds so far are the highest rewrite round, so a deleted earlier rewr
   const thread = readThread(SUBJECT, [comment(rewriteBody(2, "Show the tides in metres.", "a".repeat(64)), { id: 802 })], SELF);
   assert.equal(thread.rewrites.length, 1);
   assert.equal(hostRecordOf(thread, () => true).rewriteRounds, 2);
+});
+
+test("the log comment over the limit drops its oldest lines, never the newest links line (#368)", () => {
+  const line = (n: number, kind = "session") => ({ at: `2026-11-22T09:${String(n % 60).padStart(2, "0")}:00Z`, kind, fields: kind === "links" ? { related: [String(n)] } : { summary: "x".repeat(4000) } });
+  assert.deepEqual(dropOldest([line(1), line(2, "links"), line(3), line(4, "links"), line(5)], 3).map((each) => `${each.kind} ${each.at.slice(14, 16)}`), ["links 04", "session 05"]);
+  const lines = [line(0, "links"), line(1, "links"), ...Array.from({ length: 40 }, (_, n) => line(n + 2))];
+  const body = logBody(lines, 0);
+  const kept = readMarker(body)?.data as unknown as { lines: { kind: string; fields: Record<string, unknown> }[]; dropped: number };
+  assert.ok(kept.dropped > 0);
+  assert.deepEqual(kept.lines.filter((each) => each.kind === "links").map((each) => each.fields.related), [["1"]]);
 });

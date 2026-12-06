@@ -208,6 +208,8 @@ export function fairRound(world: SimWorld, round: number): Action[] {
     // An answer given already waits in the log while the work is pushed (#271): the person does not answer it again.
     else if ((parkedOf(job) && !(job?.unpushed && (item.openQuestions ?? []).length === 0)) || (item.openQuestions ?? []).length > 0) out.push({ kind: "answer", item: id, v: round });
     if (world.queue.waiting.has(`metaBranch:work:${id}`)) out.push({ kind: "queue", item: id, merge: true });
+    // An umbrella a person made (#365) whose children are all done waits for a person to close it: they do.
+    if (!job && item.state === "todo" && item.openChildren === 0 && (item.children ?? 0) > 0) out.push({ kind: "close", item: id, state: "done" });
   }
   out.push({ kind: "sync" }, { kind: "tick" }, { kind: "clock", ms: round % 3 === 2 ? 31 * 60_000 : 1000 }, { kind: "tick" });
   return out;

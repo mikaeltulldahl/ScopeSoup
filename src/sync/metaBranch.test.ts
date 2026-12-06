@@ -154,7 +154,7 @@ test("the board's snapshot shows the meta branch's items with the right state, h
   assert.deepEqual(where("A-4"), ["todo", "anyone", "Answer the question: the item needs a decision"]);
   assert.deepEqual(where("A-5"), ["done", "nobody", "done"]);
   assert.deepEqual(where("A-6"), ["in-review", "agent", "it has a new revision since the last review; waiting for a reviewer session"]);
-  assert.deepEqual(where("A-7"), ["todo", "nobody", "has 1 open sub-item; the work happens there"]);
+  assert.deepEqual(where("A-7"), ["todo", "nobody", "1 open child"]);
   assert.equal(card(cards, "A-3").change?.label, "A-3");
   assert.equal(card(cards, "A-4").needsDecision, true);
   // Robin's board has a person's turn and robin's hold; a board with no person has every person's.

@@ -87,8 +87,8 @@ test("an edit shows on the item page and in its log; an edit that changes nothin
   assert.equal(page.item.title, "Paint the front fence");
   assert.equal(page.item.state, "doing");
   assert.deepEqual(page.blockedBy.map((other) => other.key), ["metaBranch:work:A-2"]);
-  assert.deepEqual(page.history.map((line) => line.kind), ["created", "edited"]);
-  assert.equal(page.history[1]?.text, "Changed title, state, blocked by.");
+  // The blockers are written as link changes first, in the turn for links (#377), then the rest.
+  assert.deepEqual(page.history.map((line) => line.text ?? line.kind), ["Created the item.", "Changed blocked by.", "Changed title, state."]);
 
   const before = repo.git(["rev-parse", "refs/scopesoup/meta"]);
   const same = await post("/api/item/edit", { ref: "metaBranch:work:A-1", title: "Paint the front fence", state: "doing" });

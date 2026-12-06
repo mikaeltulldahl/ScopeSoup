@@ -62,18 +62,18 @@ async function deletedStore(): Promise<{ store: Store; jobs: Jobs; events: strin
 }
 
 describe("the log comment", () => {
-  test("the first line posts the log comment, the next ones edit it: two calls each, a list in words, made inert", async () => {
+  test("the first line posts the log comment, the next ones edit it: three calls each (with the read-back, #377), a list in words, made inert", async () => {
     const store = openStore(":memory:");
     const actions = actionsOn(store);
     fake.clear();
     await actions.appendLog(ref("1"), "session", { role: "triage", outcome: "succeeded", summary: "Fixes #2, asks @kim.", durationMs: 120_000, next: "implement" });
-    assert.deepEqual(fake.calls, [`GET ${R}/1/comments?per_page=100`, `POST ${R}/1/comments`]);
+    assert.deepEqual(fake.calls, [`GET ${R}/1/comments?per_page=100`, `POST ${R}/1/comments`, `GET ${R}/1/comments?per_page=100`]);
     fake.clear();
     await actions.appendLog(ref("1"), "revision", { sha: "a".repeat(40), branch: "scopesoup/1" });
     await actions.appendLog(ref("1"), "review", { sha: "a".repeat(40), verdict: "pass", findings: [] });
     await actions.appendLog(ref("1"), "check", { sha: "a".repeat(40), verdict: "pass", command: "pnpm check" });
     const id = logOf("1")[0]!.id;
-    assert.deepEqual(fake.calls, [0, 1, 2].flatMap(() => [`GET ${R}/1/comments?per_page=100`, `PATCH ${R}/comments/${id}`]));
+    assert.deepEqual(fake.calls, [0, 1, 2].flatMap(() => [`GET ${R}/1/comments?per_page=100`, `PATCH ${R}/comments/${id}`, `GET ${R}/1/comments?per_page=100`]));
     assert.equal(logOf("1").length, 1);
     // Questions, answers, claims and merges have comments of their own.
     fake.clear();

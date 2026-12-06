@@ -8,7 +8,9 @@
 import type { Change, LabelChange, RecordedAnswer, Ref, RepoLabel, Session, WorkItem } from "../model/types.ts";
 import { changeText, isEmptyChange, keepProposal } from "../model/labels.ts";
 import { optionText, refKey, restructuringWords } from "../model/types.ts";
-import { closeAnswer, conflictQuestion, duplicatePair, duplicateQuestion, GO_ON_WITH_BOTH, KEEP_BOTH, heldUntil, holdAnswer, pairAnswer, reusableAnswer } from "../core/answerReuse.ts";
+import { closeAnswer, duplicatePair, reusableAnswer } from "../core/answerReuse.ts";
+import { hasLink } from "../core/links.ts";
+import { readLinks } from "../store/links.ts";
 import { answersText, knownAnswers } from "../store/answers.ts";
 import { CHECKED_OUT, COMMIT_REFUSED, MERGE_CONFLICTS, pushStuck } from "../core/turns.ts";
 import { CheckedOutElsewhere, CommitRefused, MergeConflict } from "./worktree.ts";
@@ -17,8 +19,8 @@ import type { OwedPush } from "./owedPushes.ts";
 import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
-import type { Ask, AskedText, Decision, ItemLinkAnswer, Job, JobParked, Keeps, Rewrite, SettledRewrite, JobStep, ParkedAs, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
-import { ASK_PERSON, answerIn, answeredInLog, askedInLog, jobQuestions, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, adoptWritten, rewritePosted, notePosted, sessionIdOf, WRAPPED_UP, keepsOf, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
+import type { Ask, AskedText, Decision, ItemLinkAnswer, LinkType, Job, JobParked, Keeps, Rewrite, SettledRewrite, JobStep, ParkedAs, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
+import { ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobQuestions, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, adoptWritten, rewritePosted, notePosted, sessionIdOf, WRAPPED_UP, keepsOf, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
@@ -1716,18 +1718,17 @@ const finishedItem = (ctx: Context, work: WorkItem): boolean =>
   !isOpenItem(work) || (work.merged !== undefined && work.merged.reopened === undefined) || ctx.jobs[refKey(work.ref)]?.at.kind === "merged";
 
 /**
- * True when `from` already waits on `target`, directly or through other open Items: its `blockedBy` (Scope Soup's own blockers too), and
- * the holds people answered that are not written yet (`heldUntil`). A hold of `target` until `from` would then close a cycle.
+ * True when `from` already waits on `target`, directly or through other open Items' `blockedBy` (Scope Soup's own blockers too). A
+ * blocker of `target` on `from` would then close a cycle.
  */
-function waitsOn(ctx: Context, from: WorkItem, target: Ref, answers: readonly RecordedAnswer[]): boolean {
+function waitsOn(ctx: Context, from: WorkItem, target: Ref): boolean {
   const { store } = ctx.deps;
   const goal = refKey(target);
   const seen = new Set<string>([refKey(from.ref)]);
   const queue: WorkItem[] = [from];
   while (queue.length > 0) {
     const work = queue.shift()!;
-    const next = [...work.blockedBy, ...heldUntil(answers, work.ref).map((id): Ref => ({ ...work.ref, id }))];
-    for (const ref of next) {
+    for (const ref of work.blockedBy) {
       const key = refKey(ref);
       if (key === goal) return true;
       if (seen.has(key)) continue;
@@ -1740,112 +1741,50 @@ function waitsOn(ctx: Context, from: WorkItem, target: Ref, answers: readonly Re
 }
 
 /**
- * A duplicate or a conflict the triage found becomes a question for a person; Scope Soup closes nothing by itself. A duplicate's
- * question carries triage's reason and lets the person close this Item or keep both (decision 8: the other Item is closed only from
- * its own page); where the
- * host can close it (GitHub, Jira, the meta branch with writes on), the answer closes it there. A conflict recommends going on with both (whichever lands second merges);
- * holding makes this Item blocked by the other. No question about an Item that is closed or Done, nor about a pair a person already
- * answered (`pairAnswer`, from the answers on either Item: go on, or a hold, which `triage` makes a blocker), nor offering a hold
- * when the other Item already waits on this one (it would block both for good): then both go on.
+ * Every link the triage names is a proposal for a person (#368): a question on the rewrite with Accept and Reject (and, for Duplicate of,
+ * the answer that also closes this Item as a duplicate). Nothing of it is written before a person accepts it. Left out: a link to an
+ * Item not known here, to the Item itself, to one closed or Done, a link the Items have already, and a blocker that would make a ring
+ * of waits (decision 106: the other Item waits on this one already), which is said in an event.
  */
-function linkQuestions(ctx: Context, job: Job, links: readonly ItemLinkAnswer[], answers: readonly RecordedAnswer[]): Decision[] {
+function linkProposals(ctx: Context, job: Job, links: readonly ItemLinkAnswer[], item: WorkItem | null): Decision[] {
   const self = job.item.id;
+  const works = ctx.deps.store.list<WorkItem>("work");
+  const stored = readLinks(ctx.deps.store);
   const closes = ctx.deps.actions.closeDuplicate !== undefined;
   const questions: Decision[] = [];
   const seen = new Set<string>();
   for (const link of links) {
-    if (link.type !== "duplicateOf" && link.type !== "conflictsWith") continue;
     const other = linkedItem(ctx, job.item, link.item);
-    if (!other || finishedItem(ctx, other) || seen.has(`${link.type} ${other.ref.id}`)) continue;
+    if (!other || other.ref.id === self || finishedItem(ctx, other) || seen.has(`${link.type} ${other.ref.id}`)) continue;
     seen.add(`${link.type} ${other.ref.id}`);
-    if (link.type === "duplicateOf") {
-      // Triage's direction is recommended, but it gets it wrong at times: its reason is in the question, and either one may close.
-      const that = other.ref.id;
-      const stop = closeAnswer(self, that);
-      // A person's answer about the pair stands (in either direction, on either Item: "Keep both", or a close that took effect).
-      const settled = duplicatePairSettled(ctx.deps.store, job.item, other.ref, answers);
-      if (settled) {
-        ctx.commit("orchestrator.question_dropped", `Triage found ${self} a duplicate of ${that}, but a person answered which of the two closes at ${settled.at} ("${clipText(settled.answer.trim(), 300)}"): not asked again.`, refKey(job.item), { duplicateOf: refKey(other.ref) });
-        continue;
-      }
-      questions.push({
-        question: duplicateQuestion(self, that, other.title, link.reason),
-        options: [
-          { label: stop, description: closes ? `Scope Soup closes ${self} on the host as a duplicate of ${that}; ${that} goes on.` : `${self} parked as not ready; close it on the host yourself.` },
-          { label: KEEP_BOTH, description: `Work on ${self} as it is.` },
-        ],
-        recommendation: stop,
-        stopsOn: stop,
-        duplicateOf: other.ref,
-      });
+    if (item && hasLink(item, link.type, other.ref, works, stored)) continue;
+    const [waiting, on] = link.type === "blockedBy" ? [item, other.ref] : link.type === "blocks" ? [other, job.item] : [null, null];
+    if (waiting && on && waitsOn(ctx, ctx.deps.store.get<WorkItem>(on) ?? other, waiting.ref)) {
+      ctx.commit("orchestrator.blocker_dropped", `The triage found ${waiting.ref.id} blocked by ${on.id}, but ${on.id} already waits on ${waiting.ref.id} (directly or through other Items): the two would wait on each other for good, so the link is not proposed.`, refKey(job.item), { blocker: refKey(on) });
       continue;
     }
-    if (pairAnswer(answers, job.item, other.ref) || waitsOn(ctx, other, job.item, answers)) continue;
-    const hold = holdAnswer(self, other.ref.id);
+    const that = other.ref.id;
+    const stop = link.type === "duplicateOf" ? closeAnswer(self, that) : undefined;
     questions.push({
-      question: conflictQuestion(self, other.ref.id, other.title),
+      question: linkQuestion(self, link.type, that, other.title),
       options: [
-        { label: GO_ON_WITH_BOTH, description: `Work on ${self} as it is. Touching the same files is normal: whichever lands second merges.` },
-        { label: hold, description: `${self} waits in Blocked until ${other.ref.id} is done; then its triage runs again.` },
+        { label: ACCEPT_LINK, description: `The link is kept${link.type === "blockedBy" ? `, and ${self} waits in Blocked until ${that} is done` : link.type === "blocks" ? `, and ${that} waits in Blocked until ${self} is done` : ""}.` },
+        ...(stop ? [{ label: stop, description: closes ? `The link is kept, and Scope Soup closes ${self} on the host as a duplicate of ${that} (abandoned).` : `The link is kept, and ${self} is parked; close it on the host yourself.` }] : []),
+        { label: REJECT_LINK, description: "No link; the work goes on as it is." },
       ],
-      recommendation: GO_ON_WITH_BOTH,
+      recommendation: ACCEPT_LINK,
       ...(link.reason ? { context: link.reason } : {}),
-      stopsOn: hold,
-      holdFor: other.ref,
+      ...(stop ? { stopsOn: stop, duplicateOf: other.ref } : {}),
+      link: { type: link.type, item: other.ref, ...(link.reason ? { reason: link.reason } : {}) },
     });
   }
   return questions;
 }
 
-/**
- * Scope Soup's own blockers of an Item: those its log's newest `blocked` line names (meta branch), with the lines this machine owes the
- * log folded in, beyond the header's (a person's).
- */
-function loggedBlockers(ctx: Context, work: WorkItem | null | undefined): Ref[] {
-  const read = work ? withOutbox([work], loadOutbox(ctx.deps.store), ctx.jobs)[0] : undefined;
-  const header = read?.headerBlockedBy;
-  return read && header ? read.blockedBy.filter((each) => !header.some((other) => other.id === each.id)) : [];
-}
-
-/**
- * Scope Soup's own blockers of `item`, all of them, as a `blocked` line to its log (#298), through the outbox (`writeLine`): owed until
- * it is read back, and written again by the tick while it cannot be; it replaces a `blocked` line owed and not written. Its `after` is
- * counted when the blockers are decided and kept, so a late write loses to a newer line another machine decided meanwhile.
- */
-async function writeOwnBlockers(ctx: Context, item: Ref, blockers: readonly Ref[], why: string): Promise<void> {
-  const after = countedBlocked(ctx.deps.store, ctx.deps.store.get<WorkItem>(item));
-  await writeLine(ctx, item, "blocked", { on: blockers.filter((each) => each.host === item.host).map((each) => each.id), after }, why);
-}
-
-/**
- * A write to the host that must take effect: null when it did, else why not, with `orchestrator.host_write_failed`.
- * Without a way to write (writes off) it fails too. Nothing is kept in the store instead and nothing is queued.
- */
-async function writeBlockers(ctx: Context, subject: Ref, blockers: Ref[], what: string): Promise<string | null> {
-  const add = ctx.deps.actions.addBlockers;
-  let problem: string | null = null;
-  if (!add) problem = `writes to ${subject.host} are off.`;
-  else {
-    try {
-      await add(subject, blockers);
-    } catch (error) {
-      problem = errorText(error);
-    }
-  }
-  if (problem) ctx.commit("orchestrator.host_write_failed", `Could not ${what}: ${problem}`, refKey(subject));
-  return problem;
-}
-
-/** On GitHub a triage's `blocks` link is written as `blocked_by` on the other open Item. A failure does not stop this one. */
-async function writeBlocksLinks(ctx: Context, subject: Ref, links: readonly ItemLinkAnswer[]): Promise<void> {
-  const done = new Set<string>();
-  for (const link of links) {
-    if (link.type !== "blocks") continue;
-    const other = linkedItem(ctx, subject, link.item);
-    if (!other || !isOpenItem(other) || done.has(other.ref.id)) continue;
-    done.add(other.ref.id);
-    await writeBlockers(ctx, other.ref, [subject], `write ${other.ref.id} blocked by ${subject.id}`);
-  }
+/** The words of a link proposal: "Triage proposes a link: A-3 is blocked by A-1 "its title"." */
+function linkQuestion(self: string, type: LinkType, that: string, title: string): string {
+  const words: Record<LinkType, string> = { blockedBy: "is blocked by", blocks: "blocks", related: "is related to", duplicateOf: "is a duplicate of", conflictsWith: "conflicts with" };
+  return `Triage proposes a link: ${self} ${words[type]} ${that} "${clipText(title.replace(/\s+/g, " ").trim(), 200)}".`;
 }
 
 /**
@@ -1864,95 +1803,15 @@ async function waitBlocked(ctx: Context, job: Job, blockers: readonly Ref[], sai
 }
 
 /**
- * A person answered to hold this Item until a conflicting one is done: it becomes blocked by that Item, as a triage's `blockedBy` link
- * makes it (Scope Soup's own blocker added, and the item's `blockedBy` field where Scope Soup writes items; on GitHub an issue
- * dependency, and a write that fails parks it as escalated). Once that one is done its triage runs again.
- */
-async function holdUntilDone(ctx: Context, job: Job, other: Ref): Promise<boolean> {
-  const { store, actions } = ctx.deps;
-  const key = refKey(job.item);
-  const said = `A person answered to hold ${job.item.id} until ${other.id} is done`;
-  const work = store.get<WorkItem>(other);
-  // Done (or gone) meanwhile: nothing to wait for, so the work goes on.
-  if (!work || finishedItem(ctx, work)) {
-    ctx.commit("orchestrator.hold_skipped", `${said}, but ${other.id} is ${work ? "done" : "not known here"} already: ${job.item.id} goes on.`, key);
-    return false;
-  }
-  if (waitsOn(ctx, work, job.item, knownAnswers(store))) {
-    await park(ctx, job, "escalated", `${said}, but ${other.id} already waits on ${job.item.id} (directly or through other Items), so the two would wait on each other for good. Nothing is held. Answer here to triage it again: it then goes on with both, while ${other.id} keeps waiting on it.`, "escalation");
-    return true;
-  }
-  if (!actions.keepsLog) {
-    const problem = await writeBlockers(ctx, job.item, [other], `write ${job.item.id} blocked by ${other.id}`);
-    if (problem) {
-      await park(ctx, job, "escalated", `${said}, but the dependency could not be written on ${job.item.host}: ${problem} Add it there, or answer here to triage it again; the hold is kept and written then.`, "escalation");
-      return true;
-    }
-  } else {
-    const own = loggedBlockers(ctx, store.get<WorkItem>(job.item));
-    if (!own.some((each) => refKey(each) === refKey(other))) await writeOwnBlockers(ctx, job.item, [...own, other], `${said}.`);
-  }
-  await waitBlocked(ctx, job, [other], `${said}: it waits in Blocked, and its triage runs again once ${other.id} is done.`);
-  return true;
-}
-
-/**
- * The triage's answer with a rewrite. A `blockedBy` link to an open Item is acted on at once: it is recorded as Scope Soup's
- * own blocker (and written to the item's `blockedBy` field where Scope Soup writes items; on GitHub, only written as an issue
- * dependency, and a write that fails parks the Item as escalated), the job closes and the Item waits in Blocked; its first
- * look runs again once the blocker is done. Otherwise the questions (with the duplicate and conflict links
- * made into questions) and the rewrite are parked for a person; with no question and the rewrite the same as the description, triage's
- * other verdicts follow at once.
+ * The triage's answer with a rewrite. Its links are proposals for a person (#368, `linkProposals`): nothing of them is written here.
+ * The questions (triage's own, then the link proposals) and the rewrite are parked for a person; with no question, no proposal and the
+ * rewrite the same as the description, triage's other verdicts follow at once.
  */
 async function triage(ctx: Context, job: Job, answer: TriageAnswer, item: WorkItem | null): Promise<void> {
-  const { store, actions } = ctx.deps;
-  const key = refKey(job.item);
-  const links = answer.links ?? [];
-  const answers = knownAnswers(store);
-  const blockers: WorkItem[] = [];
-  for (const link of links) {
-    if (link.type !== "blockedBy") continue;
-    const other = linkedItem(ctx, job.item, link.item);
-    if (!other || !isOpenItem(other) || blockers.some((each) => each.ref.id === other.ref.id)) continue;
-    // No ring of waits (decision 106): the other Item waits on this one already (directly or through others, as a triage that ran
-    // meanwhile found), so this one goes first and the link is not kept (#268).
-    if (waitsOn(ctx, other, job.item, answers)) {
-      ctx.commit("orchestrator.blocker_dropped", `The triage found ${job.item.id} blocked by ${other.ref.id}, but ${other.ref.id} already waits on ${job.item.id} (directly or through other Items): the two would wait on each other for good, so ${job.item.id} is not held by it.`, key, { blocker: refKey(other.ref) });
-      continue;
-    }
-    blockers.push(other);
-  }
-  // A hold a person answered for a conflict stays a blocker while the other Item is open, whatever this triage's links say (and
-  // unless it would close a cycle). So a later triage keeps it in Scope Soup's record, and a hold not written yet is written now.
-  const held: string[] = [];
-  for (const id of heldUntil(answers, job.item)) {
-    const other = ctx.deps.store.get<WorkItem>({ ...job.item, id });
-    if (!other || finishedItem(ctx, other) || waitsOn(ctx, other, job.item, answers)) continue;
-    held.push(id);
-    if (!blockers.some((each) => each.ref.id === id)) blockers.push(other);
-  }
-  const heldNote = held.length > 0 ? ` (held by a person's answer: ${held.join(", ")})` : "";
-  const names = blockers.map((each) => each.ref.id).join(", ");
-  // Where the Item's log is Scope Soup's (meta branch) its own blockers are a `blocked` line there, which a later triage that finds none
-  // clears; elsewhere (an issue host) they are the host's dependencies, only added.
-  const onLog = !!actions.keepsLog;
-  if (!onLog) await writeBlocksLinks(ctx, job.item, links);
-  const had = onLog && loggedBlockers(ctx, store.get<WorkItem>(job.item)).length > 0;
-  if (onLog && (blockers.length > 0 || had)) {
-    await writeOwnBlockers(ctx, job.item, blockers.map((each) => each.ref), blockers.length > 0 ? `The triage found ${job.item.id} blocked by ${names}${heldNote}.` : `The triage found no blocker of ${job.item.id} any more.`);
-  }
-  if (blockers.length > 0) {
-    const refs = blockers.map((each) => each.ref);
-    if (!onLog) {
-      const problem = await writeBlockers(ctx, job.item, refs, `write ${job.item.id} blocked by ${names}`);
-      if (problem) {
-        return park(ctx, job, "escalated", `The triage found ${job.item.id} blocked by ${names}, but the dependency could not be written on ${job.item.host}: ${problem} Nothing is kept instead. Add it there, or answer here to look again.`, "escalation");
-      }
-    }
-    return waitBlocked(ctx, job, refs, `Triage: ${job.item.id} is blocked by ${names}${heldNote}. It waits in Blocked, and its triage runs again once ${blockers.length > 1 ? "they are" : "it is"} done.`);
-  }
-  const questions = [...ownQuestions(ctx, job, answer, answers), ...linkQuestions(ctx, job, links, answers)]
-    .filter((question) => question.question.trim() && !(item && reusableAnswer(answers, item, question)));
+  const answers = knownAnswers(ctx.deps.store);
+  // A proposal is asked again after a person rejected or removed it: a recorded answer is never taken for it.
+  const own = ownQuestions(ctx, job, answer, answers).filter((question) => question.question.trim() && !(item && reusableAnswer(answers, item, question)));
+  const questions = [...own, ...linkProposals(ctx, job, answer.links ?? [], item)];
   const original = item?.body?.trim() ?? "";
   // A rewrite that changes only whitespace, or only appends the Verification field again, changes nothing.
   const rewrite = changedRewrite(answer.rewrite, original, item?.verification);
@@ -1983,21 +1842,21 @@ function rewriteReason(rewrite: Rewrite): string {
 }
 
 /**
- * Duplicate questions parked on this Item about a pair a person settled since (on the other Item: "Keep both", or a close that took
- * effect, `duplicatePairSettled`), and duplicate or conflict questions about an Item a person closed since (#284), are withdrawn, each
- * with an event: answering them could only contradict that answer or that close, and the recommended one may close the one Item left
- * (decision 119). Their comments on the host are withdrawn and what is left is asked again; with nothing left (no other question, a
- * rewrite that changes nothing, no labels), the Item goes on from triage's other verdicts as if the question were answered "Keep both".
+ * Duplicate proposals parked on this Item about a pair a person settled since (on the other Item: a close that took effect,
+ * `duplicatePairSettled`), and link proposals about an Item a person closed since (#284), are withdrawn, each with an event: answering
+ * them could only contradict that close, and the duplicate's close may close the one Item left (decision 119). Their comments on the
+ * host are withdrawn and what is left is asked again; with nothing left (no other question, a rewrite that changes nothing, no labels),
+ * the Item goes on from triage's other verdicts as if the proposal were rejected.
  * True when the job is no longer parked as it was. The wait holds no claim, so
  * this machine claims the Item first (`holdFor`, #271).
  */
 export async function withdrawSettledDuplicates(ctx: Context, job: Job): Promise<boolean> {
   const rewrite = parkedRewrite(job);
-  if (!rewrite || rewrite.askedBy || !rewrite.questions.some((question) => question.duplicateOf || question.holdFor)) return false;
+  if (!rewrite || rewrite.askedBy || !rewrite.questions.some((question) => question.duplicateOf || question.link)) return false;
   const { store } = ctx.deps;
   const answers = knownAnswers(store);
   const key = refKey(job.item);
-  // A duplicate or conflict question about an Item a person closed since (on another machine, read after the question was asked, #284):
+  // A link proposal about an Item a person closed since (on another machine, read after the question was asked, #284):
   // the pair is settled too, and the question names a closed Item.
   const closed = (ref: Ref | undefined): WorkItem | undefined => {
     const other = ref ? store.get<WorkItem>(ref) : undefined;
@@ -2006,14 +1865,13 @@ export async function withdrawSettledDuplicates(ctx: Context, job: Job): Promise
   const pairs = rewrite.questions.flatMap((question) => {
     const answer = question.duplicateOf && duplicatePairSettled(store, job.item, question.duplicateOf, answers);
     if (answer) return [{ question, why: `a person answered which of ${job.item.id} and ${question.duplicateOf!.id} closes at ${answer.at} ("${clipText(answer.answer.trim(), 300)}")` }];
-    const gone = closed(question.duplicateOf ?? question.holdFor);
+    const gone = closed(question.duplicateOf ?? question.link?.item);
     return gone ? [{ question, why: `${gone.ref.id} was closed (${gone.state}) since it was asked` }] : [];
   });
   if (pairs.length === 0 || !(await holdFor(ctx, job))) return false;
   for (const { question, why } of pairs) {
-    const other = (question.duplicateOf ?? question.holdFor)!;
-    const what = question.duplicateOf ? "duplicate" : "conflict";
-    ctx.commit("orchestrator.question_withdrawn", `${why.charAt(0).toUpperCase()}${why.slice(1)}: the ${what} question on ${job.item.id} is withdrawn.`, key, question.duplicateOf ? { duplicateOf: refKey(other) } : { conflictsWith: refKey(other) });
+    const other = (question.duplicateOf ?? question.link?.item)!;
+    ctx.commit("orchestrator.question_withdrawn", `${why.charAt(0).toUpperCase()}${why.slice(1)}: the triage's proposal of a link to ${other.id} on ${job.item.id} is withdrawn.`, key, { [question.link?.type ?? "duplicateOf"]: refKey(other) });
   }
   const withdrawn = pairs.map((each) => each.question);
   rewrite.questions = rewrite.questions.filter((question) => !withdrawn.includes(question));
@@ -2024,7 +1882,7 @@ export async function withdrawSettledDuplicates(ctx: Context, job: Job): Promise
   }
   release(job);
   job.failures = 0;
-  const settled = ` The ${pairs.some((each) => each.question.duplicateOf) ? "duplicate" : "conflict"} question was withdrawn, and nothing else waits for an answer.`;
+  const settled = " The triage's link proposal was withdrawn, and nothing else waits for an answer.";
   if (job.triage) await afterTriage(ctx, job, job.triage, settled);
   else next(ctx, job, "implement", `${settled.trim()} Next: implement.`);
   return true;
@@ -2145,7 +2003,21 @@ export async function afterRewrite(ctx: Context, job: Job): Promise<void> {
     ctx.commit("orchestrator.duplicate_close_skipped", `A person answered "${stop!.answer}", but ${partner.ref.id} is closed already${partner.duplicateOf ? ` as a duplicate of ${partner.duplicateOf.id}` : ""}: ${job.item.id} is not closed, and its work goes on.`, refKey(job.item), { duplicateOf: refKey(partner.ref) });
     stop = undefined;
   }
-  if (stop?.holdFor && (await holdUntilDone(ctx, job, stop.holdFor))) return;
+  // Links a person accepted that were not written (#368): the Item waits for a person, with why, instead of going on as if they were.
+  const links = settled?.links;
+  if (links) {
+    const why = "refused" in links ? links.refused : `the board that took the answer stopped before it wrote them (since ${links.writing}).`;
+    return park(ctx, job, "escalated", `A person accepted the triage's links for ${job.item.id}, but not all are written: ${why} Add them on the Item's page, then answer here: its triage runs again with the links there (without them, it may propose them again).`, "escalation");
+  }
+  // A blocker a person accepted, written by the board that took the answer (`accepted` holds only those it wrote; the store may not
+  // have read them back yet): the Item waits in Blocked.
+  const blockers = (settled?.accepted ?? [])
+    .filter((link) => link.type === "blockedBy")
+    .map((link) => ctx.deps.store.get<WorkItem>(link.item)).filter((other): other is WorkItem => !!other && !finishedItem(ctx, other));
+  if (!stop && blockers.length > 0) {
+    const names = blockers.map((each) => each.ref.id).join(", ");
+    return waitBlocked(ctx, job, blockers.map((each) => each.ref), `A person accepted the triage's proposal: ${job.item.id} is blocked by ${names}. It waits in Blocked, and its triage runs again once ${blockers.length > 1 ? "they are" : "it is"} done.`);
+  }
   if (stop?.duplicateOf && ctx.deps.actions.closeDuplicate) {
     // Closed on the host, written through; a failure is `orchestrator.host_write_failed`, and the Item parked as before.
     const key = refKey(job.item);
@@ -2161,7 +2033,7 @@ export async function afterRewrite(ctx: Context, job: Job): Promise<void> {
       return park(ctx, job, "not-ready", `A person answered: ${stop.answer}. Closing it on the host failed (${errorText(error)}); close it there yourself, or answer here to look at it again.`, "not-ready");
     }
   }
-  if (stop && !stop.holdFor) return park(ctx, job, "not-ready", `A person answered: ${stop.answer}. Scope Soup closes nothing itself; answer here to look at it again.`, "not-ready");
+  if (stop) return park(ctx, job, "not-ready", `A person answered: ${stop.answer}. Scope Soup closes nothing itself; answer here to look at it again.`, "not-ready");
   if (!job.triage) return next(ctx, job, "implement", "The rewrite is settled. Next: implement.");
   // Not ready, and a person answered its questions or took a new description: that is what it asked for, so its verdict is not
   // parked again as it was. The triage runs again on the Item as it is now, with the answers.

@@ -3,6 +3,7 @@
 // API details marked "unconfirmed" are from docs/research/jira.md's [known] marks: from memory, not yet checked on a real site.
 
 import type { FetchLike, FetchResponse } from "../github/client.ts";
+import { REQUEST_TIMEOUT_MS } from "../github/client.ts";
 
 export type { FetchLike, FetchResponse };
 
@@ -116,7 +117,7 @@ export function createJiraClient(config: JiraClientConfig): JiraClient {
       const headers: Record<string, string> = { Accept: "application/json", Authorization: authorization, "User-Agent": "scopesoup" };
       if (body !== undefined) headers["Content-Type"] = "application/json";
       counters.sent += 1;
-      const response = await fetchImpl(url, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+      const response = await fetchImpl(url, { method, headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
       if (response.status === 429) {
         // Retry-After in seconds (Atlassian's rate-limiting page); RateLimit-Reason says which limit, kept in the message.
         const seconds = Number(response.headers.get("retry-after") ?? NaN);

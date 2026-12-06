@@ -19,6 +19,8 @@ import { loadVotes, withVotes } from "../store/votes.ts";
 import { BACKLOG_REASON, busyElsewhere, busyItems, compareItems, foreignChanges, readyItems, sameFilesWait } from "./candidates.ts";
 import { sameFilesWords, waitsOn } from "../core/sameFiles.ts";
 import { earlierText } from "../core/earlier.ts";
+import { conflictsOf, linksOf } from "../core/links.ts";
+import { readLinks } from "../store/links.ts";
 import { familyText, inertTags, LINKED_TYPES, linkedText } from "../core/linked.ts";
 import { linkedItem } from "./aboutOthers.ts";
 import type { Context, TickDeps } from "./context.ts";
@@ -33,7 +35,7 @@ import type { Store } from "../store/store.ts";
 import type { UsageCheckDecision } from "./usageCheck.ts";
 import type { Job, Jobs, PickTo, Recheck } from "./jobs.ts";
 import type { RetriageBudget } from "../core/retriage.ts";
-import { adoptStored, changedMeanwhile, dropUnreadable, loadJobs, NO_DECISIONS, takenText, WRITING_WAIT_MS, atStep, stepAt, sessionIdOf, parkedOf, mergeApproved, shouldRoundOf, writingOf, waitingOf, endSession, markMerged, awaitText, startSession, pickedFor, pickDone, endingOver, STEP_PICK, settledOf, rewritePosted, parkSet, asImplement, setKeeps, keepsOf, answeredInLog } from "./jobs.ts";
+import { adoptStored, changedMeanwhile, dropUnreadable, loadJobs, NO_DECISIONS, takenText, WRITING_WAIT_MS, LINKS_WRITING_MS, atStep, stepAt, sessionIdOf, parkedOf, mergeApproved, shouldRoundOf, writingOf, waitingOf, endSession, markMerged, awaitText, startSession, pickedFor, pickDone, endingOver, STEP_PICK, settledOf, rewritePosted, parkSet, asImplement, setKeeps, keepsOf, answeredInLog } from "./jobs.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 import { RemoteUnread } from "./worktree.ts";
 import { readOwedPushes } from "./owedPushes.ts";
@@ -721,13 +723,16 @@ export function finishText(config: ProjectConfig, job: Job): string {
   return `When you judge it done, commit on ${job.branch} and stop; do not merge.`;
 }
 
-/** The Items the job's triage linked its Item to, and those the host says block it, each once with the first link that named it. */
-export function linkedWorks(store: Store, item: WorkItem, job: Job): { type: LinkType; item: WorkItem }[] {
+/** The Items linked to the job's Item (the links people made or accepted, #368, and its blockers), each once with the first link that named it. */
+export function linkedWorks(store: Store, item: WorkItem): { type: LinkType; item: WorkItem }[] {
   const found: { type: LinkType; item: WorkItem }[] = [];
   const add = (type: LinkType, work: WorkItem | null | undefined) => {
     if (work && refKey(work.ref) !== refKey(item.ref) && !found.some((each) => refKey(each.item.ref) === refKey(work.ref))) found.push({ type, item: work });
   };
-  for (const link of job.triage?.links ?? []) if (LINKED_TYPES.includes(link.type)) add(link.type, linkedItem(store, item.ref, link.item));
+  for (const link of linksOf(item, store.list<WorkItem>("work"), readLinks(store))) {
+    const type = link.side === "duplicatedBy" ? "duplicateOf" : link.side;
+    if (LINKED_TYPES.includes(type)) add(type, store.get<WorkItem>(link.other));
+  }
   for (const blocker of item.blockedBy) add("blockedBy", store.get<WorkItem>(blocker));
   return found;
 }
@@ -1029,6 +1034,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     const settled = phaseOf(job);
     // The rewrite's wait held no claim (#271): this machine claims the Item before it acts on the settle, or another machine goes on.
     if (settled.at === "triage" && settled.why === "settled" && settled.run.is === "waiting") {
+      // The board that took the answer still writes the links it accepted (#368): the tick goes on once it is done, or it stopped.
+      const links = settledOf(job)?.links;
+      if (links && "writing" in links && Date.parse(at) - Date.parse(links.writing) < LINKS_WRITING_MS) continue;
       if (!(await claimHere(job))) continue;
       await afterRewrite(ctx, job);
     }
@@ -1478,7 +1486,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       // now: one started earlier in this tick is busy, one dropped for another machine earlier in it is not (#293). So are the Items another
       // machine's agent holds, read from their logs (#296).
       const busy = [...busyItems(jobs), ...busyElsewhere(items, jobs, at, deps.actions.claimant)];
-      const wait = sameFilesWait(entry.job, busy, allAnswers, entry.item.log, waitsOn(items, entry.item.ref));
+      const wait = sameFilesWait(entry.job, busy, conflictsOf(entry.item, items, readLinks(store)), entry.item.log, waitsOn(items, entry.item.ref));
       if (wait) {
         reasons.push(`${entry.item.ref.id} ${sameFilesWords(wait.waitsFor, wait.mayConflict)}`);
         continue;
@@ -1645,7 +1653,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         if (step === "implement") startedAs = { level: config.level, mayMerge: mayMerge(config, job) };
         session = await runner.start({
           role: step, subject: job.item, attempt: job.failures + 1, workspace: job.workspace, branch: job.branch,
-          vars: promptVars(config, entry.item, job, answers, repoLabels, step === "implement" ? linkedWorks(store, entry.item, job) : [], step === "triage" ? familyOf(store, entry.item, jobs) : ""), ...implementorMessage(job, decided),
+          vars: promptVars(config, entry.item, job, answers, repoLabels, step === "implement" ? linkedWorks(store, entry.item) : [], step === "triage" ? familyOf(store, entry.item, jobs) : ""), ...implementorMessage(job, decided),
           ...(chosen && chosen.model !== config.roles.implement.model ? { model: chosen.model } : {}),
           ...(Object.keys(units.env).length > 0 ? { env: units.env } : {}),
         });

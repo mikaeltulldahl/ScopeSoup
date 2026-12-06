@@ -1,7 +1,8 @@
 // The snapshot: everything the pure rules look at, read from the store in one go.
 
 import type { AgentsState, MergeQueueState } from "../model/types.ts";
-import type { Batch, Change, ItemLinkAnswer, RecordedAnswer, Ref, Parked, Run, Runner, Session, UsageSample, WorkItem } from "../model/types.ts";
+import type { StoredLink } from "./links.ts";
+import type { Batch, Change, RecordedAnswer, Ref, Parked, Run, Runner, Session, UsageSample, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Phase, Step } from "./phase.ts";
 
@@ -80,8 +81,8 @@ export interface Snapshot {
   idle?: string;
   /** Items the orchestrator has put down. Absent when no orchestrator runs. */
   parked?: Parked[];
-  /** The triage's typed links per Item (from Scope Soup's store). */
-  links?: { subject: Ref; links: ItemLinkAnswer[] }[];
+  /** Scope Soup's record of the links people made or accepted (#368): who made them, and those only Scope Soup keeps. */
+  storedLinks?: StoredLink[];
   answers?: RecordedAnswer[];
   /** Triaged Items whose first implement step waits for busy Items that change the same files, or are linked with `conflictsWith` (`mayConflict`; core/sameFiles.ts). Absent when none waits. */
   sameFiles?: { subject: Ref; waitsFor: Ref[]; mayConflict?: Ref[] }[];

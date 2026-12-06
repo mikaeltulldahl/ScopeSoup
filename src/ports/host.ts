@@ -173,9 +173,24 @@ export interface WorkPatch {
   priority?: Priority | null;
   /** The vote, a score offset in points, written in the header (meta branch); 0 clears it. */
   vote?: number;
-  /** With `state: "abandoned"`, closes the item as a duplicate of this one (GitHub: `state_reason: "duplicate"`). */
-  duplicateOf?: Ref;
+  /**
+   * With `state: "abandoned"`, closes the item as a duplicate of this one (GitHub: `state_reason: "duplicate"`). Alone, on a host that
+   * keeps links (meta branch), the Duplicate of link a person keeps on an open item (#368); null removes it there.
+   */
+  duplicateOf?: Ref | null;
+  /** The Items related to this one, and those it conflicts with, on a host that keeps them (meta branch, #368). */
+  related?: Ref[];
+  conflictsWith?: Ref[];
+  /**
+   * Links to add and remove (#368), applied by the host to the links it has at the moment of the write, so one this machine's store has
+   * not read yet (another machine's, or one made on the host) is kept. Blocked by and the types the host keeps; the others are kept in
+   * Scope Soup's log on the host (`links` lines), written by the caller.
+   */
+  links?: LinkDelta;
 }
+
+/** Links to add and remove, by type (`WorkPatch.links`). A Duplicate of added replaces the one there. */
+export type LinkDelta = Partial<Record<"blockedBy" | "related" | "conflictsWith" | "duplicateOf", { add: Ref[]; remove: Ref[] }>>;
 
 /** One line for an item's log. The host adds the time and the machine. Text in it is data, from people and agents. */
 /** A decision an implementor took itself, as it is recorded on the host. */
@@ -324,6 +339,11 @@ export class TooLarge extends Error {
 
 /** Every method is optional: a host implements what it can. */
 export interface WritePort {
+  /**
+   * The link types `editWork` keeps on the host besides the blockers (#368): Jira's Related and Duplicate of as issue links. Absent: the
+   * host keeps none (GitHub), or all of them (meta branch, which Scope Soup writes itself).
+   */
+  keepsLinks?: readonly ("related" | "duplicateOf")[];
   /** Creates an item; on a host that keeps items itself. */
   createWork?(input: NewWork): Promise<WriteOutcome>;
   /**
@@ -392,9 +412,11 @@ export interface WritePort {
   checkRewrite?(work: Ref, rewrite: string): Promise<void>;
   /**
    * Adds a line to Scope Soup's one log comment on the item (GitHub), made with the first line and then edited in place. Its
-   * text is already inert. Throws when the host refuses or does not show it.
+   * text is already inert. `fieldsFrom`: fields worked out from the log as the write reads it, merged over `fields`; null writes no
+   * line. A line a write in between took is written again (#377). Throws when the host refuses or does not show it; a `warning` is
+   * something after the line that did not go through (Jira's comment of a `links` line).
    */
-  logLine?(work: Ref, line: { kind: string; fields: Record<string, unknown> }): Promise<void>;
+  logLine?(work: Ref, line: { kind: string; fields: Record<string, unknown>; fieldsFrom?: (log: readonly { kind: string; fields: Record<string, unknown> }[]) => Record<string, unknown> | null }): Promise<void | { warning: string }>;
   /** The item stops waiting for an answer (the label goes) when no question is open on it any more, and no triage rewrite waits. */
   settleQuestions?(work: Ref): Promise<void>;
   /**
