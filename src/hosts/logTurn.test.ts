@@ -40,6 +40,19 @@ for (const [name, links, sameAt] of [["no links line", false, false], ["a links 
   });
 }
 
+test("a log over the length limit keeps both its newest links line and its newest scope line, and takes neither for lost (#369)", async () => {
+  const log = comment();
+  let t = Date.parse("2026-01-01T00:00:00Z");
+  const at = (): string => new Date((t += 1000)).toISOString();
+  await appendVerified(log.open, line("links", { related: ["3"] }, at()));
+  await appendVerified(log.open, line("scope", { size: "medium", paths: ["src/a"], person: "ines" }, at()));
+  for (let i = 0; i < 400; i++) await appendVerified(log.open, line("session", { summary: `${"x".repeat(450)}${i}` }, at()));
+  const end = log.read();
+  assert.equal(log.state.writes, 402);
+  assert.equal(end.dropped + end.lines.length, 402);
+  assert.deepEqual(end.lines.slice(0, 2).map((each) => each.kind), ["links", "scope"]);
+});
+
 test("a line another write took between the write and its read-back is written again; its own line is made again from the log then", async () => {
   // Another writer puts back the log as it was before this write, with a line of its own, once.
   let stale: string | null = null;
