@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CardView, LaneView } from "./core/views.ts";
-import { bandMates, droppedBand, dropVerdict, groupPlaces, inFlight, keyMove, groupToast, keyMoves, laneState, placeText, stuckNote, rangeKeys, selectedInOrder, withShown } from "../web/src/drag.ts";
+import { bandMates, droppedBand, dropVerdict, groupPlaces, inFlight, keyMove, groupToast, keyMoves, laneState, placeText, shownVoteOff, stuckNote, rangeKeys, selectedInOrder, withShown } from "../web/src/drag.ts";
 import type { MenuPage } from "../web/src/stateMenu.ts";
 import { cardText } from "../web/src/cardText.ts";
 import { currentState, stateOptions } from "../web/src/stateMenu.ts";
@@ -124,6 +124,24 @@ test("drag: a card shown in its new lane drops the old lane's reason at once; a 
   assert.deepEqual(cardText(back, ""), { kind: "none" });
   const held = { ...card("h", "backlog"), actor: "nobody", tone: "waiting", heldBy: "ana", reason: "held by ana" } as CardView;
   assert.deepEqual(cardText(withShown([lane("backlog", [held]), lane("todo", [])], [{ key: "h", lane: "todo" }])[1]!.cards[0]!, ""), { kind: "held", name: "ana", mine: false });
+});
+
+test("drag: the board's Vote up and Vote down are on or off as the board shows the order, waiting moves in (#372)", () => {
+  const lanes = [lane("todo", [banded("a", 0), banded("b", 0), banded("c", 0), banded("u", 5)])];
+  const server = { down: "Already last among the Items triaged." };
+  assert.equal(shownVoteOff(lanes, "b", undefined), undefined);
+  assert.deepEqual(shownVoteOff(lanes, "a", undefined), { up: "Already first in its group." });
+  assert.deepEqual(shownVoteOff(lanes, "c", server), server, "off on the board too: the server's reason");
+  // A vote down on b waits: the board shows a, c, b. b's ▼ is off (the server, a step behind, has it on); c's is on again.
+  const voted = withShown(lanes, [{ key: "b", lane: "todo", before: "u", band: 0 }]);
+  assert.deepEqual(shownVoteOff(voted, "b", undefined), { down: "Already last in its group." });
+  assert.equal(shownVoteOff(voted, "c", server), undefined, "the server's off is stale: c has a place below it now");
+  // Then a drop of a to last of its band waits too: b's ▼ is on again, a's ▲ on and ▼ off.
+  const dropped = withShown(voted, [{ key: "a", lane: "todo", before: "u", band: 0 }]);
+  assert.deepEqual(dropped[0]!.cards.map((each) => each.key), ["c", "b", "a", "u"]);
+  assert.deepEqual(shownVoteOff(dropped, "b", undefined), undefined);
+  assert.deepEqual(shownVoteOff(dropped, "a", undefined), { down: "Already last in its group." });
+  assert.deepEqual(shownVoteOff(dropped, "c", undefined), { up: "Already first in its group." });
 });
 
 test("drag: Alt and the arrow keys move a card one place in its lane, or to the lane beside", () => {

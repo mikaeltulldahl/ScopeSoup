@@ -9,7 +9,7 @@ import type { BoardView, CardView, ControlPath, LaneView } from "./api.ts";
 import { BatchMini } from "./Batch.tsx";
 import { Card } from "./Card.tsx";
 import { useBoardDrag } from "./boardMoves.ts";
-import { withShown } from "./drag.ts";
+import { shownVoteOff, withShown } from "./drag.ts";
 import type { LaneLook } from "./dragModel.ts";
 import { usePendingMoves } from "./Pending.tsx";
 import { laneIcon, laneLabel } from "./format.ts";
@@ -110,7 +110,7 @@ function Lane({ lane, closed, toggle, control, drag }: { lane: LaneView; closed:
             {slot && above && <Slot height={slot.height} />}
             {card.key === firstBelow && <Divider title="Their triages run in this order: oldest first, a higher priority ahead" words="Not triaged yet" count={below} />}
             {slot && !above && <Slot height={slot.height} />}
-            <Card card={card} />
+            <Card card={card.why ? { ...card, voteOff: shownVoteOff([lane], card.key, card.voteOff) } : card} />
           </Fragment>
         );
       })}

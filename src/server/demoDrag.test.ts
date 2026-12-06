@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { createConfigLoader } from "../config/loader.ts";
 import { metaSettings } from "../config/metaSettings.ts";
 import type { BoardView, CardView, LaneView } from "../core/views.ts";
-import { votePick, withShown } from "../../web/src/drag.ts";
+import { shownVoteOff, votePick, withShown } from "../../web/src/drag.ts";
 import type { Shown } from "../../web/src/drag.ts";
 import { cancelPending, duePending, queueAfterWaiting, UNDO_MS } from "../../web/src/stateMenu.ts";
 import type { Pending } from "../../web/src/stateMenu.ts";
@@ -164,6 +164,11 @@ test("the board's vote waits its Undo wait like a drop: one place as the board s
   assert.match(vote, /votePick\(lanes, itemKey, direction\)/);
   assert.match(vote, /queueChange\(/);
   assert.doesNotMatch(vote, /postVote\(/, "never sent past the Undo wait");
+  // On the board a press with no place shown sends nothing (the vote is the Item page's), and the buttons' off state is read from
+  // the order as drawn.
+  assert.match(vote, /if \(!pick\) return;/);
+  assert.match(card, /<VoteButtons itemKey=\{card\.key\} off=\{card\.voteOff\} small board \/>/);
+  assert.match(readFileSync(new URL("../../web/src/Overview.tsx", import.meta.url), "utf8"), /voteOff: shownVoteOff\(\[lane\], card\.key, card\.voteOff\)/);
 });
 
 test("a vote waits its Undo wait like a drop: Undo sends nothing, and a vote then a drop reach the server in order (#372)", async () => {
@@ -198,6 +203,36 @@ test("a vote waits its Undo wait like a drop: Undo sends nothing, and a vote the
     await sendAll(wait.send);
     await sendAll(duePending(wait.pending, 2500 + UNDO_MS).due);
     assert.deepEqual(await order(), ["#52", "#87", "#46", "#41"]);
+  } finally {
+    await stop();
+  }
+});
+
+test("the board's vote buttons follow the order as drawn while a vote or a drop waits, not the server's older order (#372)", async () => {
+  const { lanes, stop } = await demoServer();
+  const key = (label: string) => `demo:work:${label}`;
+  try {
+    const board = await lanes();
+    const todoOf = (all: readonly LaneView[]) => all.find((lane) => lane.lane === "todo")!;
+    const card52 = todoOf(board).cards.find((card) => card.key === key("52"))!;
+    assert.ok(card52.why, "52 has vote buttons");
+    // Votes down on 52 wait until the board shows no place below it in its band: ▼ is off there, while the server's state, from
+    // its order, still has it on (the owner's case: the press fell through to a vote the server refused).
+    let shown: Shown[] = [];
+    for (let pick = votePick(board, key("52"), "down"); pick; pick = votePick(withShown(board, shown), key("52"), "down")) shown = [...shown, pick.shown];
+    assert.ok(shown.length > 0);
+    const drawn = withShown(board, shown);
+    assert.equal(card52.voteOff?.down, undefined, "the server still has ▼ on");
+    assert.ok(shownVoteOff([todoOf(drawn)], key("52"), card52.voteOff)?.down, "the board has it off");
+    assert.equal(shownVoteOff([todoOf(drawn)], key("52"), card52.voteOff)?.up, undefined);
+    // A drop of the card above it to last of the band waits too: 52 has a place below again.
+    const cards = todoOf(drawn).cards;
+    const at = cards.findIndex((card) => card.key === key("52"));
+    const above = cards[at - 1]!;
+    assert.equal(above.band, cards[at]!.band);
+    const dropped = withShown(drawn, [{ key: above.key, lane: "todo", before: cards[at + 1]?.key ?? null, ...(above.band !== undefined ? { band: above.band } : {}) }]);
+    assert.equal(shownVoteOff([todoOf(dropped)], key("52"), card52.voteOff)?.down, undefined);
+    assert.ok(shownVoteOff([todoOf(dropped)], above.key, undefined)?.down);
   } finally {
     await stop();
   }
