@@ -4,7 +4,7 @@ Onboarding changes nothing on a project's branches but one commit of its setup s
 
 ## 1. The skill
 
-The Claude Code skill `/scopesoup:scopesoup-onboard` (`plugins/scopesoup/skills/scopesoup-onboard`) runs in a session in the project ([`RUNNING.md`](RUNNING.md), "Onboarding with the Claude Code plugin", has the install). It asks three things:
+The Claude Code skill `/scopesoup:scopesoup-onboard` (`plugins/scopesoup/skills/scopesoup-onboard`) runs in a session in the project ([`RUNNING.md`](RUNNING.md), "Onboarding with the Claude Code plugin", has the install). Before the three things it asks whether the project is an **existing repository** or a **new repository** (decision 172). It asks three things:
 
 1. Where the project's clone is.
 2. The backlog, in two parts asked together: where it is today (GitHub Issues, another tracker, a text file, or nowhere yet), and where to keep it from now on (Scope Soup's own Items on the project's meta branch, GitHub Issues when the remote is on GitHub, or Jira; one question, three choices).
@@ -25,6 +25,10 @@ Everything else it reads from the clone or proposes: the remote and main branch,
 It also proposes the setup of a fresh clone (decision 65; [`RUNNING.md`](RUNNING.md), "The setup of a fresh clone"), without a fourth question: from what it finds (lockfiles, `Makefile` targets, CI setup steps, and the ignored personal files in the person's clone, with `pnpm config:setup`) it proposes the steps, the personal files to copy and the files to watch, and the person confirms or corrects them in the summary. Secrets never go into the repository, a prompt or a log: the script copies only the files listed, from the person's clone, only to where git ignores them, and prints names only.
 
 It shows one summary with the whole file and does nothing before one yes. Then it writes this machine's `scopesoup.config.json` in the config folder and checks it with the shared settings it proposes (`pnpm config:check --shared`) until both are clean. As the first person on the project it writes those shared settings (`level: 0`, the host, `setupCommand`, `setupWatch`) to the meta ref, one commit named after the person (`pnpm settings:init`). The setup script is committed in Scope Soup's own clone on a branch `scopesoup/onboard` and pushed, for the person to merge.
+
+### A new repository
+
+"New repository" takes a folder the person picks or names, which must be empty or not exist yet and not lie inside a git repository. `pnpm repo:new <folder>` (`src/config/newRepo.ts`) runs `git init` on `main` and makes one commit holding a short `README.md` titled with the folder's name; then onboarding runs on it as on any clone. Without more it has no remote and stays local. Optionally the person makes an empty repository on github.com themselves and pastes its URL (https or SSH): `pnpm repo:new <folder> --remote <url>` adds it as `origin` and pushes `main` with its upstream; if the push fails, git's error is shown and the local repository is kept. Scope Soup never creates a repository on GitHub. Onboarding runs only as this skill (the web board has no onboarding of its own, only a pointer to it on Settings), so the choice is in the skill and the command is the one tested part.
 
 ## Joining a project Scope Soup already runs
 
