@@ -10,6 +10,10 @@ import type { ItemObs, Observation } from "./observe.ts";
 import type { W } from "./waits.ts";
 import { implementBegun, isBusy, newWork, personHolds, stageLane, wText } from "./waits.ts";
 import { CHECKED_OUT, MERGE_CONFLICTS } from "../core/turns.ts";
+import { actorParts } from "../core/holdings.ts";
+import { personScope } from "../core/scope.ts";
+import { heldForSplit } from "../orchestrator/cycle.ts";
+import { logOf } from "../orchestrator/scope.ts";
 import { branchAnswer, branchAsked } from "../model/branchQuestion.ts";
 import { answeredInLog, askOf, keepsOf, parkedRewrite, picks, pushFailing, parkedOf, pickedFor, sessionIdOf, stepAt, STEP_PICK, waitingOf, writingOf } from "../orchestrator/jobs.ts";
 import type { Job, JobStep } from "../orchestrator/jobs.ts";
@@ -699,11 +703,11 @@ export const RULES: Rule[] = [
         if (s.role !== "implement") return null;
         const before = prevOf(prev, s.item);
         if (!before?.job || implementBegun(before.job) || pickedFor(before.job, "implement")) return null;
-        const paths = before.paths;
+        const paths = before.used;
         // Busy before the tick and still busy after it: a session that ended in this tick and merged its change is over, and the start
         // that follows in the same tick is rightly let go.
         const busyIn = (i: ItemObs, git: Observation["git"]): boolean => !isClosed(i) && !!i.job && isBusy(i.job, !!i.job.head && git.contains(i.job.head, git.main) === true);
-        const other = prev!.items.find((i) => i.key !== s.item && busyIn(i, prev!.git) && i.paths.some((p) => paths.includes(p)) && o.items.some((now) => now.key === i.key && busyIn(now, o.git)));
+        const other = prev!.items.find((i) => i.key !== s.item && busyIn(i, prev!.git) && i.used.some((p) => paths.includes(p)) && o.items.some((now) => now.key === i.key && busyIn(now, o.git)));
         return other ? `${before.id}'s implement started while ${other.id} is busy on the same paths` : null;
       });
     },
@@ -1164,7 +1168,7 @@ export const RULES: Rule[] = [
       const free = Math.min(prev.slots, o.slots) - prev.liveCount - o.started.length - heldSlots(o);
       if (free <= 0) return null;
       // An Item whose paths overlap one that started implement in this tick waits for the same files, rightly.
-      const overlaps = (i: ItemObs): boolean => o.started.some((s) => s.role === "implement" && (prevOf(prev, s.item)?.paths ?? []).some((p) => i.paths.includes(p)));
+      const overlaps = (i: ItemObs): boolean => o.started.some((s) => s.role === "implement" && (prevOf(prev, s.item)?.used ?? []).some((p) => i.used.includes(p)));
       // The host did not answer: claims cannot be written, so nothing may start.
       if (prev.remote.down || o.remote.down) return null;
       // Nor while other machines' pushes kept getting in first: a claim gives up after 5 refused swaps, and the next tick tries again.
@@ -1590,6 +1594,48 @@ export const RULES: Rule[] = [
           if (seen.has(at)) return `${i.id} is in a loop of parents (${[...seen].join(" < ")} < ${at})`;
           seen.add(at);
         }
+        return null;
+      });
+    },
+  },
+  // --- L. A person's size and paths, and assigning (#369, #370) ---
+  {
+    id: "L1",
+    why: "Triage's size never holds an Item against a person's: no Item stays held for a split once a person's size for it is small or medium, on the board it was set on at once, and on every other board at the first tick that reads it (#369).",
+    check(o, prev) {
+      return first(o.items, (i) => {
+        if (!heldForSplit(i.job)) return null;
+        const person = personScope(logOf(i.item));
+        if (!person || person.size === "large") return null;
+        // The board it was set on lets it go at once, unless it said why not (its question could not be answered in the log).
+        const setHere = o.requests.some((r) => r.path === "/api/item/scope" && r.status === 200 && (r.item ?? "") === i.id && r.body.size === person.size
+          && !/stays held/.test(String((r.response as { message?: unknown } | null)?.message ?? "")));
+        // A tick that read the person's line (this board's store had it before the tick) lets the park go. Not when it could not write
+        // (the remote is down, a write failed), nor on a tick that leaves the job alone by design: a session or a person's chat turn on
+        // it, work only here waiting to be pushed, a To do pick whose going waits, or a question another machine asked about the park.
+        const before = prev ? prevOf(prev, i.key) : undefined;
+        const read = before ? personScope(logOf(before.item)) : undefined;
+        const others = (i.item.openQuestions ?? []).some((q) => q.by.agent && !!q.by.machine && q.by.machine !== o.machine);
+        const failed = o.events.some((e) => e.subject === i.key && /host_write_failed|push_failed|push_stuck|push_owed/.test(e.kind));
+        const leftAlone = !!before?.job && (before.job.unpushed !== undefined || pickedFor(before.job, "todo") || before.live.length > 0 || i.live.length > 0);
+        const ticked = o.action.kind === "tick" && read !== undefined && read.size !== "large" && !o.remote.down && !(prev?.remote.down ?? false) && !failed && !leftAlone && !others;
+        return setHere || ticked ? `${i.id} is held for a split, but ${person.who} set its size to ${person.size}` : null;
+      });
+    },
+  },
+  {
+    id: "L2",
+    why: "An assign the board answered with OK is on the host: the person named holds the Item, and its card stayed where it was (#370, #379).",
+    check(o, prev) {
+      return first(o.requests.filter((r) => r.path === "/api/item/assign" && r.status === 200), (r) => {
+        const id = r.item ?? String(r.body.id ?? "");
+        const now = o.items.find((each) => each.id === id);
+        if (!now) return null;
+        const holder = (now.host ?? now.item).holder;
+        const who = holder ? actorParts(holder.actor).who : "nobody";
+        if (who !== r.body.to) return `${id} was answered as assigned to ${String(r.body.to)}, but the host says ${who} holds it`;
+        const before = prev ? prevOf(prev, now.key) : undefined;
+        if (before && (!!before.item.backlog !== !!now.item.backlog || before.item.state !== now.item.state)) return `assigning ${id} moved its card`;
         return null;
       });
     },

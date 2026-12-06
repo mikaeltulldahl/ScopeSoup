@@ -12,7 +12,7 @@ import { createTestRepo } from "../hosts/metaBranch/testRepo.ts";
 import type { BranchOnRemote } from "./remoteBranch.ts";
 import { fixedBranches } from "./remoteBranch.ts";
 import type { Backend } from "./service.ts";
-import { createItem, detailsText, handBackItem, itemDetails, listItems, Refused, releaseItem, rowText, claimItem } from "./service.ts";
+import { assignItem, createItem, detailsText, handBackItem, itemDetails, listItems, Refused, releaseItem, rowText, claimItem } from "./service.ts";
 
 const repos: TestRepo[] = [];
 const hosts: MetaBranchHost[] = [];
@@ -208,6 +208,45 @@ test("metaBranch: a released line by someone else frees a person's hold only whe
   assert.equal((await bo.host.work.getWork(ref))!.holder, undefined);
 });
 
+test("metaBranch: ines gives an Item to jonas, then to mira, and releases it: each in the log, with who gave it to whom (#370)", async () => {
+  const repo = project();
+  const ines = meta(repo, "laptop-a", "ines");
+  const jonas = meta(repo, "laptop-b", "jonas");
+  await createItem(ines.backend, { title: "Light the pier" });
+  const ref = { host: "metaBranch", kind: "work" as const, id: "A-1" };
+  assert.match((await assignItem(ines.backend, "A-1", { id: "jonas" })).message, /ines gave A-1 "Light the pier" to jonas\. Scope Soup will not start it\./);
+  const held = (await ines.host.work.getWork(ref))!;
+  assert.deepEqual([held.holder?.actor.id, held.holder?.actor.bot, held.backlog], ["jonas", undefined, true]);
+  const line = held.log!.at(-1)!;
+  assert.deepEqual([line.kind, line.by.who, line.fields.for], ["claimed", "ines", "jonas"]);
+  assert.match(held.history!.at(-1)!.text, /Gave the item to jonas\./);
+  // jonas sees it as his, from his own laptop, in `item list --mine`.
+  jonas.clock.ms = ines.clock.ms + 60_000;
+  assert.deepEqual((await listItems(jonas.backend, { mine: true })).map((row) => row.id), ["A-1"]);
+  assert.match((await assignItem(ines.backend, "A-1", { id: "jonas" })).message, /jonas holds A-1 "Light the pier" already/);
+  // Reassigned: jonas's hold is let go by ines (`of`), and mira's claim is written for her, in one write.
+  ines.clock.ms = jonas.clock.ms + 60_000;
+  assert.match((await assignItem(ines.backend, "A-1", { id: "mira" })).message, /to mira, in place of jonas/);
+  const moved = (await ines.host.work.getWork(ref))!;
+  assert.equal(moved.holder?.actor.id, "mira");
+  assert.deepEqual(moved.log!.slice(-2).map((each) => [each.kind, each.by.who, each.fields.of ?? each.fields.for]), [["released", "ines", "jonas"], ["claimed", "ines", "mira"]]);
+  assert.deepEqual((await listItems(jonas.backend, { mine: true })).map((row) => row.id), []);
+  // mira holds it as her own claim would: she releases it herself.
+  const mira = meta(repo, "laptop-b", "mira");
+  mira.clock.ms = ines.clock.ms + 60_000;
+  await releaseItem(mira.backend, "A-1");
+  assert.equal((await mira.host.work.getWork(ref))!.holder, undefined);
+});
+
+test("metaBranch: an Item an agent holds, or one that is over, is not given to anyone (#370)", async () => {
+  const { backend } = meta(project(), "laptop-a", "ines");
+  await createItem(backend, { title: "Paint the hull" });
+  const ref = { host: "metaBranch", kind: "work" as const, id: "A-1" };
+  await backend.write.appendLog!(ref, { kind: "claimed", by: { who: "scopesoup", agent: true }, fields: { until: "2026-11-18T12:00:00Z" } });
+  await assert.rejects(assignItem(backend, "A-1", { id: "jonas" }), (error) => error instanceof Refused && /an agent that is working on it/.test(error.message));
+  await assert.rejects(assignItem(backend, "A-1", { id: " " }), /Name the person/);
+});
+
 test("metaBranch: hand back and release need the hold; an item that is over is refused; the same claim twice is fine", async () => {
   const { backend } = meta(project(), "laptop-a", "Ada");
   await createItem(backend, { title: "Mark the buoy" });
@@ -270,11 +309,13 @@ function fakeApi(issues: Record<number, { title: string; assignees: string[]; st
       json = issueJson(number);
     } else if (method === "POST" && /\/assignees$/.test(path)) {
       const number = Number(/issues\/(\d+)\//.exec(path)![1]);
-      issues[number]!.assignees.push(...((body?.assignees as string[]) ?? []));
+      // GitHub answers 201 and leaves out a login it cannot assign (a typo, no access).
+      issues[number]!.assignees.push(...((body?.assignees as string[]) ?? []).filter((login) => !login.startsWith("typo")));
       status = 201;
     } else if (method === "DELETE" && /\/assignees$/.test(path)) {
       const number = Number(/issues\/(\d+)\//.exec(path)![1]);
-      issues[number]!.assignees = issues[number]!.assignees.filter((login) => !(body?.assignees as string[]).includes(login));
+      // One GitHub will not take off (a login it no longer knows, say) stays.
+      issues[number]!.assignees = issues[number]!.assignees.filter((login) => login.startsWith("stuck") || !(body?.assignees as string[]).includes(login));
     } else if (method === "GET" && path.startsWith("/repos/o/r/pulls?")) json = [];
     else if (method === "POST" && path === "/repos/o/r/pulls") {
       status = 201;
@@ -332,6 +373,40 @@ test("github: anyone releases another person's assignment, and a comment names b
   const comment = api.calls.find((call) => call.method === "POST" && call.path === "/repos/o/r/issues/1/comments")!;
   assert.match(String((comment.body as { body: string }).body), /Released by ada, held by bo\./);
   await assert.rejects(releaseItem(backend, "2"), /an agent that is working on it/);
+});
+
+test("github: ada gives an issue to jonas, then to mira: the assignees change and a comment says who gave it to whom (#370)", async () => {
+  const { api, backend } = await github({ 1: { title: "Ring the bell", assignees: [] }, 2: { title: "Held by an app", assignees: ["scopesoup-app[bot]"] } });
+  assert.match((await assignItem(backend, "1", { id: "jonas" })).message, /ada gave 1 "Ring the bell" to jonas/);
+  assert.deepEqual(api.calls.find((call) => call.method === "POST" && call.path === "/repos/o/r/issues/1/assignees")!.body, { assignees: ["jonas"] });
+  assert.equal(api.calls.some((call) => call.method === "DELETE"), false);
+  assert.match(String((api.calls.find((call) => call.path === "/repos/o/r/issues/1/comments")!.body as { body: string }).body), /^Assigned to jonas by ada\.$/);
+  assert.deepEqual((await listItems(backend, {})).filter((row) => row.id === "1").map((row) => row.holder), ["jonas"]);
+  await assignItem(backend, "1", { id: "mira" });
+  assert.deepEqual(api.calls.filter((call) => call.method === "DELETE").map((call) => call.body), [{ assignees: ["jonas"] }]);
+  assert.match(String((api.calls.filter((call) => call.path === "/repos/o/r/issues/1/comments").at(-1)!.body as { body: string }).body), /Assigned to mira by ada, in place of jonas\./);
+  // A login in another case is the same person; a name GitHub does not take leaves mira holding it, and nobody is taken off.
+  assert.match((await assignItem(backend, "1", { id: "MIRA" })).message, /MIRA holds 1 "Ring the bell" already/);
+  const deletes = api.calls.filter((call) => call.method === "DELETE").length;
+  await assert.rejects(assignItem(backend, "1", { id: "typo-mira" }), (error) => error instanceof Refused && /GitHub did not assign typo-mira/.test(error.message));
+  assert.equal(api.calls.filter((call) => call.method === "DELETE").length, deletes);
+  assert.deepEqual((await listItems(backend, {})).filter((row) => row.id === "1").map((row) => row.holder), ["mira"]);
+  await assert.rejects(assignItem(backend, "1", { id: "mira@laptop-a" }), /a name has no @/);
+  await releaseItem(backend, "1");
+  assert.deepEqual((await listItems(backend, { free: true })).map((row) => row.id), ["1"]);
+  await assert.rejects(assignItem(backend, "2", { id: "jonas" }), /an agent that is working on it/);
+});
+
+test("github: given to one person, an issue with several assignees keeps only that person (#370)", async () => {
+  const { api, backend } = await github({ 1: { title: "Ring the bell", assignees: ["bo", "cy"] } });
+  assert.match((await assignItem(backend, "1", { id: "jonas" })).message, /to jonas, in place of bo/);
+  assert.deepEqual(api.calls.filter((call) => call.method === "DELETE").map((call) => call.body), [{ assignees: ["bo", "cy"] }]);
+  assert.deepEqual((await listItems(backend, {})).map((row) => row.holder), ["jonas"]);
+});
+
+test("github: an assign whose add took but whose other assignees stayed says so, not that it did not assign (#370)", async () => {
+  const { backend } = await github({ 1: { title: "Ring the bell", assignees: ["stuck-bo"] } });
+  await assert.rejects(assignItem(backend, "1", { id: "jonas" }), (error) => error instanceof Refused && /jonas was given 1 "Ring the bell", but GitHub kept its other assignees/.test(error.message) && !/did not assign/.test(error.message));
 });
 
 test("github: list --search and show read the issues through the same backend", async () => {

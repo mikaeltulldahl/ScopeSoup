@@ -16,7 +16,7 @@ import { loadSnapshot } from "../server/snapshot.ts";
 import { openStore } from "../store/store.ts";
 import type { Store } from "../store/store.ts";
 import { compareItems, readyItems } from "./candidates.ts";
-import { backoffMs } from "./cycle.ts";
+import { backoffMs, freeingForSplit, SET_LARGE, TOO_LARGE } from "./cycle.ts";
 import { fileDrafts, openDrafts } from "./drafts.ts";
 import { readPacing } from "./pacing.ts";
 import type { MergeQueue } from "./mergeQueue.ts";
@@ -3420,6 +3420,56 @@ test("an escalation answered in the log by its set while its work could not be p
   assert.equal(w.job("1")?.unpushed, undefined);
   assert.equal(parkedOf(w.job("1")), undefined, "the answer in the log released it once the work was pushed");
   assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /^Ada answered: Fixed the credential: go on\. \(read from the item's log\)/);
+});
+
+test("held for a split: a person's medium read from the log, set on another board, lets the park go here, also a job rebuilt without a verdict (#369)", async () => {
+  for (const [verdict, reason] of [[true, TOO_LARGE], [undefined, TOO_LARGE], [true, SET_LARGE]] as const) {
+    const w = world(config(), [item("1")]);
+    const at = new Date(T0).toISOString();
+    const job: Job = { item: ref("1"), workspace: workspaceKey(ref("1")), branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: at, at: atStep("triage"), triage: { ready: true, size: "large", paths: ["src/a"], hidesDecision: false } };
+    job.at = { kind: "parked", step: "triage", parked: { as: "not-ready", reason, at, ...(verdict ? { verdict } : {}) } } as Job["at"];
+    saveJobs(w.store, { [refKey(ref("1"))]: job });
+    // Still large in the log: held.
+    w.store.put(item("1", { log: [{ at, by: { who: "Ada", agent: false }, kind: "scope", fields: { size: "large", paths: [] } }] }), "sync", at);
+    await w.run();
+    assert.equal(parkedOf(w.job("1"))?.reason, reason);
+    // Ada set medium on another board: the next tick here lets it go, unless a request on this board is ending the park already.
+    w.store.put(item("1", { log: [{ at, by: { who: "Ada", agent: false }, kind: "scope", fields: { size: "medium", paths: [] } }] }), "sync", at);
+    freeingForSplit.add(refKey(ref("1")));
+    w.clock.ms += 1000;
+    await w.run();
+    freeingForSplit.delete(refKey(ref("1")));
+    assert.equal(parkedOf(w.job("1"))?.reason, reason, "left to the request");
+    w.clock.ms += 1000;
+    await w.run();
+    assert.equal(parkedOf(w.job("1")), undefined, `verdict ${String(verdict)}`);
+    assert.ok(w.reasons("orchestrator.step").some((reason) => /^Size set to medium by Ada: no longer held for a split\. Next: implement\./.test(reason)));
+  }
+});
+
+test("held for a split: while another machine's question about the park is open, the tick leaves it to that machine and does not churn (#369)", async () => {
+  const w = world(config(), [item("1")]);
+  w.claimant = "scopesoup@laptop-a";
+  w.claims = true;
+  const at = new Date(T0).toISOString();
+  // Rebuilt from the log here; laptop-b's triage parked it and asked.
+  const job: Job = { item: ref("1"), workspace: workspaceKey(ref("1")), branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: at, at: atStep("triage") };
+  job.at = { kind: "parked", step: "triage", parked: { as: "not-ready", reason: TOO_LARGE, at } } as Job["at"];
+  saveJobs(w.store, { [refKey(ref("1"))]: job });
+  const other = { who: "scopesoup", machine: "laptop-b", agent: true as const };
+  const log: LogRecord[] = [
+    { at, by: other, kind: "session", fields: { role: "triage", outcome: "succeeded", sessionId: "b1", ready: true, size: "large", paths: [] } },
+    { at, by: other, kind: "question", fields: { question: TOO_LARGE, parked: "not-ready", set: `1@${at}` } },
+    { at, by: { who: "Ada", agent: false }, kind: "scope", fields: { size: "medium", paths: [] } },
+  ];
+  w.store.put(item("1", { openQuestions: [{ at, by: other, question: TOO_LARGE, options: [], set: `1@${at}` }], needsDecision: true, log }), "sync", at);
+  for (let i = 0; i < 4; i++) {
+    w.clock.ms += 20_000;
+    await w.run();
+  }
+  assert.equal(w.reasons("orchestrator.step").filter((reason) => /no longer held for a split/.test(reason)).length, 0);
+  assert.ok(w.events("orchestrator.job_dropped").length <= 1, "dropped at most once, not at every tick");
+  assert.equal(w.events("orchestrator.recovered").length, 0);
 });
 
 test("claims across machines: a job waiting at a step while another machine's questions are open on the Item is out of date and dropped without acting (#271)", async () => {

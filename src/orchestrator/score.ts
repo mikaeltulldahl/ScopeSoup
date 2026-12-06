@@ -4,6 +4,7 @@
 // What stays outside the score: Items that had a triage come before those that did not, and a `blocker` Item goes
 // before every other Item that has the same triage standing.
 
+import { jobScope, logOf } from "./scope.ts";
 import type { Priority, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { cleanVote, voteWords } from "../model/vote.ts";
@@ -121,7 +122,7 @@ export function scoreItems(items: WorkItem[], context: ScoreContext): Map<string
       unblocks: triaged ? Math.min(unblocks, WEIGHTS.unblocksMost) * WEIGHTS.unblocks : 0,
       started: triaged && isStarted(item, job) ? WEIGHTS.started : 0,
       age: newer * WEIGHTS.agePerPlace,
-      size: triaged ? -WEIGHTS.size[job?.triage?.size ?? "medium"] : 0,
+      size: triaged ? -WEIGHTS.size[jobScope(job, logOf(item)).size ?? "medium"] : 0,
       vote,
     };
     const points = cents(Object.values(parts).reduce((sum, each) => sum + each, 0));
@@ -229,7 +230,7 @@ export function explainOrder(order: WorkItem[], context: ScoreContext): Map<stri
   const why = new Map<string, string>();
   order.forEach((item, index) => {
     const score = scores.get(refKey(item.ref))!;
-    const size = context.jobs[refKey(item.ref)]?.triage?.size;
+    const size = jobScope(context.jobs[refKey(item.ref)], logOf(item)).size;
     const reasons: string[] = [];
     if (score.parts.bug > 0) reasons.push(`${item.priority ? `${item.priority} ` : ""}bug`);
     else if (item.priority) reasons.push(item.priority);

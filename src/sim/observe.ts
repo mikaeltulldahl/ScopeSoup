@@ -15,7 +15,7 @@ import { knownAnswers } from "../store/answers.ts";
 import { switchState } from "../store/control.ts";
 import type { Commit, FakeGit, StashEntry, Worktree } from "./git.ts";
 import type { Role, W } from "./waits.ts";
-import { isBusy, personHolds, waitsFor } from "./waits.ts";
+import { isBusy, pathsInUse, personHolds, waitsFor } from "./waits.ts";
 import type { Wait } from "../core/waits.ts";
 import { waitsFor as productWaitsFor } from "../core/waits.ts";
 import { itemTextHash } from "../core/answerReuse.ts";
@@ -38,6 +38,8 @@ export interface ItemObs {
   served?: PageJson | null;
   /** The paths its triage named. */
   paths: string[];
+  /** The paths in use: a person's, else its triage's (#369). */
+  used: string[];
   /** The live sessions on it. */
   live: { id: string; role: Role }[];
 }
@@ -177,13 +179,15 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   const onMain = (head: string | undefined): boolean => !!head && world.git.contains(head, world.git.main) === true;
   // The paths an Item's work is known by: what its triage named (#187 compares these; what the branch changes is not looked at).
   const pathsOf = (job: Job): string[] => [...new Set(job.triage?.paths ?? [])];
+  // What the same-files wait compares: a person's paths, when they set some, else the triage's (#369).
+  const usedOf = (job: Job): string[] => pathsInUse(items.find((item) => refKey(item.ref) === refKey(job.item)), job);
   // A change the merge queue pushed is on main before the tick reads the queue's notice: until then it is busy, as the tick sees it.
   // The Items a person linked an Item to with `conflictsWith` (#368), from either side: its header, and the headers that name it.
   const conflictsOf = (key: string): string[] => [...new Set(items.flatMap((item) => (item.links ?? []).filter((l) => l.type === "conflictsWith").flatMap((l) => {
     if (refKey(item.ref) === key) return [l.item.id];
     return refKey(l.item) === key ? [item.ref.id] : [];
   })))];
-  const busy = Object.values(jobs).filter((job) => isBusy(job, parkedOf(job)?.as !== "queued" && onMain(job.head)) && open.has(refKey(job.item))).map((job) => ({ key: refKey(job.item), paths: pathsOf(job), conflicts: conflictsOf(refKey(job.item)) }));
+  const busy = Object.values(jobs).filter((job) => isBusy(job, parkedOf(job)?.as !== "queued" && onMain(job.head)) && open.has(refKey(job.item))).map((job) => ({ key: refKey(job.item), paths: usedOf(job), conflicts: conflictsOf(refKey(job.item)) }));
   // Items another machine's agent holds (#296), as their logs tell: the paths of the newest finished triage line, and their links. Until an implement or review session that succeeded, a revision or a review follows that line, one counts only for an Item triaged after it.
   // A separate transliteration of the product's rule (`namedInLog`, `holdsBack`), not an independent one: H1 guards against a wait for each other.
   const newestTriage = (log: readonly LogRecord[]): number => log.findLastIndex((line) => line.kind === "session" && line.fields.role === "triage" && typeof line.fields.ready === "boolean");
@@ -194,7 +198,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const fields = log[t]!.fields;
     const begun = log.slice(t + 1).some((line) => line.kind === "revision" || line.kind === "review" || (line.kind === "session" && line.fields.outcome === "succeeded" && (line.fields.role === "implement" || line.fields.role === "review")));
     return [{
-      key: refKey(item.ref), paths: Array.isArray(fields.paths) ? fields.paths.filter((p): p is string => typeof p === "string") : [],
+      key: refKey(item.ref), paths: log.some((line) => line.kind === "scope") ? pathsInUse(item, undefined) : Array.isArray(fields.paths) ? fields.paths.filter((p): p is string => typeof p === "string") : [],
       conflicts: conflictsOf(refKey(item.ref)),
       ...(begun ? {} : { triagedAt: log[t]!.at }),
     }];
@@ -256,7 +260,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     });
     const blockers = [...new Set(item.blockedBy.map(refKey))].filter((each) => open.has(each));
     const others = busyFor(item);
-    const paths = job?.triage?.paths ?? [];
+    const paths = job ? usedOf(job) : [];
     const conflicts = conflictsOf(key);
     const holder = item.holder;
     const product = job ? productWaitsFor({
@@ -275,7 +279,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const was = previous?.items.find((each) => each.key === key);
     const same = was?.served !== undefined && was.w.kind === w.kind && JSON.stringify(was.w) === JSON.stringify(w);
     const served = w.kind === "person" && tickStep ? (same ? was!.served : await world.page(item.ref.id)) : undefined;
-    itemObs.push({ key, id: item.ref.id, item, paths: job ? pathsOf(job) : [], host: hostItems ? (hostItems.get(key) ?? null) : null, ...(job ? { job } : {}), w, ...(product ? { product } : {}), ...(cards.get(key) ? { card: cards.get(key)! } : {}), ...(served !== undefined ? { served } : {}), live: mine });
+    itemObs.push({ key, id: item.ref.id, item, paths: job ? pathsOf(job) : [], used: job ? usedOf(job) : [], host: hostItems ? (hostItems.get(key) ?? null) : null, ...(job ? { job } : {}), w, ...(product ? { product } : {}), ...(cards.get(key) ? { card: cards.get(key)! } : {}), ...(served !== undefined ? { served } : {}), live: mine });
   }
   const lastSeq = store.lastSeq();
   const fromSeq = previous?.lastSeq ?? 0;

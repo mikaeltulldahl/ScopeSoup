@@ -34,6 +34,13 @@ async function call(base: string, path: string, person?: string, body?: unknown)
   return { status: response.status, body: (await response.json()) as Record<string, unknown> };
 }
 
+/** The hold buttons without Assign (#370), which its own tests read. */
+const withoutAssign = (hold: ItemPage["hold"]): ItemPage["hold"] => {
+  if (!hold) return hold;
+  const { assign: _assign, ...rest } = hold;
+  return rest;
+};
+
 const refusal = (answer: { status: number; body: Record<string, unknown> }): [number, string, string] => {
   const error = answer.body.error as { code: string; message: string } | undefined;
   return [answer.status, error?.code ?? "", error?.message ?? ""];
@@ -50,7 +57,9 @@ describe("the hold buttons over HTTP", { concurrency: 1 }, () => {
   let tick = 0;
   const clock = (): string => new Date(Date.parse("2026-11-23T09:00:00Z") + 60_000 * tick++).toISOString();
   const item = (id: string): Ref => ({ host: "metaBranch", kind: "work", id });
-  const hold = async (id: string, person?: string) => ((await call(base, `/api/item?ref=metaBranch:work:${id}`, person)).body as unknown as ItemPage).hold;
+  // The hold buttons but Assign, which its own test reads (#370).
+  const hold = async (id: string, person?: string) => withoutAssign(((await call(base, `/api/item?ref=metaBranch:work:${id}`, person)).body as unknown as ItemPage).hold);
+  const assignOf = async (id: string, person?: string) => ((await call(base, `/api/item?ref=metaBranch:work:${id}`, person)).body as unknown as ItemPage).hold?.assign;
 
   before(async () => {
     repo = createTestRepo();
@@ -140,6 +149,32 @@ describe("the hold buttons over HTTP", { concurrency: 1 }, () => {
     await host.write!.appendLog!(item("A-3"), { kind: "claimed", by: { who: "scopesoup", agent: true }, fields: { until: "2026-11-23T12:00:00Z" } });
     assert.match(refusal(await call(base, "/api/item/release", "Bo", { id: "A-3" }))[2], /held by scopesoup on laptop-a, an agent that is working on it/);
   });
+  test("assign: anyone gives an Item to anyone, also a name new to Scope Soup; the card does not move; an agent's hold refuses it (#370)", async () => {
+    assert.equal((await assignOf("A-2"))?.why, "Pick who you are at the top of the board first.");
+    const offered = await assignOf("A-2", "Bo");
+    assert.equal(offered?.why, undefined);
+    assert.ok(offered?.people.some((each) => each.id === "Ada" && each.name === "Ada"), JSON.stringify(offered));
+    const before = (await host.work.getWork(item("A-2")))!;
+    const given = await call(base, "/api/item/assign", "Bo", { id: "A-2", to: "jonas" });
+    assert.equal(given.status, 200, JSON.stringify(given.body));
+    assert.match(String(given.body.message), /Bo gave A-2 "Oil the gate" to jonas\. Scope Soup will not start it\./);
+    const after = (await host.work.getWork(item("A-2")))!;
+    assert.equal(after.holder?.actor.id, "jonas");
+    // A hold never moves the card (decision 128): still in Backlog.
+    assert.equal(after.backlog, before.backlog);
+    assert.deepEqual(after.log!.slice(-1).map((line) => [line.kind, line.by.who, line.fields.for]), [["claimed", "Bo", "jonas"]]);
+    assert.deepEqual(store.eventsOfKinds(["person.assigned"], 10).map((event) => [event.actor, (event.data as { to?: string }).to]), [["Bo", "jonas"]]);
+    // In jonas's Your turn, and not in Bo's.
+    const turnOf = async (person: string) => ((await call(base, "/api/board", person)).body as { yourTurn: { key: string }[] }).yourTurn.map((card) => card.key);
+    assert.ok((await turnOf("jonas")).includes("metaBranch:work:A-2"));
+    assert.ok(!(await turnOf("Bo")).includes("metaBranch:work:A-2"));
+    // jonas sees it as his: Hand back and Release, not Claim.
+    assert.deepEqual(await hold("A-2", "jonas"), { handBack: {}, release: {}, branch: { ...A1, name: "scopesoup/A-2", start: A1.start.replaceAll("A-1", "A-2"), resume: A1.resume.replaceAll("A-1", "A-2"), push: A1.push.replaceAll("A-1", "A-2") } });
+    assert.deepEqual(refusal(await call(base, "/api/item/assign", "Bo", { id: "A-2" })).slice(0, 2), [409, "REFUSED"]);
+    assert.equal((await call(base, "/api/item/release", "jonas", { id: "A-2" })).status, 200);
+    await host.write!.appendLog!(item("A-2"), { kind: "claimed", by: { who: "scopesoup", agent: true }, fields: { until: "2026-11-30T12:00:00Z" } });
+    assert.match(refusal(await call(base, "/api/item/assign", "Bo", { id: "A-2", to: "jonas" }))[2], /an agent that is working on it/);
+  });
 });
 
 describe("where items cannot be written", { concurrency: 1 }, () => {
@@ -185,6 +220,12 @@ describe("the demo's writable Items host", { concurrency: 1 }, () => {
       assert.deepEqual((await call(base, "/api/item/branch?id=81", "ines")).body, { branch: "scopesoup/81", onRemote: true });
       assert.equal((await call(base, "/api/item/release", "jonas", { id: "81" })).status, 200);
       assert.equal((await page("81", "jonas")).item.holder, undefined);
+      // Ines gives 81 to mira, then to jonas in her place: the demo folds `for` as the meta branch does (#370).
+      assert.equal((await call(base, "/api/item/assign", "ines", { id: "81", to: "mira" })).status, 200);
+      assert.equal((await page("81", "ines")).item.holder?.actor.name, "mira on demo");
+      assert.equal((await call(base, "/api/item/assign", "ines", { id: "81", to: "jonas" })).status, 200);
+      assert.equal((await page("81", "ines")).item.holder?.actor.name, "jonas on demo");
+      assert.equal((await call(base, "/api/item/release", "jonas", { id: "81" })).status, 200);
       // The demo files new items too: the board offers New item, and the new one is in the Backlog.
       const board = async () => (await call(base, "/api/board", "ines")).body as unknown as BoardView;
       assert.equal((await board()).canWrite, true);

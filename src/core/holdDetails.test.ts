@@ -23,6 +23,12 @@ test("a person's hold from a session says so, and is quiet after a day", () => {
   assert.equal(holdDetails({ ...held(), holder: undefined }, NOW), undefined);
 });
 
+test("a hold given by another person is held since it was given (#370)", () => {
+  const given: LogRecord = { at: "2026-11-19T10:00:00.000Z", by: { who: "ines", machine: "laptop-b", agent: false }, kind: "claimed", fields: { until: FAR, for: "mira" } };
+  const item: WorkItem = { ...held(), holder: { actor: { id: "mira", name: "mira" }, until: FAR }, log: [claim, given] };
+  assert.deepEqual(holdDetails(item, NOW), { since: "2026-11-19T10:00:00.000Z", quiet: false });
+});
+
 test("the item page carries the same details for 'held by'", () => {
   const snapshot = { works: [held()], changes: [], runs: [], batches: [], sessions: [], runners: [], answers: [], settings: {}, now: NOW.toISOString() } as unknown as Snapshot;
   const page = buildItemPage(snapshot, "metaBranch:work:A-5", new Date("2026-11-21T12:00:00.000Z"));

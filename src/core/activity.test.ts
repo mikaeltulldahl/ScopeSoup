@@ -21,6 +21,7 @@ test("an Item's log gives created, the accepted rewrite, questions and answers, 
       line(-79, MIRA, "edited", { changed: "description", via: "triage, round 1", was: "old" }),
       line(-70, MIRA, "claimed", { until: at(600) }),
       line(-60, MIRA, "released", { reason: "Back to the agents." }),
+      line(-50, MIRA, "claimed", { until: at(600), for: "jonas" }),
       line(-10, SOUP, "merged", { sha: "abcdef1234567", target: "main" }),
       line(-9, SOUP, "review", { sha: "abcdef1", verdict: "pass" }),
     ],
@@ -28,6 +29,7 @@ test("an Item's log gives created, the accepted rewrite, questions and answers, 
   const view = buildActivity(input({ works: [item] }), T0);
   assert.deepEqual(view.rows.map((row) => [row.kind, row.who, row.text]), [
     ["merge", "Scope Soup", "Merged abcdef1 to main, by the implementor"],
+    ["item", "mira", "Gave the Item to jonas"],
     ["item", "mira", "Let the Item go"],
     ["item", "mira", "Took the Item"],
     ["triage", "mira", "Accepted the triage's rewrite (round 1)"],
@@ -36,7 +38,7 @@ test("an Item's log gives created, the accepted rewrite, questions and answers, 
     ["item", "mira", "Created the Item"],
   ]);
   assert.deepEqual(view.rows[0]!.items, [{ key: "demo:work:12", id: "12", title: "Tide table" }]);
-  assert.equal(view.rows[1]!.detail, "Back to the agents.");
+  assert.equal(view.rows[2]!.detail, "Back to the agents.");
   assert.equal(view.more, false);
 });
 

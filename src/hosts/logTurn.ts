@@ -66,9 +66,10 @@ export async function appendVerified(open: () => Promise<OpenLog>, line: (log: r
     const dropped = state.dropped;
     await state.write(wanted);
     state = await open();
-    // A write over the length limit drops the oldest lines but the newest `links` line (`dropOldest`), and counts them: those are not lost.
-    const pinned = wanted.findLastIndex((each) => each.kind === "links");
-    const trimmed = new Set(wanted.filter((_each, index) => index !== pinned).slice(0, Math.max(0, state.dropped - dropped)));
+    // A write over the length limit drops the oldest lines but the newest `links` and `scope` lines (`dropOldest`), and counts them:
+    // those are not lost.
+    const pinned = new Set([wanted.findLastIndex((each) => each.kind === "links"), wanted.findLastIndex((each) => each.kind === "scope")]);
+    const trimmed = new Set(wanted.filter((_each, index) => !pinned.has(index)).slice(0, Math.max(0, state.dropped - dropped)));
     const lost = missingFrom(wanted, state.lines).filter((each) => !trimmed.has(each));
     if (lost.length === 0) return mine;
     if (attempt >= tries) throw new Error(`the log lost ${lost.map((each) => `a ${each.kind} line`).join(", ")} to other writes ${tries} times.`);

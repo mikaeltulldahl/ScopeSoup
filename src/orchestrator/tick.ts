@@ -3,6 +3,7 @@
 // switch and the budget, pick ready items, dispatch into free slots.
 // Every decision is an `orchestrator.*` event with its reason, including "nothing to do because".
 
+import { jobScope, logOf } from "./scope.ts";
 import { clearWithoutTriage } from "../core/statedSize.ts";
 import { answersText, knownAnswers } from "../store/answers.ts";
 import { mergeQueueOn, ROLES, SWITCH_WORDS, switchOnFor, switchState } from "../store/control.ts";
@@ -11,7 +12,7 @@ import { KEYS } from "../store/keys.ts";
 import type { Level, ProjectConfig } from "../config/types.ts";
 import { levelName, mediaShared } from "../config/types.ts";
 import { mediaPromptText } from "../core/media.ts";
-import type { Change, LinkType, RecordedAnswer, Ref, RepoLabel, Session, SessionRole, WorkItem } from "../model/types.ts";
+import type { Change, LinkType, LogRecord, RecordedAnswer, Ref, RepoLabel, Session, SessionRole, WorkItem } from "../model/types.ts";
 import { labelsPromptText } from "../model/labels.ts";
 import { refKey } from "../model/types.ts";
 import { providerFor } from "./providers/index.ts";
@@ -28,7 +29,7 @@ import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
 import { claimedAt, flushOutbox, loadOutbox, logLine, owedJobLine, withOutbox } from "./outbox.ts";
-import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
+import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
 import type { Store } from "../store/store.ts";
@@ -691,11 +692,12 @@ export const STEP_UP_AFTER = 2;
  * triage's size names (no size counts as medium; a size left out takes the role's model); after `STEP_UP_AFTER` send-backs by
  * review on the Item, the next stronger model of the provider's known names, when that model is known and a stronger one exists.
  */
-export function implementModel(config: ProjectConfig, job: Job): ImplementModel {
+export function implementModel(config: ProjectConfig, job: Job, log: readonly LogRecord[] = []): ImplementModel {
   const role = config.roles.implement;
   const bySize = role.modelBySize;
   if (!bySize) return { model: role.model };
-  const model = bySize[job.triage?.size ?? "medium"] ?? role.model;
+  // The size in use: a person's, else the triage's (#369).
+  const model = bySize[jobScope(job, log).size ?? "medium"] ?? role.model;
   const sendBacks = job.reviewSendBacks ?? 0;
   // Only the fix rounds that answer a review's "changes" (and their retries): not the merge turn after an approval, nor a round
   // for an approval's `should` findings.
@@ -1079,6 +1081,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     if (!jobs[key]) continue;
     // The questions it is parked on in the item's log were answered on another machine's board (#248).
     if (parkedOf(job) && parkedOf(job) === parkedBefore && !sessionIdOf(job) && item && !over && followLog(ctx, job, item)) continue;
+    // A person's size in use is not large: the park for a split is over here too, whichever board it was set on (#369).
+    if (parkedOf(job) && parkedOf(job) === parkedBefore && !sessionIdOf(job) && item && !over && (await endHeldForSplit(ctx, job, item))) continue;
     // A person merged the branch handed over to them, and nothing but Scope Soup closes an Item here: done once main holds the head.
     // So too a hand-over a person's answer asked for again while it cannot run (the implement switch is off, or the level below 2), and
     // finished work whose hand-over failed and waits for a person (escalated): their merge is the answer (#268).
@@ -1485,8 +1489,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       // named paths overlap, or that is linked to one with `conflictsWith`, waits (core/sameFiles.ts). Read from the jobs as they are
       // now: one started earlier in this tick is busy, one dropped for another machine earlier in it is not (#293). So are the Items another
       // machine's agent holds, read from their logs (#296).
-      const busy = [...busyItems(jobs), ...busyElsewhere(items, jobs, at, deps.actions.claimant)];
-      const wait = sameFilesWait(entry.job, busy, conflictsOf(entry.item, items, readLinks(store)), entry.item.log, waitsOn(items, entry.item.ref));
+      const logs = (ref: Ref): readonly LogRecord[] => logOf(items.find((each) => refKey(each.ref) === refKey(ref)));
+      const busy = [...busyItems(jobs, logs), ...busyElsewhere(items, jobs, at, deps.actions.claimant)];
+      const wait = sameFilesWait(entry.job, busy, conflictsOf(entry.item, items, readLinks(store)), logOf(entry.item), waitsOn(items, entry.item.ref));
       if (wait) {
         reasons.push(`${entry.item.ref.id} ${sameFilesWords(wait.waitsFor, wait.mayConflict)}`);
         continue;
@@ -1649,7 +1654,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
           reasons.push(`${entry.item.ref.id} waits: a person changed it while its ${step} step was prepared`);
           continue;
         }
-        chosen = step === "implement" ? implementModel(config, job) : undefined;
+        chosen = step === "implement" ? implementModel(config, job, logOf(entry.item)) : undefined;
         if (step === "implement") startedAs = { level: config.level, mayMerge: mayMerge(config, job) };
         session = await runner.start({
           role: step, subject: job.item, attempt: job.failures + 1, workspace: job.workspace, branch: job.branch,

@@ -210,6 +210,11 @@ export interface Actions {
    */
   editItem?(item: Ref, patch: WorkPatch): Promise<boolean>;
   /**
+   * A person's size and paths for the item (#369), as a `scope` line in Scope Soup's log on the issue (GitHub, Jira, with writes on),
+   * which every machine reads; then a re-read. `person` is who set them. Throws when the host refuses; false when the item is not on this host.
+   */
+  writeScope?(item: Ref, scope: { size: string; paths: string[]; person: string }): Promise<boolean>;
+  /**
    * Posts the questions an item parked on as comments on its host (GitHub, with writes on), with the needs-decision label,
    * and reads the item back into the store. The question ids in order and the host's time of the last; null when the item is not
    * on this host. Throws when the host refuses or did not apply it. Absent where writes are off.

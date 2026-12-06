@@ -58,6 +58,8 @@ export interface JiraBoard {
   resolve(picked: string, item: WorkItem | undefined): Promise<Resolved>;
   /** The backend for that person; the caller adds the main branch and the remote it knows. */
   backend(person: Actor): Omit<Backend, "mainBranch" | "branches">;
+  /** The people Jira can assign in the project, for the board's Assign (#370): never Scope Soup's own account or an app. */
+  people(): Promise<{ id: string; name: string }[]>;
 }
 
 export function jiraBoard(host: Readable & Pick<JiraHost, "people">, options: { now: () => Date; sleep?: (ms: number) => Promise<void> }): JiraBoard {
@@ -82,6 +84,10 @@ export function jiraBoard(host: Readable & Pick<JiraHost, "people">, options: { 
       if (person) return person.bot || same(person.id, self.id) ? notPerson(picked) : { person };
       if (same(picked, self.id) || same(picked, self.name)) return notPerson(picked);
       return { why: `"${picked}" is not someone Jira can assign this Item to. Pick yourself at the top of the board by your name on Jira (or your account id on Cloud, your user name on Data Center).`, hard: false };
+    },
+    async people() {
+      const self = await host.info.whoami();
+      return (await host.people()).filter((each) => !each.bot && !same(each.id, self.id)).map((each) => ({ id: each.id, name: each.name }));
     },
     backend: (person) => {
       const { mainBranch: _main, branches: _branches, ...rest } = jiraBackend(host, { person, now: options.now, mainBranch: "", onBehalf: true, ...(options.sleep ? { sleep: options.sleep } : {}) });

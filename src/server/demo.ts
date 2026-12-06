@@ -747,8 +747,12 @@ export function demoItemsHost(store: Store, now: () => Date = () => new Date()):
     next.history = [...(item.history ?? []), { at, by: actorOf(by), kind: line.kind, text: describeLine(entry) }];
     const held = item.holder;
     const own = held !== undefined && (held.actor.bot ? held.actor.id === actorOf(by).id : !by.agent && held.actor.id.split("@")[0] === by.who);
-    if (line.kind === "claimed" && typeof fields.until === "string" && (!held || own || (held.actor.bot && held.until !== undefined && Date.parse(held.until) <= Date.parse(at)))) {
-      next.holder = { actor: actorOf(by), until: fields.until };
+    // A person's claim `for` another gives the Item to them (#370), as the meta branch folds it.
+    const assignee = !by.agent && typeof fields.for === "string" && fields.for.trim() ? fields.for.trim() : undefined;
+    const holds: LogWriter = assignee ? { who: assignee, machine: "demo", agent: false } : by;
+    const theirs = held !== undefined && !held.actor.bot && held.actor.id.split("@")[0] === holds.who;
+    if (line.kind === "claimed" && typeof fields.until === "string" && (!held || (assignee ? theirs : own) || (held.actor.bot && held.until !== undefined && Date.parse(held.until) <= Date.parse(at)))) {
+      next.holder = { actor: actorOf(holds), until: fields.until };
     }
     if (line.kind === "released" && held && (own || (!held.actor.bot && !by.agent && fields.of === held.actor.id))) delete next.holder;
     if (line.kind === "revision" && typeof fields.sha === "string") {
