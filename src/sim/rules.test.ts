@@ -717,10 +717,8 @@ async function failsOn(id: string, options: Shrunk, actions: Action[]): Promise<
   assert.ok(result.failures.some((f) => f.rule === id), `${id} held on the pasted steps`);
 }
 
-// (Others fail on today's code in known.ts's seeds; this one is pasted: `failsOn` has no other use.)
-test("M1: a free slot starts a triage on To do Items while an In progress Item waits for one (#379)", async () => {
-  await failsOn("M1", { items: 3, level: 3, slots: 2, steps: 10, profile: "calm" }, [{ kind: "mark-started", item: "A-3" }, { kind: "tick" }]);
-});
+// (None fail on today's code: known.ts holds the others' seeds, and `failsOn` is kept for the next one.)
+void failsOn;
 
 /** A run the simulator shrank once, replayed: since its fix the rule holds on it. */
 async function holdsOn(id: string, options: Shrunk, actions: Action[]): Promise<void> {
@@ -729,6 +727,11 @@ async function holdsOn(id: string, options: Shrunk, actions: Action[]): Promise<
 }
 
 describe("runs the simulator shrank, held since their fix", { concurrency: 1 }, () => {
+  // Fixed (#379): a free slot started the triages of To do Items (the older ones) while A-3, marked In progress, waited for its own.
+  test("M1: a triage never starts on a To do Item while a ready In progress Item waits for one", async () => {
+    await holdsOn("M1", { items: 3, level: 3, slots: 2, steps: 10, profile: "calm" }, [{ kind: "mark-started", item: "A-3" }, { kind: "tick" }]);
+  });
+
   // Fixed (#277): a Triage move named the session line its board had read by machine and time; the triage it asked for wrote its line
   // in the same instant on the same machine, so the restart still held, the job was dropped and rebuilt as a new triage over the cap.
   test("D9: a Triage move over a parked triage, and the triage it asks for in the same instant", async () => {

@@ -390,9 +390,10 @@ function nearReset(five: number, week: number): UsageSample {
 
 // --- pure parts ---
 
-test("ready items: todo, not blocked, not held, no decision pending, no open change, no job", () => {
+test("ready items: todo or marked In progress, not blocked, not held, no decision pending, no open change, no job", () => {
   const items = [
     item("1"),
+    // Marked In progress by a person (no hold, no job): ready; the same with a hold is not (14).
     item("2", { state: "doing" }),
     item("3", { blockedBy: [ref("1")] }),
     item("4", { blockedBy: [ref("99")] }),
@@ -406,14 +407,17 @@ test("ready items: todo, not blocked, not held, no decision pending, no open cha
     item("12"),
     // A person's hold has no stall timer: a passed `until` does not free it.
     item("13", { holder: { actor: { id: "a", name: "Ada" }, until: "2026-11-18T09:00:00Z" } }),
+    item("14", { state: "doing", holder: { actor: { id: "a", name: "Ada" } } }),
+    item("15", { state: "doing", blockedBy: [ref("1")] }),
   ];
   const change = { ref: { host: "fake", kind: "change", id: "c1" }, state: "open", works: [ref("11")] } as Change;
   const jobs = { [refKey(ref("12"))]: ({ item: ref("12"), at: atStep("implement") } as unknown as Job) };
   const { ready, held } = readyItems(items, [change], jobs, new Date(T0).toISOString());
-  assert.deepEqual(ready.map((entry) => entry.ref.id), ["1", "6", "10"]);
+  assert.deepEqual(ready.map((entry) => entry.ref.id), ["1", "2", "6", "10"]);
+  // A doing Item with a hold stays out of the list (it is a held Item's, as before); one with a blocker is held back like any other.
   assert.deepEqual(held.map((entry) => `${entry.item.ref.id}: ${entry.reason}`), [
     "3: blocked by 1", "4: blocked by 99", "5: held by Ada", "7: waits for a decision by a person", "8: has 2 open child items",
-    "11: an open change already covers it", "12: already in work (implement)", "13: held by Ada",
+    "11: an open change already covers it", "12: already in work (implement)", "13: held by Ada", "15: blocked by 1",
   ]);
 });
 
@@ -424,6 +428,12 @@ test("order: Items with a triage first, bugs first by label, then smaller, then 
   assert.deepEqual(items.sort(compareItems(["bug"], jobs, items)).map((entry) => entry.ref.id), ["5", "7", "12", "30", "4", "1", "2"]);
   const named = [item("b", { updatedAt: "2026-11-02T00:00:00Z" }), item("a", { updatedAt: "2026-11-03T00:00:00Z" })];
   assert.deepEqual(named.sort(compareItems([], {}, named)).map((entry) => entry.ref.id), ["b", "a"]);
+});
+
+test("order: an Item marked In progress goes before To do, triaged ones first, and untriaged ones ahead of To do's triages (#379)", () => {
+  const triaged = { log: [{ at: new Date(T0).toISOString(), by: { who: "scopesoup", agent: true as const }, kind: "session" as const, fields: { role: "triage" } }] };
+  const items = [item("1", triaged), item("2"), item("3", { ...triaged, state: "doing" }), item("4", { state: "doing" }), item("5", { ...triaged, state: "doing", priority: "minor" })];
+  assert.deepEqual([...items].sort(compareItems([], {}, items)).map((entry) => entry.ref.id), ["3", "5", "1", "4", "2"]);
 });
 
 test("backoff: 10 s doubling up to the cap", () => {
