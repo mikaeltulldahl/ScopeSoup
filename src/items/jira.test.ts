@@ -129,6 +129,15 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       assert.match(JSON.stringify(w.fake.comments["DEMO-5"]?.at(-1)?.body), /Assigned to Mira Example by Robin Example, in place of Jonas Example\./);
       await releaseItem(backend, "DEMO-5");
       assert.equal(w.fake.issues.get("DEMO-5")!.fields.assignee, null);
+      // From the command line, by the name people read: Jira says who that is.
+      const c = cli(w, deployment);
+      assert.equal(await c.run("assign", "DEMO-5", "--to", "Jonas Example"), 0, c.err.join("\n"));
+      assert.equal(w.fake.issues.get("DEMO-5")!.fields.assignee?.displayName, "Jonas Example");
+      assert.equal(await c.run("assign", "DEMO-5", "--to", "Nobody Known"), 1);
+      assert.match(c.err.at(-1)!, /"Nobody Known" is not a person Jira can assign items to/);
+      assert.equal(await c.run("assign", "DEMO-5"), 1);
+      assert.match(c.err.at(-1)!, /Name who gets it/);
+      await releaseItem(backend, "DEMO-5");
       // An agent's claim refuses it, as it refuses a claim.
       assert.deepEqual(await w.write.claim!(w.ref("DEMO-3"), { until: UNTIL, shown: "laptop-a" }), { won: true });
       await assert.rejects(assignItem(backend, "DEMO-3", { id: id(jonas) }), (error) => error instanceof Refused && /an agent that is working on it/.test(error.message));

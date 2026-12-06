@@ -8,7 +8,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useId, useRef, useState } from "preact/hooks";
 import type { LinkKind } from "./api.ts";
 import { newChild } from "./NewItem.tsx";
-import { fetchChat, fetchDiff, fetchItem, fetchItemBranch, fetchItems, fetchSession, postAnswers, postChat, postRewrite, postEdit, postLink, postHandBack, postOpenDiff, postProposal, postProposedRewrite, postRelease, postResolve, postStartOver, postClaim, postMediaDelete, useNow, usePerson, useView } from "./api.ts";
+import { fetchChat, fetchDiff, fetchItem, fetchItemBranch, fetchItems, fetchSession, postAnswers, postChat, postRewrite, postEdit, postLink, postHandBack, postOpenDiff, postProposal, postProposedRewrite, postRelease, postResolve, postStartOver, postClaim, postAssign, postMediaDelete, useNow, usePerson, useView } from "./api.ts";
 import { actorClass, actorWords, Mention, VoteButtons } from "./Card.tsx";
 import { placeText, statusText } from "./cardText.ts";
 import { ItemForm } from "./ItemForm.tsx";
@@ -1262,6 +1262,9 @@ function Hold({ page, reload, claimPrimary }: { page: ItemPage; reload: () => vo
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
   const [note, setNote] = useState("");
+  // Who the Item is given to (#370): a name typed or picked from the people offered.
+  const [assignee, setAssignee] = useState("");
+  const peopleList = useId();
   // Whether the branch is on the remote: undefined while asking, null when the remote could not be asked.
   const [onRemote, setOnRemote] = useState<boolean | null | undefined>(undefined);
   const [asked, setAsked] = useState(0);
@@ -1307,7 +1310,14 @@ function Hold({ page, reload, claimPrimary }: { page: ItemPage; reload: () => vo
         {words}
       </button>
     );
-  const why = [...new Set([hold.claim, hold.handBack, hold.release].map((action) => action?.why).filter((text): text is string => text !== undefined))];
+  const why = [...new Set([hold.claim, hold.handBack, hold.release, hold.assign].map((action) => action?.why).filter((text): text is string => text !== undefined))];
+  const assign = hold.assign;
+  const giveTo = () => {
+    const to = assignee.trim();
+    if (!to) return;
+    setSaid(null);
+    run(postAssign(key, to), () => setAssignee(""));
+  };
   const where = !branch ? "" : onRemote === undefined ? `Looking for it on ${branch.remote}…` : onRemote ? `It is on ${branch.remote}: switch to it.` : onRemote === false ? `It is not on ${branch.remote} yet: start it from ${branch.mainBranch}.` : `${branch.remote} could not be asked whether it has it.`;
   return (
     <div class="hold">
@@ -1339,6 +1349,30 @@ function Hold({ page, reload, claimPrimary }: { page: ItemPage; reload: () => vo
         {button(handing ? "Reading the branch…" : "Hand back", hold.handBack, branch ? `Scope Soup fetches ${branch.name} from ${branch.remote} and hands back its newest commit; it reviews it next, then checks and merges it.` : "Hand the work back on its branch.", handBack)}
         {button("Release", hold.release, `Release the hold as ${person}: Scope Soup may then start the ${itemNoun(false, true)}. The log says who released whose.`, () => run(postRelease(key)))}
       </div>
+      {assign && (
+        <form
+          class="hold-assign"
+          onSubmit={(event) => {
+            event.preventDefault();
+            giveTo();
+          }}
+        >
+          <label>
+            Assign to
+            <input type="text" list={peopleList} value={assignee} placeholder="Anyone" disabled={busy || assign.why !== undefined} onInput={(event) => setAssignee((event.target as HTMLInputElement).value)} />
+          </label>
+          <datalist id={peopleList}>
+            {assign.people.map((each) => (
+              <option key={each.id} value={each.id}>
+                {each.name !== each.id ? each.name : undefined}
+              </option>
+            ))}
+          </datalist>
+          <button type="submit" disabled={busy || assign.why !== undefined || assignee.trim() === ""} title={assign.why ?? `They hold the ${itemNoun(false, true)}, as their own claim would: Scope Soup leaves it alone. Release gives it back to the agents.`}>
+            Assign
+          </button>
+        </form>
+      )}
       {why.map((text) => (
         <p class="muted" key={text}>
           {text}

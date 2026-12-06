@@ -64,7 +64,7 @@ import type { AnswerWrite, WorkPatch, WorkPort, WriteOutcome, WritePort } from "
 import { AlreadyAnswered, BodyChanged } from "../ports/host.ts";
 import type { Backend } from "../items/service.ts";
 import type { RemoteBranches } from "../items/remoteBranch.ts";
-import { branchCommands, farUntil, handBackItem, holdsIt, itemDetails, itemRef as itemRefOn, listItems, Refused, releaseItem, claimItem, whyNotHandBack, whyNotRelease, whyNotClaim } from "../items/service.ts";
+import { assignItem, branchCommands, farUntil, handBackItem, holdsIt, itemDetails, itemRef as itemRefOn, listItems, Refused, releaseItem, claimItem, whyNotAssign, whyNotHandBack, whyNotRelease, whyNotClaim } from "../items/service.ts";
 import type { JiraBoard } from "../items/jiraBackend.ts";
 import { connectHost, editConfig, type EditOptions, type HostConnection, type MetaPart, metaPartOf, readConfigView, type SharedSaved } from "../config/edit.ts";
 import { busyMachines, busyText, type ConnectDeps, connectionOf, filterPreview, HOST_NAME, hostFor, type HostKind, hostWhere, joinConnection, lookAtHost, metaPartProblems, type MoveSource, sourceOf, TOKEN_VARIABLE } from "./connect.ts";
@@ -2051,7 +2051,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * The item commands of a person (`src/items`): `{ as, ... }` names who (else the board's picked person). The same rules as the command
    * line on the meta ref; the server adds what only it knows: a session running on the item.
    */
-  async function person(request: IncomingMessage, response: ServerResponse, verb: "claim" | "handback" | "release"): Promise<void> {
+  async function person(request: IncomingMessage, response: ServerResponse, verb: "claim" | "handback" | "release" | "assign"): Promise<void> {
     const write = items?.write;
     if ((!items || !write || !items.work) && !options.jiraItems) return sendError(response, 403, "READ_ONLY", "Items cannot be written here: the project's host is read-only.");
     let body: Record<string, unknown>;
@@ -2086,6 +2086,16 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (done.movedToTodo) store.appendEvent({ kind: "person.moved", subject: refKey(done.ref), actor: who, data: { to: "todo", reason: `${done.ref.id} moved from Backlog to To do: ${who} took it.`, via: "board" } }, now().toISOString());
         return written(response, { work: done.ref, shared: done.shared, conflict: false }, done.message);
       }
+      if (verb === "assign") {
+        // Given to someone, as their claim made on their behalf (#370): any name, also one who never used Scope Soup.
+        const to = text(body.to)?.trim();
+        if (!to || to.length > 100) throw new Refused('Give { "id": "A-1", "to": "the person" }.');
+        const running = sessionRunning(ref);
+        if (running) throw new Refused(running);
+        const done = await assignItem(backend, ref.id, { id: to });
+        store.appendEvent({ kind: "person.assigned", subject: refKey(done.ref), actor: who, data: { to, reason: done.message, via: "board" } }, now().toISOString());
+        return written(response, { work: done.ref, shared: done.shared, conflict: false }, done.message);
+      }
       if (verb === "handback") {
         // No branch or commit is given: Scope Soup reads the Item's branch from the remote.
         const note = text(body.note);
@@ -2107,13 +2117,13 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * commands on Jira. The person is the Jira account the picked name is (`JiraBoard.person`). Jira says only that the server's
    * account wrote, so the hand-back's comment and property and a release's comment name the person, and so does an event here.
    */
-  async function jiraHold(response: ServerResponse, verb: "claim" | "handback" | "release", board: JiraBoard, body: Record<string, unknown>): Promise<void> {
+  async function jiraHold(response: ServerResponse, verb: "claim" | "handback" | "release" | "assign", board: JiraBoard, body: Record<string, unknown>): Promise<void> {
     const who = (typeof body.as === "string" ? body.as.trim() : "") || picked() || "";
     if (who === "" || who.length > 100 || typeof body.id !== "string") return sendError(response, 400, "BAD_FIELD", 'Give { "id": "DEMO-1" } and pick who you are at the top of the board.');
     const note = typeof body.note === "string" && body.note.trim() !== "" ? body.note : undefined;
     try {
       const ref = itemRefOn({ kind: "jira", host: board.host }, body.id);
-      if (verb === "claim") {
+      if (verb === "claim" || verb === "assign") {
         const running = sessionRunning(ref);
         if (running) throw new Refused(running);
       }
@@ -2127,9 +2137,18 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const person = known ?? { id: who, name: who };
       const { mainBranch } = remoteNames();
       const backend: Backend = { ...board.backend(person), mainBranch, ...(options.branches ? { branches: options.branches } : {}) };
-      const done = verb === "claim" ? await claimItem(backend, ref.id) : verb === "handback" ? await handBackItem(backend, ref.id, note ? { note } : {}) : await releaseItem(backend, ref.id, note);
-      const kind = verb === "claim" ? "person.claimed" : verb === "handback" ? "person.handed_back" : "person.released";
-      store.appendEvent({ kind, subject: refKey(ref), actor: who, data: { reason: done.message, via: "board", ...(known ? { account: known.id } : {}), ...(note ? { note } : {}) } }, now().toISOString());
+      // Given to someone on Jira (#370): the person must be one Jira can assign, named by account id, user name or display name.
+      let to: { id: string; name: string } | undefined;
+      if (verb === "assign") {
+        const named = typeof body.to === "string" ? body.to.trim() : "";
+        if (named === "" || named.length > 100) throw new Refused('Give { "id": "DEMO-1", "to": "the person" }.');
+        const found = await board.resolve(named, undefined);
+        if ("why" in found) throw new Refused(/^Jira could not say/.test(found.why) ? found.why : `"${named}" is not a person Jira can assign ${ref.id} to: name them by their name on Jira (or their account id on Cloud, their user name on Data Center).`);
+        to = found.person;
+      }
+      const done = verb === "claim" ? await claimItem(backend, ref.id) : verb === "handback" ? await handBackItem(backend, ref.id, note ? { note } : {}) : verb === "assign" ? await assignItem(backend, ref.id, to!) : await releaseItem(backend, ref.id, note);
+      const kind = verb === "claim" ? "person.claimed" : verb === "handback" ? "person.handed_back" : verb === "assign" ? "person.assigned" : "person.released";
+      store.appendEvent({ kind, subject: refKey(ref), actor: who, data: { reason: done.message, via: "board", ...(known ? { account: known.id } : {}), ...(to ? { to: to.id } : {}), ...(note ? { note } : {}) } }, now().toISOString());
       return written(response, { work: done.ref, shared: done.shared, conflict: false }, done.message);
     } catch (error) {
       if (error instanceof Refused) return sendError(response, 409, "REFUSED", error.message);
@@ -2190,6 +2209,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       hold.branch = { name, remote, mainBranch, ...branchCommands(name, remote, mainBranch) };
     }
     if (work.holder && !work.holder.actor.bot && whyNotRelease(work, at) === undefined) hold.release = action(who ? undefined : pick);
+    // Give it to anyone (#370): the people Scope Soup knows, and on Jira the people it can assign; any other name may be typed.
+    const people = jira ? await jira.people().catch(() => []) : knownPeople(store.list<WorkItem>("work"), loadAnswers(store)).map((name) => ({ id: name, name }));
+    hold.assign = { ...action(!who ? pick : sessionRunning(work.ref) ?? whyNotAssign(work, at)), people };
     return hold;
   }
 
@@ -3300,6 +3322,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (path === "/api/item/claim") return person(request, response, "claim");
         if (path === "/api/item/handback") return person(request, response, "handback");
         if (path === "/api/item/release") return person(request, response, "release");
+        if (path === "/api/item/assign") return person(request, response, "assign");
         if (path === "/api/config") return changeConfig(request, response);
         if (path === "/api/connect") return connect(request, response);
         if (path === "/api/open-folder") return openProjectFolder(request, response);

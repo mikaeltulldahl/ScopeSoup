@@ -33,6 +33,13 @@ async function call(base: string, path: string, person?: string, body?: unknown)
   return { status: response.status, body: (await response.json()) as Record<string, unknown> };
 }
 
+/** The hold buttons without Assign (#370), which its own tests read. */
+const withoutAssign = (hold: ItemPage["hold"]): ItemPage["hold"] => {
+  if (!hold) return hold;
+  const { assign: _assign, ...rest } = hold;
+  return rest;
+};
+
 const refusal = (answer: { status: number; body: Record<string, unknown> }): [number, string] => {
   const error = answer.body.error as { code: string; message: string } | undefined;
   return [answer.status, error?.message ?? ""];
@@ -66,7 +73,7 @@ async function board(deployment: "cloud" | "datacenter", sleep?: (ms: number) =>
   const base = (await server.start()).url;
   return {
     w, store, base, server,
-    hold: async (id, person) => ((await call(base, `/api/item?ref=jira:work:${id}`, person)).body as unknown as ItemPage).hold,
+    hold: async (id, person) => withoutAssign(((await call(base, `/api/item?ref=jira:work:${id}`, person)).body as unknown as ItemPage).hold),
     post: (verb, person, body) => call(base, `/api/item/${verb}`, person, body),
     last: (id) => {
       const comment = w.fake.comments[id]!.at(-1)!;
@@ -121,6 +128,30 @@ for (const deployment of ["cloud", "datacenter"] as const) {
         // Each press is an event naming who pressed it.
         const events = b.store.eventsOfKinds(PERSON_KINDS, 10).map((event) => [event.kind, event.actor, (event.data as { account?: string }).account]);
         assert.deepEqual(events.sort(), [["person.claimed", "robin example", robin], ["person.handed_back", robin, robin]].sort());
+      } finally {
+        await done(b);
+      }
+    });
+
+    test("assign gives the issue to anyone Jira can assign, by name: the assignee changes, a comment and an event name both (#370)", async () => {
+      const jonas: JiraUser = deployment === "cloud" ? { accountId: "000000:jonas-0003", displayName: "Jonas Example" } : { name: "jonas", key: "JIRAUSER10003", displayName: "Jonas Example" };
+      const b = await board(deployment, undefined, { people: [jonas] });
+      try {
+        // Offered with the people Jira can assign: never Scope Soup's own account.
+        const assign = ((await call(b.base, "/api/item?ref=jira:work:DEMO-5", "Robin Example")).body as unknown as ItemPage).hold?.assign;
+        assert.deepEqual(assign?.people.map((each) => each.name).sort(), ["Jonas Example", "Robin Example"]);
+        assert.equal(assign?.why, undefined);
+        const given = await b.post("assign", "Robin Example", { id: "DEMO-5", to: "Jonas Example" });
+        assert.equal(given.status, 200, JSON.stringify(given.body));
+        assert.equal(b.w.fake.issues.get("DEMO-5")!.fields.assignee?.displayName, "Jonas Example");
+        assert.match(b.last("DEMO-5").text, /Assigned to Jonas Example by Robin Example\./);
+        const jonasId = deployment === "cloud" ? jonas.accountId! : jonas.name!;
+        assert.deepEqual(b.store.eventsOfKinds(["person.assigned"], 10).map((event) => [event.actor, (event.data as { to?: string }).to]), [["Robin Example", jonasId]]);
+        // Someone Jira cannot assign is refused, and nothing is written.
+        const [status, message] = refusal(await b.post("assign", "Robin Example", { id: "DEMO-5", to: "Nobody Known" }));
+        assert.equal(status, 409);
+        assert.match(message, /"Nobody Known" is not a person Jira can assign DEMO-5 to/);
+        assert.equal(b.w.fake.issues.get("DEMO-5")!.fields.assignee?.displayName, "Jonas Example");
       } finally {
         await done(b);
       }
@@ -242,7 +273,7 @@ for (const deployment of ["cloud", "datacenter"] as const) {
     test("with a writable meta branch host too, each Item's buttons act on its own host", async () => {
       const b = await board(deployment, undefined, { demo: true });
       try {
-        const meta = ((await call(b.base, "/api/item?ref=demo:work:81", "ines")).body as unknown as ItemPage).hold;
+        const meta = withoutAssign(((await call(b.base, "/api/item?ref=demo:work:81", "ines")).body as unknown as ItemPage).hold);
         assert.deepEqual(meta, { claim: {} });
         assert.equal((await b.post("claim", "ines", { id: "demo:work:81" })).status, 200);
         assert.equal(((await call(b.base, "/api/item?ref=demo:work:81", "ines")).body as unknown as ItemPage).item.holder?.actor.name, "ines on demo");

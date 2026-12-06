@@ -584,9 +584,10 @@ export interface ItemPage {
   /**
    * Set by the server where the Item's hold can be changed here: the board's buttons. Claim is there unless the board's person
    * holds the Item, Hand back when they do, Release while a person holds it (anyone releases anyone's hold, the log names
-   * both). `why` says why a button cannot be pressed now. `branch` is there for the holder: where to work and push.
+   * both). `why` says why a button cannot be pressed now. `branch` is there for the holder: where to work and push. `assign` gives
+   * the Item to anyone (#370), with the people to offer: those Scope Soup knows, or on Jira those it can assign (`id` is what is sent).
    */
-  hold?: { claim?: HoldAction; handBack?: HoldAction; release?: HoldAction; branch?: ItemBranch };
+  hold?: { claim?: HoldAction; handBack?: HoldAction; release?: HoldAction; assign?: HoldAction & { people: { id: string; name: string }[] }; branch?: ItemBranch };
   /** Set by the server: the states an edit may choose (a GitHub Item has no `waiting`). */
   states?: string[];
   /**

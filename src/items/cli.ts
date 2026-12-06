@@ -20,7 +20,7 @@ import { FROM_CLAUDE_CODE } from "../model/people.ts";
 import type { Git } from "../orchestrator/process.ts";
 import { realGit } from "../orchestrator/process.ts";
 import type { JiraHost } from "../hosts/jira/index.ts";
-import { jiraBackend } from "./jiraBackend.ts";
+import { jiraBackend, jiraBoard } from "./jiraBackend.ts";
 import type { Host } from "../ports/host.ts";
 import { gitRemoteUrl } from "../config/mergeQueue.ts";
 import { DEFAULT_PORT } from "../server/server.ts";
@@ -30,9 +30,9 @@ import type { ClosedChoice } from "./githubImport.ts";
 import { DEFAULT_COMMENTS, importIssues, isRepoName, reportText } from "./githubImport.ts";
 import type { OnGitHub } from "./githubMove.ts";
 import { MOVED_LABEL, moveIssues, moveText } from "./githubMove.ts";
-import type { Backend, Details, ListFilter, NewItem, Row } from "./service.ts";
+import type { Assignee, Backend, Details, ListFilter, NewItem, Row } from "./service.ts";
 import { remoteBranches } from "./remoteBranch.ts";
-import { createItem, detailsText, handBackItem, itemDetails, listItems, Refused, releaseItem, rowText, claimItem } from "./service.ts";
+import { assignItem, createItem, detailsText, handBackItem, itemDetails, listItems, Refused, releaseItem, rowText, claimItem } from "./service.ts";
 import { plural } from "../model/plural.ts";
 
 type Env = Record<string, string | undefined>;
@@ -50,6 +50,10 @@ export const USAGE = `Usage: pnpm item <verb> [options]
       beyond the main branch, is refused.
   release ID [--note TEXT]
       Give the item back without a branch. An agent may pick it up.
+  assign ID --to NAME
+      Give the item to someone: they hold it, as their own claim would, so Scope Soup does not start it. A person's hold is
+      replaced; an agent's is refused. Anyone may be named, also someone who never used Scope Soup (on GitHub a login, on
+      Jira a person it can assign). The host says who gave it to whom. Release gives it back to the agents.
   list [--mine | --free] [--all] [--search TEXT] [--json]
       What there is and who holds what. --search keeps the items whose id, title, labels or text hold every word.
   show ID [--json]
@@ -100,6 +104,7 @@ interface Doer {
   claim(id: string, from?: string): Promise<{ message: string }>;
   handback(id: string, input: { note?: string }): Promise<{ message: string }>;
   release(id: string, note?: string): Promise<{ message: string }>;
+  assign(id: string, to: string): Promise<{ message: string }>;
   list(filter: ListFilter): Promise<Row[]>;
   show(id: string): Promise<Details>;
   /** Frees what the doer holds (a host's git processes). */
@@ -192,6 +197,7 @@ function serverDoer(deps: CliDeps, base: string, who: string): Doer {
     claim: (id, from) => said("/api/item/claim", { id, ...(from ? { from } : {}) }),
     handback: (id, input) => said("/api/item/handback", { id, ...input }),
     release: (id, note) => said("/api/item/release", { id, ...(note ? { note } : {}) }),
+    assign: (id, to) => said("/api/item/assign", { id, to }),
     async list(filter) {
       const query = new URLSearchParams({ as: who, ...(filter.mine ? { mine: "1" } : {}), ...(filter.free ? { free: "1" } : {}), ...(filter.all ? { all: "1" } : {}), ...(filter.search ? { search: filter.search } : {}) });
       return ((await call("GET", `/api/item/rows?${query}`)) as { rows: Row[] }).rows;
@@ -205,12 +211,14 @@ function serverDoer(deps: CliDeps, base: string, who: string): Doer {
 
 // --- directly on the host ---
 
-function hostDoer(backend: Backend, host: Host): Doer {
+/** `resolve`: who a name is on the host, where people are accounts (Jira); else the name is the person. */
+function hostDoer(backend: Backend, host: Host, resolve: (name: string) => Promise<Assignee> = async (name) => ({ id: name })): Doer {
   return {
     create: (input) => createItem(backend, input),
     claim: (id, from) => claimItem(backend, id, from ? { from } : {}),
     handback: (id, input) => handBackItem(backend, id, input),
     release: (id, note) => releaseItem(backend, id, note),
+    assign: async (id, to) => assignItem(backend, id, await resolve(to)),
     list: (filter) => listItems(backend, filter),
     show: (id) => itemDetails(backend, id),
     close: async () => void (await host.stop?.()),
@@ -252,7 +260,14 @@ async function open(deps: CliDeps, setup: Setup, values: { as?: string; server?:
     const me = await host.info.whoami();
     if (values.as && values.as !== me.id && values.as !== me.name) throw new Refused(`On Jira the item is held by the token's account, ${me.name}; --as ${values.as} cannot hold it.`);
     const backend = jiraBackend(host, { person: me, now, mainBranch: setup.mainBranch, branches: branchesOf(deps, setup), ...(deps.sleep ? { sleep: deps.sleep } : {}) });
-    return { doer: hostDoer(backend, host), via: `Jira ${jira.project} as ${me.name}`, kind: "jira" };
+    // Who `assign --to` names: a person Jira can assign, by account id, user name or display name.
+    const board = jiraBoard(host, { now });
+    const resolveTo = async (name: string): Promise<Assignee> => {
+      const found = await board.resolve(name, undefined);
+      if ("why" in found) throw new Refused(/^Jira could not say/.test(found.why) ? found.why : `"${name}" is not a person Jira can assign items to: name them by their name on Jira (or their account id on Cloud, their user name on Data Center).`);
+      return { id: found.person.id, name: found.person.name };
+    };
+    return { doer: hostDoer(backend, host, resolveTo), via: `Jira ${jira.project} as ${me.name}`, kind: "jira" };
   }
   const github = setup.settings.github;
   if (!github) throw new Refused("No item host is configured.");
@@ -279,6 +294,7 @@ const OPTIONS = {
   label: { type: "string", multiple: true },
   as: { type: "string" },
   note: { type: "string" },
+  to: { type: "string" },
   from: { type: "string" },
   config: { type: "string" },
   server: { type: "string" },
@@ -315,7 +331,7 @@ export async function runItemCli(argv: string[], deps: CliDeps): Promise<number>
     return values.help ? 0 : 2;
   }
   if (verb === "import") return runImport(positionals[1], values, deps);
-  if (!["new", "claim", "handback", "release", "list", "show"].includes(verb)) {
+  if (!["new", "claim", "handback", "release", "assign", "list", "show"].includes(verb)) {
     deps.err(`Unknown verb "${verb}".\n\n${USAGE}`);
     return 2;
   }
@@ -353,6 +369,10 @@ export async function runItemCli(argv: string[], deps: CliDeps): Promise<number>
         break;
       case "release":
         deps.out((await doer.release(id as string, values.note)).message);
+        break;
+      case "assign":
+        if (!values.to?.trim()) throw new Refused("Name who gets it: item assign ID --to NAME.");
+        deps.out((await doer.assign(id as string, values.to.trim())).message);
         break;
       case "list": {
         if (values.mine && values.free) throw new Refused("--mine and --free together list nothing.");

@@ -286,6 +286,8 @@ export async function postPlace(ref: string, before: string | null, lane: string
 export const postRelease = (id: string) => postJson("/api/item/release", { id });
 /** The board's person takes the Item; Scope Soup leaves it alone. */
 export const postClaim = (id: string) => postJson("/api/item/claim", { id });
+/** The board's person gives the Item to someone (#370): they hold it, and Scope Soup leaves it alone. */
+export const postAssign = (id: string, to: string) => postJson("/api/item/assign", { id, to });
 /** The board's person hands the Item back: Scope Soup reads its branch from the remote and records the tip; it reviews it next. */
 export const postHandBack = (id: string, fields: { note?: string }) => postJson("/api/item/handback", { id, ...fields });
 /** Whether the Item's branch is on the remote now, for the command to start working. */
