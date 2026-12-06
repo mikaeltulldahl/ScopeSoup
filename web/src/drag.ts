@@ -1,9 +1,9 @@
 // Moving cards on the board (#222): by dragging, or with Alt and the arrow keys. Where a card may go is what the Item page's State
 // menu offers (`stateOptions`, #154): this maps the board's lanes onto its options, and a drop sends the option's steps with the
 // same Undo wait. To do and Backlog have an order: a drop there also places the card right above another one (`/api/item/place`).
-// A drag carries a list of cards, so moving several at once can come later. Pure (no DOM), so src/webDrag.test.ts can test it.
+// The drag itself is dragModel.ts. Pure (no DOM), so src/webDrag.test.ts can test it.
 
-import type { CardView, LaneView } from "../../src/core/views.ts";
+import type { CardView, DropView, LaneView } from "../../src/core/views.ts";
 import { MERGE_LANE } from "./mergeLane.ts";
 import type { StateKey, StateOption } from "./stateMenu.ts";
 
@@ -17,8 +17,21 @@ export function laneState(lane: string): StateKey | undefined {
   return keys.includes(lane) ? (lane as StateKey) : undefined;
 }
 
-/** What a drop on a lane does: nothing new (its own lane: only the place), the option's steps, or why it is refused. */
-export type Verdict = { ok: true; option?: StateOption } | { ok: false; why: string };
+/**
+ * What a drop on a lane does: nothing new (its own lane: only the place), the option's steps, or why it is refused. `unplaced`:
+ * the lane takes the card but it has no place in the lane's order (an umbrella or a person's Item in To do): it goes there with
+ * no place, and the lane takes it as a whole.
+ */
+export type Verdict = { ok: true; option?: StateOption; unplaced?: boolean } | { ok: false; why: string };
+
+/**
+ * Whether an Item has no place in To do's order: an umbrella (open children) or an Item a person holds, which nothing plans
+ * (the board gives them no number, `buildBoard`). Such an Item is moved to To do without a place, never refused.
+ */
+export const placeless = (page: Pick<DropView, "item">): boolean => page.item.openChildren > 0 || (page.item.holder !== undefined && page.item.holder.actor.bot !== true);
+
+/** The lanes where a place in the order is not set for a placeless Item. */
+export const PLACED_BY_PLAN: readonly string[] = ["todo"];
 
 /** The verdict for dropping on `lane`, from the State menu's options and the column the Item is in (`currentState`). */
 export function dropVerdict(options: readonly StateOption[], current: StateKey, lane: string): Verdict {
@@ -33,35 +46,13 @@ export function dropVerdict(options: readonly StateOption[], current: StateKey, 
   return { ok: true, option };
 }
 
-/** Where among cards with these vertical middles a pointer at `y` goes: the index of the first card below it. */
-export function insertionIndex(middles: readonly number[], y: number): number {
-  const index = middles.findIndex((middle) => y < middle);
-  return index < 0 ? middles.length : index;
-}
-
-/**
- * The gap's place among the lane's shown cards (without the carried ones) while a drag moves: a card gives way as soon as the
- * pointer enters its edge, not at its middle. `rects`: the shown cards as drawn now, with the gap in between (the cards after it are
- * pushed down); `gap`: where the gap is, undefined when the pointer has just come into this lane (no gap yet: the middles decide).
- * Moving down, the card below the gap goes above it once the pointer is in its top edge; moving up, the card above goes below it
- * once the pointer is in its bottom edge. Only the direction of the pointer's move counts, so a card that has just moved under the
- * pointer does not move back. The gap drawn is where the drop lands.
- */
-export function slotIndex(rects: readonly { top: number; bottom: number }[], y: number, gap: number | undefined, direction: "down" | "up"): number {
-  if (gap === undefined || gap > rects.length) return insertionIndex(rects.map((rect) => (rect.top + rect.bottom) / 2), y);
-  let index = gap;
-  if (direction === "down") while (index < rects.length && y >= rects[index]!.top) index++;
-  else while (index > 0 && y <= rects[index - 1]!.bottom) index--;
-  return index;
-}
+/** Whether the card has a place in its lane's order: in To do the numbered ones (an umbrella or a person's Item is not planned). */
+export const inOrder = (card: Pick<CardView, "position" | "lane">): boolean => card.lane !== "todo" || card.position !== undefined;
 
 /**
  * The card a drop at `index` of the lane's shown cards (without the dragged ones) lands right above, for `/api/item/place`: the
  * first one at or after it that is in the order (in To do the numbered ones), or null for last.
  */
-/** Whether the card has a place in its lane's order: in To do the numbered ones (an umbrella or a person's Item is not planned). */
-export const inOrder = (card: Pick<CardView, "position" | "lane">): boolean => card.lane !== "todo" || card.position !== undefined;
-
 export function beforeKey(cards: readonly Pick<CardView, "key" | "position" | "lane">[], index: number): string | null {
   return cards.slice(index).find(inOrder)?.key ?? null;
 }
@@ -85,6 +76,8 @@ export interface Shown {
   key: string;
   lane: string;
   before?: string | null;
+  /** Moved with no place in the lane's order (an umbrella to To do): once the board has it in the lane, it is left where the board puts it. */
+  noPlace?: boolean;
 }
 
 /**
@@ -97,10 +90,12 @@ export function withShown(lanes: readonly LaneView[], shown: readonly Shown[]): 
     const target = result.find((lane) => lane.lane === move.lane);
     const from = result.find((lane) => lane.cards.some((card) => card.key === move.key));
     const card = from?.cards.find((each) => each.key === move.key);
-    if (!target || !from || !card) continue;
+    if (!target || !from || !card || (move.noPlace && from === target)) continue;
     result = result.map((lane) => (lane === from ? { ...lane, cards: lane.cards.filter((each) => each.key !== move.key), total: lane.total - 1 } : lane));
     const into = result.find((lane) => lane.lane === move.lane)!;
-    const at = move.before === undefined ? 0 : move.before === null ? into.cards.length : Math.max(0, into.cards.findIndex((each) => each.key === move.before));
+    // With no place it goes above To do's Items not triaged yet (their divider counts the last cards).
+    const last = into.cards.length - (move.noPlace ? (into.notTriaged ?? 0) : 0);
+    const at = move.before === undefined ? 0 : move.before === null ? last : Math.max(0, into.cards.findIndex((each) => each.key === move.before));
     // In another lane the server's reason is the old lane's ("in Backlog: ...") until it is sent: the card says nothing meanwhile,
     // except a person's hold, which goes along (#313).
     const held = card.heldBy !== undefined && card.reason === `held by ${card.heldBy}`;
@@ -109,6 +104,33 @@ export function withShown(lanes: readonly LaneView[], shown: readonly Shown[]): 
     result = result.map((lane) => (lane === into ? { ...lane, cards, total: lane.total + 1 } : lane));
   }
   return result;
+}
+
+/**
+ * Moves sent that the board still shows where they were dropped (#372): from the moment one is due (`start`) until the first board
+ * loaded after its send finished (`finish`, then `board` with each board drawn). Without it the card went back to its old place
+ * while the requests ran and the refreshes came in (the children of an umbrella moving along), then to its new one.
+ * The board's loads keep only the newest answer, so a board seen after `finish` was asked for after the send.
+ */
+export function inFlight<T>() {
+  const flying = new Map<T, number | undefined>();
+  let seen = 0;
+  let last: object | undefined;
+  return {
+    start(change: T): void {
+      flying.set(change, undefined);
+    },
+    finish(change: T): void {
+      if (flying.has(change)) flying.set(change, seen);
+    },
+    board(board: object): void {
+      if (board === last) return;
+      last = board;
+      seen++;
+      for (const [change, at] of flying) if (at !== undefined && seen > at) flying.delete(change);
+    },
+    list: (): T[] => [...flying.keys()],
+  };
 }
 
 /**
@@ -228,49 +250,3 @@ export function keyMoves(lanes: readonly { lane: string; cards: readonly Pick<Ca
   }
   return moves;
 }
-
-/** A drag under way, as the lanes draw it. `keys`: the cards carried (the selection when the grabbed card is in it), in board order. */
-export interface DragView {
-  keys: string[];
-  /** The lane the grabbed card is picked up from (the merge queue's lane for a card in Queued or Checking). */
-  from: string;
-  /** The carried cards' height together, for the gap that opens where they would land. */
-  height: number;
-  /** The lane and the place among its shown cards (without the carried ones) under the pointer. */
-  over?: { lane: string; index: number };
-  /** Per lane, whether it takes the card, once the Item's page has said (`dropVerdict`). Until then another lane under the pointer is drawn as checking. */
-  verdicts?: Record<string, Verdict>;
-}
-
-/** What one lane draws of a drag: the carried cards left out, the gap where they would land, or why it does not take them. */
-export interface LaneDrag {
-  hidden: ReadonlySet<string>;
-  gapAt?: number;
-  height: number;
-  refused?: string;
-  takes?: boolean;
-  /** The pointer is over this lane and the Item's page has not said yet whether it takes the card: grey outline and a spinner. */
-  checking?: boolean;
-}
-
-/**
- * What lane `lane` draws of the drag. Nothing is promised before the verdict is known: another lane is only "checking" (grey, with a spinner) while the pointer is over it, until the Item's
- * page has said. A lane without an order opens no gap (a drop there puts the card last or first, it is not placed): its own lane
- * draws nothing at all and keeps the card in its place, another one that takes the card is only highlighted.
- */
-export function laneDrag(drag: DragView | null, lane: string): LaneDrag | undefined {
-  if (!drag) return undefined;
-  const ordered = ORDERED_LANES.includes(lane);
-  const own = drag.from === lane;
-  const hidden = ordered ? new Set(drag.keys) : new Set<string>();
-  const here = drag.over?.lane === lane;
-  if (own && !ordered) return { hidden, height: drag.height };
-  const verdict = own ? ({ ok: true } as const) : drag.verdicts?.[lane];
-  if (!verdict) return { hidden, height: drag.height, ...(here ? { checking: true } : {}) };
-  if (!verdict.ok) return { hidden, height: drag.height, ...(here ? { refused: verdict.why } : {}) };
-  if (!here) return { hidden, height: drag.height };
-  return { hidden, height: drag.height, ...(ordered ? { gapAt: drag.over!.index } : {}), ...(own ? {} : { takes: true }) };
-}
-
-/** The lane's cards as drawn during a drag: without the carried ones. */
-export const shownCards = (cards: readonly CardView[], drag: LaneDrag | undefined): CardView[] => (drag ? cards.filter((card) => !drag.hidden.has(card.key)) : [...cards]);

@@ -4,8 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { CardView, LaneView } from "./core/views.ts";
-import type { DragView } from "../web/src/drag.ts";
-import { beforeKey, dropVerdict, laneDrag, shownBefore, shownCards, slotIndex, insertionIndex, keyMove, groupToast, keyMoves, laneState, placeText, stuckNote, rangeKeys, selectedInOrder, withShown } from "../web/src/drag.ts";
+import { beforeKey, dropVerdict, inFlight, placeless, shownBefore, keyMove, groupToast, keyMoves, laneState, placeText, stuckNote, rangeKeys, selectedInOrder, withShown } from "../web/src/drag.ts";
 import type { MenuPage } from "../web/src/stateMenu.ts";
 import { cardText } from "../web/src/cardText.ts";
 import { currentState, stateOptions } from "../web/src/stateMenu.ts";
@@ -57,9 +56,6 @@ test("drag: the board's lanes map onto the menu's states; the merge queue's lane
 const card = (key: string, lane: CardView["lane"] = "todo", position?: number): CardView => ({ key, label: key, lane, ...(position !== undefined ? { position } : {}) }) as CardView;
 
 test("drag: a drop lands above the card under the pointer, skipping cards outside To do's order", () => {
-  assert.equal(insertionIndex([10, 30, 50], 5), 0);
-  assert.equal(insertionIndex([10, 30, 50], 31), 2);
-  assert.equal(insertionIndex([10, 30, 50], 99), 3);
   const todo = [card("a", "todo", 1), card("umbrella"), card("b", "todo", 2)];
   assert.equal(beforeKey(todo, 0), "a");
   assert.equal(beforeKey(todo, 1), "b");
@@ -200,89 +196,68 @@ test("drag: several cards moved down past an umbrella are drawn above it too", (
   ]);
 });
 
-const view = (fields: Partial<DragView> = {}): DragView => ({ keys: ["x"], from: "blocked", height: 40, over: { lane: "todo", index: 1 }, ...fields });
-
-test("drag: before the Item's page has said, another lane under the pointer is only checking (no slot, no highlight, no banner)", () => {
-  const drag = view();
-  assert.deepEqual(laneDrag(drag, "todo"), { hidden: new Set(["x"]), height: 40, checking: true });
-  // A lane the pointer is not over says nothing.
-  assert.deepEqual(laneDrag(drag, "backlog"), { hidden: new Set(["x"]), height: 40 });
-  assert.equal(laneDrag(null, "todo"), undefined);
-  // The card's own lane shows its slot at once, whatever the page will say.
-  const own = laneDrag(view({ from: "todo", over: { lane: "todo", index: 1 } }), "todo");
-  assert.equal(own?.gapAt, 1);
-  assert.equal(own?.checking, undefined);
-  // Once the answer is in, checking is over.
-  assert.equal(laneDrag(view({ verdicts: { todo: { ok: true } } }), "todo")?.checking, undefined);
+test("drag: an umbrella or a person's Item has no place in To do's order; a bot's hold does not take it away", () => {
+  const item = (fields: object) => ({ item: { state: "backlog", label: "#90", stamp: "s", openChildren: 0, ...fields } }) as unknown as Parameters<typeof placeless>[0];
+  assert.equal(placeless(item({ openChildren: 1 })), true);
+  assert.equal(placeless(item({ holder: { actor: { id: "ana", name: "ana" } } })), true);
+  assert.equal(placeless(item({ holder: { actor: { id: "bot", name: "bot", bot: true } } })), false);
+  assert.equal(placeless(item({})), false);
 });
 
-test("drag: a verdict known says the same from the first draw: refused shows the banner, no slot", () => {
-  const refused = laneDrag(view({ verdicts: { todo: { ok: false, why: "remove its blockers in Edit" } } }), "todo");
-  assert.equal(refused?.refused, "remove its blockers in Edit");
-  assert.equal(refused?.gapAt, undefined);
-  // The verdict arriving later changes a neutral lane into the refused one, never a slot into a refusal.
-  const taken = laneDrag(view({ verdicts: { todo: { ok: true } } }), "todo");
-  assert.equal(taken?.gapAt, 1);
-  assert.equal(taken?.takes, true);
-});
-
-test("drag: a lane without an order opens no gap: its own lane draws nothing and keeps the card, another is only highlighted", () => {
-  const own = laneDrag(view({ over: { lane: "blocked", index: 0 } }), "blocked");
-  assert.deepEqual(own, { hidden: new Set(), height: 40 });
-  assert.equal(shownCards([card("x", "blocked"), card("y", "blocked")], own).length, 2);
-  const other = laneDrag(view({ from: "todo", over: { lane: "blocked", index: 0 }, verdicts: { blocked: { ok: true } } }), "blocked");
-  assert.equal(other?.gapAt, undefined);
-  assert.equal(other?.takes, true);
-  // An ordered lane: its own opens a gap right away (the card stays, only its place changes) and hides the carried card.
-  const ordered = laneDrag(view({ from: "todo", over: { lane: "todo", index: 2 } }), "todo");
-  assert.equal(ordered?.gapAt, 2);
-  assert.equal(ordered?.takes, undefined);
-  assert.ok(ordered?.hidden.has("x"));
-});
-
-test("drag: same lane, one slot down: the pointer's index among the cards without the carried one maps onto the right card", () => {
-  // The lane draws 52, 46, 55, 60 (41 is carried, hidden); the pointer passes 46's middle (y 100) but not 55's (y 150).
-  const rest = [card("52", "todo", 1), card("46", "todo", 3), card("55"), card("60", "todo", 4)];
-  const middles = [50, 100, 150, 200];
-  const index = insertionIndex(middles, 120);
-  assert.equal(index, 2);
-  assert.equal(rest[index - 1]!.key, "46");
-  // Without the umbrella the drop is above 55's next neighbour as well as drawn there: no card is skipped by the index itself.
-  const plain = [card("52", "todo", 1), card("46", "todo", 2), card("55", "todo", 3)];
-  assert.equal(beforeKey(plain, insertionIndex([50, 100, 150], 120)), "55");
-  // With the umbrella, the server gets the next numbered card, and the board draws the card where the pointer left it.
-  assert.equal(beforeKey(rest, index), "60");
-  assert.equal(shownBefore(rest, index), "55");
-});
-
-test("drag: a card gives way when the pointer enters its edge, going down by its top edge and going up by its bottom edge", () => {
-  // Lane of four cards 40 high with 8 between; the gap (40 high) is at index 1: card A above it, B, C, D pushed down.
-  const rects = [
-    { top: 0, bottom: 40 }, // A
-    { top: 96, bottom: 136 }, // B (gap at 48..88)
-    { top: 144, bottom: 184 }, // C
-    { top: 192, bottom: 232 }, // D
+test("owner's case: #90 (an umbrella, child #94) to To do settles once: no hop back while it is sent and its child moves along", () => {
+  const backlog = (cards: CardView[]) => lane("backlog", cards);
+  const todo = (cards: CardView[]) => lane("todo", cards);
+  const b90 = card("90", "backlog");
+  const b94 = card("94", "backlog");
+  const move = { key: "90", lane: "todo", before: null, noPlace: true };
+  // The boards as they come in: before the send, after the pick moved #90 (the server puts it among its unnumbered cards), then
+  // after its child #94 came along, then the reload after the send.
+  const boards = [
+    [backlog([b90, b94]), todo([card("81", "todo", 1), card("82", "todo", 2)])],
+    [backlog([b94]), todo([card("81", "todo", 1), card("90"), card("82", "todo", 2)])],
+    [backlog([]), todo([card("81", "todo", 1), card("90"), card("94"), card("82", "todo", 2)])],
+    [backlog([]), todo([card("81", "todo", 1), card("90"), card("94"), card("82", "todo", 2)])],
   ];
-  // Moving down inside the gap or just above B: the gap stays.
-  assert.equal(slotIndex(rects, 60, 1, "down"), 1);
-  assert.equal(slotIndex(rects, 95, 1, "down"), 1);
-  // The pointer touching B's top edge moves B out of the way: the gap is below B at once, not at B's middle (116).
-  assert.equal(slotIndex(rects, 96, 1, "down"), 2);
-  assert.equal(slotIndex(rects, 100, 1, "down"), 2);
-  // The gap now sits where it will land: above C, below B.
-  assert.equal(slotIndex(rects, 120, 2, "down"), 2);
-  // Moving up: A gives way when the pointer is in its bottom edge (A ends at 40), not at its middle (20).
-  assert.equal(slotIndex(rects, 41, 1, "up"), 1);
-  assert.equal(slotIndex(rects, 40, 1, "up"), 0);
-  assert.equal(slotIndex(rects, 30, 1, "up"), 0);
-  // A card that has just moved under a still pointer does not move back: only the direction of the move counts.
-  assert.equal(slotIndex(rects, 100, 2, "down"), 2);
-  assert.equal(slotIndex([{ top: 0, bottom: 40 }, { top: 48, bottom: 88 }], 50, 1, "up"), 1);
-  // A fast move passes several cards.
-  assert.equal(slotIndex(rects, 200, 1, "down"), 4);
-  assert.equal(slotIndex(rects, 5, 3, "up"), 0);
-  // The pointer just came into the lane: no gap yet, the middles decide as before.
-  assert.equal(slotIndex([{ top: 0, bottom: 40 }, { top: 48, bottom: 88 }], 30, undefined, "down"), 1);
-  assert.equal(slotIndex([{ top: 0, bottom: 40 }, { top: 48, bottom: 88 }], 10, undefined, "down"), 0);
-  assert.equal(slotIndex([], 10, undefined, "down"), 0);
+  const flying = inFlight<typeof move>();
+  const drawn: string[] = [];
+  const draw = (board: LaneView[]) => {
+    flying.board(board);
+    drawn.push(withShown(board, flying.list()).map((each) => `${each.lane}:${each.cards.map((one) => one.key).join(",")}`).join(" "));
+  };
+  // While it waits in its Undo wait (not part of this) it is drawn last in To do; then it is due and sent.
+  flying.start(move);
+  draw(boards[0]!);
+  draw(boards[1]!);
+  draw(boards[2]!);
+  flying.finish(move);
+  draw(boards[2]!);
+  draw(boards[3]!);
+  assert.deepEqual(drawn, [
+    "backlog:94 todo:81,82,90",
+    "backlog:94 todo:81,90,82",
+    "backlog: todo:81,90,94,82",
+    "backlog: todo:81,90,94,82",
+    "backlog: todo:81,90,94,82",
+  ]);
+  assert.ok(drawn.every((line) => !line.startsWith("backlog:90")), "never back in Backlog");
+  assert.deepEqual(flying.list(), []);
+  // A move with a place keeps it while it is sent, whatever the boards in between show.
+  const placed = { key: "90", lane: "todo", before: "82" };
+  const other = inFlight<typeof placed>();
+  other.start(placed);
+  other.board(boards[1]!);
+  assert.deepEqual(withShown(boards[1]!, other.list())[1]!.cards.map((one) => one.key), ["81", "90", "82"]);
+  other.finish(placed);
+  other.board(boards[1]!);
+  assert.equal(other.list().length, 1, "the board drawn again is not a new one");
+  other.board(boards[3]!);
+  assert.deepEqual(other.list(), []);
+});
+
+test("drag: a card moved to To do with no place is drawn above the Items not triaged yet, and left where the board has it", () => {
+  const todo: LaneView = { ...lane("todo", [card("81", "todo", 1), card("82", "todo", 2), card("91")]), notTriaged: 1 };
+  const lanes = [lane("backlog", [card("90", "backlog")]), todo];
+  assert.deepEqual(withShown(lanes, [{ key: "90", lane: "todo", before: null, noPlace: true }])[1]!.cards.map((one) => one.key), ["81", "82", "90", "91"]);
+  const there = [lane("backlog", []), { ...todo, cards: [card("81", "todo", 1), card("90"), card("82", "todo", 2), card("91")] }];
+  assert.deepEqual(withShown(there, [{ key: "90", lane: "todo", before: null, noPlace: true }])[1]!.cards.map((one) => one.key), ["81", "90", "82", "91"]);
 });

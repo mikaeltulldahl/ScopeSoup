@@ -476,10 +476,10 @@ export interface RunView {
 
 /**
  * What the board's drag reads of an Item (`GET /api/item/drop?ref=`), far less than its page: the State menu's inputs (where it
- * may be dropped) and what planning a drop needs (`label`, `stamp`).
+ * may be dropped) and what planning a drop needs (`label`, `stamp`; `holder` and `openChildren`: whether it has a place in To do's order).
  */
 export type DropView = Pick<ItemPage, "lane" | "canEdit" | "hold" | "moves" | "remote"> & {
-  item: Pick<ItemPage["item"], "state" | "label" | "stamp" | "holder">;
+  item: Pick<ItemPage["item"], "state" | "label" | "stamp" | "holder" | "openChildren">;
   sessions: { live: Pick<ItemPage["sessions"]["live"][number], "role" | "chat">[] };
 };
 
