@@ -84,7 +84,7 @@ const postJson = async (path: string, body: unknown): Promise<{ status: number; 
 
 describe("a GitHub Item's links and parent on its page (#368, #365)", () => {
   test("Blocked by and Blocks are dependencies on GitHub; Related is kept in Scope Soup's record, and the page says where each is kept", async () => {
-    for (const id of ["1", "2", "3"]) store.put(work(id), "sync", at);
+    for (const id of ["1", "2", "3", "4"]) store.put(work(id), "sync", at);
     fake.blockedBy.clear();
     fake.clear();
     assert.equal((await postJson("/api/item/link", { ref: "github:work:1", add: { type: "blocks", item: "#2" } })).status, 200);

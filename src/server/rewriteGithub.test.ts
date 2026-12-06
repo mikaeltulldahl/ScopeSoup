@@ -236,15 +236,16 @@ describe("the board's edits of a GitHub Item", () => {
     assert.equal(body.replaceAll("\u200b", ""), "Tide table units.\n\n## Verification\n\nAsk @robin to read it.");
   });
 
-  test("a refused PATCH leaves the store row unchanged and writes orchestrator.host_write_failed", async () => {
+  test("a refused PATCH leaves the change out of the store row and writes orchestrator.host_write_failed", async () => {
     refused.add("23");
     const key = cached("23");
-    const row = () => JSON.stringify(store.get({ host: "github", kind: "work", id: "23" }));
-    const was = row();
+    const title = () => store.get<{ title: string }>({ host: "github", kind: "work", id: "23" })?.title;
+    const was = title();
     const edited = await postEdit({ ref: key, title: "Never written" });
     assert.equal(edited.status, 400);
     assert.equal((edited.body.error as { code: string }).code, "WRITE_REFUSED");
-    assert.equal(row(), was);
+    // The row is read back from GitHub after the attempt (#377), so it holds what GitHub has: not the refused title.
+    assert.equal(title(), was);
     const events = store.eventsAfter(0, 10_000).filter((event) => event.kind === "orchestrator.host_write_failed" && event.subject === key);
     assert.equal(events.length, 1);
     assert.match(JSON.stringify(events[0]!.data), /title.*403/);
