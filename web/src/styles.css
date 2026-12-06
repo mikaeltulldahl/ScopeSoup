@@ -676,6 +676,13 @@ button.decision-choice:hover:not(:disabled) { background: var(--accent-soft); fi
 .hold { display: grid; gap: 8px; margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
 .hold p { margin: 0; overflow-wrap: anywhere; }
 .hold-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.scope-form { display: grid; gap: 8px; max-width: 40rem; }
+.scope-form label { display: grid; gap: 4px; }
+.scope-form select, .scope-form textarea { font: inherit; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--text); }
+.scope-form textarea { width: 100%; box-sizing: border-box; resize: vertical; font-family: var(--mono, monospace); }
+.scope-paths { margin: 4px 0; padding-left: 1.2rem; }
+.scope-proposal { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 4px; }
+.tag-size-large { border-color: var(--yours-line); background: var(--yours-soft); color: var(--yours); }
 .hold-assign { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 8px; }
 .hold-assign label { display: grid; gap: 4px; }
 .hold-assign input { font: inherit; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--text); }

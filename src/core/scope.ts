@@ -78,7 +78,10 @@ export function scopeProposal(log: readonly LogRecord[]): (Scope & { size: Size;
   const person = personScope(log);
   const triage = triageScope(log);
   // After it in the log, which is in fold order (meta branch) or as written (Scope Soup's log on an issue).
-  const place = (at: string, kind: (line: LogRecord) => boolean): number => log.findLastIndex((line) => line.at === at && kind(line));
+  const place = (at: string, kind: (line: LogRecord) => boolean): number => {
+    for (let index = log.length - 1; index >= 0; index--) if (log[index]!.at === at && kind(log[index]!)) return index;
+    return -1;
+  };
   if (!person || !triage?.size || place(triage.at, (line) => line.kind === "session") < place(person.at, (line) => line.kind === SCOPE_KIND)) return undefined;
   if (triage.size === person.size && samePaths(triage.paths, person.paths)) return undefined;
   return { size: triage.size, paths: triage.paths, at: triage.at };
