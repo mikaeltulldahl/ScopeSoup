@@ -35,7 +35,7 @@ import { keptAs, LINK_WORDS, parentLoops, refOf, waitsThrough } from "../core/li
 import { dropLink, keepLink, readLinks } from "../store/links.ts";
 import { applyChange, asLabelChange, changeText, isEmptyChange } from "../model/labels.ts";
 import type { OpenDiffResult } from "../orchestrator/diffTool.ts";
-import { orderBands, planOrder, waitingReasons } from "../orchestrator/candidates.ts";
+import { orderBands, planOrder } from "../orchestrator/candidates.ts";
 import { SCOPESOUP } from "../orchestrator/hostActions.ts";
 import { explainOrder, voteForPlace, voteLimits } from "../orchestrator/score.ts";
 import { setVote, voteInStore } from "../store/votes.ts";
@@ -481,19 +481,19 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (plan.plannedSessions !== undefined) snapshot.plannedSessions = plan.plannedSessions;
     if (plan.level !== undefined) snapshot.level = plan.level;
     const jobs = loadJobs(store);
-    const order = planOrder(snapshot.works, snapshot.changes, jobs, at.toISOString(), plan.bugLabels);
+    const order = planOrder(snapshot.works, jobs, plan.bugLabels);
     // From level 1 To do has a divider above the Items not triaged yet.
     const divided = options.configFile !== undefined && (plan.level ?? 0) >= 1;
     const notTriaged = divided ? withoutTriageKeys(snapshot.works, jobs) : undefined;
     const board = buildBoard(snapshot, at, order.map((item) => refKey(item.ref)), self(), notTriaged);
     // The limited resources, who holds their units and what waits for one.
     const resources = plan.resources && plan.resources.length > 0 ? resourcesView(plan.resources, readResourceState(store)) : undefined;
-    // Each numbered To do card says why it is where it is, a held one too (#372).
+    // Each numbered To do card says why it is where it is.
     const todo = board.lanes.find((lane) => lane.lane === "todo");
     if (todo) {
       const byKey = new Map(snapshot.works.map((item) => [refKey(item.ref), item]));
       const numbered = todo.cards.filter((card) => card.position !== undefined);
-      const context = { all: snapshot.works, jobs, bugLabels: plan.bugLabels, waits: waitingReasons(snapshot.works, snapshot.changes, jobs, at.toISOString()) };
+      const context = { all: snapshot.works, jobs, bugLabels: plan.bugLabels };
       const why = explainOrder(numbered.flatMap((card) => byKey.get(card.key) ?? []), context);
       const limits = voteLimits(numbered.flatMap((card) => byKey.get(card.key) ?? []), context);
       todo.cards = todo.cards.map((card) => {
@@ -504,7 +504,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     }
     // The band of the order each card of To do and Backlog is in, as the lane is drawn: a drop places it only among the cards of its
     // band (#372). To do draws the Items not triaged yet below its divider first, then the planned order (`buildBoard`).
-    const bands = orderBands(snapshot.works, snapshot.changes, jobs, at.toISOString(), plan.bugLabels);
+    const bands = orderBands(snapshot.works, jobs, plan.bugLabels);
     for (const lane of board.lanes) {
       if (lane.lane !== "todo" && lane.lane !== "backlog") continue;
       lane.cards = lane.cards.map((card) => (bands.has(card.key) ? { ...card, band: drawnBand(lane.lane, bands.get(card.key)!, notTriaged?.has(card.key) ?? false) } : card));
@@ -533,9 +533,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
     const byKey = new Map(snapshot.works.map((work) => [refKey(work.ref), work]));
     const todo = boardNow().lanes.find((lane) => lane.lane === "todo")?.cards.filter((card) => card.position !== undefined).sort((a, b) => a.position! - b.position!) ?? [];
-    const jobs = loadJobs(store);
-    const waits = waitingReasons(snapshot.works, snapshot.changes, jobs, snapshotNow());
-    const move = voteForPlace(todo.flatMap((card) => byKey.get(card.key) ?? []), body.ref, body.direction, { all: snapshot.works, jobs, bugLabels: (options.planning?.() ?? { bugLabels: ["bug"] }).bugLabels, waits });
+    const move = voteForPlace(todo.flatMap((card) => byKey.get(card.key) ?? []), body.ref, body.direction, { all: snapshot.works, jobs: loadJobs(store), bugLabels: (options.planning?.() ?? { bugLabels: ["bug"] }).bugLabels });
     if (!move.ok) return sendError(response, 409, "VOTE_OFF", move.reason);
     return saveVote(response, current, move.vote);
   }
@@ -591,8 +589,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
 
   /**
    * The band of the planned order (`orderBands`) an Item would be in after a move to To do and to Backlog (#372), as the move's steps
-   * leave it (`DropPick`): a person's hold goes only when they release it, its job (and an agent's claim with it) only when they drop
-   * its work under way. The board's drag picks the one its steps make and offers places only among the cards of that band.
+   * leave it (`DropPick`): its job (and an agent's claim with it) goes only when they drop its work under way; a person's hold, which
+   * goes when they release it, is not a band. The board's drag picks the one its steps make and offers places only among the cards of that band.
    */
   const droppedBands = (snapshot: ReturnType<typeof loadSnapshot>, item: WorkItem | undefined): DropView["bands"] => {
     const none = { keep: {}, release: {}, drop: {}, both: {} };
@@ -601,14 +599,13 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const key = refKey(item.ref);
     const all = loadJobs(store);
     const { [key]: _job, ...unjobbed } = all;
-    const at = now().toISOString();
     const divided = options.configFile !== undefined && (plan.level ?? 0) >= 1;
     const after = (release: boolean, drop: boolean): { todo?: number; backlog?: number } => {
       const jobs = drop ? unjobbed : all;
       const { backlog: _backlog, holder, ...rest } = item;
       const keeps = holder !== undefined && (holder.actor.bot ? !drop : !release);
       const left: WorkItem = { ...rest, ...(keeps ? { holder } : {}), state: "todo" };
-      const bandIn = (moved: WorkItem): number | undefined => orderBands(snapshot.works.map((work) => (refKey(work.ref) === key ? moved : work)), snapshot.changes, jobs, at, plan.bugLabels).get(key);
+      const bandIn = (moved: WorkItem): number | undefined => orderBands(snapshot.works.map((work) => (refKey(work.ref) === key ? moved : work)), jobs, plan.bugLabels).get(key);
       const planned = bandIn(left);
       // Below To do's divider when the board draws one and it has no triage.
       const below = divided && withoutTriageKeys([left], jobs).has(key);
