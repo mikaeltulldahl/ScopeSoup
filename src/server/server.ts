@@ -344,6 +344,12 @@ const HANDLED_KEY = "pickRequests.taken";
 const UNANSWERED_KEY = "pickRequests.unanswered";
 
 const STATES: WorkState[] = ["todo", "doing", "waiting", "done", "abandoned"];
+
+/**
+ * A card's band as its lane is drawn (#372): To do draws the Items below its divider (not triaged yet) after all the others, then
+ * each part in planned order, so their bands come after every band above it (`orderBands` has fewer than 32).
+ */
+const drawnBand = (lane: string, planned: number, belowDivider: boolean): number => (lane === "todo" && belowDivider ? 32 : 0) + planned;
 /** A GitHub Item: `waiting` is not mapped there. */
 const HOST_STATES: WorkState[] = STATES.filter((state) => state !== "waiting");
 
@@ -418,7 +424,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const order = planOrder(snapshot.works, snapshot.changes, jobs, at.toISOString(), plan.bugLabels);
     // From level 1 To do has a divider above the Items not triaged yet.
     const divided = options.configFile !== undefined && (plan.level ?? 0) >= 1;
-    const board = buildBoard(snapshot, at, order.map((item) => refKey(item.ref)), self(), divided ? withoutTriageKeys(snapshot.works, jobs) : undefined);
+    const notTriaged = divided ? withoutTriageKeys(snapshot.works, jobs) : undefined;
+    const board = buildBoard(snapshot, at, order.map((item) => refKey(item.ref)), self(), notTriaged);
     // The limited resources, who holds their units and what waits for one.
     const resources = plan.resources && plan.resources.length > 0 ? resourcesView(plan.resources, readResourceState(store)) : undefined;
     // Each numbered To do card says why it is where it is.
@@ -434,9 +441,13 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         return { ...card, why: why.get(card.key)!, ...(off && (off.up || off.down) ? { voteOff: off } : {}) };
       });
     }
-    // The band of the planned order each card of To do and Backlog is in: a drop places it only among the cards of its band (#372).
+    // The band of the order each card of To do and Backlog is in, as the lane is drawn: a drop places it only among the cards of its
+    // band (#372). To do draws the Items not triaged yet below its divider first, then the planned order (`buildBoard`).
     const bands = orderBands(snapshot.works, snapshot.changes, jobs, at.toISOString(), plan.bugLabels);
-    for (const lane of board.lanes) if (lane.lane === "todo" || lane.lane === "backlog") lane.cards = lane.cards.map((card) => (bands.has(card.key) ? { ...card, band: bands.get(card.key)! } : card));
+    for (const lane of board.lanes) {
+      if (lane.lane !== "todo" && lane.lane !== "backlog") continue;
+      lane.cards = lane.cards.map((card) => (bands.has(card.key) ? { ...card, band: drawnBand(lane.lane, bands.get(card.key)!, notTriaged?.has(card.key) ?? false) } : card));
+    }
     // On a project that several machines share: which machine merges now.
     const mergeQueue = options.machine ? readMergeQueueNote((key) => store.getValue(key)) : null;
     return { ...board, ...(mergeQueue ? { queue: { ...board.queue, mergeQueue } } : {}), ...(resources ? { resources } : {}) };
@@ -517,7 +528,12 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const key = refKey(item.ref);
     const { backlog: _backlog, ...rest } = item;
     const bandIn = (moved: WorkItem): number | undefined => orderBands(snapshot.works.map((work) => (refKey(work.ref) === key ? moved : work)), snapshot.changes, jobs, at, plan.bugLabels).get(key);
-    return { todo: bandIn({ ...rest, state: "todo" }), backlog: bandIn({ ...rest, state: "todo", backlog: true }) };
+    const todo = { ...rest, state: "todo" as const };
+    const planned = bandIn(todo);
+    // Below To do's divider when the board draws one and it has no triage.
+    const divided = options.configFile !== undefined && (plan.level ?? 0) >= 1;
+    const below = divided && withoutTriageKeys([todo], jobs).has(key);
+    return { todo: planned === undefined ? undefined : drawnBand("todo", planned, below), backlog: bandIn({ ...rest, state: "todo", backlog: true }) };
   };
 
   /**

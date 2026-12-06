@@ -147,12 +147,17 @@ const indexOf = (lane: LaneModel, before: string | null): number => {
   return index < 0 ? lane.cards.length : index;
 };
 
-/** The slot places a card of `band` may take in the lane: from after the cards of lower bands to before those of higher ones. */
+/**
+ * The slot places a card of `band` may take in the lane: from above the first card of its band to below the last one. With no
+ * other card of its band there, the one place where its band starts: above the first card of a later band.
+ */
 export function bandRange(lane: LaneModel, band: number | undefined): [number, number] {
   if (band === undefined) return [0, lane.cards.length];
-  const below = lane.cards.filter((card) => card.band !== undefined && card.band < band).length;
-  const within = lane.cards.filter((card) => card.band === band).length;
-  return [below, below + within];
+  const first = lane.cards.findIndex((card) => card.band === band);
+  if (first >= 0) return [first, lane.cards.length - [...lane.cards].reverse().findIndex((card) => card.band === band)];
+  const later = lane.cards.findIndex((card) => card.band !== undefined && card.band > band);
+  const at = later < 0 ? lane.cards.length : later;
+  return [at, at];
 }
 const clamp = (index: number, [low, high]: [number, number]): number => Math.min(high, Math.max(low, index));
 
@@ -225,6 +230,8 @@ function aim(state: Dragging, over: Over | null, inLanes = true): Dragging {
   if (!lane || !verdict?.ok) return { ...state, over, prevY: null, target: homeTarget(carry) };
   if (!placed(lane)) return { ...state, over, prevY: null, moved: true, target: over.lane === carry.from ? homeTarget(carry) : { kind: "lane", lane: over.lane } };
   const band = bandOf(verdict);
+  // Alone in its band in its own lane: there is nowhere else to put it, so the slot stays home.
+  if (over.lane === carry.from && band !== undefined && !lane.cards.some((card) => card.band === band)) return { ...state, over, prevY: over.y, moved: true, target: homeTarget(carry) };
   const here = state.target.kind === "slot" && state.target.slot.lane === over.lane;
   const index = here
     ? stepSlot(lane, indexOf(lane, (state.target as { slot: Slot }).slot.before), carry.height, state.over?.lane === over.lane ? state.prevY : null, over.y, band, !state.moved)

@@ -191,6 +191,10 @@ describe("drag model: one rule, no flip-flopping", () => {
     assert.equal(stepSlot(banded, 1, 40, 200, 230, 1), 2);
     assert.equal(stepSlot(banded, 1, 40, 200, 260, 1), 2);
     assert.equal(stepSlot(banded, 3, 40, 300, -3, 5), 2);
+    // Bands drawn out of order: the slot stays among the cards of its own band, never where the lower bands' count would put it.
+    const mixed = restLanes([lane("todo", [["a", 40, 3], ["b", 40, 1], ["c", 40, 3], ["d", 40, 9]])], new Set()).todo!;
+    assert.equal(stepSlot(mixed, 0, 40, 10, 500, 3), 3);
+    assert.equal(stepSlot(mixed, 3, 40, 500, -3, 3), 0);
     assert.equal(stepSlot(todo, 1, 40, 45, 39), 0);
     assert.equal(stepSlot(todo, 1, 40, 10, -3), 0);
     assert.equal(stepSlot(todo, 1, 40, 200, 260), 3);
@@ -209,6 +213,15 @@ describe("drag model: landing and lanes", () => {
   function card(key: string, band: number): CardView {
     return { key, label: key, lane: "todo", band } as CardView;
   }
+
+  test("a card alone in its band in its own lane: the slot stays home wherever the pointer goes, and the drop changes nothing", () => {
+    const layout = [lane("todo", [["a", 40, 11], ["u", 40, 15], ["x", 40, 39], ["y", 40, 39]])];
+    const run = new Run().down(layout, "u", "todo", 60).at("todo", 60 + SLOP);
+    assert.deepEqual([...run.sweep("todo", 66, -20), ...run.sweep("todo", -20, 250)], []);
+    assert.equal(run.slot(), "todo:x");
+    run.send({ type: "up" });
+    assert.deepEqual(run.effects, [{ kind: "settle" }]);
+  });
 
   test("owner's case A: the slot stays in the card's band, so the drop lands where it shows, the same place for the server", () => {
     // 41 (48-88) dragged down through 46 and on over the umbrella 55 and 66: the slot stops below 46, the end of the ready band.
