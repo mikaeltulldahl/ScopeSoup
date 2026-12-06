@@ -161,7 +161,7 @@ export function wText(w: W): string {
 export function stageLane(item: WorkItem, job: Job | undefined): string {
   if (job && (stepAt(job) === "review" || job.reviewedHead)) return "in-review";
   if (job && (job.head || (stepAt(job) === "implement" && job.implement))) return "in-progress";
-  return item.backlog ? "backlog" : "todo";
+  return item.backlog ? "backlog" : item.state === "doing" && !item.holder?.actor.bot ? "in-progress" : "todo";
 }
 
 /** The implement step is new work: it has not begun (no change, no session of it, nothing to resume, no attempt yet). */

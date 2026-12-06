@@ -77,6 +77,8 @@ export interface WorkItem {
   answers?: RecordedAnswer[];
   /** Scope Soup's own record in the item's comments (GitHub), from which `recover.ts` rebuilds a job after the store is lost. */
   hostRecord?: HostRecord;
+  /** In progress on the host with no mark of a person on the Scope Soup board (Jira: no `marked` line in its log): agents leave it alone, as an Item held elsewhere (#379). */
+  startedOutside?: true;
   /**
    * Scope Soup's `merged` marker on the item (GitHub): the closing comment's commit, main branch and batch, and when it was
    * written. `reopened`: the time of a `reopened` event newer than the marker, which undoes it (the Item is work again).

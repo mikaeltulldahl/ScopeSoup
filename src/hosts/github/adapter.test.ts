@@ -54,8 +54,9 @@ test("issues become work items; pull requests in the issues list are left out", 
     // No `scopesoup:todo` label: in Backlog (decision 121).
     backlog: true,
   });
-  assert.equal(second?.state, "doing");
-  assert.equal(second?.backlog, undefined);
+  // An assignee is a hold, not a column: it is still todo, and still in Backlog (#379).
+  assert.equal(second?.state, "todo");
+  assert.equal(second?.backlog, true);
   assert.deepEqual(second?.holder, { actor: { id: "robin", name: "robin" } });
   assert.deepEqual(second?.parent, { host: "github", kind: "work", id: "11" });
   assert.deepEqual(second?.blockedBy, [{ host: "github", kind: "work", id: "14", url: "https://github.test/acme/widgets/issues/14" }]);

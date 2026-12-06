@@ -19,6 +19,13 @@ test("an item with no change: To do, or in progress when held or worked on", () 
   assert.deepEqual(lanes, ["todo", "in-progress", "in-progress", "todo", "todo"]);
 });
 
+// Holding is separate from the column on every host: a person's hold never moves a card (#379, decision 169).
+test("a person's hold leaves the card where it was: To do, Backlog, and In progress when it was marked", () => {
+  const holder = { actor: person };
+  const index = buildIndex(snapshot({ works: [work(1, { holder }), work(2, { holder, backlog: true }), work(3, { holder, state: "doing" })] }));
+  assert.deepEqual(index.snapshot.works.map((item) => laneOf(item, index)), ["todo", "backlog", "in-progress"]);
+});
+
 test("blocked lane: a todo item with an open blocker, including one waiting on a person; a done blocker frees it", () => {
   const index = buildIndex(
     snapshot({

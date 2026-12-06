@@ -117,7 +117,7 @@ The overview starts with **Your turn**: everything that waits for a person (ques
 | Backlog | Not chosen yet; no agent starts it ("Backlog and To do") |
 | To do | Agents may start it, in the order of "How Items are ordered"; triage runs here |
 | Blocked | In To do, but waits on another open Item |
-| In progress | Being implemented, or held by a person |
+| In progress | Being implemented, or marked started by a person |
 | In review | Being reviewed, or handed over for a person to merge (a pull request) |
 | Merge queue | Level 4 (hidden below it while empty): queued, or in the check of a batch |
 | Done | Merged or closed |
@@ -485,7 +485,7 @@ The board has two lanes for work not started (decision 121). **Backlog** holds w
 
 ## How Items are ordered
 
-The To do column, the order of the board's numbers and the item Scope Soup starts next are one order (decision 79). Items that had a triage come before those that did not (the divider "Not triaged yet"). Among each, a `priority:blocker` Item goes first, then the higher score. A score is points; the weights are fixed defaults in `src/orchestrator/score.ts` (`WEIGHTS`), not settings:
+The To do column, the order of the board's numbers and the item Scope Soup starts next are one order (decision 79). Items that had a triage come before those that did not (the divider "Not triaged yet"). Among each, an Item a person marked In progress (state `doing`, held by no one) goes first, then a `priority:blocker` Item, then the higher score. A score is points; the weights are fixed defaults in `src/orchestrator/score.ts` (`WEIGHTS`), not settings:
 
 | What | Points |
 |---|---|
@@ -549,7 +549,7 @@ The person's name is `--as`, else `SCOPESOUP_PERSON`, else the configured author
 - **Triage**: its triage runs again next, ahead of new Items, at any level; the one before and any work since is dropped, the branch stays.
 - **Blocked**: pick the Item that blocks it; it is added to Blocked by.
 - **Backlog**: a person's hold is released and work under way is dropped (the branch stays); a done or abandoned Item is reopened.
-- **In progress**: Claim; over another person's hold it releases theirs first.
+- **In progress**: the state edit to `doing`: "I have started this", with no claim and no change to anyone's hold. Agents start such an Item (held by no one) before anything in To do; on Jira only when it was marked here, not for issues that were In Progress already. Off on GitHub, which has no such state without an assignee (use Claim).
 - **In review**: the review step starts now, at any level; it needs a revision on the Item's branch.
 - **Merge queue** (level 4 only): a reviewed change is handed to the queue now. The approval counts only for the revision it was given on.
 - **Done**, **Abandoned**: the state edit.

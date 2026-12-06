@@ -146,7 +146,7 @@ function productDiffers(i: ItemObs): string | null {
 }
 
 // A triage runs in To do, or in Backlog when a person asked for one there (#221).
-const roleLane = (role: string, item: ItemObs["item"]): string => (role === "triage" ? (item.backlog ? "backlog" : "todo") : role === "implement" ? "in-progress" : "in-review");
+const roleLane = (role: string, item: ItemObs["item"]): string => (role === "triage" ? (item.backlog ? "backlog" : item.state === "doing" && !item.holder?.actor.bot ? "in-progress" : "todo") : role === "implement" ? "in-progress" : "in-review");
 
 export const RULES: Rule[] = [
   // --- A. One truth ---
@@ -1447,6 +1447,23 @@ export const RULES: Rule[] = [
         const before = prevOf(prev, e.subject!);
         const inBacklog = before?.card?.lane === "backlog" || before?.item.backlog === true;
         return inBacklog ? `${before!.id} is in Backlog and Scope Soup chose to triage it again` : null;
+      });
+    },
+  },
+  {
+    id: "M1",
+    why: "In progress is work to start first: a free slot never starts a triage on a To do Item while a ready In progress Item (state doing, held by no one, no job, not blocked, not asking) waits for its triage (#379).",
+    check(o, prev) {
+      if (!prev) return null;
+      return first(o.started.filter((s) => s.role === "triage"), (s) => {
+        const x = prevOf(prev, s.item);
+        if (!x || x.item.state !== "todo" || x.job) return null;
+        const ready = (i: ItemObs): boolean => {
+          const w = i.item;
+          return w.state === "doing" && !w.holder && !i.job && i.live.length === 0 && !w.backlog && !w.needsDecision && w.openChildren === 0 && !(w.children && w.children > 0) && i.w.kind === "not-started";
+        };
+        const waiting = prev.items.find((i) => i.key !== s.item && ready(i) && !o.started.some((each) => each.item === i.key));
+        return waiting ? `a triage started on ${x.id}, in To do, while ${waiting.id} waits in In progress for one` : null;
       });
     },
   },
