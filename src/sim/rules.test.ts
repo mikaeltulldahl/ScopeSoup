@@ -17,6 +17,7 @@ import { RULE_IDS, RULES } from "./rules.ts";
 import type { W } from "./waits.ts";
 import type { Action, Ledger } from "./world.ts";
 import { atStep } from "../orchestrator/jobs.ts";
+import { TOO_LARGE } from "../orchestrator/cycle.ts";
 
 const AT = "2026-11-18T10:00:00.000Z";
 const key = (id: string): string => `metaBranch:work:${id}`;
@@ -46,7 +47,7 @@ function card(id: string, over: Partial<CardView> = {}): CardView {
 
 function item(id: string, w: W, over: Partial<ItemObs> = {}): ItemObs {
   const work = over.item ?? workItem(id);
-  return { key: key(id), id, item: work, host: work, w, paths: [], live: [], ...over };
+  return { key: key(id), id, item: work, host: work, w, paths: [], live: [], ...over, used: over.used ?? over.paths ?? [] };
 }
 
 function obs(over: Partial<Observation> = {}): Observation {
@@ -742,6 +743,40 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const loop = obs({ items: [item("A-1", NOTHING, { item: workItem("A-1", parent("A-2")) }), item("A-2", NOTHING, { item: workItem("A-2", parent("A-3")) }), item("A-3", NOTHING, { item: workItem("A-3", parent("A-1")) })] });
     assert.match(fires("K2", loop) ?? "", /A-1 is in a loop of parents/);
     assert.match(fires("K2", obs({ items: [item("A-1", NOTHING, { item: workItem("A-1", parent("A-1")) })] })) ?? "", /loop/);
+  });
+  it("L1", "an Item stays held for a split while a person's size is medium (#369)", () => {
+    const tooLarge = job("A-1", { at: { kind: "parked", step: "triage", parked: { as: "not-ready", reason: TOO_LARGE, at: AT, verdict: true } } as unknown as JobAt });
+    // Rebuilt from the log: no verdict, held all the same.
+    const rebuilt = job("A-1", { at: { kind: "parked", step: "triage", parked: { as: "not-ready", reason: TOO_LARGE, at: AT } } as unknown as JobAt });
+    const scoped = (size: string) => workItem("A-1", { log: [{ at: AT, by: { who: "Ada", agent: false }, kind: "scope", fields: { size, paths: [] } }] });
+    const set = (size: string) => [{ step: 1, path: "/api/item/scope", body: { ref: key("A-1"), size, paths: [] }, status: 200, response: {}, item: "A-1" }] as never;
+    assert.match(fires("L1", obs({ items: [item("A-1", NOTHING, { item: scoped("medium"), job: tooLarge })], requests: set("medium") })) ?? "", /A-1 is held for a split, but Ada set its size to medium/);
+    assert.equal(fires("L1", obs({ items: [item("A-1", NOTHING, { item: scoped("large"), job: tooLarge })], requests: set("large") })), null);
+    // Set on another board: held until a tick here reads the line, not after.
+    const held = (j: Job, action: Observation["action"] = { kind: "sync" }) => obs({ action, items: [item("A-1", NOTHING, { item: scoped("medium"), job: j })] });
+    const unread = obs({ items: [item("A-1", NOTHING, { item: workItem("A-1"), job: tooLarge })] });
+    assert.equal(fires("L1", unread, held(tooLarge)), null);
+    assert.equal(fires("L1", unread, held(tooLarge, { kind: "tick" })), null);
+    assert.match(fires("L1", held(tooLarge), held(tooLarge, { kind: "tick" })) ?? "", /Ada set its size to medium/);
+    assert.match(fires("L1", held(rebuilt), held(rebuilt, { kind: "tick" })) ?? "", /held for a split/);
+    // Excused: the remote is down, a write failed, work waits to be pushed, another machine asked, the board said why it stays held.
+    const down = { refusedRewrites: 0, down: true, items: 0, retries: 0 };
+    assert.equal(fires("L1", { ...held(tooLarge), remote: down }, { ...held(tooLarge, { kind: "tick" }), remote: down }), null);
+    assert.equal(fires("L1", held(tooLarge), { ...held(tooLarge, { kind: "tick" }), events: [event(key("A-1"), "orchestrator", "orchestrator.host_write_failed")] }), null);
+    const unpushed = { ...tooLarge, unpushed: { since: AT } } as Job;
+    assert.equal(fires("L1", held(unpushed), held(unpushed, { kind: "tick" })), null);
+    const asked = (j: Job, action: Observation["action"] = { kind: "sync" }) => obs({ machine: "laptop-a", action, items: [item("A-1", NOTHING, { item: { ...scoped("medium"), openQuestions: [{ at: AT, by: { who: "scopesoup", machine: "laptop-b", agent: true }, question: TOO_LARGE, options: [] }] }, job: j })] });
+    assert.equal(fires("L1", asked(tooLarge), asked(tooLarge, { kind: "tick" })), null);
+    const stays = [{ step: 1, path: "/api/item/scope", body: { ref: key("A-1"), size: "medium", paths: [] }, status: 200, response: { message: "Ada set A-1's size to medium. It stays held for a split: its question could not be answered in its log (offline)." }, item: "A-1" }] as never;
+    assert.equal(fires("L1", obs({ items: [item("A-1", NOTHING, { item: scoped("medium"), job: tooLarge })], requests: stays })), null);
+  });
+  it("L2", "an assign answered with OK is not on the host, or it moved the card (#370)", () => {
+    const assigned = (to: string) => [{ step: 1, path: "/api/item/assign", body: { id: "A-1", to }, status: 200, response: {}, item: "A-1" }] as never;
+    const heldBy = (who: string, over = {}) => item("A-1", NOTHING, { item: workItem("A-1", { holder: { actor: { id: `${who}@laptop-a`, name: who } }, ...over }) });
+    const before = obs({ items: [item("A-1", NOTHING)] });
+    assert.equal(fires("L2", before, obs({ items: [heldBy("mira")], requests: assigned("mira") })), null);
+    assert.match(fires("L2", before, obs({ items: [item("A-1", NOTHING)], requests: assigned("mira") })) ?? "", /assigned to mira, but the host says nobody holds it/);
+    assert.match(fires("L2", before, obs({ items: [heldBy("mira", { backlog: true })], requests: assigned("mira") })) ?? "", /assigning A-1 moved its card/);
   });
   it("J4", "Scope Soup chooses to triage again an Item in Backlog (#217)", () => {
     const before = obs({ lanes: LANES, items: [item("A-1", NOTHING, { card: card("A-1", { lane: "backlog" }), job: job("A-1", { at: atStep("implement") }) })] });

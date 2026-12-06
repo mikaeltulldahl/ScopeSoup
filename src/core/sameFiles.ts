@@ -6,6 +6,7 @@
 import type { LogRecord, Ref, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { refLabel } from "./snapshot.ts";
+import { pathsOf, personScope } from "./scope.ts";
 
 /** An Item and the paths its triage named. */
 export interface NamedFiles {
@@ -35,15 +36,18 @@ export function triageTime(log: readonly LogRecord[]): string | undefined {
 }
 
 /**
- * An Item's named paths as its newest triage's `session` line in the log has them, for an Item another machine's agent
- * holds; null without such a line. Work begun after that triage (an implement or review session line, a revision or a review)
+ * An Item's named paths as its newest triage's `session` line in the log has them (a person's `scope` line over it), for an Item
+ * another machine's agent holds; null without either line. Work begun after that triage (an implement or review session line, a revision or a review)
  * makes it busy for every candidate; otherwise it carries `triagedAt`.
  */
 export function namedInLog(item: Ref, log: readonly LogRecord[]): NamedFiles | null {
   const at = newestTriage(log);
-  if (at < 0) return null;
+  const person = personScope(log);
+  // Before any triage, a person's paths are the Item's, from when they were set (#369).
+  if (at < 0) return person ? { item, paths: person.paths, triagedAt: person.at } : null;
   const line = log[at]!;
-  const paths = (Array.isArray(line.fields.paths) ? line.fields.paths : []).filter((path): path is string => typeof path === "string" && path.trim() !== "");
+  // A person's paths, when the log has them, count over the triage's (#369).
+  const paths = person?.paths ?? pathsOf(line.fields.paths);
   // Only work that surely makes that machine's step no first one: a failed session may leave its job at a first implement step there (one
   // no process backs after a restart), which would then wait for this machine's Item while this one waits for it (wide seed 178).
   const begun = log.slice(at + 1).some((each) => each.kind === "revision" || each.kind === "review" || (each.kind === "session" && each.fields.outcome === "succeeded" && (each.fields.role === "implement" || each.fields.role === "review")));

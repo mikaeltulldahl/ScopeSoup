@@ -28,3 +28,9 @@ test("busyElsewhere counts only open Items another machine's agent holds with a 
   const busy = busyElsewhere(items, jobs, NOW, "scopesoup@laptop-a");
   assert.deepEqual(busy, [{ item: items[0]!.ref, paths: ["src/a.ts"], triagedAt: triage.at }]);
 });
+
+test("busyElsewhere reads Scope Soup's log on an issue host, where the Item has no meta branch log (#369)", () => {
+  const scope: LogRecord = { at: "2026-11-29T10:30:00.000Z", by: { who: "scopesoup", agent: true }, kind: "scope", fields: { size: "small", paths: ["web/b.ts"], person: "ines" } };
+  const issue = item("7", { ref: { host: "github", kind: "work", id: "7" }, log: undefined, hostRecord: { log: [triage, scope] } as WorkItem["hostRecord"] });
+  assert.deepEqual(busyElsewhere([issue], {}, NOW, "scopesoup@laptop-a"), [{ item: issue.ref, paths: ["web/b.ts"], triagedAt: triage.at }]);
+});

@@ -488,6 +488,9 @@ function lineInWords(line: LogLine): string {
     said = `edited ${changed || "the item"}${words(f.via) ? ` via ${words(f.via)}` : ""}.`;
   } else if (line.kind === "duplicate") {
     said = `closed as a duplicate of #${words(f.of)}.`;
+  } else if (line.kind === "scope") {
+    const paths = Array.isArray(f.paths) ? f.paths.map(words).filter(Boolean) : [];
+    said = `${words(f.person) || "a person"} set the size to ${words(f.size) || "?"} and the paths to ${paths.length > 0 ? paths.join(", ") : "none"}.`;
   } else if (line.kind === "links") {
     const named = KEPT_LINK_TYPES.flatMap((type) => (Array.isArray(f[type]) ? [`${LINKS_LINE_WORDS[type]} ${(f[type] as unknown[]).map((id) => `#${words(id)}`).join(", ") || "none"}`] : []));
     said = `links: ${named.join("; ") || "none"}.`;
@@ -504,13 +507,13 @@ export function linksComment(fields: Record<string, unknown>): string {
 }
 
 /**
- * `lines` without their `cut` oldest, apart from the newest `links` line: it holds the links the host has no link for (#368), which
- * nothing else keeps, so it is never dropped.
+ * `lines` without their `cut` oldest, apart from the newest `links` line and the newest `scope` line: they hold the links the host has
+ * no link for (#368) and a person's size and paths (#369), which nothing else keeps, so they are never dropped.
  */
 export function dropOldest<T extends { kind: string }>(lines: readonly T[], cut: number): T[] {
-  const pinned = lines.findLastIndex((line) => line.kind === "links");
+  const pinned = new Set([lines.findLastIndex((line) => line.kind === "links"), lines.findLastIndex((line) => line.kind === "scope")]);
   let left = cut;
-  return lines.filter((_line, index) => index === pinned || left-- <= 0);
+  return lines.filter((_line, index) => pinned.has(index) || left-- <= 0);
 }
 
 /**
@@ -537,8 +540,11 @@ export function logBody(lines: readonly LogLine[], dropped: number, keep: LogKee
   while (body.length > COMMENT_LIMIT && kept.length > 1) {
     // About as many lines as the excess needs, at least one; then built again.
     const cut = Math.min(kept.length - 1, Math.max(1, Math.floor(((body.length - COMMENT_LIMIT) / body.length) * kept.length)));
-    kept = dropOldest(kept, cut);
-    gone += cut;
+    const next = dropOldest(kept, cut);
+    // Only pinned lines left: nothing more can go (the comment is then over the limit, and GitHub says so).
+    if (next.length === kept.length) break;
+    gone += kept.length - next.length;
+    kept = next;
     body = build();
   }
   return body;

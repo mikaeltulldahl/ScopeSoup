@@ -60,6 +60,22 @@ test("an Item held elsewhere is named by its newest triage line in the log; begu
   assert.ok(holdsBack(held, ref("2"), undefined));
 });
 
+test("a person's paths in the log count over the triage's, as another machine reads them (#369)", () => {
+  const triage = line("2026-12-01T10:00:00.000Z", "session", { role: "triage", ready: true, paths: ["src/a.ts"] });
+  const person: LogRecord = { at: "2026-12-01T10:30:00.000Z", by: { who: "ines", machine: "laptop-a", agent: false }, kind: "scope", fields: { size: "medium", paths: ["web/b.ts"] } };
+  const named = namedInLog(ref("1"), [triage, person])!;
+  assert.deepEqual(named.paths, ["web/b.ts"]);
+  assert.deepEqual(sameFilesAs({ item: ref("2"), paths: ["web/b.ts"] }, [named]), [ref("1")]);
+  assert.deepEqual(sameFilesAs({ item: ref("2"), paths: ["src/a.ts"] }, [named]), []);
+  // A later triage proposes only: the person's paths stand.
+  assert.deepEqual(namedInLog(ref("1"), [triage, person, line("2026-12-01T11:00:00.000Z", "session", { role: "triage", ready: true, paths: ["src/a.ts"] })])!.paths, ["web/b.ts"]);
+
+  // Before any triage, the person's paths are seen too, from when they were set.
+  assert.deepEqual(namedInLog(ref("1"), [person]), { item: ref("1"), paths: ["web/b.ts"], triagedAt: person.at });
+  // A host's inert text (a zero-width space in a closing word) is not part of a path.
+  assert.deepEqual(namedInLog(ref("1"), [line("2026-12-01T10:00:00.000Z", "session", { role: "triage", ready: true, paths: ["src/res​olve"] })])!.paths, ["src/resolve"]);
+});
+
 test("a triage time that is not a time sorts after every time, so the order is the same from both machines (#296)", () => {
   const good = "2026-11-29T10:00:00.000Z";
   const bad = "not a time";

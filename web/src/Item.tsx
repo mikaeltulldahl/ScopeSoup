@@ -8,7 +8,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useId, useRef, useState } from "preact/hooks";
 import type { LinkKind } from "./api.ts";
 import { newChild } from "./NewItem.tsx";
-import { fetchChat, fetchDiff, fetchItem, fetchItemBranch, fetchItems, fetchSession, postAnswers, postChat, postRewrite, postEdit, postLink, postHandBack, postOpenDiff, postProposal, postProposedRewrite, postRelease, postResolve, postStartOver, postClaim, postMediaDelete, useNow, usePerson, useView } from "./api.ts";
+import { fetchChat, fetchDiff, fetchItem, fetchItemBranch, fetchItems, fetchSession, postAnswers, postChat, postRewrite, postEdit, postLink, postHandBack, postOpenDiff, postProposal, postProposedRewrite, postRelease, postResolve, postStartOver, postClaim, postAssign, postScope, postMediaDelete, useNow, usePerson, useView } from "./api.ts";
 import { actorClass, actorWords, Mention, VoteButtons } from "./Card.tsx";
 import { placeText, statusText } from "./cardText.ts";
 import { ItemForm } from "./ItemForm.tsx";
@@ -1191,6 +1191,84 @@ function Children({ page }: { page: ItemPage }) {
   );
 }
 
+const SIZES = ["small", "medium", "large"] as const;
+
+/** Paths as a short sentence: the first few, then how many more. */
+const pathWords = (paths: readonly string[]): string => (paths.length > 4 ? `${paths.slice(0, 4).join(", ")} and ${paths.length - 4} more` : paths.join(", "));
+
+/**
+ * The Item's size and paths (#369): triage's, used at once, or a person's, which a person sets here at any time and which count from then
+ * on. A triage after a person's values that says otherwise shows as a proposal beside them; it holds nothing, and Accept takes it.
+ */
+function Scope({ page, reload }: { page: ItemPage; reload: () => void }) {
+  const scope = page.scope;
+  const { busy, error, send } = useSend();
+  const [editing, setEditing] = useState(false);
+  const [size, setSize] = useState<string>(scope?.size ?? "medium");
+  const [paths, setPaths] = useState((scope?.paths ?? []).join("\n"));
+  if (!scope) return null;
+  const write = (next: { size: string; paths: string[] }) => send(() => postScope(page.item.key, next.size, next.paths).then(() => { setEditing(false); reload(); }));
+  const start = () => {
+    setSize(scope.size ?? "medium");
+    setPaths(scope.paths.join("\n"));
+    setEditing(true);
+  };
+  const whose = scope.from === "person" ? `Set by ${scope.by ?? "a person"}.` : scope.from === "triage" ? "From triage." : `Triage has not seen this ${itemNoun()} yet.`;
+  return (
+    <section class="panel">
+      <div class="panel-head">
+        <h3>Size and paths</h3>
+        {scope.canEdit && !editing && <button type="button" onClick={start} disabled={busy}>Edit</button>}
+      </div>
+      {editing ? (
+        <form class="scope-form" onSubmit={(event) => { event.preventDefault(); write({ size, paths: paths.split(/\r?\n/).map((path) => path.trim()).filter(Boolean) }); }}>
+          <label>
+            Size
+            <select value={size} onChange={(event) => setSize((event.target as HTMLSelectElement).value)} disabled={busy}>
+              {SIZES.map((each) => <option key={each} value={each}>{each}</option>)}
+            </select>
+          </label>
+          <label>
+            Paths it touches, one per line
+            <textarea rows={4} value={paths} placeholder="src/core" onInput={(event) => setPaths((event.target as HTMLTextAreaElement).value)} disabled={busy} />
+          </label>
+          <p>
+            <button type="submit" class="primary" disabled={busy}>Save</button>{" "}
+            <button type="button" onClick={() => setEditing(false)} disabled={busy}>Cancel</button>
+          </p>
+          <p class="muted">Large holds the {itemNoun(false, true)} until it is split. {itemNoun(true, true)} whose paths overlap do not run at once.</p>
+        </form>
+      ) : (
+        <>
+          <p>
+            {scope.size ? <span class={`tag tag-size-${scope.size}`}>{scope.size}</span> : <span class="muted">No size yet.</span>} <span class="muted">{whose}</span>
+          </p>
+          {scope.paths.length > 0 ? (
+            <ul class="scope-paths">{scope.paths.map((path) => <li key={path}><code>{path}</code></li>)}</ul>
+          ) : (
+            scope.from !== "none" && <p class="empty">No paths named.</p>
+          )}
+          {scope.proposal && (
+            <div class="scope-proposal">
+              <p>
+                Triage proposes <span class={`tag tag-size-${scope.proposal.size}`}>{scope.proposal.size}</span>
+                {scope.proposal.paths.length > 0 ? <> and the paths {pathWords(scope.proposal.paths)}</> : " and no paths"}. The values above stay until you accept.
+              </p>
+              {scope.canEdit && (
+                <p>
+                  <button type="button" onClick={() => write(scope.proposal!)} disabled={busy}>Accept</button>{" "}
+                  <button type="button" onClick={() => write({ size: scope.size ?? "medium", paths: scope.paths })} disabled={busy}>Keep mine</button>
+                </p>
+              )}
+            </div>
+          )}
+        </>
+      )}
+      {error && <p class="error">{error}</p>}
+    </section>
+  );
+}
+
 /** The item's text was changed on two machines: both versions, and a box for the result. */
 function Conflict({ itemKey, conflict, reload, primary }: { itemKey: string; conflict: ConflictVersions; reload: () => void; primary: boolean }) {
   const [text, setText] = useState("");
@@ -1262,6 +1340,9 @@ function Hold({ page, reload, claimPrimary }: { page: ItemPage; reload: () => vo
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
   const [note, setNote] = useState("");
+  // Who the Item is given to (#370): a name typed or picked from the people offered.
+  const [assignee, setAssignee] = useState("");
+  const peopleList = useId();
   // Whether the branch is on the remote: undefined while asking, null when the remote could not be asked.
   const [onRemote, setOnRemote] = useState<boolean | null | undefined>(undefined);
   const [asked, setAsked] = useState(0);
@@ -1307,7 +1388,14 @@ function Hold({ page, reload, claimPrimary }: { page: ItemPage; reload: () => vo
         {words}
       </button>
     );
-  const why = [...new Set([hold.claim, hold.handBack, hold.release].map((action) => action?.why).filter((text): text is string => text !== undefined))];
+  const why = [...new Set([hold.claim, hold.handBack, hold.release, hold.assign].map((action) => action?.why).filter((text): text is string => text !== undefined))];
+  const assign = hold.assign;
+  const giveTo = () => {
+    const to = assignee.trim();
+    if (!to) return;
+    setSaid(null);
+    run(postAssign(key, to), () => setAssignee(""));
+  };
   const where = !branch ? "" : onRemote === undefined ? `Looking for it on ${branch.remote}…` : onRemote ? `It is on ${branch.remote}: switch to it.` : onRemote === false ? `It is not on ${branch.remote} yet: start it from ${branch.mainBranch}.` : `${branch.remote} could not be asked whether it has it.`;
   return (
     <div class="hold">
@@ -1339,6 +1427,30 @@ function Hold({ page, reload, claimPrimary }: { page: ItemPage; reload: () => vo
         {button(handing ? "Reading the branch…" : "Hand back", hold.handBack, branch ? `Scope Soup fetches ${branch.name} from ${branch.remote} and hands back its newest commit; it reviews it next, then checks and merges it.` : "Hand the work back on its branch.", handBack)}
         {button("Release", hold.release, `Release the hold as ${person}: Scope Soup may then start the ${itemNoun(false, true)}. The log says who released whose.`, () => run(postRelease(key)))}
       </div>
+      {assign && (
+        <form
+          class="hold-assign"
+          onSubmit={(event) => {
+            event.preventDefault();
+            giveTo();
+          }}
+        >
+          <label>
+            Assign to
+            <input type="text" list={peopleList} value={assignee} placeholder="Anyone" disabled={busy || assign.why !== undefined} onInput={(event) => setAssignee((event.target as HTMLInputElement).value)} />
+          </label>
+          <datalist id={peopleList}>
+            {assign.people.map((each) => (
+              <option key={each.id} value={each.id}>
+                {each.name !== each.id ? each.name : undefined}
+              </option>
+            ))}
+          </datalist>
+          <button type="submit" disabled={busy || assign.why !== undefined || assignee.trim() === ""} title={assign.why ?? `They hold the ${itemNoun(false, true)}, as their own claim would: Scope Soup leaves it alone. Release gives it back to the agents.`}>
+            Assign
+          </button>
+        </form>
+      )}
       {why.map((text) => (
         <p class="muted" key={text}>
           {text}
@@ -1571,6 +1683,7 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
 
       <Relationships page={page} reload={reload} />
       <Children page={page} />
+      <Scope page={page} reload={reload} />
 
       {/* What waits for you, each with the orange border while it is open. */}
       {page.parked?.rewrite && <RewritePanel key={page.parked.at} page={page} rewrite={page.parked.rewrite} reload={reload} primary={primary === "rewrite"} />}

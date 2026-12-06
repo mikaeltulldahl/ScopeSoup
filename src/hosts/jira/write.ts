@@ -198,8 +198,11 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
     let value = build();
     while (propertySize(value) > PROPERTY_LIMIT - 256 && kept.length > 1) {
       const cut = Math.max(1, Math.floor(kept.length / 10));
-      kept = dropOldest(kept, cut);
-      dropped += cut;
+      const next = dropOldest(kept, cut);
+      // Only pinned lines left: nothing more can go, and the property's own check refuses it.
+      if (next.length === kept.length) break;
+      dropped += kept.length - next.length;
+      kept = next;
       value = build();
     }
     await putIssueProperty(ref, LOG_PROPERTY, value);

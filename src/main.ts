@@ -229,7 +229,7 @@ async function main(): Promise<void> {
   // Set below: where an accepted triage rewrite replaces the issue's description (GitHub with writes on and the right remote).
   let description: { host: string; replace(item: Ref, text: string): Promise<boolean> } | undefined;
   // Set below: where the board's edits of a GitHub Item are written through (GitHub with writes on and the right remote).
-  let hostEdit: { host: string; edit(item: Ref, patch: WorkPatch): Promise<boolean>; links?: readonly ("related" | "duplicateOf")[]; logsLinks?: readonly KeptLinkType[] } | undefined;
+  let hostEdit: { host: string; edit(item: Ref, patch: WorkPatch): Promise<boolean>; links?: readonly ("related" | "duplicateOf")[]; logsLinks?: readonly KeptLinkType[]; scope?(item: Ref, scope: { size: string; paths: string[]; person: string }): Promise<boolean> } | undefined;
   // Set below: where the answers are answer comments (GitHub with writes on and the right remote).
   let questions: { host: string; answer(item: Ref, to: string | null, answer: AnswerWrite): Promise<{ open: number } | null>; answerMany?(item: Ref, answers: { to: string | null; answer: AnswerWrite }[]): Promise<{ open: number } | null>; checkRewrite?(item: Ref, rewrite: string): Promise<void> } | undefined;
   // Set below: where a triage rewrite's label changes are written at Accept (GitHub with writes on and the right remote).
@@ -276,7 +276,7 @@ async function main(): Promise<void> {
     if (writable && actions.replaceDescription) description = { host: writable.info.id, replace: actions.replaceDescription };
     if (writable && actions.editItem) {
       const logged = loggedLinkTypes(writable.write);
-      hostEdit = { host: writable.info.id, edit: actions.editItem, ...(writable.write?.keepsLinks ? { links: writable.write.keepsLinks } : {}), ...(logged.length > 0 ? { logsLinks: logged } : {}) };
+      hostEdit = { host: writable.info.id, edit: actions.editItem, ...(writable.write?.keepsLinks ? { links: writable.write.keepsLinks } : {}), ...(logged.length > 0 ? { logsLinks: logged } : {}), ...(actions.writeScope ? { scope: actions.writeScope } : {}) };
     }
     if (writable && actions.changeLabels) labels = { host: writable.info.id, change: actions.changeLabels };
     const settleAssumptions = actions.settleAssumptions;

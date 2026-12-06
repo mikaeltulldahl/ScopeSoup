@@ -47,6 +47,10 @@ import { acceptedLinks, LINK_TYPES, parkSet, adoptWritten, answerQuestion, await
 import { restartedSince, workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { applyMove, childPlan, isMove, MOVES, moveWhys, openDescendants, pickTarget, ROLE_WORDS, runningRole } from "./moves.ts";
+import { personScope, readScope, scopeInUse, scopeProposal } from "../core/scope.ts";
+import { freeingForSplit as freeing, heldForSplit } from "../orchestrator/cycle.ts";
+import { logOf } from "../orchestrator/scope.ts";
+import { nextStep, release as releasePark } from "../orchestrator/jobs.ts";
 import type { ChildPlan, Target } from "./moves.ts";
 import { voteToPlace } from "./place.ts";
 import { holdStands } from "../model/people.ts";
@@ -64,7 +68,7 @@ import type { AnswerWrite, LinkDelta, WorkPatch, WorkPort, WriteOutcome, WritePo
 import { AlreadyAnswered, BodyChanged } from "../ports/host.ts";
 import type { Backend } from "../items/service.ts";
 import type { RemoteBranches } from "../items/remoteBranch.ts";
-import { branchCommands, farUntil, handBackItem, holdsIt, itemDetails, itemRef as itemRefOn, listItems, Refused, releaseItem, claimItem, whyNotHandBack, whyNotRelease, whyNotClaim } from "../items/service.ts";
+import { assignItem, branchCommands, farUntil, handBackItem, holdsIt, itemDetails, itemRef as itemRefOn, listItems, Refused, releaseItem, claimItem, whyNotAssign, whyNotHandBack, whyNotRelease, whyNotClaim } from "../items/service.ts";
 import type { JiraBoard } from "../items/jiraBackend.ts";
 import { connectHost, editConfig, type EditOptions, type HostConnection, type MetaPart, metaPartOf, readConfigView, type SharedSaved } from "../config/edit.ts";
 import { busyMachines, busyText, type ConnectDeps, connectionOf, filterPreview, HOST_NAME, hostFor, type HostKind, hostWhere, joinConnection, lookAtHost, metaPartProblems, type MoveSource, sourceOf, TOKEN_VARIABLE } from "./connect.ts";
@@ -246,7 +250,11 @@ export interface ServerOptions {
    */
   /** `links`: the link types the host keeps besides the blockers (Jira's Related and Duplicate of, #368). */
   /** `links`: the link types the host keeps as links besides the blockers; `logsLinks`: those it keeps in Scope Soup's log on it (#368). */
-  hostEdit?: { host: string; edit(item: Ref, patch: WorkPatch): Promise<boolean>; links?: readonly ("related" | "duplicateOf")[]; logsLinks?: readonly KeptLinkType[] };
+  hostEdit?: {
+    host: string; edit(item: Ref, patch: WorkPatch): Promise<boolean>; links?: readonly ("related" | "duplicateOf")[]; logsLinks?: readonly KeptLinkType[];
+    /** A person's size and paths in Scope Soup's log on the issue (#369). */
+    scope?(item: Ref, scope: { size: string; paths: string[]; person: string }): Promise<boolean>;
+  };
   /** The open Items an Item blocks, asked of its host (GitHub's `dependencies/blocking`) once when its page opens. */
   blocking?: { host: string; list(item: Ref): Promise<Ref[]> };
   /**
@@ -2051,7 +2059,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * The item commands of a person (`src/items`): `{ as, ... }` names who (else the board's picked person). The same rules as the command
    * line on the meta ref; the server adds what only it knows: a session running on the item.
    */
-  async function person(request: IncomingMessage, response: ServerResponse, verb: "claim" | "handback" | "release"): Promise<void> {
+  async function person(request: IncomingMessage, response: ServerResponse, verb: "claim" | "handback" | "release" | "assign"): Promise<void> {
     const write = items?.write;
     if ((!items || !write || !items.work) && !options.jiraItems) return sendError(response, 403, "READ_ONLY", "Items cannot be written here: the project's host is read-only.");
     let body: Record<string, unknown>;
@@ -2086,6 +2094,16 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (done.movedToTodo) store.appendEvent({ kind: "person.moved", subject: refKey(done.ref), actor: who, data: { to: "todo", reason: `${done.ref.id} moved from Backlog to To do: ${who} took it.`, via: "board" } }, now().toISOString());
         return written(response, { work: done.ref, shared: done.shared, conflict: false }, done.message);
       }
+      if (verb === "assign") {
+        // Given to someone, as their claim made on their behalf (#370): any name, also one who never used Scope Soup.
+        const to = text(body.to)?.trim();
+        if (!to || to.length > 100) throw new Refused('Give { "id": "A-1", "to": "the person" }.');
+        const running = sessionRunning(ref);
+        if (running) throw new Refused(running);
+        const done = await assignItem(backend, ref.id, { id: to });
+        store.appendEvent({ kind: "person.assigned", subject: refKey(done.ref), actor: who, data: { to, reason: done.message, via: "board" } }, now().toISOString());
+        return written(response, { work: done.ref, shared: done.shared, conflict: false }, done.message);
+      }
       if (verb === "handback") {
         // No branch or commit is given: Scope Soup reads the Item's branch from the remote.
         const note = text(body.note);
@@ -2107,13 +2125,13 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * commands on Jira. The person is the Jira account the picked name is (`JiraBoard.person`). Jira says only that the server's
    * account wrote, so the hand-back's comment and property and a release's comment name the person, and so does an event here.
    */
-  async function jiraHold(response: ServerResponse, verb: "claim" | "handback" | "release", board: JiraBoard, body: Record<string, unknown>): Promise<void> {
+  async function jiraHold(response: ServerResponse, verb: "claim" | "handback" | "release" | "assign", board: JiraBoard, body: Record<string, unknown>): Promise<void> {
     const who = (typeof body.as === "string" ? body.as.trim() : "") || picked() || "";
     if (who === "" || who.length > 100 || typeof body.id !== "string") return sendError(response, 400, "BAD_FIELD", 'Give { "id": "DEMO-1" } and pick who you are at the top of the board.');
     const note = typeof body.note === "string" && body.note.trim() !== "" ? body.note : undefined;
     try {
       const ref = itemRefOn({ kind: "jira", host: board.host }, body.id);
-      if (verb === "claim") {
+      if (verb === "claim" || verb === "assign") {
         const running = sessionRunning(ref);
         if (running) throw new Refused(running);
       }
@@ -2127,9 +2145,18 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const person = known ?? { id: who, name: who };
       const { mainBranch } = remoteNames();
       const backend: Backend = { ...board.backend(person), mainBranch, ...(options.branches ? { branches: options.branches } : {}) };
-      const done = verb === "claim" ? await claimItem(backend, ref.id) : verb === "handback" ? await handBackItem(backend, ref.id, note ? { note } : {}) : await releaseItem(backend, ref.id, note);
-      const kind = verb === "claim" ? "person.claimed" : verb === "handback" ? "person.handed_back" : "person.released";
-      store.appendEvent({ kind, subject: refKey(ref), actor: who, data: { reason: done.message, via: "board", ...(known ? { account: known.id } : {}), ...(note ? { note } : {}) } }, now().toISOString());
+      // Given to someone on Jira (#370): the person must be one Jira can assign, named by account id, user name or display name.
+      let to: { id: string; name: string } | undefined;
+      if (verb === "assign") {
+        const named = typeof body.to === "string" ? body.to.trim() : "";
+        if (named === "" || named.length > 100) throw new Refused('Give { "id": "DEMO-1", "to": "the person" }.');
+        const found = await board.resolve(named, undefined);
+        if ("why" in found) throw new Refused(/^Jira could not say/.test(found.why) ? found.why : `"${named}" is not a person Jira can assign ${ref.id} to: name them by their name on Jira (or their account id on Cloud, their user name on Data Center).`);
+        to = found.person;
+      }
+      const done = verb === "claim" ? await claimItem(backend, ref.id) : verb === "handback" ? await handBackItem(backend, ref.id, note ? { note } : {}) : verb === "assign" ? await assignItem(backend, ref.id, to!) : await releaseItem(backend, ref.id, note);
+      const kind = verb === "claim" ? "person.claimed" : verb === "handback" ? "person.handed_back" : verb === "assign" ? "person.assigned" : "person.released";
+      store.appendEvent({ kind, subject: refKey(ref), actor: who, data: { reason: done.message, via: "board", ...(known ? { account: known.id } : {}), ...(to ? { to: to.id } : {}), ...(note ? { note } : {}) } }, now().toISOString());
       return written(response, { work: done.ref, shared: done.shared, conflict: false }, done.message);
     } catch (error) {
       if (error instanceof Refused) return sendError(response, 409, "REFUSED", error.message);
@@ -2190,6 +2217,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       hold.branch = { name, remote, mainBranch, ...branchCommands(name, remote, mainBranch) };
     }
     if (work.holder && !work.holder.actor.bot && whyNotRelease(work, at) === undefined) hold.release = action(who ? undefined : pick);
+    // Give it to anyone (#370): the people Scope Soup knows, and on Jira the people it can assign; any other name may be typed.
+    const people = jira ? await jira.people().catch(() => []) : knownPeople(store.list<WorkItem>("work"), loadAnswers(store)).map((name) => ({ id: name, name }));
+    hold.assign = { ...action(!who ? pick : sessionRunning(work.ref) ?? whyNotAssign(work, at)), people };
     return hold;
   }
 
@@ -2524,6 +2554,70 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * it; one that cannot be made writes nothing. Types: blockedBy, blocks, related, duplicateOf, conflictsWith; the other Item by number,
    * id or ref key.
    */
+  /**
+   * A person's size and paths for an Item (#369): `{ ref, size, paths? }`. Written as a `scope` line in the Item's log, where triage's
+   * answers are (the meta branch's log, or Scope Soup's log on a GitHub or Jira issue), so every machine reads it; from then on it is what
+   * Scope Soup uses, and a later triage that says otherwise only proposes. A size other than large ends triage's "too large" park here:
+   * its question is answered in the log, and the implement step goes next, as the level says.
+   */
+
+  async function scopeRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    let body: Record<string, unknown>;
+    try {
+      body = await readJson(request);
+    } catch (error) {
+      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
+    }
+    if (typeof body.ref !== "string") return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "size": "small" | "medium" | "large", "paths"?: ["src/..."] }.');
+    const work = workByKey(body.ref);
+    if (!work) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${body.ref}.`);
+    // Without `paths`, the paths in use stay as they are.
+    const scope = readScope(body.size, body.paths === undefined ? scopeInUse(logOf(work), loadJobs(store)[refKey(work.ref)]?.triage).paths : body.paths);
+    if ("problem" in scope) return sendError(response, 400, "BAD_FIELD", scope.problem);
+    if (work.state === "done" || work.state === "abandoned") return sendError(response, 409, "REFUSED", `${work.ref.id} is ${work.state}.`);
+    const who = by().who;
+    if (!who) return sendError(response, 400, "BAD_FIELD", "Pick who you are at the top of the board first.");
+    const write = items?.write;
+    try {
+      if (write?.appendLog && work.ref.host === items!.host) await write.appendLog(work.ref, { kind: "scope", by: by(), fields: { size: scope.size, paths: scope.paths } });
+      else if (options.hostEdit?.scope && work.ref.host === options.hostEdit.host) {
+        if (!(await options.hostEdit.scope(work.ref, { size: scope.size, paths: scope.paths, person: who }))) throw new Error(`${work.ref.id} cannot be written on ${work.ref.host}.`);
+      } else return sendError(response, 403, "READ_ONLY", `${work.ref.id}'s size and paths cannot be written here: its host keeps no log Scope Soup can write.`);
+    } catch (error) {
+      return sendError(response, 502, "WRITE_REFUSED", error instanceof Error ? error.message : String(error));
+    }
+    await options.syncNow?.();
+    const said = `${who} set ${work.ref.id}'s size to ${scope.size} and its paths to ${scope.paths.length > 0 ? scope.paths.join(", ") : "none"}.`;
+    // The park for a split here is over once a person says it is not large; the tick does the same on every other machine. A second
+    // request while the first answers it writes nothing more.
+    const key = refKey(work.ref);
+    let freed = "";
+    if (scope.size !== "large" && heldForSplit(loadJobs(store)[key]) && !freeing.has(key)) {
+      freeing.add(key);
+      try {
+        const fresh = workByKey(body.ref) ?? work;
+        const problem = heldForSplit(loadJobs(store)[key]) ? await answerByMove(fresh, `Size set to ${scope.size} by ${who}: no longer held for a split.`) : "";
+        if (problem) freed = ` It stays held for a split: its question could not be answered in its log (${problem}).`;
+        else store.tx(() => {
+          const jobs = loadJobs(store);
+          const job = jobs[key];
+          if (!heldForSplit(job)) return;
+          releasePark(job!);
+          nextStep(job!, "implement");
+          delete job!.resumeWith;
+          job!.failures = 0;
+          saveJobs(store, jobs);
+          freed = " It is no longer held for a split: its implement step is next.";
+        });
+      } finally {
+        freeing.delete(key);
+      }
+    }
+    store.appendEvent({ kind: "person.scoped", subject: refKey(work.ref), actor: who, data: { size: scope.size, paths: scope.paths, reason: `${said}${freed}`, via: "board" } }, now().toISOString());
+    options.onRefresh?.();
+    return sendJson(response, 200, { ref: refKey(work.ref), message: `${said}${freed}` });
+  }
+
   async function linkRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
     let body: Record<string, unknown>;
     try {
@@ -3440,6 +3534,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (path === "/api/decisions") return settleDecisions(request, response);
         if (path === "/api/item/edit") return editItemWithChildren(request, response);
         if (path === "/api/item/link") return linkRequest(request, response);
+        if (path === "/api/item/scope") return scopeRequest(request, response);
         if (path === "/api/item/vote") return vote(request, response);
         if (path === "/api/item/place") return place(request, response);
         if (path === "/api/item/move") return moveItem(request, response);
@@ -3449,6 +3544,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (path === "/api/item/claim") return person(request, response, "claim");
         if (path === "/api/item/handback") return person(request, response, "handback");
         if (path === "/api/item/release") return person(request, response, "release");
+        if (path === "/api/item/assign") return person(request, response, "assign");
         if (path === "/api/config") return changeConfig(request, response);
         if (path === "/api/connect") return connect(request, response);
         if (path === "/api/open-folder") return openProjectFolder(request, response);
@@ -3654,6 +3750,13 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
           const { canStartOver: _stale, ...rest } = page.parked;
           page.parked = rest;
         }
+        // Its size and paths in use, whose they are, and what a later triage proposes instead (#369).
+        const scopeLog = logOf(work);
+        const inUse = scopeInUse(scopeLog, loadJobs(store)[refKey(page.item.ref)]?.triage);
+        const setBy = inUse.from === "person" ? personScope(scopeLog)?.who : undefined;
+        const proposal = scopeProposal(scopeLog);
+        const scopeWritable = page.item.state !== "done" && page.item.state !== "abandoned" && ((ours && items.write.appendLog !== undefined) || (options.hostEdit?.scope !== undefined && page.item.ref.host === options.hostEdit.host));
+        page.scope = { ...inUse, ...(setBy ? { by: setBy } : {}), ...(proposal ? { proposal: { size: proposal.size, paths: proposal.paths } } : {}), ...(scopeWritable ? { canEdit: true } : {}) };
         return sendJson(response, 200, { ...page, canEdit: (ours && items.write.editWork !== undefined) || onHost, ...(hold ? { hold } : {}), states: onHost ? HOST_STATES : STATES, ...(moves && options.configFile !== undefined ? { moves } : {}), ...remote });
       }
       return sendError(response, 404, "NOT_FOUND", `No such endpoint: GET ${path}`);

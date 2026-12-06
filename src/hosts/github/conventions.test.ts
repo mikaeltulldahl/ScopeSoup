@@ -256,3 +256,11 @@ test("the log comment over the limit drops its oldest lines, never the newest li
   assert.ok(kept.dropped > 0);
   assert.deepEqual(kept.lines.filter((each) => each.kind === "links").map((each) => each.fields.related), [["1"]]);
 });
+
+test("the log comment stops dropping when only its pinned links and scope lines are left, and counts only what it dropped (#369)", () => {
+  const big = "x".repeat(40_000);
+  const lines = [{ at: "2026-11-22T09:00:00Z", kind: "session", fields: { summary: "old" } }, { at: "2026-11-22T09:01:00Z", kind: "links", fields: { related: [big] } }, { at: "2026-11-22T09:02:00Z", kind: "scope", fields: { size: "small", paths: [big] } }];
+  const kept = readMarker(logBody(lines, 0))?.data as unknown as { lines: { kind: string }[]; dropped: number };
+  assert.deepEqual(kept.lines.map((each) => each.kind), ["links", "scope"]);
+  assert.equal(kept.dropped, 1);
+});
