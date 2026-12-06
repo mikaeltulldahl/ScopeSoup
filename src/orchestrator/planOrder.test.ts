@@ -73,11 +73,13 @@ test("the To do column follows the planned order and numbers its cards", () => {
 });
 
 test("orderBands never falls along the planned order, and a held Item sits in a later band than every ready one", () => {
-  const items = [...works, work(6, { openChildren: 1, children: 1 }), work(7, { backlog: true })];
+  // 8 marked In progress by a person (#379): ready, and first among the Items with its triage standing.
+  const items = [...works, work(6, { openChildren: 1, children: 1 }), work(7, { backlog: true }), work(8, { state: "doing" })];
   const bands = orderBands(items, [], {}, T0, ["bug"]);
   const along = planOrder(items, [], {}, T0, ["bug"]).map((item) => bands.get(refKey(item.ref))!);
   assert.deepEqual(along, [...along].sort((a, b) => a - b));
   const { ready, held } = readyItems(items, [], {}, T0);
   const lastReady = Math.max(...ready.map((item) => bands.get(refKey(item.ref))!));
   for (const { item } of held) assert.ok(bands.get(refKey(item.ref))! > lastReady, `held ${item.ref.id}`);
+  assert.ok(bands.get(refKey(work(8).ref))! < bands.get(refKey(work(1).ref))!, "In progress goes ahead of a plain ready Item");
 });

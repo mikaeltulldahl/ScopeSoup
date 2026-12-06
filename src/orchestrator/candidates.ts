@@ -95,7 +95,7 @@ export function planOrder(items: WorkItem[], changes: Change[], jobs: Jobs, now:
 
 /**
  * The group of the planned order each Item is in (#372): ready, held (umbrellas, held, blocked, Backlog...) or the rest, as
- * `planOrder` concatenates them, then triaged or not and a blocker or not, as `compareItems` sorts. A lane in planned order
+ * `planOrder` concatenates them, then triaged or not, marked In progress or not and a blocker or not, as `compareItems` sorts. A lane in planned order
  * has its bands in rising order, and a vote moves an Item only within its band: a drop on the board places it only there.
  */
 export function orderBands(items: WorkItem[], changes: Change[], jobs: Jobs, now: string, bugLabels: string[]): Map<string, number> {
@@ -108,7 +108,7 @@ export function orderBands(items: WorkItem[], changes: Change[], jobs: Jobs, now
   for (const item of items) {
     const key = refKey(item.ref);
     const score = scores.get(key)!;
-    bands.set(key, (group.get(key) ?? 2) * 4 + (score.triaged ? 0 : 2) + (score.blocker ? 0 : 1));
+    bands.set(key, (group.get(key) ?? 2) * 8 + (score.triaged ? 0 : 4) + (score.inProgress ? 0 : 2) + (score.blocker ? 0 : 1));
   }
   return bands;
 }

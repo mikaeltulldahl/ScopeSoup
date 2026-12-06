@@ -2,7 +2,8 @@
 // step instead of pressing Vote up or Vote down place by place. The order is the score order (decision 79, `scoreItems`): the vote
 // is a score offset, so the Item's score is set between the two Items it lands between, as one press does for its neighbours. It
 // stays within its group (the Items that had a triage, or not; a blocker among blockers): a drop past the edge of the group lands
-// at that edge, and the answer says so. Pure; nothing about the neighbours is kept.
+// at that edge, and the answer says so. When no vote of its own fits (neighbours with one score), the Items just above it go up a
+// little too (`nudges`). Pure.
 
 import type { WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
@@ -10,7 +11,8 @@ import { cleanVote } from "../model/vote.ts";
 import { older, scoreItems, WEIGHTS } from "../orchestrator/score.ts";
 import type { Score, ScoreContext } from "../orchestrator/score.ts";
 
-export type PlaceMove = { ok: true; vote: number; note?: string } | { ok: false; reason: string };
+/** `nudges`: the new votes of Items just above the place, when no vote of the Item alone fits between its neighbours (#372). */
+export type PlaceMove = { ok: true; vote: number; note?: string; nudges?: { key: string; vote: number }[] } | { ok: false; reason: string };
 
 /** The group's rank: triaged before not, marked In progress before the rest, a blocker before the rest (as `compareItems`). */
 const rank = (score: Score): number => (score.triaged ? 0 : 4) + (score.inProgress ? 0 : 2) + (score.blocker ? 0 : 1);
@@ -53,6 +55,28 @@ export function voteToPlace(order: WorkItem[], item: WorkItem, before: string | 
   else if (below) candidates = [scoreOf(below).points + WEIGHTS.voteMargin];
   else return withNote(self.vote);
   const votes = candidates.map((points) => cleanVote(points - base));
-  const vote = votes.find((each) => fits(base + each)) ?? votes[0]!;
-  return withNote(vote);
+  const vote = votes.find((each) => fits(base + each));
+  if (vote !== undefined || !below) return withNote(vote ?? votes[0]!);
+  // No vote of its own fits: its neighbours have one score (or 0.01 apart, the vote's step), and age puts it on the wrong side. It
+  // goes just ahead of the one below, and the Items above it that it would then pass go up as little, in a run, so the drawn place
+  // holds and the others keep their order.
+  const beats = (x: WorkItem, xPoints: number, y: WorkItem, yPoints: number): boolean => xPoints > yPoints || (xPoints === yPoints && older(x, y) < 0);
+  const voteAhead = (each: WorkItem, score: Score, y: WorkItem, yPoints: number): number => {
+    const rest = score.points - score.parts.vote;
+    let next = cleanVote(yPoints + WEIGHTS.voteGap - rest);
+    while (!beats(each, rest + next, y, yPoints)) next = cleanVote(next + 0.01);
+    return next;
+  };
+  const own = voteAhead(item, self, below, scoreOf(below).points);
+  const nudges: { key: string; vote: number }[] = [];
+  let lower = { item, points: base + own };
+  for (let index = at - 1; index >= 0 && same(rest[index]); index--) {
+    const each = rest[index]!;
+    const score = scoreOf(each);
+    if (beats(each, score.points, lower.item, lower.points)) break;
+    const next = voteAhead(each, score, lower.item, lower.points);
+    nudges.push({ key: refKey(each.ref), vote: next });
+    lower = { item: each, points: score.points - score.parts.vote + next };
+  }
+  return { ok: true, vote: own, ...(note ? { note } : {}), ...(nudges.length ? { nudges } : {}) };
 }

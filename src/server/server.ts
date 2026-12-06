@@ -465,6 +465,25 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /** Keeps an Item's new vote: on the meta branch host a header field written like any edit, on GitHub in Scope Soup's store. */
+  /** Keeps the vote of an Item a drop nudged (`voteToPlace`'s `nudges`); what refused it, if anything. */
+  async function keepVote(item: WorkItem, next: number): Promise<{ status: number; code: string; message: string } | undefined> {
+    const vote = cleanVote(next);
+    if (vote === cleanVote(item.vote)) return undefined;
+    if (voteInStore(item.ref)) {
+      setVote(store, item.ref, vote, picked() ?? "board", now().toISOString());
+      return undefined;
+    }
+    const write = items?.write;
+    if (!write?.editWork || item.ref.host !== items!.host) return { status: 403, code: "READ_ONLY", message: `The vote of ${item.ref.id} cannot be kept: its host is read-only here.` };
+    try {
+      const done = await write.editWork(item.ref, { vote });
+      if (write.appendLog) await write.appendLog(done.work, { kind: "edited", by: by(), fields: { changed: ["vote"] } });
+      return undefined;
+    } catch (error) {
+      return { status: 400, code: "WRITE_REFUSED", message: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
   async function saveVote(response: ServerResponse, current: WorkItem, next: number, note?: string): Promise<void> {
     const said = note ? { note } : {};
     const vote = cleanVote(next);
@@ -528,6 +547,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const cards = lane.cards.filter((card) => card.band === band || card.key === body.ref);
     const move = voteToPlace(cards.flatMap((card) => byKey.get(card.key) ?? []), current, body.before as string | null, { all: snapshot.works, jobs: loadJobs(store), bugLabels: (options.planning?.() ?? { bugLabels: ["bug"] }).bugLabels });
     if (!move.ok) return sendError(response, 409, "PLACE_OFF", move.reason);
+    for (const nudge of move.nudges ?? []) {
+      const refused = await keepVote(byKey.get(nudge.key)!, nudge.vote);
+      if (refused) return sendError(response, refused.status, refused.code, refused.message);
+    }
     return saveVote(response, current, move.vote, move.note);
   }
 
