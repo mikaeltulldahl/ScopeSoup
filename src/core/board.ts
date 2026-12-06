@@ -11,7 +11,7 @@ import { buildIndex, refLabel } from "./snapshot.ts";
 import { buildStatusLine, unsharedNotice } from "./status.ts";
 import type { Assessment } from "./turns.ts";
 import type { Self } from "./holdings.ts";
-import { actorParts } from "./holdings.ts";
+import { actorParts, isSelfPerson } from "./holdings.ts";
 import { assessAll, isMyTurn, pushAdvice, waitingQueue, yourTurn } from "./turns.ts";
 import type { AssumptionView, BatchMemberView, BatchView, BoardView, CardView, ChangeLink, ItemLink, LaneView, ProbeView, QueueView, SessionView } from "./views.ts";
 import { plural } from "../model/plural.ts";
@@ -52,12 +52,12 @@ export function sessionView(session: Session): SessionView {
   return { ref, role, status, live: isLive(session), subject, model, lastAction, attempt, startedAt, lastEventAt, finishedAt, costUsd, endReason, ...(session.chat ? { chat: true as const } : {}) };
 }
 
-/** A person's turn as the card shows it: their name, and on another person's board not coloured as yours. */
+/** A person's turn as the card shows it: their name (marked only when a person is picked and it is them), and on another person's board not coloured as yours. */
 function personCard(card: CardView, assessment: Assessment, self: Self | undefined): CardView {
   const { turn } = assessment;
   if (turn.actor !== "person" || !turn.person) return card;
   const mine = isMyTurn(turn, self);
-  return { ...card, person: { name: actorParts(turn.person).who, mine }, ...(mine ? {} : { tone: card.tone === "yours" ? "waiting" : card.tone }) };
+  return { ...card, person: { name: actorParts(turn.person).who, mine: isSelfPerson(turn.person, self) }, ...(mine ? {} : { tone: card.tone === "yours" ? "waiting" : card.tone }) };
 }
 
 export function cardView(assessment: Assessment, parkedFor?: Map<string, Parked>): CardView {

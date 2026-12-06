@@ -5,13 +5,13 @@ import { refKey } from "../model/types.ts";
 import { assumptionViews, batchView, changeLink, itemLink, sessionView } from "./board.ts";
 import { runProgress } from "./estimates.ts";
 import type { Self } from "./holdings.ts";
-import { actorParts, holdDetails } from "./holdings.ts";
+import { actorParts, holdDetails, isSelfPerson } from "./holdings.ts";
 import { situate } from "./lanes.ts";
 import { buildRounds } from "./rounds.ts";
 import type { Snapshot } from "./snapshot.ts";
 import type { Index } from "./snapshot.ts";
 import { buildIndex, refLabel } from "./snapshot.ts";
-import { assess, isMyTurn, turnContext } from "./turns.ts";
+import { assess, turnContext } from "./turns.ts";
 import type { ItemChangeView, ItemPage, OtherItem, RunView } from "./views.ts";
 import { childrenOf, linksOf } from "./links.ts";
 
@@ -102,7 +102,7 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
     },
     lane: situation.lane,
     actor: turn.actor,
-    ...(turn.actor === "person" && turn.person ? { person: { name: actorParts(turn.person).who, mine: isMyTurn(turn, self) } } : {}),
+    ...(turn.actor === "person" && turn.person ? { person: { name: actorParts(turn.person).who, mine: isSelfPerson(turn.person, self) } } : {}),
     reason: turn.reason,
     ...(turn.waits ? { waits: turn.waits } : {}),
     ...(item.holder ? { heldBy: item.holder.actor.bot ? item.holder.actor.name : actorParts(item.holder.actor).who } : {}),
