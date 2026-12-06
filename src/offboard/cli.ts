@@ -17,7 +17,7 @@ import { writeFileSync } from "node:fs";
 import { projectSlug } from "../app/projects.ts";
 import { findConfig, installHome } from "../config/locate.ts";
 import { appUrl } from "../open.ts";
-import { answeringServer } from "../serverFile.ts";
+import { answeringServer, lockHolder } from "../serverFile.ts";
 import { recordInManifest, type ManifestThing } from "../config/manifest.ts";
 import { realGit, type Git } from "../orchestrator/process.ts";
 import { act, reportText } from "./act.ts";
@@ -117,6 +117,8 @@ export async function offboard(configFile: string, options: RunOptions): Promise
   // Its server is where its data folder says (`src/serverFile.ts`), on SCOPESOUP_PORT when that is set, or in the app.
   const running = options.running ?? (async () =>
     (await answeringServer(options.dataDir ?? join(setup.configFolder, "data"))) !== null
+    // A server still starting holds the data folder's lock before it writes its server file.
+    || (await lockHolder(options.dataDir ?? join(setup.configFolder, "data"))) !== null
     || (process.env.SCOPESOUP_PORT ? await boardRunning(Number(process.env.SCOPESOUP_PORT)) : false)
     || (await runsInApp(configFile)));
   if (await running()) {
