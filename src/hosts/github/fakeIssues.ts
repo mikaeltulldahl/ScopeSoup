@@ -179,7 +179,13 @@ export function fakeIssues(repo: string, numbers: number[], others: { repo: stri
         const listed = [...issues.values()].filter((issue) => (!since || issue.updated_at >= since) && (state === "all" || issue.state === state));
         const sorted = listed.sort((a, b) => a.updated_at.localeCompare(b.updated_at));
         if (query.get("direction") === "desc") sorted.reverse();
-        answer = [200, sorted.map((issue) => structuredClone(issue))];
+        // Each with its dependencies summary, as a single issue has it (the adapter reads the blockers of a listed issue from it).
+        answer = [200, sorted.map((issue) => {
+          const copy = structuredClone(issue);
+          const all = blockers(String(issue.number));
+          if (all.length > 0) copy.issue_dependencies_summary = { blocked_by: all.filter((each) => each.state === "open").length, total_blocked_by: all.length };
+          return copy;
+        })];
       } else if (method === "GET" && own && rest[1] === "comments" && rest.length === 2) answer = [200, fake.comments.get(rest[0]!) ?? []];
       else if (method === "GET" && own && rest[1] === "timeline" && rest.length === 2) answer = [200, fake.timeline.get(rest[0]!) ?? []];
       else if ((method === "POST" || method === "PATCH") && fake.refusesComments && (rest[1] === "comments" || rest[0] === "comments")) answer = [403, { message: "Resource not accessible by personal access token" }];

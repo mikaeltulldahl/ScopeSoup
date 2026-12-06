@@ -181,7 +181,16 @@ export interface WorkPatch {
   /** The Items related to this one, and those it conflicts with, on a host that keeps them (meta branch, #368). */
   related?: Ref[];
   conflictsWith?: Ref[];
+  /**
+   * Links to add and remove (#368), applied by the host to the links it has at the moment of the write, so one this machine's store has
+   * not read yet (another machine's, or one made on the host) is kept. Blocked by and the types the host keeps; the others are kept in
+   * Scope Soup's log on the host (`links` lines), written by the caller.
+   */
+  links?: LinkDelta;
 }
+
+/** Links to add and remove, by type (`WorkPatch.links`). A Duplicate of added replaces the one there. */
+export type LinkDelta = Partial<Record<"blockedBy" | "related" | "conflictsWith" | "duplicateOf", { add: Ref[]; remove: Ref[] }>>;
 
 /** One line for an item's log. The host adds the time and the machine. Text in it is data, from people and agents. */
 /** A decision an implementor took itself, as it is recorded on the host. */
@@ -403,9 +412,10 @@ export interface WritePort {
   checkRewrite?(work: Ref, rewrite: string): Promise<void>;
   /**
    * Adds a line to Scope Soup's one log comment on the item (GitHub), made with the first line and then edited in place. Its
-   * text is already inert. Throws when the host refuses or does not show it.
+   * text is already inert. `fieldsFrom`: fields worked out from the log as the write reads it, merged over `fields`. Throws when the
+   * host refuses or does not show it.
    */
-  logLine?(work: Ref, line: { kind: string; fields: Record<string, unknown> }): Promise<void>;
+  logLine?(work: Ref, line: { kind: string; fields: Record<string, unknown>; fieldsFrom?: (log: readonly { kind: string; fields: Record<string, unknown> }[]) => Record<string, unknown> }): Promise<void>;
   /** The item stops waiting for an answer (the label goes) when no question is open on it any more, and no triage rewrite waits. */
   settleQuestions?(work: Ref): Promise<void>;
   /**

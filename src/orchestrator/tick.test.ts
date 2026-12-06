@@ -4868,6 +4868,25 @@ test("a triage's links are only proposed: the Item parks for a person and nothin
   assert.deepEqual(roles(w), ["triage", "triage"]);
 });
 
+test("an accepted blocker the store has not read yet still sends the Item to Blocked: it trusts what the board wrote (#377)", async () => {
+  const w = world(config(), [item("1"), item("2", { title: "Harbour list" })]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  w.store.put(item("2", { title: "Harbour list", holder: { actor: { id: "p", name: "Pat" } } }), "sync", new Date(w.clock.ms).toISOString());
+  await w.run();
+  const deps = w.depsFor();
+  w.runner.end("1", "succeeded", { ...TRIAGE, links: [{ type: "blockedBy", item: "#2", reason: "Needs the harbour list." }] });
+  await tick(deps);
+  w.clock.ms += 60_000;
+  await tick(deps);
+  // The board wrote the blocker on the host; this store has not synced it.
+  assert.deepEqual(answerRewrite(w, "1", ["Metric", "Accept"]), { settled: "accepted" });
+  answerInLog(w, "1", "Metric; Accept");
+  assert.deepEqual(w.store.get<WorkItem>(ref("1"))?.blockedBy, []);
+  await tick(deps);
+  assert.match(w.reasons("orchestrator.blocked").join(" | "), /1 is blocked by 2\. It waits in Blocked/);
+  // (The board that wrote it reads the Item back at once, so its store has the blocker before this tick: linksGithub.test.ts.)
+});
+
 test("an accepted blocker the board could not write parks the Item for a person with why; a board that stopped while writing parks it once the wait is over (#368)", async () => {
   for (const stopped of [false, true]) {
     const w = world(config(), [item("1"), item("2", { title: "Harbour list", holder: { actor: { id: "p", name: "Pat" } } })]);
@@ -4893,8 +4912,15 @@ test("an accepted blocker the board could not write parks the Item for a person 
     }
     await tick(deps);
     assert.equal(parkedOf(w.job("1"))?.as, "escalated");
-    assert.match(parkedOf(w.job("1"))?.reason ?? "", stopped ? /stopped before it wrote them/ : /not all are written: "1 blocked by 2" was not written: 2 already waits on 1\./);
+    assert.match(parkedOf(w.job("1"))?.reason ?? "", stopped ? /stopped before it wrote them/ : /not all are written: "1 blocked by 2" was not written: 2 already waits on 1\. .*its triage runs again/);
     assert.equal(w.reasons("orchestrator.blocked").length, 0);
+    // As the park says: an answer runs the triage again.
+    assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "Added it myself."));
+    answerInLog(w, "1", "Added it myself.");
+    w.clock.ms += 1000;
+    await tick(deps);
+    assert.equal(w.runner.requests.at(-1)?.role, "triage");
+    assert.equal(parkedOf(w.job("1")), undefined);
   }
 });
 

@@ -482,6 +482,12 @@ function lineInWords(line: LogLine): string {
 
 const LINKS_LINE_WORDS: Record<string, string> = { related: "related to", conflictsWith: "conflicts with", duplicateOf: "duplicate of" };
 
+/** A `links` line's links in words, for a comment on a host whose log is not shown (Jira's property): "Conflicts with DEMO-3." */
+export function linksComment(fields: Record<string, unknown>): string {
+  const named = KEPT_LINK_TYPES.flatMap((type) => (Array.isArray(fields[type]) && fields[type].length > 0 ? [`${LINKS_LINE_WORDS[type]} ${(fields[type] as unknown[]).map(words).join(", ")}`] : []));
+  return `Scope Soup's links of this issue that Jira has no link for: ${named.join("; ") || "none any more"}.`;
+}
+
 /**
  * `lines` without their `cut` oldest, apart from the newest `links` line: it holds the links the host has no link for (#368), which
  * nothing else keeps, so it is never dropped.

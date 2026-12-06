@@ -88,6 +88,8 @@ for (const deployment of ["cloud", "datacenter"] as const) {
         assert.deepEqual(await links(b, "DEMO-5"), ["conflictsWith DEMO-3 log"]);
         assert.deepEqual(await links(b, "DEMO-3"), ["conflictsWith DEMO-5 log"]);
         assert.equal((b.w.fake.issues.get("DEMO-5")?.fields.issuelinks ?? []).length, 0);
+        // Writing the property may not change the issue's `updated`, which another machine's listing goes by: a comment does (#377).
+        assert.match(JSON.stringify(b.w.fake.comments["DEMO-5"] ?? []), /links of this issue that Jira has no link for: conflicts with DEMO-3/);
         // Another machine, with a store of its own, reads it from the issue: its first implement step waits the same (decision 115).
         const other = openStore(":memory:");
         try {
