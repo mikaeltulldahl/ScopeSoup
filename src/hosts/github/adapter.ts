@@ -11,7 +11,7 @@ import type { Client, FetchLike } from "./client.ts";
 import { GitHubError, createClient, transient } from "./client.ts";
 import type { LogKeep, LogLine, Thread } from "./conventions.ts";
 import { appendVerified, inLogTurn, lineFrom, sameLine, withLines } from "../logTurn.ts";
-import type { LogEntry } from "../logTurn.ts";
+import type { LogEntry, OpenLog } from "../logTurn.ts";
 import { answersBody, assumptionBody, batchBody, claimBody, clipLogFields, rewriteBody, mergedBody, liveClaims, logBody, logComments, nextQuestionNumber, questionBody, questionNumber, readMarker, readThread, readVerdicts, waitsForAnswer, withConventions, withdrawnBody } from "./conventions.ts";
 import type { Scope } from "./map.ts";
 import { actorOf, ASSUMPTION_LABEL, changeRef, CHECK_GREEN, CLAIMED_LABEL, hasLabel, issueRefFromUrl, issueToWork, labelNames, NEEDS_DECISION_LABEL, pullToChange, runToRun, runnerToRunner, spliceBody, TODO_LABEL, workRef } from "./map.ts";
@@ -584,10 +584,11 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
    * Scope Soup's log comment as it is now: two of them (two writers posted the first line at once) are folded into the first, the others
    * deleted (#377). With how to write it whole in its place, for `appendVerified`.
    */
-  async function openLog(subject: Ref): Promise<{ lines: LogEntry[]; write: (lines: LogEntry[]) => Promise<void> }> {
+  async function openLog(subject: Ref): Promise<OpenLog> {
     let { comments, self, thread } = await threadOf(subject);
     const logs = logComments(comments, self);
-    if (logs.length > 1) {
+    // Only when every line of each was read: a comment is never deleted, nor the first rewritten, with a line it does not carry over.
+    if (logs.length > 1 && logs.every((log) => log.whole)) {
       const [first, ...rest] = logs as [(typeof logs)[number], ...typeof logs];
       const entries = (lines: readonly LogEntry[]): LogEntry[] => lines.map(({ at, kind, fields }) => ({ at, kind, fields }));
       let lines = entries(first.lines);
@@ -595,12 +596,20 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
       const deleted = [...first.deleted];
       for (const each of rest.flatMap((log) => log.deleted)) if (!deleted.some((had) => had.question === each.question && had.n === each.n)) deleted.push(each);
       await writeLog(subject, { ...first, dropped: Math.max(...logs.map((log) => log.dropped)) }, lines, { asked: Math.max(...logs.map((log) => log.asked)), deleted });
-      for (const each of rest) await client.send("DELETE", r(`/issues/comments/${each.id}`));
+      for (const each of rest) {
+        try {
+          await client.send("DELETE", r(`/issues/comments/${each.id}`));
+        } catch (error) {
+          // Another machine folded it first.
+          if (!notFound(error)) throw error;
+        }
+      }
       ({ comments, self, thread } = await threadOf(subject));
     }
     const old = thread.log;
     return {
       lines: (old?.lines ?? []).map(({ at, kind, fields }) => ({ at, kind, fields })),
+      dropped: old?.dropped ?? 0,
       write: (lines) => writeLog(subject, old, lines, { asked: old?.asked ?? 0, deleted: old?.deleted ?? [] }),
     };
   }

@@ -218,7 +218,7 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
     const written = await inLogTurn(logKey(ref), () => appendVerified(async () => {
       const read = await deps.read(ref);
       const old = read.thread.log;
-      return { lines: logLines(read), write: (lines) => writeLog(ref, read, lines, { asked: old?.asked ?? 0, deleted: old?.deleted ?? [] }) };
+      return { lines: logLines(read), dropped: old?.dropped ?? 0, write: (lines) => writeLog(ref, read, lines, { asked: old?.asked ?? 0, deleted: old?.deleted ?? [] }) };
     }, (log) => lineFrom(line, log, new Date(deps.now()).toISOString(), clipLogFields)));
     if (written?.kind !== "links") return;
     // Writing a property may not change the issue's `updated` (Jira does not say), and the other machines list by it: the links,

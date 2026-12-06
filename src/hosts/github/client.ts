@@ -9,7 +9,10 @@ export interface FetchResponse {
 }
 
 /** `redirect: "manual"` lets a 301 (a transferred issue) through as an answer instead of following it. */
-export type FetchLike = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string; redirect?: "manual" }) => Promise<FetchResponse>;
+export type FetchLike = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string; redirect?: "manual"; signal?: AbortSignal }) => Promise<FetchResponse>;
+
+/** How long one request may go unanswered before it fails (as no answer, which is transient): no write or read hangs for good (#377). */
+export const REQUEST_TIMEOUT_MS = 60_000;
 
 export interface ClientConfig {
   token: string;
@@ -168,7 +171,7 @@ export function createClient(config: ClientConfig): Client {
     };
     if (cached) headers["If-None-Match"] = cached.etag;
     counters.sent += 1;
-    const response = await fetchImpl(url, { method: "GET", headers, ...(options.noRedirect ? { redirect: "manual" as const } : {}) });
+    const response = await fetchImpl(url, { method: "GET", headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), ...(options.noRedirect ? { redirect: "manual" as const } : {}) });
     noteBudget(response);
     if (response.status === 304 && cached) {
       counters.notModified += 1;
@@ -220,6 +223,7 @@ export function createClient(config: ClientConfig): Client {
       counters.sent += 1;
       const response = await fetchImpl(url, {
         method: "GET",
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": config.apiVersion ?? DEFAULT_API_VERSION, Authorization: `Bearer ${config.token}`, "User-Agent": "scopesoup" },
       });
       noteBudget(response);
@@ -238,7 +242,7 @@ export function createClient(config: ClientConfig): Client {
       };
       if (body !== undefined) headers["Content-Type"] = "application/json";
       counters.sent += 1;
-      const response = await fetchImpl(url, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+      const response = await fetchImpl(url, { method, headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
       noteBudget(response);
       if (response.status < 200 || response.status >= 300) throw await failure(response, url.slice(base.length), 400);
       if (response.status === 204) return null;

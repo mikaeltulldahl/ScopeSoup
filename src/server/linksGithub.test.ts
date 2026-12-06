@@ -62,7 +62,7 @@ test("Related and Conflicts with on GitHub are a links line in Scope Soup's log 
 });
 
 // One machine of a board on a shared fake GitHub, its store synced once at the start.
-async function machine(fake: ReturnType<typeof fakeIssues>, name: string, change?: (host: ReturnType<typeof createGitHubHost>) => void) {
+async function machine(fake: ReturnType<typeof fakeIssues>, name: string, change?: (host: ReturnType<typeof createGitHubHost>) => void, syncMs = 0) {
   const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot" });
   const store = openStore(":memory:");
   const sync = createSync({ store, hosts: [host], intervalMs: 60_000, setTimer: () => () => {} });
@@ -72,7 +72,11 @@ async function machine(fake: ReturnType<typeof fakeIssues>, name: string, change
   change?.(host);
   const actions = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => result.config, store });
   let syncs = 0;
-  const server = createServer({ store, port: 0, hostEdit: { host: "github", edit: actions.editItem!, logsLinks: loggedLinkTypes(host.write) }, syncNow: () => (syncs++, sync.refreshNow()) });
+  const server = createServer({ store, port: 0, hostEdit: { host: "github", edit: actions.editItem!, logsLinks: loggedLinkTypes(host.write) }, syncNow: async () => {
+    syncs++;
+    if (syncMs > 0) await new Promise((resolve) => setTimeout(resolve, syncMs));
+    await sync.refreshNow();
+  } });
   const base = (await server.start()).url;
   const post = async (path: string, body: unknown): Promise<number> => (await fetch(`${base}${path}`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify(body) })).status;
   const links = async (id: string): Promise<string[]> => ((await (await fetch(`${base}/api/item?ref=github:work:${id}`)).json()) as ItemPage).links.map((link) => `${link.side} ${link.item.ref.id}`).sort();
@@ -225,16 +229,45 @@ test("the Edit endpoint's blockers from a store that is behind add to GitHub's a
   }
 });
 
-test("link requests waiting their turn share one sync: each Item written is read back, and one sync follows the last", async () => {
+test("link requests share the syncs after them: each waits for one that began after its write, and those that end while one runs share the next", async () => {
   const fake = fakeIssues("harbour/tides", [1, 2, 3, 4, 5]);
-  // A GitHub that takes a while to answer, so the requests wait for each other's turn.
-  const a = await machine({ ...fake, fetch: async (url, init) => (await new Promise((resolve) => setTimeout(resolve, 20)), fake.fetch(url, init)) }, "laptop-a");
+  // A sync that takes longer than a link write, so the later writes end while one runs.
+  const a = await machine(fake, "laptop-a", undefined, 300);
   try {
     const before = a.syncs();
     const answers = await Promise.all(["2", "3", "4", "5"].map((id) => a.post("/api/item/link", { ref: "github:work:1", add: { type: "related", item: id } })));
     assert.deepEqual(answers, [200, 200, 200, 200]);
     assert.ok(a.syncs() - before < 4, `${a.syncs() - before} syncs`);
     assert.deepEqual(await a.links("1"), ["related 2", "related 3", "related 4", "related 5"]);
+  } finally {
+    await a.stop();
+  }
+});
+
+test("a second log comment with a line that cannot be read is left as it is: nothing is folded or deleted that would lose it", async () => {
+  const fake = fakeIssues("harbour/tides", [1]);
+  const marker = (lines: unknown[]): string => `**Scope Soup's log**\n\n<!-- scopesoup:log ${JSON.stringify({ v: 1, lines, dropped: 0 })} -->`;
+  fake.reply(1, "scopesoup-bot", "NONE", marker([{ at: "2026-11-22T08:00:00.000Z", kind: "session", fields: { role: "triage" } }]));
+  fake.reply(1, "scopesoup-bot", "NONE", marker([{ at: "2026-11-22T08:30:00.000Z", kind: "session", fields: { role: "review" } }, { at: 7 }]));
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot" });
+  await host.write!.logLine!({ host: "github", kind: "work", id: "1" }, { kind: "session", fields: { role: "implement" } });
+  const logs = (fake.comments.get("1") ?? []).filter((comment) => (comment.body ?? "").includes("scopesoup:log"));
+  assert.equal(logs.length, 2);
+  assert.match(logs[0]!.body ?? "", /implement/);
+  assert.match(logs[1]!.body ?? "", /"at":7/);
+});
+
+test("an Edit is checked whole before it writes: blockers with labels change nothing; a blocker the store has no Item for can be taken away", async () => {
+  const fake = fakeIssues("harbour/tides", [1, 2, 3]);
+  const a = await machine(fake, "laptop-a");
+  try {
+    assert.equal(await a.post("/api/item/edit", { ref: "github:work:1", blockedBy: ["2"], labels: ["harbour"] }), 400);
+    assert.deepEqual([...(fake.blockedBy.get("1") ?? [])], []);
+    // A blocker in another repository, say: the store has no Item for it.
+    const one = a.store.get<WorkItem>({ host: "github", kind: "work", id: "1" })!;
+    a.store.put({ ...one, blockedBy: [{ host: "github", kind: "work", id: "77" }] }, "sync", one.updatedAt);
+    assert.equal(await a.post("/api/item/edit", { ref: "github:work:1", blockedBy: ["3"] }), 200);
+    assert.deepEqual([...(fake.blockedBy.get("1") ?? [])], [9003]);
   } finally {
     await a.stop();
   }

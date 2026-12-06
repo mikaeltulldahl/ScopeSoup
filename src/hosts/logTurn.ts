@@ -1,7 +1,8 @@
 // Scope Soup's log on a host that keeps it in one place it rewrites whole (GitHub's log comment, Jira's log property, #377): a write
 // reads the lines, adds one and writes them all, so a write between the read and the write would lose a line. In this process the writes
-// of one Item take turns (`inLogTurn`); and each write reads the log back and writes again what it meant to keep and is not there, which
-// also covers another machine's write that landed in between (`appendVerified`).
+// of one Item take turns (`inLogTurn`); and each write reads the log back and writes again what it meant to keep and is not there
+// (`appendVerified`). That catches another machine's write only when it lands between this write and its read-back; one that lands after
+// the read-back can still drop a line, since neither host offers a conditional write of it.
 
 /** One line of the log as written: when, what kind, its fields. */
 export interface LogEntry {
@@ -25,10 +26,9 @@ export function inLogTurn<T>(key: string, work: () => Promise<T>): Promise<T> {
 
 const same = (a: LogEntry, b: LogEntry): boolean => a.at === b.at && a.kind === b.kind && JSON.stringify(a.fields) === JSON.stringify(b.fields);
 
-/** The lines of `wanted` that `have` lacks; one older than every line of `have` was dropped for the length, not lost. */
+/** The lines of `wanted` that `have` lacks. */
 export function missingFrom(wanted: readonly LogEntry[], have: readonly LogEntry[]): LogEntry[] {
-  const oldest = have[0]?.at;
-  return wanted.filter((line) => !have.some((each) => same(each, line)) && (oldest === undefined || line.at >= oldest));
+  return wanted.filter((line) => !have.some((each) => same(each, line)));
 }
 
 /** `have` with `extra` put in by time (a line at the same time after those there). */
@@ -41,9 +41,10 @@ export function withLines(have: readonly LogEntry[], extra: readonly LogEntry[])
   return all;
 }
 
-/** The log as read now, and how to write it whole in its place. */
+/** The log as read now (with how many lines were dropped for its length so far), and how to write it whole in its place. */
 export interface OpenLog {
   lines: readonly LogEntry[];
+  dropped: number;
   write(lines: LogEntry[]): Promise<void>;
 }
 
@@ -62,12 +63,16 @@ export async function appendVerified(open: () => Promise<OpenLog>, line: (log: r
     if (!there) mine = attempt === 1 || mine ? line(base) : null;
     const wanted = mine && !there ? [...base, mine] : base;
     if (wanted.length === state.lines.length) return mine;
+    const dropped = state.dropped;
     await state.write(wanted);
     state = await open();
-    const lost = missingFrom(wanted, state.lines);
+    // A write over the length limit drops the oldest lines but the newest `links` line (`dropOldest`), and counts them: those are not lost.
+    const pinned = wanted.findLastIndex((each) => each.kind === "links");
+    const trimmed = new Set(wanted.filter((_each, index) => index !== pinned).slice(0, Math.max(0, state.dropped - dropped)));
+    const lost = missingFrom(wanted, state.lines).filter((each) => !trimmed.has(each));
     if (lost.length === 0) return mine;
     if (attempt >= tries) throw new Error(`the log lost ${lost.map((each) => `a ${each.kind} line`).join(", ")} to other writes ${tries} times.`);
-    keep = wanted.filter((each) => each !== mine);
+    keep = wanted.filter((each) => each !== mine && !trimmed.has(each));
   }
 }
 
