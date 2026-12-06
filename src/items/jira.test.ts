@@ -19,7 +19,7 @@ import { runItemCli } from "./cli.ts";
 import { execFileSyncRetrying } from "../hosts/spawnRetry.ts";
 import { fixedBranches } from "./remoteBranch.ts";
 import type { Backend } from "./service.ts";
-import { claimItem, createItem, handBackItem, listItems, Refused, releaseItem } from "./service.ts";
+import { assignItem, claimItem, createItem, handBackItem, listItems, Refused, releaseItem } from "./service.ts";
 
 const cleanups: (() => void)[] = [];
 after(() => {
@@ -112,6 +112,26 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       assert.match(c.err.at(-1)!, /On Jira the item is held by the token's account, Robin Example; --as Kim cannot hold it\./);
       assert.equal(await c.run("claim", "five"), 1);
       assert.match(c.err.at(-1)!, /"five" is not a Jira issue key/);
+    });
+
+    test("Robin gives an issue to Jonas, then to Mira: the assignee changes and a comment says who gave it to whom (#370)", async () => {
+      const jonas: JiraUser = deployment === "cloud" ? { accountId: "000000:jonas-0003", displayName: "Jonas Example" } : { name: "jonas", key: "JIRAUSER10003", displayName: "Jonas Example" };
+      const mira: JiraUser = deployment === "cloud" ? { accountId: "000000:mira-0004", displayName: "Mira Example" } : { name: "mira", key: "JIRAUSER10004", displayName: "Mira Example" };
+      const id = (user: JiraUser): string => (deployment === "cloud" ? user.accountId! : user.name!);
+      const w = writable(deployment, { people: [jonas, mira] });
+      const { backend } = await robinBackend(w);
+      assert.match((await assignItem(backend, "DEMO-5", { id: id(jonas), name: "Jonas Example" })).message, /Robin Example gave DEMO-5 "Colour the cards" to Jonas Example\. Scope Soup will not start it\./);
+      assert.equal(w.fake.issues.get("DEMO-5")!.fields.assignee?.displayName, "Jonas Example");
+      assert.match(JSON.stringify(w.fake.comments["DEMO-5"]?.at(-1)?.body), /Assigned to Jonas Example by Robin Example\./);
+      assert.deepEqual((await listItems(backend, {})).filter((row) => row.id === "DEMO-5").map((row) => [row.holder, row.mine]), [["Jonas Example", false]]);
+      await assignItem(backend, "DEMO-5", { id: id(mira), name: "Mira Example" });
+      assert.equal(w.fake.issues.get("DEMO-5")!.fields.assignee?.displayName, "Mira Example");
+      assert.match(JSON.stringify(w.fake.comments["DEMO-5"]?.at(-1)?.body), /Assigned to Mira Example by Robin Example, in place of Jonas Example\./);
+      await releaseItem(backend, "DEMO-5");
+      assert.equal(w.fake.issues.get("DEMO-5")!.fields.assignee, null);
+      // An agent's claim refuses it, as it refuses a claim.
+      assert.deepEqual(await w.write.claim!(w.ref("DEMO-3"), { until: UNTIL, shown: "laptop-a" }), { won: true });
+      await assert.rejects(assignItem(backend, "DEMO-3", { id: id(jonas) }), (error) => error instanceof Refused && /an agent that is working on it/.test(error.message));
     });
 
     test("an agent's claim, written by the server's token, refuses Robin's claim and release", async () => {

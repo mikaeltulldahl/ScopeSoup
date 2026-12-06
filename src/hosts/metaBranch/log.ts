@@ -227,6 +227,7 @@ function foldOrder(a: LogEntry, b: LogEntry): number {
  * - `claimed` needs `until`. It takes the item when nobody holds it, when the holder claims again
  *   (renewal), or when an agent holder's `until` has passed by this line's `at`. Otherwise the earlier
  *   claim stands. A person's claim never runs out (no stall timer): only their `released` ends it.
+ * - A person's `claimed` with `for` is made for that person (an assignment): it takes the item as their own claim would.
  * - The holder's own line: an agent's is one from the same `who` and `machine`; a person's (a person is not tied
  *   to a machine) is one by that person (`who`) from any machine.
  * - `released` lets go when it is the holder's own, or (people are equals, anyone releases anyone's hold) when a
@@ -318,9 +319,12 @@ export function foldLog(log: ParsedLog): LogPicture {
         }
         const until = utc(data.until);
         const held = picture.holder;
+        // A person's claim made for someone else (an assignment, #370): the one it names holds the Item, as their own claim would.
+        const assignee = by.agent !== true ? text(data.for)?.trim() : undefined;
+        const holds: LogActor = assignee ? { who: assignee, agent: false } : by;
         // A person's hold has no stall timer: its `until` never frees it; only the person's `released` line does.
-        const free = !held || holderOwn(held.by, by) || (held.by.agent === true && held.until !== undefined && Date.parse(held.until) <= Date.parse(at));
-        if (free) picture.holder = { by, at, until };
+        const free = !held || holderOwn(held.by, holds) || (held.by.agent === true && held.until !== undefined && Date.parse(held.until) <= Date.parse(at));
+        if (free) picture.holder = { by: holds, at, until };
         break;
       }
       case "released": {

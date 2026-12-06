@@ -372,6 +372,82 @@ export async function releaseItem(backend: Backend, name: string, note?: string)
   return { ref, shared: outcome.shared, message: `${backend.who} released ${whose}${wording(item)}. An agent may pick it up.${outcome.shared === "pending" ? " Not shared with the other machines yet." : ""}` };
 }
 
+// --- assign ---
+
+/** Who an Item is assigned to: the meta branch's person name, GitHub's login, or Jira's account (Cloud's account id, Data Center's user name) with the name people read. */
+export interface Assignee {
+  id: string;
+  name?: string;
+}
+
+/** Why this person cannot assign the item now; nothing when they can. As Claim: not over, and never from an agent that holds it. */
+export function whyNotAssign(item: WorkItem, now: Date): string | undefined {
+  if (!open(item)) return `${wording(item)} is ${item.state}.`;
+  const holder = item.holder;
+  if (holder && live(item, now) && holder.actor.bot) return agentWorking(item, holder.actor.name);
+  return undefined;
+}
+
+/** Whether `to` holds the item now, by the name the backend's people go by. */
+const holdsAs = (backend: Backend, item: WorkItem, to: Assignee, now: Date): boolean => holdsIt({ kind: backend.kind, who: to.id, ...(to.name ? { name: to.name } : {}) }, item, now);
+
+/**
+ * Gives the Item to `to` (#370): they hold it, as their own claim would, so Scope Soup does not start it. People are equals, so a person's
+ * hold (anyone's) is replaced, and the host says who gave it to whom. A hold never moves the Item's card (decision 128). Someone who never
+ * used Scope Soup may be named: it is written to the host only. Meta branch: a `released` line for the hold it replaces and a `claimed` line
+ * with `for`, in one commit. GitHub: the assignees, and a comment. Jira: the assignee, and a comment.
+ */
+export async function assignItem(backend: Backend, name: string, to: Assignee): Promise<{ ref: Ref; shared: WriteOutcome["shared"]; message: string }> {
+  const ref = itemRef(backend, name);
+  const now = backend.now();
+  const target = to.id.trim();
+  if (target === "" || target.length > 100 || /[\u0000-\u001f\u007f]/.test(target)) throw new Refused("Name the person to give it to.");
+  const item = await fetchItem(backend, ref);
+  refuse(whyNotAssign(item, now));
+  const person: Assignee = { id: target, ...(to.name?.trim() ? { name: to.name.trim() } : {}) };
+  const shownTo = person.name ?? person.id;
+  if (holdsAs(backend, item, person, now)) return { ref, shared: "shared", message: `${shownTo} holds ${wording(item)} already.` };
+  const holder = item.holder && live(item, now) ? item.holder : undefined;
+  const replaced = holder ? `, in place of ${holder.actor.name}` : "";
+  const given = `${shown(backend)} gave ${wording(item)} to ${shownTo}${replaced}. Scope Soup will not start it.`;
+  if (backend.kind === "github" || backend.kind === "jira") {
+    const { write } = backend;
+    if (!write.setAssignees) throw new Refused(`Items cannot be assigned on ${backend.host}: it is read-only here.`);
+    const jira = backend.kind === "jira";
+    await write.setAssignees(ref, [person.id], holder && !jira ? [holder.actor.id] : []);
+    // An agent's claim checks for an assignee before it writes (Jira); one written meanwhile stands, and the assignee is taken off again.
+    if (jira) {
+      await backend.settle?.();
+      const agent = await backend.agentClaim?.(ref);
+      if (agent) {
+        await write.setAssignees(ref, [], [person.id]);
+        throw new Refused(`${wording(item)} was taken by ${agent} first, an agent that is working on it. It is not ${shownTo}'s.`);
+      }
+    }
+    // The host's own record names only the account that wrote: the comment says who gave it to whom. Jira's text goes out inert.
+    const said = `Assigned to ${shownTo} by ${shown(backend)}${holder ? `, in place of ${jira ? holder.actor.name : holder.actor.id}` : ""}.`;
+    if (write.comment) await write.comment(ref, jira ? inertText(said) : said);
+    return { ref, shared: "shared", message: given };
+  }
+  const { write } = backend;
+  if (!write.appendLog) throw new Refused(`Items cannot be assigned on ${backend.host}: it is read-only here.`);
+  const lines = [
+    // The hold it replaces is let go first, as a release by this person names it (`of`), so the claim for the new person takes.
+    ...(holder ? [{ kind: "released", by: byPerson(backend), fields: { reason: `given to ${person.id} by ${backend.who}`, of: holder.actor.id } }] : []),
+    { kind: "claimed", by: byPerson(backend), fields: { until: farUntil(now), ...(person.id === backend.who ? {} : { for: person.id }) } },
+  ];
+  const outcome = lines.length > 1 && write.appendLogs ? await write.appendLogs(ref, lines) : await (async () => {
+    let last: WriteOutcome | undefined;
+    for (const line of lines) last = await write.appendLog!(ref, line);
+    return last!;
+  })();
+  // The fold of the log says whose claim stands: an agent's written meanwhile does.
+  const after = await backend.work.getWork(ref);
+  if (!after || !holdsAs(backend, after, person, now)) throw new Refused(`${wording(item)} was taken by ${after?.holder?.actor.name ?? "someone else"} first. It is not ${shownTo}'s.`);
+  const warn = outcome.shared === "pending" ? ` Not shared with the other machines yet${outcome.problem ? ` (${outcome.problem})` : ""}: until it is, another machine can still start the item.` : "";
+  return { ref, shared: outcome.shared, message: `${given}${warn}` };
+}
+
 // --- list ---
 
 export interface ListFilter {

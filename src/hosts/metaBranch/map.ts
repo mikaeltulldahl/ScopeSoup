@@ -89,7 +89,7 @@ export function describeLine(entry: LogEntry): string {
     case "blocked":
       return Array.isArray(d.on) && d.on.length > 0 ? `Blocked by ${words(d.on)}.` : "Not blocked any more.";
     case "claimed":
-      return `Took the item until ${words(d.until)}.`;
+      return typeof d.for === "string" && d.for.trim() ? `Gave the item to ${d.for.trim()}.` : `Took the item until ${words(d.until)}.`;
     case "released":
       return `Let the item go.${tail("", d.reason)}`;
     case "session":
