@@ -9,15 +9,18 @@ import type { Job, JobAt } from "../orchestrator/jobs.ts";
 import type { SessionRequest } from "../orchestrator/ports.ts";
 import { FakeGit } from "./git.ts";
 import type { GitObs, ItemObs, Observation, StartObs } from "./observe.ts";
-import { touchingCount, uniqueLeftovers } from "./observe.ts";
+import { observe, touchingCount, uniqueLeftovers } from "./observe.ts";
 import type { RunOptions } from "./play.ts";
 import { play } from "./play.ts";
 import type { Rule } from "./rules.ts";
 import { RULE_IDS, RULES } from "./rules.ts";
 import type { W } from "./waits.ts";
+import { wText } from "./waits.ts";
 import type { Action, Ledger } from "./world.ts";
-import { atStep } from "../orchestrator/jobs.ts";
+import { SimWorld } from "./world.ts";
+import { atStep, saveJobs } from "../orchestrator/jobs.ts";
 import { TOO_LARGE } from "../orchestrator/cycle.ts";
+import { triagedText } from "../orchestrator/recheck.ts";
 
 const AT = "2026-11-18T10:00:00.000Z";
 const key = (id: string): string => `metaBranch:work:${id}`;
@@ -903,6 +906,34 @@ async function holdsOn(id: string, options: Shrunk, actions: Action[]): Promise<
   const result = await play(1, options as RunOptions, actions, RULES.filter((each) => each.id === id));
   assert.deepEqual(result.failures.filter((f) => f.rule === id).map((f) => f.message), []);
 }
+
+describe("the checker reads what holds a first implement step back as the product does (#390)", { concurrency: 1 }, () => {
+  /** A world where A-1 waits at its first implement step on src/a.ts, and `setUp` made what holds it. */
+  async function waiting(setUp: (world: SimWorld) => Promise<void>): Promise<SimWorld> {
+    const world = new SimWorld({ items: 3, level: 3, slots: 2 });
+    await world.init(3);
+    world.store.tx(() => saveJobs(world.store, { [key("A-1")]: job("A-1", { at: atStep("implement"), seenInTodo: true, triaged: { at: AT, ...triagedText(world.items()[0]!), blockers: [] }, triage: { ready: true, size: "small", paths: ["src/a.ts"], hidesDecision: false } }) }));
+    await setUp(world);
+    return world;
+  }
+  /** Plays a tick, and returns W of A-1 after it and what A1, A6 and H5 say is wrong. */
+  async function ticked(world: SimWorld): Promise<{ w: string; wrong: string[]; started: boolean }> {
+    const before = await observe(world, 1, { kind: "sync" }, undefined, 0);
+    await world.apply({ kind: "tick" });
+    const after = await observe(world, 1, { kind: "tick" }, before, 0);
+    const wrong = ["A1", "A6", "H5"].flatMap((id) => fires(id, before, after) ?? []);
+    return { w: wText(after.items.find((each) => each.id === "A-1")!.w), wrong, started: world.runner.requests.some((each) => each.subject.id === "A-1") };
+  }
+
+  test("an Item another machine holds is busy with a person's paths before any triage (decision 170; seed 16, wide 297, long 48)", async () => {
+    const world = await waiting(async (w) => {
+      await w.host.write!.appendLog!({ host: "metaBranch", kind: "work", id: "A-2" }, { kind: "scope", by: { who: "Ada", agent: false }, fields: { size: "small", paths: ["src/a.ts"] } });
+      await w.apply({ kind: "foreign-claim", item: "A-2" });
+      await w.apply({ kind: "sync" });
+    });
+    assert.deepEqual(await ticked(world), { w: "start(implement, same-files)", wrong: [], started: false });
+  });
+});
 
 describe("a parent is a link (decision 175)", { concurrency: 1 }, () => {
   test("K1: long seed 1, shrunk: a person's Child link is the other Item's parent", async () => {
