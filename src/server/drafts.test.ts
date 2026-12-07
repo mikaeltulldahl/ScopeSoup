@@ -172,6 +172,23 @@ describe("draft Items on a GitHub project", { concurrency: 1 }, () => {
     }
   });
 
+  test("a draft that waits on a meta branch Item has that blocker left out, and the Approve message names it", async () => {
+    const { fake, host } = github();
+    const s = await setUp({ hosts: [host], moveTo: () => ({ kind: "github", open: () => ({ to: github(fake).host }) }) });
+    try {
+      await s.syncNow();
+      const [key] = await s.propose({ host: "github", kind: "work", id: "7" }, ["Tidy the parser"]);
+      const stays = await s.meta.write!.createWork!({ title: "Stays on the meta branch" });
+      await s.meta.write!.editWork!({ host: "metaBranch", kind: "work", id: key!.split(":").pop()! }, { blockedBy: [stays.work] });
+      await s.syncNow();
+      const done = await s.decide(key, "mira", "approve");
+      assert.equal(done.status, 200, JSON.stringify(done.body));
+      assert.match(String((done.body as { message?: string }).message ?? JSON.stringify(done.body)), /Left out, since it is not on GitHub: blocked by D-\d+ \(stays on the meta branch\)\./);
+    } finally {
+      await s.stop();
+    }
+  });
+
   test("a draft beside GitHub is edited, linked and scoped on its meta branch like any meta branch Item; it has no place in an order", async () => {
     const { host } = github();
     const s = await setUp({ hosts: [host], moveTo: () => ({ kind: "github", open: () => ({ to: host }) }) });

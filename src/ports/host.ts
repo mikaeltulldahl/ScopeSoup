@@ -246,6 +246,8 @@ export interface WriteOutcome {
   movedFrom?: string;
   /** False when the item was created but could not be put under its `parent` (`problem` says why); `linkChild` tries again. */
   linked?: false;
+  /** The host could not nest the new item under its `parent`, so the parent is kept in Scope Soup's record of the item instead; this says why (Jira). */
+  parentInRecord?: string;
 }
 
 /** One question Scope Soup asks on an item's host (GitHub: a question comment). Its text is already inert. */

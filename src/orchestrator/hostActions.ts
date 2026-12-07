@@ -11,7 +11,7 @@ import { overturnedBy, overturnItem, splitAssumptionId } from "./assumptions.ts"
 import { overturnsFor, takesOverturn } from "./overturns.ts";
 import { holdStands } from "../model/people.ts";
 import { KEPT_LINK_TYPES, refKey } from "../model/types.ts";
-import type { AnswerWrite, AssumptionWrite, RewriteWrite, Host, QuestionWrite, WorkPatch } from "../ports/host.ts";
+import type { AnswerWrite, AssumptionWrite, LinkDelta, RewriteWrite, Host, QuestionWrite, WorkPatch, WritePort } from "../ports/host.ts";
 import { AlreadyAnswered } from "../ports/host.ts";
 import type { Store } from "../store/store.ts";
 import type { Actions } from "./ports.ts";
@@ -48,6 +48,21 @@ const HOST_LOG_KINDS = new Set(["session", "revision", "review", "check", "edite
  */
 export function loggedLinkTypes(write: { keepsLinks?: readonly KeptLinkType[]; logLinks?: unknown } | undefined): KeptLinkType[] {
   return write?.logLinks ? KEPT_LINK_TYPES.filter((type) => !(write.keepsLinks ?? []).includes(type)) : [];
+}
+
+/** A link change split by where it is kept: what the host keeps itself, and the types Scope Soup's records beside it keep (#368). */
+export function splitLinks(write: WritePort | undefined, links: LinkDelta): { host: LinkDelta; logged: KeptLinkType[] } {
+  const host = { ...links };
+  const logged = loggedLinkTypes(write).filter((type) => host[type] !== undefined);
+  for (const type of logged) delete host[type];
+  return { host, logged };
+}
+
+/** Writes link changes to an existing item where each type is kept: the host's own links, else the records. Adding what is there already writes nothing twice. */
+export async function writeLinks(write: WritePort, item: Ref, links: LinkDelta): Promise<void> {
+  const { host, logged } = splitLinks(write, links);
+  if (Object.keys(host).length > 0) await write.editWork!(item, { links: host });
+  if (logged.length > 0) await write.logLinks!(item, { links: Object.fromEntries(logged.map((type) => [type, links[type]])) });
 }
 
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -300,9 +315,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
           if (patch.body !== undefined) inert.body = inertText(patch.body);
           if (patch.verification) inert.verification = inertText(patch.verification);
           // Links of a type the host has no link for go in Scope Soup's records (#368).
-          const delta = { ...(patch.links ?? {}) };
-          const logged = loggedLinkTypes(write).filter((type) => delta[type] !== undefined);
-          for (const type of logged) delete delta[type];
+          const { host: delta, logged } = splitLinks(write, patch.links ?? {});
           if (patch.links) {
             if (Object.keys(delta).length > 0) inert.links = delta;
             else delete inert.links;

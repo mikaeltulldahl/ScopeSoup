@@ -64,7 +64,7 @@ What Scope Soup does when a project changes its host (Settings' Connect, decisio
 
 | Situation | What happens |
 |---|---|
-| 1. Singleplayer on the meta branch, Connect to Jira or GitHub | The dialog checks the token and the host, lists the open Items to tick, moves the ticked ones (new issues first, then references, history and last the old Items' close) and then writes the shared `host`; the rest stay on the meta branch. |
+| 1. Singleplayer on the meta branch, Connect to Jira or GitHub | The dialog checks the token and the host, lists the open Items to tick, moves the ticked ones (new issues first, parents ahead of their children, then references, then each Item's parent, blockers and links, history and last the old Items' close; a link to an Item that does not move is left out and named in the report, decision 177) and then writes the shared `host`; the rest stay on the meta branch. |
 | 2. Multiplayer on the meta branch, Connect | The same, and each other machine keeps its own per-host parts; at its next start it reads the new host, or, lacking the token or Jira email, shows "Set up this machine for <host>" and starts no agent. |
 | 5. Singleplayer, switch to multiplayer, the remote's settings name another host or project | The page shows both and asks: "Join theirs" keeps this clone's unshared Items only in `refs/scopesoup-backup/meta-<commit>` and uses the remote's; "Make mine the project's" warns that it changes every machine and puts this clone's commits on top of the remote's. |
 | 6. Singleplayer on the meta branch, switch to multiplayer, the same host and project on the remote | The switch needs no question; this clone's own commits go on top of the remote's: Items merge and an id taken on both sides is renumbered. |

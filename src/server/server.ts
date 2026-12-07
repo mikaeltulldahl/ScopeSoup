@@ -3377,6 +3377,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       ...(checked && !checked.ok ? checked.errors : looked.problems),
       ...(busy.length > 0 ? [busyText(busy, "Connecting")] : []),
       ...(moving.length > 0 && host.write !== true ? ['Moving Items needs writes on: tick "Let Scope Soup write", or move none.'] : []),
+      // Links and parents the host cannot keep go in Scope Soup's records of the new issues: without them they would be lost silently (decision 177).
+      ...(moving.length > 0 && !options.records ? ["Moving Items needs Scope Soup's records of the issues, which are kept on the meta branch with writes on: set it up (SCOPESOUP_META_WRITE=1 with an author) or move none."] : []),
     ];
     const stay = open.length - moving.length;
     const lines = join
