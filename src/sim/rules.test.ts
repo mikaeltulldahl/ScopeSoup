@@ -473,6 +473,9 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const stopped = obs({ action: { kind: "restart" }, switches: paused, items: triaging.items });
     assert.equal(fires("G1", triaging, stopped, blockedAt("triage")), null);
     assert.match(fires("G1", triaging, stopped, blockedAt("implement")) ?? "", /had a triage session before the restart/, "another step");
+    // A person's Triage pick runs on a blocked Item (decision 104): a restart that leaves it waiting on the blocker lost the pick.
+    const asked = obs({ items: [item("A-1", { kind: "session", role: "triage" }, { job: job("A-1", { at: atStep("triage", { is: "running", session: "s1" }), pick: { by: "Ada", to: "triage" } }) })] });
+    assert.match(fires("G1", asked, { ...stopped, items: asked.items }, blockedAt("triage")) ?? "", /had a triage session before the restart/, "the pick is lost");
     // A person picked Triage over the running implement session: after the restart the triage comes next, not the implement step (#268).
     const interrupted = job("A-1", { at: atStep("triage", { is: "running", session: "s1" }), pick: { by: "Ada", to: "triage", ending: AT } });
     const implementing = obs({ items: [item("A-1", { kind: "session", role: "implement" }, { job: interrupted })] });

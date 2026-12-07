@@ -1028,6 +1028,8 @@ export const RULES: Rule[] = [
         memo.reposts = prev.items.filter((i) => parkedOf(i.job)?.retry === "post").map((i) => i.key);
         // A job a person dropped (back to To do, or Backlog) while its session ran is dropped by the first tick, restart or not (#243).
         memo.dropped = prev.items.filter((i) => pickedFor(i.job, "todo") !== undefined).map((i) => i.key);
+        // A person's Triage pick runs on a blocked Item too (decision 104): its wait is never the blocker's, before a restart or after it.
+        memo.triagePicked = prev.items.filter((i) => pickedFor(i.job, "triage") !== undefined).map((i) => i.key);
         // A step a person picked over the running session (Triage, Review: its `ending`) is the step that comes next, restart or not (#268).
         memo.picked = Object.fromEntries(prev.items.filter((i) => i.job?.pick?.ending !== undefined).map((i) => [i.key, stepAt(i.job!)]));
         // A park answered here already, which its answer could not release then (its work was only here and the push failed, #337 step
@@ -1082,8 +1084,8 @@ export const RULES: Rule[] = [
         if (w.kind === "session" && picked && (i.w.kind === "start" || i.w.kind === "session") && i.w.role === picked) return null;
         // Closed on another machine while this one was down (read at the restart's fetch): the first tick lets the job go, restart or not.
         if (i.w.kind === "nothing" && (i.item.state === "done" || i.item.state === "abandoned")) return null;
-        // A blocker or child added while the session ran holds that same step now (decisions 130 and 175, #390).
-        const heldStep = w.kind === "session" && i.w.kind === "blocker" && i.job !== undefined && stepAt(i.job) === w.role;
+        // A blocker or child added while the session ran holds that same step now (decisions 130 and 175, #390), unless a person picked it.
+        const heldStep = w.kind === "session" && i.w.kind === "blocker" && i.job !== undefined && stepAt(i.job) === w.role && !((memo.triagePicked as string[] | undefined) ?? []).includes(i.key);
         if (w.kind === "session") return (i.w.kind === "start" && i.w.role === w.role) || heldStep ? null : `${i.id} had a ${w.role} session before the restart and is ${wText(i.w)} after the first tick`;
         if (["person", "queue", "blocker", "nothing"].includes(w.kind) && wText(w) !== wText(i.w)) return `${i.id} was ${wText(w)} before the restart and is ${wText(i.w)} after the first tick`;
         return null;
