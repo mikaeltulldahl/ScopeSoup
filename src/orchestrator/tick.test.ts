@@ -1066,6 +1066,15 @@ test("nothing to do says why", async () => {
   assert.equal(w.store.getValue("orchestrator.idle_reason"), report.idle, "the board reads the reason from the store");
 });
 
+test("a parent whose last open child closes gets the same event as one whose blocker closes (decision 175)", async () => {
+  const w = world(config(), [item("1", { openChildren: 1, children: 1 }), item("2", { needsDecision: true, parent: ref("1") })]);
+  await w.run();
+  assert.equal(w.events("orchestrator.unblocked").length, 0);
+  w.store.put(item("2", { state: "done", parent: ref("1") }), "sync", new Date(w.clock.ms).toISOString());
+  await w.run();
+  assert.match(w.reasons("orchestrator.unblocked")[0] ?? "", /1 waited for 2: 2 is done\. Nothing blocks it now\./);
+});
+
 test("an Item whose blocker closes gets an event about it, once; a quiet tick writes none (#255)", async () => {
   const w = world(config(), [item("1", { needsDecision: true }), item("2", { blockedBy: [ref("1")] })]);
   await w.run();

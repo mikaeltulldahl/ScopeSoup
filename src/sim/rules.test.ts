@@ -892,6 +892,23 @@ async function holdsOn(id: string, options: Shrunk, actions: Action[]): Promise<
   assert.deepEqual(result.failures.filter((f) => f.rule === id).map((f) => f.message), []);
 }
 
+describe("a parent is a link (decision 175)", { concurrency: 1 }, () => {
+  test("K1: long seed 1, shrunk: a person's Child link is the other Item's parent", async () => {
+    await holdsOn("K1", { items: 9, level: 4, slots: 2, steps: 600, profile: "rough", ageing: true }, [{ kind: "tick" }, { kind: "edit", item: "A-6", v: 273771 }]);
+  });
+  test("A1: long seed 1, shrunk: a lost store with a question open on a parent that also waits on a child", async () => {
+    await holdsOn("A1", { items: 9, level: 4, slots: 2, steps: 600, profile: "rough", ageing: true }, [
+      { kind: "tick" },
+      { kind: "end", item: "A-2", v: 749288 },
+      { kind: "tick" },
+      { kind: "end", item: "A-3", v: 400489 },
+      { kind: "tick" },
+      { kind: "edit", item: "A-9", v: 760459 },
+      { kind: "lose-store" },
+    ]);
+  });
+});
+
 describe("drafts agents propose (decision 173)", { concurrency: 1 }, () => {
   // The triage of A-1 proposes a draft (end v 78), with room under the waiting caps (a draft counts as waiting for a person); a person picks Triage on it in Backlog, pulls it into To do, tries
   // to start it and give it away, then approves it.

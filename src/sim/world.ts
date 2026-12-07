@@ -9,6 +9,7 @@ import type { ProjectConfig } from "../config/types.ts";
 import { validateConfig } from "../config/validate.ts";
 import type { DecisionOption, Ref, SessionStatus, WorkItem } from "../model/types.ts";
 import { optionText, refKey } from "../model/types.ts";
+import { SET_LARGE } from "../orchestrator/cycle.ts";
 import { createHostActions } from "../orchestrator/hostActions.ts";
 import { closeAnswer } from "../core/answerReuse.ts";
 import { draftAction, draftQuestion } from "../core/draftQuestion.ts";
@@ -1073,6 +1074,13 @@ export class SimWorld {
       }
       return;
     }
+    // Large because a person set it so, and triage proposes no split: an answer only asks triage again. Under Fair the person takes the
+    // other way out the park names, a smaller size.
+    if (this.fair && parked?.reason.startsWith(SET_LARGE)) {
+      const got = await this.request("POST", "/api/item/scope", { ref: key, size: "medium" }, id);
+      this.count(got.status === 200 ? "scope-set" : "scope-refused");
+      return;
+    }
     if (parked?.canAnswer) {
       const choice = parked.decision ? choose(parked.decision) : { text: "Go on with it." };
       const text = choice.text;
@@ -1130,7 +1138,7 @@ export interface PageJson {
   item: { ref: Ref; title: string; state: string; body?: string };
   lane: string | null;
   parked?: {
-    as: string; at: string; canAnswer: boolean; canStartOver?: boolean;
+    as: string; reason: string; at: string; canAnswer: boolean; canStartOver?: boolean;
     decision?: { options: DecisionOption[]; recommendation: string };
     questions?: { options: DecisionOption[]; recommendation: string; answer?: string }[];
     rewrite?: { text: string; questions: { options: DecisionOption[]; recommendation: string }[] };

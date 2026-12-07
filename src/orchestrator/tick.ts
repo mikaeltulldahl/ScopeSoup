@@ -20,7 +20,7 @@ import { loadVotes, withVotes } from "../store/votes.ts";
 import { BACKLOG_REASON, busyElsewhere, busyItems, compareItems, foreignChanges, readyItems, sameFilesWait } from "./candidates.ts";
 import { sameFilesWords, waitsOn } from "../core/sameFiles.ts";
 import { earlierText } from "../core/earlier.ts";
-import { conflictsOf, linksOf, openChildrenOf, openChildrenWords } from "../core/links.ts";
+import { childMap, conflictsOf, linksOf, openChildrenOf, openChildrenWords } from "../core/links.ts";
 import { readLinks } from "../store/links.ts";
 import { inertTags } from "../core/inert.ts";
 import { linkedItem } from "./aboutOthers.ts";
@@ -468,7 +468,7 @@ function heldBackBy(store: Store, item: WorkItem, works: readonly WorkItem[], ow
 }
 
 /**
- * Every Item waiting for open blockers is remembered (`KEYS.waitingOn`); the tick that reads one with other blockers, or none, writes
+ * Every Item waiting for open blockers, or for open children (decision 175), is remembered (`KEYS.waitingOn`); the tick that reads one with other blockers, or none, writes
  * an event about it (a blocker closed, at a sync or by this tick, or a person or triage took the link away). An Item that first waits is said where it is
  * blocked (a person's request, a job's triage), not here.
  */
@@ -487,10 +487,11 @@ function noteBlockersChanged(ctx: Context, since: number): void {
     const each = itemByKey.get(key);
     return each !== undefined && each.state !== "done" && each.state !== "abandoned";
   };
+  const children = childMap(items);
   const now: Record<string, string[]> = {};
   for (const item of items) {
     if (item.state === "done" || item.state === "abandoned") continue;
-    const open = [...new Set(item.blockedBy.map(refKey))].filter(isOpen).sort();
+    const open = [...new Set([...item.blockedBy.map(refKey).filter(isOpen), ...openChildrenOf(item, children).known.map((child) => refKey(child.ref))])].sort();
     if (open.length > 0) now[refKey(item.ref)] = open;
   }
   const words = (key: string): string => key.split(":").pop() ?? key;

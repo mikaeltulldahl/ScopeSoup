@@ -191,7 +191,9 @@ export const RULES: Rule[] = [
         // only this machine's job, and has the blocker (#282).
         const askedElsewhere = !i.job && !!o.machine && i.item.needsDecision === true && lane === stageLane(i.item, undefined)
           && (i.item.openQuestions ?? []).some((q) => q.by.agent && !!q.by.machine && q.by.machine !== o.machine);
-        if (i.w.kind === "blocker" && lane !== "blocked" && !behind && !askedElsewhere) return `${i.id} waits for ${i.w.on.join(", ")} but is in ${lane}, not Blocked`;
+        // The same after this machine lost its store, until a tick rebuilds the job from the host's open question.
+        const askedBeforeLoss = !!rebuild[i.key] && !i.job && i.item.needsDecision === true && lane === stageLane(i.item, undefined);
+        if (i.w.kind === "blocker" && lane !== "blocked" && !behind && !askedElsewhere && !askedBeforeLoss) return `${i.id} waits for ${i.w.on.join(", ")} but is in ${lane}, not Blocked`;
         if (i.w.kind === "person" && i.w.why !== "holds" && i.w.why !== "merge" && lane !== stageLane(i.item, i.job)) return `${i.id}: W is ${wText(i.w)}, so its lane is ${stageLane(i.item, i.job)} (decision 2), but the card is in ${lane}`;
         if (i.w.kind === "nothing" && i.item.state === "done" && lane !== "done") return `${i.id} is done but in ${lane}`;
         // The words of the cause (decision 3): the two timed waits have their own. Read after a tick: between ticks the card is the
@@ -1749,6 +1751,7 @@ function linksAccepted(o: Observation, prev: Observation | undefined, memo: Reco
     if (r.path === "/api/item/link" && typeof r.body.add === "object" && r.body.add !== null) {
       const add = r.body.add as Record<string, unknown>;
       if (add.type === "blocks") accepted[`${name(add.item)} blockedBy ${id}`] = true;
+      else if (add.type === "child") accepted[`${name(add.item)} parent ${id}`] = true;
       else accepted[`${id} ${String(add.type)} ${name(add.item)}`] = true;
     }
     if (r.path === "/api/rewrite" && Array.isArray(r.body.answers)) {

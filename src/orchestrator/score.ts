@@ -106,7 +106,10 @@ export function scoreItems(items: WorkItem[], context: ScoreContext): Map<string
   const open = context.all.filter(OPEN).sort(older);
   const placeOf = new Map(open.map((item, place) => [refKey(item.ref), place]));
   const unblocked = new Map<string, number>();
-  for (const item of open) for (const blocker of new Set(item.blockedBy.map(refKey))) unblocked.set(blocker, (unblocked.get(blocker) ?? 0) + 1);
+  // A parent waits on its children as on its blockers (decision 175).
+  const waited = new Map(open.map((item) => [refKey(item.ref), new Set(item.blockedBy.map(refKey))]));
+  for (const item of open) if (item.parent) waited.get(refKey(item.parent))?.add(refKey(item.ref));
+  for (const others of waited.values()) for (const other of others) unblocked.set(other, (unblocked.get(other) ?? 0) + 1);
   const bugs = new Set(context.bugLabels.map((label) => label.toLowerCase()));
   const scores = new Map<string, Score>();
   for (const item of items) {
