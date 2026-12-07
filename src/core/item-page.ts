@@ -14,6 +14,7 @@ import { buildIndex, refLabel } from "./snapshot.ts";
 import { assess, turnContext } from "./turns.ts";
 import type { ItemChangeView, ItemPage, OtherItem, RunView } from "./views.ts";
 import { linksOf } from "./links.ts";
+import { draftQuestion } from "./draftQuestion.ts";
 
 /**
  * What a person's pick is checked against, so that one made on a page that read the Item before a change is refused (#291): where the
@@ -109,7 +110,8 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
     tone,
     unblocks: turn.unblocks ?? 0,
     decision: { needed: item.needsDecision === true, words: decisionWords(item) },
-    questions: item.openQuestions ?? [],
+    // A draft's Approve or Deny is its one question (decision 173).
+    questions: [...(item.openQuestions ?? []), ...(draftQuestion(item) ? [draftQuestion(item)!] : [])],
     answers: (snapshot.answers ?? [])
       .filter((answer) => refKey(answer.subject) === key)
       .sort((a, b) => a.at.localeCompare(b.at))

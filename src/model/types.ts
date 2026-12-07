@@ -280,6 +280,8 @@ export interface OpenQuestion {
   context?: string;
   /** Several options may be picked. */
   multiSelect?: true;
+  /** Only the options answer it: no answer in a person's own words is offered (a draft's Approve or Deny, decision 173). */
+  fixed?: true;
   /** Set when the question is a proposed restructuring of the item. */
   proposal?: Restructuring;
   /** The park that asked it (a meta-branch log's `set`): an answer names it too, as two parks of one instant may ask the same text. */
@@ -462,6 +464,11 @@ export interface Session {
   streamPath?: string;
   /** The folder the agent ran in (the worktree, or the project's repository in a clone of the pool). A chat turn resumes there: the agent CLI keeps a session per folder. */
   cwd?: string;
+  /**
+   * The commit the remote's main was at in that folder once its branch was ready, read before the agent started: what the session's
+   * work is measured against. Read later, main may already hold what the session pushed.
+   */
+  mainAtStart?: string;
   /** A turn of a person's chat with an earlier session of the item (`agentSessionId`); never a step of the cycle. */
   chat?: true;
   /** The project's setup failed in the folder, so no agent ran: the setup's failure, not the agent's. */

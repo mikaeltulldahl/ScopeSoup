@@ -214,7 +214,7 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
     async start(request) {
       const session: Session = {
         ref: { host: "scopesoup", kind: "session", id: `s${++count}` }, role: request.role, subject: request.subject, status: "running",
-        attempt: request.attempt, startedAt: now(), pid: 1000 + count, model: `model-of-${request.role}`,
+        attempt: request.attempt, startedAt: now(), pid: 1000 + count, model: `model-of-${request.role}`, mainAtStart: runner.main,
       };
       runner.requests.push(request);
       sessions.set(request.subject.id, session);
@@ -664,6 +664,30 @@ test("main moved before the implementor's branch was cut and it changed nothing:
   assert.equal(parkedOf(w.job("1")), undefined);
   assert.equal(stepAt(w.job("1")!), "review");
   assert.ok(w.job("1")?.nothingLeft);
+});
+
+test("level 2: a session that merges before the tick has read main after its start is merged, not \"no commits over main\"", async () => {
+  const w = world(config({ level: 2 }), [item("1")]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  // The read of main once the implement session started is slow (a loaded laptop, a slow remote): the session commits and pushes its
+  // branch to main before that read answers, so the read sees main with the work in it.
+  const fetchMain = w.runner.fetchMain.bind(w.runner);
+  let raced = false;
+  w.runner.fetchMain = async (branch) => {
+    if (!raced && w.runner.requests.at(-1)?.role === "implement") {
+      raced = true;
+      w.runner.main = MAIN_MERGED;
+    }
+    return fetchMain(branch);
+  };
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  assert.ok(raced);
+  assert.equal(w.job("1")?.base, MAIN_START, "the base is main as the session's branch was cut, not as it is after the session pushed");
+  await step(w, "1", "succeeded", IMPLEMENT_OK);
+  assert.deepEqual(w.reasons("orchestrator.retry_scheduled"), []);
+  assert.equal(parkedOf(w.job("1"))?.as, "queued", parkedOf(w.job("1"))?.reason);
+  assert.equal(shaOf(w.job("1")), HEAD);
 });
 
 test("a session left by an earlier run (Scope Soup restarted) starts its step again, never counted as a failure (#238)", async () => {
@@ -7186,6 +7210,13 @@ test("an implement start whose read of main failed gets its base when the sessio
   w.runner.fetchMain = async (branch) => {
     if (unreadable) throw new Error("the remote did not answer");
     return fetchMain(branch);
+  };
+  // Nor did the runner read main for the start.
+  const start = w.runner.start.bind(w.runner);
+  w.runner.start = async (request) => {
+    const session = await start(request);
+    if (unreadable) delete session.mainAtStart;
+    return session;
   };
   w.store.setValue(KEYS.mergeQueue, "paused");
   w.store.addUsageSample(usage(0.1, 0.1));

@@ -8,7 +8,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useId, useRef, useState } from "preact/hooks";
 import type { LinkKind } from "./api.ts";
 import { newChild } from "./NewItem.tsx";
-import { fetchChat, postItemDraft, fetchDiff, fetchItem, fetchItemBranch, fetchItems, fetchSession, postAnswers, postChat, postRewrite, postEdit, postLink, postHandBack, postOpenDiff, postProposal, postProposedRewrite, postRelease, postResolve, postStartOver, postClaim, postAssign, postScope, postMediaDelete, useNow, usePerson, useView } from "./api.ts";
+import { fetchChat, fetchDiff, fetchItem, fetchItemBranch, fetchItems, fetchSession, postAnswers, postChat, postRewrite, postEdit, postLink, postHandBack, postOpenDiff, postProposal, postProposedRewrite, postRelease, postResolve, postStartOver, postClaim, postAssign, postScope, postMediaDelete, useNow, usePerson, useView } from "./api.ts";
 import { actorClass, actorWords, Mention, VoteButtons } from "./Card.tsx";
 import { placeText, statusText } from "./cardText.ts";
 import { ItemForm } from "./ItemForm.tsx";
@@ -428,6 +428,8 @@ interface PanelQuestion {
   options: DecisionOption[];
   recommendation?: string;
   multiSelect?: boolean;
+  /** Only the options answer it: no "Other". */
+  fixed?: boolean;
   asked?: string;
   answered?: string;
   entry: { to?: string; question?: number };
@@ -435,7 +437,7 @@ interface PanelQuestion {
 
 /**
  * One question as Claude Code's question dialog shows it: each option a button (label, with what it means in lighter text
- * under it), the recommended one first and marked so, and "Other" last with a box for a person's own words. A multi-select
+ * under it), the recommended one first and marked so, and "Other" last with a box for a person's own words (not on a fixed question). A multi-select
  * question takes several. Without canAnswer the options are only shown. Text only: nothing in it is set as HTML. The counter
  * and the arrows to the other questions are the Stepper's around it.
  */
@@ -484,7 +486,7 @@ function QuestionCard({ question, held, canAnswer, busy, onChange, onDone }: { q
               </Fragment>
             );
           })}
-          {canAnswer && (
+          {canAnswer && !question.fixed && (
             <div class={otherOn ? "choice choice-picked" : "choice"}>
               <button type="button" class="choice-mark" role={multi ? "checkbox" : "radio"} aria-checked={otherOn} aria-label="Other" disabled={busy} onClick={() => onChange(otherOn ? dropOther(held) : pickOther(held, held?.other ?? "", multi))}>
                 {multi ? (otherOn ? "☑" : "☐") : otherOn ? "●" : "○"}
@@ -660,7 +662,7 @@ function panelQuestions(page: ItemPage, now: number): PanelQuestion[] {
     out.push({
       id: `q:${question.id ?? question.at}`, question: question.question, options: question.options,
       ...(question.recommendation ? { recommendation: question.recommendation } : {}), ...(question.context ? { context: question.context } : {}),
-      ...(question.multiSelect ? { multiSelect: true } : {}),
+      ...(question.multiSelect ? { multiSelect: true } : {}), ...(question.fixed ? { fixed: true } : {}),
       asked: `Asked by ${question.by.who}${question.by.agent ? " (agent)" : ""}${question.by.machine ? ` on ${question.by.machine}` : ""} ${ago(question.at, now)}.`,
       entry: { to: question.at },
     });
@@ -1068,25 +1070,12 @@ function ProposedRewritePanel({ page, proposed, reload, primary }: { page: ItemP
   );
 }
 
-/**
- * A draft an agent proposed (decision 173): Approve makes it an Item (on GitHub or Jira: moves it there), Deny closes it as abandoned.
- * Edit is the Item's own edit, above, before Approve.
- */
-function DraftPanel({ page, draft, reload }: { page: ItemPage; draft: NonNullable<ItemPage["item"]["draft"]>; reload: () => void }) {
-  const { busy, error, send } = useSend();
-  const decide = (action: "approve" | "deny") => send(() => postItemDraft(page.item.key, action).then(reload));
+/** The Item a draft was proposed from, beside its question (decision 173). */
+function DraftSource({ draft }: { draft: NonNullable<ItemPage["item"]["draft"]> }) {
   return (
-    <section class="panel panel-yours">
-      <h3>Draft</h3>
-      <p>
-        The {draft.role} of {"key" in draft.from ? <a href={itemHref(draft.from.key)}><span class="ref num">{draft.from.label}</span> {draft.from.title}</a> : <span class="ref num">{draft.from.label}</span>} proposed this Item. No agent starts it until a person approves it. Edit its text first if you like.
-      </p>
-      <p>
-        <button type="button" class="primary" onClick={() => decide("approve")} disabled={busy}>{busy ? "Working…" : "Approve"}</button>{" "}
-        <button type="button" onClick={() => decide("deny")} disabled={busy}>Deny</button>
-      </p>
-      {error && <p class="error">{error}</p>}
-    </section>
+    <p class="muted">
+      Proposed by the {draft.role} of {"key" in draft.from ? <a href={itemHref(draft.from.key)}><span class="ref num">{draft.from.label}</span> {draft.from.title}</a> : <span class="ref num">{draft.from.label}</span>}.
+    </p>
   );
 }
 
@@ -1692,11 +1681,10 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
       <Scope page={page} reload={reload} />
 
       {/* What waits for you, each with the orange border while it is open. */}
-      {item.draft && <DraftPanel page={page} draft={item.draft} reload={reload} />}
       {page.parked?.rewrite && <RewritePanel key={page.parked.at} page={page} rewrite={page.parked.rewrite} reload={reload} primary={primary === "rewrite"} />}
       {page.proposedRewrite && <ProposedRewritePanel key={page.proposedRewrite.at} page={page} proposed={page.proposedRewrite} reload={reload} primary={primary === "proposed-rewrite"} />}
 
-      {showQuestions && <QuestionsPanel note={page.media && imagesInQuestions ? <MediaNote media={page.media} error={mediaError} /> : null} key={`${page.parked?.at ?? ""}:${questions.map((question) => question.id).join(",")}`} page={page} questions={questions} now={now} reload={reload} primary={primary === "questions"} />}
+      {showQuestions && <QuestionsPanel note={<>{item.draft && <DraftSource draft={item.draft} />}{page.media && imagesInQuestions ? <MediaNote media={page.media} error={mediaError} /> : null}</>} key={`${page.parked?.at ?? ""}:${questions.map((question) => question.id).join(",")}`} page={page} questions={questions} now={now} reload={reload} primary={primary === "questions"} />}
 
       {page.assumptions.length > 0 && (
         <section class={`panel${page.assumptions.some((decision) => !decision.settled) ? " panel-yours" : ""}`}>

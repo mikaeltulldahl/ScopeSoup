@@ -1,8 +1,9 @@
-// A person's Approve or Deny of a draft Item (decision 173), from its Item page (`POST /api/item/draft`). A draft is a meta branch
-// Item; its text is edited with the Item page's normal edit before Approve. Deny closes it as abandoned (an `edited` line, so History
-// keeps it). Approve on a project whose Items are on the meta branch writes an `approved` line, which clears the mark: it stays in
-// Backlog for a person to move. On a GitHub or Jira project Approve first writes (and pushes) an `approving` line and reads it back:
-// while another machine's line is under five minutes old, Approve and Deny are refused (two at once both stop); then it moves this one Item there through the move a Connect uses (`src/items/moveToHost.ts`:
+// A person's Approve or Deny of a draft Item (decision 173): the answer to its one question (`src/core/draftQuestion.ts`), sent
+// through `POST /api/answer(s)`. A draft is a meta branch Item; its text is edited with the Item page's normal edit before Approve.
+// Deny closes it as abandoned (an `edited` line, so History keeps it). Approve on a project whose Items are on the meta branch writes
+// an `approved` line, which clears the mark: it stays in Backlog for a person to move. On a GitHub or Jira project Approve first
+// writes (and pushes) an `approving` line and reads it back: while another machine's line is under five minutes old, Approve and Deny
+// are refused (two at once both stop); then it moves this one Item there through the move a Connect uses (`src/items/moveToHost.ts`:
 // one new issue, found again on a retry, its history as a comment, the draft closed) on a host of its own, writes the `approved` line,
 // and the Related link from the new issue to the Item the draft was proposed from. A move that stopped part way, or an `approved` line
 // that was not written, is finished by Approve again: the draft stays one until that line.
@@ -49,12 +50,6 @@ export type DraftAction = "approve" | "deny";
 export type DraftDecision =
   | { ok: true; message: string; item: Ref }
   | { ok: false; status: number; code: string; message: string };
-
-/** Reads `POST /api/item/draft`'s body: `{ ref, action }`, or what is wrong with it. */
-export function draftRequest(body: Record<string, unknown>): { ref: string; action: DraftAction } | string {
-  if (typeof body.ref !== "string" || !body.ref.trim() || (body.action !== "approve" && body.action !== "deny")) return 'Give { "ref": "host:work:id", "action": "approve" | "deny" }.';
-  return { ref: body.ref.trim(), action: body.action };
-}
 
 /** How long an Approve's `approving` line keeps the draft for its machine: after it, another machine may take over, or Deny it. */
 export const APPROVING_MS = 5 * 60_000;
