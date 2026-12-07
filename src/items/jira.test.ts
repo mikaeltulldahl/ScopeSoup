@@ -169,6 +169,23 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       assert.equal(w.fake.issues.get("DEMO-5")!.fields.assignee, null);
     });
 
+    test("while the agents' claims cannot be fetched Robin takes nothing and gives nothing away, and the assignee is as before", async () => {
+      const jonas: JiraUser = deployment === "cloud" ? { accountId: "000000:jonas-0003", displayName: "Jonas Example" } : { name: "jonas", key: "JIRAUSER10003", displayName: "Jonas Example" };
+      const w = writable(deployment, { people: [jonas] });
+      const { backend } = await robinBackend(w);
+      const offline: Backend = { ...backend, agentClaim: () => Promise.reject(new Error("the agents' claims on DEMO-5 could not be fetched (no route)")) };
+      const assignee = () => w.fake.issues.get("DEMO-5")!.fields.assignee;
+      await assert.rejects(claimItem(offline, "DEMO-5"), (error) => error instanceof Refused && /cannot be taken now: an agent on another machine may be working on it, and .*no route.*It is not yours/.test(error.message));
+      assert.equal(assignee(), null);
+      await claimItem(backend, "DEMO-5");
+      const hers = assignee();
+      await assert.rejects(assignItem(offline, "DEMO-5", { id: (jonas.accountId ?? jonas.name)! }), /cannot be taken now/);
+      assert.deepEqual(assignee(), hers);
+      // Letting go needs no claim of anyone's.
+      assert.match((await releaseItem(offline, "DEMO-5")).message, /released/);
+      assert.equal(assignee(), null);
+    });
+
     test("hand back: a comment names the branch and its tip, Robin is unassigned, and the server adopts it", async () => {
       const w = writable(deployment);
       const { backend } = await robinBackend(w);

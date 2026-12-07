@@ -240,14 +240,22 @@ export async function claimItem(backend: Backend, name: string, options: ClaimOp
 }
 
 /**
- * GitHub and Jira, once `person` is assigned: an agent's claim that came first stands, and the assignee is taken off again. An agent
- * looks for an assignee after its claim is shared, so of two at the same moment at least one sees the other.
+ * GitHub and Jira, once `person` is assigned: an agent's claim that came first stands, and the assignees are put back. So they are when the
+ * agents' claims cannot be fetched: an agent on another machine may be working on it. An agent looks for an assignee after its claim is
+ * shared, so of two at the same moment at least one sees the other.
  */
 async function yieldToAgent(backend: Backend, item: WorkItem, person: string, whose: string): Promise<void> {
-  const agent = await backend.agentClaim?.(item.ref);
-  if (!agent) return;
-  await backend.write.setAssignees!(item.ref, [], [person]);
-  throw new Refused(`${wording(item)} was taken by ${agent} first, an agent that is working on it. It is not ${whose}.`);
+  let why: string;
+  try {
+    const agent = await backend.agentClaim?.(item.ref);
+    if (!agent) return;
+    why = `was taken by ${agent} first, an agent that is working on it`;
+  } catch (error) {
+    why = `cannot be taken now: an agent on another machine may be working on it, and ${error instanceof Error ? error.message : String(error)}`;
+  }
+  const had = item.holder && !item.holder.actor.bot ? [item.holder.actor.id] : [];
+  await backend.write.setAssignees!(item.ref, had, [person]);
+  throw new Refused(`${wording(item)} ${why}. It is not ${whose}.`);
 }
 
 async function claimOnly(backend: Backend, name: string, options: ClaimOptions): Promise<{ ref: Ref; shared: WriteOutcome["shared"]; message: string }> {
@@ -371,7 +379,8 @@ export async function releaseItem(backend: Backend, name: string, note?: string)
     const said = `Released by ${shown(backend)}${mine ? "" : `, held by ${jira ? holder.actor.name : holder.actor.id}`}${text ? `: ${text}` : "."}`;
     if ((text || !mine || backend.onBehalf) && backend.write.comment) await backend.write.comment(ref, jira ? inertText(said) : said);
     // An agent's claim may stand beside the assignee; then no agent picks it up, that one has it.
-    const agent = await backend.agentClaim?.(ref);
+    // It is released already: without the other machines' claims there is only less to say.
+    const agent = await backend.agentClaim?.(ref).catch(() => undefined);
     return { ref, shared: "shared", message: `${shown(backend)} released ${whose}${wording(item)} (unassigned). ${agent ? `${agent}, an agent, holds a claim on it.` : "An agent may pick it up."}` };
   }
   if (!backend.write.appendLog) throw new Refused(`Items cannot be released on ${backend.host}: it is read-only here.`);
@@ -510,7 +519,7 @@ export async function listItems(backend: Backend, filter: ListFilter = {}): Prom
     if (filter.search && !matchesSearch(item, filter.search)) continue;
     const held = live(item, now) ? item.holder : undefined;
     const mine = isMe(backend, item) && !!held;
-    // Jira keeps Scope Soup's revisions in its log property (`hostRecord`) and a person's hand-back as `handedBack`.
+    // A Jira issue's revisions are in its record (`hostRecord`) and a person's hand-back as `handedBack`.
     const revised = (item.log ?? []).some((line) => line.kind === "revision") || !!item.handedBack || (backend.kind === "jira" && (item.hostRecord?.log ?? []).some((line) => line.kind === "revision"));
     const inReview = open(item) && !held && revised;
     // A draft (decision 173) is nobody's to take until a person approves it.

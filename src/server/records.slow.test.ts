@@ -10,6 +10,7 @@ import type { Ref, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { createHostActions } from "../orchestrator/hostActions.ts";
 import { personScope } from "../core/scope.ts";
+import { claimItem } from "../items/service.ts";
 import type { Host } from "../ports/host.ts";
 import { createServer } from "./server.ts";
 import { openStore } from "../store/store.ts";
@@ -57,11 +58,11 @@ const worlds: Record<string, () => Promise<World>> = {
 };
 
 /** One machine: its clone of the origin with the meta branch, the host, and a store synced from it. */
-async function machine(origin: TestRepo, name: string, world: World, multiplayer = true) {
+async function machine(origin: TestRepo, name: string, world: World, multiplayer: boolean | (() => boolean) = true) {
   const clone = cloneTestRepo(origin);
   const meta = createMetaBranchHost({
     repoDir: clone.dir, allowWrites: true, remote: "origin", machine: name, idPrefix: name === "laptop-a" ? "A" : "B", person: { name: "Scope Soup", email: "scopesoup@localhost.invalid" },
-    now: () => new Date(world.now()).toISOString(), shares: () => multiplayer, fetchIntervalMs: 1e12,
+    now: () => new Date(world.now()).toISOString(), shares: typeof multiplayer === "function" ? multiplayer : () => multiplayer, fetchIntervalMs: 1e12,
   });
   const host = world.host(meta.records!);
   const store = openStore(":memory:");
@@ -79,6 +80,11 @@ async function machine(origin: TestRepo, name: string, world: World, multiplayer
       await sync.refreshNow();
     },
     get: (item: Ref) => store.get<WorkItem>(item)!,
+    /** A person takes the Item from the command line. */
+    take: async (item: Ref) => {
+      const me = await host.info.whoami();
+      return claimItem({ kind: item.host as "github" | "jira", host: item.host, who: me.id, work: host.work!, write: host.write!, agentClaim: host.agentClaim!, now: () => new Date(world.now()), mainBranch: "main" }, item.id);
+    },
     async post(path: string, body: unknown): Promise<void> {
       const response = await fetch(`${url}${path}`, { method: "POST", headers, body: JSON.stringify(body) });
       assert.equal(response.status, 200, await response.clone().text());
@@ -199,6 +205,88 @@ for (const [name, make] of Object.entries(worlds)) {
         await a.fetched();
         await b.fetched();
         assert.deepEqual([b.get(one).vote, b.get(one).hostRecord?.log.map((line) => line.kind), b.get(one).holder], [3, ["session"], undefined]);
+      } finally {
+        await Promise.all([a.stop(), b.stop()]);
+        origin.cleanup();
+      }
+    });
+
+    test("links and votes written at the same time from two machines: both links stay, and both read the same votes", async () => {
+      const world = await make();
+      const origin = originRepo();
+      const a = await machine(origin, "laptop-a", world);
+      const b = await machine(origin, "laptop-b", world);
+      try {
+        const [one, two, three] = world.items as [Ref, Ref, Ref];
+        const conflicts = (item: Ref) => ({ links: { conflictsWith: { add: [item], remove: [] } } });
+        await Promise.all([
+          a.actions.editItem!(one, conflicts(two)), b.actions.editItem!(one, conflicts(three)),
+          a.host.votes!.setVotes([{ item: one, vote: 1 }, { item: two, vote: 2 }], "Ada"), b.host.votes!.setVotes([{ item: one, vote: -1 }, { item: three, vote: 3 }], "Bo"),
+        ]);
+        await a.fetched();
+        await b.fetched();
+        await a.fetched();
+        const seen = (m: typeof a) => [m.get(one).links?.map((link) => link.item.id).sort(), world.items.map((item) => m.get(item).vote)];
+        assert.deepEqual(seen(a), seen(b));
+        const [links, votes] = seen(a) as [string[], number[]];
+        assert.deepEqual(links, [two.id, three.id].sort());
+        assert.ok(votes[0] === 1 || votes[0] === -1, String(votes[0]));
+        assert.deepEqual(votes.slice(1), [2, 3]);
+      } finally {
+        await Promise.all([a.stop(), b.stop()]);
+        origin.cleanup();
+      }
+    });
+
+    test("a person takes nothing while the git remote cannot be reached: an agent elsewhere may have it; in singleplayer they can", async () => {
+      const world = await make();
+      const origin = originRepo();
+      let multiplayer = true;
+      const a = await machine(origin, "laptop-a", world, () => multiplayer);
+      const b = await machine(origin, "laptop-b", world);
+      try {
+        const one = world.items[0]!;
+        assert.deepEqual(await b.actions.claim(one, new Date(world.now() + 3600_000).toISOString(), new Date(world.now()).toISOString()), { won: true });
+        a.git(["remote", "set-url", "origin", `${a.git(["remote", "get-url", "origin"])}-gone`]);
+        await assert.rejects(a.take(one), /an agent on another machine may be working on it, and the agents' claims on .* could not be fetched/);
+        await b.sync.refreshNow();
+        assert.equal(b.get(one).holder?.actor.id, "scopesoup@laptop-b");
+        multiplayer = false;
+        assert.match((await a.take(one)).message, /Scope Soup will not start it/);
+      } finally {
+        await Promise.all([a.stop(), b.stop()]);
+        origin.cleanup();
+      }
+    });
+
+    test("a switch from singleplayer to multiplayer with records on both sides: this machine's lines go after the others', and nothing is lost", async () => {
+      const world = await make();
+      const origin = originRepo();
+      let multiplayer = false;
+      const a = await machine(origin, "laptop-a", world, () => multiplayer);
+      const b = await machine(origin, "laptop-b", world);
+      try {
+        const [one, two, three] = world.items as [Ref, Ref, Ref];
+        const until = new Date(world.now() + 3600_000).toISOString();
+        const at = new Date(world.now()).toISOString();
+        const conflicts = (item: Ref) => ({ links: { conflictsWith: { add: [item], remove: [] } } });
+        // Alone, a does not see b's claim, nor b a's.
+        for (const [m, other, vote] of [[b, three, 1], [a, two, 5]] as const) {
+          await m.actions.appendLog(one, "session", { role: "triage", outcome: "succeeded", summary: "Ready." });
+          await m.actions.editItem!(one, conflicts(other));
+          await m.host.votes!.setVotes([{ item: one, vote }], "Ada");
+          assert.deepEqual(await m.actions.claim(one, until, at), { won: true });
+        }
+        multiplayer = true;
+        await a.fetched();
+        await b.fetched();
+        for (const m of [a, b]) {
+          const item = m.get(one);
+          assert.equal(item.holder?.actor.id, "scopesoup@laptop-b", "the claim the remote had stands");
+          assert.deepEqual([item.vote, item.links?.map((link) => link.item.id).sort()], [5, [two.id, three.id].sort()]);
+          assert.equal(item.hostRecord?.log.filter((line) => line.kind === "session").length, 2);
+        }
+        assert.equal((await a.actions.claim(one, until, at)).won, false);
       } finally {
         await Promise.all([a.stop(), b.stop()]);
         origin.cleanup();

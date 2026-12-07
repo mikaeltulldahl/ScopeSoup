@@ -385,7 +385,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       ? {
         async withdrawQuestions(item: Ref, deleted: { question: string; n?: number }[]) {
           if (!mine(item)) return;
-          await write.withdrawQuestions!(item, deleted.map((each) => ({ ...each, question: inertText(each.question) })));
+          await write.withdrawQuestions!(item, deleted);
           await readAfterWrite(item);
         },
       }
@@ -479,42 +479,50 @@ export function createHostActions(deps: HostActionsDeps): Actions {
           }
           return ref;
         };
+        /** One Send at a time, so the second of two sees what the first settled before it files an Item. */
+        let turn: Promise<unknown> = Promise.resolve();
+        const settle = async (item: Ref, picks: AssumptionPick[], by: string): Promise<AssumptionOutcome[]> => {
+          const current = (await host.work?.getWork(item)) ?? deps.store.get<WorkItem>(item);
+          if (!current) throw new AlreadyAnswered(`There is no item ${item.id}.`);
+          // One that is gone or settled refuses them all, before anything is written.
+          const decisions = picks.map((pick) => {
+            const decision = current.assumptions?.find((each) => each.id === pick.id);
+            if (!decision) throw new AlreadyAnswered(`There is no decision ${pick.id} on ${item.id}.`);
+            if (decision.settled) throw new AlreadyAnswered(`Decision ${pick.id} on ${item.id} is ${decision.settled.verdict} already.`);
+            return decision;
+          });
+          const key = refKey(item);
+          const job = loadJobs(deps.store)[key];
+          const kept = new Set([...overturnsFor(deps.store, key).map((each) => each.id), ...(job?.overturned ?? [])]);
+          const outcomes: AssumptionOutcome[] = picks.map((pick, index): AssumptionOutcome => {
+            if (pick.action === "accept") return { id: pick.id, verdict: "accepted" };
+            const decision = decisions[index]!;
+            // Sent again after the verdicts could not be written: the Item filed then (its body carries the decision's mark, and the
+            // store has it, re-read right after it was made or synced since) is reused, so no second one is filed.
+            const filed = overturnedBy(deps.store.list<WorkItem>("work", host.info.id), current, decision);
+            if (filed) return { id: pick.id, verdict: "overturned", item: filed.ref, reused: true };
+            // The change has not merged: the answer goes into the running work; the caller keeps it with the picks.
+            if (kept.has(decision.id) || takesOverturn(job, current)) return { id: pick.id, verdict: "overturned", work: true };
+            return { id: pick.id, verdict: "overturned" };
+          });
+          const toFile = outcomes.flatMap((outcome, index) => (outcome.verdict === "overturned" && !outcome.item && !outcome.work ? [index] : []));
+          if (toFile.length > 0 && !write.createWork) throw new Error(`${item.host} cannot file the Item an Overturn makes once the change is out of the implementor's hands.`);
+          if (toFile.length > 0) await write.checkVerdicts?.(item);
+          for (const index of toFile) outcomes[index]!.item = await fileOverturn(current, decisions[index]!, picks[index]!.answer ?? "", by);
+          const at = new Date().toISOString();
+          await settleAll(item, outcomes.map((outcome, index) => ({
+            id: outcome.id,
+            settled: { verdict: outcome.verdict, at, by, ...(outcome.verdict === "overturned" ? { answer: (picks[index]!.answer ?? "").trim() } : {}), ...(outcome.item ? { item: outcome.item } : {}), ...(outcome.work ? { work: true as const } : {}) },
+          })));
+          await readAfterWrite(item);
+          return outcomes;
+        };
         return {
-          async settleAssumptions(item: Ref, picks: AssumptionPick[], by: string): Promise<AssumptionOutcome[] | null> {
-            if (!mine(item)) return null;
-            const current = (await host.work?.getWork(item)) ?? deps.store.get<WorkItem>(item);
-            if (!current) throw new AlreadyAnswered(`There is no item ${item.id}.`);
-            // One that is gone or settled refuses them all, before anything is written.
-            const decisions = picks.map((pick) => {
-              const decision = current.assumptions?.find((each) => each.id === pick.id);
-              if (!decision) throw new AlreadyAnswered(`There is no decision ${pick.id} on ${item.id}.`);
-              if (decision.settled) throw new AlreadyAnswered(`Decision ${pick.id} on ${item.id} is ${decision.settled.verdict} already.`);
-              return decision;
-            });
-            const key = refKey(item);
-            const job = loadJobs(deps.store)[key];
-            const kept = new Set([...overturnsFor(deps.store, key).map((each) => each.id), ...(job?.overturned ?? [])]);
-            const outcomes: AssumptionOutcome[] = picks.map((pick, index): AssumptionOutcome => {
-              if (pick.action === "accept") return { id: pick.id, verdict: "accepted" };
-              const decision = decisions[index]!;
-              // Sent again after the verdicts could not be written: the Item filed then (its body carries the decision's mark, and the
-              // store has it, re-read right after it was made or synced since) is reused, so no second one is filed.
-              const filed = overturnedBy(deps.store.list<WorkItem>("work", host.info.id), current, decision);
-              if (filed) return { id: pick.id, verdict: "overturned", item: filed.ref, reused: true };
-              // The change has not merged: the answer goes into the running work; the caller keeps it with the picks.
-              if (kept.has(decision.id) || takesOverturn(job, current)) return { id: pick.id, verdict: "overturned", work: true };
-              return { id: pick.id, verdict: "overturned" };
-            });
-            const toFile = outcomes.flatMap((outcome, index) => (outcome.verdict === "overturned" && !outcome.item && !outcome.work ? [index] : []));
-            if (toFile.length > 0 && !write.createWork) throw new Error(`${item.host} cannot file the Item an Overturn makes once the change is out of the implementor's hands.`);
-            for (const index of toFile) outcomes[index]!.item = await fileOverturn(current, decisions[index]!, picks[index]!.answer ?? "", by);
-            const at = new Date().toISOString();
-            await settleAll(item, outcomes.map((outcome, index) => ({
-              id: outcome.id,
-              settled: { verdict: outcome.verdict, at, by, ...(outcome.verdict === "overturned" ? { answer: (picks[index]!.answer ?? "").trim() } : {}), ...(outcome.item ? { item: outcome.item } : {}), ...(outcome.work ? { work: true as const } : {}) },
-            })));
-            await readAfterWrite(item);
-            return outcomes;
+          settleAssumptions(item: Ref, picks: AssumptionPick[], by: string): Promise<AssumptionOutcome[] | null> {
+            if (!mine(item)) return Promise.resolve(null);
+            const done = turn.then(() => settle(item, picks, by));
+            turn = done.catch(() => undefined);
+            return done;
           },
           ...(write.createWork
             ? {

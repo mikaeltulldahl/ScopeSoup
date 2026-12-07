@@ -10,7 +10,7 @@ import { AlreadyAnswered, BodyChanged, COMMENT_LIMIT, NotScopeSoups, PartlyAssig
 import type { Client, FetchLike } from "./client.ts";
 import { GitHubError, createClient, transient } from "./client.ts";
 import type { Records } from "../records.ts";
-import { besideHost, keepDeleted, recordIn, recordWrites, withRecords, writeVerdicts } from "../records.ts";
+import { besideHost, checkVerdictsShared, keepDeleted, recordIn, recordWrites, withRecords, writeVerdicts } from "../records.ts";
 import { answersBody, assumptionBody, batchBody, rewriteBody, mergedBody, nextQuestionNumber, questionBody, questionNumber, readMarker, readThread, waitsForAnswer, withConventions, withdrawnBody } from "./conventions.ts";
 import type { Scope } from "./map.ts";
 import { actorOf, ASSUMPTION_LABEL, changeRef, CHECK_GREEN, hasLabel, issueRefFromUrl, issueToWork, labelNames, NEEDS_DECISION_LABEL, pullToChange, runToRun, runnerToRunner, spliceBody, TODO_LABEL, workRef } from "./map.ts";
@@ -649,6 +649,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
       if (!posted?.id || readMarker(posted.body)?.kind !== "assumption") throw new Error(`GitHub took the decisions on #${subject.id} but does not show them.`);
       return { id: String(posted.id) };
     },
+    checkVerdicts: async (subject) => void (await checkVerdictsShared(records!, subject)),
     /** The verdicts of one Send go into the record in one commit; then the label goes once no decision is open. */
     async settleAssumptions(subject, settles) {
       const { assumptions } = (await threadOf(subject)).thread;
@@ -838,6 +839,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
   if (records) Object.assign(write, recordWrites({ records, now, assignee: async (subject) => (await reread(subject)).assignees?.[0]?.login }));
   else {
     delete write.withdrawQuestions;
+    delete write.checkVerdicts;
     delete write.settleAssumptions;
   }
   if (config.allowWrites) capabilities.add("write");

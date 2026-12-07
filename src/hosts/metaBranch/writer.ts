@@ -78,6 +78,8 @@ export interface WriterConfig {
   remote: string | null;
   /** Asked before each sharing round: false keeps the ref here for now (singleplayer), and the next round that may share pushes what there is. Default always. */
   shares?: () => boolean;
+  /** The other machines' commits are fetched and nothing is pushed: for a command that only reads. */
+  fetchOnly?: boolean;
   /** The author and committer of every commit. */
   person: Person;
   /** This machine's name, put in `by` on every line. */
@@ -967,7 +969,10 @@ export function createWriter(config: WriterConfig): Writer {
       if (fetchFirst) {
         await integrate(report, await fetchRemote());
       }
-      await push(report);
+      if (config.fetchOnly) {
+        const { local, seen } = await heads();
+        if (local === seen) report.state = "shared";
+      } else await push(report);
     } catch (error) {
       report.state = "pending";
       report.problem = error instanceof Error ? error.message : String(error);

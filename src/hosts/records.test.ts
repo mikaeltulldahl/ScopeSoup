@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { LogRecord, Ref, WorkItem } from "../model/types.ts";
 import type { WorkPort } from "../ports/host.ts";
-import { AlreadyAnswered } from "../ports/host.ts";
+import { AlreadyAnswered, WriteLater } from "../ports/host.ts";
 import { memoryRecords } from "./memoryRecords.ts";
 import { applyRecord, besideHost, foldRecord, keepDeleted, liveClaim, recordFile, recordIn, recordOf, recordWrites, withRecords, writeVerdicts } from "./records.ts";
 
@@ -97,6 +97,48 @@ test("verdicts: one on a decision that is gone or settled refuses them all; of t
   };
   await assert.rejects(writeVerdicts(b, ONE, found, [{ id: "50-0", settled: { ...accept("Bo"), verdict: "overturned", answer: "Feet." } }]), (error) => error instanceof AlreadyAnswered && /was accepted by Ada meanwhile/.test(error.message));
   assert.equal(recordIn(await b.read(), ONE).verdicts.get("50-0")?.verdict, "accepted");
+});
+
+describe("verdicts that cannot stand", () => {
+  const found = ["50-0", "50-1"].map((id) => ({ id, at: T(0), question: "Metres?", chosen: "yes", others: [], why: "" })) as never;
+  const pick = (id: string, by: string) => ({ id, settled: { verdict: "accepted" as const, at: T(1), by } });
+
+  test("offline they are refused with nothing written; when the push fails, the lines are taken back and count nowhere later", async () => {
+    const remote = memoryRecords(() => T(0));
+    const [a, b] = [remote.machine("a"), remote.machine("b")];
+    a.online = false;
+    await assert.rejects(writeVerdicts(a, ONE, found, [pick("50-0", "Ada")]), WriteLater);
+    a.online = true;
+    await a.read("now");
+    assert.deepEqual(remote.of(ONE), []);
+
+    const append = a.append;
+    a.append = async (lines) => {
+      a.online = false;
+      return append(lines);
+    };
+    await assert.rejects(writeVerdicts(a, ONE, found, [pick("50-0", "Ada")]), WriteLater);
+    a.append = append;
+    a.online = true;
+    await a.read("now");
+    assert.deepEqual(remote.of(ONE).map((line) => line.kind), ["accepted", "unsettled"]);
+    // Nobody's: the other machine can settle it, and so can this one.
+    assert.equal((await writeVerdicts(b, ONE, found, [pick("50-0", "Bo")])).verdicts.get("50-0")?.by, "Bo");
+    assert.equal((await writeVerdicts(a, ONE, found, [pick("50-1", "Ada")])).verdicts.get("50-1")?.by, "Ada");
+  });
+
+  test("two sends at once on one machine: one stands whole, and the other is refused whole", async () => {
+    const remote = memoryRecords(() => T(0));
+    const a = remote.machine("a");
+    const sent = await Promise.allSettled([
+      writeVerdicts(a, ONE, found, [pick("50-0", "Ada")]),
+      writeVerdicts(a, ONE, found, [pick("50-0", "Bo"), pick("50-1", "Bo")]),
+    ]);
+    assert.deepEqual(sent.map((each) => each.status), ["fulfilled", "rejected"]);
+    assert.ok(sent[1]!.status === "rejected" && sent[1]!.reason instanceof AlreadyAnswered);
+    const { verdicts } = recordIn(await a.read(), ONE);
+    assert.deepEqual([...verdicts].map(([id, each]) => [id, each.by]), [["50-0", "Ada"]]);
+  });
 });
 
 test("a listing also names the Items whose record changed, reads everything again when the cursor's state is not known, and loses no line written meanwhile", async () => {

@@ -429,6 +429,8 @@ export interface WritePort {
    * does not block and is not `scopesoup:needs-decision`. The texts are inert already. Throws when the host refuses or did not apply it.
    */
   postAssumptions?(work: Ref, decisions: AssumptionWrite[]): Promise<{ id: string }>;
+  /** Throws when `settleAssumptions` could not share a verdict now, so nothing is filed for one that will not stand. */
+  checkVerdicts?(work: Ref): Promise<void>;
   /**
    * A person's verdicts on decisions (`<comment id>-<n>`), sent together in one write to the item's record; the label goes once no
    * decision on the item is open. Throws `AlreadyAnswered` when one is settled already or not there.
@@ -500,7 +502,7 @@ export interface Host {
   repository?: RepositoryPort;
   write?: WritePort;
   votes?: VotePort;
-  /** The agent that holds the Item by its claim in Scope Soup's records, read after a fetch, also when a person is assigned; nothing when none does. */
+  /** The agent that holds the Item by its claim in Scope Soup's records, read after a fetch, also when a person is assigned; nothing when none does. `WriteLater` when the other machines' claims cannot be fetched. */
   agentClaim?(work: Ref): Promise<string | undefined>;
   /** The merge queue's wait for the project's own CI; only with writes on. */
   queueCi?: QueueCiPort;

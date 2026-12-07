@@ -78,6 +78,24 @@ test("without a host in the file the environment still decides", () => {
   assert.throws(() => hostSettings(null, { SCOPESOUP_META_REPO: "meta", SCOPESOUP_META_WRITE: "1" }, resolve), /needs SCOPESOUP_META_AUTHOR_NAME/);
 });
 
+test("a GitHub host that may be written never runs without records: a read-only meta branch beside it is refused with what to set", async () => {
+  const repo = createTestRepo();
+  const token = { SCOPESOUP_GITHUB_TOKEN: "test-token" };
+  const env = { ...token, SCOPESOUP_META_REPO: repo.dir, SCOPESOUP_GITHUB_REPO: "owner/name", SCOPESOUP_WRITE: "1" };
+  const project = config({ repoPath: repo.dir }, repo.dir);
+  try {
+    assert.throws(() => createHosts(hostSettings(project, env, resolve), env, () => undefined), /is read-only\. Set SCOPESOUP_META_WRITE=1 .*or unset SCOPESOUP_META_REPO/);
+    const written = { ...env, SCOPESOUP_META_WRITE: "1", SCOPESOUP_META_AUTHOR_NAME: "Ada", SCOPESOUP_META_AUTHOR_EMAIL: "ada@example.invalid" };
+    const hosts = createHosts(hostSettings(project, written, resolve), written, () => undefined);
+    assert.equal(hosts.find((host) => host.info.id === "github")?.info.claimMachine, "laptop-a");
+    const readOnly = { ...env, SCOPESOUP_WRITE: "0" };
+    assert.equal(createHosts(hostSettings(project, readOnly, resolve), readOnly, () => undefined).length, 2);
+    await Promise.all(hosts.map((host) => host.stop?.()));
+  } finally {
+    repo.cleanup();
+  }
+});
+
 test("a github host from the file still takes its token from the environment only", () => {
   const settings = hostSettings(config({ repoPath: "/srv/clone", host: { kind: "github", repo: "owner/name" } }, "/srv"), {}, resolve);
   assert.throws(() => createHosts(settings, {}), /SCOPESOUP_GITHUB_TOKEN is not set/);

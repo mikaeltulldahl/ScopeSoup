@@ -37,6 +37,8 @@ export interface HostSettings {
   machine?: string;
   /** Scope Soup's records of the GitHub or Jira issues (decision 176); absent, the ones on `meta` when that is there too. */
   records?: Records;
+  /** For a command that only reads: the meta branch is fetched and never pushed. */
+  fetchOnly?: boolean;
 }
 
 const ENV_HOST_VARIABLES = ["SCOPESOUP_GITHUB_REPO", "SCOPESOUP_WRITE", "SCOPESOUP_META_REPO", "SCOPESOUP_META_WRITE", "SCOPESOUP_META_AUTHOR_NAME", "SCOPESOUP_META_AUTHOR_EMAIL", "SCOPESOUP_META_PREFIX", "SCOPESOUP_META_REMOTE", "SCOPESOUP_META_FETCH_SECONDS"];
@@ -90,16 +92,20 @@ export function hostSettings(config: ProjectConfig | null, env: Env, resolvePath
  * Soup's records of its issues (decision 176). Its commits are by the author `meta` in this machine's file names, else by Scope Soup, and
  * a draft's id has its prefix, else one made from the machine's name. Singleplayer (`shares`): this machine's meta ref only.
  */
-export function metaBeside(config: ProjectConfig, configFile: string, shares: () => boolean): MetaBranchHost {
+export function metaBeside(config: ProjectConfig, configFile: string, shares: () => boolean, fetchOnly = false): MetaBranchHost {
   const part = metaPartOf(configFile);
   const prefix = part.prefix || `D${config.machineName.replace(/[^A-Za-z0-9]/g, "")}`.slice(0, 16);
   return createMetaBranchHost({
-    repoDir: config.repoPath, allowWrites: true, machine: config.machineName, remote: config.remote, shares, idPrefix: prefix,
+    repoDir: config.repoPath, allowWrites: true, machine: config.machineName, remote: config.remote, shares, fetchOnly, idPrefix: prefix,
     person: part.authorName && part.authorEmail ? { name: part.authorName, email: part.authorEmail } : { name: "Scope Soup", email: "scopesoup@localhost.invalid" },
   });
 }
 
-/** Creates the hosts. The GitHub host reads its token from SCOPESOUP_GITHUB_TOKEN, the Jira host from SCOPESOUP_JIRA_TOKEN. */
+/**
+ * Creates the hosts. A GitHub or Jira host that may be written never runs without Scope Soup's records: without them it would make no claim,
+ * and two machines could start the same Item. The GitHub host reads its token from SCOPESOUP_GITHUB_TOKEN, the Jira host from
+ * SCOPESOUP_JIRA_TOKEN.
+ */
 export function createHosts(settings: HostSettings, env: Env, log: (line: string) => void = console.log, onLabelCreated?: (repo: string, name: string) => void, onOutsideFilter?: (key: string, reason: string) => void): Host[] {
   const configured: Host[] = [];
   let records = settings.records;
@@ -115,6 +121,7 @@ export function createHosts(settings: HostSettings, env: Env, log: (line: string
           ...(settings.machine ? { machine: settings.machine } : {}),
           remote: meta.remote,
           ...(settings.shares ? { shares: settings.shares } : {}),
+          ...(settings.fetchOnly ? { fetchOnly: true } : {}),
           fetchIntervalMs: meta.fetchSeconds * 1000,
           ...(meta.prefix ? { idPrefix: meta.prefix } : {}),
         }
@@ -122,6 +129,9 @@ export function createHosts(settings: HostSettings, env: Env, log: (line: string
     });
     configured.push(host);
     records ??= host.records ?? undefined;
+  }
+  if (!records && (settings.github?.write || settings.jira?.write)) {
+    throw new Error(`Scope Soup may write to ${settings.github ? "GitHub" : "Jira"}, but has nowhere to keep its own records of the issues (claims, log, votes)${meta ? `: the meta branch in ${meta.repoPath} is read-only. Set SCOPESOUP_META_WRITE=1 with SCOPESOUP_META_AUTHOR_NAME and SCOPESOUP_META_AUTHOR_EMAIL, or unset SCOPESOUP_META_REPO to keep them in the project's own clone` : ""}.`);
   }
   const gh = settings.github;
   if (gh) {

@@ -4,6 +4,7 @@
 // questions were deleted. Everything is folded from the lines in the file's order, which is the order the remote took them in (a push is
 // fast-forward only, and a refused one puts its lines after the others'), so every machine reads the same whatever its clock says.
 
+import { randomUUID } from "node:crypto";
 import type { Assumption, AssumptionSettled, KeptLinkType, LogRecord, Ref, WorkItem } from "../model/types.ts";
 import { KEPT_LINK_TYPES } from "../model/types.ts";
 import type { Cursor, Host, WorkPort, WritePort } from "../ports/host.ts";
@@ -75,8 +76,8 @@ export interface ItemRecord {
   /** The links of the types the host has no link for (#368), as ids on the same host; and the parent it cannot keep (decision 175). */
   links: Map<KeptLinkType, string[]>;
   parent?: string;
-  /** The verdicts on recorded decisions, by the decision's id (`<comment id>-<n>`), with the machine that wrote each. */
-  verdicts: Map<string, AssumptionSettled & { machine?: string }>;
+  /** The verdicts on recorded decisions, by the decision's id (`<comment id>-<n>`), with the send each came with. */
+  verdicts: Map<string, AssumptionSettled & { send: string }>;
   /** The questions deleted on the host, not to be asked again, and the highest question number used when the last one went. */
   deleted: { question: string; n?: number }[];
   asked: number;
@@ -135,10 +136,13 @@ export function foldRecord(item: Ref, lines: readonly LogRecord[]): ItemRecord {
         const made = str(fields.item);
         record.verdicts.set(id, {
           verdict: line.kind, at: line.at, by: line.by.who, ...(answer ? { answer } : {}), ...(made ? { item: { host: item.host, kind: "work", id: made } } : {}), ...(fields.work === true ? { work: true } : {}),
-          ...(line.by.machine ? { machine: line.by.machine } : {}),
+          send: str(fields.send),
         });
         break;
       }
+      case "unsettled":
+        for (const [id, { send }] of record.verdicts) if (send !== "" && send === str(fields.send)) record.verdicts.delete(id);
+        break;
       case "withdrawn":
         record.asked = Math.max(record.asked, count(fields.asked));
         for (const each of Array.isArray(fields.questions) ? (fields.questions as unknown[]) : []) {
@@ -199,7 +203,7 @@ export function nameDuplicate(item: WorkItem, record: ItemRecord): void {
 /** The decisions as their comments record them, each with its verdict once it has one. */
 export function settledAssumptions(assumptions: readonly Assumption[], record: ItemRecord): Assumption[] {
   return assumptions.map((each) => {
-    const { machine: _machine, ...settled } = record.verdicts.get(each.id) ?? {};
+    const { send: _send, ...settled } = record.verdicts.get(each.id) ?? {};
     return "verdict" in settled ? { ...each, settled: settled as AssumptionSettled } : each;
   });
 }
@@ -228,6 +232,9 @@ function clipped(kind: string, fields: Record<string, unknown>): Record<string, 
   }
   return out;
 }
+
+/** What needs the other machines' lines, or them this one's, cannot be done now: the remote could not be reached. */
+const unshared = (what: string, problem: string | undefined): WriteLater => new WriteLater(`${what} could not be shared with the other machines${problem ? ` (${problem})` : ""}`);
 
 export interface RecordWritesDeps {
   records: Records;
@@ -262,9 +269,9 @@ export function recordWrites({ records, now, assignee }: RecordWritesDeps): Requ
     async claim(item, { until }) {
       const person = await assignee(item);
       if (person) return { won: false, why: `held by ${person}` };
-      const unshared = (problem: string | undefined): WriteLater => new WriteLater(`the claim on ${item.id} could not be shared with the other machines${problem ? ` (${problem})` : ""}`);
+      const what = `the claim on ${item.id}`;
       const view = await records.read("now");
-      if (view.problem) throw unshared(view.problem);
+      if (view.problem) throw unshared(what, view.problem);
       const before = liveClaim(recordIn(view, item), now());
       if (before && before.machine !== records.machine) return { won: false, why: `held by scopesoup on ${before.machine}` };
       const sent = await records.append([{ item, kind: "claimed", by: SCOPESOUP, fields: { until } }]);
@@ -272,7 +279,7 @@ export function recordWrites({ records, now, assignee }: RecordWritesDeps): Requ
         // A claim the others cannot see holds nothing, and must not once it is pushed later. A renewal's line may go later: the claim
         // it renews is shared.
         if (!before) await release(item);
-        throw unshared(sent.problem);
+        throw unshared(what, sent.problem);
       }
       const stands = liveClaim(recordIn(await records.read("none"), item), now());
       if (stands?.machine !== records.machine) return { won: false, why: stands ? `scopesoup on ${stands.machine} claimed it first` : "the claim does not stand" };
@@ -288,25 +295,42 @@ export function recordWrites({ records, now, assignee }: RecordWritesDeps): Requ
   };
 }
 
+/** Throws when a verdict on `item` could not be shared now: looked at before anything else is written for it. */
+export async function checkVerdictsShared(records: Records, item: Ref): Promise<RecordsView> {
+  const view = await records.read("now");
+  if (view.problem) throw unshared(`the decisions on ${item.id}`, view.problem);
+  return view;
+}
+
 /**
  * A person's verdicts, sent together in one commit, on decisions as the comments show them (`found`, with the verdicts read before).
- * One that is not there or settled refuses them all. Of two people at once the first in the record stands, and the other is told.
+ * They stand all or none: one that is not there or settled, or that someone else settled first, refuses them all, and so does a push
+ * that fails. Lines written by then are taken back (`unsettled`), so they count nowhere when they are pushed later.
  */
 export async function writeVerdicts(records: Records, item: Ref, found: readonly Assumption[], settles: readonly { id: string; settled: AssumptionSettled }[]): Promise<ItemRecord> {
-  const before = recordIn(await records.read("now"), item);
+  const before = recordIn(await checkVerdictsShared(records, item), item);
   for (const { id } of settles) {
     if (!found.some((each) => each.id === id)) throw new AlreadyAnswered(`There is no decision ${id} on ${item.id} (its comment may have been deleted).`);
     const settled = before.verdicts.get(id);
     if (settled) throw new AlreadyAnswered(`Decision ${id} on ${item.id} is ${settled.verdict} already.`);
   }
-  await records.append(settles.map(({ id, settled }) => ({
+  // Names this send among the others, of this machine too.
+  const send = randomUUID();
+  const takeBack = (): Promise<unknown> => records.append([{ item, kind: "unsettled", by: SCOPESOUP, fields: { send } }]);
+  const sent = await records.append(settles.map(({ id, settled }) => ({
     item, kind: settled.verdict, by: { who: settled.by, agent: false },
-    fields: { decision: id, ...(settled.answer ? { answer: settled.answer } : {}), ...(settled.item ? { item: settled.item.id } : {}), ...(settled.work ? { work: true } : {}) },
+    fields: { decision: id, send, ...(settled.answer ? { answer: settled.answer } : {}), ...(settled.item ? { item: settled.item.id } : {}), ...(settled.work ? { work: true } : {}) },
   })));
+  if (sent.shared === "pending") {
+    await takeBack();
+    throw unshared(`the decisions on ${item.id}`, sent.problem);
+  }
   const after = recordIn(await records.read("none"), item);
-  for (const { id } of settles) {
-    const stands = after.verdicts.get(id);
-    if (stands?.machine !== records.machine) throw new AlreadyAnswered(`Decision ${id} on ${item.id} was ${stands?.verdict ?? "settled"} by ${stands?.by ?? "someone else"} meanwhile.`);
+  const lost = settles.find(({ id }) => after.verdicts.get(id)?.send !== send);
+  if (lost) {
+    if (settles.some(({ id }) => after.verdicts.get(id)?.send === send)) await takeBack();
+    const stands = after.verdicts.get(lost.id);
+    throw new AlreadyAnswered(`Decision ${lost.id} on ${item.id} was ${stands?.verdict ?? "settled"} by ${stands?.by ?? "someone else"} meanwhile.`);
   }
   return after;
 }
@@ -323,7 +347,9 @@ export async function keepDeleted(records: Records, item: Ref, deleted: readonly
 export const besideHost = (records: Records, now: () => number): Required<Pick<Host, "votes" | "agentClaim">> => ({
   votes: { setVotes: (votes, who) => records.append(votes.map(({ item, vote }) => ({ item, kind: "vote", by: { who, agent: false }, fields: { vote } }))) },
   async agentClaim(item) {
-    const claim = liveClaim(recordIn(await records.read("now"), item), now());
+    const view = await records.read("now");
+    if (view.problem) throw new WriteLater(`the agents' claims on ${item.id} could not be fetched (${view.problem})`);
+    const claim = liveClaim(recordIn(view, item), now());
     return claim && `scopesoup on ${claim.machine}`;
   },
 });

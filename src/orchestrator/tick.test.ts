@@ -49,6 +49,8 @@ import { writable } from "../hosts/jira/testHost.ts";
 import { createGitHubHost } from "../hosts/github/adapter.ts";
 import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
 import { readMarker } from "../hosts/github/conventions.ts";
+import { createMetaBranchHost } from "../hosts/metaBranch/index.ts";
+import { cloneTestRepo, createTestRepo } from "../hosts/metaBranch/testRepo.ts";
 import { createHash } from "node:crypto";
 import { agentsState, applyControl, mergeQueueState, setRolesForTest } from "../store/control.ts";
 import type { ControlAction } from "../store/control.ts";
@@ -5980,6 +5982,77 @@ test("a 429 with retry-after holds the writes: the tick finishes in under 1 s wh
   await tick(deps);
   assert.equal(parkedOf(loadJobs(w.store)[ghKey("1")])?.as, "needs-decision");
   assert.equal(questionsOn(fake).length, 2);
+});
+
+test("on GitHub, with the records on a real meta branch: a claim that runs out while its machine is offline is another's, and the session here is stopped once it reads that", async () => {
+  const w = world(config(), [ghItem("1")]);
+  const fake = fakeIssues("harbour/tides", [1]);
+  for (const issue of fake.issues.values()) issue.labels.push({ name: "scopesoup:todo" });
+  const origin = createTestRepo();
+  origin.commit("refs/heads/main", { "README.md": "The project.\n" }, "2026-11-17T08:00:00Z");
+  const machine = (name: string, store: Store) => {
+    const clone = cloneTestRepo(origin);
+    const meta = createMetaBranchHost({ repoDir: clone.dir, allowWrites: true, remote: "origin", machine: name, idPrefix: "A", person: { name: "Scope Soup", email: "scopesoup@localhost.invalid" }, now: () => new Date(w.clock.ms).toISOString(), fetchIntervalMs: 0 });
+    const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: meta.records!, login: "scopesoup-bot", now: () => w.clock.ms });
+    const actions = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store });
+    return { clone, meta, host, actions };
+  };
+  const otherStore = openStore(":memory:");
+  const a = machine("laptop-a", w.store);
+  const b = machine("laptop-b", otherStore);
+  try {
+    w.claims = true;
+    w.claimant = a.actions.claimant!;
+    const deps = w.depsFor();
+    deps.actions.claim = a.actions.claim;
+    const round = async (): Promise<void> => {
+      w.store.put((await a.host.work.getWork(ghRef("1")))!, "sync", new Date(w.clock.ms).toISOString());
+      await tick(deps);
+    };
+    await round();
+    assert.equal(w.runner.running(), 1);
+
+    // Offline: the renewal is only reported, and the session goes on, also past the claim's end.
+    const url = a.clone.git(["remote", "get-url", "origin"]);
+    a.clone.git(["remote", "set-url", "origin", `${url}-gone`]);
+    w.clock.ms += 90 * 60_000;
+    w.store.addUsageSample(usage(0.1, 0.1));
+    await round();
+    assert.match(w.reasons("orchestrator.claim_lost").at(-1) ?? "", /could not be renewed: the claim on 1 could not be shared/);
+    w.clock.ms += 31 * 60_000;
+    const until = new Date(w.clock.ms + 120 * 60_000).toISOString();
+    assert.deepEqual(await b.actions.claim(ghRef("1"), until, new Date(w.clock.ms).toISOString()), { won: true });
+    await round();
+    assert.equal(w.runner.running(), 1);
+
+    a.clone.git(["remote", "set-url", "origin", url]);
+    await round();
+    assert.match(w.runner.stops.at(-1) ?? "", /The claim on 1 was lost: scopesoup on laptop-b holds it\./);
+    assert.equal(parkedOf(loadJobs(w.store)[ghKey("1")])?.as, "escalated");
+    assert.equal(w.runner.running(), 0);
+  } finally {
+    await Promise.all([a.meta.stop(), b.meta.stop()]);
+    otherStore.close();
+    a.clone.cleanup();
+    b.clone.cleanup();
+    origin.cleanup();
+  }
+});
+
+test("a deleted question is kept as it was asked, once, whatever words it has", async () => {
+  const { w, fake, deps, sync } = await questionWorld();
+  const question = "Fixes #2, or ask @kim?";
+  w.runner.end("1", "succeeded", { ...TRIAGE_OK, hidesDecision: true, decision: { question, options: ["fix", "ask"], recommendation: "fix" } });
+  await tick(deps);
+  const [id] = parkedOf(loadJobs(w.store)[ghKey("1")])!.questions!;
+  assert.doesNotMatch(fake.comments.get("1")!.find((comment) => String(comment.id) === id)!.body!, /Fixes #2/, "made inert on GitHub");
+  fake.deleteComment(Number(id));
+  await sync();
+  await tick(deps);
+  assert.deepEqual(w.store.get<WorkItem>(ghRef("1"))?.hostRecord?.deletedQuestions, [question]);
+  const lines = fake.records.of({ host: "github", id: "1" }).length;
+  await deps.actions.withdrawQuestions!(ghRef("1"), [{ question, n: 1 }]);
+  assert.equal(fake.records.of({ host: "github", id: "1" }).length, lines);
 });
 
 test("after Q2 is deleted unanswered the next question is Q3: the record keeps the deleted question and its number", async () => {

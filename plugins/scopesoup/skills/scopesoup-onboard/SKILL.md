@@ -81,6 +81,8 @@ What the two answers lead to:
 | Anything | Jira | The Jira host (3d). Nothing is imported or moved. |
 | Another tracker (Trello, ...) | Items, GitHub Issues or Jira | That host. Say plainly: "Importing from <tracker> is not supported yet, so the backlog there stays where it is and Scope Soup starts without it." |
 
+With GitHub Issues or Jira in multiplayer, tell the person before they choose: Scope Soup keeps its own records of the issues (session summaries, review findings, deleted questions, verdicts with their answers, paths, votes with names, machine names and claim times) in the code repository, under `refs/scopesoup/meta`, and anyone who can read that repository can fetch them. With a private Jira project or issue tracker and a public code repository, this makes that text public.
+
 Not sure yet? Items is a safe start: the Settings page's "Connect to GitHub Issues" and "Connect to Jira" switch the host later, moving the Items the person ticks. On a project whose host is GitHub or Jira, a machine without its token (or Jira Cloud email) is asked on its board to "Set up this machine".
 
 ### 3d. From now on Jira
@@ -109,7 +111,7 @@ The answer becomes `--on-github leave|label|close`. Pull requests and closed iss
 
 Ask with question 2, in one sentence: "Will you play alone on this project (singleplayer), or will others run Scope Soup on it too (multiplayer)?" What it means, in plain words:
 
-- **Singleplayer**: Scope Soup's own refs stay in this clone; nothing under `refs/scopesoup/` is pushed (the Items and shared settings, the merge queue lease, images). Work branches and merges still go to the remote. Write `"multiplayer": false` in the private file.
+- **Singleplayer**: Scope Soup's own refs stay in this clone; nothing under `refs/scopesoup/` is pushed (the Items and shared settings, Scope Soup's records of GitHub or Jira issues, the merge queue lease, images). Work branches and merges still go to the remote. Only for a project with one machine: two singleplayer machines on one GitHub or Jira project do not see each other's claims and may start the same Item. Write `"multiplayer": false` in the private file.
 - **Multiplayer** (today's way): those refs are shared on the remote, so teammates see the same Items and settings. Leave `multiplayer` out.
 
 A person joining is multiplayer: do not ask. It can be switched later on the Settings page ("Players"); switching to multiplayer pushes what the clone has.

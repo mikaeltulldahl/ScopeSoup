@@ -53,6 +53,8 @@ export interface MetaBranchConfig {
   remote?: string | null;
   /** With writes and a remote: asked before each fetch and push; false keeps the ref here (singleplayer). Default always. */
   shares?: () => boolean;
+  /** Nothing is pushed (writer.ts). */
+  fetchOnly?: boolean;
   /** With writes and a remote: how often a read fetches first. Default 60 s. */
   fetchIntervalMs?: number;
   /** With writes and a remote: pushes tried when the remote keeps moving. Default 5. */
@@ -208,6 +210,7 @@ export function createMetaBranchHost(config: MetaBranchConfig): MetaBranchHost {
       before: ready,
       repoDir: config.repoDir,
       ...(config.shares === undefined ? {} : { shares: config.shares }),
+      ...(config.fetchOnly ? { fetchOnly: true } : {}),
       ...(config.pushAttempts === undefined ? {} : { pushAttempts: config.pushAttempts }),
       ...(config.maxAppendLogBytes === undefined ? {} : { maxAppendLogBytes: config.maxAppendLogBytes }),
       ...(config.staleLockMs === undefined ? {} : { staleLockMs: config.staleLockMs }),

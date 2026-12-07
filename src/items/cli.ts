@@ -241,11 +241,11 @@ interface Opened {
   kind: "metaBranch" | "github" | "jira";
 }
 
-async function open(deps: CliDeps, setup: Setup, values: { as?: string; server?: string; "no-server"?: boolean }, reading = false): Promise<Opened> {
+async function open(deps: CliDeps, setup: Setup, values: { as?: string; server?: string; "no-server"?: boolean }, reading: { anonymous: boolean; fetchOnly: boolean }): Promise<Opened> {
   const now = deps.now ?? (() => new Date());
   const meta = setup.settings.meta;
   if (meta) {
-    const who = await personName(deps, setup, values.as, reading);
+    const who = await personName(deps, setup, values.as, reading.anonymous);
     if (!values["no-server"]) {
       const base = (values.server ?? deps.env.SCOPESOUP_URL ?? setup.server ?? `http://127.0.0.1:${deps.env.SCOPESOUP_PORT ?? DEFAULT_PORT}`).replace(/\/+$/, "");
       const server = await serverAt(deps, base);
@@ -255,13 +255,13 @@ async function open(deps: CliDeps, setup: Setup, values: { as?: string; server?:
         deps.err(`The Scope Soup server at ${base} serves ${theirs}, not ${setup.identity.name} (${setup.identity.repository ?? "no repository"}): not used; going to the meta ref.`);
       }
     }
-    const host = (deps.makeHosts ?? ((settings, env) => createHosts(settings, env, () => undefined)))({ from: setup.settings.from, meta, machine: setup.settings.machine, ...(setup.settings.shares ? { shares: setup.settings.shares } : {}) }, deps.env)[0];
+    const host = (deps.makeHosts ?? ((settings, env) => createHosts(settings, env, () => undefined)))({ from: setup.settings.from, meta, machine: setup.settings.machine, fetchOnly: reading.fetchOnly, ...(setup.settings.shares ? { shares: setup.settings.shares } : {}) }, deps.env)[0];
     if (!host?.work) throw new Refused("The meta host cannot be read.");
     const backend: Backend = { kind: "metaBranch", host: host.info.id, ...(host.info.machine ? { machine: host.info.machine } : {}), who, work: host.work, write: host.write ?? {}, now, mainBranch: setup.mainBranch, branches: branchesOf(deps, setup) };
     return { doer: hostDoer(backend, host), via: "the meta ref (no server for this project)", kind: "metaBranch" };
   }
   const jira = setup.settings.jira;
-  const beside = setup.config ? metaBeside(setup.config, setup.file, setup.settings.shares ?? (() => setup.config!.multiplayer)) : undefined;
+  const beside = setup.config ? metaBeside(setup.config, setup.file, setup.settings.shares ?? (() => setup.config!.multiplayer), reading.fetchOnly) : undefined;
   const drafts = beside ? { drafts: draftsOf(beside) } : {};
   if (jira) {
     const host = (deps.makeHosts ?? ((settings, env) => createHosts(settings, env, () => undefined)))({ from: setup.settings.from, jira, machine: setup.settings.machine, ...(beside?.records ? { records: beside.records } : {}) }, deps.env)[0] as JiraHost | undefined;
@@ -375,7 +375,8 @@ export async function runItemCli(argv: string[], deps: CliDeps): Promise<number>
   let opened: Opened | undefined;
   try {
     const setup = loadSetup(deps, values.config);
-    const reading = verb === "show" || (verb === "list" && !values.mine);
+    const fetchOnly = verb === "show" || verb === "list";
+    const reading = { anonymous: fetchOnly && !values.mine, fetchOnly };
     opened = await open(deps, setup, { ...(values.as ? { as: values.as } : {}), ...(values.server ? { server: values.server } : {}), ...(values["no-server"] ? { "no-server": true } : {}) }, reading);
     const { doer } = opened;
     // An interactive Claude Code session says so in the claim (its shells set CLAUDECODE).
@@ -490,7 +491,7 @@ async function runImport(
     if (!meta) throw new Refused("The import writes Items to a meta branch, and this project's items are on GitHub or Jira: there is nothing to import into.");
     const token = deps.env.SCOPESOUP_GITHUB_TOKEN;
     if (!token) throw new Refused("Set SCOPESOUP_GITHUB_TOKEN to a token that can read the repository's issues. The token is only read from the environment.");
-    host = (deps.makeHosts ?? ((settings, env) => createHosts(settings, env, () => undefined)))({ from: setup.settings.from, meta, machine: setup.settings.machine, ...(setup.settings.shares ? { shares: setup.settings.shares } : {}) }, deps.env)[0] as MetaBranchHost | undefined;
+    host = (deps.makeHosts ?? ((settings, env) => createHosts(settings, env, () => undefined)))({ from: setup.settings.from, meta, machine: setup.settings.machine, fetchOnly: preview, ...(setup.settings.shares ? { shares: setup.settings.shares } : {}) }, deps.env)[0] as MetaBranchHost | undefined;
     const writer = host && "writer" in host ? host.writer : null;
     // Writes on, but this machine has no author yet (decision 99): say what to set, not that writes are off.
     if (!writer && meta.write && (!meta.authorName || !meta.authorEmail)) throw new Refused("This machine is not set up for the meta branch: set meta.authorName and meta.authorEmail (and meta.prefix) in its scopesoup.config.json, or use \"Set up this machine\" on the board. Meta commits are made as that person.");

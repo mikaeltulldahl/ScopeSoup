@@ -219,6 +219,11 @@ export function fakeIssues(repo: string, numbers: number[], others: { repo: stri
         const name = String(body?.name);
         answer = fake.labels.has(name) ? [422, { message: "Validation Failed", errors: [{ resource: "Label", code: "already_exists" }] }] : [201, body];
         fake.labels.add(name);
+      } else if ((method === "POST" || method === "DELETE") && own && rest[1] === "assignees") {
+        const named = body?.assignees as string[];
+        own.assignees = [...(own.assignees ?? []).filter((user) => !named.includes(user.login)), ...(method === "POST" ? named.map((login) => ({ login })) : [])] as typeof own.assignees;
+        own.updated_at = tick();
+        answer = [200, own];
       } else if (method === "POST" && own && rest[1] === "labels" && rest.length === 2) {
         if (!fake.dropsLabels) for (const name of body?.labels as string[]) if (!labelsOf(own).includes(name)) own.labels.push({ name });
         own.updated_at = tick();

@@ -343,6 +343,27 @@ test("on GitHub two accepts and an overturn sent together are one write that lea
   store.close();
 });
 
+test("on GitHub an Overturn files no issue while the records cannot be shared, and of two at once only the first files one", async () => {
+  const fake = fakeIssues("harbour/tides", [1]);
+  const records = fake.records.machine("laptop-a");
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records, login: "scopesoup-bot" });
+  const store = openStore(":memory:");
+  const actions = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config, store });
+  const item: Ref = { host: "github", kind: "work", id: "1" };
+  await actions.appendLog(item, "assumption", { decisions: THREE });
+  const id = store.get<WorkItem>(item)!.assumptions![0]!.id;
+  const send = (by: string) => actions.settleAssumptions!(item, [{ id, action: "overturn", answer: "5 cm" }], by);
+  records.online = false;
+  await assert.rejects(send("robin"), /could not be shared with the other machines/);
+  assert.equal(fake.issues.size, 1);
+  records.online = true;
+  const sent = await Promise.allSettled([send("robin"), send("mira")]);
+  assert.deepEqual(sent.map((each) => each.status), ["fulfilled", "rejected"]);
+  assert.equal(fake.issues.size, 2);
+  assert.equal(store.get<WorkItem>(item)!.assumptions![0]!.settled?.by, "robin");
+  store.close();
+});
+
 test("on the meta branch two accepts and an overturn sent together are one commit of three lines", async () => {
   const repo = createTestRepo();
   repo.commit("refs/heads/main", { "README.md": "The project.\n" }, "2026-11-17T08:00:00Z");
