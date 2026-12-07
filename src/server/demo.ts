@@ -809,12 +809,20 @@ export function demoItemsHost(store: Store, now: () => Date = () => new Date()):
       let links = item.links ?? [];
       for (const type of ["related", "conflictsWith"] as const) if (patch[type]) links = [...links.filter((link) => link.type !== type), ...patch[type]!.map((other) => ({ type, item: other }))];
       if (patch.duplicateOf !== undefined) links = [...links.filter((link) => link.type !== "duplicateOf"), ...(patch.duplicateOf ? [{ type: "duplicateOf" as const, item: patch.duplicateOf }] : [])];
+      // The board's link form sends what changed, per type.
+      const same = (a: Ref, b: Ref): boolean => refKey(a) === refKey(b);
+      for (const type of ["related", "conflictsWith", "duplicateOf"] as const) {
+        const change = patch.links?.[type];
+        if (change) links = [...links.filter((link) => link.type !== type || (type !== "duplicateOf" && ![...change.remove, ...change.add].some((ref) => same(ref, link.item)))), ...change.add.map((other) => ({ type, item: other }))];
+      }
+      const change = patch.links?.blockedBy;
+      const blockedBy = change ? [...item.blockedBy.filter((ref) => ![...change.remove, ...change.add].some((each) => same(each, ref))), ...change.add] : patch.blockedBy;
       const closed = patch.state === "abandoned" ? { state: "abandoned" as const, hostState: "closed" } : patch.state ? { state: patch.state } : {};
       // A closed draft is no draft (decision 173).
       if (patch.state === "abandoned") delete rest.draft;
       store.put({
         ...rest, ...closed, ...((patch.vote ?? item.vote) ? { vote: patch.vote ?? item.vote } : {}), ...(backlog ? { backlog } : {}), ...(parent ? { parent } : {}),
-        ...(links.length > 0 ? { links } : {}), ...(patch.blockedBy ? { blockedBy: patch.blockedBy } : {}), ...(patch.state === "abandoned" && patch.duplicateOf ? { duplicateOf: patch.duplicateOf } : item.duplicateOf && patch.duplicateOf !== null ? { duplicateOf: item.duplicateOf } : {}),
+        ...(links.length > 0 ? { links } : {}), ...(blockedBy ? { blockedBy } : {}), ...(patch.state === "abandoned" && patch.duplicateOf ? { duplicateOf: patch.duplicateOf } : item.duplicateOf && patch.duplicateOf !== null ? { duplicateOf: item.duplicateOf } : {}),
         updatedAt: at,
       }, "demo", at);
       return outcome(item.ref);

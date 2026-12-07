@@ -593,6 +593,8 @@ main > .panel.history-page { max-width: none; width: 100%; margin: 0; box-sizing
 /* Keep the scrollbar's space when the dialog hides it, so the page behind does not shift. */
 html { scrollbar-gutter: stable; }
 body.dialog-open { overflow: hidden; }
+/* The New item dialog is inside the top bar: over an open Item page (New child item) the bar must be above that page's dialog. */
+.top:has(.dialog-backdrop) { z-index: 51; }
 .dialog-backdrop { position: fixed; inset: 0; z-index: 50; display: flex; align-items: flex-start; justify-content: center; padding: 4vh var(--gap); background: rgb(0 0 0 / 0.5); overflow-y: auto; overscroll-behavior: contain; }
 .dialog { position: relative; width: 100%; max-width: 960px; box-sizing: border-box; padding: calc(var(--gap) * 1.5) var(--gap) var(--gap); background: var(--bg); border: 1px solid var(--line); border-radius: calc(var(--radius) * 1.5); box-shadow: 0 12px 40px rgb(0 0 0 / 0.35); outline: none; }
 .dialog-close { position: absolute; top: 8px; right: 8px; z-index: 1; width: 34px; height: 34px; padding: 0; font-size: 1.4rem; line-height: 1; }
