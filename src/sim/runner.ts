@@ -73,6 +73,7 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
       runner.requests.push(request);
       live.set(session.ref.id, { session, request, limitAtStart: ctx.limit(), startedStep: ctx.step() });
       git.ensureWorktree(request.workspace, request.branch, refKey(request.subject), !request.chat);
+      session.mainAtStart = git.main;
       store.put(session, "orchestrator", now());
       if (ctx.during) await ctx.during();
       return session;

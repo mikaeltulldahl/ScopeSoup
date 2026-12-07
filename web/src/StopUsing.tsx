@@ -17,18 +17,17 @@ export function StopUsing({ stopped, busy, onStop }: { stopped: boolean; busy: b
 
   return (
     <div class="settings">
+      <nav class="breadcrumb" aria-label="Breadcrumb">
+        <a href="#/settings">Settings</a>
+        <span aria-hidden="true">/</span>
+        <span aria-current="page">Stop using Scope Soup for this project</span>
+      </nav>
+      <h2 class="stop-title">Stop using Scope Soup for this project</h2>
       <section class="panel stop-using">
-        <div class="panel-head">
-          <h3>Stop using Scope Soup</h3>
-          <a class="tag-link" href="#/settings">Back to Settings</a>
-        </div>
         <h4>Pausing is not leaving</h4>
         <p>
-          To stop Scope Soup's work and keep everything, press Stop (it ends running sessions and pauses triage, implementors, review and the merge queue), or set level 0 on the Settings page.
-          {" "}Both are undone with Resume on the lanes of the overview, or by raising the level. Nothing below is needed for that.
-        </p>
-        <p>
-          <button type="button" class="stop" disabled={busy || stopped} onClick={onStop}>{stopped ? "Stopped" : "Stop"}</button>
+          To stop Scope Soup's work and keep everything, press Stop below (it ends running sessions and pauses triage, implementors, review and the merge queue), or set level 0 on the Settings page.
+          {" "}Both are undone with Resume on the lanes of the overview, or by raising the level. Nothing on this page is needed for that.
         </p>
         <h4>Leaving</h4>
         <p class="muted">
@@ -71,6 +70,10 @@ export function StopUsing({ stopped, busy, onStop }: { stopped: boolean; busy: b
           <p class="muted">The Items, the patch for the project's files and the report go to <code>{view.outFolder}</code>, beside the config folder <code>{view.configFolder}</code>, so they outlive it.</p>
         </>
       )}
+      <div class="stop-actions">
+        <button type="button" class="stop" disabled={busy || stopped} onClick={onStop}>{stopped ? "Stopped" : "Stop"}</button>
+        <a class="button" href="#/settings">Back to Settings</a>
+      </div>
     </div>
   );
 }
