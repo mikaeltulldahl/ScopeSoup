@@ -29,6 +29,22 @@ test("busyElsewhere counts only open Items another machine's agent holds with a 
   assert.deepEqual(busy, [{ item: items[0]!.ref, paths: ["src/a.ts"], triagedAt: triage.at }]);
 });
 
+test("busyElsewhere leaves out an Item that waits on an open blocker or child until its work has begun (#390)", () => {
+  const begun: LogRecord = { ...triage, at: "2026-11-29T11:00:00.000Z", kind: "revision", fields: { sha: "a1" } };
+  const free = { holder: undefined };
+  const open = item("B-1", free);
+  const done = item("B-2", { ...free, state: "done" });
+  const items = [
+    open, done,
+    item("A-1", { blockedBy: [open.ref] }),
+    item("A-2", { blockedBy: [done.ref] }),
+    item("A-3", { blockedBy: [open.ref], log: [triage, begun] }), // its change exists: busy until that is on main
+    item("A-4"),
+    item("B-3", { ...free, parent: { host: "metaBranch", kind: "work", id: "A-4" } }),
+  ];
+  assert.deepEqual(busyElsewhere(items, {}, NOW, "scopesoup@laptop-a").map((each) => each.item.id), ["A-2", "A-3"]);
+});
+
 test("busyElsewhere reads Scope Soup's log on an issue host, where the Item has no meta branch log (#369)", () => {
   const scope: LogRecord = { at: "2026-11-29T10:30:00.000Z", by: { who: "scopesoup", agent: true }, kind: "scope", fields: { size: "small", paths: ["web/b.ts"], person: "ines" } };
   const issue = item("7", { ref: { host: "github", kind: "work", id: "7" }, log: undefined, hostRecord: { log: [triage, scope] } as WorkItem["hostRecord"] });

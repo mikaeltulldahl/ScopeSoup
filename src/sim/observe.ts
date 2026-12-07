@@ -205,8 +205,8 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
       ...(begun ? {} : { triagedAt: log[t]!.at }),
     }];
   });
-  // Whether the Item `from` waits on `target` through the open Items' blockers and open children (decision 175).
   const openChildrenKeys = (key: string): Ref[] => [...open.values()].filter((each) => each.parent && refKey(each.parent) === key).map((each) => each.ref);
+  // Whether the Item `from` waits on `target` through the open Items' blockers and open children (decision 175).
   const waitsOnKey = (from: string, target: string): boolean => {
     const seen = new Set<string>([from]);
     const queue = [from];
@@ -229,6 +229,8 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const mine = t < 0 ? NaN : Date.parse(log[t]!.at);
     const counted = elsewhere.filter((each) => {
       if (each.triagedAt === undefined) return true;
+      // It cannot start while it waits on an open blocker or child, so it holds nothing back until then (#390).
+      if (open.get(each.key)!.blockedBy.some((ref) => open.has(refKey(ref))) || openChildrenKeys(each.key).length > 0) return false;
       const theirs = Date.parse(each.triagedAt);
       if (Number.isNaN(theirs) || Number.isNaN(mine)) return Number.isNaN(theirs) && Number.isNaN(mine) ? each.key < refKey(item.ref) : !Number.isNaN(theirs);
       return theirs < mine || (theirs === mine && each.key < refKey(item.ref));

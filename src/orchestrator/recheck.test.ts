@@ -546,6 +546,33 @@ describe("Items that change the same files", { concurrency: 4 }, () => {
     assert.equal(loadSnapshot(a.store, new Date(T0).toISOString()).sameFiles, undefined);
   });
 
+  test("a blocked Item another machine holds and has not begun holds nothing back, so no ring of waits closes through it (#390)", async () => {
+    const triageLine = (machine: string, minutes: number): LogRecord => ({
+      at: new Date(T0 + minutes * 60_000).toISOString(), by: { who: "scopesoup", machine, agent: true }, kind: "session", fields: { role: "triage", ready: true, paths: ["src/d.ts"] },
+    });
+    // Triaged in the order 3, 2, 1, all on the same file. laptop-b has 1 and 3, and 3 is blocked by 1 (or is its parent); laptop-a has 2.
+    const logs: Record<string, LogRecord[]> = { "1": [triageLine("laptop-b", 3)], "2": [triageLine("laptop-a", 2)], "3": [triageLine("laptop-b", 1)] };
+    const heldBy = (machine: string) => ({ actor: { id: `scopesoup@${machine}`, name: `Scope Soup on ${machine}`, bot: true }, until: new Date(T0 + 3600_000).toISOString() });
+    for (const by of ["blocker", "child"] as const) {
+      const machine = (name: string, mine: string[], other: string): World => {
+        const over = (id: string) => ({ log: logs[id]!, ...(mine.includes(id) ? {} : { holder: heldBy(other) }), ...(by === "blocker" && id === "3" ? { blockedBy: [ref("1")] } : {}), ...(by === "child" && id === "1" ? { parent: ref("3") } : {}) });
+        const w = world(config({ level: 3, machineName: name }), ["1", "2", "3"].map((id) => item(id, over(id))));
+        const jobs = loadJobs(w.store);
+        for (const id of mine) jobs[refKey(ref(id))] = waitingJob(id, ["src/d.ts"]);
+        w.store.tx(() => saveJobs(w.store, jobs));
+        return w;
+      };
+      const a = machine("laptop-a", ["2"], "laptop-b");
+      const b = machine("laptop-b", ["1", "3"], "laptop-a");
+      await a.run();
+      await b.run();
+      // 1 waits for 2, which was triaged before it, and 3 for 1; 2 waited for 3, so none of them ever started.
+      assert.deepEqual(a.requests.map((request) => `${request.role} ${request.subject.id}`), ["implement 2"], by);
+      assert.deepEqual(b.requests, [], by);
+      assert.deepEqual(loadSnapshot(b.store, new Date(T0).toISOString()).sameFiles?.find((each) => each.subject.id === "1"), { subject: ref("1"), waitsFor: [ref("2")] }, by);
+    }
+  });
+
   test("an Item in review holds back one whose paths overlap", async () => {
     const w = world(config({ level: 3 }), [item("1"), item("2")]);
     const jobs = loadJobs(w.store);
