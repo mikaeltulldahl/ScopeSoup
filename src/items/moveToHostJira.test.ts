@@ -89,3 +89,29 @@ for (const deployment of ["cloud", "datacenter"] as const) {
     });
   });
 }
+
+for (const deployment of ["cloud", "datacenter"] as const) {
+  describe(`moveItems to Jira (${deployment}): a person's changes and what the host said`, { concurrency: 1 }, () => {
+    test("a parent a person set on the new issue is not taken away; a rerun gives the reason as unknown; a missed lane is in the report", async () => {
+      const { fake, host, write } = writable(deployment);
+      const { from } = source();
+      const items = tree().map((item) => ({ ...item, backlog: true as const }));
+      const options = { kind: "jira" as const, items, all: items, from, to: host, by: "mira" };
+      // The lane of every new issue is not reached: its transition is refused.
+      fake.fail(/\/transitions$/, 500, 100, "POST");
+      const first = await moveItems(options);
+      assert.equal(first.failed, undefined, JSON.stringify(first.failed));
+      assert.match(first.rows[0]!.problem ?? "", /not in Backlog/);
+      assert.match(first.rows[2]!.problem ?? "", /not in Backlog/, "also where the parent is in the record");
+      assert.match(first.rows[2]!.parent?.why ?? "", /Sub-task/);
+      const middle = first.rows[1]!.to!;
+      // A person moves the Sub-task under another issue.
+      await write.editWork!({ host: "jira", kind: "work", id: middle }, { parent: { host: "jira", kind: "work", id: "DEMO-1" } });
+      const again = await moveItems(options);
+      assert.equal(again.failed, undefined, JSON.stringify(again.failed));
+      assert.equal(fake.issues.get(middle)!.fields.parent?.key, "DEMO-1");
+      assert.match(again.rows[1]!.skipped?.join(" ") ?? "", /left as it is/);
+      assert.equal(again.rows[2]!.parent?.why, "the host could not keep it as a parent");
+    });
+  });
+}

@@ -171,3 +171,84 @@ describe("moveItems: parent, blockers and links", () => {
     assert.equal(fake.issues.size, 1);
   });
 });
+
+const movedLine = (to: string, host = "github") => ({ at: AT, by: { who: "mira", agent: false }, kind: "moved", fields: { to, host } });
+const G = (id: string) => ({ host: "github", kind: "work" as const, id });
+
+describe("moveItems: what an earlier run moved, and what people changed meanwhile", () => {
+  test("a person's other parent on the new issue stays, on every run, and is named; the rest is finished", async () => {
+    const fake = fakeIssues("harbour/tides", [100]);
+    const to = githubHost(fake);
+    const { from, closed } = source();
+    const items = [meta("A-1"), meta("A-2", { parent: m("A-1") }), meta("A-3", { blockedBy: [m("A-1")] })];
+    fake.fail((call) => /POST .*\/dependencies\/blocked_by$/.test(call), 403, { times: 1 });
+    const first = await moveItems({ kind: "github", items, all: items, from, to, by: "mira" });
+    assert.equal(first.failed === undefined, false);
+    const child = first.rows[1]!.to!.slice(1);
+    await to.write!.editWork!(G(child), { parent: G("100") });
+    for (const run of [1, 2]) {
+      const again = await moveItems({ kind: "github", items, all: items, from, to, by: "mira" });
+      assert.equal(again.failed, undefined, `run ${run}: ${JSON.stringify(again.failed)}`);
+      assert.match(again.rows[1]!.skipped?.join(" ") ?? "", /parent A-1 \(#\d+ is under #100 now, which was left as it is\)/);
+    }
+    assert.equal((await to.work!.getWork(G(child)))!.parent?.id, "100");
+    assert.equal(closed.length >= 3, true);
+  });
+
+  test("a ring through an Item an earlier run moved is left out as in the first run, also when fewer Items are ticked", async () => {
+    const fake = fakeIssues("harbour/tides", [100]);
+    const to = githubHost(fake);
+    const { from } = source();
+    const a1 = meta("A-1", { blockedBy: [m("A-2")] }), a2 = meta("A-2", { blockedBy: [m("A-1")] });
+    const first = await moveItems({ kind: "github", items: [a1, a2], all: [a1, a2], from, to, by: "mira" });
+    assert.deepEqual(first.rows.map((row) => row.skipped ?? []), [[], ["blocked by A-1 (it would make a ring of waits)"]]);
+    const closedA1 = { ...a1, state: "abandoned" as const, log: [movedLine(first.rows[0]!.to!)] };
+    const second = await moveItems({ kind: "github", items: [a2], all: [closedA1, a2], from, to, by: "mira" });
+    assert.deepEqual(second.rows[0]!.skipped, ["blocked by A-1 (it would make a ring of waits)"]);
+    assert.deepEqual((await to.work!.getWork(G(second.rows[0]!.to!.slice(1))))!.blockedBy, []);
+  });
+
+  test("an old `moved` line counts only for an Item closed on the meta branch whose named issue carries its marker on this host", async () => {
+    const fake = fakeIssues("harbour/tides", [7]);
+    Object.assign(fake.issues.get("7")!, { state: "closed", state_reason: "completed", body: "Old text.\n\nMoved from Scope Soup's meta branch: Item A-4." });
+    const to = githubHost(fake);
+    const { from } = source();
+    const closed = (id: string, line: ReturnType<typeof movedLine>) => meta(id, { state: "abandoned", log: [line] });
+    const all = [
+      meta("A-1", { log: [movedLine("#7")] }), // open again: the move was undone
+      closed("A-2", movedLine("#7", "jira")), // another host
+      closed("A-3", movedLine("#7")), // #7 is not its issue: no marker
+      closed("A-4", movedLine("#7")), // moved, and closed since
+    ];
+    const child = meta("A-9", { parent: m("A-4"), blockedBy: [m("A-1"), m("A-2"), m("A-3")], title: "Child" });
+    const report = await moveItems({ kind: "github", items: [child], all: [...all, child], from, to, by: "mira" });
+    assert.equal(report.failed, undefined, JSON.stringify(report.failed));
+    assert.deepEqual(report.rows[0]!.skipped, ["blocked by A-1 (stays on the meta branch)", "blocked by A-2 (already closed, not moved)", "blocked by A-3 (already closed, not moved)"]);
+    assert.equal(report.rows[0]!.parent?.to, "#7", "a confirmed Item's issue is the parent, closed or not");
+    assert.equal((await to.work!.getWork(G(report.rows[0]!.to!.slice(1))))!.parent?.id, "7");
+  });
+
+  test("a child made without its parent (the link was refused) is put under it in the relationships round", async () => {
+    const fake = fakeIssues("harbour/tides", [100]);
+    const to = githubHost(fake);
+    const { from } = source();
+    fake.fail((call) => /POST .*\/sub_issues$/.test(call), 403, { times: 1 });
+    const items = [meta("A-1"), meta("A-2", { parent: m("A-1") })];
+    const report = await moveItems({ kind: "github", items, all: items, from, to, by: "mira" });
+    assert.equal(report.failed, undefined, JSON.stringify(report.failed));
+    assert.deepEqual([report.rows[1]!.parent, report.rows[1]!.problem], [{ to: report.rows[0]!.to, kept: "host" }, undefined]);
+    assert.equal((await to.work!.getWork(G(report.rows[1]!.to!.slice(1))))!.parent?.id, report.rows[0]!.to!.slice(1));
+  });
+
+  test("the new issue is read through the unfiltered look where there is one", async () => {
+    const fake = fakeIssues("harbour/tides", [100]);
+    const to = githubHost(fake);
+    const { from } = source();
+    let reads = 0;
+    const find = { ...to.work!, getWork: async (ref: Parameters<NonNullable<typeof to.work>["getWork"]>[0]) => (reads++, to.work!.getWork(ref)) };
+    const items = [meta("A-1"), meta("A-2", { parent: m("A-1") })];
+    const report = await moveItems({ kind: "github", items, all: items, from, to, find, by: "mira" });
+    assert.equal(report.failed, undefined, JSON.stringify(report.failed));
+    assert.equal(reads > 0, true);
+  });
+});

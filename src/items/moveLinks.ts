@@ -16,20 +16,22 @@ export interface Carried {
 const open = (item: WorkItem | undefined): boolean => !!item && item.state !== "done" && item.state !== "abandoned";
 
 /**
- * The relationships of `items` to carry, by source id. A target counts when it is among `items` or moved before (`movedBefore`); any
- * other is left out and named: an open Item that stays, one already closed, or one on another host. The meta branch's own link to such an Item
+ * The relationships of `items` to carry, by source id. A target counts when it is among `items` or moved before (`movedBefore`, which the
+ * caller has confirmed on the new host: an old `moved` line alone proves nothing); any other is left out and named: an open Item that stays, one already closed, or one on another host. The meta branch's own link to such an Item
  * stays on the old Item, which is closed.
  *
  * A parent waits on its children as an Item on its blockers (decision 175), so a parent loop and a blocker ring are the same thing here:
  * a ring of waits. Edges are taken in id order, the parent first, and one that would close a ring is left out and named, so the same
- * data gives the same answer on every run, and a move that is run again writes the same links.
+ * data gives the same answer on every run, and a move that is run again writes the same links. The Items moved before take part with
+ * their own edges, so a rerun with fewer Items ticked leaves out the same edge as the first run.
  *
  * `order` is `items` with every parent ahead of its children, ids otherwise.
  */
 export function carriedLinks(items: readonly WorkItem[], all: readonly WorkItem[], movedBefore: ReadonlySet<string>): { carried: Map<string, Carried>; order: WorkItem[] } {
   const byId = new Map([...all, ...items].map((item) => [item.ref.id, item]));
-  const moving = new Set(items.map((item) => item.ref.id));
-  const sorted = [...items].sort((a, b) => a.ref.id.localeCompare(b.ref.id, undefined, { numeric: true }));
+  /** Items of this run and those an earlier run moved (confirmed by the caller): the Items that exist on the new host, whose waits count. */
+  const live = new Set([...items.map((item) => item.ref.id), ...movedBefore]);
+  const sorted = [...byId.values()].filter((item) => live.has(item.ref.id)).sort((a, b) => a.ref.id.localeCompare(b.ref.id, undefined, { numeric: true }));
   /** `from` waits on each id in the set. */
   const waits = new Map<string, Set<string>>();
   const reaches = (from: string, goal: string): boolean => {
@@ -55,7 +57,7 @@ export function carriedLinks(items: readonly WorkItem[], all: readonly WorkItem[
         own.skipped.push(`${words} ${ref.id} (on another host)`);
         return null;
       }
-      if (moving.has(ref.id) || movedBefore.has(ref.id)) return ref.id;
+      if (live.has(ref.id)) return ref.id;
       const known = byId.get(ref.id);
       own.skipped.push(`${words} ${ref.id} (${!known ? "not on the meta branch" : open(known) ? "stays on the meta branch" : "already closed, not moved"})`);
       return null;
@@ -63,8 +65,7 @@ export function carriedLinks(items: readonly WorkItem[], all: readonly WorkItem[
     const wait = (words: string, ref: { host: string; id: string }, from: string, to: string): boolean => {
       const id = target(words, ref);
       if (id === null) return false;
-      // Waiting on an Item that is moved earlier closes no ring: only the Items of this run have edges here.
-      if (moving.has(to) && reaches(to, from)) {
+      if (reaches(to, from)) {
         own.skipped.push(`${words} ${ref.id} (it would make a ring of waits)`);
         return false;
       }
@@ -94,11 +95,12 @@ export function carriedLinks(items: readonly WorkItem[], all: readonly WorkItem[
   }
   // Parents first: an Item's depth is how many parents it has among the Items of this run.
   const parentOf = (id: string): string | undefined => carried.get(id)?.parent;
+  const mine = new Set(items.map((item) => item.ref.id));
   const depth = (id: string): number => {
     let count = 0;
-    for (let at = parentOf(id); at !== undefined && moving.has(at); at = parentOf(at)) count += 1;
+    for (let at = parentOf(id); at !== undefined && mine.has(at); at = parentOf(at)) count += 1;
     return count;
   };
-  const order = sorted.map((item) => ({ item, depth: depth(item.ref.id) })).sort((a, b) => a.depth - b.depth).map((each) => each.item);
+  const order = sorted.filter((item) => mine.has(item.ref.id)).map((item) => ({ item, depth: depth(item.ref.id) })).sort((a, b) => a.depth - b.depth).map((each) => each.item);
   return { carried, order };
 }

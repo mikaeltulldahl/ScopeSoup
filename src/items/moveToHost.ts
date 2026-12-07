@@ -15,6 +15,7 @@
 
 import type { Ref, WorkItem } from "../model/types.ts";
 import type { Host, WorkPort, WritePort } from "../ports/host.ts";
+import { WorkGone } from "../ports/host.ts";
 import { inertText } from "../orchestrator/hostText.ts";
 import { writeLinks } from "../orchestrator/hostActions.ts";
 import { carriedLinks } from "./moveLinks.ts";
@@ -51,9 +52,14 @@ export function historyComment(item: WorkItem): string {
 }
 
 /** Where an Item went, by its `moved` log line: the new issue's name. */
+const movedLine = (item: WorkItem) => [...(item.log ?? [])].reverse().find((each) => each.kind === "moved" && typeof each.fields.to === "string");
 const movedTo = (item: WorkItem): string | undefined => {
-  const line = [...(item.log ?? [])].reverse().find((each) => each.kind === "moved" && typeof each.fields.to === "string");
+  const line = movedLine(item);
   return line ? String(line.fields.to) : undefined;
+};
+const movedHost = (item: WorkItem): string | undefined => {
+  const host = movedLine(item)?.fields.host;
+  return typeof host === "string" ? host : undefined;
 };
 
 export interface MoveOptions {
@@ -98,6 +104,8 @@ export interface MoveRow {
   parent?: { to: string; kept: "host" | "record"; why?: string };
   /** The links written to the new issue, in words ("blocked by #5"). */
   links?: string[];
+  /** What the host said when it made the issue and something did not go as asked (its lane, for one). */
+  problem?: string;
   /** What was left out and why ("blocked by A-9 (stays on the meta branch)"). */
   skipped?: string[];
 }
@@ -125,12 +133,45 @@ export async function moveItems(options: MoveOptions): Promise<MoveReport> {
   const text = (item: WorkItem) => ({ body: inertMoved((item.body ?? "").trim()), verification: inertMoved((item.verification ?? "").trim()) });
   const fail = (id: string, message: string): MoveReport => ({ ...report, failed: { id, message } });
 
-  // The new names of Items moved by an earlier run, from their `moved` lines.
+  const refOfName = (name: string): Ref => ({ host: to.info.id, kind: "work", id: kind === "github" ? name.replace(/^#/, "") : name });
+  /** Where the Item's own issue is read through, when it may be closed or outside the filter: the unfiltered look where there is one. */
+  const reader = options.find ?? to.work;
+  const made = new Map<string, Ref>();
+  const retry = options.retry ?? "Connect again";
+  const named = new Set<string>();
+  for (const item of items) {
+    const name = options.known?.get(item.ref.id);
+    if (!name) continue;
+    made.set(item.ref.id, refOfName(name));
+    named.add(item.ref.id);
+  }
+
+  // 1. Find what an earlier run made: the issue the caller knows of (closed since, perhaps), else by the marker. The same listing
+  // says which Items an earlier run moved: a `moved` line alone is not trusted (the move may have been undone, or be to another host).
   const earlier = (options.all ?? []).filter((item) => !items.some((each) => each.ref.id === item.ref.id));
+  /** The new names of Items moved by an earlier run, each confirmed by its marker on the issue the line names. */
   const names = new Map<string, string>();
-  for (const item of earlier) {
-    const name = movedTo(item);
-    if (name) names.set(item.ref.id, name);
+  const carriesMarker = (work: WorkItem, id: string): boolean => [...`${work.body ?? ""}
+${work.verification ?? ""}`.matchAll(MARKER)].some((match) => match[1] === id);
+  const candidates = earlier.filter((item) => (item.state === "done" || item.state === "abandoned") && movedTo(item) !== undefined && movedHost(item) === kind);
+  try {
+    const listed = items.every((item) => named.has(item.ref.id)) && candidates.length === 0 ? [] : (await reader.listWork()).items;
+    for (const work of listed) {
+      for (const match of `${work.body ?? ""}
+${work.verification ?? ""}`.matchAll(MARKER)) {
+        const item = items.find((each) => each.ref.id === match[1]);
+        if (item && !made.has(item.ref.id) && work.title.trim() === item.title.trim()) made.set(item.ref.id, work.ref);
+      }
+    }
+    for (const item of candidates) {
+      const name = movedTo(item)!;
+      const ref = refOfName(name);
+      let work: WorkItem | null | undefined = listed.find((each) => each.ref.id === ref.id);
+      if (!work) work = await reader.getWork(ref).catch((error: unknown) => (error instanceof WorkGone ? null : Promise.reject(error)));
+      if (work && carriesMarker(work, item.ref.id)) names.set(item.ref.id, name);
+    }
+  } catch (error) {
+    return fail(items[0]?.ref.id ?? "", `the new host's issues could not be read: ${messageOf(error)}`);
   }
 
   const { carried, order } = carriedLinks(items, options.all ?? [], new Set(names.keys()));
@@ -138,31 +179,9 @@ export async function moveItems(options: MoveOptions): Promise<MoveReport> {
     const skipped = carried.get(item.ref.id)!.skipped;
     if (skipped.length > 0) rowOf(item).skipped = skipped;
   }
-  const refOfName = (name: string): Ref => ({ host: to.info.id, kind: "work", id: kind === "github" ? name.replace(/^#/, "") : name });
-  /** Where a carried source id went: made or found in this run, else by an earlier run's `moved` line. */
+  /** Where a carried source id went: made or found in this run, else by an earlier run. */
   const newRef = (id: string): Ref | undefined => made.get(id) ?? (names.has(id) ? refOfName(names.get(id)!) : undefined);
   const parentWhy = new Map<string, string>();
-
-  // 1. Find what an earlier run made: the issue the caller knows of (closed since, perhaps), else by the marker; make the rest.
-  const made = new Map<string, Ref>();
-  const retry = options.retry ?? "Connect again";
-  const named = new Set<string>();
-  for (const item of items) {
-    const name = options.known?.get(item.ref.id);
-    if (!name) continue;
-    made.set(item.ref.id, { host: to.info.id, kind: "work", id: kind === "github" ? name.replace(/^#/, "") : name });
-    named.add(item.ref.id);
-  }
-  try {
-    for (const work of items.every((item) => named.has(item.ref.id)) ? [] : (await (options.find ?? to.work).listWork()).items) {
-      for (const match of `${work.body ?? ""}\n${work.verification ?? ""}`.matchAll(MARKER)) {
-        const item = items.find((each) => each.ref.id === match[1]);
-        if (item && !made.has(item.ref.id) && work.title.trim() === item.title.trim()) made.set(item.ref.id, work.ref);
-      }
-    }
-  } catch (error) {
-    return fail(items[0]?.ref.id ?? "", `the new host's issues could not be read: ${messageOf(error)}`);
-  }
   // Parents first, so each child is made under its parent's new issue.
   for (const item of order) {
     const row = rowOf(item);
@@ -177,6 +196,7 @@ export async function moveItems(options: MoveOptions): Promise<MoveReport> {
         const done = await write.createWork({ ...(parent ? { parent } : {}), title: item.title.trim(), body: `${body}\n\n${movedMarker(item.ref.id)}`.trim(), ...(verification ? { verification } : {}), lane: item.backlog ? "backlog" : "todo", ...(options.labels && item.labels.length > 0 ? { labels: item.labels } : {}) });
         made.set(item.ref.id, done.work);
         if (done.parentInRecord) parentWhy.set(item.ref.id, done.parentInRecord);
+        if (done.problem && done.linked !== false) row.problem = done.problem;
         row.did.push("created");
         await options.created?.(item, newName(kind, done.work));
       } catch (error) {
@@ -237,21 +257,26 @@ export async function moveItems(options: MoveOptions): Promise<MoveReport> {
         const parent = newRef(plan.parent)!;
         // Read back what the host says, which also tells a child made without its parent (a run that stopped, a link that failed) and
         // a parent Jira could only keep in its record.
-        let now = await to.work.getWork(child);
+        let now = await reader.getWork(child);
         if (!now) throw new Error(`${row.to} could not be read back to see its parent`);
-        if (now.parent?.id !== parent.id) {
-          if (!write.linkChild) throw new Error(`the new host cannot put ${row.to} under ${newName(kind, parent)}`);
-          await write.linkChild(parent, child);
-          now = await to.work.getWork(child);
-          if (now?.parent?.id !== parent.id) throw new Error(`${newName(kind, parent)} does not show as the parent of ${row.to} after it was set`);
-        }
-        if (now.parentInLog) {
+        if (now.parent && now.parent.id !== parent.id) {
+          // A person put it under another parent since: that choice wins, on every host.
+          (row.skipped ??= []).push(`parent ${plan.parent} (${row.to} is under ${newName(kind, now.parent)} now, which was left as it is)`);
+        } else {
+          if (now.parent?.id !== parent.id) {
+            if (!write.linkChild) throw new Error(`the new host cannot put ${row.to} under ${newName(kind, parent)}`);
+            await write.linkChild(parent, child);
+            now = await reader.getWork(child);
+            if (now?.parent?.id !== parent.id) throw new Error(`${newName(kind, parent)} does not show as the parent of ${row.to} after it was set`);
+          }
+          if (now.parentInLog) {
           // The parent in the record is what the parent waits on; "relates to" is what a person sees on the issue.
-          if (!write.linkRelated) throw new Error(`the new host keeps the parent of ${row.to} only in Scope Soup's record and has no "relates to" link to show it`);
-          await write.linkRelated(child, parent);
-          row.parent = { to: newName(kind, parent), kept: "record", why: parentWhy.get(item.ref.id) ?? "the host could not keep it as a parent" };
-        } else row.parent = { to: newName(kind, parent), kept: "host" };
-        row.did.push("parent");
+            if (!write.linkRelated) throw new Error(`the new host keeps the parent of ${row.to} only in Scope Soup's record and has no "relates to" link to show it`);
+            await write.linkRelated(child, parent);
+            row.parent = { to: newName(kind, parent), kept: "record", why: parentWhy.get(item.ref.id) ?? "the host could not keep it as a parent" };
+          } else row.parent = { to: newName(kind, parent), kept: "host" };
+          row.did.push("parent");
+        }
       }
       const delta: LinkDelta = {};
       const words: string[] = [];
@@ -304,6 +329,7 @@ export function moveLines(report: MoveReport): string[] {
   const more = (row: MoveRow): string => [
     ...(row.parent ? [row.parent.kept === "host" ? `under ${row.parent.to}` : `parent ${row.parent.to} kept in Scope Soup's record, and linked as related on the issue: ${row.parent.why}`] : []),
     ...(row.links ?? []),
+    ...(row.problem ? [row.problem] : []),
     ...(row.skipped && row.skipped.length > 0 ? [`left out: ${row.skipped.join(", ")}`] : []),
   ].join("; ");
   const lines = report.rows.map((row) => `${row.id} "${row.title}": ${row.to ? `${row.to} (${row.did.join(", ") || "nothing to do"})${more(row) ? `; ${more(row)}` : ""}` : "not moved"}`);
