@@ -501,7 +501,6 @@ export interface ItemPage {
     issueType?: string;
     holder?: { actor: Actor; until?: string; since?: string; from?: string; quiet?: boolean };
     parent?: ItemLink | { ref: Ref; label: string };
-    openChildren: number;
     updatedAt: string;
     /** What a pick sends back as `seen`, to be refused if the Item changed since (`itemStamp`). */
     stamp: string;
@@ -556,7 +555,7 @@ export interface ItemPage {
    */
   proposedRewrite?: { askedBy: string; original: string; text: string; at: string };
   /**
-   * The Item's links to other Items, from both sides (#368): how each reads from here, the other Item where it stands, where the link is
+   * The Item's links to other Items, from both sides (#368), its parent and children among them (decision 175): how each reads from here, the other Item where it stands, where the link is
    * kept (on the host, or only in Scope Soup's record on this machine), and who made it, with triage's reason when it was a proposal a
    * person accepted. Text from an agent: data.
    */
@@ -566,8 +565,6 @@ export interface ItemPage {
    * Reject (`close`: the answer that also closes this Item as a duplicate). Only on the Item triage ran on. Text from an agent: data.
    */
   proposals: { index: number; type: LinkType; item: OtherItem; reason?: string; close?: string }[];
-  /** The Items under this one (#365), each where it stands. */
-  children: OtherItem[];
   /** Set by the server: links can be added, changed and removed here, and the parent set; `keeps` the link types the host keeps. */
   canLink?: { keeps: LinkType[] };
   /** What a person has answered on this item, oldest first. */

@@ -4,7 +4,7 @@
 import { loadOutbox, withOutbox } from "../orchestrator/outbox.ts";
 import { buildBoard } from "../core/board.ts";
 import type { CardView } from "../core/views.ts";
-import type { LogRecord, RecordedAnswer, ScopeSoupEvent, Session, UsageSample, UsageWindowKind, WorkItem } from "../model/types.ts";
+import type { LogRecord, RecordedAnswer, Ref, ScopeSoupEvent, Session, UsageSample, UsageWindowKind, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
 import type { SessionRequest } from "../orchestrator/ports.ts";
@@ -117,6 +117,8 @@ export interface Observation {
   requests: Ledger["requests"];
   /** The multiplayer profile: the answers people gave on the other machines' boards, which this machine reads from the logs (B1). */
   answersElsewhere?: Ledger["answers"];
+  /** Several machines: the sessions each other machine ended, one list per machine. */
+  endedElsewhere?: Ledger["ended"][];
   /** The multiplayer profile: the requests people made on the other machines' boards (a pick there is carried out here, J1). */
   requestsElsewhere?: Ledger["requests"];
   /** `retries`: swaps refused because another push got in first, since the start (5 in a row and a write gives up: "the remote kept moving"). */
@@ -203,12 +205,14 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
       ...(begun ? {} : { triagedAt: log[t]!.at }),
     }];
   });
-  // Whether the Item `from` waits on `target` through the open Items' blockers.
+  // Whether the Item `from` waits on `target` through the open Items' blockers and open children (decision 175).
+  const openChildrenKeys = (key: string): Ref[] => [...open.values()].filter((each) => each.parent && refKey(each.parent) === key).map((each) => each.ref);
   const waitsOnKey = (from: string, target: string): boolean => {
     const seen = new Set<string>([from]);
     const queue = [from];
     while (queue.length > 0) {
-      for (const ref of items.find((each) => refKey(each.ref) === queue.shift())?.blockedBy ?? []) {
+      const at = queue.shift()!;
+      for (const ref of [...(items.find((each) => refKey(each.ref) === at)?.blockedBy ?? []), ...openChildrenKeys(at)]) {
         const key = refKey(ref);
         if (key === target) return true;
         if (seen.has(key) || !open.has(key)) continue;
@@ -258,7 +262,8 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
       workCapped: waiting >= caps.work, paceHolds: live.length === 0 && kickBlocked, liveCount: live.length, slots: world.configNow.settings.maxParallelSessions.value, busy: busyFor(item), claimant,
       workElsewhere: workElsewhere(job, item),
     });
-    const blockers = [...new Set(item.blockedBy.map(refKey))].filter((each) => open.has(each));
+    // Its open blockers and open children (decision 175), as the product reads what holds it.
+    const blockers = [...new Set([...item.blockedBy.map(refKey), ...openChildrenKeys(key).map(refKey)])].filter((each) => open.has(each));
     const others = busyFor(item);
     const paths = job ? usedOf(job) : [];
     const conflicts = conflictsOf(key);

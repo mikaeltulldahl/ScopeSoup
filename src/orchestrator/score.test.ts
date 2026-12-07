@@ -52,6 +52,9 @@ test("score: size, bugs, and the Items an Item unblocks all weigh", () => {
   assert.deepEqual(order(items, jobs), ["4", "2", "3", "1"]);
   const blocking = [work(1, TRIAGED), work(2, TRIAGED), work(3, { blockedBy: [work(2).ref] })];
   assert.deepEqual(order(blocking, { ...job(1), ...job(2) }).slice(0, 2), ["2", "1"]);
+  // A child unblocks its parent (decision 175).
+  const child = [work(1, TRIAGED), work(2, { ...TRIAGED, parent: work(3).ref }), work(3)];
+  assert.deepEqual(order(child, { ...job(1), ...job(2) }).slice(0, 2), ["2", "1"]);
 });
 
 test("score: started means code written; an answer or a past session is not a start", () => {

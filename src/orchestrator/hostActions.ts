@@ -230,6 +230,21 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       return "closed";
     },
 
+    async closeDone(item, reason) {
+      if (!mine(item)) return "by-hand";
+      // The meta branch has no issue to close: Scope Soup marks the Item done itself, with an `edited` line that says why.
+      if (!write?.closeWork && write?.appendLog && write.editWork) {
+        await write.editWork(item, { state: "done" });
+        await write.appendLog(item, { kind: "edited", by: SCOPESOUP, fields: { changed: ["state"], state: "done", via: "an approving review with nothing to change" } });
+        await readAfterWrite(item);
+        return "closed";
+      }
+      if (!write?.closeWork) return "by-hand";
+      await write.closeWork(item, inertText(reason) + SIGNATURE);
+      await readAfterWrite(item);
+      return "closed";
+    },
+
     // Where Scope Soup keeps the item's log (meta branch) its blockers are a line there (`keepsLog`). On GitHub (decision 49) the blockers are the issue's
     // dependencies, only added (a triage never removes one); the re-read goes into the store at once, so the tick that wrote
     // it sees the Item blocked.
@@ -307,11 +322,16 @@ export function createHostActions(deps: HostActionsDeps): Actions {
           }
           if (Object.values(inert).some((value) => value !== undefined)) {
             const was = wasSha(item);
+            const hadParent = deps.store.get<WorkItem>(item)?.parent;
             try {
-              await write.editWork!(item, inert);
+              // A parent the host cannot keep goes in its log, from inside the write (Jira, decision 175).
+              const done = await write.editWork!(item, inert);
+              if (patch.parent !== undefined && done?.problem) deps.store.appendEvent({ kind: "orchestrator.host_write_failed", subject: refKey(item), actor: "orchestrator", data: { reason: done.problem } }, new Date().toISOString());
             } finally {
-              // Read back whatever the write did, so the store and the next request see the host as it is.
+              // Read back whatever the write did, so the store and the next request see the host as it is; the parents too, which count
+              // their children on the host.
               await readAfterWrite(item);
+              for (const parent of patch.parent !== undefined ? [hadParent, patch.parent] : []) if (parent && mine(parent) && deps.store.get(parent)) await readAfterWrite(parent);
             }
             const changed = Object.keys(inert).filter((field) => inert[field as keyof WorkPatch] !== undefined).flatMap((field) => (field === "links" ? Object.keys(delta).map((type) => FIELD_WORDS[type] ?? type) : [FIELD_WORDS[field] ?? field]));
             await logOnHost(item, "edited", { changed, via: "board", ...(patch.body !== undefined ? { wasSha: was } : {}) });
@@ -330,7 +350,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
                 return [type, [...kept, ...added.filter((id) => !kept.includes(id))]];
               }));
               const had = (type: string): string => JSON.stringify(Array.isArray(newest[type]) ? newest[type] : []);
-              return loggedLinkTypes(write).every((type) => JSON.stringify(lists[type]) === had(type)) ? null : lists;
+              return loggedLinkTypes(write).every((type) => JSON.stringify(lists[type]) === had(type)) ? null : { ...(newest.parent !== undefined ? { parent: newest.parent } : {}), ...lists };
             };
             try {
               const done = await write.logLine!(item, { kind: "links", fields: {}, fieldsFrom });

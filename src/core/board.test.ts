@@ -248,12 +248,14 @@ test("the queue's pause, flakes and problems reach the queue view and the status
   assert.equal(buildBoard(snapshot({}), now).queue.health, undefined);
 });
 
-test("an umbrella item with open children takes no number in the plan", () => {
-  const snap = snapshot({ works: [work(1, { title: "Umbrella", openChildren: 2 }), work(2, { title: "First" }), work(3, { title: "Second" })] });
+test("a parent with open children waits in Blocked; once they are done it is numbered in To do like any card (decision 175)", () => {
+  const snap = snapshot({ works: [work(1, { title: "Parent", openChildren: 2 }), work(2, { title: "First" }), work(3, { title: "Second" })] });
   const order = snap.works.map((item) => `${item.ref.host}:${item.ref.kind}:${item.ref.id}`);
-  const cards = buildBoard(snap, now, order).lanes.find((lane) => lane.lane === "todo")?.cards ?? [];
-  assert.equal(cards.find((card) => card.title === "Umbrella")?.position, undefined);
-  assert.deepEqual(cards.filter((card) => card.title !== "Umbrella").map((card) => card.position), [1, 2]);
+  const board = buildBoard(snap, now, order);
+  assert.deepEqual(board.lanes.find((lane) => lane.lane === "blocked")?.cards.map((card) => card.title), ["Parent"]);
+  assert.deepEqual(board.lanes.find((lane) => lane.lane === "todo")?.cards.map((card) => card.position), [1, 2]);
+  const done = buildBoard({ ...snap, works: [work(1, { title: "Parent", openChildren: 0, children: 2 }), work(2, { title: "First" }), work(3, { title: "Second" })] }, now, order);
+  assert.deepEqual(done.lanes.find((lane) => lane.lane === "todo")?.cards.map((card) => [card.title, card.position]), [["Parent", 1], ["First", 2], ["Second", 3]]);
 });
 
 test("every todo card takes a number in the plan, whatever its labels: there is no invite label", () => {

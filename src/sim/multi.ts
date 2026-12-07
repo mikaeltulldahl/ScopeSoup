@@ -470,6 +470,7 @@ export async function playMulti(seed: number, options: MultiOptions, multiRules:
     // straight to To do.
     const elsewhere = world.machines.filter((each) => each !== m).flatMap((each) => each.world.ledger.requests.filter((r) => r.step > since && r.step <= world.step))
       .map((r) => (r.path === "/api/item/edit" && r.body.state === "todo" ? { ...r, body: { ...r.body, lane: "todo" } } : r));
+    o.endedElsewhere = world.machines.filter((each) => each !== m).map((each) => each.world.ledger.ended);
     const anyBoard: Observation = elsewhere.length > 0 ? { ...o, requests: [...o.requests, ...elsewhere] } : o;
     o.answersElsewhere = world.machines.filter((each) => each !== m).flatMap((each) => each.world.ledger.answers);
     o.requestsElsewhere = world.machines.filter((each) => each !== m).flatMap((each) => each.world.ledger.requests);

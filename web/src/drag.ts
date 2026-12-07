@@ -86,7 +86,7 @@ export function withShown(lanes: readonly LaneView[], shown: readonly Shown[]): 
 /**
  * Moves sent that the board still shows where they were dropped (#372): from the moment one is due (`start`) until the first board
  * loaded after its send finished (`finish`, then `board` with each board drawn). Without it the card went back to its old place
- * while the requests ran and the refreshes came in (the children of an umbrella moving along), then to its new one.
+ * while the requests ran and the refreshes came in (the children of a parent moving along), then to its new one.
  * The board's loads keep only the newest answer, so a board seen after `finish` was asked for after the send.
  */
 export function inFlight<T>() {

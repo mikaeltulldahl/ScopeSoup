@@ -4,7 +4,7 @@
 import { branchAsked } from "../../model/branchQuestion.ts";
 import { asLabelChange, changeText, isEmptyChange } from "../../model/labels.ts";
 import type { Actor, Assumption, AssumptionSettled, DecisionOption, HostRewrite, LabelChange, HostRecord, LogRecord, OpenQuestion, OriginalFate, PartGoes, RecordedAnswer, ProposedPart, Ref, WorkItem } from "../../model/types.ts";
-import { asOptions, asRestructuringRecord, KEPT_LINK_TYPES, linksInLog, optionText } from "../../model/types.ts";
+import { asOptions, asRestructuringRecord, KEPT_LINK_TYPES, linksInLog, optionText, parentInLog } from "../../model/types.ts";
 import type { WorkPort } from "../../ports/host.ts";
 import { COMMENT_LIMIT, WorkGone } from "../../ports/host.ts";
 import type { Client } from "./client.ts";
@@ -492,17 +492,19 @@ function lineInWords(line: LogLine): string {
     const paths = Array.isArray(f.paths) ? f.paths.map(words).filter(Boolean) : [];
     said = `${words(f.person) || "a person"} set the size to ${words(f.size) || "?"} and the paths to ${paths.length > 0 ? paths.join(", ") : "none"}.`;
   } else if (line.kind === "links") {
-    const named = KEPT_LINK_TYPES.flatMap((type) => (Array.isArray(f[type]) ? [`${LINKS_LINE_WORDS[type]} ${(f[type] as unknown[]).map((id) => `#${words(id)}`).join(", ") || "none"}`] : []));
+    const named = LINKS_LINE_LISTS.flatMap((type) => (Array.isArray(f[type]) ? [`${LINKS_LINE_WORDS[type]} ${(f[type] as unknown[]).map((id) => `#${words(id)}`).join(", ") || "none"}`] : []));
     said = `links: ${named.join("; ") || "none"}.`;
   } else said = `${words(line.kind)}.`;
   return `- ${line.at.slice(0, 16).replace("T", " ")} UTC: ${said}`;
 }
 
-const LINKS_LINE_WORDS: Record<string, string> = { related: "related to", conflictsWith: "conflicts with", duplicateOf: "duplicate of" };
+/** The lists a `links` line may have: the link types the host has no link for, and the parent it cannot keep (decision 175). */
+const LINKS_LINE_LISTS = [...KEPT_LINK_TYPES, "parent"];
+const LINKS_LINE_WORDS: Record<string, string> = { parent: "child of", related: "related to", conflictsWith: "conflicts with", duplicateOf: "duplicate of" };
 
 /** A `links` line's links in words, for a comment on a host whose log is not shown (Jira's property): "Conflicts with DEMO-3." */
 export function linksComment(fields: Record<string, unknown>): string {
-  const named = KEPT_LINK_TYPES.flatMap((type) => (Array.isArray(fields[type]) && fields[type].length > 0 ? [`${LINKS_LINE_WORDS[type]} ${(fields[type] as unknown[]).map(words).join(", ")}`] : []));
+  const named = LINKS_LINE_LISTS.flatMap((type) => (Array.isArray(fields[type]) && fields[type].length > 0 ? [`${LINKS_LINE_WORDS[type]} ${(fields[type] as unknown[]).map(words).join(", ")}`] : []));
   return `Scope Soup's links of this issue that Jira has no link for: ${named.join("; ") || "none any more"}.`;
 }
 
@@ -614,7 +616,7 @@ export function questionBody(n: number, ask: { question: string; options: Decisi
 /** Where a part goes, as a question comment says it. */
 const GOES_WORDS: Record<PartGoes, string> = { original: "stays in this Item", child: "new sub-issue", related: "new related issue", unlinked: "new issue", into: "added to" };
 /** What becomes of the Item, as a question comment says it. */
-const FATE_WORDS: Record<OriginalFate, string> = { keeps: "keeps the part that stays in it", umbrella: "becomes an umbrella over its sub-issues", replaced: "is closed as replaced by the parts" };
+const FATE_WORDS: Record<OriginalFate, string> = { keeps: "keeps the part that stays in it", umbrella: "becomes the parent of its sub-issues", replaced: "is closed as replaced by the parts" };
 
 /** A question comment withdrawn by Scope Soup: one line saying so, then its marker with `withdrawn`, which keeps its number used. */
 export function withdrawnBody(data: Record<string, unknown>): string {
@@ -711,6 +713,9 @@ export function applyThread(item: WorkItem, thread: Thread, bodyKnown: (sha: str
   // The links the host has no link for, in Scope Soup's log (#368), next to those it keeps.
   const logged = linksInLog(item.ref, thread.log?.lines ?? []);
   if (logged.length > 0) item.links = [...(item.links ?? []).filter((link) => !logged.some((each) => each.type === link.type)), ...logged];
+  // The parent the host cannot keep (decision 175). The host's own wins.
+  const parent = item.parent ? undefined : parentInLog(item.ref, thread.log?.lines ?? []);
+  if (parent) Object.assign(item, { parent, parentInLog: true });
   return item;
 }
 

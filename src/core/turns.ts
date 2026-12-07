@@ -7,7 +7,8 @@ import { batchProgress } from "./estimates.ts";
 import type { Self } from "./holdings.ts";
 import { actorParts, holdDetails, isSelfPerson } from "./holdings.ts";
 import type { Situation } from "./lanes.ts";
-import { currentVerdicts, isApproved, isLive, openBlockers, parkedForPerson, pickedTriage, situate } from "./lanes.ts";
+import { currentVerdicts, isApproved, isLive, openBlockers, openChildren, parkedForPerson, pickedTriage, situate } from "./lanes.ts";
+import { childMap, openChildrenWords } from "./links.ts";
 import type { Index } from "./snapshot.ts";
 import { durationWords, ms, refLabel } from "./snapshot.ts";
 import { sameFilesWords } from "./sameFiles.ts";
@@ -66,8 +67,10 @@ export function computeUnblocks(works: readonly WorkItem[]): Map<string, number>
   const open = works.filter(isOpen);
   const keys = new Set(open.map((item) => refKey(item.ref)));
   const dependents = new Map<string, string[]>();
+  const children = childMap(open);
   for (const item of open) {
-    for (const blocker of item.blockedBy) {
+    // A child holds its parent back as a blocker does (decision 175).
+    for (const blocker of [...item.blockedBy, ...(children.get(refKey(item.ref)) ?? []).map((child) => child.ref)]) {
       const key = refKey(blocker);
       if (!keys.has(key)) continue;
       const list = dependents.get(key);
@@ -189,22 +192,11 @@ function sessionTurn(session: Session, ctx: TurnContext): Draft {
   return { actor: "agent", tone: "moving", since: session.startedAt, reason: `${session.role} session running for ${since(session.startedAt, ctx.now)}${who}${doing}` };
 }
 
-function umbrellaTurn(item: WorkItem): Draft {
-  return { actor: "nobody", tone: "waiting", reason: `${item.openChildren} open ${item.openChildren === 1 ? "child" : "children"}` };
-}
-
-function allPartsDoneTurn(item: WorkItem): Draft {
-  const total = item.children ?? 0;
-  return { actor: "anyone", tone: "yours", waits: "ready to close", reason: `Close it if nothing is left: all ${total} sub-item${total === 1 ? " is" : "s are"} done` };
-}
-
 /** In Backlog (decision 121): nothing starts it; a session there is a triage a person asked for. */
 function waitsInBacklogTurn(situation: Situation, ctx: TurnContext): Draft {
   const { item, session } = situation;
   if (session && isLive(session)) return sessionTurn(session, ctx);
   if (session) return nextStepTurn(situation, ctx, sessionTurn(session, ctx));
-  if (item.openChildren > 0) return umbrellaTurn(item);
-  if ((item.children ?? 0) > 0) return allPartsDoneTurn(item);
   if (item.holder && holdStands(item.holder, ctx.now.getTime()) && !item.holder.actor.bot) return heldTurn(item, ctx);
   const backlog: Draft = { actor: "nobody", tone: "waiting", reason: "in Backlog: waits for a person to move it to To do" };
   // A person's one-off triage (or the triage again after their answer) runs there: its wait for written text, or its timer, is said.
@@ -214,8 +206,6 @@ function waitsInBacklogTurn(situation: Situation, ctx: TurnContext): Draft {
 function todoTurn(situation: Situation, ctx: TurnContext): Draft {
   const { item, session } = situation;
   if (session && isLive(session)) return sessionTurn(session, ctx);
-  if (item.openChildren > 0) return umbrellaTurn(item);
-  if ((item.children ?? 0) > 0 && item.state === "todo") return allPartsDoneTurn(item);
   if (item.state === "waiting") return { actor: "nobody", tone: "blocked", reason: `waiting on the host (status "${item.hostState}")` };
   const job = ctx.index.jobByWork.get(refKey(item.ref));
   // A step a person picked runs whatever the switches, below the level that shows its switch (decision 104): no switch words then.
@@ -440,11 +430,6 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
     const also = open > 0 ? ` It also waits for ${open} question${open === 1 ? "" : "s"}.` : "";
     return { actor: "anyone", tone: "yours", since: push.since, waits: "a push that fails", reason: `Its work could not be ${commit ? "committed" : "pushed"} since ${push.since}: ${push.error} ${advice}, and goes on once it is through.${also}` };
   }
-  // An item split into sub-items is an umbrella: a "too large, split it" verdict is spent.
-  if (parked?.as === "not-ready" && (lane === "todo" || lane === "backlog") && item.state === "todo") {
-    if (item.openChildren > 0) return umbrellaTurn(item);
-    if ((item.children ?? 0) > 0) return allPartsDoneTurn(item);
-  }
   if (parked && parked.as !== "queued") return parkedTurn(parked, situation, ctx.now);
   // An open question in the item's own record does not take the turn from a session that works on the Item, nor from a step that waits
   // for the description a person's answer wrote: the store reads the Item as it was before that answer, its question too (#268).
@@ -456,10 +441,14 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
   const draftAsk = draftQuestion(item);
   if (draftAsk && !(session && isLive(session))) return { actor: "anyone", tone: "yours", since: draftAsk.at, waits: "1 question", reason: `Pick an option: ${draftAsk.question}` };
   if (lane === "backlog") return waitsInBacklogTurn(situation, ctx);
-  const blockers = pickedTriage(ctx.index.jobByWork.get(key)) ? [] : openBlockers(item, ctx.index);
-  if (blockers.length > 0 && (lane === "blocked" || lane === "todo" || (lane === "in-progress" && !change && !session))) {
+  // Its open blockers and its open children hold it alike (decision 175); a person's Triage pick runs anyway (decision 104).
+  const picked = pickedTriage(ctx.index.jobByWork.get(key));
+  const blockers = picked ? [] : openBlockers(item, ctx.index);
+  const children = picked ? { known: [], count: 0 } : openChildren(item, ctx.index);
+  if ((blockers.length > 0 || children.count > 0) && (lane === "blocked" || lane === "todo" || (lane === "in-progress" && !change && !session))) {
     const words = blockers.map((blocker) => `${refLabel(blocker.ref)}${blocker.needsDecision ? " (needs your decision)" : ""}`);
-    return { actor: "nobody", tone: "blocked", reason: `blocked by ${list(words)}` };
+    const waits = [...(words.length > 0 ? [`blocked by ${list(words)}`] : []), ...(children.count > 0 ? [`waits for its ${openChildrenWords(children, refLabel)}`] : [])];
+    return { actor: "nobody", tone: "blocked", reason: waits.join("; ") };
   }
   const textWait = textWaitTurn(situation, ctx);
   if (textWait) return textWait;

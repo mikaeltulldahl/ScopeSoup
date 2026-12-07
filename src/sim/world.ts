@@ -9,6 +9,7 @@ import type { ProjectConfig } from "../config/types.ts";
 import { validateConfig } from "../config/validate.ts";
 import type { DecisionOption, Ref, SessionStatus, WorkItem } from "../model/types.ts";
 import { optionText, refKey } from "../model/types.ts";
+import { SET_LARGE } from "../orchestrator/cycle.ts";
 import { createHostActions } from "../orchestrator/hostActions.ts";
 import { closeAnswer } from "../core/answerReuse.ts";
 import { draftAction, draftQuestion } from "../core/draftQuestion.ts";
@@ -91,6 +92,9 @@ export interface Request {
   shownParkedAt?: string;
 }
 
+/** What an implementor says when it commits nothing and finds nothing left (decision 175). */
+export const NOTHING_TO_CHANGE = "Nothing to change.";
+
 export interface Ledger {
   requests: Request[];
   /** Items a person asked to close (done or abandoned), by key, with the step. */
@@ -100,7 +104,12 @@ export interface Ledger {
   /** The last text a person wrote or accepted, by key. */
   texts: Map<string, { title: string; body: string }>;
   /** Each session the simulator ended: what it returned. */
-  ended: { step: number; item: string; role: string; session: string; status: SessionStatus; merged?: "told" | "untold"; /** A well-formed result that settles the step (not a failure, a refusal or "not done"). */ settled: boolean }[];
+  ended: {
+    step: number; item: string; role: string; session: string; status: SessionStatus; merged?: "told" | "untold";
+    /** A well-formed result that settles the step (not a failure, a refusal or "not done"). */ settled: boolean;
+    /** An implementor's "done" that committed nothing in its session (decision 175). */ nothing?: true;
+    /** A review's verdict, with no `must` finding when it approves. */ approved?: boolean;
+  }[];
   /** Answers the server accepted: item key and the text. */
   answers: { step: number; item: string; text: string }[];
   /** How many times each item was asked something (an answer step found something offered), in the fair tail. */
@@ -237,6 +246,8 @@ export class SimWorld {
   fair = false;
   /** Items whose implementor asked once under Fair, and whose wrap-up failed once under Fair. */
   private fairAsked = new Set<string>();
+  /** The Items whose implementor found nothing to change under Fair. */
+  private fairNothing = new Set<string>();
   private fairWrapFailed = new Set<string>();
   /** What the last tick reported, when the step was a tick. */
   lastTick: TickReport | null = null;
@@ -491,9 +502,15 @@ export class SimWorld {
           this.count(got.status === 200 ? "assign" : "assign-refused");
           return;
         }
+        // The parent is a link (decision 175): set as this Item's parent or child, taken away, or changed (a remove and an add).
         if (action.v % 16 === 11) {
-          const parent = r.chance(0.2) ? "" : (r.pick([...others, action.item]) ?? "");
-          const got = await this.request("POST", "/api/item/edit", { ref: this.key(action.item), parent }, action.item);
+          const had = item.parent?.id;
+          const type = r.chance(0.3) ? "child" : "parent";
+          const other = r.pick([...others, action.item]) ?? action.item;
+          const body = had && r.chance(0.3) ? { ref: this.key(action.item), remove: { type: "parent", item: had } }
+            : had && r.chance(0.5) ? { ref: this.key(action.item), remove: { type: "parent", item: had }, add: { type: "parent", item: other } }
+            : { ref: this.key(action.item), add: { type, item: other } };
+          const got = await this.request("POST", "/api/item/link", body, action.item);
           this.count(got.status === 200 ? "parent-changed" : "parent-refused");
           return;
         }
@@ -809,9 +826,11 @@ export class SimWorld {
       }
     }
     this.runner.end(sessionId, status, output, extra);
-    const out = output as { done?: boolean; nonsense?: boolean } | undefined;
+    const out = output as { done?: boolean; nonsense?: boolean; summary?: string; verdict?: string; findings?: { severity?: string }[] } | undefined;
     const settled = status === "succeeded" && !!out && !out.nonsense && (role !== "implement" || out.done === true);
-    this.ledger.ended.push({ step: this.step, item: this.key(id), role, session: sessionId, status, ...(merged ? { merged } : {}), settled });
+    const nothing = settled && role === "implement" && out?.summary === NOTHING_TO_CHANGE;
+    const approved = settled && role === "review" ? out?.verdict === "approve" && !(out.findings ?? []).some((f) => f.severity === "must") : undefined;
+    this.ledger.ended.push({ step: this.step, item: this.key(id), role, session: sessionId, status, ...(merged ? { merged } : {}), settled, ...(nothing ? { nothing: true as const } : {}), ...(approved !== undefined ? { approved } : {}) });
     this.count(`ended-${role}`);
   }
 
@@ -883,7 +902,10 @@ export class SimWorld {
     // Under Fair each Item's first implementor asks once (#5): the fair round answers it, within its hold or after its wrap-up.
     const askFair = this.fair && !this.fairAsked.has(id);
     if (askFair) this.fairAsked.add(id);
-    const roll = askFair ? 11 : this.fair ? 0 : r.int(20);
+    // And for every third Item one that has no work yet finds nothing to change, once (decision 175).
+    const nothingFair = this.fair && !askFair && Number(id.split("-").pop()) % 3 === 1 && !this.fairNothing.has(id) && (() => { const head = this.git.branches.get(branch); return !head || this.git.contains(head, this.git.main) === true; })();
+    if (nothingFair) this.fairNothing.add(id);
+    const roll = askFair ? 11 : nothingFair ? 10 : this.fair ? 0 : r.int(20);
     const commit = (): string => {
       const head = this.git.branches.get(branch) ?? this.git.main;
       // Mostly on the paths the triage named; now and then elsewhere.
@@ -926,11 +948,19 @@ export class SimWorld {
       }
       return { output: { done: true, summary: "Did it." }, ...(merged ? { merged } : {}) };
     }
-    if (roll < 11) return { output: { done: true, summary: "Nothing to change." } };
+    if (roll < 11) {
+      // Now and then it says so with its work not committed: that must never close the Item as done (C1).
+      const tree = this.git.worktrees.get(workspace);
+      if (tree && r.chance(0.4)) {
+        tree.dirty.push(r.pick(PATHS)!);
+        this.count("nothing-with-edits");
+      } else this.count("nothing-to-change");
+      return { output: { done: true, summary: NOTHING_TO_CHANGE } };
+    }
     if (roll < 17) {
       this.count("implement-question");
       // Mostly it has worked before it asks: commits on the branch, and now and then edits not committed yet (#271: work a wait keeps).
-      if (this.fair || r.chance(0.7)) commit();
+      if ((this.fair && Number(id.split("-").pop()) % 3 !== 1) || (!this.fair && r.chance(0.7))) commit();
       const tree = this.git.worktrees.get(workspace);
       if (tree && !this.fair && r.chance(0.3)) tree.dirty.push(r.pick(PATHS)!);
       return { output: { done: false, summary: "Need to ask.", question: this.question(r, 70) } };
@@ -1057,6 +1087,13 @@ export class SimWorld {
       }
       return;
     }
+    // Large because a person set it so, and triage proposes no split: an answer only asks triage again. Under Fair the person takes the
+    // other way out the park names, a smaller size.
+    if (this.fair && parked?.reason.startsWith(SET_LARGE)) {
+      const got = await this.request("POST", "/api/item/scope", { ref: key, size: "medium" }, id);
+      this.count(got.status === 200 ? "scope-set" : "scope-refused");
+      return;
+    }
     if (parked?.canAnswer) {
       const choice = parked.decision ? choose(parked.decision) : { text: "Go on with it." };
       const text = choice.text;
@@ -1114,7 +1151,7 @@ export interface PageJson {
   item: { ref: Ref; title: string; state: string; body?: string };
   lane: string | null;
   parked?: {
-    as: string; at: string; canAnswer: boolean; canStartOver?: boolean;
+    as: string; reason: string; at: string; canAnswer: boolean; canStartOver?: boolean;
     decision?: { options: DecisionOption[]; recommendation: string };
     questions?: { options: DecisionOption[]; recommendation: string; answer?: string }[];
     rewrite?: { text: string; questions: { options: DecisionOption[]; recommendation: string }[] };

@@ -511,7 +511,8 @@ export async function listItems(backend: Backend, filter: ListFilter = {}): Prom
   if (relatedTo) {
     const subject = [...page.items, ...drafts].find((each) => refKey(each.ref) === refKey(relatedTo));
     if (!subject) throw new Refused(`There is no item ${relatedTo.id}.`);
-    for (const link of linksOf(subject, [...page.items, ...drafts], backend.storedLinks?.() ?? [])) related.add(refKey(link.other));
+    // The parent and the children have their own filter (`--children-of`).
+    for (const link of linksOf(subject, [...page.items, ...drafts], backend.storedLinks?.() ?? [])) if (link.side !== "parent" && link.side !== "child") related.add(refKey(link.other));
   }
   for (const item of [...page.items, ...drafts]) {
     if (filter.open ? !open(item) : !filter.all && !childrenOf && !relatedTo && !open(item)) continue;
@@ -599,6 +600,8 @@ function relationsOf(backend: Backend, item: WorkItem, works: readonly WorkItem[
   for (const blocker of item.blockedBy) relations.blockedBy.push(relation(blocker));
   for (const link of linksOf(item, works, backend.storedLinks?.() ?? [])) {
     if (link.side === "blockedBy" && relations.blockedBy.some((each) => each.ref === refKey(link.other))) continue;
+    // The parent and the children are listed above.
+    if (link.side === "parent" || link.side === "child") continue;
     relations[link.side].push(relation(link.other));
   }
   return relations;

@@ -13,7 +13,7 @@ import type { Index } from "./snapshot.ts";
 import { buildIndex, refLabel } from "./snapshot.ts";
 import { assess, turnContext } from "./turns.ts";
 import type { ItemChangeView, ItemPage, OtherItem, RunView } from "./views.ts";
-import { childrenOf, linksOf } from "./links.ts";
+import { linksOf } from "./links.ts";
 import { draftQuestion } from "./draftQuestion.ts";
 
 /**
@@ -95,7 +95,6 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
       issueType: item.issueType,
       holder: item.holder ? { ...item.holder, ...holdDetails(item, now) } : undefined,
       parent,
-      openChildren: item.openChildren,
       updatedAt: item.updatedAt,
       stamp: itemStamp(item),
       url: item.ref.url,
@@ -160,7 +159,6 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
     rounds: [],
     links: [],
     proposals: [],
-    children: [],
     history: item.history ?? [],
     assumptions: assumptionViews(item, index),
   };
@@ -208,11 +206,10 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
   for (const other of blocking ?? []) if (!found.some((link) => link.side === "blocks" && refKey(link.other) === refKey(other))) found.push({ side: "blocks", other, kept: "host" });
   page.links = found.map(({ side, other, kept, by, reason, at }) => ({ side, item: otherItem(other, index), kept, ...(by ? { by } : {}), ...(reason ? { reason } : {}), ...(at ? { at } : {}) }));
   page.proposals = (parked?.rewrite?.questions ?? []).flatMap((question, at) => (question.link ? [{ index: at, type: question.link.type, item: otherItem(question.link.item, index), ...(question.link.reason ? { reason: question.link.reason } : {}), ...(question.stopsOn ? { close: question.stopsOn } : {}) }] : []));
-  page.children = childrenOf(item.ref, snapshot.works).map((child) => otherItem(child.ref, index));
   return page;
 }
 
-/** Another Item as a link row or a child shows it: its link, state and lane (null when it is not known here, or abandoned). */
+/** Another Item as a link row shows it: its link, state and lane (null when it is not known here, or abandoned). */
 function otherItem(ref: Ref, index: Index): OtherItem {
   const work = index.work.get(refKey(ref));
   return { ...itemLink(ref, index), state: work?.state ?? "todo", lane: work ? situate(work, index).lane : null };

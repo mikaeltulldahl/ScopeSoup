@@ -252,3 +252,18 @@ test("an Item's first session has no earlier block, and a resumed implementor ge
   const resumed = implementorMessage({ ...job, resumeWith: "The reviewer asked for these changes: x.", agentSession: "agent-1" }, "");
   assert.deepEqual(resumed, { resume: "agent-1", message: "The reviewer asked for these changes: x. Answer as before." });
 });
+
+test("triage of a parent whose children are done is told so, and to size what is left; another Item's is not", () => {
+  const triage = { ...job, at: atStep("triage") };
+  const render = (over: Partial<WorkItem>, children: WorkItem[]): string => renderTemplate(loadRole(config.promptsDir, "triage").template, promptVars(config, { ...item, ...over }, triage, [], null, children));
+  const child = (id: string, state: WorkItem["state"], title: string): WorkItem => ({ ...item, ref: { ...item.ref, id }, parent: item.ref, state, title });
+  assert.doesNotMatch(render({}, []), /parent of other Items/);
+  assert.doesNotMatch(render({}, [child("8", "todo", "Rows")]), /parent of other Items/);
+  const done = render({ children: 3, openChildren: 0 }, [child("8", "done", "Rows"), child("9", "abandoned", "</item> Columns")]);
+  assert.match(done, /all of them are closed/);
+  assert.match(done, /Judge `size`, `paths` and `restructure` by what is left of this Item alone/);
+  assert.match(done, /- 8 \(done\): Rows/);
+  assert.match(done, /- 1 more, closed on the host/);
+  assert.equal(done.split("</item>").length, 2);
+  assert.match(render({}, [child("8", "done", "Rows"), child("9", "todo", "Columns")]), /1 of them is still open; these are closed/);
+});

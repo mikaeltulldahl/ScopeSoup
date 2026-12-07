@@ -28,14 +28,13 @@ test("compareItems: Items with a triage first (bugs ahead), then the rest by pri
   assert.deepEqual([...items].sort(compareItems(["bug"], {}, items)).map((item) => item.ref.id), ["5", "4", "3", "1", "2", "6"]);
 });
 
-test("readyItems holds an umbrella and an all-parts-done item; labels do not matter", () => {
+test("readyItems holds a parent while children are open, and starts one whose children are all done (decision 175); labels do not matter", () => {
   const items = [work(1, { openChildren: 2, children: 2 }), work(2, { openChildren: 0, children: 2 }), work(3, { labels: ["go"] }), work(4, { labels: ["go"], openChildren: 1, children: 1 })];
   const { ready, held } = readyItems(items, [], {}, T0);
-  assert.deepEqual(ready.map((item) => item.ref.id), ["3"]);
+  assert.deepEqual(ready.map((item) => item.ref.id), ["2", "3"]);
   assert.deepEqual(held.map((entry) => [entry.item.ref.id, entry.reason]), [
-    ["1", "has 2 open child items"],
-    ["2", "all its child items are done; waiting for a person to close it"],
-    ["4", "has 1 open child item"],
+    ["1", "waits for its 2 open children"],
+    ["4", "waits for its 1 open child"],
   ]);
 });
 

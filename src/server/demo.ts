@@ -350,7 +350,7 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
     });
     item(44, "Export a harbour's table as PDF", { blockedBy: [ref("work", 52)] });
     item(47, "Offline copy of the last viewed harbour", { blockedBy: [ref("work", 44)] });
-    // Item 55 is an umbrella with real sub-items in three lanes, one of them with sub-items of its own.
+    // Item 55 is a parent with children in three lanes, one of them with children of its own: it waits on the open ones (decision 175).
     const subItems: { id: number; title: string; parent: number; over: Partial<WorkItem> }[] = [
       { id: 90, title: "Welcome tour of the three main screens", parent: 55, over: { backlog: true } },
       { id: 91, title: "Ask for the home harbour on first launch", parent: 55, over: {} },
@@ -809,12 +809,20 @@ export function demoItemsHost(store: Store, now: () => Date = () => new Date()):
       let links = item.links ?? [];
       for (const type of ["related", "conflictsWith"] as const) if (patch[type]) links = [...links.filter((link) => link.type !== type), ...patch[type]!.map((other) => ({ type, item: other }))];
       if (patch.duplicateOf !== undefined) links = [...links.filter((link) => link.type !== "duplicateOf"), ...(patch.duplicateOf ? [{ type: "duplicateOf" as const, item: patch.duplicateOf }] : [])];
+      // The board's link form sends what changed, per type.
+      const same = (a: Ref, b: Ref): boolean => refKey(a) === refKey(b);
+      for (const type of ["related", "conflictsWith", "duplicateOf"] as const) {
+        const change = patch.links?.[type];
+        if (change) links = [...links.filter((link) => link.type !== type || (type !== "duplicateOf" && ![...change.remove, ...change.add].some((ref) => same(ref, link.item)))), ...change.add.map((other) => ({ type, item: other }))];
+      }
+      const change = patch.links?.blockedBy;
+      const blockedBy = change ? [...item.blockedBy.filter((ref) => ![...change.remove, ...change.add].some((each) => same(each, ref))), ...change.add] : patch.blockedBy;
       const closed = patch.state === "abandoned" ? { state: "abandoned" as const, hostState: "closed" } : patch.state ? { state: patch.state } : {};
       // A closed draft is no draft (decision 173).
       if (patch.state === "abandoned") delete rest.draft;
       store.put({
         ...rest, ...closed, ...((patch.vote ?? item.vote) ? { vote: patch.vote ?? item.vote } : {}), ...(backlog ? { backlog } : {}), ...(parent ? { parent } : {}),
-        ...(links.length > 0 ? { links } : {}), ...(patch.blockedBy ? { blockedBy: patch.blockedBy } : {}), ...(patch.state === "abandoned" && patch.duplicateOf ? { duplicateOf: patch.duplicateOf } : item.duplicateOf && patch.duplicateOf !== null ? { duplicateOf: item.duplicateOf } : {}),
+        ...(links.length > 0 ? { links } : {}), ...(blockedBy ? { blockedBy } : {}), ...(patch.state === "abandoned" && patch.duplicateOf ? { duplicateOf: patch.duplicateOf } : item.duplicateOf && patch.duplicateOf !== null ? { duplicateOf: item.duplicateOf } : {}),
         updatedAt: at,
       }, "demo", at);
       return outcome(item.ref);

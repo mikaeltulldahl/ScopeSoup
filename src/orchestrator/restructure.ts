@@ -1,5 +1,5 @@
 // A proposed restructuring (decision 94): triage names parts, where each goes (the Item itself, a new child, related or unlinked
-// Item, or into an existing Item) and what becomes of the Item (it keeps a part, becomes an umbrella, or is replaced). A person
+// Item, or into an existing Item) and what becomes of the Item (it keeps a part, becomes the parent of the parts, or is replaced). A person
 // accepts, edits or rejects it on the item page (`POST /api/proposal`); nothing is made before. What was made is kept in the job,
 // and each part's text ends with a marker line naming its part and the Item, so a retry (even on a store rebuilt from nothing)
 // makes only the rest.
@@ -152,9 +152,9 @@ export function recordPart(store: Store, item: Ref, made: CreatedPart, actor: st
 }
 
 /**
- * The restructuring is settled: the proposal is spent and the item parked as "not-ready" with `reason` (with open children an
- * umbrella shows as one; on a read-only host it is a person's to act on). With `release` (the Item kept a part and its text was
- * narrowed) it is released instead, so triage looks at the narrowed text again.
+ * The restructuring is settled: the proposal is spent and the item parked as "not-ready" with `reason` (on a read-only host it is a
+ * person's to act on). With `release` (the Item kept a part and its text was narrowed, or it is the parent of the parts, decision 175)
+ * it is released instead, so it starts afresh: a parent waits on its children, then triage looks at it again.
  */
 export function finishRestructuring(store: Store, item: Ref, actor: string, at: string, reason: string, release = false): boolean {
   return store.tx(() => {
@@ -259,7 +259,7 @@ export function goesWords(part: ProposedPart, parent: Ref): string {
 
 /** What becomes of the Item, in words. */
 export function fateWords(original: OriginalFate, parent: Ref): string {
-  return original === "keeps" ? `${parent.id} keeps the part that stays in it` : original === "umbrella" ? `${parent.id} becomes an umbrella over its sub-items` : `${parent.id} is closed as replaced by the parts`;
+  return original === "keeps" ? `${parent.id} keeps the part that stays in it` : original === "umbrella" ? `${parent.id} becomes the parent of the parts` : `${parent.id} is closed as replaced by the parts`;
 }
 
 /**

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LogRecord, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
-import { busyElsewhere } from "./candidates.ts";
+import { busyElsewhere, readyItems } from "./candidates.ts";
 import type { Job, Jobs } from "./jobs.ts";
 
 const NOW = "2026-11-29T12:00:00.000Z";
@@ -33,4 +33,16 @@ test("busyElsewhere reads Scope Soup's log on an issue host, where the Item has 
   const scope: LogRecord = { at: "2026-11-29T10:30:00.000Z", by: { who: "scopesoup", agent: true }, kind: "scope", fields: { size: "small", paths: ["web/b.ts"], person: "ines" } };
   const issue = item("7", { ref: { host: "github", kind: "work", id: "7" }, log: undefined, hostRecord: { log: [triage, scope] } as WorkItem["hostRecord"] });
   assert.deepEqual(busyElsewhere([issue], {}, NOW, "scopesoup@laptop-a"), [{ item: issue.ref, paths: ["web/b.ts"], triagedAt: triage.at }]);
+});
+
+test("a parent waits on its open children as on blockers, then is ready like any Item; nothing waits for a person to close it (decision 175)", () => {
+  const free = { holder: undefined };
+  const parent = item("A-1", free);
+  const child = item("A-2", { ...free, parent: parent.ref });
+  const done = item("A-3", { ...free, parent: parent.ref, state: "done" });
+  const waiting = readyItems([parent, child, done], [], {}, NOW);
+  assert.deepEqual(waiting.ready.map((each) => each.ref.id), ["A-2"]);
+  assert.deepEqual(waiting.held.map((each) => [each.item.ref.id, each.reason]), [["A-1", "waits for its 1 open child (A-2)"]]);
+  const after = readyItems([parent, { ...child, state: "done" }, done], [], {}, NOW);
+  assert.deepEqual(after.ready.map((each) => each.ref.id), ["A-1"]);
 });

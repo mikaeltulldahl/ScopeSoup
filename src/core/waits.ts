@@ -30,7 +30,7 @@ export interface WaitFacts {
   /** A person (not an agent) holds it. */
   heldByPerson: boolean;
   backlog: boolean;
-  /** The keys of its open blockers, the host's and Scope Soup's own. */
+  /** The keys of what holds it as a blocker does: its open blockers, the host's and Scope Soup's own, and its open children (decision 175). */
   blockers: readonly string[];
   /** `itemTextHash` of the Item as read now. */
   textHash: string;

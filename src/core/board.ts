@@ -183,13 +183,12 @@ function cardOrder(a: CardView, b: CardView): number {
  * The order comes from the orchestrator (planOrder), so there is one definition of it.
  * With `notTriaged`, the Items not triaged yet go below the ones that were, in their own planned order.
  */
-function planTodo(cards: CardView[], planned: string[], unplanned: Set<string>, notTriaged?: Set<string>): CardView[] {
+function planTodo(cards: CardView[], planned: string[], notTriaged?: Set<string>): CardView[] {
   const rank = new Map(planned.map((key, position) => [key, position]));
   const at = (card: CardView): number => rank.get(card.key) ?? Number.MAX_SAFE_INTEGER;
   const below = (card: CardView): number => (notTriaged?.has(card.key) ? 1 : 0);
-  let next = 0;
-  // An umbrella is not in the plan: it gets no number and does not use one.
-  return cards.sort((a, b) => below(a) - below(b) || at(a) - at(b) || cardOrder(a, b)).map((card) => (unplanned.has(card.key) ? card : { ...card, position: ++next }));
+  // Every card is numbered, a parent too (decision 175): its place counts when its children are done.
+  return cards.sort((a, b) => below(a) - below(b) || at(a) - at(b) || cardOrder(a, b)).map((card, index) => ({ ...card, position: index + 1 }));
 }
 
 /** Backlog in the same planned order (decision 121), for a person choosing what to pull in; unnumbered, as nothing starts there. */
@@ -205,9 +204,6 @@ function planBacklog(cards: CardView[], planned: string[]): CardView[] {
  */
 export function buildBoard(snapshot: Snapshot, now: Date, planned?: string[], self?: Self, notTriaged?: Set<string>): BoardView {
   const index = buildIndex(snapshot);
-  // Not in the plan: an umbrella, whose work happens in its open children. An Item a person holds is numbered and votes like any
-  // card (#372): Scope Soup does not start it, but its place is right when the person lets go.
-  const unplanned = new Set(snapshot.works.filter((item) => item.openChildren > 0).map((item) => refKey(item.ref)));
   const cards = assessAll(index, now, notTriaged).map((assessment) => ({ ...personCard(cardView(assessment, index.parkedByWork), assessment, self), turn: assessment.turn }));
   const queue = buildQueue(index, now);
   const unshared = unsharedNotice(snapshot.share, now);
@@ -217,7 +213,7 @@ export function buildBoard(snapshot: Snapshot, now: Date, planned?: string[], se
     lanes: LANES.map((lane): LaneView => {
       const found = cards.filter((card) => card.lane === lane).map(strip);
       const inLane = planned === undefined ? found.sort(cardOrder)
-        : lane === "todo" ? planTodo(found, planned, unplanned, notTriaged)
+        : lane === "todo" ? planTodo(found, planned, notTriaged)
         : lane === "backlog" ? planBacklog(found, planned)
         : found.sort(cardOrder);
       const view: LaneView = { lane, title: LANE_TITLES[lane], total: inLane.length, cards: lane === "done" ? inLane.slice(0, DONE_SHOWN) : inLane };

@@ -97,7 +97,9 @@ test("a parent moved to To do takes its open children, the whole subtree, and no
   const moved = await pick(parent.key, [{ kind: "lane", lane: "todo" }]);
   assert.equal(moved.status, 200, JSON.stringify(moved.body));
   assert.deepEqual(ids((moved.body.children as { moved: string[] }).moved), ids([one.ref.id, two.ref.id, grand.ref.id]));
-  for (const each of [parent, one, two, grand]) assert.equal((await pageOf(each.key)).lane, "todo", each.key);
+  // In To do; one with an open child of its own waits on it there, in Blocked (decision 175).
+  for (const each of [parent, one, two, grand]) assert.ok(["todo", "blocked"].includes((await pageOf(each.key)).lane ?? ""), each.key);
+  assert.equal((await pageOf(parent.key)).lane, "blocked");
   assert.notEqual((await pageOf(done.key)).lane, "todo");
   const history = store.eventsOfKinds(["person.moved"], 20).map((event) => String((event.data as { reason?: string }).reason));
   assert.ok(history.some((text) => /moved .* to To do; its open children: .*came along/.test(text) && text.includes(grand.ref.id)), history.join(" | "));
@@ -200,7 +202,8 @@ test("the State menu's lane edit to To do takes the idle child and leaves a runn
   const moved = await edit(parent.key, "todo");
   assert.equal(moved.status, 200, JSON.stringify(moved.body));
   assert.deepEqual((moved.body.children as { moved: string[] }).moved, [idle.ref.id]);
-  assert.equal((await pageOf(parent.key)).lane, "todo");
+  // In To do, where it waits on its open children (decision 175).
+  assert.equal((await pageOf(parent.key)).lane, "blocked");
   assert.equal((await pageOf(idle.key)).lane, "todo");
   assert.equal((await pageOf(running.key)).lane, runningLane);
   assert.ok(loadJobs(store)[running.key], "its job runs on");

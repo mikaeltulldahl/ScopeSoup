@@ -9,6 +9,7 @@ import { appendVerified, inLogTurn, lineFrom } from "../logTurn.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { changeText } from "../../model/labels.ts";
 import type { Priority, Ref } from "../../model/types.ts";
+import { parentNamed } from "../../model/types.ts";
 import type { AnswerWrite, LinkDelta, WriteOutcome, WritePort } from "../../ports/host.ts";
 import { AlreadyAnswered, BodyChanged, TooLarge, WriteLater } from "../../ports/host.ts";
 import type { AssumptionEntry, LogKeep, LogLine } from "../github/conventions.ts";
@@ -91,6 +92,7 @@ const sha256 = (text: string): string => createHash("sha256").update(text).diges
 export const descriptionSha = (description: unknown): string => sha256(typeof description === "string" ? description : JSON.stringify(description ?? null));
 
 /** A failure that can change by itself becomes `WriteLater`, so the orchestrator tries the step again. */
+const errorWords = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 const later = (error: unknown): unknown => (transient(error) ? new WriteLater(error instanceof Error ? error.message : String(error)) : error);
 
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
@@ -231,6 +233,30 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
     } catch (error) {
       return { warning: `The links of ${ref.id} are in its log, but the comment that tells the other machines could not be posted: ${error instanceof Error ? error.message : String(error)} They read it at their next full pass.` };
     }
+  }
+
+  /**
+   * The parent in the issue's log (decision 175), where Jira cannot keep it: the newest `links` line names it, with the other links it
+   * names as they are. Null: none. Returns the id the log named before. Nothing is written when the log says so already.
+   */
+  async function logParent(ref: Ref, parent: string | null): Promise<{ had: string | null; warning?: string }> {
+    let had: string | null = null;
+    const done = await addLogLine(ref, {
+      kind: "links", fields: {},
+      fieldsFrom: (log) => {
+        const newest = [...log].reverse().find((line) => line.kind === "links")?.fields ?? {};
+        had = parentNamed(newest);
+        return had === parent ? null : { ...newest, parent: parent ? [parent] : [] };
+      },
+    });
+    return { had, ...(done?.warning ? { warning: done.warning } : {}) };
+  }
+
+  /** Whether Jira refused a write because it cannot keep this parent (the issue types do not allow it, or no parent field), not for another reason. */
+  async function cannotKeepParent(error: unknown, parent: Ref): Promise<boolean> {
+    if (!(error instanceof JiraError) || error.status !== 400 || !/parent|hierarch/i.test(error.message)) return false;
+    // A parent that is not there is refused with the same status.
+    return issueOf(parent).then(() => true, () => false);
   }
 
   // --- transitions ---
@@ -460,14 +486,25 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
           created = await client.post<{ id: string; key: string }>(`${api}/issue`, { fields: fields(undefined) });
         } else created = await client.post<{ id: string; key: string }>(`${api}/issue`, { fields: fields(input.parent) });
       } catch (error) {
-        // A hierarchy the project does not allow (a child type it lacks, a Story under a Story): the issue is made on its own, and
-        // the caller is told it is not under its parent (`linked: false`), as on GitHub.
+        // A hierarchy the project does not allow (a child type it lacks, a Story under a Story): the issue is made on its own, and its
+        // parent kept in its log; when that fails too, the caller is told it is not under its parent (`linked: false`), as on GitHub.
         if (!input.parent || !(error instanceof JiraError && error.status === 400)) throw error;
         problem = error.message;
         created = await client.post<{ id: string; key: string }>(`${api}/issue`, { fields: fields(undefined) });
       }
       if (!created?.key) throw new Error("Jira created the issue but did not describe it.");
       const work = workRef(scope, created.key);
+      // Jira cannot keep the parent: it goes in the log (decision 175).
+      let logged = false;
+      let logWarning: string | undefined;
+      if (problem && input.parent) {
+        try {
+          logWarning = (await logParent(work, input.parent.id)).warning;
+          logged = true;
+        } catch (error) {
+          problem = `${problem}; and it could not be kept in its log: ${errorWords(error)}`;
+        }
+      }
       const assignee = input.assignees?.[0];
       if (assignee) await client.put(`${path(work)}/assignee`, deployment === "cloud" ? { accountId: assignee } : { name: assignee });
       if (input.blockedBy && input.blockedBy.length > 0) await setBlockers(work, input.blockedBy.filter((each) => each.host === scope.host), true);
@@ -489,8 +526,8 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
       }
       await checkInFilter(work.id);
       const outcome: WriteOutcome = { work, shared: "shared", conflict: false };
-      if (problem) Object.assign(outcome, { linked: false, problem: `Created ${work.id} but could not put it under ${input.parent?.id}: ${problem}` });
-      else if (laneProblem) outcome.problem = laneProblem;
+      if (problem && !logged) Object.assign(outcome, { linked: false, problem: `Created ${work.id} but could not put it under ${input.parent?.id}: ${problem}` });
+      else if (laneProblem ?? logWarning) outcome.problem = [laneProblem, logWarning].filter(Boolean).join(" ");
       return outcome;
     },
 
@@ -526,7 +563,31 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
         checkLabels(labelAdd);
         if (labelAdd.length > 0 || labelRemove.length > 0) update.labels = [...labelAdd.map((name) => ({ add: name })), ...labelRemove.map((name) => ({ remove: name }))];
       }
-      if (Object.keys(fields).length > 0 || Object.keys(update).length > 0) await client.put(path(subject), { ...(Object.keys(fields).length > 0 ? { fields } : {}), ...(Object.keys(update).length > 0 ? { update } : {}) });
+      const put = async (): Promise<void> => {
+        if (Object.keys(fields).length > 0 || Object.keys(update).length > 0) await client.put(path(subject), { ...(Object.keys(fields).length > 0 ? { fields } : {}), ...(Object.keys(update).length > 0 ? { update } : {}) });
+      };
+      let parentOnJira = patch.parent?.id ?? null;
+      let warning: string | undefined;
+      try {
+        await put();
+      } catch (error) {
+        if (!patch.parent || !fields.parent || !(await cannotKeepParent(error, patch.parent))) throw error;
+        // Jira cannot keep this parent (decision 175): it goes in the log, and the one Jira has is taken away. The log first: while Jira
+        // has a parent the log's is not shown, so a failure between the two leaves the old one.
+        const logged = await logParent(subject, patch.parent.id);
+        warning = logged.warning;
+        parentOnJira = null;
+        if (issue.fields.parent) fields.parent = null;
+        else delete fields.parent;
+        try {
+          await put();
+        } catch (failed) {
+          await logParent(subject, logged.had).catch((undo: unknown) => {
+            throw new Error(`${errorWords(failed)} The log of ${subject.id} names ${patch.parent!.id} as its parent and could not be set back: ${errorWords(undo)}`);
+          });
+          throw failed;
+        }
+      }
       if (patch.blockedBy !== undefined) await setBlockers(subject, patch.blockedBy.filter((each) => each.host === scope.host), false);
       else if (patch.links?.blockedBy) await changeBlockers(subject, patch.links.blockedBy);
       const state = stateOf(scope, issue.fields.status, issue.fields.resolution?.name);
@@ -554,14 +615,22 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
       if (fields.summary !== undefined && after.fields.summary !== fields.summary) missed.push("summary not changed");
       if (fields.description !== undefined && JSON.stringify(after.fields.description ?? null) !== JSON.stringify(fields.description)) missed.push("description not changed");
       if (fields.priority !== undefined && priorityOf(scope, after.fields.priority?.name) !== (patch.priority ?? undefined)) missed.push(`priority not ${patch.priority ?? "cleared"}`);
-      if (fields.parent !== undefined && (after.fields.parent?.key ?? null) !== (patch.parent?.id ?? null)) missed.push("parent not changed");
+      if (fields.parent !== undefined && (after.fields.parent?.key ?? null) !== parentOnJira) missed.push("parent not changed");
       for (const name of labelAdd) if (!(after.fields.labels ?? []).some((each) => same(each, name))) missed.push(`label ${name} not added`);
       for (const name of labelRemove) if ((after.fields.labels ?? []).some((each) => same(each, name))) missed.push(`label ${name} not removed`);
       const stateAfter = stateOf(scope, after.fields.status, after.fields.resolution?.name);
       if (patch.state !== undefined && stateAfter !== patch.state) missed.push(`state ${stateAfter}, not ${patch.state} (check host.transitions and host.resolutions)`);
       if (patch.lane !== undefined && stateAfter === "todo" && (patch.lane === "backlog") !== same(after.fields.status?.name ?? "", settings.transitions.backlog)) missed.push(`not in ${patch.lane === "backlog" ? "Backlog" : "To do"} (check host.transitions.${patch.lane})`);
       failIf(subject, missed);
-      return { work: subject, shared: "shared", conflict: false };
+      // The parent is on Jira, or there is none: the log names none either, so an Item never has two.
+      if (patch.parent !== undefined && parentOnJira === (patch.parent?.id ?? null)) {
+        try {
+          warning = (await logParent(subject, null)).warning;
+        } catch (error) {
+          throw new Error(`The parent of ${subject.id} on Jira is ${parentOnJira ?? "none"} now, but Scope Soup's log on it may still name another: ${errorWords(error)}`);
+        }
+      }
+      return { work: subject, shared: "shared", conflict: false, ...(warning ? { problem: warning } : {}) };
     },
 
     async addBlockers(subject, blockers) {
@@ -576,12 +645,9 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
       failIf(item, linkedTo(await issueOf(item), settings.relatesLink, related.id) ? [] : [`relates to ${related.id} not added`]);
     },
 
-    /** A restructuring's child put under its parent: the parent field (hierarchy rules of the project apply). */
+    /** A restructuring's child put under its parent: the parent field, or the log where the project's hierarchy does not allow it. */
     async linkChild(parent, child) {
-      const issue = await issueOf(child);
-      if (issue.fields.parent?.key === parent.id) return;
-      await client.put(path(child), { fields: { parent: { key: parent.id } } });
-      failIf(child, (await issueOf(child)).fields.parent?.key === parent.id ? [] : [`parent not ${parent.id}`]);
+      await write.editWork!(child, { parent });
     },
 
     async setLabels(subject, add, remove) {

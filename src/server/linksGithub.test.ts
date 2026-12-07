@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { validateConfig } from "../config/validate.ts";
-import { conflictsOf } from "../core/links.ts";
+import { conflictsOf, openChildrenOf } from "../core/links.ts";
 import type { ItemPage } from "../core/views.ts";
 import { createGitHubHost } from "../hosts/github/adapter.ts";
 import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
@@ -270,5 +270,42 @@ test("an Edit is checked whole before it writes: blockers with labels change not
     assert.deepEqual([...(fake.blockedBy.get("1") ?? [])], [9003]);
   } finally {
     await a.stop();
+  }
+});
+
+test("closing the last sub-issue on GitHub frees its parent at the next poll, though GitHub does not touch the parent and the store lacks a sub-issue closed before", async () => {
+  const fake = fakeIssues("harbour/tides", [1, 2, 3, 4]);
+  for (const child of ["2", "3"]) fake.issues.get(child)!.parent_issue_url = `${ISSUES_API}/repos/harbour/tides/issues/1`;
+  const close = (id: string, at: string): void => void Object.assign(fake.issues.get(id)!, { state: "closed", state_reason: "completed", closed_at: at, updated_at: at });
+  // Closed before this machine first read the project: an open listing does not have it.
+  close("2", "2026-11-20T09:00:00Z");
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot" });
+  const store = openStore(":memory:");
+  const sync = createSync({ store, hosts: [host], intervalMs: 60_000, setTimer: () => () => {} });
+  const waits = (): number => {
+    const works = store.list<WorkItem>("work");
+    return openChildrenOf(works.find((work) => work.ref.id === "1")!, works).count;
+  };
+  try {
+    await sync.refreshNow();
+    assert.equal(store.get({ host: "github", kind: "work", id: "2" }), null);
+    assert.equal(waits(), 1);
+    // A change of an Item with no parent, or a child of which the store has all the others, costs no read of a parent.
+    fake.issues.get("4")!.updated_at = "2026-11-22T09:30:00Z";
+    fake.clear();
+    await sync.refreshNow();
+    assert.ok(!fake.calls.includes("GET /repos/harbour/tides/issues/1"));
+    close("3", "2026-11-22T10:00:00Z");
+    await sync.refreshNow();
+    assert.equal(waits(), 0);
+    // Opened again: it waits again. Taken out from under it on GitHub: it does not.
+    Object.assign(fake.issues.get("3")!, { state: "open", state_reason: "reopened", closed_at: null, updated_at: "2026-11-22T11:00:00Z" });
+    await sync.refreshNow();
+    assert.equal(waits(), 1);
+    Object.assign(fake.issues.get("3")!, { parent_issue_url: null, updated_at: "2026-11-22T12:00:00Z" });
+    await sync.refreshNow();
+    assert.equal(waits(), 0);
+  } finally {
+    store.close();
   }
 });

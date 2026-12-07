@@ -4,6 +4,7 @@ import type { Batch, BatchMember, Change, Ref, Session, Verdict, WorkItem } from
 import { refKey } from "../model/types.ts";
 import type { Index, JobStage } from "./snapshot.ts";
 import { parkedForPerson as isParkedForPerson } from "./phase.ts";
+import { openChildrenOf } from "./links.ts";
 
 // Backlog: what a person has not chosen yet, which no agent starts; To do: what agents may start (decision 121).
 export const LANES = ["backlog", "todo", "blocked", "in-progress", "in-review", "queued", "checking", "done"] as const;
@@ -51,6 +52,16 @@ export function openBlockers(item: WorkItem, index: Index): WorkItem[] {
     if (blocker && isOpen(blocker)) blockers.push(blocker);
   }
   return blockers;
+}
+
+/** The open children a parent waits on (decision 175), as `openChildrenOf` counts them. */
+export function openChildren(item: WorkItem, index: Index): { known: WorkItem[]; count: number } {
+  return openChildrenOf(item, index.children);
+}
+
+/** Something holds the Item back the way a blocker does: an open blocker, or an open child (decision 175). */
+export function waitsOnOthers(item: WorkItem, index: Index): boolean {
+  return openBlockers(item, index).length > 0 || openChildren(item, index).count > 0;
 }
 
 export function isLive(session: Session): boolean {
@@ -147,7 +158,7 @@ function jobLane(job: JobStage, situation: Situation, index: Index): Lane | null
   if (parkedForPerson(item.ref, index)) return atStage() ?? "in-review";
   if (job.stage === "start" && item.backlog) return "backlog";
   // A person's Triage pick runs on a blocked Item too (decision 104), also while it waits for its retry: it is not held in Blocked.
-  if (!item.needsDecision && !pickedTriage(job) && openBlockers(item, index).length > 0) return "blocked";
+  if (!item.needsDecision && !pickedTriage(job) && waitsOnOthers(item, index)) return "blocked";
   return atStage();
 }
 
@@ -179,7 +190,7 @@ export function situate(item: WorkItem, index: Index): Situation {
     // Backlog until a person moves it to To do, whatever else holds it back.
     if (item.state === "todo" && item.backlog) return { ...base, lane: "backlog" };
     // An item that itself waits for an answer stays in Your turn, in the To do lane as before.
-    if (item.state === "todo" && !item.needsDecision && openBlockers(item, index).length > 0) return { ...base, lane: "blocked" };
+    if (item.state === "todo" && !item.needsDecision && waitsOnOthers(item, index)) return { ...base, lane: "blocked" };
     return { ...base, lane: "todo" };
   }
   if (change.state === "merged") return { ...base, lane: "done" };
@@ -194,7 +205,7 @@ export function situate(item: WorkItem, index: Index): Situation {
   if (session?.role === "review" && isLive(session)) return { ...situation, lane: "in-review" };
   // A change from before and no job (its work was dropped, or a store lost): an open blocker holds it in Blocked, as it holds an Item
   // with no change (decision 3: a blocker comes before the stage).
-  if (!job && index.snapshot.level !== undefined && item.state === "todo" && !item.needsDecision && !parkedForPerson(item.ref, index) && openBlockers(item, index).length > 0) return { ...situation, lane: "blocked" };
+  if (!job && index.snapshot.level !== undefined && item.state === "todo" && !item.needsDecision && !parkedForPerson(item.ref, index) && waitsOnOthers(item, index)) return { ...situation, lane: "blocked" };
   // Parked for a person (a question from a fix round after review, say): it waits in review for them, not in the queue. Where Scope Soup
   // runs, an Item with no job is not in its merge queue (its work was dropped, or not taken up yet), whatever the change's verdicts.
   const queueHasIt = situation.approved && !parkedForPerson(item.ref, index) && !(index.snapshot.level !== undefined && !job);
