@@ -132,5 +132,6 @@ export async function decideDraft(store: Store, drafts: DraftsPort, given: WorkI
       note = ` Its Related link to ${source.id} could not be written (${error instanceof Error ? error.message : String(error)}): add it on its Item page.`;
     }
   }
-  return { ok: true, message: `Approved the draft ${draft.ref.id}: it is ${row.to} on ${where} now.${note}`, item: made };
+  const left = row.skipped && row.skipped.length > 0 ? ` Left out, since it is not on ${where}: ${row.skipped.join(", ")}.` : "";
+  return { ok: true, message: `Approved the draft ${draft.ref.id}: it is ${row.to} on ${where} now.${note}${left}`, item: made };
 }

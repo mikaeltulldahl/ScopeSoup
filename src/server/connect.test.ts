@@ -21,6 +21,7 @@ import { createServer } from "./server.ts";
 import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
 import { readMarker } from "../hosts/github/conventions.ts";
 import { type FakeMeta, fakeMeta } from "../items/fakeMeta.ts";
+import { memoryRecords } from "../hosts/memoryRecords.ts";
 
 const dirs: string[] = [];
 after(() => {
@@ -61,7 +62,7 @@ function metaWrites(failOn?: string) {
 }
 
 /** A server on a fresh private file and in-memory shared settings, connecting through `deps`. */
-async function setUp(deps: ConnectDeps, given: { own?: Record<string, unknown>; shared?: Record<string, unknown>; write?: WritePort; meta?: FakeMeta } = {}) {
+async function setUp(deps: ConnectDeps, given: { own?: Record<string, unknown>; shared?: Record<string, unknown>; write?: WritePort; meta?: FakeMeta; records?: false } = {}) {
   const own0 = given.own ?? OWN;
   const shared0 = given.shared ?? SHARED;
   const dir = mkdtempSync(join(tmpdir(), "scopesoup-connect-"));
@@ -73,6 +74,7 @@ async function setUp(deps: ConnectDeps, given: { own?: Record<string, unknown>; 
   let changes = 0;
   const server = createServer({
     store, now: () => new Date(T0), port: 0, configFile: file, programFound: () => true, sharedSettings: settings, connect: deps, onConfigChanged: () => changes++, machine: "laptop-a",
+    ...(given.records === false ? {} : { records: memoryRecords(() => new Date(T0).toISOString()).machine("laptop-a") }),
     ...(given.write ? { items: { host: "demo", write: given.write } } : {}),
     ...(given.meta ? { metaBranch: () => given.meta! } : {}),
   });
@@ -260,6 +262,33 @@ describe("POST /api/connect", { concurrency: 4 }, () => {
       assert.deepEqual(s.store.eventsOfKinds(["items.moved"], 10).length, 2);
     } finally {
       await s.stop();
+    }
+  });
+
+  test("from the meta branch: a parent, a blocker and a link move with the Items; without records beside the new host the plan refuses and nothing is made", async () => {
+    const jira = jiraFake();
+    const before = jira.issues.size;
+    const meta = metaWrites();
+    const s = await setUp({ env: { SCOPESOUP_JIRA_TOKEN: TOKEN }, fetchImpl: jira.fetch }, { write: meta.write });
+    const bare = await setUp({ env: { SCOPESOUP_JIRA_TOKEN: TOKEN }, fetchImpl: jira.fetch }, { write: meta.write, records: false });
+    try {
+      for (const each of [s, bare]) {
+        each.store.put(work("A-1", { title: "Whole" }), "sync", T0);
+        each.store.put(work("A-2", { title: "Part", parent: ref("work", "A-1"), blockedBy: [ref("work", "A-3")] }), "sync", T0);
+        each.store.put(work("A-3", { title: "Before it" }), "sync", T0);
+      }
+      const refused = await bare.post({ ...jiraBody, move: ["A-1", "A-2", "A-3"], confirm: true });
+      assert.equal(refused.status, 400);
+      assert.match(refused.body.problems.join(" "), /needs Scope Soup's records/);
+      assert.equal(jira.issues.size, before, "nothing made");
+      const done = await s.post({ ...jiraBody, move: ["A-1", "A-2", "A-3"], confirm: true });
+      assert.equal(done.status, 200, JSON.stringify(done.body));
+      const part = (done.body.moved ?? []).find((line) => line.startsWith("A-2"))!;
+      assert.match(part, /under DEMO-\d+; blocked by DEMO-\d+/);
+      assert.equal(jira.issues.size, before + 3);
+    } finally {
+      await s.stop();
+      await bare.stop();
     }
   });
 

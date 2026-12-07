@@ -7,12 +7,19 @@
 //      the text of every moved Item whose text names one; code and addresses are left alone;
 //   3. each Item's history goes to its new issue as one comment, and the old Item gets a `moved` log line naming it;
 //   4. only then, after `beforeClose` says nothing got in the way, the old Items are closed (abandoned).
+// Relationships (decision 177) go with them: a child is made under its parent's new issue (parents first), and once every issue exists
+// each Item's parent is checked by reading it back, its blockers and other links are written, and Jira's "relates to" is added to a
+// parent it could only keep in Scope Soup's record. What points to an Item that is not moved is left out and named in the report.
 // A history comment can be posted twice if a run stops between it and its `moved` line.
 // (`githubMove.ts` is the other way: GitHub issues imported into the meta branch.)
 
 import type { Ref, WorkItem } from "../model/types.ts";
 import type { Host, WorkPort, WritePort } from "../ports/host.ts";
 import { inertText } from "../orchestrator/hostText.ts";
+import { writeLinks } from "../orchestrator/hostActions.ts";
+import { carriedLinks } from "./moveLinks.ts";
+import type { LinkDelta } from "../ports/host.ts";
+import { LINK_WORDS } from "../core/links.ts";
 
 /** The last line of a moved Item's new issue: which meta branch Item it was. */
 export const movedMarker = (id: string): string => `Moved from Scope Soup's meta branch: Item ${id}.`;
@@ -86,7 +93,13 @@ export interface MoveRow {
   title: string;
   /** The new issue's name (`#12`, `DEMO-7`), once it exists. */
   to?: string;
-  did: ("created" | "found" | "linked" | "history" | "closed")[];
+  did: ("created" | "found" | "linked" | "parent" | "links" | "history" | "closed")[];
+  /** The new parent's name; `kept` says whether the host keeps it, or only Scope Soup's record (Jira) with a "relates to" link beside it, and `why` the host's reason when known. */
+  parent?: { to: string; kept: "host" | "record"; why?: string };
+  /** The links written to the new issue, in words ("blocked by #5"). */
+  links?: string[];
+  /** What was left out and why ("blocked by A-9 (stays on the meta branch)"). */
+  skipped?: string[];
 }
 
 export interface MoveReport {
@@ -103,6 +116,8 @@ export async function moveItems(options: MoveOptions): Promise<MoveReport> {
   const write = to.write;
   if (!to.work || !write?.createWork || !write.editWork || !write.comment) throw new Error("The new host cannot be written to: moving Items needs writes on.");
   if (!from.appendLog || !from.editWork) throw new Error("The meta branch cannot be written to here, so no Item can be moved.");
+  // Links the host has no place for, and a parent Jira cannot keep, go in Scope Soup's records of the issue: without them they would be lost silently.
+  if (!write.logLinks) throw new Error("Scope Soup has nowhere to keep its own records of the new issues (the meta branch is read-only here), so Items cannot be moved: their links would be lost.");
   const items = [...options.items].sort((a, b) => a.ref.id.localeCompare(b.ref.id, undefined, { numeric: true }));
   const report: MoveReport = { rows: items.map((item) => ({ id: item.ref.id, title: item.title, did: [] })) };
   const rowOf = (item: WorkItem): MoveRow => report.rows[items.indexOf(item)]!;
@@ -117,6 +132,16 @@ export async function moveItems(options: MoveOptions): Promise<MoveReport> {
     const name = movedTo(item);
     if (name) names.set(item.ref.id, name);
   }
+
+  const { carried, order } = carriedLinks(items, options.all ?? [], new Set(names.keys()));
+  for (const item of items) {
+    const skipped = carried.get(item.ref.id)!.skipped;
+    if (skipped.length > 0) rowOf(item).skipped = skipped;
+  }
+  const refOfName = (name: string): Ref => ({ host: to.info.id, kind: "work", id: kind === "github" ? name.replace(/^#/, "") : name });
+  /** Where a carried source id went: made or found in this run, else by an earlier run's `moved` line. */
+  const newRef = (id: string): Ref | undefined => made.get(id) ?? (names.has(id) ? refOfName(names.get(id)!) : undefined);
+  const parentWhy = new Map<string, string>();
 
   // 1. Find what an earlier run made: the issue the caller knows of (closed since, perhaps), else by the marker; make the rest.
   const made = new Map<string, Ref>();
@@ -138,7 +163,8 @@ export async function moveItems(options: MoveOptions): Promise<MoveReport> {
   } catch (error) {
     return fail(items[0]?.ref.id ?? "", `the new host's issues could not be read: ${messageOf(error)}`);
   }
-  for (const item of items) {
+  // Parents first, so each child is made under its parent's new issue.
+  for (const item of order) {
     const row = rowOf(item);
     const found = made.get(item.ref.id);
     if (found) {
@@ -146,8 +172,11 @@ export async function moveItems(options: MoveOptions): Promise<MoveReport> {
     } else {
       try {
         const { body, verification } = text(item);
-        const done = await write.createWork({ title: item.title.trim(), body: `${body}\n\n${movedMarker(item.ref.id)}`.trim(), ...(verification ? { verification } : {}), lane: item.backlog ? "backlog" : "todo", ...(options.labels && item.labels.length > 0 ? { labels: item.labels } : {}) });
+        const parentId = carried.get(item.ref.id)!.parent;
+        const parent = parentId ? newRef(parentId) : undefined;
+        const done = await write.createWork({ ...(parent ? { parent } : {}), title: item.title.trim(), body: `${body}\n\n${movedMarker(item.ref.id)}`.trim(), ...(verification ? { verification } : {}), lane: item.backlog ? "backlog" : "todo", ...(options.labels && item.labels.length > 0 ? { labels: item.labels } : {}) });
         made.set(item.ref.id, done.work);
+        if (done.parentInRecord) parentWhy.set(item.ref.id, done.parentInRecord);
         row.did.push("created");
         await options.created?.(item, newName(kind, done.work));
       } catch (error) {
@@ -198,7 +227,52 @@ export async function moveItems(options: MoveOptions): Promise<MoveReport> {
     }
   }
 
-  // 3. The history, and the `moved` line that says it went.
+  // 3. Parents and links, now that every issue exists. Each write adds only what is missing, so a run that stopped here is finished by the next.
+  for (const item of items) {
+    const row = rowOf(item);
+    const plan = carried.get(item.ref.id)!;
+    const child = made.get(item.ref.id)!;
+    try {
+      if (plan.parent) {
+        const parent = newRef(plan.parent)!;
+        // Read back what the host says, which also tells a child made without its parent (a run that stopped, a link that failed) and
+        // a parent Jira could only keep in its record.
+        let now = await to.work.getWork(child);
+        if (!now) throw new Error(`${row.to} could not be read back to see its parent`);
+        if (now.parent?.id !== parent.id) {
+          if (!write.linkChild) throw new Error(`the new host cannot put ${row.to} under ${newName(kind, parent)}`);
+          await write.linkChild(parent, child);
+          now = await to.work.getWork(child);
+          if (now?.parent?.id !== parent.id) throw new Error(`${newName(kind, parent)} does not show as the parent of ${row.to} after it was set`);
+        }
+        if (now.parentInLog) {
+          // The parent in the record is what the parent waits on; "relates to" is what a person sees on the issue.
+          if (!write.linkRelated) throw new Error(`the new host keeps the parent of ${row.to} only in Scope Soup's record and has no "relates to" link to show it`);
+          await write.linkRelated(child, parent);
+          row.parent = { to: newName(kind, parent), kept: "record", why: parentWhy.get(item.ref.id) ?? "the host could not keep it as a parent" };
+        } else row.parent = { to: newName(kind, parent), kept: "host" };
+        row.did.push("parent");
+      }
+      const delta: LinkDelta = {};
+      const words: string[] = [];
+      const add = (type: keyof LinkDelta, id: string, said: string): void => {
+        const ref = newRef(id)!;
+        (delta[type] ??= { add: [], remove: [] }).add.push(ref);
+        words.push(`${said} ${newName(kind, ref)}`);
+      };
+      for (const id of plan.blockedBy) add("blockedBy", id, LINK_WORDS.blockedBy);
+      for (const link of plan.links) add(link.type, link.id, LINK_WORDS[link.type]);
+      if (words.length > 0) {
+        await writeLinks(write, child, delta);
+        row.links = words;
+        row.did.push("links");
+      }
+    } catch (error) {
+      return fail(item.ref.id, messageOf(error));
+    }
+  }
+
+  // 4. The history, and the `moved` line that says it went.
   for (const item of items) {
     if (movedTo(item) === names.get(item.ref.id)) continue;
     try {
@@ -210,7 +284,7 @@ export async function moveItems(options: MoveOptions): Promise<MoveReport> {
     }
   }
 
-  // 4. The old Items closed, last.
+  // 5. The old Items closed, last.
   const blocked = options.beforeClose?.();
   if (blocked) return fail(items[0]?.ref.id ?? "", `${blocked} No old Item was closed; ${retry} finishes it`);
   for (const item of items) {
@@ -227,7 +301,12 @@ export async function moveItems(options: MoveOptions): Promise<MoveReport> {
 
 /** The report in words, one line per Item. */
 export function moveLines(report: MoveReport): string[] {
-  const lines = report.rows.map((row) => `${row.id} "${row.title}": ${row.to ? `${row.to} (${row.did.join(", ") || "nothing to do"})` : "not moved"}`);
+  const more = (row: MoveRow): string => [
+    ...(row.parent ? [row.parent.kept === "host" ? `under ${row.parent.to}` : `parent ${row.parent.to} kept in Scope Soup's record, and linked as related on the issue: ${row.parent.why}`] : []),
+    ...(row.links ?? []),
+    ...(row.skipped && row.skipped.length > 0 ? [`left out: ${row.skipped.join(", ")}`] : []),
+  ].join("; ");
+  const lines = report.rows.map((row) => `${row.id} "${row.title}": ${row.to ? `${row.to} (${row.did.join(", ") || "nothing to do"})${more(row) ? `; ${more(row)}` : ""}` : "not moved"}`);
   if (report.failed) lines.push(`Stopped at ${report.failed.id}: ${report.failed.message}. Connect again with the same Items to finish; nothing is made twice.`);
   return lines;
 }
