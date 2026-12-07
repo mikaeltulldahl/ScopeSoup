@@ -22,7 +22,7 @@ const found = (patch: Partial<Found> = {}): Found => ({
   localBranches: [{ repo: "/work/shop-scopesoup/repo", name: "scopesoup/A-3", sha: "3333333ccc", merged: false, onRemote: false }],
   github: {
     repo: "owner/shop",
-    labels: ["bug", "scopesoup:claimed", "scopesoup:needs-decision", "scopesoup:review", "priority:major", "priority:minor", "moved-to-scopesoup"],
+    labels: ["bug", "scopesoup:assumption", "scopesoup:needs-decision", "scopesoup:review", "priority:major", "priority:minor", "moved-to-scopesoup"],
     pulls: [{ number: 41, title: "Batch 3", head: "scopesoup/batch-3-abcdef0" }],
   },
   projectFiles: [{ path: "CLAUDE.md", change: "claude-md-section" }, { path: "README.md", change: "readme-line" }, { path: ".scopesoup/scopesoup-setup.mjs", change: "setup-script" }],
@@ -57,7 +57,7 @@ describe("offboarding plan", () => {
     const items = plan.groups.find((group) => group.group === "items")?.entries.map((entry) => entry.key);
     assert.deepEqual(items, ["export", "ref refs/scopesoup/merge-queue", "ref refs/scopesoup/meta", "ref refs/scopesoup/resources/emulator/1"]);
     // Scope Soup's labels, and priority:* only when it created them; the person's label is not listed.
-    for (const name of ["scopesoup:claimed", "scopesoup:needs-decision", "scopesoup:review", "priority:major"]) assert.equal(all.get(`label ${name}`)?.default, "remove", name);
+    for (const name of ["scopesoup:assumption", "scopesoup:needs-decision", "scopesoup:review", "priority:major"]) assert.equal(all.get(`label ${name}`)?.default, "remove", name);
     assert.equal(all.has("label bug"), false);
     assert.equal(all.has("label priority:minor"), false);
     assert.equal(all.get("label moved-to-scopesoup")?.default, "keep");
