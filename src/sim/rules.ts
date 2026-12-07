@@ -1818,13 +1818,17 @@ function personIntoTodo(r: { path: string; body: Record<string, unknown> }): boo
 /** A person's Triage on the board: the move, or a pick with that step (asked of another machine: 202). */
 /**
  * The Item's newest settled review approved, after an implementor that said done and committed nothing (decision 175): Scope Soup may
- * then close it as done without a person.
+ * then close it as done without a person. Another machine's review counts too, and any such one: this machine may read its close after
+ * the Item went on there.
  */
 function nothingLeftApproved(o: Observation, key: string): boolean {
-  const ended = o.ledger.ended.filter((e) => e.item === key && e.settled && (e.role === "review" || e.role === "implement"));
-  const review = ended.findLastIndex((e) => e.role === "review");
-  const implement = ended.findLastIndex((e) => e.role === "implement");
-  return review > implement && implement >= 0 && ended[review]!.approved === true && ended[implement]!.nothing === true;
+  const steps = (list: Observation["ledger"]["ended"]) => list.filter((e) => e.item === key && e.settled && (e.role === "review" || e.role === "implement"));
+  const approvedAt = (ended: Observation["ledger"]["ended"], at: number): boolean => ended[at]?.role === "review" && ended[at]!.approved === true && ended.slice(0, at).findLast((e) => e.role === "implement")?.nothing === true;
+  const own = steps(o.ledger.ended);
+  return approvedAt(own, own.length - 1) || (o.endedElsewhere ?? []).some((list) => {
+    const ended = steps(list);
+    return ended.some((_e, at) => approvedAt(ended, at));
+  });
 }
 
 function personTriage(r: { path: string; status: number; body: Record<string, unknown> }): boolean {
