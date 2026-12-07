@@ -793,9 +793,10 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const by = { item: { host: "metaBranch", kind: "work" as const, id: "A-1" }, role: "reviewer" as const, id: "abc" };
     const approvedItem = item("DA-1", NOTHING, { item: workItem("DA-1", { proposedBy: by }) });
     assert.equal(fires("N2", obs({ items: [item("DA-1", NOTHING, { item: workItem("DA-1", { proposedBy: by, draft: true }) })] })), null);
-    assert.equal(fires("N2", obs({ items: [approvedItem], requests: [{ step: 1, path: "/api/item/draft", body: { ref: key("DA-1"), action: "approve" }, status: 200, response: {} }] })), null);
+    assert.equal(fires("N2", obs({ items: [approvedItem], requests: [{ step: 1, path: "/api/answers", body: { ref: key("DA-1"), answers: [{ answer: "Approve: It becomes an Item (on GitHub or Jira: it moves there)." }] }, status: 200, response: {} }] })), null);
     assert.equal(fires("N2", obs({ items: [item("DA-1", NOTHING, { item: workItem("DA-1", { proposedBy: by, state: "abandoned" }) })] })), null);
     assert.match(fires("N2", obs({ items: [approvedItem] })) ?? "", /the draft DA-1 is open and no draft any more, but no person approved it/);
+    assert.match(fires("N2", obs({ items: [approvedItem], requests: [{ step: 1, path: "/api/answer", body: { ref: key("DA-1"), answer: "Deny" }, status: 200, response: {} }] })) ?? "", /no person approved it/);
   });
   it("N3", "the same draft is made twice (decision 173)", () => {
     const by = (id: string) => ({ item: { host: "metaBranch", kind: "work" as const, id: "A-1" }, role: "reviewer" as const, id });

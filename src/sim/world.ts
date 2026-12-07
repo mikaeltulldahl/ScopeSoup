@@ -11,6 +11,7 @@ import type { DecisionOption, Ref, SessionStatus, WorkItem } from "../model/type
 import { optionText, refKey } from "../model/types.ts";
 import { createHostActions } from "../orchestrator/hostActions.ts";
 import { closeAnswer } from "../core/answerReuse.ts";
+import { draftAction, draftQuestion } from "../core/draftQuestion.ts";
 import { keepsOf, loadJobs, owesHandOver, parkedOf, rewriteOf, sessionIdOf, stepAt } from "../orchestrator/jobs.ts";
 import type { QueueDriver, Notice, QueueSink } from "../orchestrator/queueDriver.ts";
 import type { TickReport } from "../orchestrator/tick.ts";
@@ -821,7 +822,11 @@ export class SimWorld {
     const what = decide ?? random(v).pick(["lane", "lane", "move", "claim", "assign", "approve", "deny"] as const)!;
     const counted = (name: string, status: number) => this.count(`draft-${name}${status === 200 ? "" : "-refused"}`);
     if (what === "approve" || what === "deny") {
-      const got = await this.request("POST", "/api/item/draft", { ref: this.key(id), action: what }, id);
+      // Answered as a person answers its question on the Item page: the option's text, naming the question by its `at`.
+      const asked = draftQuestion(item);
+      if (!asked) return this.skip();
+      const answer = optionText(asked.options.find((option) => typeof option !== "string" && draftAction(option.label) === what)!);
+      const got = await this.request("POST", "/api/answers", { ref: this.key(id), answers: [{ answer, to: asked.at }] }, id);
       // Deny is a person's close of the draft, sent on its own page (C1).
       if (got.status === 200 && what === "deny") this.ledger.closesAsked.set(this.key(id), this.step);
       return counted(what, got.status);

@@ -349,7 +349,7 @@ From level 3 a built change goes straight to a review session on the strong mode
 
 ### Item drafts
 
-Triage, the implementor and the reviewer may propose new Items (`drafts` in their answer), and a review's `should` findings may become one. Each is a draft Item on the meta branch, in Backlog, linked to the Item it was found on, and in every person's Your turn; no agent starts it. On a GitHub or Jira project the drafts are on a meta branch beside the host, shared as the shared settings are (singleplayer: on this machine only). Its page has Approve and Deny; edit its text first with the page's Edit. Approve makes it an Item in Backlog (on GitHub or Jira: moves it there as one new issue, linked to its source); Deny closes it as abandoned. Where Scope Soup cannot write to GitHub or Jira, Approve says why. The same draft from the same Item is made once.
+Triage, the implementor and the reviewer may propose new Items (`drafts` in their answer), and a review's `should` findings may become one. Each is a draft Item on the meta branch, in Backlog, linked to the Item it was found on, and in every person's Your turn; no agent starts it. On a GitHub or Jira project the drafts are on a meta branch beside the host, shared as the shared settings are (singleplayer: on this machine only). Approve and Deny are its question in Your turn, answered like any other on its page; edit its text first with the page's Edit. Approve makes it an Item in Backlog (on GitHub or Jira: moves it there as one new issue, linked to its source); Deny closes it as abandoned. Where Scope Soup cannot write to GitHub or Jira, Approve says why. The same draft from the same Item is made once.
 
 ### Merging by the session (levels 2 and 3)
 

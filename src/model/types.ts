@@ -280,6 +280,8 @@ export interface OpenQuestion {
   context?: string;
   /** Several options may be picked. */
   multiSelect?: true;
+  /** Only the options answer it: no answer in a person's own words is offered (a draft's Approve or Deny, decision 173). */
+  fixed?: true;
   /** Set when the question is a proposed restructuring of the item. */
   proposal?: Restructuring;
   /** The park that asked it (a meta-branch log's `set`): an answer names it too, as two parks of one instant may ask the same text. */

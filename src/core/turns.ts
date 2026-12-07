@@ -17,6 +17,7 @@ import { parkedForAnswer, waitingRun } from "./phase.ts";
 import { STEP_LEVEL, WRITING_WAIT_MS } from "./waits.ts";
 import { earlierPark } from "./questions.ts";
 import { openBranchQuestion } from "../model/branchQuestion.ts";
+import { draftQuestion } from "./draftQuestion.ts";
 
 /** How a failure of Scope Soup's own commit of what was left starts (`pushWork`): the board advises on the files or the hook then. */
 export const COMMIT_REFUSED = "The commit was refused:";
@@ -451,8 +452,9 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
   // Another Item's triage proposed a rewrite of the description (decision 110): a person's turn while nothing else runs on the Item.
   const proposed = (lane === "backlog" || lane === "todo" || lane === "blocked") && !situation.session ? ctx.index.snapshot.proposedRewrites?.find((each) => refKey(each.subject) === refKey(item.ref)) : undefined;
   if (proposed) return { actor: "anyone", tone: "yours", since: proposed.at, waits: "a rewrite to accept", reason: `Accept, edit or reject the rewrite of the description by ${proposed.askedBy}` };
-  // A draft an agent proposed (decision 173): anyone approves, edits or denies it on its page; no agent starts it meanwhile.
-  if (item.draft && !(session && isLive(session))) return { actor: "anyone", tone: "yours", waits: "a draft to approve", reason: `Approve, edit or deny this draft${item.proposedBy ? ` the ${item.proposedBy.role} of ${refLabel(item.proposedBy.item)} proposed` : ""}` };
+  // A draft an agent proposed (decision 173): its question, Approve or Deny, is anyone's to answer; no agent starts it meanwhile.
+  const draftAsk = draftQuestion(item);
+  if (draftAsk && !(session && isLive(session))) return { actor: "anyone", tone: "yours", since: draftAsk.at, waits: "1 question", reason: `Pick an option: ${draftAsk.question}` };
   if (lane === "backlog") return waitsInBacklogTurn(situation, ctx);
   const blockers = pickedTriage(ctx.index.jobByWork.get(key)) ? [] : openBlockers(item, ctx.index);
   if (blockers.length > 0 && (lane === "blocked" || lane === "todo" || (lane === "in-progress" && !change && !session))) {

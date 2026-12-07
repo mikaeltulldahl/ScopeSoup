@@ -12,6 +12,7 @@ import { implementBegun, isBusy, newWork, personHolds, stageLane, wText } from "
 import { CHECKED_OUT, MERGE_CONFLICTS } from "../core/turns.ts";
 import { actorParts } from "../core/holdings.ts";
 import { personScope } from "../core/scope.ts";
+import { draftAction } from "../core/draftQuestion.ts";
 import { heldForSplit } from "../orchestrator/cycle.ts";
 import { logOf } from "../orchestrator/scope.ts";
 import { branchAnswer, branchAsked } from "../model/branchQuestion.ts";
@@ -1663,7 +1664,9 @@ export const RULES: Rule[] = [
     check(o, _prev, memo) {
       const approved = (memo.approved ??= {}) as Record<string, true>;
       for (const r of [...o.requests, ...(o.requestsElsewhere ?? [])]) {
-        if (r.path === "/api/item/draft" && r.status === 200 && r.body.action === "approve" && typeof r.body.ref === "string") approved[r.body.ref] = true;
+        // An Approve is the answer to the draft's question (`/api/answer` or `/api/answers`) the server accepted.
+        const said = r.path === "/api/answer" ? [r.body.answer] : r.path === "/api/answers" && Array.isArray(r.body.answers) ? (r.body.answers as { answer?: unknown }[]).map((each) => each?.answer) : [];
+        if (r.status === 200 && typeof r.body.ref === "string" && said.some((answer) => typeof answer === "string" && draftAction(answer) === "approve")) approved[r.body.ref] = true;
       }
       return first(o.items, (i) => (i.item.proposedBy && !i.item.draft && !isClosed(i) && !approved[i.key] ? `the draft ${i.id} is open and no draft any more, but no person approved it` : null));
     },
