@@ -396,7 +396,7 @@ export interface WritePort {
   /**
    * Question comments of Scope Soup's were deleted on the host (a person's "don't ask that"): they are kept with the item
    * (in its record) with their numbers, which are never used again, and every other open question of Scope Soup's on
-   * the item is withdrawn (edited to say so), because the triage runs again. The texts are already inert.
+   * the item is withdrawn (edited to say so), because the triage runs again. The texts are as they were asked.
    */
   withdrawQuestions?(work: Ref, deleted: { question: string; n?: number }[]): Promise<void>;
   /**
@@ -429,8 +429,8 @@ export interface WritePort {
    * does not block and is not `scopesoup:needs-decision`. The texts are inert already. Throws when the host refuses or did not apply it.
    */
   postAssumptions?(work: Ref, decisions: AssumptionWrite[]): Promise<{ id: string }>;
-  /** Throws when `settleAssumptions` could not share a verdict now, so nothing is filed for one that will not stand. */
-  checkVerdicts?(work: Ref): Promise<void>;
+  /** Looked at before an Item is filed for a verdict: throws `AlreadyAnswered` when one of the decisions is settled, after a fetch, and `WriteLater` when a verdict could not be shared now. */
+  checkVerdicts?(work: Ref, ids: readonly string[]): Promise<void>;
   /**
    * A person's verdicts on decisions (`<comment id>-<n>`), sent together in one write to the item's record; the label goes once no
    * decision on the item is open. Throws `AlreadyAnswered` when one is settled already or not there.

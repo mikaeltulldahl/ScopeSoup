@@ -295,11 +295,15 @@ export function recordWrites({ records, now, assignee }: RecordWritesDeps): Requ
   };
 }
 
-/** Throws when a verdict on `item` could not be shared now: looked at before anything else is written for it. */
-export async function checkVerdictsShared(records: Records, item: Ref): Promise<RecordsView> {
+/** Fetches, and throws when verdicts on the decisions `ids` would not stand: they could not be shared (`WriteLater`), or one is settled (`AlreadyAnswered`). */
+export async function checkVerdicts(records: Records, item: Ref, ids: readonly string[]): Promise<void> {
   const view = await records.read("now");
   if (view.problem) throw unshared(`the decisions on ${item.id}`, view.problem);
-  return view;
+  const { verdicts } = recordIn(view, item);
+  for (const id of ids) {
+    const settled = verdicts.get(id);
+    if (settled) throw new AlreadyAnswered(`Decision ${id} on ${item.id} is ${settled.verdict} already.`);
+  }
 }
 
 /**
@@ -308,12 +312,8 @@ export async function checkVerdictsShared(records: Records, item: Ref): Promise<
  * that fails. Lines written by then are taken back (`unsettled`), so they count nowhere when they are pushed later.
  */
 export async function writeVerdicts(records: Records, item: Ref, found: readonly Assumption[], settles: readonly { id: string; settled: AssumptionSettled }[]): Promise<ItemRecord> {
-  const before = recordIn(await checkVerdictsShared(records, item), item);
-  for (const { id } of settles) {
-    if (!found.some((each) => each.id === id)) throw new AlreadyAnswered(`There is no decision ${id} on ${item.id} (its comment may have been deleted).`);
-    const settled = before.verdicts.get(id);
-    if (settled) throw new AlreadyAnswered(`Decision ${id} on ${item.id} is ${settled.verdict} already.`);
-  }
+  for (const { id } of settles) if (!found.some((each) => each.id === id)) throw new AlreadyAnswered(`There is no decision ${id} on ${item.id} (its comment may have been deleted).`);
+  await checkVerdicts(records, item, settles.map(({ id }) => id));
   // Names this send among the others, of this machine too.
   const send = randomUUID();
   const takeBack = (): Promise<unknown> => records.append([{ item, kind: "unsettled", by: SCOPESOUP, fields: { send } }]);

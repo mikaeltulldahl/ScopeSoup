@@ -226,7 +226,8 @@ export function createMetaBranchHost(config: MetaBranchConfig): MetaBranchHost {
     if (!writer || (!atOnce && clock - lastFetch < fetchEvery)) return undefined;
     lastFetch = clock;
     const done = await writer.share();
-    return done.state === "pending" ? (done.problem ?? "the remote kept moving") : undefined;
+    // With `fetchOnly`, commits that wait here are no problem: what was asked for is fetched.
+    return done.state === "pending" ? (done.problem ?? (config.fetchOnly ? undefined : "the remote kept moving")) : undefined;
   }
 
   // The work and change listings of one sync pass read the same commit: read it once.

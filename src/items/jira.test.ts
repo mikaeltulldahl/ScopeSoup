@@ -181,6 +181,10 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       const hers = assignee();
       await assert.rejects(assignItem(offline, "DEMO-5", { id: (jonas.accountId ?? jonas.name)! }), /cannot be taken now/);
       assert.deepEqual(assignee(), hers);
+      // The assignee cannot be put back either: the refusal says who is still assigned, and why.
+      const id = (jonas.accountId ?? jonas.name)!;
+      const stuck: Backend = { ...offline, write: { ...backend.write, setAssignees: async (ref, add, remove) => { if (remove.length > 0) throw new Error("Jira 503"); return backend.write.setAssignees!(ref, add, remove); } } };
+      await assert.rejects(assignItem(stuck, "DEMO-5", { id }), (error) => error instanceof Refused && error.message.includes("cannot be taken now") && error.message.includes(`${id} is still assigned on Jira`) && error.message.includes("Jira 503"));
       // Letting go needs no claim of anyone's.
       assert.match((await releaseItem(offline, "DEMO-5")).message, /released/);
       assert.equal(assignee(), null);

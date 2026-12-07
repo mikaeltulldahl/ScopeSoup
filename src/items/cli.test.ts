@@ -127,8 +127,8 @@ test("on GitHub, list and show fetch the other machines' records and push nothin
   writeFileSync(file, JSON.stringify({ repoPath: dir, machineName: "laptop-a" }));
   const clone = join(dir, "..", "other");
   execFileSyncRetrying("git", ["clone", "--quiet", origin, clone], { windowsHide: true });
-  const machine = (repoDir: string, name: string, shares = () => true): MetaBranchHost => {
-    const host = createMetaBranchHost({ repoDir, allowWrites: true, person: { name: "Ada", email: "ada@example.invalid" }, machine: name, idPrefix: "B", shares });
+  const machine = (repoDir: string, name: string, shares = () => true, fetchOnly = false): MetaBranchHost => {
+    const host = createMetaBranchHost({ repoDir, allowWrites: true, person: { name: "Ada", email: "ada@example.invalid" }, machine: name, idPrefix: "B", shares, fetchOnly });
     cleanups.push(() => host.stop());
     return host;
   };
@@ -144,6 +144,7 @@ test("on GitHub, list and show fetch the other machines' records and push nothin
   online = false;
   await here.records!.append([{ item: one, kind: "session", by, fields: { role: "triage" } }]);
   const there = git(origin, "rev-parse", "refs/scopesoup/meta");
+  assert.equal((await machine(dir, "laptop-a", undefined, true).records!.read("now")).problem, undefined);
 
   const fake = fakeIssues("harbour/tides", [1]);
   const c = cli(dir, { SCOPESOUP_CONFIG: file, SCOPESOUP_GITHUB_REPO: "harbour/tides", SCOPESOUP_WRITE: "1" }, {

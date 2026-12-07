@@ -364,6 +364,28 @@ test("on GitHub an Overturn files no issue while the records cannot be shared, a
   store.close();
 });
 
+test("on GitHub an Overturn of a decision another machine settled since the last fetch is refused, and files no issue", async () => {
+  const fake = fakeIssues("harbour/tides", [1]);
+  const machine = (name: string) => {
+    const records = fake.records.machine(name);
+    const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records, login: "scopesoup-bot" });
+    const store = openStore(":memory:");
+    return { records, store, actions: createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config, store }) };
+  };
+  const [a, b] = [machine("laptop-a"), machine("laptop-b")];
+  const item: Ref = { host: "github", kind: "work", id: "1" };
+  await a.actions.appendLog(item, "assumption", { decisions: THREE });
+  const id = a.store.get<WorkItem>(item)!.assumptions![0]!.id;
+  await accept(b.actions, item, id);
+  // No fetch is due on a: only one asked for now reads b's line.
+  const read = a.records.read;
+  a.records.read = (fetch = "due") => read(fetch === "now" ? "now" : "none");
+  await assert.rejects(a.actions.settleAssumptions!(item, [{ id, action: "overturn", answer: "5 cm" }], "robin"), (error) => error instanceof AlreadyAnswered && /is accepted already/.test(error.message));
+  assert.deepEqual([...fake.issues.keys()], ["1"]);
+  a.store.close();
+  b.store.close();
+});
+
 test("on the meta branch two accepts and an overturn sent together are one commit of three lines", async () => {
   const repo = createTestRepo();
   repo.commit("refs/heads/main", { "README.md": "The project.\n" }, "2026-11-17T08:00:00Z");

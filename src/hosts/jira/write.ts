@@ -13,7 +13,7 @@ import { AlreadyAnswered, BodyChanged, TooLarge, WriteLater } from "../../ports/
 import { answersBody, assumptionBody, rewriteBody, mergedBody, nextQuestionNumber, questionBody, questionNumber, waitsForAnswer, withdrawnBody } from "../github/conventions.ts";
 import { spliceBody } from "../github/map.ts";
 import type { Records } from "../records.ts";
-import { checkVerdictsShared, keepDeleted, recordIn, recordWrites, writeVerdicts } from "../records.ts";
+import { checkVerdicts, keepDeleted, recordIn, recordWrites, writeVerdicts } from "../records.ts";
 import type { JiraClient } from "./client.ts";
 import { JiraError, transient } from "./client.ts";
 import type { JiraRead } from "./conventions.ts";
@@ -724,7 +724,7 @@ ${note}` : ""}`;
       return { id: posted.id };
     },
 
-    checkVerdicts: async (subject) => void (await checkVerdictsShared(deps.records!, subject)),
+    checkVerdicts: (subject, ids) => checkVerdicts(deps.records!, subject, ids),
     /** The verdicts of one Send go into the record in one commit. */
     async settleAssumptions(subject, settles) {
       await writeVerdicts(deps.records!, subject, (await deps.read(subject)).thread.assumptions, settles);

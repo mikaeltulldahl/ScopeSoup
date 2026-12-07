@@ -254,8 +254,13 @@ async function yieldToAgent(backend: Backend, item: WorkItem, person: string, wh
     why = `cannot be taken now: an agent on another machine may be working on it, and ${error instanceof Error ? error.message : String(error)}`;
   }
   const had = item.holder && !item.holder.actor.bot ? [item.holder.actor.id] : [];
-  await backend.write.setAssignees!(item.ref, had, [person]);
-  throw new Refused(`${wording(item)} ${why}. It is not ${whose}.`);
+  const refusal = `${wording(item)} ${why}.`;
+  try {
+    await backend.write.setAssignees!(item.ref, had, [person]);
+  } catch (error) {
+    throw new Refused(`${refusal} It should not be ${whose}, but ${person} is still assigned on ${backend.kind === "github" ? "GitHub" : "Jira"}, where the assignee could not be put back: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  throw new Refused(`${refusal} It is not ${whose}.`);
 }
 
 async function claimOnly(backend: Backend, name: string, options: ClaimOptions): Promise<{ ref: Ref; shared: WriteOutcome["shared"]; message: string }> {

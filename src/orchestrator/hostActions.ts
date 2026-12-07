@@ -507,7 +507,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
           });
           const toFile = outcomes.flatMap((outcome, index) => (outcome.verdict === "overturned" && !outcome.item && !outcome.work ? [index] : []));
           if (toFile.length > 0 && !write.createWork) throw new Error(`${item.host} cannot file the Item an Overturn makes once the change is out of the implementor's hands.`);
-          if (toFile.length > 0) await write.checkVerdicts?.(item);
+          if (toFile.length > 0) await write.checkVerdicts?.(item, picks.map((pick) => pick.id));
           for (const index of toFile) outcomes[index]!.item = await fileOverturn(current, decisions[index]!, picks[index]!.answer ?? "", by);
           const at = new Date().toISOString();
           await settleAll(item, outcomes.map((outcome, index) => ({
