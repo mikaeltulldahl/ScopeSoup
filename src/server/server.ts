@@ -31,7 +31,7 @@ import { isLive } from "../core/lanes.ts";
 import { asParts, asRestructuring, ORIGINAL_FATES, refKey, restructuringProblem, restructuringWords } from "../model/types.ts";
 import type { KeptLinkType, LinkType } from "../model/types.ts";
 import { KEPT_LINK_TYPES } from "../model/types.ts";
-import { keptAs, LINK_WORDS, PARENT_LINK_TYPES, PARENT_WORDS, parentLoops, refOf, waitsThrough } from "../core/links.ts";
+import { keptAs, LINK_WORDS, linksOf, PARENT_LINK_TYPES, PARENT_WORDS, parentLoops, refOf, waitsThrough } from "../core/links.ts";
 import type { ParentLinkType } from "../core/links.ts";
 import { dropLink, keepLink, readLinks } from "../store/links.ts";
 import { applyChange, asLabelChange, changeText, isEmptyChange } from "../model/labels.ts";
@@ -153,9 +153,16 @@ interface ParentChange {
   parent: WorkItem;
 }
 
+/** One planned parent write: `child`'s parent from `was` to `parent` (null: none). */
+interface ParentWrite {
+  child: Ref;
+  parent: Ref | null;
+  was: Ref | null;
+}
+
 /** `work` with `parent` as its parent, or none. */
 function withParent(work: WorkItem, parent: Ref | null): WorkItem {
-  const { parent: _had, ...rest } = work;
+  const { parent: _had, parentInLog: _inLog, ...rest } = work;
   return parent ? { ...rest, parent } : rest;
 }
 
@@ -2472,8 +2479,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * host's close as a duplicate. Related and Conflicts with read the same from both Items: an add that is there from the other Item
    * changes nothing, and a remove takes it from whichever Item has it. Who made an added link is in `made`.
    */
-  function planLinks(changes: readonly LinkChange[]): LinkPlan {
-    const works = store.list<WorkItem>("work");
+  function planLinks(changes: readonly LinkChange[], parents: readonly ParentChange[] = []): LinkPlan {
+    // Without the parents the same request takes away: an edit of a Parent link into Blocked by the same Item makes no ring.
+    const works = store.list<WorkItem>("work").map((work) => (parents.some((each) => each.op === "remove" && sameRef(each.child.ref, work.ref) && work.parent && sameRef(work.parent, each.parent.ref)) ? withParent(work, null) : work));
     const stored = readLinks(store);
     const byKey = new Map(works.map((work) => [refKey(work.ref), work]));
     const slots = new Map<string, LinkSlots>();
@@ -2774,7 +2782,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const said: string[] = [];
     for (const [op, link] of [["remove", remove], ["add", add]] as const) {
       if (!link) continue;
-      const other = namedWork(subject.ref, link.item);
+      // A link that is taken away may go to an Item the store does not have: a parent in another project, or one that is gone.
+      const gone: Ref = { host: subject.ref.host, kind: "work", id: idNamed(subject.ref, link.item) };
+      const linked = op === "remove" && linksOf(subject, store.list<WorkItem>("work"), readLinks(store)).some((each) => sameRef(each.other, gone));
+      const other = namedWork(subject.ref, link.item) ?? (linked ? unknownWork(gone) : undefined);
       if (!other) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${link.item.trim()} on ${subject.ref.host}.`);
       if (refKey(other.ref) === refKey(subject.ref)) return sendError(response, 400, "SELF_LINK", `${subject.ref.id} cannot be linked to itself.`);
       const words = `${op === "add" ? "added" : "removed"} ${subject.ref.id} ${link.type === "parent" || link.type === "child" ? PARENT_WORDS[link.type] : LINK_WORDS[link.type]} ${other.ref.id}`;
@@ -2787,11 +2798,15 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     // Planned and written in the server's one turn for links, read back before the next plan: two requests at once cannot both plan
     // against the same read and lose a link or make a ring.
     const problem = await inLinkTurn(async (): Promise<LinkProblem | null> => {
-      const plan = planLinks(changes);
+      const plan = planLinks(changes, parents);
       if (plan.refused[0]) return plan.refused[0].problem;
       const parentPlan = planParents(parents, plan);
       if ("problem" in parentPlan) return parentPlan.problem;
-      return (await writeLinks(plan, who, subject.ref)) ?? (await writeParents(parentPlan.writes, who, subject.ref));
+      const failed = await writeParents(parentPlan.writes, who, subject.ref);
+      if (failed) return failed;
+      // The links after the parents, which can be set back when the links are refused: a refused request leaves the old links in place.
+      const refusedLinks = await writeLinks(plan, who, subject.ref);
+      return refusedLinks ? { ...refusedLinks, message: await undoParents(parentPlan.writes, refusedLinks.message) } : null;
     }).catch(linkFailure);
     options.onRefresh?.();
     if (problem) return sendError(response, problem.status, problem.code, problem.message);
@@ -2804,12 +2819,12 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * waits (a parent waits on its open children, so a child that already waits on its parent, through blockers or children, would wait
    * for good, decision 106), or a host with writes off. A change that is there already writes nothing.
    */
-  function planParents(changes: readonly ParentChange[], plan: LinkPlan): { writes: { child: Ref; parent: Ref | null }[] } | { problem: LinkProblem } {
+  function planParents(changes: readonly ParentChange[], plan: LinkPlan): { writes: ParentWrite[] } | { problem: LinkProblem } {
     if (changes.length === 0) return { writes: [] };
     // The Items with the blockers the plan leaves them, and each parent as planned so far.
     const blockers = new Map(plan.slots.map((slot) => [refKey(slot.work.ref), [...slot.now.header, ...slot.now.own]]));
     let works = store.list<WorkItem>("work").map((work) => (blockers.has(refKey(work.ref)) ? { ...work, blockedBy: blockers.get(refKey(work.ref))! } : work));
-    const planned = new Map<string, { child: Ref; parent: Ref | null }>();
+    const planned = new Map<string, ParentWrite>();
     const refuse = (status: number, code: string, message: string) => ({ problem: { status, code, message } });
     for (const change of changes) {
       const child = works.find((work) => sameRef(work.ref, change.child.ref));
@@ -2831,21 +2846,42 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         }
       }
       const next = change.op === "add" ? change.parent.ref : null;
-      planned.set(refKey(child.ref), { child: child.ref, parent: next });
+      planned.set(refKey(child.ref), { child: child.ref, parent: next, was: planned.has(refKey(child.ref)) ? planned.get(refKey(child.ref))!.was : (child.parent ?? null) });
       works = works.map((work) => (sameRef(work.ref, child.ref) ? withParent(work, next) : work));
     }
     return { writes: [...planned.values()] };
   }
 
-  /** Writes the parents `planParents` planned, each on its child's host (a sub-issue, Jira's parent field, the meta branch header). */
-  async function writeParents(writes: readonly { child: Ref; parent: Ref | null }[], who: string, about: Ref): Promise<LinkProblem | null> {
-    for (const { child, parent } of writes) {
+  /**
+   * Sets the parents of `writes` back to what they were, after a later write of the same request was refused. The refusal, with what was
+   * set back and what could not be, exactly as it is now.
+   */
+  async function undoParents(writes: readonly ParentWrite[], refusal: string): Promise<string> {
+    const said: string[] = [];
+    for (const { child, parent, was } of [...writes].reverse()) {
+      const words = (ref: Ref | null): string => ref?.id ?? "none";
+      try {
+        await writeFields(child, { parent: was }, ["parent"]);
+        said.push(`The parent of ${child.id} is ${words(was)} again.`);
+      } catch (error) {
+        said.push(`The parent of ${child.id} was changed from ${words(was)} to ${words(parent)} and could not be set back: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    return said.length > 0 ? `${refusal.replace(/[.\s]+$/, "")}. ${said.join(" ")}` : refusal;
+  }
+
+  /**
+   * Writes the parents `planParents` planned, each on its child's host (a sub-issue, Jira's parent field or the log, the meta branch
+   * header). When one is refused, those before it are set back.
+   */
+  async function writeParents(writes: readonly ParentWrite[], who: string, about: Ref): Promise<LinkProblem | null> {
+    for (const [at, { child, parent }] of writes.entries()) {
       try {
         await writeFields(child, { parent }, ["parent"]);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         store.appendEvent({ kind: "orchestrator.host_write_failed", subject: refKey(about), actor: who, data: { reason: `Could not change the parent of ${child.id} on ${child.host}: ${reason}` } }, now().toISOString());
-        return { status: 400, code: "WRITE_REFUSED", message: reason };
+        return { status: 400, code: "WRITE_REFUSED", message: await undoParents(writes.slice(0, at), reason) };
       }
     }
     return null;
@@ -2875,6 +2911,14 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const parentName = typeof body.parent === "string" ? body.parent.trim() : "";
     const parent = parentName ? namedWork(itemRef(parentName), parentName) : undefined;
     if (parentName && !parent) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${parentName} to put it under.`);
+    // A blocker that is the parent, or waits on it, would wait on the new Item too (decision 106): the parent waits on its children.
+    if (parent) {
+      const works = store.list<WorkItem>("work");
+      for (const each of blockedBy.map(itemRef)) {
+        const blocker = works.find((work) => sameRef(work.ref, each));
+        if (sameRef(each, parent.ref) || (blocker && waitsThrough(blocker, parent.ref, works))) return sendError(response, 409, "RING", `It cannot be a child of ${parent.ref.id} and blocked by ${each.id}: ${parent.ref.id} waits on its children, so the two would wait on each other for good.`);
+      }
+    }
     const named = typeof body.as === "string" && body.as.trim() ? body.as.trim() : picked();
     if (!named) return sendError(response, 400, "PERSON_MISSING", 'Say who files it: { "as": "the person" }, or pick who you are at the top of the board.');
     const creator = { who: named, agent: false };

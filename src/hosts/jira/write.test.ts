@@ -62,18 +62,25 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       assert.equal(fake.issues.size, before + 1);
     });
 
-    test("a split's child is a Sub-task under its parent; a hierarchy the project refuses gives an issue of its own, not linked", async () => {
-      const { fake, write, ref } = writable(deployment);
+    test("a split's child is a Sub-task under its parent; a hierarchy the project refuses gives an issue of its own with its parent in the log", async () => {
+      const { fake, host, write, ref } = writable(deployment);
       const child = await write.createWork!({ title: "Part one", parent: ref("DEMO-3") });
       assert.equal(child.linked, undefined);
       assert.equal(fake.issues.get(child.work.id)!.fields.issuetype?.name, "Sub-task");
       assert.equal(fake.issues.get(child.work.id)!.fields.parent?.key, "DEMO-3");
       // DEMO-5 is a Sub-task itself: nothing can go under it.
       const deeper = await write.createWork!({ title: "Part two", parent: ref("DEMO-5") });
-      assert.equal(deeper.linked, false);
-      assert.match(deeper.problem ?? "", /could not put it under DEMO-5/);
+      assert.deepEqual([deeper.linked, deeper.problem], [undefined, undefined]);
       assert.equal(fake.issues.get(deeper.work.id)!.fields.issuetype?.name, "Task");
-      await assert.rejects(write.linkChild!(ref("DEMO-5"), deeper.work), /cannot be a child/);
+      assert.equal(fake.issues.get(deeper.work.id)!.fields.parent, undefined);
+      const read = async () => {
+        const item = (await host.work.getWork(deeper.work))!;
+        return [item.parent?.id, item.parentInLog];
+      };
+      assert.deepEqual(await read(), ["DEMO-5", true]);
+      // A restructuring's link of a part made before uses the log too.
+      await write.linkChild!(ref("DEMO-4"), deeper.work);
+      assert.deepEqual(await read(), ["DEMO-4", true]);
     });
 
     test("the issue type is read with the issue: an Item has it", async () => {
@@ -97,29 +104,30 @@ for (const deployment of ["cloud", "datacenter"] as const) {
         assert.equal(fake.issues.get(underEpic.work.id)!.fields.parent?.key, epic.work.id);
         assert.equal((await host.work.getWork(underEpic.work))?.parent?.id, epic.work.id);
       } else {
-        // The Epic Link field is not written: nothing is below an Epic for a split, so the part is on its own.
-        assert.equal(underEpic.linked, false);
-        assert.match(underEpic.problem ?? "", /no issue type below Epic/);
+        // The Epic Link field is not written: nothing is below an Epic for a split, so the part is on its own, with its parent in the log.
+        assert.equal(underEpic.linked, undefined);
         assert.equal(fake.issues.get(underEpic.work.id)!.fields.parent, undefined);
+        assert.equal((await host.work.getWork(underEpic.work))?.parentInLog, true);
       }
       void ref;
     });
 
-    test("a parent with nothing below it (a Sub-task) gives an issue of its own, unlinked, with the reason", async () => {
+    test("a parent with nothing below it (a Sub-task) whose log cannot be written either gives an issue of its own, unlinked, with the reason", async () => {
       const { fake, write, ref } = writable(deployment);
+      fake.fail(/\/properties\//, 500, 9, "PUT");
       const part = await write.createWork!({ title: "Part", parent: ref("DEMO-5") });
       assert.equal(part.linked, false);
       assert.match(part.problem ?? "", /could not put it under DEMO-5: Jira has no issue type below Sub-task in project DEMO/);
       assert.equal(fake.issues.get(part.work.id)!.fields.issuetype?.name, "Task");
     });
 
-    test("a type the project refuses children under without saying so (a Bug here) is the same: made on its own, not linked", async () => {
-      const { fake, write, another } = writable(deployment, { fake: { issueTypes: { ...STANDARD_ISSUE_TYPES, Bug: { subtask: false, level: 0, noChildren: true } } } });
+    test("a type the project refuses children under without saying so (a Bug here) is the same: made on its own, its parent in the log", async () => {
+      const { fake, host, write, another } = writable(deployment, { fake: { issueTypes: { ...STANDARD_ISSUE_TYPES, Bug: { subtask: false, level: 0, noChildren: true } } } });
       const bug = await another("laptop-b", { issueType: "Bug" }).write!.createWork!({ title: "A bug" });
       const part = await write.createWork!({ title: "Part", parent: bug.work });
-      assert.equal(part.linked, false);
-      assert.match(part.problem ?? "", /cannot be a child of a Bug/);
+      assert.equal(part.linked, undefined);
       assert.equal(fake.issues.get(part.work.id)!.fields.parent, undefined);
+      assert.equal((await host.work.getWork(part.work))?.parent?.id, bug.work.id);
     });
 
     if (cloud) {

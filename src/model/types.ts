@@ -47,6 +47,8 @@ export interface WorkItem {
   /** The header's own blockers (a person's), when `blockedBy` also has Scope Soup's from the log (meta branch). */
   headerBlockedBy?: Ref[];
   parent?: Ref;
+  /** The parent is only in Scope Soup's log on the host, which cannot keep it (decision 175): the host does not count it as a child. */
+  parentInLog?: true;
   /**
    * The links to other Items the host keeps besides `blockedBy` and the parent (#368): on the meta branch the header's `related`,
    * `conflictsWith` and `duplicateOf`. Absent on a host that keeps none of them (Scope Soup's own record has those).
@@ -570,6 +572,18 @@ export function linksInLog(item: Ref, log: readonly LogRecord[]): KeptLink[] {
     const ids = line.fields[type];
     return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string" && id !== "" && id !== item.id).map((id) => ({ type, item: { host: item.host, kind: "work" as const, id }, inLog: true as const })) : [];
   });
+}
+
+/** The parent a `links` line names (decision 175), for a host that cannot keep it: one id in a list, as the other types. */
+export function parentNamed(fields: Record<string, unknown>): string | null {
+  const id = Array.isArray(fields.parent) ? (fields.parent as unknown[])[0] : undefined;
+  return typeof id === "string" && id !== "" ? id : null;
+}
+
+/** The parent the Item's newest `links` line names, if any (decision 175). The host's own parent wins over it. */
+export function parentInLog(item: Ref, log: readonly LogRecord[]): Ref | undefined {
+  const id = parentNamed([...log].reverse().find((each) => each.kind === "links")?.fields ?? {});
+  return id && id !== item.id ? { host: item.host, kind: "work", id } : undefined;
 }
 
 /** One typed link from a triage: the other Item's id as the session wrote it, and why. Text from an agent: data. */

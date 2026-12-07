@@ -91,6 +91,11 @@ export function fakeIssues(repo: string, numbers: number[], others: { repo: stri
   for (const other of others) add(other.repo, other.number, other.id);
   const byId = (id: number): RestIssue | undefined => [...byPath.values()].find((issue) => issue.id === id);
   const R = `/repos/${repo}/issues/`;
+  /** The issue's count of its sub-issues, as GitHub gives it. A sub-issue that closes does not bump its parent's `updated_at`. */
+  const countChildren = (issue: RestIssue): void => {
+    const children = [...byPath.values()].filter((each) => each.parent_issue_url === `${ISSUES_API}${R}${issue.number}`);
+    if (children.length > 0) issue.sub_issues_summary = { total: children.length, completed: children.filter((each) => each.state === "closed").length };
+  };
   let nextComment = 50_000;
 
   const tick = (): string => (fake.clock = new Date(Date.parse(fake.clock) + 1000).toISOString().replace(".000Z", "Z"));
@@ -167,6 +172,7 @@ export function fakeIssues(repo: string, numbers: number[], others: { repo: stri
       else if (method === "GET" && byPath.has(path)) {
         const issue = structuredClone(byPath.get(path)!);
         const open = blockers(String(issue.number)).filter((each) => each.state === "open").length;
+        if (path.startsWith(R)) countChildren(issue);
         if (path.startsWith(R)) issue.issue_dependencies_summary = { blocked_by: open, total_blocked_by: blockers(String(issue.number)).length };
         answer = [200, issue];
       } else if (method === "GET" && path.startsWith(`${R}comments?`)) {
@@ -182,6 +188,7 @@ export function fakeIssues(repo: string, numbers: number[], others: { repo: stri
         // Each with its dependencies summary, as a single issue has it (the adapter reads the blockers of a listed issue from it).
         answer = [200, sorted.map((issue) => {
           const copy = structuredClone(issue);
+          countChildren(copy);
           const all = blockers(String(issue.number));
           if (all.length > 0) copy.issue_dependencies_summary = { blocked_by: all.filter((each) => each.state === "open").length, total_blocked_by: all.length };
           return copy;

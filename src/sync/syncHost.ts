@@ -1,5 +1,6 @@
 // One pass over one host: pulls what the host has into the store. Each part fails on its own.
 
+import { childMap } from "../core/links.ts";
 import type { Batch, Change, Ref, Run, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Host } from "../ports/host.ts";
@@ -49,21 +50,22 @@ export async function syncHost(store: Store, host: Host, options: HostSyncOption
     list: (since?: string) => Promise<{ items: T[]; cursor: string; removed?: Ref[]; movedTo?: Record<string, string> }>,
     get: (ref: Ref) => Promise<T | null>,
     isOpen: (object: T) => boolean,
+    alsoStale: (items: readonly T[]) => Ref[] = () => [],
   ): Promise<void> {
     const cursor = options.full ? undefined : (store.getValue(key) ?? undefined);
     const page = await list(cursor);
     const refetched: { ref: Ref; object: T | null; gone?: WorkGone }[] = [];
-    if (cursor === undefined) {
-      const seen = new Set(page.items.map((item) => item.ref.id));
-      for (const stored of store.list<T>(kind, hostId)) {
-        if (!isOpen(stored) || seen.has(stored.ref.id)) continue;
-        try {
-          refetched.push({ ref: stored.ref, object: await get(stored.ref) });
-        } catch (error) {
-          // Moved elsewhere or deleted on the host: it leaves the store, and the event says why.
-          if (!(error instanceof WorkGone)) throw error;
-          refetched.push({ ref: stored.ref, object: null, gone: error });
-        }
+    const seen = new Set(page.items.map((item) => item.ref.id));
+    const again = cursor === undefined ? store.list<T>(kind, hostId).filter(isOpen).map((stored) => stored.ref) : alsoStale(page.items);
+    for (const ref of again) {
+      if (seen.has(ref.id)) continue;
+      seen.add(ref.id);
+      try {
+        refetched.push({ ref, object: await get(ref) });
+      } catch (error) {
+        // Moved elsewhere or deleted on the host: it leaves the store, and the event says why.
+        if (!(error instanceof WorkGone)) throw error;
+        refetched.push({ ref, object: null, gone: error });
       }
     }
     const why = (ref: Ref, movedTo: string | undefined, message?: string): Record<string, unknown> | undefined =>
@@ -80,11 +82,33 @@ export async function syncHost(store: Store, host: Host, options: HostSyncOption
     });
   }
 
+  /**
+   * The open parents of the Items a listing returned, when the host counts more children than the store has (GitHub's sub-issues, Jira's
+   * sub-tasks; the ones closed before the first sync are not in the store): closing a child does not change its parent on the host, so
+   * the listing leaves the parent out, and its count of open children, which it waits by (`openChildrenOf`), would stay. A child's old
+   * parent too, when it was moved away from it.
+   */
+  const countingParents = (items: readonly WorkItem[]): Ref[] => {
+    if (items.length === 0) return [];
+    const children = childMap(store.list<WorkItem>("work", hostId));
+    const stale: Ref[] = [];
+    for (const item of items) {
+      const had = store.get<WorkItem>(item.ref)?.parent;
+      for (const ref of [had, item.parent]) {
+        const parent = ref && store.get<WorkItem>(ref);
+        if (!parent || parent.ref.host !== hostId || parent.state === "done" || parent.state === "abandoned" || parent.children === undefined) continue;
+        const moved = had?.id !== item.parent?.id;
+        if (moved || (children.get(refKey(parent.ref)) ?? []).filter((child) => !child.parentInLog).length < parent.children) stale.push(parent.ref);
+      }
+    }
+    return stale;
+  };
+
   const { work, changes, ci, batches } = host;
 
   if (work) {
     await part("work", () =>
-      listed<WorkItem>("work", cursorKey(hostId, "work"), (since) => work.listWork(since), (ref) => work.getWork(ref), (item) => item.state !== "done" && item.state !== "abandoned"),
+      listed<WorkItem>("work", cursorKey(hostId, "work"), (since) => work.listWork(since), (ref) => work.getWork(ref), (item) => item.state !== "done" && item.state !== "abandoned", countingParents),
     );
   }
 

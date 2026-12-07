@@ -1100,14 +1100,16 @@ function OtherRow({ item, words, children }: { item: ItemPage["links"][number]["
   );
 }
 
-/** A link's type and the other Item's id, as the add and the edit of a link take them. */
-function LinkForm({ start, busy, words, onSave, onCancel }: { start: { type: LinkKind; item: string }; busy: boolean; words: string; onSave: (link: { type: LinkKind; item: string }) => void; onCancel?: () => void }) {
+const isParentSide = (side: string): boolean => side === "parent" || side === "child";
+
+/** A link's type and the other Item's id, as the add and the edit of a link take them. `parents`: Parent and Child too, which only the host keeps. */
+function LinkForm({ start, parents, busy, words, onSave, onCancel }: { start: { type: LinkKind; item: string }; parents: boolean; busy: boolean; words: string; onSave: (link: { type: LinkKind; item: string }) => void; onCancel?: () => void }) {
   const [type, setType] = useState(start.type);
   const [item, setItem] = useState(start.item);
   return (
     <form class="link-form" onSubmit={(event) => { event.preventDefault(); onSave({ type, item: item.trim() }); }}>
       <select value={type} onChange={(event) => setType((event.target as HTMLSelectElement).value as LinkKind)} disabled={busy} aria-label="Link type">
-        {TYPES.map((each) => <option key={each} value={each}>{TYPE_WORDS[each]}</option>)}
+        {TYPES.filter((each) => parents || !isParentSide(each)).map((each) => <option key={each} value={each}>{TYPE_WORDS[each]}</option>)}
       </select>{" "}
       <input type="text" value={item} placeholder={`${itemNoun()} id`} onInput={(event) => setItem((event.target as HTMLInputElement).value)} disabled={busy} aria-label={`The other ${itemNoun()}`} />{" "}
       <button type="submit" disabled={busy || item.trim() === ""}>{words}</button>
@@ -1127,6 +1129,8 @@ function Relationships({ page, reload }: { page: ItemPage; reload: () => void })
   const [editing, setEditing] = useState<number | null>(null);
   const [adding, setAdding] = useState(false);
   const can = page.canLink !== undefined;
+  // The parent is kept on the host only, as Blocked by is: neither is written where the host cannot be.
+  const parents = page.canLink?.keeps.includes("blockedBy") ?? false;
   const id = page.item.ref.id;
   const finished = page.item.state === "done" || page.item.state === "abandoned";
   if (page.links.length === 0 && page.proposals.length === 0 && !can) return null;
@@ -1156,7 +1160,7 @@ function Relationships({ page, reload }: { page: ItemPage; reload: () => void })
           {can && page.canEdit && !finished && <>{" "}<button type="button" onClick={() => newChild(id)}>New child {itemNoun()}</button></>}
         </span>
       </div>
-      {adding && <LinkForm start={{ type: "blockedBy", item: "" }} busy={busy} words="Add" onSave={(link) => write(() => postLink(page.item.key, { add: link }))} onCancel={() => setAdding(false)} />}
+      {adding && <LinkForm start={{ type: "blockedBy", item: "" }} parents={parents} busy={busy} words="Add" onSave={(link) => write(() => postLink(page.item.key, { add: link }))} onCancel={() => setAdding(false)} />}
       {page.links.length === 0 && page.proposals.length === 0 && !adding && <p class="empty">No links to other {itemNoun(true)}.</p>}
       <ul class="rows">
         {page.links.map((link, index) => (
@@ -1166,11 +1170,11 @@ function Relationships({ page, reload }: { page: ItemPage; reload: () => void })
                 {link.by ? `Made by ${link.by}.` : ""}
                 {link.reason ? ` ${link.reason}` : ""}
                 {link.kept === "scopesoup" ? " Kept by Scope Soup on this machine: the host does not keep this type." : ""}
-                {link.kept === "log" ? " Kept in Scope Soup's log on the host: the host has no link of this type." : ""}
+                {link.kept === "log" ? ` Kept in Scope Soup's log on the host: the host ${isParentSide(link.side) ? "cannot keep this parent" : "has no link of this type"}.` : ""}
               </p>
             )}
-            {can && editing === index && <LinkForm start={{ type: link.side === "duplicatedBy" ? "duplicateOf" : link.side, item: link.item.ref.id }} busy={busy} words="Save" onSave={(next) => change(link, next)} onCancel={() => setEditing(null)} />}
-            {can && editing !== index && (
+            {can && editing === index && <LinkForm start={{ type: link.side === "duplicatedBy" ? "duplicateOf" : link.side, item: link.item.ref.id }} parents={parents} busy={busy} words="Save" onSave={(next) => change(link, next)} onCancel={() => setEditing(null)} />}
+            {can && editing !== index && (parents || !isParentSide(link.side)) && (
               <p>
                 <button type="button" onClick={() => setEditing(index)} disabled={busy}>Edit</button>{" "}
                 <button type="button" onClick={() => remove(link)} disabled={busy}>Remove</button>

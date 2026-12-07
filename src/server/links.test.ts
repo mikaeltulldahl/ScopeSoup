@@ -139,6 +139,83 @@ test("the parent is a link (decision 175): set when made, added, changed and rem
   assert.equal((await post("/api/item/edit", { ref: child, parent: idOf(top) })).status, 400);
 });
 
+test("rings through a parent are refused: a new child blocked by its parent or by what waits on it, and a blocker on the parent of a closed child", async () => {
+  const top = await make("Quay map");
+  const waiting = await make("Quay legend", { blockedBy: [idOf(top)] });
+  for (const blocker of [top, waiting]) {
+    const refused = await post("/api/items", { title: "Quay icons", parent: idOf(top), blockedBy: [idOf(blocker)] });
+    assert.equal(refused.status, 409, idOf(blocker));
+    assert.equal((refused.body.error as { code: string }).code, "RING");
+  }
+  // A closed child holds nothing now, but opened again it would: "child blocked by top" is refused while it is closed too.
+  const child = await make("Quay colours", { parent: idOf(top) });
+  assert.equal((await post("/api/item/edit", { ref: child, state: "done" })).status, 200);
+  assert.equal((await post("/api/item/link", { ref: child, add: { type: "blockedBy", item: idOf(top) } })).status, 409);
+});
+
+test("a Parent link is edited into Blocked by the same Item, and back, in one request each", async () => {
+  const top = await make("Lock times");
+  const child = await make("Lock colours", { parent: idOf(top) });
+  const edited = await post("/api/item/link", { ref: child, remove: { type: "parent", item: idOf(top) }, add: { type: "blockedBy", item: idOf(top) } });
+  assert.equal(edited.status, 200, JSON.stringify(edited.body));
+  assert.deepEqual(await linksOn(child), [`blockedBy ${idOf(top)} by Ada`]);
+  assert.equal((await post("/api/item/link", { ref: child, remove: { type: "blockedBy", item: idOf(top) }, add: { type: "parent", item: idOf(top) } })).status, 200);
+  assert.deepEqual(await linksOn(child), [`parent ${idOf(top)}`]);
+});
+
+test("a parent the store does not have is removed or changed; another unknown Item is still refused", async () => {
+  const gone = await make("Old chart");
+  const other = await make("New chart");
+  const child = await make("Chart key", { parent: idOf(gone) });
+  const forget = (): void => void store.remove({ host: "metaBranch", kind: "work", id: idOf(gone) }, "sync", clock());
+  forget();
+  assert.equal((await post("/api/item/link", { ref: child, remove: { type: "parent", item: "A-999" } })).status, 404);
+  const changed = await post("/api/item/link", { ref: child, remove: { type: "parent", item: idOf(gone) }, add: { type: "parent", item: idOf(other) } });
+  assert.equal(changed.status, 200, JSON.stringify(changed.body));
+  assert.deepEqual(await linksOn(child), [`parent ${idOf(other)}`]);
+  assert.equal((await post("/api/item/link", { ref: child, remove: { type: "parent", item: idOf(other) }, add: { type: "parent", item: idOf(gone) } })).status, 200);
+  forget();
+  assert.equal((await post("/api/item/link", { ref: child, remove: { type: "parent", item: idOf(gone) } })).status, 200);
+  assert.doesNotMatch(header(child), /^parent:/m);
+});
+
+test("a refused write leaves the old parent in place, or says exactly what changed", async () => {
+  const top = await make("Buoy list");
+  const x = await make("Buoy names", { parent: idOf(top) });
+  const y = await make("Buoy lights");
+  const write = host.write!;
+  const edit = write.editWork!;
+  const refuse = (id: string, after = 0): void => {
+    let seen = 0;
+    write.editWork = async (ref, patch) => {
+      if (ref.id === id && seen++ >= after) throw new Error(`${id} refused`);
+      return edit(ref, patch);
+    };
+  };
+  const message = (answer: { body: Record<string, unknown> }): string => (answer.body.error as { message: string }).message;
+  try {
+    // Child X to child Y, where Y is refused: X is put back.
+    refuse(idOf(y));
+    const swapped = await post("/api/item/link", { ref: top, remove: { type: "child", item: idOf(x) }, add: { type: "child", item: idOf(y) } });
+    assert.equal(swapped.status, 400);
+    assert.match(message(swapped), new RegExp(`${idOf(y)} refused\\. The parent of ${idOf(x)} is ${idOf(top)} again`));
+    assert.match(header(x), new RegExp(`^parent: ${idOf(top)}$`, "m"));
+    // Parent to Related, where the link is refused after the parent was taken away: the parent is put back, or the answer says it is not.
+    const toRelated = { ref: x, remove: { type: "parent", item: idOf(top) }, add: { type: "related", item: idOf(y) } };
+    let links = 0;
+    write.editWork = async (ref, patch) => {
+      if (patch.links && links++ === 0) throw new Error("no related links today");
+      return edit(ref, patch);
+    };
+    assert.match(message(await post("/api/item/link", toRelated)), /no related links today\. The parent of A-\d+ is A-\d+ again/);
+    assert.deepEqual(await linksOn(x), [`parent ${idOf(top)}`]);
+    refuse(idOf(x), 1);
+    assert.match(message(await post("/api/item/link", toRelated)), new RegExp(`The parent of ${idOf(x)} was changed from ${idOf(top)} to none and could not be set back`));
+  } finally {
+    write.editWork = edit;
+  }
+});
+
 test("a triage's proposal shows only on its own Item; accepted, the link is written and shows on both, made by triage", async () => {
   const a = await make("Offline table", { body: "Show the last table." });
   const b = await make("Offline harbour");

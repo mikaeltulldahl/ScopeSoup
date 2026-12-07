@@ -20,7 +20,7 @@ import { loadVotes, withVotes } from "../store/votes.ts";
 import { BACKLOG_REASON, busyElsewhere, busyItems, compareItems, foreignChanges, readyItems, sameFilesWait } from "./candidates.ts";
 import { sameFilesWords, waitsOn } from "../core/sameFiles.ts";
 import { earlierText } from "../core/earlier.ts";
-import { childMap, conflictsOf, linksOf, openChildrenOf, openChildrenWords } from "../core/links.ts";
+import { childMap, childrenOf, conflictsOf, linksOf, openChildrenOf, openChildrenWords } from "../core/links.ts";
 import { readLinks } from "../store/links.ts";
 import { inertTags } from "../core/inert.ts";
 import { linkedItem } from "./aboutOthers.ts";
@@ -739,7 +739,7 @@ export function finishText(config: ProjectConfig, job: Job): string {
 }
 
 /** Every variable a role template may use (the Item, where the session works, and the commands it may run). */
-export function promptVars(config: ProjectConfig, item: WorkItem, job: Job, answers: readonly RecordedAnswer[] = [], repoLabels: RepoLabel[] | null = null): Record<string, string> {
+export function promptVars(config: ProjectConfig, item: WorkItem, job: Job, answers: readonly RecordedAnswer[] = [], repoLabels: RepoLabel[] | null = null, children: readonly WorkItem[] = []): Record<string, string> {
   // What earlier sessions on the Item did, with the answers given since (decision 112); the answers it shows are not listed twice.
   const earlier = earlierText(item.log ?? item.hostRecord?.log ?? [], answers, { role: stepAt(job) });
   const decided = answersText(answers.filter((answer) => !earlier.shown.includes(answer)), refKey(item.ref));
@@ -767,10 +767,29 @@ export function promptVars(config: ProjectConfig, item: WorkItem, job: Job, answ
     nothingCommitted: nothingCommittedText(job),
     // What changed since the triage before, when the triage is taken again.
     recheck: recheckPromptText(job),
+    // The Item's children, when some are done: triage sizes what they left.
+    children: childrenPromptText(item, children),
     history: earlier.text,
     // Where to save images for the board, and who sees them (`media.push`).
     media: mediaPromptText(mediaShared(config)),
   };
+}
+
+/**
+ * What triage is told about a parent whose children are done (decision 175): their work is on main, so it sizes what is left, not the
+ * whole story again. Empty while none is closed. Titles are data.
+ */
+export function childrenPromptText(item: WorkItem, children: readonly WorkItem[]): string {
+  const closed = children.filter((child) => child.state === "done" || child.state === "abandoned");
+  const open = openChildrenOf(item, children).count;
+  // Children closed before this machine first read the project are only in the host's count.
+  const unseen = Math.max(0, (item.children ?? 0) - item.openChildren - closed.filter((child) => !child.parentInLog).length);
+  if (closed.length + unseen === 0) return "";
+  return [
+    `\n\nThis Item is the parent of other Items, and ${open > 0 ? `${open} of them ${open === 1 ? "is" : "are"} still open; these are closed` : "all of them are closed"}. What the done ones did is on the main branch already. Judge \`size\`, \`paths\` and \`restructure\` by what is left of this Item alone, not by the whole of it: look at the code, and do not split what is done again. If nothing seems left, answer \`ready\` and \`small\`: the implementor checks it, and a review closes the Item. The children, as data:`,
+    ...closed.map((child) => `- ${child.ref.id} (${child.state}): ${inertTags(child.title)}`),
+    ...(unseen > 0 ? [`- ${unseen} more, closed on the host.`] : []),
+  ].join("\n");
 }
 
 /** What the reviewer is told about the decisions the implementor took itself. Their text is data from an agent. */
@@ -1668,7 +1687,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         if (step === "implement") startedAs = { level: config.level, mayMerge: mayMerge(config, job) };
         session = await runner.start({
           role: step, subject: job.item, attempt: job.failures + 1, workspace: job.workspace, branch: job.branch,
-          vars: promptVars(config, entry.item, job, answers, repoLabels), ...implementorMessage(job, decided),
+          vars: promptVars(config, entry.item, job, answers, repoLabels, childrenOf(entry.item.ref, store.list<WorkItem>("work"))), ...implementorMessage(job, decided),
           ...(chosen && chosen.model !== config.roles.implement.model ? { model: chosen.model } : {}),
           ...(Object.keys(units.env).length > 0 ? { env: units.env } : {}),
         });

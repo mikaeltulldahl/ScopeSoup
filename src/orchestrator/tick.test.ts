@@ -1891,6 +1891,95 @@ test("a first build with nothing committed goes to review, which checks nothing 
   assert.deepEqual(roles(), ["triage", "implement", "review", "implement", "review"]);
 });
 
+/** An Item whose implementor committed nothing, at its review (decision 175). */
+async function toNothingReview(held: { why: string | null } = { why: null }, over: Parameters<typeof config>[0] = { level: 3 }): Promise<World> {
+  const w = world(config(over), [item("1")]);
+  w.runner.commitsAhead = async () => 0;
+  w.runner.workHeld = async () => held.why;
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  await step(w, "1", "succeeded", { done: true, summary: "Already there." });
+  return w;
+}
+
+describe("nothing committed closes an Item only when there is nothing anywhere (decision 175)", () => {
+  for (const [name, why] of [
+    ["uncommitted edits", "The workspace has uncommitted changes (src/a.ts)."],
+    ["a workspace on another branch", "The workspace is on other-work, not on scopesoup/1, so the work may be there."],
+  ] as const) {
+    test(`${name}: parked for a person with what is there, never reviewed or closed`, async () => {
+      const w = await toNothingReview({ why });
+      assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+      assert.ok((w.reasons("orchestrator.escalated")[0] ?? "").includes(why), w.reasons("orchestrator.escalated")[0]);
+      assert.equal(w.job("1")?.nothingLeft, undefined);
+      assert.equal(w.runner.requests.some((request) => request.role === "review"), false);
+      assert.deepEqual(w.closes, []);
+    });
+
+    test(`${name} found right before the close: parked, not closed`, async () => {
+      const held: { why: string | null } = { why: null };
+      const w = await toNothingReview(held);
+      assert.equal(stepAt(w.job("1")!), "review");
+      held.why = why;
+      await step(w, "1", "succeeded", REVIEW_OK);
+      assert.deepEqual([w.closes, parkedOf(w.job("1"))?.as, stepAt(w.job("1")!)], [[], "escalated", "implement"]);
+      assert.ok((w.reasons("orchestrator.escalated")[0] ?? "").includes(why));
+      assert.equal(w.store.get<WorkItem>(ref("1"))?.state === "done", false);
+    });
+  }
+
+  test("a branch that cannot be read: parked, never reviewed or closed", async () => {
+    const w = world(config({ level: 3 }), [item("1")]);
+    w.runner.commitsAhead = async () => Promise.reject(new Error("bad object"));
+    w.runner.workHeld = async () => "The branch scopesoup/1 or its workspace could not be read (bad object).";
+    w.store.addUsageSample(usage(0.1, 0.1));
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    await step(w, "1", "succeeded", { done: true, summary: "Already there." });
+    assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+    assert.match(w.reasons("orchestrator.escalated")[0] ?? "", /could not be read \(bad object\)/);
+    assert.deepEqual([w.closes, w.job("1")?.nothingLeft], [[], undefined]);
+  });
+
+  test("a child added during the review: the close waits until it is done (decision 130)", async () => {
+    const w = await toNothingReview();
+    w.store.put(item("2", { parent: ref("1"), backlog: true }), "sync", new Date(w.clock.ms).toISOString());
+    await step(w, "1", "succeeded", REVIEW_OK);
+    await w.run();
+    assert.deepEqual([w.closes, w.job("1")?.nothingLeft?.approved, parkedOf(w.job("1"))], [[], true, undefined]);
+    const reviews = (): number => w.runner.requests.filter((request) => request.role === "review").length;
+    assert.equal(reviews(), 1);
+    w.store.put(item("2", { parent: ref("1"), state: "done" }), "sync", new Date(w.clock.ms).toISOString());
+    w.clock.ms += 1000;
+    await w.run();
+    assert.equal(w.closes.length, 1);
+    // The job ended where a merged one does, so no step is left on the closed Item; not reviewed again.
+    assert.equal(w.job("1")?.at.kind ?? "gone", "merged");
+    assert.equal(reviews(), 1);
+  });
+
+  test("an implementor that then asks a question is no longer one that found nothing", async () => {
+    const w = await toNothingReview();
+    await step(w, "1", "succeeded", { verdict: "changes", findings: [{ severity: "must", text: "The greeting is missing." }] });
+    assert.equal(roles(w).at(-1), "implement");
+    await step(w, "1", "succeeded", { done: false, summary: "", question: { question: "Which greeting?", options: ["Hi", "Hello"], recommendation: "Hi" } });
+    assert.equal(parkedOf(w.job("1"))?.as, "needs-decision");
+    assert.equal(w.job("1")?.nothingLeft, undefined);
+  });
+
+  test("the should findings of an approval that nothing is left go back to the implementor, or become a draft, as any approval's", async () => {
+    const approve = { verdict: "approve", findings: [{ severity: "should", text: "Say it in the README." }] };
+    const fix = await toNothingReview();
+    await step(fix, "1", "succeeded", approve);
+    assert.deepEqual([fix.closes, roles(fix).at(-1)], [[], "implement"]);
+    const draft = await toNothingReview({ why: null }, { level: 3, review: { shouldFindings: "draft" } });
+    await step(draft, "1", "succeeded", approve);
+    assert.equal(draft.closes.length, 1);
+    assert.deepEqual(draftItemsOf(draft.store).map((each) => each.title), ["Follow-ups from the review of #1 (Item 1)"]);
+  });
+});
+
 test("a branch that is empty when its review would start, after work was committed, goes back to implement; one empty when it would merge is never merged", async () => {
   const w = world(config(QUEUE), [item("1")]);
   const queue = fakeQueue();

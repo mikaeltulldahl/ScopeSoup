@@ -82,13 +82,13 @@ export function linksOf(item: WorkItem, works: readonly WorkItem[], stored: read
     if (found.has(id)) return;
     found.set(id, { side, other, kept, ...(record ? { by: record.by, at: record.at, ...(record.reason ? { reason: record.reason } : {}) } : by ? { by } : {}) });
   };
-  // The parent is kept on the host on every host that has one (a sub-issue, Jira's parent field, the meta branch's header).
-  if (item.parent) add("parent", item.parent, "host", undefined);
+  // The parent is kept on the host (a sub-issue, Jira's parent field, the meta branch's header), or in its log where it cannot be.
+  if (item.parent) add("parent", item.parent, item.parentInLog ? "log" : "host", undefined);
   for (const link of ownLinks(item)) add(SIDES[link.type][0], link.to, link.kept, said(key, link.type, refKey(link.to)), link.by);
   for (const work of works) {
     const from = refKey(work.ref);
     if (from === key) continue;
-    if (work.parent && refKey(work.parent) === key) add("child", work.ref, "host", undefined);
+    if (work.parent && refKey(work.parent) === key) add("child", work.ref, work.parentInLog ? "log" : "host", undefined);
     for (const link of ownLinks(work)) if (refKey(link.to) === key) add(SIDES[link.type][1], work.ref, link.kept, said(from, link.type, key), link.by);
   }
   for (const record of stored) {
@@ -122,7 +122,7 @@ const isOpen = (work: WorkItem | undefined): boolean => !!work && work.state !==
 /**
  * Whether `from` already waits on `target`, directly or through other open Items' blockers and open children (decision 106; a parent
  * waits on its open children, decision 175). A blocker of `target` on `from`, or `from` made a child of `target`, would then make a
- * ring of waits.
+ * ring of waits. `target` itself counts closed too: opened again it would be waited on.
  */
 export function waitsThrough(from: WorkItem, target: Ref, works: readonly WorkItem[]): boolean {
   const byKey = new Map(works.map((work) => [refKey(work.ref), work]));
@@ -132,7 +132,7 @@ export function waitsThrough(from: WorkItem, target: Ref, works: readonly WorkIt
   const queue: WorkItem[] = [from];
   while (queue.length > 0) {
     const at = queue.shift()!;
-    for (const ref of [...at.blockedBy, ...(children.get(refKey(at.ref)) ?? []).filter(isOpen).map((child) => child.ref)]) {
+    for (const ref of [...at.blockedBy, ...(children.get(refKey(at.ref)) ?? []).map((child) => child.ref)]) {
       const key = refKey(ref);
       if (key === goal) return true;
       if (seen.has(key)) continue;
@@ -186,8 +186,10 @@ export function childMap(works: readonly WorkItem[]): Map<string, WorkItem[]> {
 export function openChildrenOf(item: WorkItem, children: ReadonlyMap<string, readonly WorkItem[]> | readonly WorkItem[]): { known: WorkItem[]; count: number } {
   const listed = Array.isArray(children) ? childrenOf(item.ref, children as readonly WorkItem[]) : ((children as ReadonlyMap<string, readonly WorkItem[]>).get(refKey(item.ref)) ?? []);
   const known = listed.filter(isOpen);
-  const all = listed.length >= (item.children ?? item.openChildren);
-  return { known, count: all ? known.length : Math.max(known.length, item.openChildren) };
+  // A child whose parent is only in its log is not one the host counts (decision 175).
+  const onHost = (list: readonly WorkItem[]): number => list.filter((child) => !child.parentInLog).length;
+  const all = onHost(listed) >= (item.children ?? item.openChildren);
+  return { known, count: all ? known.length : known.length - onHost(known) + Math.max(onHost(known), item.openChildren) };
 }
 
 /** "2 open children (A-4, A-5)", or without the ids when the store does not have them all. */

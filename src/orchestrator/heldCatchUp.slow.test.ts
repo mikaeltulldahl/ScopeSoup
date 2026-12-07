@@ -14,6 +14,7 @@ import { openStore } from "../store/store.ts";
 import type { Store } from "../store/store.ts";
 import type { SessionRequest } from "./ports.ts";
 import { createRunner } from "./runner.ts";
+import { slotPathFor } from "./slots.ts";
 import type { Runner } from "./runner.ts";
 import { isolateGitConfig } from "./fixtures/git-env.ts";
 import { execFileSyncRetrying } from "../hosts/spawnRetry.ts";
@@ -259,4 +260,35 @@ describe("a worktree held on the Item's branch (#282)", { concurrency: 3 }, () =
     assert.notEqual(refused.status, "succeeded");
     assert.match(refused.endReason ?? "", /Refused: .*a rebase is in progress.*Finish or abort a rebase in .*, then answer/);
   });
+});
+
+test("whether the Item's workspace holds work (decision 175): null only for an empty branch, checked out and clean; else what is there", async () => {
+  const w = world();
+  const runner = w.runner();
+  await run(runner, request());
+  const path = slotPathFor(w.store, w.config, "fake_work_1")!;
+  const held = (): Promise<string | null> => runner.workHeld!(BRANCH, "fake_work_1");
+  assert.equal(await held(), null);
+  // A new file and a changed one are both uncommitted work.
+  writeFileSync(join(path, "new.txt"), "work\n");
+  assert.match((await held()) ?? "", /uncommitted changes \(new\.txt\)/);
+  rmSync(join(path, "new.txt"));
+  writeFileSync(join(path, "README.md"), "changed\n");
+  assert.match((await held()) ?? "", /uncommitted changes \(README\.md\)/);
+  git(path, "checkout", "--", "README.md");
+  // Commits on another branch, with the workspace left there or detached.
+  git(path, "checkout", "-q", "-b", "other-work");
+  git(path, "commit", "-q", "--allow-empty", "-m", "elsewhere");
+  assert.match((await held()) ?? "", /The workspace is on other-work, not on/);
+  git(path, "checkout", "-q", "--detach");
+  assert.match((await held()) ?? "", /no branch \(a detached HEAD\)/);
+  git(path, "checkout", "-q", BRANCH);
+  assert.equal(await held(), null);
+  git(path, "commit", "-q", "--allow-empty", "-m", "on it");
+  assert.match((await held()) ?? "", /has 1 commit over main/);
+  // A branch that is gone, and a workspace nobody holds, cannot be told to hold nothing.
+  git(path, "checkout", "-q", "--detach");
+  git(path, "branch", "-q", "-D", BRANCH);
+  assert.notEqual(await held(), null);
+  assert.match((await runner.workHeld!(BRANCH, "fake_work_2")) ?? "", /is gone/);
 });
