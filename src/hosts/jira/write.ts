@@ -453,6 +453,7 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
       await checkInFilter(work.id);
       const outcome: WriteOutcome = { work, shared: "shared", conflict: false };
       if (problem && !logged) Object.assign(outcome, { linked: false, problem: `Created ${work.id} but could not put it under ${input.parent?.id}: ${problem}` });
+      else if (problem && logged) outcome.parentInRecord = problem;
       else if (laneProblem) outcome.problem = laneProblem;
       return outcome;
     },
