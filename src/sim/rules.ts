@@ -1503,12 +1503,17 @@ export const RULES: Rule[] = [
   },
   {
     id: "J5",
-    why: "A parent's move takes its open children with it: after a person moves a parent to To do or Backlog, no idle open child is left behind it (in Backlog behind a parent in To do, in To do or Blocked behind a parent in Backlog), unless a person holds it. Work under way is never moved, so a running child is never behind (#362).",
+    why: "A parent's move takes its open children with it: after a person moves a parent to To do or Backlog, no idle open child is left behind it (in Backlog behind a parent in To do, in To do or Blocked behind a parent in Backlog), unless a person holds it. Work under way is never moved, so a running child is never behind (#362). A move to To do that only drops the work of a parent in Backlog leaves the parent there, and moves no child (#390).",
     check(o) {
       return first(o.requests.filter((r) => r.status === 200 && r.item), (r) => {
         const to = movedTo(r);
         const parent = to ? o.items.find((each) => each.id === r.item) : undefined;
         if (!to || !parent) return null;
+        // Where the parent ended up. The host is read too: a lane edit whose read-back is lost is in To do there before the store says so.
+        if (to === "todo" && parent.item.backlog && (!parent.host || parent.host.backlog)) {
+          const went = ((r.response as { children?: { moved?: string[] } } | null | undefined)?.children?.moved ?? [])[0];
+          return went ? `${parent.id} stayed in Backlog at its move at step ${r.step}, and its child ${went} went to To do` : null;
+        }
         const left = o.items.find((child) => child.item.parent && refKey(child.item.parent) === parent.key && !isClosed(child)
           && !(child.item.holder && !child.item.holder.actor.bot)
           // Behind a parent in Backlog: any idle child out of Backlog, one that waits in Blocked on blockers or children of its own too (decision 175).

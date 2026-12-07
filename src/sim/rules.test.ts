@@ -859,6 +859,13 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const inBacklog = { ...child("C-1", "backlog"), job: job("C-1") };
     assert.equal(fires("J5", obs({ requests: to(toTodo), items: [parent("todo"), { ...inBacklog, w: { kind: "session", role: "triage" } }] })), null);
     assert.match(fires("J5", obs({ requests: to(toTodo), items: [parent("todo"), { ...inBacklog, w: { kind: "start", role: "implement", cause: "backlog" } }] })) ?? "", /open child C-1 stayed in Backlog/);
+    // A move that only drops the work of a parent in Backlog leaves it there: its children stay too, and one that went to To do is wrong (#390).
+    const stays = item("P-1", NOTHING, { item: workItem("P-1", { backlog: true }), card: card("P-1", { lane: "backlog" }) });
+    const went = (path: string, body: object) => [{ step: 1, path, body: body as Record<string, unknown>, status: 200, response: { children: { moved: ["C-1"], stayed: [] } }, item: "P-1" }];
+    assert.equal(fires("J5", obs({ requests: to(toTodo), items: [stays, child("C-1", "backlog", { backlog: true })] })), null);
+    for (const requests of [went("/api/item/pick", { steps: toTodo }), went("/api/item/move", { to: "todo" })]) {
+      assert.match(fires("J5", obs({ requests, items: [stays, child("C-1", "todo")] })) ?? "", /P-1 stayed in Backlog .* C-1 went to To do/);
+    }
     // A child a person holds stays; a child moved alone is no parent's move.
     const held = { actor: { id: "Ada@laptop-a", name: "Ada" } };
     assert.equal(fires("J5", obs({ requests: to(toTodo), items: [parent("todo"), child("C-1", "backlog", { holder: held })] })), null);

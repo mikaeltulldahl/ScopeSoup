@@ -1235,10 +1235,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const changed = changedSince(work, seen);
     if (changed) return sendError(response, 409, "CHANGED", changed);
     const typed = steps as PickStep[];
-    const target = pickTarget(typed);
     const first = await pickOne(work, typed, blockedBy, seen);
     if (!first.ok) return sendError(response, first.status, first.code, first.message);
     // A parent's move takes its open children with it (#362); children under way stay.
+    const target = pickTarget(typed, workByKey(ref)?.backlog === true);
     const children = target ? await moveChildren(work, target) : undefined;
     options.onRefresh?.();
     if (first.requested) return sendJson(response, 202, { ref, requested: first.requested, ...(children ? { children } : {}) });
@@ -3024,14 +3024,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
     }
     const work = typeof body.ref === "string" ? workByKey(body.ref) : undefined;
-    const to = handler === moveItem ? body.to : body.lane;
-    const target = to === "todo" || (to === "backlog" && handler !== moveItem) ? to : undefined;
-    if (!work || !target) {
-      const answer = await inProcess(handler, body);
-      return sendRaw(response, answer.status, answer.text);
-    }
+    const lane = body.lane === "backlog" || body.lane === "todo" ? body.lane : undefined;
+    const step: RequestStep | undefined = handler === moveItem ? (body.to === "todo" ? { kind: "move", to: "todo" } : undefined) : lane && { kind: "lane", lane };
     const answer = await inProcess(handler, body);
-    const children = answer.status < 400 ? await moveChildren(work, target) : undefined;
+    const target = work && step && answer.status < 400 ? pickTarget([step], workByKey(refKey(work.ref))?.backlog === true) : undefined;
+    const children = work && target ? await moveChildren(work, target) : undefined;
     if (!children) return sendRaw(response, answer.status, answer.text);
     options.onRefresh?.();
     let parsed: Record<string, unknown> = {};

@@ -112,6 +112,7 @@ test("the plan for a child: a held one stays with why, one already there is skip
   assert.deepEqual(childPlan("todo", child({ backlog: true }), false, at), { steps: [{ kind: "lane", lane: "todo" }] });
   assert.deepEqual(childPlan("todo", child(), false, at), { already: true });
   assert.deepEqual(childPlan("todo", child(), true, at), { already: true });
+  assert.deepEqual(childPlan("todo", child({ backlog: true }), true, at), { stays: "under way in Backlog" });
   assert.deepEqual(childPlan("triage", child(), true, at), { stays: "under way" });
   assert.deepEqual(childPlan("triage", child({ backlog: true }), false, at), { steps: [{ kind: "move", to: "triage" }] });
   assert.deepEqual(childPlan("backlog", child({ backlog: true }), false, at), { already: true });
@@ -228,7 +229,7 @@ test("a move over the API to To do takes the idle child as a pick does, and leav
   const moved = await move(parent.key, "todo");
   assert.equal(moved.status, 200, JSON.stringify(moved.body));
   assert.match(String(moved.body.message), /back in To do/);
-  assert.deepEqual(moved.body.children, { moved: [idle.ref.id], stayed: [] });
+  assert.deepEqual(moved.body.children, { moved: [idle.ref.id], stayed: [{ item: running.ref.id, why: "under way in Backlog" }] });
   assert.equal((await pageOf(idle.key)).lane, "todo");
   assert.equal(pickedFor(loadJobs(store)[running.key], "todo"), undefined, "its job runs on");
 
@@ -272,8 +273,37 @@ test("a parent moved to To do takes a Backlog child whose own triage is over, an
 
   const moved = await edit(parent.key, "todo");
   assert.equal(moved.status, 200, JSON.stringify(moved.body));
-  assert.deepEqual(moved.body.children, { moved: [triaged.ref.id], stayed: [] });
+  // The running one is named, so a person knows why the parent waits.
+  assert.deepEqual(moved.body.children, { moved: [triaged.ref.id], stayed: [{ item: running.ref.id, why: "under way in Backlog" }] });
+  const said = store.eventsAfter(0, 100_000).filter((event) => event.subject === parent.key && event.kind === "person.moved").at(-1);
+  assert.match(String((said?.data as { reason?: string }).reason), new RegExp(`${running.ref.id} stayed \\(under way in Backlog\\)`));
   assert.equal((await pageOf(triaged.key)).lane, "todo");
   assert.ok(loadJobs(store)[triaged.key], "its triage is kept");
   assert.equal((await pageOf(running.key)).lane, "backlog");
+});
+
+test("a parent in Backlog whose work is dropped stays there, and so do its children; with the lane to To do they go along (J5, #390)", async () => {
+  const drop = { kind: "move", to: "todo" };
+  const family = async (title: string) => {
+    const parent = await make(title);
+    const kid = await make(`${title}, part one`, parent.ref);
+    saveJobs(store, { ...loadJobs(store), [parent.key]: { item: parent.ref, workspace: "w7", branch: "scopesoup/v", failures: 0, fixRounds: 0, startedAt: "2026-11-18T09:00:00Z", at: atStep("triage") } });
+    return { parent, kid };
+  };
+  const sent = {
+    move: async (key: string) => post("/api/item/move", { ref: key, to: "todo" }, undefined, agentsBase),
+    pick: async (key: string) => pick(key, [drop]),
+  };
+  for (const [name, send] of Object.entries(sent)) {
+    const { parent, kid } = await family(`Wash the van by ${name}`);
+    const dropped = await send(parent.key);
+    assert.equal(dropped.status, 200, JSON.stringify(dropped.body));
+    assert.equal(dropped.body.children, undefined, name);
+    assert.equal((await pageOf(parent.key)).lane, "backlog", name);
+    assert.equal((await pageOf(kid.key)).lane, "backlog", name);
+  }
+  const { parent, kid } = await family("Wax the van");
+  const moved = await pick(parent.key, [drop, { kind: "lane", lane: "todo" }]);
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.deepEqual(moved.body.children, { moved: [kid.ref.id], stayed: [] });
 });
