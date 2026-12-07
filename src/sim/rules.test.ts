@@ -467,6 +467,12 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const merges = obs({ level: 2, action: tick, switches: paused, items: [item("A-1", { kind: "start", role: "implement", cause: "switch" })] });
     assert.equal(fires("G1", queued, obs({ action: { kind: "restart" }, switches: paused, items: queued.items }), merges), null);
     assert.match(fires("G1", queued, obs({ action: { kind: "restart" }, switches: paused, items: queued.items }), { ...merges, level: 4 }) ?? "", /was queue before the restart/);
+    // A blocker or child added while the session ran holds the same step once it is over, restart or not (decisions 130 and 175, #390).
+    const triaging = obs({ items: [item("A-1", { kind: "session", role: "triage" })] });
+    const blockedAt = (step: "triage" | "implement") => obs({ action: tick, switches: paused, items: [item("A-1", { kind: "blocker", on: [key("A-2")] }, { job: job("A-1", { at: atStep(step) }) })] });
+    const stopped = obs({ action: { kind: "restart" }, switches: paused, items: triaging.items });
+    assert.equal(fires("G1", triaging, stopped, blockedAt("triage")), null);
+    assert.match(fires("G1", triaging, stopped, blockedAt("implement")) ?? "", /had a triage session before the restart/, "another step");
     // A person picked Triage over the running implement session: after the restart the triage comes next, not the implement step (#268).
     const interrupted = job("A-1", { at: atStep("triage", { is: "running", session: "s1" }), pick: { by: "Ada", to: "triage", ending: AT } });
     const implementing = obs({ items: [item("A-1", { kind: "session", role: "implement" }, { job: interrupted })] });

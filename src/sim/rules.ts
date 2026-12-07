@@ -1018,7 +1018,7 @@ export const RULES: Rule[] = [
   // --- G. Restart and recovery ---
   {
     id: "G1",
-    why: "Restart: every switch is paused, and after the first tick each Item's W is what it was, except that a session became a wait to start the same step (not counted as a failure), or questions that waited for the session to end were written, or the restarts in a row reached the attempts' limit and a person is asked, or questions waiting to be posted again were posted, or a person on another machine's board answered it (#248), or an answer given before the restart that waited for its push settles it (#337).",
+    why: "Restart: every switch is paused, and after the first tick each Item's W is what it was, except that a session became a wait to start the same step (not counted as a failure; held by a blocker or child added meanwhile, if one was), or questions that waited for the session to end were written, or the restarts in a row reached the attempts' limit and a person is asked, or questions waiting to be posted again were posted, or a person on another machine's board answered it (#248), or an answer given before the restart that waited for its push settles it (#337).",
     check(o, prev, memo) {
       if (o.action.kind === "restart" && prev) {
         const on = (["triage", "implement", "review"] as const).find((r) => o.switches[r] === "started");
@@ -1082,7 +1082,9 @@ export const RULES: Rule[] = [
         if (w.kind === "session" && picked && (i.w.kind === "start" || i.w.kind === "session") && i.w.role === picked) return null;
         // Closed on another machine while this one was down (read at the restart's fetch): the first tick lets the job go, restart or not.
         if (i.w.kind === "nothing" && (i.item.state === "done" || i.item.state === "abandoned")) return null;
-        if (w.kind === "session") return i.w.kind === "start" && i.w.role === w.role ? null : `${i.id} had a ${w.role} session before the restart and is ${wText(i.w)} after the first tick`;
+        // A blocker or child added while the session ran holds that same step now (decisions 130 and 175, #390).
+        const heldStep = w.kind === "session" && i.w.kind === "blocker" && i.job !== undefined && stepAt(i.job) === w.role;
+        if (w.kind === "session") return (i.w.kind === "start" && i.w.role === w.role) || heldStep ? null : `${i.id} had a ${w.role} session before the restart and is ${wText(i.w)} after the first tick`;
         if (["person", "queue", "blocker", "nothing"].includes(w.kind) && wText(w) !== wText(i.w)) return `${i.id} was ${wText(w)} before the restart and is ${wText(i.w)} after the first tick`;
         return null;
       });
