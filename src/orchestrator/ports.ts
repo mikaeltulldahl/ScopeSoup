@@ -141,6 +141,11 @@ export interface AgentRunner {
   changeStat?(branch: string): Promise<{ path: string; lines: number }[]>;
   /** How many commits the branch has over the main branch (where it left it). Throws when the branch is not there. Without it the check is skipped. */
   commitsAhead?(branch: string): Promise<number>;
+  /**
+   * Null when the Item's branch and workspace hold no work at all: the branch has no commits over main, the workspace has it checked out
+   * and has no uncommitted changes. Else what is there, or why that cannot be told, as a sentence. Absent: never taken as nothing.
+   */
+  workHeld?(branch: string, workspace: string): Promise<string | null>;
   /** The full commit id the branch points at, for the item's log (`revision`, `review`) and to see a merge by the session. */
   head(branch: string): Promise<string>;
   /**

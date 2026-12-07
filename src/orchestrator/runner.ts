@@ -30,7 +30,7 @@ import type { RunCheck } from "./checkRunner.ts";
 import { createSetupRunner, ensureSetup, setupPromptLine } from "./setup.ts";
 import { prepareSlot, releaseSlot, slotPathFor } from "./slots.ts";
 import { gitRefs, sweepLeftovers } from "./strayRefs.ts";
-import { cloneRepoForBranch, deleteBranchInPool, loadHoldings, NoFreeClone, poolRepoPath, prepareClone, releaseClone, takeClone } from "./workspaces.ts";
+import { cloneRepoForBranch, deleteBranchInPool, loadHoldings, NoFreeClone, poolRepoPath, prepareClone, releaseClone, takeClone, uncommitted } from "./workspaces.ts";
 import type { PoolDeps } from "./workspaces.ts";
 import { NO_DECISIONS } from "./jobs.ts";
 import type { Resources } from "./resources.ts";
@@ -848,6 +848,24 @@ export function createRunner(deps: RunnerDeps): Runner {
       const config = deps.config();
       const repo = config.workspaces.kind === "pool" ? cloneRepoForBranch(store, config, branch) : config.repoPath;
       return commitsAhead(git, repo, config.mainBranch, config.remote, branch);
+    },
+
+    async workHeld(branch, workspace) {
+      const config = deps.config();
+      try {
+        const holding = config.workspaces.kind === "pool" ? loadHoldings(store)[workspace] : undefined;
+        const path = config.workspaces.kind === "pool" ? (holding?.held ? poolRepoPath(config, holding.clone) : null) : slotPathFor(store, config, workspace);
+        if (!path || !existsSync(path)) return `The workspace of ${branch} is gone, so whether it had uncommitted work cannot be told.`;
+        const ahead = await commitsAhead(git, path, config.mainBranch, config.remote, branch);
+        if (ahead > 0) return `The branch ${branch} has ${ahead} ${ahead === 1 ? "commit" : "commits"} over ${config.mainBranch}.`;
+        const on = (await git(["symbolic-ref", "--quiet", "--short", "HEAD"], path)).stdout.trim();
+        if (on !== branch) return `The workspace is on ${on || "no branch (a detached HEAD)"}, not on ${branch}, so the work may be there.`;
+        const dirt = await uncommitted(git, path, config.workspaces.kind === "pool" ? config.workspaces.keep ?? [] : []);
+        if (dirt.length > 0) return `The workspace has uncommitted changes (${dirt.slice(0, 5).map((line) => line.slice(3)).join(", ")}${dirt.length > 5 ? `, and ${dirt.length - 5} more` : ""}).`;
+        return null;
+      } catch (error) {
+        return `The branch ${branch} or its workspace could not be read (${error instanceof Error ? error.message : String(error)}).`;
+      }
     },
 
     async head(branch) {

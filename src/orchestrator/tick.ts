@@ -29,7 +29,7 @@ import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
 import { claimedAt, flushOutbox, loadOutbox, logLine, owedJobLine, withOutbox } from "./outbox.ts";
-import { afterRewrite, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
+import { closeNothingLeft, afterRewrite, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
 import type { Store } from "../store/store.ts";
@@ -917,8 +917,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     const parkedBefore = parkedOf(job);
     // A post that failed in an earlier tick; one that fails in this tick is tried again by the next.
     const repost = parkedOf(job)?.retry === "post";
-    // A merged Item reopened on GitHub is work again: its merged job is over too.
-    const over = !item || item.state === "done" || item.state === "abandoned" || (job.at.kind === "merged" && item.merged?.reopened !== undefined);
+    // A merged Item reopened on GitHub is work again: its merged job is over too. So is one closed with nothing to change (the store has
+    // its close at once) that is open now: it was reopened.
+    const over = !item || item.state === "done" || item.state === "abandoned" || (job.at.kind === "merged" && (item.merged?.reopened !== undefined || job.nothingLeft !== undefined));
     // Closing an Item ends everything it owns (decision 5): its step session is stopped at once and its result not taken; the job
     // closes below, once that session is gone. Done at the implement step is the usual end (the session merged, and the host closed
     // the Item): when that session is over already, what it said (drafts, questions about other Items) is still taken.
@@ -1159,7 +1160,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     if (item && (waits === "implement" || waits === "review")) overturnsBack(ctx, job);
     // A job at the review step at level 2 (the level was lowered while it waited for a reviewer): nobody reviews at this level, and
     // the implementor merges. Its own session is resumed to merge it, as level 2 does after a build.
-    if (item && config.level === 2 && waitingStep(phaseOf(job)) === "review" && !pickedFor(job, "in-review")) reviewOffAtLevel2(ctx, job);
+    if (item && config.level === 2 && waitingStep(phaseOf(job)) === "review" && !pickedFor(job, "in-review")) await reviewOffAtLevel2(ctx, job);
     // A change in the merge queue when the level was lowered below 4: the queue is not driven there, and the implementor merges, once
     // nothing of the queue's is in flight for it (`settleQueueBelowLevel4`).
     if (item && queueLeft && phaseOf(job).at === "queued" && job.queued !== undefined) queueOffBelowLevel4(ctx, job);
@@ -1324,11 +1325,17 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // An open blocker holds the next step of work under way, as it holds a new Item (decision 3): a person may have added it, or a
     // person's Triage pick looked at a blocked Item and found it ready. Only that pick runs on a blocked Item (#243).
     if (!(stepAt(job) === "triage" && pickedFor(job, "triage") !== undefined)) {
-      const held = heldBackBy(store, item, items, owed);
+      // Read now: what it waited for may have closed in this tick (the queue merged it, say).
+      const held = heldBackBy(store, latest ?? item, store.list<WorkItem>("work"), owed);
       if (held) {
         reasons.push(`${item.ref.id} is ${held} before its ${stepAt(job)} step`);
         continue;
       }
+    }
+    // The review agreed that nothing is left (decision 175): no session, the Item is closed. A person's In review pick looks again instead.
+    if (job.nothingLeft?.approved && stepAt(job) === "review" && pickedFor(job, "in-review") === undefined) {
+      if (level >= 3) await closeNothingLeft(ctx, job, item);
+      continue;
     }
     // Level 0 starts only what a person picked.
     if (level === 0 && !personAsked(job, stepAt(job))) continue;

@@ -916,6 +916,12 @@ export async function emptyBranch(ctx: Context, job: Job): Promise<string | null
   return ahead > 0 ? null : `The branch ${job.branch} has no commits over ${ctx.config.mainBranch}, so there is no change to review or merge.`;
 }
 
+/** Null when the Item's branch and workspace were read and hold no work (decision 175), else what is there or why that cannot be told. */
+async function workHeld(ctx: Context, job: Job): Promise<string | null> {
+  if (!ctx.deps.runner.workHeld) return "Whether its workspace holds work cannot be told here.";
+  return ctx.deps.runner.workHeld(job.branch, job.workspace);
+}
+
 /**
  * The change is built: from level 3 (Review) it goes to review, else it is handed over. At level 2 the implementor merged it
  * itself (or opened a pull request), so the hand-over looks at what it did.
@@ -1234,7 +1240,9 @@ function afterAnswer(ctx: Context, job: Job, name: string, askedBy: string): voi
  * Level 2 and a job at the review step (the level was lowered while it waited for a reviewer): nobody reviews at level 2, and the
  * implementor merges. Its own session is resumed to merge it, as level 2 does after a build.
  */
-export function reviewOffAtLevel2(ctx: Context, job: Job): void {
+export async function reviewOffAtLevel2(ctx: Context, job: Job): Promise<void> {
+  // Nothing committed (decision 175): there is nothing to merge, and nobody checks it, so a person does.
+  if (job.nothingLeft) return parkNothing(ctx, job, `Nothing to change: the implementor found nothing left to do, and the project is at level 2, where nobody reviews that. It said: ${job.nothingLeft.summary} If that is right, close the Item; answer here to have it try again.`);
   backToImplementor(
     ctx, job,
     `Nobody reviews at this level now. If the work is done, merge it to ${ctx.config.mainBranch} and push the way CLAUDE.md says (or open a pull request if it says so).`,
@@ -1524,6 +1532,8 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     // A person's Implement anyway (overruling triage) was for this step; what comes next goes as the level says.
     pickDone(job, "implement");
     job.implement = answer;
+    // Set again below when it ends with nothing committed once more; a question, say, ends it.
+    delete job.nothingLeft;
     // Done is the usual end here (it merged, and the host closed the Item). Closed as a duplicate while it worked: what it asked the
     // Item it duplicates goes with it, as a triage's would; drafts and questions about other Items stay.
     const partner = now?.state === "abandoned" ? now.duplicateOf : undefined;
@@ -1565,21 +1575,26 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
         return;
       }
     }
-    // Done with nothing committed, on the first build or in a round a review of that sent back (decision 175): the review checks that
-    // nothing is left, and its approval closes the Item as done without a person. Where no review runs, it goes to a person to close
-    // it (or to answer, which runs the step again). In any other fix round the step failed.
-    if (empty && (job.fixRounds === 0 || job.nothingLeft) && ctx.config.level >= 3) {
+    // Done with nothing committed, on the first build or in a round a review of that sent back (no revision yet): the review checks that
+    // nothing is left, and its approval closes the Item as done without a person (decision 175). Work that is not on the branch, or a
+    // branch that cannot be read, is never "nothing": that goes to a person, as does a level where no review runs (to close it, or to
+    // answer, which runs the step again). In any other fix round the step failed.
+    const first = job.fixRounds === 0 || job.head === undefined;
+    const held = empty && first ? await workHeld(ctx, job) : null;
+    if (empty && first && held === null && ctx.config.level >= 3) {
       delete job.resumeWith;
       job.nothingLeft = { summary: clipText(answer.summary.trim() || "nothing", 600) };
       if (overturnsBack(ctx, job)) return;
       dropMark(job, "merge");
       return next(ctx, job, "review", `Nothing committed: the implementer reported the work done and found nothing to change. Next: review checks that nothing is left.`);
     }
-    if (!empty) delete job.nothingLeft;
-    if (empty && job.fixRounds === 0) {
+    if (empty && first) {
+      const said = `It said: ${clipText(answer.summary.trim() || "nothing", 600)}`;
       return parkByStep(
         ctx, job, "escalated",
-        `Nothing to change: the implementer reported the work done, but ${empty} It said: ${clipText(answer.summary.trim() || "nothing", 600)} If that is right, close the Item; answer here to have it try again.`,
+        held !== null
+          ? `The implementer reported the work done and committed nothing on ${job.branch}, but there may be work that is not on it: ${held} ${said} Answer here to have it commit that work, or close the Item if nothing is left.`
+          : `Nothing to change: the implementer reported the work done, but ${empty} ${said} If that is right, close the Item; answer here to have it try again.`,
         "escalation",
       );
     }
@@ -1603,7 +1618,8 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     if (!answer) return failed(ctx, job, "The reviewer's answer does not have the expected shape, or has tool-call markup inside a string.");
     job.review = answer;
     // A review of nothing committed (decision 175) while the branch still has nothing: there is no revision to write or approve.
-    const nothing = job.nothingLeft !== undefined && (await emptyBranch(ctx, job)) !== null;
+    const checkedNothing = job.nothingLeft !== undefined;
+    const nothing = checkedNothing && (await emptyBranch(ctx, job)) !== null;
     if (!nothing) delete job.nothingLeft;
     // The head the reviewer saw: one a fresh session's catch-up moved (work another machine pushed, merged in before the review, #282)
     // is a revision of its own, and the one reviewed.
@@ -1613,9 +1629,10 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     await writeReview(ctx, job, answer);
     await keepDrafts(ctx, job, "reviewer", answer.drafts);
     const must = answer.findings.filter((finding) => finding.severity === "must");
-    if (nothing && answer.verdict === "approve" && must.length === 0) {
-      if (overturnsBack(ctx, job)) return;
-      return closeNothingLeft(ctx, job, item);
+    // Commits that came while the reviewer checked that nothing was left: it did not review them.
+    if (checkedNothing && !nothing && answer.verdict === "approve" && must.length === 0) {
+      delete job.reviewedHead;
+      return next(ctx, job, "review", `The review found nothing left to do, but ${job.branch} has commits since. Next: review of those.`);
     }
     if (answer.verdict === "approve" && must.length === 0) {
       // An approval starts the review rounds' progress afresh; the merge's stays.
@@ -1634,6 +1651,11 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
         );
       }
       if (should.length > 0) await draftShould(ctx, job, item, should);
+      // Nothing to merge: the tick closes the Item, when no blocker and no child added meanwhile holds it (`closeNothingLeft`).
+      if (nothing) {
+        job.nothingLeft!.approved = true;
+        return next(ctx, job, "review", "The review agrees that nothing is left. Next: the Item is closed as done.");
+      }
       if (ctx.config.level >= 4) return handOver(ctx, job, item);
       // Level 3: Scope Soup merges nothing below level 4. The implementor's own session is resumed to merge it.
       return backToImplementor(ctx, job, APPROVED, "The review approves. Next: the implementor merges it as the project's CLAUDE.md says.", { merge: true });
@@ -1664,13 +1686,20 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
 
 /**
  * The implementor committed nothing and the review agrees nothing is left (decision 175): the Item is closed as done without a person,
- * with what the implementor said; a reopen undoes it. Scope Soup's claim goes first, as after a merge. Where writes are off, it parks
- * for a person to close it.
+ * with what the implementor said; a reopen undoes it. Its branch and workspace are read once more first: anything there goes to a
+ * person instead. Scope Soup's claim goes first, as after a merge. Where writes are off, it parks for a person to close it.
  */
-async function closeNothingLeft(ctx: Context, job: Job, item: WorkItem | null): Promise<void> {
+export async function closeNothingLeft(ctx: Context, job: Job, item: WorkItem | null): Promise<void> {
   const { actions } = ctx.deps;
   const key = refKey(job.item);
   const said = job.nothingLeft?.summary ?? "nothing";
+  delete job.resumeWith;
+  const held = await workHeld(ctx, job);
+  if (held !== null) {
+    return parkNothing(ctx, job, `The implementor and the review found nothing left to do, but there may be work: ${held} Nothing was closed. Answer here to have the implementor commit that work, or close the Item if nothing is left. The implementor said: ${said}`);
+  }
+  // Its branch is all on main: where the job ends, as after a merge, so no step starts on the closed Item.
+  const head = await headOf(ctx, job);
   const reason = `Nothing to change: the implementer found nothing left to do, and the review agrees. It said: ${said} Closing this Item as done; reopen it if something is left.`;
   let result: "closed" | "by-hand" = "by-hand";
   if (actions.closeDone) {
@@ -1684,11 +1713,18 @@ async function closeNothingLeft(ctx: Context, job: Job, item: WorkItem | null): 
         throw error;
       }
     });
-    if (failed) return park(ctx, job, "escalated", `${reason} Closing it on ${job.item.host} failed: close it by hand, or answer here to have the implementer try again.`, "escalation");
+    if (failed) return parkNothing(ctx, job, `${reason} Closing it on ${job.item.host} failed: close it by hand, or answer here to have the implementer try again.`);
   }
-  if (result === "by-hand") return park(ctx, job, "escalated", `${reason} Writes to ${job.item.host} are off: close it there by hand, or answer here to have the implementer try again.`, "escalation");
-  delete job.resumeWith;
+  if (result === "by-hand") return parkNothing(ctx, job, `${reason} Writes to ${job.item.host} are off: close it there by hand, or answer here to have the implementer try again.`);
+  markMerged(job, head ?? "");
   ctx.commit("orchestrator.item_closed", `${job.item.id} was closed as done: its implementer committed nothing, and the review agrees nothing is left.`, key, { nothingLeft: true, ...(item ? { title: item.title } : {}) });
+}
+
+/** Work that was to be closed with nothing to change goes to a person instead; their answer runs the implement step again. */
+function parkNothing(ctx: Context, job: Job, reason: string): Promise<void> {
+  delete job.nothingLeft;
+  nextStep(job, "implement");
+  return parkByStep(ctx, job, "escalated", reason, "escalation");
 }
 
 /**
@@ -1737,7 +1773,7 @@ async function keepDrafts(ctx: Context, job: Job, role: DraftRole, drafts: reado
  */
 async function draftShould(ctx: Context, job: Job, item: WorkItem | null, should: readonly Finding[]): Promise<void> {
   const listed = should.map((finding) => clipText(`${finding.file ? `${finding.file}: ` : ""}${finding.text.trim()}`, 300)).join(" / ");
-  ctx.commit("orchestrator.should_drafted", `The review approved with ${plural(should.length, "\`should\` finding")}; they become a draft for a person, and the merge goes on: ${listed}`, refKey(job.item), { findings: should.length });
+  ctx.commit("orchestrator.should_drafted", `The review approved with ${plural(should.length, "\`should\` finding")}; they become a draft for a person, and ${job.nothingLeft ? "the close" : "the merge"} goes on: ${listed}`, refKey(job.item), { findings: should.length });
   await keepDrafts(ctx, job, "reviewer", [shouldDraft(item ?? { ref: job.item, title: job.item.id }, should)]);
 }
 

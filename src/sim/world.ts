@@ -246,6 +246,8 @@ export class SimWorld {
   fair = false;
   /** Items whose implementor asked once under Fair, and whose wrap-up failed once under Fair. */
   private fairAsked = new Set<string>();
+  /** The Items whose implementor found nothing to change under Fair. */
+  private fairNothing = new Set<string>();
   private fairWrapFailed = new Set<string>();
   /** What the last tick reported, when the step was a tick. */
   lastTick: TickReport | null = null;
@@ -900,7 +902,10 @@ export class SimWorld {
     // Under Fair each Item's first implementor asks once (#5): the fair round answers it, within its hold or after its wrap-up.
     const askFair = this.fair && !this.fairAsked.has(id);
     if (askFair) this.fairAsked.add(id);
-    const roll = askFair ? 11 : this.fair ? 0 : r.int(20);
+    // And for every third Item one that has no work yet finds nothing to change, once (decision 175).
+    const nothingFair = this.fair && !askFair && Number(id.split("-").pop()) % 3 === 1 && !this.fairNothing.has(id) && (() => { const head = this.git.branches.get(branch); return !head || this.git.contains(head, this.git.main) === true; })();
+    if (nothingFair) this.fairNothing.add(id);
+    const roll = askFair ? 11 : nothingFair ? 10 : this.fair ? 0 : r.int(20);
     const commit = (): string => {
       const head = this.git.branches.get(branch) ?? this.git.main;
       // Mostly on the paths the triage named; now and then elsewhere.
@@ -943,11 +948,19 @@ export class SimWorld {
       }
       return { output: { done: true, summary: "Did it." }, ...(merged ? { merged } : {}) };
     }
-    if (roll < 11) return { output: { done: true, summary: NOTHING_TO_CHANGE } };
+    if (roll < 11) {
+      // Now and then it says so with its work not committed: that must never close the Item as done (C1).
+      const tree = this.git.worktrees.get(workspace);
+      if (tree && r.chance(0.4)) {
+        tree.dirty.push(r.pick(PATHS)!);
+        this.count("nothing-with-edits");
+      } else this.count("nothing-to-change");
+      return { output: { done: true, summary: NOTHING_TO_CHANGE } };
+    }
     if (roll < 17) {
       this.count("implement-question");
       // Mostly it has worked before it asks: commits on the branch, and now and then edits not committed yet (#271: work a wait keeps).
-      if (this.fair || r.chance(0.7)) commit();
+      if ((this.fair && Number(id.split("-").pop()) % 3 !== 1) || (!this.fair && r.chance(0.7))) commit();
       const tree = this.git.worktrees.get(workspace);
       if (tree && !this.fair && r.chance(0.3)) tree.dirty.push(r.pick(PATHS)!);
       return { output: { done: false, summary: "Need to ask.", question: this.question(r, 70) } };

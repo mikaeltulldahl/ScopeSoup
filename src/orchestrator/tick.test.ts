@@ -196,6 +196,7 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
   let count = 0;
   const sessions = new Map<string, Session>();
   const runner: FakeRunner = {
+    workHeld: async () => null,
     requests: [], released: [], deleted: [], stops: [], paths: ["src/a.ts"], merges: true, main: MAIN_START, saved: [], instance: "run-1",
     async commitWork(workspace) {
       runner.attempts = (runner.attempts ?? 0) + 1;

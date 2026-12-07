@@ -341,9 +341,7 @@ export const RULES: Rule[] = [
       // An owed hand-over needs no session and so no slot (the product's W says start(hand-over, next)): one this tick's own settle left
       // owed (an answer read from another board's line, say; it owed none before the tick) is made by the next tick (#282).
       const leftOwed = (i: ItemObs): boolean => i.job?.at.kind === "hand-over" && prevOf(prev, i.key)?.job?.at.kind !== "hand-over";
-      // What it waited for closed in this tick, after the tick looked for work: an event says so, and the next tick starts it.
-      const freed = (i: ItemObs): boolean => prevOf(prev, i.key)?.w.kind === "blocker" && o.events.some((e) => e.kind === "orchestrator.unblocked" && e.subject === i.key);
-      const slot = o.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !leftOwed(i) && !freed(i) && !o.tick!.idle!.includes(`${i.id} is not started here`));
+      const slot = o.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !leftOwed(i) && !o.tick!.idle!.includes(`${i.id} is not started here`));
       return slot ? `the tick says "${o.tick.idle.slice(0, 80)}", yet ${slot.id} waits only for a slot` : null;
     },
   },
@@ -645,7 +643,15 @@ export const RULES: Rule[] = [
         if (o.ledger.closesAsked.has(i.key)) return null;
         if (o.git.mainMoves.some((m) => m.item === i.key)) return null;
         if (answeredOn[i.id]) return null;
-        if (i.item.state === "done" && nothingLeftApproved(o, i.key)) return null;
+        if (i.item.state === "done" && nothingLeftApproved(o, i.key)) {
+          // "Nothing left" means nothing at the close: no commit over main on its branch, and no edits in its worktree.
+          const branch = `scopesoup/${i.id}`;
+          const head = o.git.branches.get(branch);
+          const tree = o.git.worktrees.find((each) => each.item === i.key);
+          if (head && o.git.contains(head, o.git.main) !== true && o.git.commit(head)?.by === "agent") return `${i.id} was closed as done with nothing to change, but ${branch} has commits over main`;
+          if (tree && (tree.branch !== branch || tree.dirty.length + tree.untracked.length > 0)) return `${i.id} was closed as done with nothing to change, but its worktree has work that is not committed on ${branch}`;
+          return null;
+        }
         return `${i.id} was closed (${i.item.state}) with no person's close of it and no merge`;
       });
     },

@@ -396,9 +396,10 @@ export interface Job {
   shouldSent?: string[];
   /**
    * The implementor answered done with nothing committed (decision 175), and what it said: the review checks that nothing is left; its
-   * approval closes the Item as done, its changes send it back. Cleared when the branch has commits again.
+   * approval (`approved`) closes the Item as done, once no blocker and no child holds it, its changes send it back. Cleared when the
+   * implementor ends with anything else, or work is found.
    */
-  nothingLeft?: { summary: string };
+  nothingLeft?: { summary: string; approved?: true };
   /** The change a person saw at the fence and let go on (its paths and lines): the fence is widened to it. */
   fence?: FenceSeen;
   /** The branch's head as last written to the item's log in a `revision` line. */
