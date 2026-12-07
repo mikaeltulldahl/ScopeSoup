@@ -9,15 +9,19 @@ import type { Job, JobAt } from "../orchestrator/jobs.ts";
 import type { SessionRequest } from "../orchestrator/ports.ts";
 import { FakeGit } from "./git.ts";
 import type { GitObs, ItemObs, Observation, StartObs } from "./observe.ts";
-import { touchingCount, uniqueLeftovers } from "./observe.ts";
+import { observe, touchingCount, uniqueLeftovers } from "./observe.ts";
 import type { RunOptions } from "./play.ts";
 import { play } from "./play.ts";
 import type { Rule } from "./rules.ts";
 import { RULE_IDS, RULES } from "./rules.ts";
 import type { W } from "./waits.ts";
+import { wText } from "./waits.ts";
 import type { Action, Ledger } from "./world.ts";
-import { atStep } from "../orchestrator/jobs.ts";
+import { metaHost } from "./metaHost.ts";
+import { SimWorld } from "./world.ts";
+import { atStep, saveJobs } from "../orchestrator/jobs.ts";
 import { TOO_LARGE } from "../orchestrator/cycle.ts";
+import { triagedText } from "../orchestrator/recheck.ts";
 
 const AT = "2026-11-18T10:00:00.000Z";
 const key = (id: string): string => `metaBranch:work:${id}`;
@@ -115,6 +119,18 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     };
     assert.match(fires("A1", blocked("laptop-a")) ?? "", /not Blocked/, "this machine's own question");
     assert.equal(fires("A1", blocked("laptop-b")), null, "laptop-b's question: a wait for answers comes before a blocker (decision 3)");
+  });
+  it("A1", "a blocked Item in Backlog anywhere but in Backlog until its work has begun, then anywhere but in Blocked (decision 121, #390)", () => {
+    const at = (lane: "backlog" | "blocked" | "todo", over: Partial<Job> = {}, backlog = true) =>
+      obs({ items: [item("A-1", { kind: "blocker", on: [key("A-2")] }, { item: workItem("A-1", backlog ? { backlog } : {}), job: job("A-1", over), card: card("A-1", { lane }) })] });
+    // A person's one-off triage there, or a job the next tick drops: the board keeps it in Backlog, blocked or not.
+    assert.equal(fires("A1", at("backlog")), null);
+    assert.match(fires("A1", at("blocked")) ?? "", /in blocked, not Backlog/);
+    assert.match(fires("A1", at("todo")) ?? "", /in todo, not Backlog/);
+    assert.match(fires("A1", at("backlog", {}, false)) ?? "", /in backlog, not Blocked/, "an Item in To do");
+    const begun = { at: atStep("implement"), head: "1".repeat(40) };
+    assert.match(fires("A1", at("backlog", begun)) ?? "", /in backlog, not Blocked/, "a change exists");
+    assert.equal(fires("A1", at("blocked", begun)), null);
   });
   it("A1", "a timed wait whose card says another cause (decision 3, #230)", () => {
     // Read after a tick (between ticks the card is the last tick's, #238).
@@ -452,6 +468,15 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const merges = obs({ level: 2, action: tick, switches: paused, items: [item("A-1", { kind: "start", role: "implement", cause: "switch" })] });
     assert.equal(fires("G1", queued, obs({ action: { kind: "restart" }, switches: paused, items: queued.items }), merges), null);
     assert.match(fires("G1", queued, obs({ action: { kind: "restart" }, switches: paused, items: queued.items }), { ...merges, level: 4 }) ?? "", /was queue before the restart/);
+    // A blocker or child added while the session ran holds the same step once it is over, restart or not (decisions 130 and 175, #390).
+    const triaging = obs({ items: [item("A-1", { kind: "session", role: "triage" })] });
+    const blockedAt = (step: "triage" | "implement") => obs({ action: tick, switches: paused, items: [item("A-1", { kind: "blocker", on: [key("A-2")] }, { job: job("A-1", { at: atStep(step) }) })] });
+    const stopped = obs({ action: { kind: "restart" }, switches: paused, items: triaging.items });
+    assert.equal(fires("G1", triaging, stopped, blockedAt("triage")), null);
+    assert.match(fires("G1", triaging, stopped, blockedAt("implement")) ?? "", /had a triage session before the restart/, "another step");
+    // A person's Triage pick runs on a blocked Item (decision 104): a restart that leaves it waiting on the blocker lost the pick.
+    const asked = obs({ items: [item("A-1", { kind: "session", role: "triage" }, { job: job("A-1", { at: atStep("triage", { is: "running", session: "s1" }), pick: { by: "Ada", to: "triage" } }) })] });
+    assert.match(fires("G1", asked, { ...stopped, items: asked.items }, blockedAt("triage")) ?? "", /had a triage session before the restart/, "the pick is lost");
     // A person picked Triage over the running implement session: after the restart the triage comes next, not the implement step (#268).
     const interrupted = job("A-1", { at: atStep("triage", { is: "running", session: "s1" }), pick: { by: "Ada", to: "triage", ending: AT } });
     const implementing = obs({ items: [item("A-1", { kind: "session", role: "implement" }, { job: interrupted })] });
@@ -834,6 +859,17 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     // Work under way is not behind a parent in To do, and a triage leaves Backlog children in Backlog.
     assert.equal(fires("J5", obs({ requests: to(toTodo), items: [parent("todo"), child("C-1", "in-progress")] })), null);
     assert.equal(fires("J5", obs({ requests: to([{ kind: "move", to: "triage" }]), items: [parent("todo"), child("C-1", "backlog")] })), null);
+    // In Backlog, a child whose triage runs stays where it is; one whose job only waits is idle, and goes along (#390).
+    const inBacklog = { ...child("C-1", "backlog"), job: job("C-1") };
+    assert.equal(fires("J5", obs({ requests: to(toTodo), items: [parent("todo"), { ...inBacklog, w: { kind: "session", role: "triage" } }] })), null);
+    assert.match(fires("J5", obs({ requests: to(toTodo), items: [parent("todo"), { ...inBacklog, w: { kind: "start", role: "implement", cause: "backlog" } }] })) ?? "", /open child C-1 stayed in Backlog/);
+    // A move that only drops the work of a parent in Backlog leaves it there: its children stay too, and one that went to To do is wrong (#390).
+    const stays = item("P-1", NOTHING, { item: workItem("P-1", { backlog: true }), card: card("P-1", { lane: "backlog" }) });
+    const went = (path: string, body: object) => [{ step: 1, path, body: body as Record<string, unknown>, status: 200, response: { children: { moved: ["C-1"], stayed: [] } }, item: "P-1" }];
+    assert.equal(fires("J5", obs({ requests: to(toTodo), items: [stays, child("C-1", "backlog", { backlog: true })] })), null);
+    for (const requests of [went("/api/item/pick", { steps: toTodo }), went("/api/item/move", { to: "todo" })]) {
+      assert.match(fires("J5", obs({ requests, items: [stays, child("C-1", "todo")] })) ?? "", /P-1 stayed in Backlog .* C-1 went to To do/);
+    }
     // A child a person holds stays; a child moved alone is no parent's move.
     const held = { actor: { id: "Ada@laptop-a", name: "Ada" } };
     assert.equal(fires("J5", obs({ requests: to(toTodo), items: [parent("todo"), child("C-1", "backlog", { holder: held })] })), null);
@@ -891,6 +927,69 @@ async function holdsOn(id: string, options: Shrunk, actions: Action[]): Promise<
   const result = await play(1, options as RunOptions, actions, RULES.filter((each) => each.id === id));
   assert.deepEqual(result.failures.filter((f) => f.rule === id).map((f) => f.message), []);
 }
+
+describe("the checker reads what holds a first implement step back as the product does (#390)", { concurrency: 1 }, () => {
+  /** A world where A-1 waits at its first implement step on src/a.ts, and `setUp` made what holds it. */
+  async function waiting(setUp: (world: SimWorld) => Promise<void>): Promise<SimWorld> {
+    const world = new SimWorld({ items: 3, level: 3, slots: 2 });
+    await world.init(3);
+    world.store.tx(() => saveJobs(world.store, { [key("A-1")]: job("A-1", { at: atStep("implement"), seenInTodo: true, triaged: { at: AT, ...triagedText(world.items()[0]!), blockers: [] }, triage: { ready: true, size: "small", paths: ["src/a.ts"], hidesDecision: false } }) }));
+    await setUp(world);
+    return world;
+  }
+  /** Plays a tick, and returns W of A-1 after it and what A1, A6 and H5 say is wrong; `was` is W before it. */
+  async function ticked(world: SimWorld): Promise<{ was: string; w: string; wrong: string[]; started: boolean }> {
+    const before = await observe(world, 1, { kind: "sync" }, undefined, 0);
+    await world.apply({ kind: "tick" });
+    const after = await observe(world, 1, { kind: "tick" }, before, 0);
+    const wrong = ["A1", "A6", "H5"].flatMap((id) => fires(id, before, after) ?? []);
+    const wOf = (o: Observation): string => wText(o.items.find((each) => each.id === "A-1")!.w);
+    return { was: wOf(before), w: wOf(after), wrong, started: world.runner.requests.some((each) => each.subject.id === "A-1") };
+  }
+
+  test("an Item another machine holds is busy with a person's paths before any triage (decision 170; seed 16, wide 297, long 48)", async () => {
+    const world = await waiting(async (w) => {
+      await w.host.write!.appendLog!({ host: "metaBranch", kind: "work", id: "A-2" }, { kind: "scope", by: { who: "Ada", agent: false }, fields: { size: "small", paths: ["src/a.ts"] } });
+      await w.apply({ kind: "foreign-claim", item: "A-2" });
+      await w.apply({ kind: "sync" });
+    });
+    assert.deepEqual(await ticked(world), { was: "start(implement, same-files)", w: "start(implement, same-files)", wrong: [], started: false });
+  });
+
+  test("a blocked Item a machine's Scope Soup holds and has not begun is not busy; one an agent claimed itself is", async () => {
+    const heldBy = (who: string, by: "blocker" | "child" | "nothing") => waiting(async (w) => {
+      const a2 = { host: "metaBranch", kind: "work", id: "A-2" } as const;
+      const a3 = { host: "metaBranch", kind: "work", id: "A-3" } as const;
+      const other = metaHost({ remote: w.remote, machine: "laptop-b", idPrefix: "B", now: () => w.now() });
+      if (by === "blocker") await w.host.write!.editWork!(a2, { blockedBy: [a3] });
+      if (by === "child") await w.host.write!.editWork!(a3, { parent: a2 });
+      await other.write!.appendLog!(a2, { kind: "session", by: { who: "scopesoup", agent: true }, fields: { role: "triage", ready: true, outcome: "succeeded", paths: ["src/a.ts"] } });
+      await other.write!.appendLog!(a2, { kind: "claimed", by: { who, agent: true }, fields: { until: new Date(w.ms + 3600_000).toISOString() } });
+      await w.apply({ kind: "sync" });
+    });
+    const starts = { was: "start(implement, slot)", w: "session(implement)", wrong: [], started: true };
+    const waits = { was: "start(implement, same-files)", w: "start(implement, same-files)", wrong: [], started: false };
+    assert.deepEqual(await ticked(await heldBy("scopesoup", "nothing")), waits);
+    assert.deepEqual(await ticked(await heldBy("scopesoup", "blocker")), starts);
+    assert.deepEqual(await ticked(await heldBy("scopesoup", "child")), starts);
+    assert.deepEqual(await ticked(await heldBy("helper", "blocker")), waits);
+  });
+
+  test("a parent waits on an open child only the host's count tells of (decision 175; wide seed 219)", async () => {
+    const world = await waiting(async (w) => {
+      // Held elsewhere, so the tick does not read it for a start.
+      await w.apply({ kind: "foreign-claim", item: "A-2" });
+      await w.apply({ kind: "sync" });
+      await w.host.write!.editWork!({ host: "metaBranch", kind: "work", id: "A-2" }, { parent: { host: "metaBranch", kind: "work", id: "A-1" } });
+      // The store has read the parent again (a claim does), and not yet the child.
+      const read = (await w.host.work!.listWork()).items.find((each) => each.ref.id === "A-1")!;
+      w.store.tx(() => w.store.put(read, "sync", w.now()));
+    });
+    const { w, wrong, started } = await ticked(world);
+    assert.match(w, /^blocker\(/);
+    assert.deepEqual({ wrong, started }, { wrong: [], started: false });
+  });
+});
 
 describe("a parent is a link (decision 175)", { concurrency: 1 }, () => {
   test("K1: long seed 1, shrunk: a person's Child link is the other Item's parent", async () => {

@@ -127,15 +127,20 @@ export function busyItems(jobs: Jobs, logs: (item: Ref) => readonly LogRecord[] 
 /**
  * The Items another machine's agent holds a live claim on (#296), with the paths and links their newest triage named in the log
  * (`namedInLog`): an agent's claim that stands, on an open Item with no job here, and not this machine's own (`self`, the claimant).
- * Their work is that machine's, so it is read from the store's Items, not this machine's jobs.
+ * Their work is that machine's, so it is read from the store's Items, not this machine's jobs. One that a machine's Scope
+ * Soup holds (`scopesoup@<machine>`), whose work has not begun and that waits on an open blocker or child cannot start there, so it is left
+ * out: else a ring of waits closes through it (#390). An agent that claimed it itself is held by no blocker, and counts.
  */
 export function busyElsewhere(items: readonly WorkItem[], jobs: Jobs, now: string, self?: string): NamedFiles[] {
   const at = Date.parse(now);
+  const children = childMap(items);
+  const open = new Set(items.filter((item) => item.state !== "done" && item.state !== "abandoned").map((item) => refKey(item.ref)));
   return items.flatMap((item) => {
     const holder = item.holder;
     if (item.state === "done" || item.state === "abandoned" || jobs[refKey(item.ref)] || !holder?.actor.bot || holder.actor.id === self || !holdStands(holder, at)) return [];
     // The meta branch's log, or the record of a GitHub or Jira issue.
     const named = namedInLog(item.ref, logOf(item));
+    if (named?.triagedAt !== undefined && holder.actor.id.startsWith("scopesoup@") && (item.blockedBy.some((blocker) => open.has(refKey(blocker))) || openChildrenOf(item, children).count > 0)) return [];
     return named ? [named] : [];
   });
 }

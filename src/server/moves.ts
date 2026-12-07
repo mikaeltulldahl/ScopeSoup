@@ -257,14 +257,18 @@ export function applyMove(jobs: Jobs, key: string, move: Move, input: MoveInput,
 
 // A parent's move takes its open children with it (#362). Pure, so the server and its tests read the same rules.
 
-/** Where a pick puts the Item, if it moves it: Triage again, To do (the move or the lane), or Backlog; the last such step decides. */
+/**
+ * Where a pick puts the Item, if it moves it: Triage again, To do (the move or the lane), or Backlog; the last such step decides. The move
+ * to To do only drops the work: an Item that is in Backlog after it (`backlog`) stayed there, and was not moved (#390).
+ */
 export type Target = "triage" | "todo" | "backlog";
 
-export function pickTarget(steps: readonly RequestStep[]): Target | undefined {
+export function pickTarget(steps: readonly RequestStep[], backlog: boolean): Target | undefined {
   let target: Target | undefined;
   for (const step of steps) {
     if (step.kind === "lane") target = step.lane;
-    else if (step.kind === "move" && (step.to === "todo" || step.to === "triage")) target = step.to;
+    else if (step.kind === "move" && step.to === "todo") target = backlog ? undefined : "todo";
+    else if (step.kind === "move" && step.to === "triage") target = "triage";
   }
   return target;
 }
@@ -295,7 +299,8 @@ export function childPlan(target: Target, child: WorkItem, underWay: boolean, at
   if (holder && !holder.actor.bot && holdStands(holder, at)) return { stays: `held by ${holder.actor.name}` };
   const inBacklog = child.backlog === true;
   // A move never touches work under way: the child keeps running, and the result says so (a move to To do leaves it where it is anyway).
-  if (underWay) return target === "todo" ? { already: true } : { stays: "under way" };
+  // One whose triage runs in Backlog stays behind a parent in To do, which waits on it: that is said (#390).
+  if (underWay) return target !== "todo" ? { stays: "under way" } : inBacklog ? { stays: "under way in Backlog" } : { already: true };
   if (target === "backlog") return inBacklog ? { already: true } : { steps: [{ kind: "lane", lane: "backlog" }] };
   if (target === "todo") return inBacklog ? { steps: [{ kind: "lane", lane: "todo" }] } : { already: true };
   return { steps: [{ kind: "move", to: "triage" }] };

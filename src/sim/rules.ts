@@ -193,7 +193,9 @@ export const RULES: Rule[] = [
           && (i.item.openQuestions ?? []).some((q) => q.by.agent && !!q.by.machine && q.by.machine !== o.machine);
         // The same after this machine lost its store, until a tick rebuilds the job from the host's open question.
         const askedBeforeLoss = !!rebuild[i.key] && !i.job && i.item.needsDecision === true && lane === stageLane(i.item, undefined);
-        if (i.w.kind === "blocker" && lane !== "blocked" && !behind && !askedElsewhere && !askedBeforeLoss) return `${i.id} waits for ${i.w.on.join(", ")} but is in ${lane}, not Blocked`;
+        // Blocked is for what a person moved to To do, or has begun: an Item in Backlog stays there, blocked or not (decision 121, #390).
+        const heldIn = i.item.backlog && stageLane(i.item, i.job) === "backlog" ? "backlog" : "blocked";
+        if (i.w.kind === "blocker" && lane !== heldIn && !behind && !askedElsewhere && !askedBeforeLoss) return `${i.id} waits for ${i.w.on.join(", ")} but is in ${lane}, not ${heldIn === "backlog" ? "Backlog" : "Blocked"}`;
         if (i.w.kind === "person" && i.w.why !== "holds" && i.w.why !== "merge" && lane !== stageLane(i.item, i.job)) return `${i.id}: W is ${wText(i.w)}, so its lane is ${stageLane(i.item, i.job)} (decision 2), but the card is in ${lane}`;
         if (i.w.kind === "nothing" && i.item.state === "done" && lane !== "done") return `${i.id} is done but in ${lane}`;
         // The words of the cause (decision 3): the two timed waits have their own. Read after a tick: between ticks the card is the
@@ -1016,7 +1018,7 @@ export const RULES: Rule[] = [
   // --- G. Restart and recovery ---
   {
     id: "G1",
-    why: "Restart: every switch is paused, and after the first tick each Item's W is what it was, except that a session became a wait to start the same step (not counted as a failure), or questions that waited for the session to end were written, or the restarts in a row reached the attempts' limit and a person is asked, or questions waiting to be posted again were posted, or a person on another machine's board answered it (#248), or an answer given before the restart that waited for its push settles it (#337).",
+    why: "Restart: every switch is paused, and after the first tick each Item's W is what it was, except that a session became a wait to start the same step (not counted as a failure; held by a blocker or child added meanwhile, if one was), or questions that waited for the session to end were written, or the restarts in a row reached the attempts' limit and a person is asked, or questions waiting to be posted again were posted, or a person on another machine's board answered it (#248), or an answer given before the restart that waited for its push settles it (#337).",
     check(o, prev, memo) {
       if (o.action.kind === "restart" && prev) {
         const on = (["triage", "implement", "review"] as const).find((r) => o.switches[r] === "started");
@@ -1026,6 +1028,8 @@ export const RULES: Rule[] = [
         memo.reposts = prev.items.filter((i) => parkedOf(i.job)?.retry === "post").map((i) => i.key);
         // A job a person dropped (back to To do, or Backlog) while its session ran is dropped by the first tick, restart or not (#243).
         memo.dropped = prev.items.filter((i) => pickedFor(i.job, "todo") !== undefined).map((i) => i.key);
+        // A person's Triage pick runs on a blocked Item too (decision 104): its wait is never the blocker's, before a restart or after it.
+        memo.triagePicked = prev.items.filter((i) => pickedFor(i.job, "triage") !== undefined).map((i) => i.key);
         // A step a person picked over the running session (Triage, Review: its `ending`) is the step that comes next, restart or not (#268).
         memo.picked = Object.fromEntries(prev.items.filter((i) => i.job?.pick?.ending !== undefined).map((i) => [i.key, stepAt(i.job!)]));
         // A park answered here already, which its answer could not release then (its work was only here and the push failed, #337 step
@@ -1080,7 +1084,9 @@ export const RULES: Rule[] = [
         if (w.kind === "session" && picked && (i.w.kind === "start" || i.w.kind === "session") && i.w.role === picked) return null;
         // Closed on another machine while this one was down (read at the restart's fetch): the first tick lets the job go, restart or not.
         if (i.w.kind === "nothing" && (i.item.state === "done" || i.item.state === "abandoned")) return null;
-        if (w.kind === "session") return i.w.kind === "start" && i.w.role === w.role ? null : `${i.id} had a ${w.role} session before the restart and is ${wText(i.w)} after the first tick`;
+        // A blocker or child added while the session ran holds that same step now (decisions 130 and 175, #390), unless a person picked it.
+        const heldStep = w.kind === "session" && i.w.kind === "blocker" && i.job !== undefined && stepAt(i.job) === w.role && !((memo.triagePicked as string[] | undefined) ?? []).includes(i.key);
+        if (w.kind === "session") return (i.w.kind === "start" && i.w.role === w.role) || heldStep ? null : `${i.id} had a ${w.role} session before the restart and is ${wText(i.w)} after the first tick`;
         if (["person", "queue", "blocker", "nothing"].includes(w.kind) && wText(w) !== wText(i.w)) return `${i.id} was ${wText(w)} before the restart and is ${wText(i.w)} after the first tick`;
         return null;
       });
@@ -1499,16 +1505,21 @@ export const RULES: Rule[] = [
   },
   {
     id: "J5",
-    why: "A parent's move takes its open children with it: after a person moves a parent to To do or Backlog, no idle open child is left behind it (in Backlog behind a parent in To do, in To do or Blocked behind a parent in Backlog), unless a person holds it. Work under way is never moved, so a running child is never behind (#362).",
+    why: "A parent's move takes its open children with it: after a person moves a parent to To do or Backlog, no idle open child is left behind it (in Backlog behind a parent in To do, in To do or Blocked behind a parent in Backlog), unless a person holds it. Work under way is never moved, so a running child is never behind (#362). A move to To do that only drops the work of a parent in Backlog leaves the parent there, and moves no child (#390).",
     check(o) {
       return first(o.requests.filter((r) => r.status === 200 && r.item), (r) => {
         const to = movedTo(r);
         const parent = to ? o.items.find((each) => each.id === r.item) : undefined;
         if (!to || !parent) return null;
+        // Where the parent ended up. The host is read too: a lane edit whose read-back is lost is in To do there before the store says so.
+        if (to === "todo" && parent.item.backlog && (!parent.host || parent.host.backlog)) {
+          const went = ((r.response as { children?: { moved?: string[] } } | null | undefined)?.children?.moved ?? [])[0];
+          return went ? `${parent.id} stayed in Backlog at its move at step ${r.step}, and its child ${went} went to To do` : null;
+        }
         const left = o.items.find((child) => child.item.parent && refKey(child.item.parent) === parent.key && !isClosed(child)
           && !(child.item.holder && !child.item.holder.actor.bot)
           // Behind a parent in Backlog: any idle child out of Backlog, one that waits in Blocked on blockers or children of its own too (decision 175).
-          && (to === "todo" && child.card?.lane === "backlog" || to === "backlog" && !child.item.backlog && (child.card?.lane === "todo" || child.card?.lane === "blocked") && !child.job));
+          && (to === "todo" && child.card?.lane === "backlog" && child.w.kind !== "session" || to === "backlog" && !child.item.backlog && (child.card?.lane === "todo" || child.card?.lane === "blocked") && !child.job));
         return left ? `${parent.id} was moved to ${to} at step ${r.step}, and its open child ${left.id} stayed ${to === "backlog" ? "in To do" : "in Backlog"}` : null;
       });
     },

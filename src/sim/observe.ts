@@ -15,7 +15,7 @@ import { knownAnswers } from "../store/answers.ts";
 import { switchState } from "../store/control.ts";
 import type { Commit, FakeGit, StashEntry, Worktree } from "./git.ts";
 import type { Role, W } from "./waits.ts";
-import { isBusy, pathsInUse, personHolds, waitsFor } from "./waits.ts";
+import { isBusy, pathsInUse, personHolds, unreadChild, unreadChildKey, waitsFor } from "./waits.ts";
 import type { Wait } from "../core/waits.ts";
 import { waitsFor as productWaitsFor } from "../core/waits.ts";
 import { itemTextHash } from "../core/answerReuse.ts";
@@ -190,13 +190,17 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     return refKey(l.item) === key ? [item.ref.id] : [];
   })))];
   const busy = Object.values(jobs).filter((job) => isBusy(job, parkedOf(job)?.as !== "queued" && onMain(job.head)) && open.has(refKey(job.item))).map((job) => ({ key: refKey(job.item), paths: usedOf(job), conflicts: conflictsOf(refKey(job.item)) }));
-  // Items another machine's agent holds (#296), as their logs tell: the paths of the newest finished triage line, and their links. Until an implement or review session that succeeded, a revision or a review follows that line, one counts only for an Item triaged after it.
+  // Items another machine's agent holds (#296), as their logs tell: the paths of the newest finished triage line (a person's over them), and their links. Until an implement or review session that succeeded, a revision or a review follows that line, one counts only for an Item triaged after it.
   // A separate transliteration of the product's rule (`namedInLog`, `holdsBack`), not an independent one: H1 guards against a wait for each other.
   const newestTriage = (log: readonly LogRecord[]): number => log.findLastIndex((line) => line.kind === "session" && line.fields.role === "triage" && typeof line.fields.ready === "boolean");
   const elsewhere = items.filter((item) => open.has(refKey(item.ref)) && !jobs[refKey(item.ref)] && item.holder?.actor.bot === true && item.holder.actor.id !== claimant && (!item.holder.until || item.holder.until > at)).flatMap((item) => {
     const log = item.log ?? [];
     const t = newestTriage(log);
-    if (t < 0) return [];
+    // Before any triage, a person's paths are the Item's, from when they were set (decision 170).
+    if (t < 0) {
+      const person = log.findLast((line) => line.kind === "scope" && ["small", "medium", "large"].includes(line.fields.size as string));
+      return person ? [{ key: refKey(item.ref), paths: pathsInUse(item, undefined), conflicts: conflictsOf(refKey(item.ref)), triagedAt: person.at }] : [];
+    }
     const fields = log[t]!.fields;
     const begun = log.slice(t + 1).some((line) => line.kind === "revision" || line.kind === "review" || (line.kind === "session" && line.fields.outcome === "succeeded" && (line.fields.role === "implement" || line.fields.role === "review")));
     return [{
@@ -205,8 +209,8 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
       ...(begun ? {} : { triagedAt: log[t]!.at }),
     }];
   });
-  // Whether the Item `from` waits on `target` through the open Items' blockers and open children (decision 175).
   const openChildrenKeys = (key: string): Ref[] => [...open.values()].filter((each) => each.parent && refKey(each.parent) === key).map((each) => each.ref);
+  // Whether the Item `from` waits on `target` through the open Items' blockers and open children (decision 175).
   const waitsOnKey = (from: string, target: string): boolean => {
     const seen = new Set<string>([from]);
     const queue = [from];
@@ -229,6 +233,8 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const mine = t < 0 ? NaN : Date.parse(log[t]!.at);
     const counted = elsewhere.filter((each) => {
       if (each.triagedAt === undefined) return true;
+      // A machine's Scope Soup cannot start it while it waits on an open blocker or child, so it holds nothing back until then (#390).
+      if (/^scopesoup@/.test(open.get(each.key)!.holder!.actor.id) && (open.get(each.key)!.blockedBy.some((ref) => open.has(refKey(ref))) || openChildrenKeys(each.key).length > 0 || unreadChild(open.get(each.key)!, items))) return false;
       const theirs = Date.parse(each.triagedAt);
       if (Number.isNaN(theirs) || Number.isNaN(mine)) return Number.isNaN(theirs) && Number.isNaN(mine) ? each.key < refKey(item.ref) : !Number.isNaN(theirs);
       return theirs < mine || (theirs === mine && each.key < refKey(item.ref));
@@ -260,10 +266,10 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const w = waitsFor({
       item, job, live: mine.map((each) => each.role), settling: !!ended && mine.length === 0, ...(settlingRole ? { settlingRole } : {}), open, switches, level: world.configNow.level, usageReserve, now: at,
       workCapped: waiting >= caps.work, paceHolds: live.length === 0 && kickBlocked, liveCount: live.length, slots: world.configNow.settings.maxParallelSessions.value, busy: busyFor(item), claimant,
-      workElsewhere: workElsewhere(job, item),
+      workElsewhere: workElsewhere(job, item), unreadChild: unreadChild(item, items),
     });
     // Its open blockers and open children (decision 175), as the product reads what holds it.
-    const blockers = [...new Set([...item.blockedBy.map(refKey), ...openChildrenKeys(key).map(refKey)])].filter((each) => open.has(each));
+    const blockers = [...new Set([...item.blockedBy.map(refKey), ...openChildrenKeys(key).map(refKey)])].filter((each) => open.has(each)).concat(unreadChild(item, items) ? [unreadChildKey(key)] : []);
     const others = busyFor(item);
     const paths = job ? usedOf(job) : [];
     const conflicts = conflictsOf(key);
