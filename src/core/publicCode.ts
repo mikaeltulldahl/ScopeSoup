@@ -3,8 +3,7 @@
 // with a public code repository, anyone can read that. Only a warning: nothing is blocked. One pure decision; reading the visibility
 // is `src/hosts/github/visibility.ts`.
 
-/** Whether anyone may read a repository. "unknown": it could not be read, or the host is not GitHub. */
-export type Visibility = "public" | "private" | "unknown";
+import type { Visibility } from "../model/types.ts";
 
 /** Where the issues are. A Jira project is never known to be public. */
 export type Tracker = { kind: "github"; repo: string } | { kind: "jira"; site: string; project: string };

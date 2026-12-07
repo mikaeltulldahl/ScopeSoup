@@ -3,7 +3,7 @@
 // repositories), else as anyone. Anything but a plain answer (404, 403, a rate limit, offline) is "unknown": a guess is never made.
 // Each repository keeps its own client, so a repeated read is a conditional request that GitHub answers 304 without using the budget.
 
-import type { Visibility } from "../../core/publicCode.ts";
+import type { Visibility } from "../../model/types.ts";
 import { createClient, type Client, type FetchLike } from "./client.ts";
 
 export interface VisibilityReaderConfig {

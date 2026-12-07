@@ -4,7 +4,8 @@
 // A visibility that could not be read is "unknown" and warns of nothing; it is read again sooner than one that was read.
 
 import { pairKey, publicCodeWarning, trackerName } from "../core/publicCode.ts";
-import type { Mode, Tracker, Visibility } from "../core/publicCode.ts";
+import type { Mode, Tracker } from "../core/publicCode.ts";
+import type { Visibility } from "../model/types.ts";
 import type { VisibilityReader } from "../hosts/github/visibility.ts";
 
 /** What the board shows. */

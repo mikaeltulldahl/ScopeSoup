@@ -3,7 +3,8 @@
 
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
-import type { Mode, Tracker, Visibility } from "../core/publicCode.ts";
+import type { Mode, Tracker } from "../core/publicCode.ts";
+import type { Visibility } from "../model/types.ts";
 import { KEYS } from "../store/keys.ts";
 import { openStore, type Store } from "../store/store.ts";
 import { createPublicCode, LOOK_AGAIN_UNKNOWN_MS, LOOK_EVERY_MS } from "./publicCode.ts";
