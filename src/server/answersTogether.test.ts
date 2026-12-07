@@ -22,7 +22,7 @@ import { createServer } from "./server.ts";
 const at = "2026-11-22T09:00:00Z";
 const R = "/repos/harbour/tides/issues";
 const fake = fakeIssues("harbour/tides", [1, 2, 3]);
-const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot" });
+const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
 const ref = (id: string): Ref => ({ host: "github", kind: "work", id });
 const key = (id: string): string => `github:work:${id}`;
 const DECISIONS: Decision[] = [

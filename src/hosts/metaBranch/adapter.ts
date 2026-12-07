@@ -19,6 +19,8 @@ import { createWriter } from "./writer.ts";
 import type { MetaScope, ReadReport } from "./map.ts";
 import { mapItems } from "./map.ts";
 import { META_REF } from "./settings.ts";
+import type { Records } from "../records.ts";
+import { createMetaRecords } from "./records.ts";
 
 /** Every project's meta ref has this one name (settings.ts); `ref` below is for tests. */
 export const DEFAULT_META_REF = META_REF;
@@ -51,6 +53,8 @@ export interface MetaBranchConfig {
   remote?: string | null;
   /** With writes and a remote: asked before each fetch and push; false keeps the ref here (singleplayer). Default always. */
   shares?: () => boolean;
+  /** Nothing is pushed (writer.ts). */
+  fetchOnly?: boolean;
   /** With writes and a remote: how often a read fetches first. Default 60 s. */
   fetchIntervalMs?: number;
   /** With writes and a remote: pushes tried when the remote keeps moving. Default 5. */
@@ -73,6 +77,8 @@ export interface MetaBranchHost extends Host {
   lastReport(): ReadReport | null;
   /** The writer behind the write port, with what the port does not say (sharing, conflicts); null when writes are off. */
   writer: Writer | null;
+  /** The records of the project's GitHub or Jira issues on this meta branch; null when writes are off. */
+  records: Records | null;
   /** Ends every git this host still has running (a push in flight); later git calls fail. For shutdown. */
   stop(): Promise<void>;
 }
@@ -204,6 +210,7 @@ export function createMetaBranchHost(config: MetaBranchConfig): MetaBranchHost {
       before: ready,
       repoDir: config.repoDir,
       ...(config.shares === undefined ? {} : { shares: config.shares }),
+      ...(config.fetchOnly ? { fetchOnly: true } : {}),
       ...(config.pushAttempts === undefined ? {} : { pushAttempts: config.pushAttempts }),
       ...(config.maxAppendLogBytes === undefined ? {} : { maxAppendLogBytes: config.maxAppendLogBytes }),
       ...(config.staleLockMs === undefined ? {} : { staleLockMs: config.staleLockMs }),
@@ -213,16 +220,22 @@ export function createMetaBranchHost(config: MetaBranchConfig): MetaBranchHost {
   const fetchEvery = config.fetchIntervalMs ?? 60_000;
   let lastFetch = Number.NEGATIVE_INFINITY;
 
+  /** Fetches and shares, when it is due or at once. A problem goes to the sharing report, not into the read; it is returned too. */
+  async function fetchWhenDue(atOnce = false): Promise<string | undefined> {
+    const clock = Date.parse(now());
+    if (!writer || (!atOnce && clock - lastFetch < fetchEvery)) return undefined;
+    lastFetch = clock;
+    const done = await writer.share();
+    // With `fetchOnly`, commits that wait here are no problem: what was asked for is fetched.
+    return done.state === "pending" ? (done.problem ?? (config.fetchOnly ? undefined : "the remote kept moving")) : undefined;
+  }
+
   // The work and change listings of one sync pass read the same commit: read it once.
   let cached: Read | null = null;
   async function read(): Promise<Read> {
     await ready();
-    // Fetch first, now and then: the other machines' writes arrive this way. A problem goes to the sharing report, not into the read.
-    const clock = Date.parse(now());
-    if (writer && !(clock - lastFetch < fetchEvery)) {
-      lastFetch = clock;
-      await writer.share();
-    }
+    // Fetch first, now and then: the other machines' writes arrive this way.
+    await fetchWhenDue();
     const commit = await resolveRef(git, ref);
     if (cached && cached.commit === commit) return cached;
     const tree = await readMetaTree(git, commit, now, config.maxFileBytes === undefined ? {} : { maxFileBytes: config.maxFileBytes });
@@ -332,6 +345,7 @@ export function createMetaBranchHost(config: MetaBranchConfig): MetaBranchHost {
     ...(write ? { write } : {}),
     lastReport: () => report,
     writer,
+    records: writer && config.machine ? createMetaRecords({ git, ref, machine: config.machine, writer, fetch: fetchWhenDue }) : null,
     async stop() {
       await Promise.all([own?.stop(), ownNetwork?.stop()]);
     },

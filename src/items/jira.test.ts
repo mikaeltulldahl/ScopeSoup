@@ -9,7 +9,7 @@ import { after, describe, test } from "node:test";
 import type { HostSettings } from "../hostSetup.ts";
 import type { JiraHost } from "../hosts/jira/index.ts";
 import type { JiraUser } from "../hosts/jira/rest.ts";
-import { CLAIM_PROPERTY, COMMENT_PROPERTY } from "../hosts/jira/conventions.ts";
+import { COMMENT_PROPERTY } from "../hosts/jira/conventions.ts";
 import type { Writable } from "../hosts/jira/testHost.ts";
 import { writable } from "../hosts/jira/testHost.ts";
 import { personOf } from "../core/turns.ts";
@@ -36,16 +36,13 @@ async function robinBackend(w: Writable): Promise<{ host: JiraHost; backend: Bac
   const backend: Backend = {
     kind: "jira", host: host.info.id, who: me.id, name: me.name, work: host.work, write: host.write!, now: () => new Date(w.clock.ms), mainBranch: "main",
     branches: fixedBranches(() => ({ state: "ready", sha: SHA, ahead: 1 })),
-    agentClaim: async (ref) => {
-      const live = (await host.read(ref)).claims.filter((each) => !each.released && Date.parse(each.until) > w.clock.ms);
-      return live[0] ? `scopesoup on ${live[0].machine}` : undefined;
-    },
+    agentClaim: host.agentClaim!,
   };
   return { host, backend };
 }
 
-/** The server's account id (Cloud) or user name (Data Center). */
-const serverId = (deployment: "cloud" | "datacenter"): string => (deployment === "cloud" ? "000000:scopesoup-0002" : "scopesoup");
+/** An agent's claim from the machine `desk`, as the records get it, whoever is assigned. */
+const deskClaims = async (w: Writable, id: string): Promise<void> => void (await w.records.machine("desk").append([{ item: w.ref(id), kind: "claimed", by: { who: "scopesoup", agent: true }, fields: { until: UNTIL } }]));
 
 /** A hand-back comment written straight into the fake, as `author`, with its property. */
 function forgeHandback(w: Writable, deployment: "cloud" | "datacenter", id: string, author: JiraUser, fields: { sha?: string; branch?: string } = {}): void {
@@ -74,7 +71,7 @@ function cli(w: Writable, deployment: "cloud" | "datacenter", over: Partial<CliD
   const settings: HostSettings[] = [];
   const deps: CliDeps = {
     env: { SCOPESOUP_CONFIG: file }, cwd: repo, home: null, out: (line) => out.push(line), err: (line) => err.push(line),
-    makeHosts: (given) => (settings.push(given), [w.robin()]), now: () => new Date(w.clock.ms), sleep: async () => {}, remoteUrlOf: () => "", ...over,
+    makeHosts: (given) => (settings.push(given), [w.robin()]), now: () => new Date(w.clock.ms), remoteUrlOf: () => "", ...over,
   };
   return { out, err, settings, run: (...argv: string[]) => runItemCli(argv, deps) };
 }
@@ -85,7 +82,7 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       const w = writable(deployment);
       const c = cli(w, deployment);
       assert.equal(await c.run("new", "--title", "Sort the tide table", "--body", "Fixes the order, ask @robin.", "--priority", "critical", "--label", "data", "--claim"), 0, c.err.join("\n"));
-      assert.equal(c.settings[0]?.personCommands, true);
+      assert.equal(c.settings[0]?.records?.machine, "robins-laptop");
       assert.match(c.out.at(-1)!, /^Filed DEMO-7: Sort the tide table\. Note: Robin Example holds it; Scope Soup will not start it$/);
       const created = w.fake.issues.get("DEMO-7")!;
       assert.equal(created.fields.assignee?.displayName, "Robin Example");
@@ -142,13 +139,13 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       assert.equal(w.fake.issues.get("DEMO-5")!.fields.assignee?.displayName, "Robin Example");
       await releaseItem(backend, "DEMO-5");
       // An agent's claim refuses it, as it refuses a claim.
-      assert.deepEqual(await w.write.claim!(w.ref("DEMO-3"), { until: UNTIL, shown: "laptop-a" }), { won: true });
+      assert.deepEqual(await w.write.claim!(w.ref("DEMO-3"), { until: UNTIL }), { won: true });
       await assert.rejects(assignItem(backend, "DEMO-3", { id: id(jonas) }), (error) => error instanceof Refused && /an agent that is working on it/.test(error.message));
     });
 
     test("an agent's claim, written by the server's token, refuses Robin's claim and release", async () => {
       const w = writable(deployment);
-      assert.deepEqual(await w.write.claim!(w.ref("DEMO-5"), { until: UNTIL, shown: "laptop-a" }), { won: true });
+      assert.deepEqual(await w.write.claim!(w.ref("DEMO-5"), { until: UNTIL }), { won: true });
       const { backend } = await robinBackend(w);
       await assert.rejects(claimItem(backend, "DEMO-5"), (error) => error instanceof Refused && /held by scopesoup on laptop-a, an agent that is working on it/.test(error.message));
       await assert.rejects(releaseItem(backend, "DEMO-5"), (error) => error instanceof Refused && /an agent that is working on it/.test(error.message));
@@ -156,19 +153,41 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       assert.deepEqual((await listItems(backend, {})).filter((row) => row.id === "DEMO-5").map((row) => [row.holder, row.holderKind]), [["scopesoup on laptop-a", "agent"]]);
       // And the server's own claim sees Robin's assignee first: the agent does not take an issue she holds.
       await claimItem(backend, "DEMO-3");
-      assert.equal((await w.write.claim!(w.ref("DEMO-3"), { until: UNTIL, shown: "laptop-a" })).won, false);
+      assert.equal((await w.write.claim!(w.ref("DEMO-3"), { until: UNTIL })).won, false);
     });
 
-    test("an agent's claim written while Robin's assignee settles stands: she is unassigned again", async () => {
+    test("an agent's claim that lands just before Robin's assignee shows stands: she is unassigned again", async () => {
       const w = writable(deployment);
-      const self = serverId(deployment);
-      const c = cli(w, deployment, {
-        // The agent's claim lands during the wait, as one written just before the assignee showed would.
-        sleep: async () => void (w.fake.issueProperties["DEMO-5"] = { [CLAIM_PROPERTY]: { v: 1, by: self, claims: [{ machine: "desk", until: UNTIL, released: false, at: "2026-11-21T09:00:00.000Z", nonce: "n1" }] } }),
-      });
+      const robin = w.robin();
+      const setAssignees: NonNullable<typeof robin.write>["setAssignees"] = async (ref, add, remove) => {
+        if (add.length > 0) await deskClaims(w, "DEMO-5");
+        return robin.write!.setAssignees!(ref, add, remove);
+      };
+      const c = cli(w, deployment, { makeHosts: () => [{ ...robin, write: { ...robin.write, setAssignees } }] });
       assert.equal(await c.run("claim", "DEMO-5"), 1);
       assert.match(c.err.at(-1)!, /DEMO-5 "Colour the cards" was taken by scopesoup on desk first, an agent that is working on it\. It is not yours\./);
       assert.equal(w.fake.issues.get("DEMO-5")!.fields.assignee, null);
+    });
+
+    test("while the agents' claims cannot be fetched Robin takes nothing and gives nothing away, and the assignee is as before", async () => {
+      const jonas: JiraUser = deployment === "cloud" ? { accountId: "000000:jonas-0003", displayName: "Jonas Example" } : { name: "jonas", key: "JIRAUSER10003", displayName: "Jonas Example" };
+      const w = writable(deployment, { people: [jonas] });
+      const { backend } = await robinBackend(w);
+      const offline: Backend = { ...backend, agentClaim: () => Promise.reject(new Error("the agents' claims on DEMO-5 could not be fetched (no route)")) };
+      const assignee = () => w.fake.issues.get("DEMO-5")!.fields.assignee;
+      await assert.rejects(claimItem(offline, "DEMO-5"), (error) => error instanceof Refused && /cannot be taken now: an agent on another machine may be working on it, and .*no route.*It is not yours/.test(error.message));
+      assert.equal(assignee(), null);
+      await claimItem(backend, "DEMO-5");
+      const hers = assignee();
+      await assert.rejects(assignItem(offline, "DEMO-5", { id: (jonas.accountId ?? jonas.name)! }), /cannot be taken now/);
+      assert.deepEqual(assignee(), hers);
+      // The assignee cannot be put back either: the refusal says who is still assigned, and why.
+      const id = (jonas.accountId ?? jonas.name)!;
+      const stuck: Backend = { ...offline, write: { ...backend.write, setAssignees: async (ref, add, remove) => { if (remove.length > 0) throw new Error("Jira 503"); return backend.write.setAssignees!(ref, add, remove); } } };
+      await assert.rejects(assignItem(stuck, "DEMO-5", { id }), (error) => error instanceof Refused && error.message.includes("cannot be taken now") && error.message.includes(`${id} is still assigned on Jira`) && error.message.includes("Jira 503"));
+      // Letting go needs no claim of anyone's.
+      assert.match((await releaseItem(offline, "DEMO-5")).message, /released/);
+      assert.equal(assignee(), null);
     });
 
     test("hand back: a comment names the branch and its tip, Robin is unassigned, and the server adopts it", async () => {
@@ -236,26 +255,11 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       assert.equal((await named.work.getWork(w.ref("DEMO-5")))!.handedBack?.id, "39001");
     });
 
-    test("the server ignores a claim property written by a person's token; Robin's commands see it", async () => {
-      const w = writable(deployment);
-      assert.deepEqual(await w.robin().write!.claim!(w.ref("DEMO-3"), { until: UNTIL, shown: "robins-laptop" }), { won: true });
-      assert.equal(w.fake.issueProperties["DEMO-3"]?.[CLAIM_PROPERTY] !== undefined, true);
-      assert.equal((await w.host.work.getWork(w.ref("DEMO-3")))!.holder, undefined);
-      assert.equal((await w.robin().work.getWork(w.ref("DEMO-3")))!.holder?.actor.name, "scopesoup on robins-laptop");
-    });
-
-    test("an agent's claim yields to an assignee that appeared during its wait", async () => {
-      const w = writable(deployment);
-      const desk = w.another("desk", { sleep: async () => void (w.fake.issues.get("DEMO-5")!.fields.assignee = w.person) });
-      assert.deepEqual(await desk.write!.claim!(w.ref("DEMO-5"), { until: UNTIL, shown: "desk" }), { won: false, why: "held by Robin Example" });
-      assert.equal(w.fake.issueProperties["DEMO-5"]?.[CLAIM_PROPERTY], undefined);
-    });
-
     test("releasing a person's hold beside an agent's claim says the agent holds a claim, not that an agent may pick it up", async () => {
       const w = writable(deployment);
       const { backend } = await robinBackend(w);
       await claimItem(backend, "DEMO-5");
-      w.fake.issueProperties["DEMO-5"] = { [CLAIM_PROPERTY]: { v: 1, by: serverId(deployment), claims: [{ machine: "desk", until: UNTIL, released: false, at: "2026-11-21T09:00:00.000Z", nonce: "n1" }] } };
+      await deskClaims(w, "DEMO-5");
       const released = await releaseItem(backend, "DEMO-5");
       assert.match(released.message, /released DEMO-5 "Colour the cards" \(unassigned\)\. scopesoup on desk, an agent, holds a claim on it\.$/);
       // The agent's claim itself is not released.

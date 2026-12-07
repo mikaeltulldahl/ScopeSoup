@@ -19,6 +19,8 @@ import { addedLines, appendLines, appendOnlyProblem, isLogFile, itemPath, logLin
 import type { SettingChange } from "./settings.ts";
 import { isSettingsPath, SETTINGS_FILE, SETTINGS_LOG } from "./settings.ts";
 import { isRequestsLog, requestsFile } from "./requests.ts";
+import type { RecordWrite } from "../records.ts";
+import { recordFile, recordOf } from "../records.ts";
 import type { CommitInfo, Person } from "./plumbing.ts";
 import {
   changesSince,
@@ -76,6 +78,8 @@ export interface WriterConfig {
   remote: string | null;
   /** Asked before each sharing round: false keeps the ref here for now (singleplayer), and the next round that may share pushes what there is. Default always. */
   shares?: () => boolean;
+  /** The other machines' commits are fetched and nothing is pushed: for a command that only reads. */
+  fetchOnly?: boolean;
   /** The author and committer of every commit. */
   person: Person;
   /** This machine's name, put in `by` on every line. */
@@ -239,6 +243,8 @@ export interface Writer {
   writeSettings(update: SettingsUpdate, by: { who: string; email?: string }): Promise<SettingsWriteResult>;
   /** One line in this month's picks' requests (`requests/<yyyy-mm>.jsonl`, src/hosts/metaBranch/requests.ts), in one commit; then the ref is shared. */
   appendRequest(line: LineWrite): Promise<{ commit: string | null; sharing: SharingReport }>;
+  /** Lines in the records of GitHub's or Jira's issues (src/hosts/records.ts), all in one commit; then the ref is shared. */
+  appendRecords(lines: readonly RecordWrite[]): Promise<{ commit: string | null; sharing: SharingReport }>;
   /** `lines` are written to the new item's log in the same commit. */
   createItem(input: ItemInput, lines?: LineWrite[]): Promise<WriteResult>;
   /**
@@ -307,6 +313,8 @@ interface Plan {
   settings?: true;
   /** A line of the picks' requests: the only changed path is a month's requests file. */
   requests?: true;
+  /** Lines of issues' records: every changed path is one. */
+  records?: true;
   /** The commit's author, when it is not the writer's person (the committer stays the writer's). */
   author?: Person;
 }
@@ -529,6 +537,10 @@ export function createWriter(config: WriterConfig): Writer {
         }
         if (planned.requests) {
           if (!isRequestsLog(path)) throw new Error(`A request tried to change ${path}; nothing was written.`);
+          continue;
+        }
+        if (planned.records) {
+          if (!recordOf(path)) throw new Error(`A record tried to change ${path}; nothing was written.`);
           continue;
         }
         const owner = itemPath(path)?.id;
@@ -957,7 +969,10 @@ export function createWriter(config: WriterConfig): Writer {
       if (fetchFirst) {
         await integrate(report, await fetchRemote());
       }
-      await push(report);
+      if (config.fetchOnly) {
+        const { local, seen } = await heads();
+        if (local === seen) report.state = "shared";
+      } else await push(report);
     } catch (error) {
       report.state = "pending";
       report.problem = error instanceof Error ? error.message : String(error);
@@ -1101,6 +1116,31 @@ export function createWriter(config: WriterConfig): Writer {
           const log = appendLines((await state.text(file)) ?? "", [line]);
           if (Buffer.byteLength(log, "utf8") > Math.min(maxAppend, MAX_FILE_BYTES)) throw new RefusedWrite(`This month's requests (${file}) would be over ${Math.min(maxAppend, MAX_FILE_BYTES)} bytes; nothing more is written until next month.`);
           return { id: "requests", requests: true, message: `Requests: ${input.kind} by ${input.by.who} on ${machine}`, changes: new Map<string, PathChange>([[file, { text: log }]]) };
+        });
+        return { commit: done.commit, sharing: await shareNow(false) };
+      });
+    },
+
+    appendRecords(writes) {
+      return serial(async () => {
+        const at = now();
+        const done = await commitWrite(async (state) => {
+          const logs = new Map<string, string>();
+          for (const write of writes) {
+            const path = recordFile(write.item);
+            if (!path) throw new RefusedWrite(`${write.item.host}:${write.item.kind}:${write.item.id} cannot have a record on the meta branch.`);
+            const old = logs.get(path) ?? (await state.text(path)) ?? "";
+            const line = (again?: number): string => serializeLogLine({ at, by: { ...write.by, machine }, kind: write.kind, fields: { ...write.fields, ...(again ? { again } : {}) } });
+            // The newest line of a kind counts, so one written before (a vote back to what it was, in one second) is a line of its own.
+            const had = new Set(logLines(old));
+            let text = line();
+            for (let again = 1; had.has(text); again++) text = line(again);
+            const next = appendLines(old, [text]);
+            if (Buffer.byteLength(next, "utf8") > Math.min(maxAppend, MAX_FILE_BYTES)) throw new RefusedWrite(`The record of ${write.item.id} would be over ${Math.min(maxAppend, MAX_FILE_BYTES)} bytes; nothing more is written to it.`);
+            logs.set(path, next);
+          }
+          const said = `Records: ${[...new Set(writes.map((write) => write.kind))].join(", ")} on ${[...new Set(writes.map((write) => write.item.id))].join(", ")}`;
+          return { id: "records", records: true, message: said.slice(0, 200), changes: new Map<string, PathChange>([...logs].map(([path, text]) => [path, { text }])) };
         });
         return { commit: done.commit, sharing: await shareNow(false) };
       });

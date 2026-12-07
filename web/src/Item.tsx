@@ -1120,7 +1120,7 @@ function LinkForm({ start, parents, busy, words, onSave, onCancel }: { start: { 
 
 /**
  * Every link of the Item to other Items, from both sides (#368), with who made it, and the triage's proposals waiting for a person. A
- * person adds, changes and removes any type; a type the host has no link for is kept in Scope Soup's log on the host (or, without one,
+ * person adds, changes and removes any type; a type the host has no link for is kept on the project's meta branch (or, without one,
  * in Scope Soup's record on this machine), and the row says so. A Duplicate of offers closing this Item as abandoned, with its own confirm.
  * The parent is a link too, and the children its other side (decision 175): an Item waits while a child is open.
  */
@@ -1170,7 +1170,7 @@ function Relationships({ page, reload }: { page: ItemPage; reload: () => void })
                 {link.by ? `Made by ${link.by}.` : ""}
                 {link.reason ? ` ${link.reason}` : ""}
                 {link.kept === "scopesoup" ? " Kept by Scope Soup on this machine: the host does not keep this type." : ""}
-                {link.kept === "log" ? ` Kept in Scope Soup's log on the host: the host ${isParentSide(link.side) ? "cannot keep this parent" : "has no link of this type"}.` : ""}
+                {link.kept === "log" ? ` Kept on the project's meta branch: the host ${isParentSide(link.side) ? "cannot keep this parent" : "has no link of this type"}.` : ""}
               </p>
             )}
             {can && editing === index && <LinkForm start={{ type: link.side === "duplicatedBy" ? "duplicateOf" : link.side, item: link.item.ref.id }} parents={parents} busy={busy} words="Save" onSave={(next) => change(link, next)} onCancel={() => setEditing(null)} />}

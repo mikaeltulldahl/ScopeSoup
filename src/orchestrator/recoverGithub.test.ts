@@ -1,5 +1,5 @@
-// On a GitHub Item Scope Soup's progress is one log comment, edited in place, and `recover.ts` rebuilds jobs from the
-// comments after the store is deleted: the log, the questions, and a triage rewrite that waits. The real adapter and host
+// Scope Soup's progress on a GitHub Item is its log in the records, and `recover.ts` rebuilds jobs after the store is deleted: from the
+// log, and from the comments with the questions and a triage rewrite that waits. The real adapter and host
 // actions run on a fake GitHub that keeps issues, comments and labels. Nothing reaches the network. All names are synthetic.
 
 import assert from "node:assert/strict";
@@ -23,7 +23,8 @@ import { recoverFromLogs, rewriteRounds } from "./recover.ts";
 const at = "2026-11-22T09:00:00Z";
 const R = "/repos/harbour/tides/issues";
 const fake = fakeIssues("harbour/tides", [1, 2, 3, 4, 5, 6]);
-const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot", now: () => Date.parse(fake.clock) });
+const records = fake.records.machine("laptop-a");
+const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records, login: "scopesoup-bot", now: () => Date.parse(fake.clock) });
 const ref = (id: string): Ref => ({ host: "github", kind: "work", id });
 const key = (id: string): string => `github:work:${id}`;
 const config = (() => {
@@ -36,9 +37,7 @@ const REWRITE = "Show the tide table in metres.";
 
 const actionsOn = (store: Store) => createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config, store });
 const writes = (): string[] => fake.calls.filter((call) => !call.startsWith("GET"));
-const logOf = (id: string) => (fake.comments.get(id) ?? []).filter((comment) => readMarker(comment.body)?.kind === "log");
-type Line = { at: string; kind: string; fields: Record<string, unknown> };
-const linesOf = (id: string): Line[] => readMarker(logOf(id)[0]!.body)!.data.lines as Line[];
+const linesOf = (id: string) => fake.records.of(ref(id));
 
 async function syncInto(into: Store): Promise<WorkItem[]> {
   const items = (await host.work.listWork()).items;
@@ -61,78 +60,38 @@ async function deletedStore(): Promise<{ store: Store; jobs: Jobs; events: strin
   return { store, jobs, events };
 }
 
-describe("the log comment", () => {
-  test("the first line posts the log comment, the next ones edit it: three calls each (with the read-back, #377), a list in words, made inert", async () => {
-    const store = openStore(":memory:");
-    const actions = actionsOn(store);
+describe("the log", () => {
+  test("each line goes in the record, with no call to GitHub; questions, answers and merges are comments", async () => {
+    const actions = actionsOn(openStore(":memory:"));
     fake.clear();
     await actions.appendLog(ref("1"), "session", { role: "triage", outcome: "succeeded", summary: "Fixes #2, asks @kim.", durationMs: 120_000, next: "implement" });
-    assert.deepEqual(fake.calls, [`GET ${R}/1/comments?per_page=100`, `POST ${R}/1/comments`, `GET ${R}/1/comments?per_page=100`]);
-    fake.clear();
     await actions.appendLog(ref("1"), "revision", { sha: "a".repeat(40), branch: "scopesoup/1" });
     await actions.appendLog(ref("1"), "review", { sha: "a".repeat(40), verdict: "pass", findings: [] });
     await actions.appendLog(ref("1"), "check", { sha: "a".repeat(40), verdict: "pass", command: "pnpm check" });
-    const id = logOf("1")[0]!.id;
-    assert.deepEqual(fake.calls, [0, 1, 2].flatMap(() => [`GET ${R}/1/comments?per_page=100`, `PATCH ${R}/comments/${id}`, `GET ${R}/1/comments?per_page=100`]));
-    assert.equal(logOf("1").length, 1);
-    // Questions, answers, claims and merges have comments of their own.
-    fake.clear();
     await actions.appendLog(ref("1"), "merged", { sha: "a".repeat(40), target: "main" });
     assert.deepEqual(fake.calls, []);
-
-    const body = logOf("1")[0]!.body!;
-    assert.match(body, /^\*\*Scope Soup's log\*\* \(one comment, edited in place; newest last\)\n\n- 2026-11-22 09:00 UTC: triage session succeeded, 2 min: F​ixes #2, asks @​kim\. Next: implement\.\n- .*revision aaaaaaa on scopesoup\/1\.\n- .*review of aaaaaaa: pass\.\n- .*check of aaaaaaa: pass \(pnpm check\)\.\n\n<!-- scopesoup:log /);
     assert.deepEqual(linesOf("1").map((line) => line.kind), ["session", "revision", "review", "check"]);
-    assert.equal(readMarker(body)!.data.dropped, 0);
-    // Read back into the item.
+    assert.equal(linesOf("1")[0]!.fields.summary, "Fixes #2, asks @kim.");
     const item = await host.work.getWork(ref("1"));
-    assert.deepEqual(item?.hostRecord?.log.map((line) => [line.kind, line.by]), ["session", "revision", "review", "check"].map((kind) => [kind, { who: "scopesoup", agent: true }]));
+    assert.deepEqual(item?.hostRecord?.log.map((line) => [line.kind, line.by]), ["session", "revision", "review", "check"].map((kind) => [kind, { who: "scopesoup", agent: true, machine: "laptop-a" }]));
   });
 
-  test("a session's summary is cut to 500 characters and a review's findings to 2,000; a log comment from someone else is not read", async () => {
-    // A stranger's comment with a log marker: a plain comment.
-    fake.reply(2, "stranger", "NONE", `Mine.\n\n<!-- scopesoup:log {"v":1,"lines":[{"at":"${at}","kind":"session","fields":{"next":"review"}}],"dropped":0} -->`);
-    const store = openStore(":memory:");
-    const actions = actionsOn(store);
+  test("a session's summary is cut to 500 characters and a review's findings to 2,000", async () => {
+    const actions = actionsOn(openStore(":memory:"));
     await actions.appendLog(ref("2"), "session", { role: "implement", outcome: "succeeded", summary: "x".repeat(4000) });
     await actions.appendLog(ref("2"), "review", { sha: "b".repeat(40), verdict: "fail", findings: Array.from({ length: 20 }, () => "y".repeat(600)) });
-    assert.equal(logOf("2").length, 2);
-    const own = readMarker(logOf("2").find((comment) => comment.user?.login === "scopesoup-bot")!.body)!.data.lines as Line[];
-    assert.equal(own.length, 2);
+    const own = linesOf("2");
     assert.equal((own[0]!.fields.summary as string).length, 500);
     assert.equal((own[1]!.fields.findings as string[]).join("").length, 2000);
-    assert.equal((await host.work.getWork(ref("2")))?.hostRecord?.log.length, 2);
   });
 
-  test("a log over 60,000 characters drops its oldest lines and counts them", async () => {
-    const actions = actionsOn(openStore(":memory:"));
-    for (let n = 0; n < 90; n++) await actions.appendLog(ref("3"), "session", { role: "implement", outcome: "succeeded", summary: `${n} ${"z".repeat(1600)}` });
-    const body = logOf("3")[0]!.body!;
-    assert.ok(body.length <= 60_000, String(body.length));
-    const marker = readMarker(body)!;
-    const lines = marker.data.lines as Line[];
-    const dropped = marker.data.dropped as number;
-    assert.ok(dropped > 0);
-    assert.equal(lines.length + dropped, 90);
-    // The newest is kept, the oldest are gone.
-    assert.match(lines.at(-1)!.fields.summary as string, /^89 /);
-    assert.match(lines[0]!.fields.summary as string, new RegExp(`^${dropped} `));
-    assert.match(body, new RegExp(`\\n\\n_${dropped} older lines dropped\\._\\n\\n`));
-  });
-
-  test("a log write GitHub refuses is orchestrator.host_write_failed and does not stop the step", async () => {
+  test("a line that cannot be written is orchestrator.host_write_failed and does not stop the step", async () => {
     const store = openStore(":memory:");
     const actions = actionsOn(store);
-    fake.refusesComments = true;
-    try {
-      await actions.appendLog(ref("6"), "session", { role: "triage", outcome: "succeeded", summary: "Done." });
-    } finally {
-      fake.refusesComments = false;
-    }
-    assert.equal(logOf("6").length, 0);
+    records.refuse = "the disk is full.";
+    await actions.appendLog(ref("6"), "session", { role: "triage", outcome: "succeeded", summary: "Done." });
     const failed = store.eventsAfter(0, 1000).filter((event) => event.kind === "orchestrator.host_write_failed");
-    assert.equal(failed.length, 1);
-    assert.match(String((failed[0]!.data as { reason: string }).reason), /^Could not write the session line to the log comment of 6 on github: .* The step goes on without it\.$/);
+    assert.deepEqual(failed.map((event) => (event.data as { reason: string }).reason), ["Could not write the session line to the log of 6: the disk is full. The step goes on without it."]);
   });
 });
 
@@ -148,13 +107,13 @@ describe("recovery from GitHub", () => {
     const job = jobs[key("4")]!;
     assert.equal(stepAt(job), "review");
     // Issue 1's log says its implement step comes next, but it has no To do label: in Backlog no step is rebuilt (#268).
-    assert.ok(logOf("1").length > 0);
+    assert.ok(linesOf("1").length > 0);
     assert.equal(jobs[key("1")], undefined);
-    assert.ok(events.some((each) => /^orchestrator\.recover_skipped: Not rebuilt from the item's comments on github: 1 is in Backlog, so its implement step does not start again/.test(each)), events.join("\n"));
+    assert.ok(events.some((each) => /^orchestrator\.recover_skipped: Not rebuilt from the item's record and comments on github: 1 is in Backlog, so its implement step does not start again/.test(each)), events.join("\n"));
     assert.equal(job.head, "c".repeat(40));
     assert.equal(job.branch, "scopesoup/4");
     assert.equal(job.triage?.size, "small");
-    assert.ok(events.some((each) => each === "orchestrator.recovered: Rebuilt from the item's comments on github: the review step starts again"));
+    assert.ok(events.some((each) => each === "orchestrator.recovered: Rebuilt from the item's record and comments on github: the review step starts again"));
   });
 
   let store: Store;

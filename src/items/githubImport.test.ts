@@ -29,7 +29,7 @@ after(async () => {
 function github(): FakeIssues {
   const fake = fakeIssues(REPO, [1, 2, 3, 4, 5, 6, 7]);
   const issue = (number: number) => fake.issues.get(String(number))!;
-  Object.assign(issue(1), { title: "Read the tide gauge", labels: [{ name: "sensors" }, { name: "priority:major" }, { name: "scopesoup:claimed" }], assignees: [{ login: "scopesoup-bot" }] });
+  Object.assign(issue(1), { title: "Read the tide gauge", labels: [{ name: "sensors" }, { name: "priority:major" }, { name: "scopesoup:assumption" }], assignees: [{ login: "scopesoup-bot" }] });
   Object.assign(issue(2), { title: "Tide tables, overview", body: "The sub-issues: #3.\n\n## Verification\nThe table shows the next two tides.", assignees: [{ login: "bea" }] });
   Object.assign(issue(3), { title: "Tide table for one harbour", parent_issue_url: `${R}/2`, labels: ["tables"] });
   Object.assign(issue(4), {

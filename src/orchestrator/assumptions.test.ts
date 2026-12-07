@@ -54,7 +54,7 @@ async function overturn(actions: Actions, store: Store, item: Ref, id: string, a
 
 test("on GitHub two decisions are one comment with the scopesoup:assumption label, which does not block; Accept and Overturn settle them", async () => {
   const fake = fakeIssues("harbour/tides", [1]);
-  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot" });
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
   const store = openStore(":memory:");
   const actions = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => ({ ...config, labels: { aiGenerated: "ai-generated" } }), store });
   const item: Ref = { host: "github", kind: "work", id: "1" };
@@ -87,9 +87,8 @@ test("on GitHub two decisions are one comment with the scopesoup:assumption labe
   assert.deepEqual(labelsOf(fake, "2"), ["ai-generated", "scopesoup:todo"]);
   assert.match(issue.body ?? "", /\*\*Decided by a person:\*\* By distance from the user's harbour/);
   assert.match(issue.body ?? "", /#1's change has not merged yet; this Item waits for it/);
-  // The rework waits for #1 (an issue dependency), and the decision's comment names #2.
+  // The rework waits for #1 (an issue dependency).
   assert.deepEqual([...(fake.blockedBy.get("2") ?? [])], [fake.issues.get("1")!.id]);
-  assert.match(fake.comments.get("1")![0]!.body!, /_Overturned by robin: By distance from the user's harbour Reworked in #2\._/);
   read = store.get<WorkItem>(item)!;
   assert.deepEqual(read.assumptions?.[1]?.settled && { verdict: read.assumptions[1].settled.verdict, answer: read.assumptions[1].settled.answer, item: read.assumptions[1].settled.item?.id }, { verdict: "overturned", answer: "By distance from the user's harbour", item: "2" });
   // None is open any more: the label goes.
@@ -99,7 +98,7 @@ test("on GitHub two decisions are one comment with the scopesoup:assumption labe
 
 test("a decision comment from anyone but Scope Soup's login is a plain comment, and a failed post is an event that does not throw", async () => {
   const fake = fakeIssues("harbour/tides", [1]);
-  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot" });
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
   const store = openStore(":memory:");
   const actions = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config, store });
   const item: Ref = { host: "github", kind: "work", id: "1" };
@@ -239,15 +238,16 @@ test("the board shows how many decisions an Item has open, and none is your turn
 
 test("Overturn is safe to press twice: when the verdict write fails, the second press files no second Item and settles the decision", async () => {
   const fake = fakeIssues("harbour/tides", [1]);
-  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot" });
+  const records = fake.records.machine("laptop-a");
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records, login: "scopesoup-bot" });
   const store = openStore(":memory:");
   const actions = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config, store });
   const item: Ref = { host: "github", kind: "work", id: "1" };
   await actions.appendLog(item, "assumption", { decisions: DECISIONS });
   const decision = store.get<WorkItem>(item)!.assumptions![1]!;
 
-  // The verdict is an edit of the decision's comment: it fails once, after the new issue was filed.
-  fake.fail((call) => call.startsWith("PATCH ") && call.includes("/issues/comments/"), 422, { times: 1 });
+  // The verdict's write fails once, after the new issue was filed.
+  records.refuse = "the disk is full";
   await assert.rejects(overturn(actions, store, item, decision.id, "By distance"));
   assert.deepEqual([...fake.issues.keys()].sort(), ["1", "2"]);
   assert.equal(store.get<WorkItem>(item)!.assumptions![1]!.settled, undefined);
@@ -267,7 +267,8 @@ test("Overturn is safe to press twice: when the verdict write fails, the second 
 
 test("on GitHub an Overturn while the change has not merged goes into the running work: no new Item, and the verdict says so; after merging it files one", async () => {
   const fake = fakeIssues("harbour/tides", [1]);
-  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot" });
+  const records = fake.records.machine("laptop-a");
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records, login: "scopesoup-bot" });
   const store = openStore(":memory:");
   const actions = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config, store });
   const item: Ref = { host: "github", kind: "work", id: "1" };
@@ -277,14 +278,13 @@ test("on GitHub an Overturn while the change has not merged goes into the runnin
   const [first, second] = store.get<WorkItem>(item)!.assumptions!;
 
   // The verdict fails once: nothing is kept for the work; the second Send writes the verdict, and the answer is kept once.
-  fake.fail((call) => call.startsWith("PATCH ") && call.includes("/issues/comments/"), 422, { times: 1 });
+  records.refuse = "the disk is full";
   await assert.rejects(overturn(actions, store, item, second!.id, "By distance"));
   // Nothing was kept for the work: the Send was refused whole.
   assert.deepEqual(overturnsFor(store, refKey(item)), []);
   assert.equal(await overturn(actions, store, item, second!.id, "By distance"), "work");
   assert.deepEqual([...fake.issues.keys()], ["1"]);
   assert.deepEqual(overturnsFor(store, refKey(item)).map((each) => [each.id, each.answer]), [[second!.id, "By distance"]]);
-  assert.match(fake.comments.get("1")![0]!.body!, /_Overturned by robin: By distance It went into the running work\._/);
   const settled = store.get<WorkItem>(item)!.assumptions![1]!.settled;
   assert.deepEqual([settled?.verdict, settled?.work, settled?.item], ["overturned", true, undefined]);
 
@@ -312,38 +312,78 @@ test("on the meta branch an overturned line with `work` settles the decision as 
 
 const THREE = [...DECISIONS, { question: "Round depths to?", chosen: "10 cm", others: ["5 cm"], why: "As the tables do." }];
 
-test("on GitHub two accepts and an overturn sent together are one edit of the decisions' comment; one settled already refuses them all before any write", async () => {
+test("on GitHub two accepts and an overturn sent together are one write that leaves the comment alone; one settled already refuses them all before any write", async () => {
   const fake = fakeIssues("harbour/tides", [1]);
-  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot" });
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
   const store = openStore(":memory:");
   const actions = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config, store });
   const item: Ref = { host: "github", kind: "work", id: "1" };
   await actions.appendLog(item, "assumption", { decisions: THREE });
   saveJobs(store, { [refKey(item)]: { item, workspace: "w", branch: "scopesoup/1", failures: 0, fixRounds: 0, agentSession: "agent-1", startedAt: "2026-11-22T10:00:00.000Z", at: atStep("review") } });
   const [a, b, c] = store.get<WorkItem>(item)!.assumptions!;
-  const edits = () => fake.calls.filter((call) => call.startsWith("PATCH ") && call.includes("/issues/comments/")).length;
-  const posts = () => fake.calls.filter((call) => call.startsWith("POST ")).length;
+  const writes = () => fake.calls.filter((call) => !call.startsWith("GET "));
 
-  // Accept a on its own first; then a Send of b, c and a (settled already) is refused whole: no edit, no post.
+  // Accept a on its own first; then a Send of b, c and a (settled already) is refused whole, with nothing written.
   await accept(actions, item, a!.id);
-  const editsBefore = edits();
-  const postsBefore = posts();
+  fake.clear();
   await assert.rejects(actions.settleAssumptions!(item, [{ id: b!.id, action: "accept" }, { id: c!.id, action: "overturn", answer: "5 cm" }, { id: a!.id, action: "accept" }], "robin"), /accepted already/);
-  assert.equal(edits(), editsBefore);
-  assert.equal(posts(), postsBefore);
+  assert.deepEqual(writes(), []);
+  assert.equal(fake.records.of(item).length, 1);
   assert.deepEqual(store.get<WorkItem>(item)!.assumptions!.map((each) => each.settled?.verdict), ["accepted", undefined, undefined]);
 
-  // b accepted and c overturned (into the running work) in one Send: one edit, no new comment or issue.
+  // b accepted and c overturned (into the running work) in one Send: on GitHub only the label goes.
   const outcomes = await actions.settleAssumptions!(item, [{ id: b!.id, action: "accept" }, { id: c!.id, action: "overturn", answer: "5 cm" }], "robin");
   assert.deepEqual(outcomes, [{ id: b!.id, verdict: "accepted" }, { id: c!.id, verdict: "overturned", work: true }]);
-  assert.equal(edits(), editsBefore + 1);
-  assert.equal(posts(), postsBefore);
+  assert.deepEqual(writes(), ["DELETE /repos/harbour/tides/issues/1/labels/scopesoup%3Aassumption"]);
   assert.deepEqual([...fake.issues.keys()], ["1"]);
   assert.equal(fake.comments.get("1")!.length, 1);
   assert.deepEqual(store.get<WorkItem>(item)!.assumptions!.map((each) => [each.settled?.verdict, each.settled?.by]), [["accepted", "robin"], ["accepted", "robin"], ["overturned", "robin"]]);
   // None is open any more: the label goes.
   assert.deepEqual(labelsOf(fake, "1"), []);
   store.close();
+});
+
+test("on GitHub an Overturn files no issue while the records cannot be shared, and of two at once only the first files one", async () => {
+  const fake = fakeIssues("harbour/tides", [1]);
+  const records = fake.records.machine("laptop-a");
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records, login: "scopesoup-bot" });
+  const store = openStore(":memory:");
+  const actions = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config, store });
+  const item: Ref = { host: "github", kind: "work", id: "1" };
+  await actions.appendLog(item, "assumption", { decisions: THREE });
+  const id = store.get<WorkItem>(item)!.assumptions![0]!.id;
+  const send = (by: string) => actions.settleAssumptions!(item, [{ id, action: "overturn", answer: "5 cm" }], by);
+  records.online = false;
+  await assert.rejects(send("robin"), /could not be shared with the other machines/);
+  assert.equal(fake.issues.size, 1);
+  records.online = true;
+  const sent = await Promise.allSettled([send("robin"), send("mira")]);
+  assert.deepEqual(sent.map((each) => each.status), ["fulfilled", "rejected"]);
+  assert.equal(fake.issues.size, 2);
+  assert.equal(store.get<WorkItem>(item)!.assumptions![0]!.settled?.by, "robin");
+  store.close();
+});
+
+test("on GitHub an Overturn of a decision another machine settled since the last fetch is refused, and files no issue", async () => {
+  const fake = fakeIssues("harbour/tides", [1]);
+  const machine = (name: string) => {
+    const records = fake.records.machine(name);
+    const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records, login: "scopesoup-bot" });
+    const store = openStore(":memory:");
+    return { records, store, actions: createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config, store }) };
+  };
+  const [a, b] = [machine("laptop-a"), machine("laptop-b")];
+  const item: Ref = { host: "github", kind: "work", id: "1" };
+  await a.actions.appendLog(item, "assumption", { decisions: THREE });
+  const id = a.store.get<WorkItem>(item)!.assumptions![0]!.id;
+  await accept(b.actions, item, id);
+  // No fetch is due on a: only one asked for now reads b's line.
+  const read = a.records.read;
+  a.records.read = (fetch = "due") => read(fetch === "now" ? "now" : "none");
+  await assert.rejects(a.actions.settleAssumptions!(item, [{ id, action: "overturn", answer: "5 cm" }], "robin"), (error) => error instanceof AlreadyAnswered && /is accepted already/.test(error.message));
+  assert.deepEqual([...fake.issues.keys()], ["1"]);
+  a.store.close();
+  b.store.close();
 });
 
 test("on the meta branch two accepts and an overturn sent together are one commit of three lines", async () => {

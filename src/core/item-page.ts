@@ -163,7 +163,7 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
     assumptions: assumptionViews(item, index),
   };
   const parked = index.parkedByWork.get(key);
-  // The steps from the item's log (meta branch), or from Scope Soup's log comment (GitHub); costs and links from the store's sessions.
+  // The steps from the item's log (meta branch), or from Scope Soup's records (GitHub, Jira); costs and links from the store's sessions.
   const mergedMark = item.merged && !item.merged.reopened ? item.merged : undefined;
   page.rounds = buildRounds({
     log: item.log ?? item.hostRecord?.log ?? [],

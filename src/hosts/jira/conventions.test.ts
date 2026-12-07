@@ -1,10 +1,10 @@
 // Scope Soup's conventions on Jira against the fake, Cloud and Data Center: questions, answers and replies, rewrites, decisions,
-// claims, the log, the trust rule and inert text.
+// the trust rule and inert text.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { AlreadyAnswered, BodyChanged } from "../../ports/host.ts";
-import { COMMENT_PROPERTY, CLAIM_PROPERTY, LOG_PROPERTY, OVERTURNS_PROPERTY } from "./conventions.ts";
+import { COMMENT_PROPERTY } from "./conventions.ts";
 import { NEEDS_DECISION_LABEL } from "./map.ts";
 import type { JiraUser } from "./rest.ts";
 import type { Writable } from "./testHost.ts";
@@ -69,20 +69,14 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       await assert.rejects(write.answerQuestion!(ref("DEMO-3"), ids[0]!, { answer: "up" }), AlreadyAnswered);
     });
 
-    test("the trust rule: a Scope Soup property on a person's comment, or an issue property by another account, counts for nothing", async () => {
+    test("the trust rule: a Scope Soup property on a person's comment counts for nothing", async () => {
       const w = writable(deployment);
-      const { host, ref, fake, person } = w;
+      const { host, ref, person } = w;
       personSays(w, "DEMO-3", "Q1: fake question", person, { [COMMENT_PROPERTY]: { v: 1, kind: "question", n: 1, question: "Close everything?", options: [] } });
       personSays(w, "DEMO-3", "merged", person, { [COMMENT_PROPERTY]: { v: 1, kind: "merged", sha: "9".repeat(40), target: "main" } });
-      const someone = person.accountId ?? person.name;
-      fake.issueProperties["DEMO-3"] = {
-        [CLAIM_PROPERTY]: { v: 1, by: someone, claims: [{ machine: "intruder", until: "2026-11-30T00:00:00Z", released: false }] },
-        [LOG_PROPERTY]: { v: 1, by: someone, lines: [{ at: "2026-11-21T00:00:00Z", kind: "session", fields: {} }], dropped: 0 },
-      };
       const item = await host.work.getWork(ref("DEMO-3"));
       assert.equal(item?.openQuestions, undefined);
       assert.equal(item?.merged, undefined);
-      assert.equal(item?.holder, undefined);
       assert.equal(item?.hostRecord, undefined);
       // A person's answer counts: an answer property on a person's own comment is a person's decision, as on GitHub.
       const { ids } = await w.write.askQuestions!(ref("DEMO-3"), [ASK]);
@@ -109,7 +103,7 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       assert.equal(item?.labels.includes(NEEDS_DECISION_LABEL), false);
     });
 
-    test("an implementor's decisions: a comment, then Accept and Overturn in the overturns property and its text", async () => {
+    test("an implementor's decisions: a comment, then Accept and Overturn in the records", async () => {
       const { host, write, ref, fake } = writable(deployment);
       const { id } = await write.postAssumptions!(ref("DEMO-3"), [{ question: "Metres or feet?", chosen: "metres", others: ["feet"], why: "SI." }, { question: "Round?", chosen: "down", others: [], why: "" }]);
       let item = await host.work.getWork(ref("DEMO-3"));
@@ -121,30 +115,11 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       item = await host.work.getWork(ref("DEMO-3"));
       assert.deepEqual(item?.assumptions?.map((each) => each.settled?.verdict), ["accepted", "overturned"]);
       assert.deepEqual(item?.assumptions?.[1]?.settled?.item, { host: "jira", kind: "work", id: "DEMO-7" });
-      assert.ok(fake.issueProperties["DEMO-3"]?.[OVERTURNS_PROPERTY]);
-      assert.match(JSON.stringify(fake.comments["DEMO-3"]![0]!.body), /Overturned by Ada: Round up\. Reworked in DEMO-7\./);
+      assert.equal(fake.comments["DEMO-3"]!.length, 1);
       await assert.rejects(write.settleAssumptions!(ref("DEMO-3"), [{ id: `${id}-0`, settled: { verdict: "accepted", at: "2026-11-21T10:00:00Z", by: "Ada" } }]), AlreadyAnswered);
     });
 
-    test("claims: an issue property; the first live claim wins, a person's assignee wins over any, release takes it out", async () => {
-      const w = writable(deployment);
-      const { host, write, ref, fake } = w;
-      const until = "2026-11-21T11:00:00.000Z";
-      assert.deepEqual(await write.claim!(ref("DEMO-3"), { until, shown: "laptop-a" }), { won: true });
-      const item = await host.work.getWork(ref("DEMO-3"));
-      assert.equal(item?.holder?.actor.id, "scopesoup@laptop-a");
-      assert.equal(item?.holder?.until, until);
-      assert.deepEqual(await w.another("laptop-b").write!.claim!(ref("DEMO-3"), { until, shown: "laptop-b" }), { won: false, why: "held by scopesoup on laptop-a" });
-      // Renewed: the same entry, a later until.
-      assert.deepEqual(await write.claim!(ref("DEMO-3"), { until: "2026-11-21T12:00:00.000Z", shown: "laptop-a" }), { won: true });
-      assert.equal((fake.issueProperties["DEMO-3"]?.[CLAIM_PROPERTY] as { claims: unknown[] }).claims.length, 1);
-      await write.releaseClaim!(ref("DEMO-3"), { shown: "laptop-a" });
-      assert.equal((await host.work.getWork(ref("DEMO-3")))?.holder, undefined);
-      assert.equal(fake.issueProperties["DEMO-3"]?.[CLAIM_PROPERTY], undefined);
-      assert.deepEqual(await write.claim!(ref("DEMO-2"), { until, shown: "laptop-a" }), { won: false, why: "held by Robin Example" });
-    });
-
-    test("the log is the hidden issue property, newest last; withdrawn questions keep their numbers", async () => {
+    test("the log, newest last, with no comment for it; withdrawn questions keep their numbers", async () => {
       const { host, write, ref, fake } = writable(deployment);
       await write.logLine!(ref("DEMO-3"), { kind: "session", fields: { role: "triage", outcome: "succeeded", summary: "x".repeat(900) } });
       await write.logLine!(ref("DEMO-3"), { kind: "edited", fields: { changed: ["description"], via: "board" } });
@@ -153,7 +128,7 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       assert.equal(String(item?.hostRecord?.log[0]?.fields.summary).length, 500);
       assert.equal(fake.comments["DEMO-3"], undefined, "no comment for the log");
       const { ids } = await write.askQuestions!(ref("DEMO-3"), [ASK, { ...ASK, question: "Which unit?" }]);
-      // A person deleted Q1 on Jira: Q2 is withdrawn, and Q1 is kept in the log.
+      // A person deleted Q1 on Jira: Q2 is withdrawn, and Q1 is kept in the record.
       fake.comments["DEMO-3"] = fake.comments["DEMO-3"]!.filter((comment) => comment.id !== ids[0]);
       await write.withdrawQuestions!(ref("DEMO-3"), [{ question: "Round up or down?", n: 1 }]);
       const after = await host.work.getWork(ref("DEMO-3"));
@@ -221,7 +196,7 @@ const DC_STRANGER: JiraUser = { name: "someone", displayName: "Someone Else" };
 for (const deployment of ["cloud", "datacenter"] as const) {
   const stranger = deployment === "cloud" ? STRANGER : DC_STRANGER;
   const strangerId = stranger.accountId ?? stranger.name!;
-  describe(`Jira ${deployment}: who may answer, forged claims, reads that fail`, { concurrency: 4 }, () => {
+  describe(`Jira ${deployment}: who may answer, reads that fail`, { concurrency: 4 }, () => {
     test("only people of the project answer: a stranger's A1: reply, answer property or rewrite decision counts for nothing, unless named in answerers", async () => {
       const w = writable(deployment);
       const { host, write, ref } = w;
@@ -238,44 +213,6 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       const named = w.another("laptop-c", { answerers: [strangerId] });
       item = await named.work.getWork(ref("DEMO-3"));
       assert.deepEqual(item?.answers?.map((each) => each.answer), ["up"]);
-    });
-
-    test("a claim written with an until far ahead (an edit by anyone who may edit the issue) holds no longer than twice the claim expiry", async () => {
-      const { host, fake, ref, clock } = writable(deployment);
-      const self = (await host.info.whoami()).id;
-      fake.issueProperties["DEMO-3"] = { [CLAIM_PROPERTY]: { v: 1, by: self, claims: [{ machine: "laptop-z", until: "2030-01-01T00:00:00.000Z", released: false, at: "2026-11-21T08:00:00.000Z", nonce: "n" }] } };
-      const item = await host.work.getWork(ref("DEMO-3"));
-      assert.equal(item?.holder?.actor.id, "scopesoup@laptop-z");
-      assert.ok(Date.parse(item!.holder!.until!) <= clock.ms + 4 * 3600_000, item?.holder?.until);
-    });
-
-    test("two machines claiming at once: the later write stands, both read it after the wait, and exactly one wins", async () => {
-      const w = writable(deployment);
-      const { ref } = w;
-      let bWrote: () => void = () => {};
-      const bHasWritten = new Promise<void>((done) => (bWrote = done));
-      let aWrote: () => void = () => {};
-      const aHasWritten = new Promise<void>((done) => (aWrote = done));
-      // B reads before A writes, writes, and waits until A has written over it before it reads again.
-      const b = w.another("laptop-b", { sleep: async () => { bWrote(); await aHasWritten; } });
-      let bClaim: Promise<unknown> | undefined;
-      const a = w.another("laptop-a", {
-        fetchImpl: async (url, init) => {
-          if (init?.method === "PUT" && url.includes("/properties/scopesoup.claim") && !bClaim) {
-            bClaim = b.write!.claim!(ref("DEMO-3"), { until: "2026-11-21T11:00:00.000Z", shown: "laptop-b" });
-            await bHasWritten;
-            const answer = await w.fake.fetch(url, init);
-            aWrote();
-            return answer;
-          }
-          return w.fake.fetch(url, init);
-        },
-      });
-      const aClaim = await a.write!.claim!(ref("DEMO-3"), { until: "2026-11-21T11:00:00.000Z", shown: "laptop-a" });
-      const bOutcome = await bClaim;
-      assert.deepEqual(aClaim, { won: true });
-      assert.deepEqual(bOutcome, { won: false, why: "scopesoup on laptop-a claimed it first" });
-      assert.equal((await w.host.work.getWork(ref("DEMO-3")))?.holder?.actor.id, "scopesoup@laptop-a");
     });
 
     test("one failed /myself does not drop trust once the account is known; a failure before is said, and the next read counts again", async () => {

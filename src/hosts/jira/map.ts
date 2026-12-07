@@ -142,7 +142,7 @@ export function issueToWork(scope: JiraScope, issue: JiraIssue): { item: WorkIte
   if (fields.parent?.key) item.parent = workRef(scope, fields.parent.key);
   const links = keptLinksOf(scope, issue);
   if (links.length > 0) item.links = links;
-  // An assignee is a person's hold. Agents' holds are an issue property, read by the conventions layer (a later slice).
+  // An assignee is a person's hold. Agents' holds are in the records.
   if (fields.assignee) item.holder = { actor: actorOf(fields.assignee) };
   const text = textOf(scope, fields.description);
   if (text.markdown) {
@@ -172,5 +172,5 @@ export const itemsJql = (scope: Pick<JiraScope, "project" | "filter">): string =
 // The approved mapping of Scope Soup's markers on Jira (issue #6). Read here; written in a later slice.
 /** `needs-decision`: a label (Jira labels hold no spaces). */
 export const NEEDS_DECISION_LABEL = "scopesoup-needs-decision";
-/** Every property Scope Soup reads starts with this: `scopesoup` on a comment (question, answer, rewrite, assumption, review), and on the issue `scopesoup.claim` (an agent's hold), `scopesoup.overturns` and `scopesoup.log`. */
+/** The comment property Scope Soup reads (question, answer, rewrite, assumption, review) starts with this. */
 export const PROPERTY_PREFIX = "scopesoup";

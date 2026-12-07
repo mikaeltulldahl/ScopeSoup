@@ -1,5 +1,5 @@
 // Closing a GitHub Item: merged (the closing comment with its `merged` marker), abandoned (`not_planned`), a duplicate
-// (`state_reason: "duplicate"` with the target's database id, and a `duplicate` line in the log comment), and a merged Item that a
+// (`state_reason: "duplicate"` with the target's database id, and a `duplicate` line in the records), and a merged Item that a
 // person reopens, which leaves Done on the next poll. The real adapter and host actions run on a fake GitHub. All names are synthetic.
 
 import assert from "node:assert/strict";
@@ -25,7 +25,7 @@ const config = (() => {
 
 function world() {
   const fake = fakeIssues("harbour/tides", [1, 2, 3]);
-  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot", now: () => Date.parse(fake.clock) });
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot", now: () => Date.parse(fake.clock) });
   const store = openStore(":memory:");
   const actions = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config, store });
   return { fake, host, store, actions };
@@ -85,17 +85,16 @@ test("abandoning a GitHub Item closes it as not_planned, and its re-read must sh
   assert.equal((await w.host.work.getWork(ref("2")))?.state, "abandoned");
 });
 
-test("closing as a duplicate sends state_reason duplicate with the target's database id, and the log comment names the target", async () => {
+test("closing as a duplicate sends state_reason duplicate with the target's database id, and the record names the target", async () => {
   const w = world();
   assert.equal(await w.actions.closeDuplicate!(ref("3"), ref("1")), true);
   assert.deepEqual(w.fake.sent.find((each) => each.call === `PATCH ${R}/3`)?.body, { state: "closed", state_reason: "duplicate", duplicate_issue_id: 9001 });
-  const log = w.fake.comments.get("3")!.find((comment) => readMarker(comment.body)?.kind === "log")!;
-  assert.deepEqual((readMarker(log.body)!.data.lines as { kind: string; fields: unknown }[]).map(({ kind, fields }) => ({ kind, fields })), [{ kind: "duplicate", fields: { of: "1" } }]);
-  assert.match(log.body ?? "", /closed as a duplicate of #1\./);
+  assert.deepEqual(w.fake.records.of(ref("3")).map(({ kind, fields }) => ({ kind, fields })), [{ kind: "duplicate", fields: { of: "1" } }]);
+  assert.equal(w.fake.comments.get("3"), undefined);
   const item = w.store.get<WorkItem>(ref("3"))!;
   assert.deepEqual([item.state, item.hostState, item.duplicateOf?.id], ["abandoned", "closed:duplicate", "1"]);
   assert.deepEqual(board([item])["3"], { lane: null, reason: "duplicate of #1" });
   // A target GitHub does not know: the write fails, and nothing is logged.
   await assert.rejects(w.actions.closeDuplicate!(ref("2"), ref("99")));
-  assert.equal(w.fake.comments.get("2"), undefined);
+  assert.deepEqual(w.fake.records.of(ref("2")), []);
 });

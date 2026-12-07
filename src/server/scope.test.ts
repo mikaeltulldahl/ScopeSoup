@@ -115,7 +115,7 @@ describe("an Item's size and paths on its page (#369)", { concurrency: 3 }, () =
     }
   });
 
-  /** A board over an issue host with writes on: the person's line goes through the host actions into Scope Soup's log on the issue. */
+  /** A board over an issue host with writes on: the person's line goes through the host actions into the issue's record. */
   async function issueBoard(host: Host, now?: () => Date): Promise<Board & { read(): Promise<void> }> {
     const store = openStore(":memory:");
     const sync = createSync({ store, hosts: [host], intervalMs: 60_000, ...(now ? { now } : {}), setTimer: () => () => {} });
@@ -123,25 +123,23 @@ describe("an Item's size and paths on its page (#369)", { concurrency: 3 }, () =
     const result = validateConfig({ project: "tides", machineName: "laptop-a", repoPath: "/srv/clone" }, "/srv/scopesoup");
     if (!result.ok) assert.fail(result.errors.join("\n"));
     const actions = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => result.config, store });
-    assert.ok(actions.writeScope, "the host keeps Scope Soup's log");
+    assert.ok(actions.writeScope, "the host has records");
     const server = createServer({ store, port: 0, ...(now ? { now } : {}), hostEdit: { host: host.info.id, edit: actions.editItem!, scope: actions.writeScope }, syncNow: () => sync.refreshNow() });
     return { store, server, base: (await server.start()).url, stop: async () => { await server.stop(); store.close(); }, read: () => sync.refreshNow() };
   }
 
-  test("GitHub: the person's line goes in Scope Soup's log comment, names them, and another machine reads it", async () => {
+  test("GitHub: the person's line goes in the issue's record, names them, and another machine reads it", async () => {
     const fake = fakeIssues("harbour/tides", [1, 2]);
-    const github = () => createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot" });
+    const github = () => createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
     const b = await issueBoard(github());
     try {
       const set = await post(b, { ref: "github:work:1", size: "small", paths: ["src/tides"] });
       assert.equal(set.status, 200, set.message);
-      const log = (fake.comments.get("1") ?? []).find((comment) => (comment.body ?? "").includes("Scope Soup's log"))?.body ?? "";
-      assert.match(log, /ines set the size to small and the paths to src\/tides\./);
+      assert.equal(fake.comments.get("1"), undefined);
       assert.deepEqual(await scopeOf(b, "github:work:1"), { size: "small", paths: ["src/tides"], from: "person", by: "ines", canEdit: true });
-      // Paths the comment makes inert (a closing word, a mention) read back as they were given, for the same-files wait and the fence.
+      // A closing word or a mention in a path stays as given, for the same-files wait and the fence.
       const awkward = ["src/resolve", "packages/@acme/ui", "src/core/fix.ts"];
       assert.equal((await post(b, { ref: "github:work:1", size: "small", paths: awkward })).status, 200);
-      assert.doesNotMatch(((fake.comments.get("1") ?? []).find((comment) => (comment.body ?? "").includes("Scope Soup's log"))?.body ?? ""), /@acme/, "no live mention in the comment");
       assert.deepEqual((await scopeOf(b, "github:work:1"))?.paths, awkward);
       assert.deepEqual(jobScope(undefined, logOf(b.store.get<WorkItem>({ host: "github", kind: "work", id: "1" }))).paths, awkward);
       // A size alone keeps the paths.
@@ -160,7 +158,7 @@ describe("an Item's size and paths on its page (#369)", { concurrency: 3 }, () =
     }
   });
 
-  test("Jira: the person's line goes in Scope Soup's log on the issue", async () => {
+  test("Jira: the person's line goes in the issue's record", async () => {
     const w = writable("cloud");
     const b = await issueBoard(w.host, () => new Date(w.clock.ms));
     try {

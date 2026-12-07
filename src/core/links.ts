@@ -29,7 +29,7 @@ export type LinkKept = "host" | "log" | "scopesoup";
 export interface LinkOf {
   side: LinkSide;
   other: Ref;
-  /** Where the link is kept: on the host, in Scope Soup's log on the host (a type the host has no link for), or only in Scope Soup's record (this machine's). */
+  /** Where the link is kept: on the host, in Scope Soup's records on the meta branch (a type the host has no link for), or only in this machine's store. */
   kept: LinkKept;
   by?: string;
   reason?: string;

@@ -9,12 +9,11 @@ import type { AnswerWrite, Capability, ChangePort, CiPort, Cursor, ExternalCheck
 import { AlreadyAnswered, BodyChanged, COMMENT_LIMIT, NotScopeSoups, PartlyAssigned, TooLarge, WorkGone, WriteLater } from "../../ports/host.ts";
 import type { Client, FetchLike } from "./client.ts";
 import { GitHubError, createClient, transient } from "./client.ts";
-import type { LogKeep, LogLine, Thread } from "./conventions.ts";
-import { appendVerified, inLogTurn, lineFrom, sameLine, withLines } from "../logTurn.ts";
-import type { LogEntry, OpenLog } from "../logTurn.ts";
-import { answersBody, assumptionBody, batchBody, claimBody, clipLogFields, rewriteBody, mergedBody, liveClaims, logBody, logComments, nextQuestionNumber, questionBody, questionNumber, readMarker, readThread, readVerdicts, waitsForAnswer, withConventions, withdrawnBody } from "./conventions.ts";
+import type { Records } from "../records.ts";
+import { besideHost, checkVerdicts, keepDeleted, recordIn, recordWrites, withRecords, writeVerdicts } from "../records.ts";
+import { answersBody, assumptionBody, batchBody, rewriteBody, mergedBody, nextQuestionNumber, questionBody, questionNumber, readMarker, readThread, waitsForAnswer, withConventions, withdrawnBody } from "./conventions.ts";
 import type { Scope } from "./map.ts";
-import { actorOf, ASSUMPTION_LABEL, changeRef, CHECK_GREEN, CLAIMED_LABEL, hasLabel, issueRefFromUrl, issueToWork, labelNames, NEEDS_DECISION_LABEL, pullToChange, runToRun, runnerToRunner, spliceBody, TODO_LABEL, workRef } from "./map.ts";
+import { actorOf, ASSUMPTION_LABEL, changeRef, CHECK_GREEN, hasLabel, issueRefFromUrl, issueToWork, labelNames, NEEDS_DECISION_LABEL, pullToChange, runToRun, runnerToRunner, spliceBody, TODO_LABEL, workRef } from "./map.ts";
 import type { RestCheckRun, RestCombinedStatus, RestComment, RestIssue, RestJob, RestLabel, RestPull, RestReview, RestRunner, RestUser, RestWorkflow, RestWorkflowRun } from "./rest.ts";
 import type { SetTimer } from "./watch.ts";
 import { pollingWatch } from "./watch.ts";
@@ -44,8 +43,8 @@ export interface GitHubConfig {
   allowWrites?: boolean;
   /** Read Scope Soup's comment markers and `A1:` replies into each item (docs/github-mapping.md). One more conditional request per poll. */
   conventions?: boolean;
-  /** This machine's name in Scope Soup's claim comments. Claims need it, the conventions and writes. */
-  machine?: string;
+  /** Scope Soup's records of the issues, on the project's meta branch. They need the conventions; without them there is no log, claim, vote or verdict. */
+  records?: Records;
   /** Told the name of each label Scope Soup created (not one that existed), for offboarding's manifest. */
   onLabelCreated?: (name: string) => void;
 }
@@ -83,7 +82,6 @@ async function pool<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>
 /** The labels Scope Soup creates on first use (docs/github-mapping.md, section 3). An existing label is never recoloured. */
 const LABEL_LOOKS: Record<string, { color: string; description: string }> = {
   [NEEDS_DECISION_LABEL]: { color: "d93f0b", description: "A Scope Soup question or rewrite waits for an answer" },
-  [CLAIMED_LABEL]: { color: "0e8a16", description: "Held by a Scope Soup agent (see the claim comment)" },
   [ASSUMPTION_LABEL]: { color: "fef2c0", description: "A Scope Soup agent decided something itself: accept or overturn it on the board" },
   [TODO_LABEL]: { color: "0052cc", description: "In To do: Scope Soup's agents may start it (without it, it waits in Backlog)" },
   "priority:blocker": { color: "b60205", description: "Priority, read by Scope Soup" },
@@ -130,10 +128,10 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
   let runnersForbidden = false;
   let me: Actor | null = null;
 
-  const claims = config.conventions && config.allowWrites && config.machine ? config.machine : undefined;
+  const records = config.conventions ? config.records : undefined;
   const info: HostInfo = {
     id: scope.host,
-    ...(claims ? { claimMachine: claims } : {}),
+    ...(records && config.allowWrites ? { claimMachine: records.machine } : {}),
     capabilities,
     async whoami() {
       if (me) return me;
@@ -204,13 +202,10 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     },
   };
 
-  const work = config.conventions
-    ? withConventions(plainWork, {
-      client, scope, whoami: () => info.whoami(), now, bodySha: (id) => bodyShas.get(id),
-      // The next instance that sees a stale claim label removes it (with writes on).
-      ...(config.allowWrites ? { staleClaimLabel: (id: string, label: string) => removeLabels(workRef(scope, Number(id)), [label]) } : {}),
-    })
+  const commented = config.conventions
+    ? withConventions(plainWork, { client, scope, whoami: () => info.whoami(), now, bodySha: (id) => bodyShas.get(id), ...(records ? { records } : {}) })
     : plainWork;
+  const work = records ? withRecords(commented, records, scope.host) : commented;
 
   // --- changes ---
 
@@ -546,132 +541,10 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     return { open: after.openQuestions.length };
   }
 
-  /**
-   * Scope Soup's log comment written with `lines`: edited in place (an edit notifies nobody), or posted with the first write. The
-   * answer must carry the new marker. `keep` goes with it.
-   */
-  async function writeLog(subject: Ref, old: Thread["log"], lines: LogLine[], keep: LogKeep): Promise<void> {
-    const body = logBody(lines, old?.dropped ?? 0, keep);
-    const sent = old
-      ? await client.send<RestComment>("PATCH", r(`/issues/comments/${old.id}`), { body })
-      : await client.send<RestComment>("POST", r(`/issues/${subject.id}/comments`), { body });
-    if (!sent?.id || readMarker(sent.body)?.kind !== "log") throw new Error(`GitHub took the log line on #${subject.id} but does not show it.`);
-  }
-
-  /** `withdrawQuestions`, in the issue's turn for log writes. */
-  async function withdraw(subject: Ref, deleted: readonly { question: string; n?: number }[]): Promise<void> {
-    const { comments, self, thread } = await threadOf(subject);
-    const open = new Set(thread.openQuestions.map((question) => question.id));
-    for (const comment of comments) {
-      const marker = readMarker(comment.body);
-      if (!open.has(String(comment.id)) || marker?.kind !== "question") continue;
-      const sent = await client.send<RestComment>("PATCH", r(`/issues/comments/${comment.id}`), { body: withdrawnBody(marker.data) });
-      if (readMarker(sent?.body)?.data.withdrawn !== true) throw new Error(`GitHub took the withdrawal of question comment ${comment.id} on #${subject.id} but does not show it.`);
-    }
-    const old = thread.log;
-    const have = old?.deleted ?? [];
-    const add = deleted.filter((each) => !have.some((one) => one.question === each.question && one.n === each.n));
-    const asked = Math.max(nextQuestionNumber(comments, self, old?.asked ?? 0) - 1, ...deleted.map((each) => each.n ?? 0));
-    if (add.length === 0 && asked === (old?.asked ?? 0)) return;
-    const lines = (old?.lines ?? []).map(({ at, kind, fields }) => ({ at, kind, fields }));
-    await writeLog(subject, old, lines, { asked, deleted: [...have, ...add.map((each) => ({ question: each.question, ...(each.n ? { n: each.n } : {}) }))] });
-  }
-
-  /** The turn of the log writes of one issue in this process (#377). */
-  const logKey = (subject: Ref): string => `github:${config.repo}#${subject.id}`;
-
-  /**
-   * Scope Soup's log comment as it is now: two of them (two writers posted the first line at once) are folded into the first, the others
-   * deleted (#377). With how to write it whole in its place, for `appendVerified`.
-   */
-  async function openLog(subject: Ref): Promise<OpenLog> {
-    let { comments, self, thread } = await threadOf(subject);
-    const logs = logComments(comments, self);
-    // Only when every line of each was read: a comment is never deleted, nor the first rewritten, with a line it does not carry over.
-    if (logs.length > 1 && logs.every((log) => log.whole)) {
-      const [first, ...rest] = logs as [(typeof logs)[number], ...typeof logs];
-      const entries = (lines: readonly LogEntry[]): LogEntry[] => lines.map(({ at, kind, fields }) => ({ at, kind, fields }));
-      let lines = entries(first.lines);
-      for (const each of rest) lines = withLines(lines, entries(each.lines).filter((line) => !lines.some((had) => sameLine(had, line))));
-      const deleted = [...first.deleted];
-      for (const each of rest.flatMap((log) => log.deleted)) if (!deleted.some((had) => had.question === each.question && had.n === each.n)) deleted.push(each);
-      await writeLog(subject, { ...first, dropped: Math.max(...logs.map((log) => log.dropped)) }, lines, { asked: Math.max(...logs.map((log) => log.asked)), deleted });
-      for (const each of rest) {
-        try {
-          await client.send("DELETE", r(`/issues/comments/${each.id}`));
-        } catch (error) {
-          // Another machine folded it first.
-          if (!notFound(error)) throw error;
-        }
-      }
-      ({ comments, self, thread } = await threadOf(subject));
-    }
-    const old = thread.log;
-    return {
-      lines: (old?.lines ?? []).map(({ at, kind, fields }) => ({ at, kind, fields })),
-      dropped: old?.dropped ?? 0,
-      write: (lines) => writeLog(subject, old, lines, { asked: old?.asked ?? 0, deleted: old?.deleted ?? [] }),
-    };
-  }
-
-  /** The claim comments on the issue, read now. Without the token's login none can be trusted, so claims cannot be told. */
-  async function claimsOf(subject: Ref): Promise<ReturnType<typeof readThread>["claims"]> {
-    const { self, thread } = await threadOf(subject);
-    if (self === null) throw new Error(`Scope Soup cannot claim #${subject.id}: the token does not say who it is, so no claim comment can be trusted.`);
-    return thread.claims;
-  }
-
   const write: WritePort = {
     /**
-     * The claim comment (or, when this machine's claim is live already, that comment edited: a renewal), then the label;
-     * then a fresh look, in which this claim must be the lowest live one. Otherwise it is edited to released and not won.
-     * An assignee is a person's hold, and an earlier live claim another machine's: then nothing is written.
-     */
-    async claim(subject, { until, shown }) {
-      const machine = claims!;
-      const issue = await reread(subject);
-      const person = issue.assignees?.[0]?.login;
-      if (person) return { won: false, why: `held by ${person}` };
-      const first = liveClaims(await claimsOf(subject), now())[0];
-      if (first && first.machine !== machine) return { won: false, why: `held by scopesoup on ${first.machine}` };
-      const body = claimBody(machine, shown, until, false);
-      const sent = first
-        ? await client.send<RestComment>("PATCH", r(`/issues/comments/${first.id}`), { body })
-        : await client.send<RestComment>("POST", r(`/issues/${subject.id}/comments`), { body });
-      if (!sent?.id || readMarker(sent.body)?.kind !== "claim") throw new Error(`GitHub took the claim on #${subject.id} but does not show it.`);
-      const release = (): Promise<unknown> => client.send("PATCH", r(`/issues/comments/${sent.id}`), { body: claimBody(machine, shown, until, true) });
-      if (!hasLabel(labelNames(issue.labels), CLAIMED_LABEL)) {
-        try {
-          await ensureLabel(CLAIMED_LABEL);
-          await client.send("POST", r(`/issues/${subject.id}/labels`), { labels: [CLAIMED_LABEL] });
-          failIf(subject, notApplied(await reread(subject), { add: [CLAIMED_LABEL], remove: [] }));
-        } catch (error) {
-          // A claim without its label is no claim on the board: the comment lets go too.
-          await release();
-          throw error;
-        }
-      }
-      const winner = liveClaims(await claimsOf(subject), now())[0];
-      if (winner?.id === sent.id) return { won: true };
-      await release();
-      return { won: false, why: winner ? `scopesoup on ${winner.machine} claimed it first` : "the claim comment does not show" };
-    },
-    /** Each of this machine's claim comments not released yet is edited to released; the label goes when no claim is left. */
-    async releaseClaim(subject, { shown }) {
-      const machine = claims!;
-      const all = await claimsOf(subject);
-      for (const claim of all.filter((each) => !each.released && each.machine === machine)) {
-        await client.send("PATCH", r(`/issues/comments/${claim.id}`), { body: claimBody(machine, shown, claim.until, true) });
-      }
-      if (liveClaims(all, now()).some((each) => each.machine !== machine)) return;
-      const label = hasLabel(labelNames((await reread(subject)).labels), CLAIMED_LABEL);
-      if (!label) return;
-      await removeLabels(subject, [label]);
-      failIf(subject, notApplied(await reread(subject), { add: [], remove: [label] }));
-    },
-    /**
      * The label first (a token without push access fails here, before anything is posted), then one comment per question,
-     * numbered on from the issue's earlier questions (`Qn:`, never reused; nor a deleted one's, which the log comment keeps).
+     * numbered on from the issue's earlier questions (`Qn:`, never reused; nor a deleted one's, which the record keeps).
      * A comment over the limit (a large split) throws `TooLarge` before anything is written. A question still open with
      * the same text and rewrite is the one already posted (a retry after a post GitHub took before it failed): it is not posted
      * again. A failure that can change by itself is `WriteLater`.
@@ -690,7 +563,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
           if (found) taken.add(found.id);
           return found;
         });
-        let next = nextQuestionNumber(comments, self, thread.log?.asked ?? 0);
+        let next = nextQuestionNumber(comments, self, recordIn((await records?.read()) ?? null, subject).asked);
         const numbers = already.map((found) => (found ? questionNumber(found) ?? 0 : next++));
         const bodies = questions.map((question, index) => (already[index] ? null : questionBody(numbers[index]!, question)));
         if (bodies.some((body) => body !== null && body.length > COMMENT_LIMIT)) throw new TooLarge(`A question on #${subject.id} is over ${COMMENT_LIMIT} characters.`);
@@ -711,10 +584,18 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     },
     /**
      * Questions deleted on GitHub: every other open question of Scope Soup's is edited to withdrawn (its marker keeps its
-     * number), then the log comment keeps the deleted ones and the highest number used, so neither is asked or used again.
+     * number), then the record keeps the deleted ones and the highest number used, so neither is asked or used again.
      */
     async withdrawQuestions(subject, deleted) {
-      await inLogTurn(logKey(subject), () => withdraw(subject, deleted));
+      const { comments, self, thread } = await threadOf(subject);
+      const open = new Set(thread.openQuestions.map((question) => question.id));
+      for (const comment of comments) {
+        const marker = readMarker(comment.body);
+        if (!open.has(String(comment.id)) || marker?.kind !== "question") continue;
+        const sent = await client.send<RestComment>("PATCH", r(`/issues/comments/${comment.id}`), { body: withdrawnBody(marker.data) });
+        if (readMarker(sent?.body)?.data.withdrawn !== true) throw new Error(`GitHub took the withdrawal of question comment ${comment.id} on #${subject.id} but does not show it.`);
+      }
+      await keepDeleted(records!, subject, deleted, nextQuestionNumber(comments, self) - 1);
     },
     /** The answer comment, after a fresh look that the question is still open; the re-read must count it as the answer. */
     async answerQuestion(subject, to, given) {
@@ -751,16 +632,6 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
       if (rewrite.answered) throw new AlreadyAnswered(`The rewrite of round ${rewrite.round} on #${subject.id} has an answer already.`);
       if (sha256((await reread(subject)).body ?? "") !== rewrite.bodySha) throw new BodyChanged(`The description of #${subject.id} changed on GitHub since the rewrite of round ${rewrite.round} was written.`);
     },
-    /**
-     * One line more in Scope Soup's log comment on the issue: posted with the first line, then edited in place (an edit
-     * notifies nobody). The comments (conditional, the ETag the conventions layer shares), then POST or PATCH, whose answer must
-     * carry the new marker, then the comments again: what another write took is written again, and two log comments are folded into
-     * one (#377). Over the comment limit the oldest lines are dropped and counted.
-     */
-    async logLine(subject, line) {
-      // In the issue's turn, read back after the write: a line another write took in between is written again (#377).
-      await inLogTurn(logKey(subject), () => appendVerified(() => openLog(subject), (log) => lineFrom(line, log, new Date(now()).toISOString(), clipLogFields)));
-    },
     async settleQuestions(subject) {
       await settleQuestions(subject, (await threadOf(subject)).thread);
     },
@@ -778,37 +649,12 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
       if (!posted?.id || readMarker(posted.body)?.kind !== "assumption") throw new Error(`GitHub took the decisions on #${subject.id} but does not show them.`);
       return { id: String(posted.id) };
     },
-    /**
-     * The verdicts of one Send go into their decisions' comments, each comment edited once in place (an edit notifies nobody;
-     * the decisions of one implementor step share one comment), after one fresh look that every one is still open: one that is not
-     * refuses them all before anything is written. The answer must carry them. Then the label goes once no decision is open.
-     */
+    checkVerdicts: (subject, ids) => checkVerdicts(records!, subject, ids),
+    /** The verdicts of one Send go into the record in one commit; then the label goes once no decision is open. */
     async settleAssumptions(subject, settles) {
-      const { comments, thread } = await threadOf(subject);
-      const byComment = new Map<string, { comment: RestComment; marker: NonNullable<ReturnType<typeof readMarker>>; verdicts: ReturnType<typeof readVerdicts> }>();
-      for (const { id, settled } of settles) {
-        const found = thread.assumptions.find((each) => each.id === id);
-        if (!found) throw new AlreadyAnswered(`There is no decision ${id} on #${subject.id} (its comment may have been deleted).`);
-        if (found.settled) throw new AlreadyAnswered(`Decision ${id} on #${subject.id} is ${found.settled.verdict} already.`);
-        const [commentId, n] = id.split("-");
-        let entry = byComment.get(commentId!);
-        if (!entry) {
-          const comment = comments.find((each) => String(each.id) === commentId);
-          const marker = readMarker(comment?.body);
-          if (!comment || marker?.kind !== "assumption") throw new AlreadyAnswered(`The comment of decision ${id} on #${subject.id} is gone.`);
-          entry = { comment, marker, verdicts: readVerdicts(marker.data.settled) };
-          byComment.set(commentId!, entry);
-        }
-        if (entry.verdicts.some((each) => each.n === Number(n))) throw new AlreadyAnswered(`Decision ${id} on #${subject.id} is settled already.`);
-        entry.verdicts.push({ n: Number(n), verdict: settled.verdict, at: settled.at, by: settled.by, ...(settled.answer ? { answer: settled.answer } : {}), ...(settled.item ? { item: settled.item.id } : {}), ...(settled.work ? { work: true as const } : {}) });
-      }
-      for (const { comment, marker, verdicts } of byComment.values()) {
-        const decisions = (Array.isArray(marker.data.decisions) ? marker.data.decisions : []) as { question: string; chosen: string; others: string[]; why: string }[];
-        const sent = await client.send<RestComment>("PATCH", r(`/issues/comments/${comment.id}`), { body: assumptionBody(decisions, verdicts) });
-        if (readVerdicts(readMarker(sent?.body)?.data.settled).length !== verdicts.length) throw new Error(`GitHub took the verdicts on the decisions of #${subject.id} but does not show them.`);
-      }
-      const after = (await threadOf(subject)).thread;
-      if (after.assumptions.some((each) => !each.settled)) return;
+      const { assumptions } = (await threadOf(subject)).thread;
+      const record = await writeVerdicts(records!, subject, assumptions, settles);
+      if (assumptions.some((each) => !record.verdicts.has(each.id))) return;
       const label = hasLabel(labelNames((await reread(subject)).labels), ASSUMPTION_LABEL);
       if (!label) return;
       await removeLabels(subject, [label]);
@@ -910,8 +756,6 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
             throw new Error(`#${subject.id} is doing on GitHub only while a person holds it (an assignee, from taking it) or an agent claims it; a state change assigns nobody.`);
           }
           if (!open) Object.assign(fields, { state: "open", state_reason: "reopened" });
-          const claimed = hasLabel(labels, CLAIMED_LABEL);
-          if (patch.state === "todo" && claimed) remove.push(claimed);
         }
       }
       if (patch.lane !== undefined) {
@@ -992,15 +836,11 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
       }
     },
   };
-  // The log comment is a convention: it is read back only with the conventions layer on. So are deleted questions.
-  if (!config.conventions) {
-    delete write.logLine;
+  if (records) Object.assign(write, recordWrites({ records, now, assignee: async (subject) => (await reread(subject)).assignees?.[0]?.login }));
+  else {
     delete write.withdrawQuestions;
-  }
-  // Claims are comments with markers too, and each names this machine.
-  if (!claims) {
-    delete write.claim;
-    delete write.releaseClaim;
+    delete write.checkVerdicts;
+    delete write.settleAssumptions;
   }
   if (config.allowWrites) capabilities.add("write");
 
@@ -1108,6 +948,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     changes,
     ci,
     ...(config.allowWrites ? { write, queueCi } : {}),
+    ...(records ? besideHost(records, now) : {}),
     watch: pollingWatch(probe, config.pollMs ?? 30_000, config.setTimer),
     async blocking(ref) {
       if (!/^\d+$/.test(ref.id)) return [];

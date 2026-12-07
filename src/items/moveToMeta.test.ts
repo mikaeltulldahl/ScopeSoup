@@ -169,7 +169,7 @@ describe("moving issues back to the meta branch", { concurrency: 4 }, () => {
     const host = createJiraHost({ site: FAKE_DC_SITE, project: "HARB", deployment: "datacenter", token: TOKEN, allowWrites: true, conventions: true, fetchImpl: jira.fetch, log: () => undefined });
     const readJira = async () => {
       const works = (await host.work.listWork()).items;
-      return fromJira(works, new Map(await Promise.all(works.map(async (work) => [work.ref.id, (await host.thread(work.ref)).comments] as const))), FAKE_DC_SITE);
+      return fromJira(works, new Map(await Promise.all(works.map(async (work) => [work.ref.id, await host.thread(work.ref)] as const))), FAKE_DC_SITE);
     };
     const meta = fakeMeta("P");
     const items = await readJira();

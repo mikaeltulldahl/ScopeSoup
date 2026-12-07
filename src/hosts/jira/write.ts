@@ -1,24 +1,23 @@
 // The Jira host's write port, only with writes on: issues (create, summary, description, labels, priority, transitions, links,
 // parent, assignee) and Scope Soup's conventions (conventions.ts): question, answer, rewrite and decision comments with their
-// properties, the claim, log and verdict issue properties, and the needs-decision label. Every write is followed by a re-read
+// properties and the needs-decision label; its records (../records.ts) hold the rest. Every write is followed by a re-read
 // that must show it, as on GitHub. Text reaching here is inert already (the orchestrator's `inertText`); it is converted to ADF
 // or wiki markup that cannot mention, link a page or run a macro (toJira.ts).
 // API details marked "unconfirmed" are from docs/research/jira.md's [known] marks: from memory, not yet checked on a real site.
 
-import { appendVerified, inLogTurn, lineFrom } from "../logTurn.ts";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { changeText } from "../../model/labels.ts";
 import type { Priority, Ref } from "../../model/types.ts";
-import { parentNamed } from "../../model/types.ts";
 import type { AnswerWrite, LinkDelta, WriteOutcome, WritePort } from "../../ports/host.ts";
 import { AlreadyAnswered, BodyChanged, TooLarge, WriteLater } from "../../ports/host.ts";
-import type { AssumptionEntry, LogKeep, LogLine } from "../github/conventions.ts";
-import { answersBody, assumptionBody, clipLogFields, dropOldest, linksComment, rewriteBody, mergedBody, nextQuestionNumber, questionBody, questionNumber, readVerdicts, waitsForAnswer, withdrawnBody } from "../github/conventions.ts";
+import { answersBody, assumptionBody, rewriteBody, mergedBody, nextQuestionNumber, questionBody, questionNumber, waitsForAnswer, withdrawnBody } from "../github/conventions.ts";
 import { spliceBody } from "../github/map.ts";
+import type { Records } from "../records.ts";
+import { checkVerdicts, keepDeleted, recordIn, recordWrites, writeVerdicts } from "../records.ts";
 import type { JiraClient } from "./client.ts";
 import { JiraError, transient } from "./client.ts";
-import type { JiraClaim, JiraRead } from "./conventions.ts";
-import { CLAIM_PROPERTY, claimOrder, COMMENT_PROPERTY, HANDBACK_KIND, LOG_PROPERTY, OVERTURNS_PROPERTY, PROPERTY_LIMIT, propertySize, splitMarked } from "./conventions.ts";
+import type { JiraRead } from "./conventions.ts";
+import { COMMENT_PROPERTY, HANDBACK_KIND, PROPERTY_LIMIT, propertySize, splitMarked } from "./conventions.ts";
 import { toJiraText, writeDescription } from "./description.ts";
 import type { JiraScope } from "./map.ts";
 import { ISSUE_FIELDS, isoTime, itemsJql, jqlString, NEEDS_DECISION_LABEL, priorityOf, projectOf, stateOf, workRef } from "./map.ts";
@@ -62,20 +61,14 @@ export interface JiraWriteDeps {
   settings: JiraWriteSettings;
   /** Called when an Item just created does not match the filter or the project read. */
   onOutsideFilter?(key: string, reason: string): void;
-  /** This machine's name in claims; without it there is no claim. */
-  machine?: string;
+  /** Scope Soup's records; without them there is no log, claim, verdict or parent Jira cannot keep. */
+  records?: Records;
   /** The token's own account: Cloud's account id, Data Center's user name. */
   self(): Promise<string>;
-  /** The issue's comments and properties as read now, through the trust rule. */
+  /** The issue's comments as read now, through the trust rule. */
   read(ref: Ref): Promise<JiraRead>;
   /** Milliseconds since the epoch. */
   now(): number;
-  /** Waits `ms`; injectable so tests do not wait. */
-  sleep(ms: number): Promise<void>;
-  /** How long a claim waits after its write before it reads who stands. Default 2 s. */
-  claimSettleMs?: number;
-  /** A fresh claim nonce; injectable for tests. */
-  nonce?(): string;
 }
 
 interface JiraTransition {
@@ -183,73 +176,19 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
     await client.put(`${api}/comment/${encodeURIComponent(id)}/properties/${COMMENT_PROPERTY}`, property);
   }
 
-  async function putIssueProperty(ref: Ref, key: string, value: Record<string, unknown>): Promise<void> {
-    if (propertySize(value) > PROPERTY_LIMIT) throw new Error(`${key} on ${ref.id} would be over Jira's ${PROPERTY_LIMIT} bytes for a property.`);
-    await client.put(`${path(ref)}/properties/${encodeURIComponent(key)}`, value);
-  }
+  const recorded = deps.records ? recordWrites({
+    records: deps.records, now: deps.now,
+    assignee: async (ref) => {
+      const { assignee } = (await issueOf(ref)).fields;
+      return assignee ? (assignee.displayName ?? assignee.accountId ?? assignee.name) : undefined;
+    },
+  }) : undefined;
 
-  /** The log property with `lines`: over Jira's property limit the oldest lines are dropped and counted. */
-  async function writeLog(ref: Ref, read: JiraRead, lines: LogLine[], keep: LogKeep): Promise<void> {
-    const by = await deps.self();
-    let kept = [...lines];
-    let dropped = read.thread.log?.dropped ?? 0;
-    const build = (): Record<string, unknown> => ({
-      v: 1, by, lines: kept, dropped,
-      ...(keep.asked > 0 ? { asked: keep.asked } : {}), ...(keep.deleted.length > 0 ? { deleted: keep.deleted } : {}),
-    });
-    let value = build();
-    while (propertySize(value) > PROPERTY_LIMIT - 256 && kept.length > 1) {
-      const cut = Math.max(1, Math.floor(kept.length / 10));
-      const next = dropOldest(kept, cut);
-      // Only pinned lines left: nothing more can go, and the property's own check refuses it.
-      if (next.length === kept.length) break;
-      dropped += kept.length - next.length;
-      kept = next;
-      value = build();
-    }
-    await putIssueProperty(ref, LOG_PROPERTY, value);
-  }
-
-  const logLines = (read: JiraRead): LogLine[] => (read.thread.log?.lines ?? []).map(({ at, kind, fields }) => ({ at, kind, fields }));
-
-  /** The turn of the log writes of one issue in this process (#377). */
-  const logKey = (ref: Ref): string => `jira:${deps.scope.site}#${ref.id}`;
-
-  /**
-   * One line more in the log, the hidden issue property `scopesoup.log` (silent to watchers), in the issue's turn and read back after the
-   * write: a line another write took in between is written again (#377). A `links` line the same as the newest writes nothing.
-   */
-  async function addLogLine(ref: Ref, line: { kind: string; fields: Record<string, unknown>; fieldsFrom?: (log: readonly { kind: string; fields: Record<string, unknown> }[]) => Record<string, unknown> | null }): Promise<void | { warning: string }> {
-    const written = await inLogTurn(logKey(ref), () => appendVerified(async () => {
-      const read = await deps.read(ref);
-      const old = read.thread.log;
-      return { lines: logLines(read), dropped: old?.dropped ?? 0, write: (lines) => writeLog(ref, read, lines, { asked: old?.asked ?? 0, deleted: old?.deleted ?? [] }) };
-    }, (log) => lineFrom(line, log, new Date(deps.now()).toISOString(), clipLogFields)));
-    if (written?.kind !== "links") return;
-    // Writing a property may not change the issue's `updated` (Jira does not say), and the other machines list by it: the links,
-    // which nothing else on the issue shows, are said in a comment too, which does (#368). The links are kept without it.
-    try {
-      await postComment(ref, linksComment(written.fields));
-    } catch (error) {
-      return { warning: `The links of ${ref.id} are in its log, but the comment that tells the other machines could not be posted: ${error instanceof Error ? error.message : String(error)} They read it at their next full pass.` };
-    }
-  }
-
-  /**
-   * The parent in the issue's log (decision 175), where Jira cannot keep it: the newest `links` line names it, with the other links it
-   * names as they are. Null: none. Returns the id the log named before. Nothing is written when the log says so already.
-   */
-  async function logParent(ref: Ref, parent: string | null): Promise<{ had: string | null; warning?: string }> {
-    let had: string | null = null;
-    const done = await addLogLine(ref, {
-      kind: "links", fields: {},
-      fieldsFrom: (log) => {
-        const newest = [...log].reverse().find((line) => line.kind === "links")?.fields ?? {};
-        had = parentNamed(newest);
-        return had === parent ? null : { ...newest, parent: parent ? [parent] : [] };
-      },
-    });
-    return { had, ...(done?.warning ? { warning: done.warning } : {}) };
+  /** Names the parent in the issue's record (decision 175), where Jira cannot keep it; null: none. Returns the id the record named before. */
+  async function logParent(ref: Ref, parent: string | null): Promise<string | null> {
+    if (recorded) return recorded.logLinks(ref, { parent });
+    if (parent) throw new Error(`Scope Soup has no records here to keep the parent of ${ref.id} in`);
+    return null;
   }
 
   /** Whether Jira refused a write because it cannot keep this parent (the issue types do not allow it, or no parent field), not for another reason. */
@@ -350,18 +289,6 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
     }
     await settle(subject, after);
     return { open: after.thread.openQuestions.length };
-  }
-
-  async function writeClaims(ref: Ref, claims: JiraClaim[]): Promise<void> {
-    if (claims.length === 0) {
-      try {
-        await client.delete(`${path(ref)}/properties/${CLAIM_PROPERTY}`);
-      } catch (error) {
-        if (!(error instanceof JiraError && error.status === 404)) throw error;
-      }
-      return;
-    }
-    await putIssueProperty(ref, CLAIM_PROPERTY, { v: 1, by: await deps.self(), claims });
   }
 
   /** A new Item that Scope Soup would not read back (outside the filter, or in another project) is reported, not thrown. */
@@ -487,22 +414,21 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
         } else created = await client.post<{ id: string; key: string }>(`${api}/issue`, { fields: fields(input.parent) });
       } catch (error) {
         // A hierarchy the project does not allow (a child type it lacks, a Story under a Story): the issue is made on its own, and its
-        // parent kept in its log; when that fails too, the caller is told it is not under its parent (`linked: false`), as on GitHub.
-        if (!input.parent || !(error instanceof JiraError && error.status === 400)) throw error;
-        problem = error.message;
+        // parent kept in its record; when that fails too, the caller is told it is not under its parent (`linked: false`), as on GitHub.
+        if (!input.parent || !(await cannotKeepParent(error, input.parent))) throw error;
+        problem = errorWords(error);
         created = await client.post<{ id: string; key: string }>(`${api}/issue`, { fields: fields(undefined) });
       }
       if (!created?.key) throw new Error("Jira created the issue but did not describe it.");
       const work = workRef(scope, created.key);
-      // Jira cannot keep the parent: it goes in the log (decision 175).
+      // Jira cannot keep the parent: it goes in the record (decision 175).
       let logged = false;
-      let logWarning: string | undefined;
       if (problem && input.parent) {
         try {
-          logWarning = (await logParent(work, input.parent.id)).warning;
+          await logParent(work, input.parent.id);
           logged = true;
         } catch (error) {
-          problem = `${problem}; and it could not be kept in its log: ${errorWords(error)}`;
+          problem = `${problem}; and it could not be kept in its record: ${errorWords(error)}`;
         }
       }
       const assignee = input.assignees?.[0];
@@ -527,7 +453,7 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
       await checkInFilter(work.id);
       const outcome: WriteOutcome = { work, shared: "shared", conflict: false };
       if (problem && !logged) Object.assign(outcome, { linked: false, problem: `Created ${work.id} but could not put it under ${input.parent?.id}: ${problem}` });
-      else if (laneProblem ?? logWarning) outcome.problem = [laneProblem, logWarning].filter(Boolean).join(" ");
+      else if (laneProblem) outcome.problem = laneProblem;
       return outcome;
     },
 
@@ -567,23 +493,21 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
         if (Object.keys(fields).length > 0 || Object.keys(update).length > 0) await client.put(path(subject), { ...(Object.keys(fields).length > 0 ? { fields } : {}), ...(Object.keys(update).length > 0 ? { update } : {}) });
       };
       let parentOnJira = patch.parent?.id ?? null;
-      let warning: string | undefined;
       try {
         await put();
       } catch (error) {
         if (!patch.parent || !fields.parent || !(await cannotKeepParent(error, patch.parent))) throw error;
-        // Jira cannot keep this parent (decision 175): it goes in the log, and the one Jira has is taken away. The log first: while Jira
-        // has a parent the log's is not shown, so a failure between the two leaves the old one.
-        const logged = await logParent(subject, patch.parent.id);
-        warning = logged.warning;
+        // Jira cannot keep this parent (decision 175): it goes in the record, and the one Jira has is taken away. The record first: while Jira
+        // has a parent the record's is not shown, so a failure between the two leaves the old one.
+        const had = await logParent(subject, patch.parent.id);
         parentOnJira = null;
         if (issue.fields.parent) fields.parent = null;
         else delete fields.parent;
         try {
           await put();
         } catch (failed) {
-          await logParent(subject, logged.had).catch((undo: unknown) => {
-            throw new Error(`${errorWords(failed)} The log of ${subject.id} names ${patch.parent!.id} as its parent and could not be set back: ${errorWords(undo)}`);
+          await logParent(subject, had).catch((undo: unknown) => {
+            throw new Error(`${errorWords(failed)} The record of ${subject.id} names ${patch.parent!.id} as its parent and could not be set back: ${errorWords(undo)}`);
           });
           throw failed;
         }
@@ -595,9 +519,9 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
         const resolution = patch.state === "done" ? settings.resolutions.done : patch.state === "abandoned" ? (patch.duplicateOf ? settings.resolutions.duplicate : settings.resolutions.abandoned) : undefined;
         await transitionTo(subject, patch.state, resolution);
       }
-      // A person's In progress on the board (the only state edit to doing) is marked in the log, so agents take it first; any later state
+      // A person's In progress on the board (the only state edit to doing) is marked in the record, so agents take it first; any later state
       // edit from here ends the mark. In progress set on Jira itself has no such line (`startedOutside`, #379).
-      if (patch.state !== undefined && (patch.state === "doing" || state === "doing")) await addLogLine(subject, { kind: "marked", fields: { state: patch.state } });
+      if (patch.state !== undefined && (patch.state === "doing" || state === "doing")) await recorded?.logLine(subject, { kind: "marked", fields: { state: patch.state } });
       // Backlog and To do are two statuses of the To Do category (decision 121), moved to after the state.
       if (patch.lane !== undefined && (patch.state ?? state) === "todo") {
         const now = patch.state !== undefined && patch.state !== state ? await issueOf(subject) : issue;
@@ -606,7 +530,7 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
       }
       // Once: a retry finds the link there already. A Duplicate of alone, or null, is the link a person keeps or removes (#368).
       if (patch.duplicateOf && patch.state === "abandoned" && !linkedTo(await issueOf(subject), settings.duplicateLink, patch.duplicateOf.id)) await link(settings.duplicateLink, subject.id, patch.duplicateOf.id);
-      if (patch.conflictsWith !== undefined || patch.links?.conflictsWith) throw new Error(`${subject.id}: Jira has no link for Conflicts with; Scope Soup keeps it in its log on the issue.`);
+      if (patch.conflictsWith !== undefined || patch.links?.conflictsWith) throw new Error(`${subject.id}: Jira has no link for Conflicts with; Scope Soup keeps it in its record of the issue.`);
       if (patch.related !== undefined || patch.links?.related || patch.links?.duplicateOf || (patch.duplicateOf !== undefined && patch.state !== "abandoned")) {
         await setKeptLinks(subject, patch.related, patch.state === "abandoned" ? undefined : patch.duplicateOf, patch.links);
       }
@@ -622,15 +546,15 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
       if (patch.state !== undefined && stateAfter !== patch.state) missed.push(`state ${stateAfter}, not ${patch.state} (check host.transitions and host.resolutions)`);
       if (patch.lane !== undefined && stateAfter === "todo" && (patch.lane === "backlog") !== same(after.fields.status?.name ?? "", settings.transitions.backlog)) missed.push(`not in ${patch.lane === "backlog" ? "Backlog" : "To do"} (check host.transitions.${patch.lane})`);
       failIf(subject, missed);
-      // The parent is on Jira, or there is none: the log names none either, so an Item never has two.
+      // The parent is on Jira, or there is none: the record names none either, so an Item never has two.
       if (patch.parent !== undefined && parentOnJira === (patch.parent?.id ?? null)) {
         try {
-          warning = (await logParent(subject, null)).warning;
+          await logParent(subject, null);
         } catch (error) {
-          throw new Error(`The parent of ${subject.id} on Jira is ${parentOnJira ?? "none"} now, but Scope Soup's log on it may still name another: ${errorWords(error)}`);
+          throw new Error(`The parent of ${subject.id} on Jira is ${parentOnJira ?? "none"} now, but Scope Soup's record of it may still name another: ${errorWords(error)}`);
         }
       }
-      return { work: subject, shared: "shared", conflict: false, ...(warning ? { problem: warning } : {}) };
+      return { work: subject, shared: "shared", conflict: false };
     },
 
     async addBlockers(subject, blockers) {
@@ -645,7 +569,7 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
       failIf(item, linkedTo(await issueOf(item), settings.relatesLink, related.id) ? [] : [`relates to ${related.id} not added`]);
     },
 
-    /** A restructuring's child put under its parent: the parent field, or the log where the project's hierarchy does not allow it. */
+    /** A restructuring's child put under its parent: the parent field, or the record where the project's hierarchy does not allow it. */
     async linkChild(parent, child) {
       await write.editWork!(child, { parent });
     },
@@ -712,7 +636,7 @@ ${note}` : ""}`;
 
     /**
      * The needs-decision label first, then one comment per question, numbered on from the issue's earlier questions (never reused,
-     * nor a deleted one's, which the log keeps). A question still open with the same text and rewrite is not posted again.
+     * nor a deleted one's, which the record keeps). A question still open with the same text and rewrite is not posted again.
      */
     async askQuestions(subject, questions) {
       try {
@@ -725,7 +649,7 @@ ${note}` : ""}`;
           if (found) taken.add(found[0]);
           return found?.[0];
         });
-        let next = nextQuestionNumber(read.comments, self, read.thread.log?.asked ?? 0);
+        let next = nextQuestionNumber(read.comments, self, recordIn((await deps.records?.read()) ?? null, subject).asked);
         const numbers = already.map((id) => (id ? questionNumber(read.comments.find((comment) => String(comment.id) === id)) ?? 0 : next++));
         const bodies = questions.map((question, index) => (already[index] ? null : splitMarked(questionBody(numbers[index]!, question))));
         for (const body of bodies) if (body) checkSize(subject, "A question", body.markdown, body.property);
@@ -759,17 +683,7 @@ ${note}` : ""}`;
         const { markdown, property } = splitMarked(withdrawnBody(marker));
         await editComment(subject, id, markdown, property);
       }
-      const self = (await deps.self()).toLowerCase();
-      // In the issue's turn for log writes, from the log as it is then (#377).
-      await inLogTurn(logKey(subject), async () => {
-        const fresh = await deps.read(subject);
-        const old = fresh.thread.log;
-        const have = old?.deleted ?? [];
-        const add = deleted.filter((each) => !have.some((one) => one.question === each.question && one.n === each.n));
-        const asked = Math.max(nextQuestionNumber(fresh.comments, self, old?.asked ?? 0) - 1, ...deleted.map((each) => each.n ?? 0));
-        if (add.length === 0 && asked === (old?.asked ?? 0)) return;
-        await writeLog(subject, fresh, logLines(fresh), { asked, deleted: [...have, ...add.map((each) => ({ question: each.question, ...(each.n ? { n: each.n } : {}) }))] });
-      });
+      await keepDeleted(deps.records!, subject, deleted, nextQuestionNumber(read.comments, (await deps.self()).toLowerCase()) - 1);
     },
 
     answerQuestion: (subject, to, given) => answerQuestions(subject, [{ to, answer: given }]),
@@ -799,11 +713,6 @@ ${note}` : ""}`;
       if (descriptionSha((await issueOf(subject)).fields.description) !== rewrite.bodySha) throw new BodyChanged(`The description of ${subject.id} changed on Jira since the rewrite of round ${rewrite.round} was written.`);
     },
 
-    /** One line more in the log, the hidden issue property `scopesoup.log` (silent to watchers). */
-    async logLine(subject, line) {
-      return addLogLine(subject, line);
-    },
-
     async settleQuestions(subject) {
       await settle(subject, await deps.read(subject));
     },
@@ -815,81 +724,17 @@ ${note}` : ""}`;
       return { id: posted.id };
     },
 
-    /**
-     * The verdicts of one Send, after one fresh look that each decision is still open (one that is not refuses them all before
-     * anything is written): into the issue property `scopesoup.overturns`, then each decisions comment's visible text says them.
-     */
+    checkVerdicts: (subject, ids) => checkVerdicts(deps.records!, subject, ids),
+    /** The verdicts of one Send go into the record in one commit. */
     async settleAssumptions(subject, settles) {
-      const read = await deps.read(subject);
-      const lists = new Map<string, ReturnType<typeof readVerdicts>>();
-      for (const { id, settled } of settles) {
-        const found = read.thread.assumptions.find((each) => each.id === id);
-        if (!found) throw new AlreadyAnswered(`There is no decision ${id} on ${subject.id} (its comment may have been deleted).`);
-        if (found.settled) throw new AlreadyAnswered(`Decision ${id} on ${subject.id} is ${found.settled.verdict} already.`);
-        const [commentId, n] = id.split("-");
-        if (!read.data.has(commentId!)) throw new AlreadyAnswered(`The comment of decision ${id} on ${subject.id} is gone.`);
-        const list = lists.get(commentId!) ?? readVerdicts(read.verdicts[commentId!]);
-        if (list.some((each) => each.n === Number(n))) throw new AlreadyAnswered(`Decision ${id} on ${subject.id} is settled already.`);
-        list.push({ n: Number(n), verdict: settled.verdict, at: settled.at, by: settled.by, ...(settled.answer ? { answer: settled.answer } : {}), ...(settled.item ? { item: settled.item.id } : {}), ...(settled.work ? { work: true as const } : {}) });
-        lists.set(commentId!, list);
-      }
-      const verdicts: Record<string, unknown[]> = { ...read.verdicts };
-      for (const [id, list] of lists) verdicts[id] = list.map((each) => ({ ...each }));
-      await putIssueProperty(subject, OVERTURNS_PROPERTY, { v: 1, by: await deps.self(), verdicts });
-      for (const [id, list] of lists) {
-        const data = read.data.get(id)!;
-        const decisions = (Array.isArray(data.decisions) ? data.decisions : []) as AssumptionEntry[];
-        const { markdown } = splitMarked(assumptionBody(decisions, list));
-        await client.put(`${path(subject)}/comment/${encodeURIComponent(id)}`, { body: toJiraText(deployment, markdown.replace(/Reworked in #/g, "Reworked in ")) });
-      }
-      const after = await deps.read(subject);
-      for (const { id } of settles) if (!after.thread.assumptions.find((each) => each.id === id)?.settled) throw new Error(`Jira took the verdicts on the decisions of ${subject.id} but does not show them.`);
-    },
-
-    /**
-     * The claim, in the issue property `scopesoup.claim`. Jira has no conditional write, so two machines may write the whole
-     * property at nearly the same time and the later write stands. To decide the same way on both: an assignee (a person's hold) or
-     * a live claim of another machine wins without a write; else this machine's entry (a new one with its time and a nonce, or its
-     * live one renewed, keeping its time) is written, and after `claimSettleMs` the property is read again. The earliest live entry
-     * there wins (by time, then nonce); it must be this write's own nonce, else this entry is taken out and the claim is not won.
-     * A person's claim (`scopesoup item claim`) sets the assignee, waits as long and yields to a claim it then finds; this claim
-     * looks at the assignee again after its own wait and yields to a person who appeared. Both may yield; neither runs over the other.
-     */
-    async claim(subject, { until }) {
-      const machine = deps.machine!;
-      const issue = await issueOf(subject);
-      if (issue.fields.assignee) return { won: false, why: `held by ${issue.fields.assignee.displayName ?? issue.fields.assignee.accountId ?? issue.fields.assignee.name}` };
-      const now = deps.now();
-      const live = (claims: JiraClaim[]): JiraClaim[] => claims.filter((each) => !each.released && Date.parse(each.until) > deps.now()).sort(claimOrder);
-      const before = live((await deps.read(subject)).claims);
-      const first = before[0];
-      if (first && first.machine !== machine) return { won: false, why: `held by scopesoup on ${first.machine}` };
-      const nonce = deps.nonce?.() ?? randomUUID();
-      const own = before.find((each) => each.machine === machine);
-      const mine: JiraClaim = { machine, until, released: false, at: own?.at || new Date(now).toISOString(), nonce };
-      await writeClaims(subject, [...before.filter((each) => each.machine !== machine), mine].sort(claimOrder));
-      await deps.sleep(deps.claimSettleMs ?? 2000);
-      const after = live((await deps.read(subject)).claims);
-      const winner = after[0];
-      const assignee = winner?.nonce === nonce ? (await issueOf(subject)).fields.assignee : null;
-      if (winner?.nonce === nonce && !assignee) return { won: true };
-      if (after.some((each) => each.nonce === nonce)) await writeClaims(subject, after.filter((each) => each.nonce !== nonce));
-      if (assignee) return { won: false, why: `held by ${assignee.displayName ?? assignee.accountId ?? assignee.name}` };
-      return { won: false, why: winner ? `scopesoup on ${winner.machine} claimed it first` : "the claim does not show on Jira" };
-    },
-
-    /** This machine's claim taken out of `scopesoup.claim` (with any that ran out); the property goes when none is left. */
-    async releaseClaim(subject) {
-      const machine = deps.machine!;
-      const read = await deps.read(subject);
-      const left = read.claims.filter((each) => each.machine !== machine && !each.released && Date.parse(each.until) > deps.now());
-      if (left.length === read.claims.length) return;
-      await writeClaims(subject, left);
+      await writeVerdicts(deps.records!, subject, (await deps.read(subject)).thread.assumptions, settles);
     },
   };
-  if (!deps.machine) {
-    delete write.claim;
-    delete write.releaseClaim;
+  if (recorded) Object.assign(write, recorded);
+  else {
+    delete write.withdrawQuestions;
+    delete write.checkVerdicts;
+    delete write.settleAssumptions;
   }
   if (!scope.filter) return write;
   // A write to an issue outside the filter is refused, whichever write it is: every Item given to a method is checked first.

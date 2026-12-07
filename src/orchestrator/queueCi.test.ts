@@ -92,7 +92,7 @@ function world(timeout?: number): World {
       return true;
     },
   });
-  const host = createGitHubHost({ token: "t", repo: REPO, apiUrl: CHECKS_API, fetchImpl: github.fetch, allowWrites: true, conventions: true, machine: "laptop-a" });
+  const host = createGitHubHost({ token: "t", repo: REPO, apiUrl: CHECKS_API, fetchImpl: github.fetch, allowWrites: true, conventions: true });
   const switches = { paused: false, stopped: false };
   const clock = { minutes: 0 };
   const driver = createQueueDriver({

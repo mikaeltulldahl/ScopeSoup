@@ -1,12 +1,14 @@
 // A fake GitHub for tests that keeps issues and their dependencies: the issue, and the `dependencies/blocked_by` and
 // `dependencies/blocking` lists and writes. Also the issues list, their comments (listed per issue and for the repository,
 // posted, deleted) and labels, with ETags and free 304s as GitHub sends them. Also edits of an issue, new issues and
-// sub-issue links. Also comment edits (the log comment) and refused comment writes. Also each issue's timeline (closed
+// sub-issue links. Also comment edits and refused comment writes. Also each issue's timeline (closed
 // and reopened events) and a close as a duplicate, which needs the target's database id. Also transferred (301) and deleted
 // (410) issues, and answers put in by a test (a 502 after GitHub took the post, a 429 with `retry-after`). Also the
 // repository's label list. Also the labels' descriptions. Also `state` and `direction` on the issues list, and
 // `/user`. Records every call. Never touches the network.
 
+import type { MemoryRemote } from "../memoryRecords.ts";
+import { memoryRecords } from "../memoryRecords.ts";
 import type { FetchLike } from "./client.ts";
 import type { RestComment, RestIssue, RestTimelineEvent } from "./rest.ts";
 
@@ -19,6 +21,8 @@ export interface FakeIssues {
   /** The bodies sent, by `METHOD path`. */
   sent: { call: string; body: unknown }[];
   issues: Map<string, RestIssue>;
+  /** Scope Soup's records of the issues, beside GitHub. */
+  records: MemoryRemote;
   /** Issue number -> the database ids of its blockers. */
   blockedBy: Map<string, Set<number>>;
   /** Dependency writes GitHub answers OK to but does not keep. */
@@ -123,7 +127,7 @@ export function fakeIssues(repo: string, numbers: number[], others: { repo: stri
   };
 
   const fake: FakeIssues = {
-    calls: [], sent: [], issues, blockedBy: new Map(), dropsDependencies: false, refuses: new Set(),
+    calls: [], sent: [], issues, records: memoryRecords(() => fake.clock), blockedBy: new Map(), dropsDependencies: false, refuses: new Set(),
     comments: new Map(), labels: new Set(), labelDescriptions: new Map(), login: "scopesoup-bot", clock: "2026-11-22T09:00:00Z", dropsLabels: false, notModified: 0, refusesSubIssues: false, refusesComments: false,
     reply: (number, login, association, body) => addComment(number, login, association, body),
     timeline: new Map(),
@@ -215,6 +219,11 @@ export function fakeIssues(repo: string, numbers: number[], others: { repo: stri
         const name = String(body?.name);
         answer = fake.labels.has(name) ? [422, { message: "Validation Failed", errors: [{ resource: "Label", code: "already_exists" }] }] : [201, body];
         fake.labels.add(name);
+      } else if ((method === "POST" || method === "DELETE") && own && rest[1] === "assignees") {
+        const named = body?.assignees as string[];
+        own.assignees = [...(own.assignees ?? []).filter((user) => !named.includes(user.login)), ...(method === "POST" ? named.map((login) => ({ login })) : [])] as typeof own.assignees;
+        own.updated_at = tick();
+        answer = [200, own];
       } else if (method === "POST" && own && rest[1] === "labels" && rest.length === 2) {
         if (!fake.dropsLabels) for (const name of body?.labels as string[]) if (!labelsOf(own).includes(name)) own.labels.push({ name });
         own.updated_at = tick();

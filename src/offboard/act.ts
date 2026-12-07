@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { knownConfigsPath, unregisterConfig } from "../config/locate.ts";
 import { overlaps, within } from "../config/validate.ts";
 import { META_REF } from "../hosts/metaBranch/settings.ts";
+import { recordOf } from "../hosts/records.ts";
 import type { Git } from "../orchestrator/process.ts";
 import type { OffboardPlan, PlanEntry } from "./plan.ts";
 import { strippedFile } from "./projectFiles.ts";
@@ -44,7 +45,7 @@ async function run(git: Git, args: string[], cwd: string, input?: string, env?: 
 
 /**
  * The Items and shared settings of the remote's meta ref (singleplayer: the one in Scope Soup's clone, nothing fetched), as
- * Markdown files: `items/<id>.md` (item.md, then its log).
+ * Markdown files: `items/<id>.md` (item.md, then its log); and the records of GitHub's and Jira's issues as they are.
  */
 export async function exportItems(git: Git, setup: Pick<OffboardSetup, "repoPath" | "remote" | "singleplayer">, out: string): Promise<string[]> {
   const repo = setup.repoPath;
@@ -69,6 +70,8 @@ export async function exportItems(git: Git, setup: Pick<OffboardSetup, "repoPath
     const tail = log.trim() === "" ? "" : `\n\n## Log, as Scope Soup kept it\n\n\`\`\`jsonl\n${log.trimEnd()}\n\`\`\`\n`;
     write(join("items", `${id}.md`), `${item.trimEnd()}\n${tail}`);
   }
+  const records = paths.filter((path) => recordOf(path));
+  for (const path of records) write(path, await show(path));
   if (paths.includes("settings/settings.json")) write("settings.json", await show("settings/settings.json"));
   if (paths.includes("settings/log.jsonl")) write("settings-log.jsonl", await show("settings/log.jsonl"));
   write("README.md", [
@@ -76,6 +79,7 @@ export async function exportItems(git: Git, setup: Pick<OffboardSetup, "repoPath
     "",
     `The Items and shared settings of \`${META_REF}\` at commit ${sha}, exported when Scope Soup was offboarded.`,
     `\`items/<id>.md\` is each Item as Scope Soup kept it (a header between \`---\` lines, then the description), followed by its log. ${plural(ids.length, "Item")}.`,
+    ...(records.length > 0 ? [`\`records/<host>/<issue>.jsonl\` is what Scope Soup kept of an issue on GitHub or Jira: its log, links, votes and claims. ${plural(records.length, "issue")}.`] : []),
     "",
   ].join("\n"));
   return written;

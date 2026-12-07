@@ -38,30 +38,21 @@ const inertAnswer = (answer: AnswerWrite): AnswerWrite => ({
 });
 
 /**
- * The lines Scope Soup writes to an item's log comment on GitHub. Questions, answers, claims and merges have comments of their
- * own. `duplicate` names the issue a duplicate was closed for, which GitHub does not say; `links` the links it has no link for (#368).
+ * The lines Scope Soup writes to the log of a GitHub or Jira item, in its records. Questions, answers and merges are comments. `duplicate` names the issue a duplicate was closed for, which GitHub does not say.
  */
-const HOST_LOG_KINDS = new Set(["session", "revision", "review", "check", "edited", "duplicate", "links", "scope"]);
+const HOST_LOG_KINDS = new Set(["session", "revision", "review", "check", "edited", "duplicate", "scope"]);
 
 /**
- * The link types a host with Scope Soup's log keeps there (#368): those it has no link for (`keepsLinks` names the ones it has). None
- * on a host without that log.
+ * The link types kept in Scope Soup's records beside a host (#368): those it has no link for (`keepsLinks` names the ones it has). None
+ * without records.
  */
-export function loggedLinkTypes(write: { keepsLinks?: readonly KeptLinkType[]; logLine?: unknown } | undefined): KeptLinkType[] {
-  return write?.logLine ? KEPT_LINK_TYPES.filter((type) => !(write.keepsLinks ?? []).includes(type)) : [];
-}
-
-/** Every string in a log line's fields made inert, however deep. */
-function inertFields(value: unknown): unknown {
-  if (typeof value === "string") return inertText(value);
-  if (Array.isArray(value)) return value.map(inertFields);
-  if (typeof value === "object" && value !== null) return Object.fromEntries(Object.entries(value).map(([name, each]) => [name, inertFields(each)]));
-  return value;
+export function loggedLinkTypes(write: { keepsLinks?: readonly KeptLinkType[]; logLinks?: unknown } | undefined): KeptLinkType[] {
+  return write?.logLinks ? KEPT_LINK_TYPES.filter((type) => !(write.keepsLinks ?? []).includes(type)) : [];
 }
 
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
-/** The words the log comment's `edited` line uses for the fields of a patch. */
+/** The words the log's `edited` line uses for the fields of a patch. */
 const FIELD_WORDS: Record<string, string> = { title: "title", body: "description", verification: "verification", state: "state", priority: "priority", blockedBy: "blocked by", parent: "parent", duplicateOf: "duplicate of", related: "related", conflictsWith: "conflicts with" };
 
 const SIGNATURE ="\n\n---\n_Written by Scope Soup._";
@@ -99,15 +90,15 @@ export function createHostActions(deps: HostActionsDeps): Actions {
     }
   };
   /**
-   * A line in the item's log comment (GitHub). A failed write is `orchestrator.host_write_failed` and nothing more: nothing
+   * A line in the item's log (GitHub and Jira). A failed write is `orchestrator.host_write_failed` and nothing more: nothing
    * is queued, and the step it tells of goes on without it (a missing log line costs only a recovery after a store loss).
    */
   const logOnHost = async (item: Ref, kind: string, fields: Record<string, unknown>): Promise<void> => {
     if (!write?.logLine || !HOST_LOG_KINDS.has(kind)) return;
     try {
-      await write.logLine(item, { kind, fields: inertFields(fields) as Record<string, unknown> });
+      await write.logLine(item, { kind, fields });
     } catch (error) {
-      const reason = `Could not write the ${kind} line to the log comment of ${item.id} on ${item.host}: ${error instanceof Error ? error.message : String(error)} The step goes on without it.`;
+      const reason = `Could not write the ${kind} line to the log of ${item.id}: ${error instanceof Error ? error.message : String(error)} The step goes on without it.`;
       deps.store.appendEvent({ kind: "orchestrator.host_write_failed", subject: refKey(item), actor: "orchestrator", data: { reason } }, new Date().toISOString());
     }
   };
@@ -124,13 +115,11 @@ export function createHostActions(deps: HostActionsDeps): Actions {
     }
   };
   /**
-   * The verdicts of one Send in one write: into their decisions' comment (GitHub), or one commit of `accepted` / `overturned` lines
-   * naming them (meta branch).
+   * The verdicts of one Send in one write: one commit of `accepted` / `overturned` lines naming them, in the records
+   * (GitHub and Jira) or the Item's log (meta branch).
    */
   const settleAll = async (item: Ref, settles: { id: string; settled: AssumptionSettled }[]): Promise<void> => {
-    if (write?.settleAssumptions) {
-      return write.settleAssumptions(item, settles.map(({ id, settled }) => ({ id, settled: { ...settled, by: inertText(settled.by), ...(settled.answer ? { answer: inertText(settled.answer) } : {}) } })));
-    }
+    if (write?.settleAssumptions) return write.settleAssumptions(item, settles);
     const lines = settles.map(({ id, settled }) => {
       const place = splitAssumptionId(id);
       if (!write?.appendLog || !place) throw new Error(`Decision ${id} cannot be settled on ${item.host}.`);
@@ -142,7 +131,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
     if (lines.length > 1 && write?.appendLogs) await write.appendLogs(item, lines);
     else for (const line of lines) await write!.appendLog!(item, line);
   };
-  /** The machine Scope Soup's claims name: a log per machine (meta branch), or claim comments (GitHub). */
+  /** The machine Scope Soup's claims name. */
   const claimMachine = host.info.machine ?? host.info.claimMachine;
   /** The sha256 of the item's description as the store has it, before Scope Soup changes it: the `edited` line's `wasSha`. */
   const wasSha = (item: Ref): string => sha256((deps.store.get<WorkItem>(item)?.body ?? "").trim());
@@ -150,9 +139,8 @@ export function createHostActions(deps: HostActionsDeps): Actions {
   return {
     // The meta branch: nothing closes an Item when its change merges but Scope Soup (decision 114).
     ...(!write?.closeWork && write?.appendLog && write.editWork ? { closesItself: true as const } : {}),
-    // A host that keeps a log per item gets the lines. On GitHub a claim is a comment and the `scopesoup:claimed` label.
     ...(claimMachine ? { claimant: `${SCOPESOUP.who}@${claimMachine}` } : {}),
-    // Claims are written by themselves where other machines can see them: a shared meta branch, or claim comments on GitHub.
+    // Claims are written by themselves where other machines can see them: a shared meta branch, or the records of a GitHub or Jira project.
     // Read each time: a meta branch is shared only in multiplayer, which can be switched while Scope Soup runs.
     get claims(): true | undefined {
       return host.info.claimMachine || (host.info.machine && host.info.shared) ? true : undefined;
@@ -160,8 +148,8 @@ export function createHostActions(deps: HostActionsDeps): Actions {
     async claim(item, until, at) {
       if (!mine(item)) return { won: true };
       if (write?.claim) {
-        // Written, renewed and checked by the host; the re-read goes into the store, so the next tick sees the new `until`.
-        const outcome = await write.claim(item, { until, shown: inertText(claimMachine ?? "") });
+        // Written, renewed and checked in the records; the re-read goes into the store, so the next tick sees the new `until`.
+        const outcome = await write.claim(item, { until });
         await readAfterWrite(item);
         return outcome;
       }
@@ -200,7 +188,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
     async release(item, reason) {
       if (!mine(item)) return;
       if (write?.releaseClaim) {
-        await write.releaseClaim(item, { shown: inertText(claimMachine ?? "") });
+        await write.releaseClaim(item);
         await readAfterWrite(item);
         return;
       }
@@ -300,7 +288,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
           ? {
             async writeScope(item: Ref, scope: { size: string; paths: string[]; person: string }) {
               if (!mine(item)) return false;
-              await write.logLine!(item, { kind: "scope", fields: inertFields(scope) as Record<string, unknown> });
+              await write.logLine!(item, { kind: "scope", fields: scope });
               await reread(item);
               return true;
             },
@@ -311,8 +299,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
           const inert: WorkPatch = { ...patch };
           if (patch.body !== undefined) inert.body = inertText(patch.body);
           if (patch.verification) inert.verification = inertText(patch.verification);
-          // Links of a type the host has no link for go in Scope Soup's log on the host (#368): the newest `links` line names the full list
-          // of each, worked out inside the write from the line on the host then, so another machine's link this one has not read stays.
+          // Links of a type the host has no link for go in Scope Soup's records (#368).
           const delta = { ...(patch.links ?? {}) };
           const logged = loggedLinkTypes(write).filter((type) => delta[type] !== undefined);
           for (const type of logged) delete delta[type];
@@ -324,9 +311,8 @@ export function createHostActions(deps: HostActionsDeps): Actions {
             const was = wasSha(item);
             const hadParent = deps.store.get<WorkItem>(item)?.parent;
             try {
-              // A parent the host cannot keep goes in its log, from inside the write (Jira, decision 175).
-              const done = await write.editWork!(item, inert);
-              if (patch.parent !== undefined && done?.problem) deps.store.appendEvent({ kind: "orchestrator.host_write_failed", subject: refKey(item), actor: "orchestrator", data: { reason: done.problem } }, new Date().toISOString());
+              // A parent the host cannot keep goes in the records, from inside the write (Jira, decision 175).
+              await write.editWork!(item, inert);
             } finally {
               // Read back whatever the write did, so the store and the next request see the host as it is; the parents too, which count
               // their children on the host.
@@ -337,24 +323,8 @@ export function createHostActions(deps: HostActionsDeps): Actions {
             await logOnHost(item, "edited", { changed, via: "board", ...(patch.body !== undefined ? { wasSha: was } : {}) });
           }
           if (logged.length > 0) {
-            // Null when the lists are the newest line's already: then nothing is written (#377).
-            const fieldsFrom = (log: readonly { kind: string; fields: Record<string, unknown> }[]): Record<string, unknown> | null => {
-              const newest = [...log].reverse().find((line) => line.kind === "links")?.fields ?? {};
-              const lists = Object.fromEntries(loggedLinkTypes(write).map((type) => {
-                const had = Array.isArray(newest[type]) ? (newest[type] as unknown[]).filter((id): id is string => typeof id === "string") : [];
-                const change = patch.links![type];
-                if (!change) return [type, had];
-                const added = change.add.map((ref) => ref.id).filter((id) => id !== item.id);
-                if (type === "duplicateOf" && added.length > 0) return [type, [added.at(-1)!]];
-                const kept = had.filter((id) => !change.remove.some((ref) => ref.id === id));
-                return [type, [...kept, ...added.filter((id) => !kept.includes(id))]];
-              }));
-              const had = (type: string): string => JSON.stringify(Array.isArray(newest[type]) ? newest[type] : []);
-              return loggedLinkTypes(write).every((type) => JSON.stringify(lists[type]) === had(type)) ? null : { ...(newest.parent !== undefined ? { parent: newest.parent } : {}), ...lists };
-            };
             try {
-              const done = await write.logLine!(item, { kind: "links", fields: {}, fieldsFrom });
-              if (done?.warning) deps.store.appendEvent({ kind: "orchestrator.host_write_failed", subject: refKey(item), actor: "orchestrator", data: { reason: done.warning } }, new Date().toISOString());
+              await write.logLinks!(item, { links: Object.fromEntries(logged.map((type) => [type, patch.links![type]])) });
             } finally {
               await readAfterWrite(item);
             }
@@ -410,12 +380,12 @@ export function createHostActions(deps: HostActionsDeps): Actions {
         },
       }
       : {}),
-    // Deleted questions are kept in the log comment, and the other open ones withdrawn; the re-read goes into the store at once.
+    // Deleted questions are kept in the records, and the other open ones withdrawn; the re-read goes into the store at once.
     ...(write?.withdrawQuestions
       ? {
         async withdrawQuestions(item: Ref, deleted: { question: string; n?: number }[]) {
           if (!mine(item)) return;
-          await write.withdrawQuestions!(item, deleted.map((each) => ({ ...each, question: inertText(each.question) })));
+          await write.withdrawQuestions!(item, deleted);
           await readAfterWrite(item);
         },
       }
@@ -509,42 +479,50 @@ export function createHostActions(deps: HostActionsDeps): Actions {
           }
           return ref;
         };
+        /** One Send at a time, so the second of two sees what the first settled before it files an Item. */
+        let turn: Promise<unknown> = Promise.resolve();
+        const settle = async (item: Ref, picks: AssumptionPick[], by: string): Promise<AssumptionOutcome[]> => {
+          const current = (await host.work?.getWork(item)) ?? deps.store.get<WorkItem>(item);
+          if (!current) throw new AlreadyAnswered(`There is no item ${item.id}.`);
+          // One that is gone or settled refuses them all, before anything is written.
+          const decisions = picks.map((pick) => {
+            const decision = current.assumptions?.find((each) => each.id === pick.id);
+            if (!decision) throw new AlreadyAnswered(`There is no decision ${pick.id} on ${item.id}.`);
+            if (decision.settled) throw new AlreadyAnswered(`Decision ${pick.id} on ${item.id} is ${decision.settled.verdict} already.`);
+            return decision;
+          });
+          const key = refKey(item);
+          const job = loadJobs(deps.store)[key];
+          const kept = new Set([...overturnsFor(deps.store, key).map((each) => each.id), ...(job?.overturned ?? [])]);
+          const outcomes: AssumptionOutcome[] = picks.map((pick, index): AssumptionOutcome => {
+            if (pick.action === "accept") return { id: pick.id, verdict: "accepted" };
+            const decision = decisions[index]!;
+            // Sent again after the verdicts could not be written: the Item filed then (its body carries the decision's mark, and the
+            // store has it, re-read right after it was made or synced since) is reused, so no second one is filed.
+            const filed = overturnedBy(deps.store.list<WorkItem>("work", host.info.id), current, decision);
+            if (filed) return { id: pick.id, verdict: "overturned", item: filed.ref, reused: true };
+            // The change has not merged: the answer goes into the running work; the caller keeps it with the picks.
+            if (kept.has(decision.id) || takesOverturn(job, current)) return { id: pick.id, verdict: "overturned", work: true };
+            return { id: pick.id, verdict: "overturned" };
+          });
+          const toFile = outcomes.flatMap((outcome, index) => (outcome.verdict === "overturned" && !outcome.item && !outcome.work ? [index] : []));
+          if (toFile.length > 0 && !write.createWork) throw new Error(`${item.host} cannot file the Item an Overturn makes once the change is out of the implementor's hands.`);
+          if (toFile.length > 0) await write.checkVerdicts?.(item, picks.map((pick) => pick.id));
+          for (const index of toFile) outcomes[index]!.item = await fileOverturn(current, decisions[index]!, picks[index]!.answer ?? "", by);
+          const at = new Date().toISOString();
+          await settleAll(item, outcomes.map((outcome, index) => ({
+            id: outcome.id,
+            settled: { verdict: outcome.verdict, at, by, ...(outcome.verdict === "overturned" ? { answer: (picks[index]!.answer ?? "").trim() } : {}), ...(outcome.item ? { item: outcome.item } : {}), ...(outcome.work ? { work: true as const } : {}) },
+          })));
+          await readAfterWrite(item);
+          return outcomes;
+        };
         return {
-          async settleAssumptions(item: Ref, picks: AssumptionPick[], by: string): Promise<AssumptionOutcome[] | null> {
-            if (!mine(item)) return null;
-            const current = (await host.work?.getWork(item)) ?? deps.store.get<WorkItem>(item);
-            if (!current) throw new AlreadyAnswered(`There is no item ${item.id}.`);
-            // One that is gone or settled refuses them all, before anything is written.
-            const decisions = picks.map((pick) => {
-              const decision = current.assumptions?.find((each) => each.id === pick.id);
-              if (!decision) throw new AlreadyAnswered(`There is no decision ${pick.id} on ${item.id}.`);
-              if (decision.settled) throw new AlreadyAnswered(`Decision ${pick.id} on ${item.id} is ${decision.settled.verdict} already.`);
-              return decision;
-            });
-            const key = refKey(item);
-            const job = loadJobs(deps.store)[key];
-            const kept = new Set([...overturnsFor(deps.store, key).map((each) => each.id), ...(job?.overturned ?? [])]);
-            const outcomes: AssumptionOutcome[] = picks.map((pick, index): AssumptionOutcome => {
-              if (pick.action === "accept") return { id: pick.id, verdict: "accepted" };
-              const decision = decisions[index]!;
-              // Sent again after the verdicts could not be written: the Item filed then (its body carries the decision's mark, and the
-              // store has it, re-read right after it was made or synced since) is reused, so no second one is filed.
-              const filed = overturnedBy(deps.store.list<WorkItem>("work", host.info.id), current, decision);
-              if (filed) return { id: pick.id, verdict: "overturned", item: filed.ref, reused: true };
-              // The change has not merged: the answer goes into the running work; the caller keeps it with the picks.
-              if (kept.has(decision.id) || takesOverturn(job, current)) return { id: pick.id, verdict: "overturned", work: true };
-              return { id: pick.id, verdict: "overturned" };
-            });
-            const toFile = outcomes.flatMap((outcome, index) => (outcome.verdict === "overturned" && !outcome.item && !outcome.work ? [index] : []));
-            if (toFile.length > 0 && !write.createWork) throw new Error(`${item.host} cannot file the Item an Overturn makes once the change is out of the implementor's hands.`);
-            for (const index of toFile) outcomes[index]!.item = await fileOverturn(current, decisions[index]!, picks[index]!.answer ?? "", by);
-            const at = new Date().toISOString();
-            await settleAll(item, outcomes.map((outcome, index) => ({
-              id: outcome.id,
-              settled: { verdict: outcome.verdict, at, by, ...(outcome.verdict === "overturned" ? { answer: (picks[index]!.answer ?? "").trim() } : {}), ...(outcome.item ? { item: outcome.item } : {}), ...(outcome.work ? { work: true as const } : {}) },
-            })));
-            await readAfterWrite(item);
-            return outcomes;
+          settleAssumptions(item: Ref, picks: AssumptionPick[], by: string): Promise<AssumptionOutcome[] | null> {
+            if (!mine(item)) return Promise.resolve(null);
+            const done = turn.then(() => settle(item, picks, by));
+            turn = done.catch(() => undefined);
+            return done;
           },
           ...(write.createWork
             ? {
@@ -565,7 +543,6 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       if (!mine(item)) return;
       // On GitHub the decisions are a comment of their own with the `scopesoup:assumption` label; a failure does not stop the step.
       if (kind === "assumption" && !write?.appendLog) return postAssumptions(item, fields);
-      // On GitHub the line goes into the item's one log comment; a failure does not stop the step.
       if (!write?.appendLog) return logOnHost(item, kind, fields);
       // A line not shared yet goes with the meta ref's next push; the sharing report says why it waits.
       await write.appendLog(item, { kind, by: SCOPESOUP, fields, ...(at ? { at } : {}) });

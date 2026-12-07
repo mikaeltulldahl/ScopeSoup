@@ -6,18 +6,7 @@ import type { JiraHost } from "../hosts/jira/index.ts";
 import type { Actor, Ref, WorkItem } from "../model/types.ts";
 import type { Backend } from "./service.ts";
 
-/** How long a person's claim on Jira waits for an agent's claim written meanwhile: the agents' own settle time. */
-export const JIRA_CLAIM_SETTLE_MS = 2000;
-
-type Readable = Pick<JiraHost, "info" | "work" | "write" | "read">;
-
-/** The agent whose live claim stands on the issue, if any. */
-export function jiraAgentClaim(host: Pick<JiraHost, "read">, now: () => Date) {
-  return async (ref: Ref): Promise<string | undefined> => {
-    const live = (await host.read(ref)).claims.filter((each) => !each.released && Date.parse(each.until) > now().getTime());
-    return live[0] ? `scopesoup on ${live[0].machine}` : undefined;
-  };
-}
+type Readable = Pick<JiraHost, "info" | "work" | "write" | "agentClaim">;
 
 export interface JiraBackendOptions {
   /** Who acts: the Jira account (Cloud's account id, Data Center's user name) and its display name. */
@@ -25,19 +14,15 @@ export interface JiraBackendOptions {
   now: () => Date;
   mainBranch: string;
   branches?: Backend["branches"];
-  /** Replaces the claim's settle wait, for tests. */
-  sleep?: (ms: number) => Promise<void>;
   /** The writes go through another account's token (the server's): see `Backend.onBehalf`. */
   onBehalf?: boolean;
 }
 
 export function jiraBackend(host: Readable, options: JiraBackendOptions): Backend {
-  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
   return {
     kind: "jira", host: host.info.id, who: options.person.id, name: options.person.name, work: host.work, write: host.write ?? {}, now: options.now,
     mainBranch: options.mainBranch, ...(options.branches ? { branches: options.branches } : {}),
-    agentClaim: jiraAgentClaim(host, options.now), settle: () => sleep(JIRA_CLAIM_SETTLE_MS),
-    ...(options.onBehalf ? { onBehalf: true } : {}),
+    ...(host.agentClaim ? { agentClaim: host.agentClaim } : {}), ...(options.onBehalf ? { onBehalf: true } : {}),
   };
 }
 
@@ -62,7 +47,7 @@ export interface JiraBoard {
   people(): Promise<{ id: string; name: string }[]>;
 }
 
-export function jiraBoard(host: Readable & Pick<JiraHost, "people">, options: { now: () => Date; sleep?: (ms: number) => Promise<void> }): JiraBoard {
+export function jiraBoard(host: Readable & Pick<JiraHost, "people">, options: { now: () => Date }): JiraBoard {
   const notPerson = (picked: string): Resolved => ({ why: `"${picked}" is Scope Soup's own account or an app on Jira, not a person: pick yourself at the top of the board.`, hard: true });
   return {
     host: host.info.id,
@@ -90,7 +75,7 @@ export function jiraBoard(host: Readable & Pick<JiraHost, "people">, options: { 
       return (await host.people()).filter((each) => !each.bot && !same(each.id, self.id)).map((each) => ({ id: each.id, name: each.name }));
     },
     backend: (person) => {
-      const { mainBranch: _main, branches: _branches, ...rest } = jiraBackend(host, { person, now: options.now, mainBranch: "", onBehalf: true, ...(options.sleep ? { sleep: options.sleep } : {}) });
+      const { mainBranch: _main, branches: _branches, ...rest } = jiraBackend(host, { person, now: options.now, mainBranch: "", onBehalf: true });
       return rest;
     },
   };

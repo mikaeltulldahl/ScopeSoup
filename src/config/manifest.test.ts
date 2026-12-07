@@ -16,8 +16,8 @@ describe("manifest", () => {
       JSON.stringify({ kind: "ref", ref: "refs/scopesoup/meta", what: "settings", at: "2026-11-23T10:00:00.000Z", by: "onboarding" }),
       "not json",
       JSON.stringify({ kind: "ref", ref: "refs/heads/main", what: "not Scope Soup's" }),
-      JSON.stringify({ kind: "label", repo: "owner/name", name: "scopesoup:claimed", at: "x", by: "scopesoup" }),
-      JSON.stringify({ kind: "label", repo: "Owner/Name", name: "ScopeSoup:Claimed", at: "y", by: "scopesoup" }),
+      JSON.stringify({ kind: "label", repo: "owner/name", name: "scopesoup:assumption", at: "x", by: "scopesoup" }),
+      JSON.stringify({ kind: "label", repo: "Owner/Name", name: "ScopeSoup:Assumption", at: "y", by: "scopesoup" }),
       JSON.stringify({ kind: "something-new", path: "x" }),
       JSON.stringify({ kind: "project-file", path: "CLAUDE.md", change: "claude-md-section" }),
       JSON.stringify({ kind: "project-file", path: "README.md", change: "readme-line" }),
@@ -46,7 +46,7 @@ describe("manifest", () => {
     writeFileSync(file, "{}\n");
     const outside = join(dir, "elsewhere", "repo");
     recordInManifest(file, [{ kind: "folder", path: join(config, "data"), what: "the data folder" }, { kind: "folder", path: outside, what: "Scope Soup's clone" }], "scopesoup", "t1");
-    recordInManifest(file, [{ kind: "folder", path: outside, what: "Scope Soup's clone" }, { kind: "label", repo: "o/n", name: "scopesoup:claimed" }], "scopesoup", "t2");
+    recordInManifest(file, [{ kind: "folder", path: outside, what: "Scope Soup's clone" }, { kind: "label", repo: "o/n", name: "scopesoup:assumption" }], "scopesoup", "t2");
     assert.equal(manifestPath(file), join(config, "scopesoup.manifest.jsonl"));
     assert.equal(readFileSync(manifestPath(file), "utf8").trim().split("\n").length, 2);
     assert.deepEqual(readManifest(manifestPath(file)).map((entry) => [entry.kind, entry.at]), [["folder", "t1"], ["label", "t2"]]);

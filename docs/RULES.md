@@ -29,7 +29,7 @@ No change waits for a person's approval. A project that wants a person to merge 
 ## Always on with the levels: the usage stop and claims
 
 - **The usage stop.** From level 1 Scope Soup paces to the budgets `settings.budgetFiveHour` and `settings.budgetSevenDay`, one per window (default 80 % of each window's even pace), and no session starts once a window is at its budget (or full, for a budget above 100 %). The budgets are the usage settings (decision 133).
-- **Claims.** When the host is shared with other machines, Scope Soup claims each Item before it starts work on it, so two machines do not start the same Item: on a meta branch with writes on and a remote to share it with, a `claimed` line; on GitHub with writes on, a claim comment. A claim lasts a fixed 120 minutes and is renewed once less than half is left. On a meta branch with no remote nothing is claimed.
+- **Claims.** When the host is shared with other machines, Scope Soup claims each Item before it starts work on it, so two machines do not start the same Item: a `claimed` line on the meta branch, with writes on and a remote to share it with; for a GitHub or Jira issue in Scope Soup's record of it there. A claim lasts a fixed 120 minutes and is renewed once less than half is left. On a meta branch with no remote nothing is claimed.
 
 ## The queue is the only writer of the main branch
 

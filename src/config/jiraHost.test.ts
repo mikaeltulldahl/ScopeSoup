@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { createHosts, describeHosts, hostSettings } from "../hostSetup.ts";
+import { memoryRecords } from "../hosts/memoryRecords.ts";
 import { checkConfigFile } from "./check.ts";
 import { levelChoices } from "./levels.ts";
 import { fileSettings, validateFiles } from "./shared.ts";
@@ -120,7 +121,7 @@ test("the Jira host is created from the file with SCOPESOUP_JIRA_TOKEN, and refu
   const writing = good({ ...base, host: { ...cloud, write: true } });
   const ws = hostSettings(writing, {}, (path) => path);
   assert.doesNotMatch(describeHosts(ws), /read-only/);
-  const [jira] = createHosts(ws, { SCOPESOUP_JIRA_TOKEN: "jira-token-synthetic" });
+  const [jira] = createHosts({ ...ws, records: memoryRecords().machine("laptop-a") }, { SCOPESOUP_JIRA_TOKEN: "jira-token-synthetic" });
   assert.ok(jira?.write?.createWork);
   assert.equal(jira?.info.claimMachine, "laptop-a");
   assert.equal(jira?.write?.openChange, undefined);

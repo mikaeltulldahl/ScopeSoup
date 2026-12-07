@@ -72,8 +72,6 @@ test("a person's paths in the log count over the triage's, as another machine re
 
   // Before any triage, the person's paths are seen too, from when they were set.
   assert.deepEqual(namedInLog(ref("1"), [person]), { item: ref("1"), paths: ["web/b.ts"], triagedAt: person.at });
-  // A host's inert text (a zero-width space in a closing word) is not part of a path.
-  assert.deepEqual(namedInLog(ref("1"), [line("2026-12-01T10:00:00.000Z", "session", { role: "triage", ready: true, paths: ["src/res​olve"] })])!.paths, ["src/resolve"]);
 });
 
 test("a triage time that is not a time sorts after every time, so the order is the same from both machines (#296)", () => {

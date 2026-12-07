@@ -37,11 +37,12 @@ test("singleplayer exports the Items from the meta ref in Scope Soup's clone, fe
   try {
     const item = (title: string) => `---\nid: A-1\ntitle: ${title}\nstate: ready\n---\n`;
     origin.commit("refs/scopesoup/meta", { format: "1\n", "items/A-1/item.md": item("Stale on the remote") }, "2026-11-20T08:00:00Z");
-    origin.commit("refs/test/local", { format: "1\n", "items/A-1/item.md": item("Kept here"), "settings/settings.json": "{\"level\":0}\n" }, "2026-11-21T08:00:00Z");
+    origin.commit("refs/test/local", { format: "1\n", "items/A-1/item.md": item("Kept here"), "records/github/7.jsonl": `{"kind":"vote"}\n`, "settings/settings.json": "{\"level\":0}\n" }, "2026-11-21T08:00:00Z");
     clone.git(["fetch", "-q", "origin", "+refs/test/local:refs/scopesoup/meta"]);
     const remoteBefore = origin.git(["rev-parse", "refs/scopesoup/meta"]);
     await exportItems(realGit, { repoPath: clone.dir, remote: "origin", singleplayer: true }, out);
     assert.match(readFileSync(join(out, "items", "A-1.md"), "utf8"), /title: Kept here/);
+    assert.equal(readFileSync(join(out, "records", "github", "7.jsonl"), "utf8"), `{"kind":"vote"}\n`);
     assert.equal(readFileSync(join(out, "settings.json"), "utf8"), "{\"level\":0}\n");
     assert.equal(origin.git(["rev-parse", "refs/scopesoup/meta"]), remoteBefore);
     assert.equal(existsSync(join(clone.dir, ".git", "FETCH_HEAD")) ? readFileSync(join(clone.dir, ".git", "FETCH_HEAD"), "utf8").includes("refs/scopesoup/meta") : false, false);

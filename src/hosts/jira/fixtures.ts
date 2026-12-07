@@ -118,4 +118,3 @@ export const dcComments = (): Record<string, JiraComment[]> => ({
 });
 
 export const COMMENT_PROPERTIES = { "30002": { scopesoup: { kind: "question", n: 1 }, "other.app": { seen: true } } };
-export const ISSUE_PROPERTIES = { "DEMO-2": { "scopesoup.log": { lines: [{ kind: "claimed", at: "2026-11-20T09:00:00Z" }] }, "other.app": { x: 1 } } };

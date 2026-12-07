@@ -25,7 +25,7 @@ const at = "2026-11-22T09:00:00Z";
 const R = "/repos/harbour/tides/issues";
 const LABEL_PATH = `${R}/%s/labels/scopesoup%3Aneeds-decision`;
 const fake = fakeIssues("harbour/tides", [1, 2, 3, 4, 5]);
-const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot" });
+const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
 const ref = (id: string): Ref => ({ host: "github", kind: "work", id });
 const key = (id: string): string => `github:work:${id}`;
 const QUESTION = { question: "Metric or imperial?", options: [{ label: "Metric", description: "Metres." }, { label: "Imperial", description: "Feet." }], recommendation: "Metric" };
@@ -104,12 +104,11 @@ describe("triage rewrites and restructurings as comments", () => {
     const response = await post("/api/rewrite", { ref: key("1"), parkedAt: at, answers: ["Metric"], action: "accept" });
     assert.equal(response.status, 200, await response.clone().text());
     assert.deepEqual(await response.json(), { recorded: true, settled: "accepted", written: true });
-    // The body, the edited line in a new log comment, the answer, the rewrite's answer; the label goes only with the rewrite settled.
-    assert.deepEqual(writes(), [`PATCH ${R}/1`, `POST ${R}/1/comments`, `POST ${R}/1/comments`, `POST ${R}/1/comments`, `DELETE ${LABEL_PATH.replace("%s", "1")}`]);
+    // The body, the answer, the rewrite's answer; the label goes only with the rewrite settled.
+    assert.deepEqual(writes(), [`PATCH ${R}/1`, `POST ${R}/1/comments`, `POST ${R}/1/comments`, `DELETE ${LABEL_PATH.replace("%s", "1")}`]);
     assert.equal(fake.issues.get("1")!.body, REWRITE);
     const comments = fake.comments.get("1")!;
-    const log = comments.map((comment) => readMarker(comment.body)).find((marker) => marker?.kind === "log")!;
-    assert.deepEqual((log.data.lines as { kind: string; fields: unknown }[]).map((line) => [line.kind, line.fields]), [
+    assert.deepEqual(fake.records.of({ host: "github", id: "1" }).map((line) => [line.kind, line.fields]), [
       ["edited", { changed: ["description"], via: "triage, round 1", wasSha: createHash("sha256").update("Show the tides.").digest("hex") }],
     ]);
     assert.deepEqual([readMarker(comments.at(-2)!.body)!.data.to, readMarker(comments.at(-2)!.body)!.data.answer], [Number(question), "Metric"]);
@@ -238,7 +237,7 @@ describe("triage rewrites and restructurings as comments", () => {
 // The triage's label changes go with its rewrite: Accept applies them with one call per label, Reject applies none.
 describe("label changes in a triage rewrite on GitHub", () => {
   const gh = fakeIssues("harbour/tides", [11, 12, 13, 14, 15]);
-  const ghHost = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: gh.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot" });
+  const ghHost = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: gh.fetch, allowWrites: true, conventions: true, records: gh.records.machine("laptop-a"), login: "scopesoup-bot" });
   let db: Store;
   let acts: ReturnType<typeof createHostActions>;
   let board: ScopeSoupServer;
@@ -249,7 +248,7 @@ describe("label changes in a triage rewrite on GitHub", () => {
   const labelWrites = (): string[] => gh.calls.filter((call) => /\/labels/.test(call) && !call.startsWith("GET") && !call.includes("scopesoup"));
 
   before(async () => {
-    for (const name of ["bug", "question", "scopesoup:claimed"]) gh.labels.add(name);
+    for (const name of ["bug", "question", "scopesoup:assumption"]) gh.labels.add(name);
     for (const id of ["11", "12", "13", "14", "15"]) gh.issues.get(id)!.labels.push({ name: "question" });
     db = openStore(":memory:");
     acts = createHostActions({ host: ghHost, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => (aiLabel ? { ...config, labels: { aiGenerated: aiLabel } } : config), store: db });
@@ -343,7 +342,7 @@ describe("label changes in a triage rewrite on GitHub", () => {
   test("Edit lets a person change the labels with the description; scopesoup:* is never applied", async () => {
     await proposing("14");
     gh.clear();
-    const response = await post("/api/rewrite", { ref: key("14"), parkedAt: at, answers: [], action: "edit", text: "Show the tides in metres.", labels: { add: ["bug", "scopesoup:claimed"], remove: [] } }, url);
+    const response = await post("/api/rewrite", { ref: key("14"), parkedAt: at, answers: [], action: "edit", text: "Show the tides in metres.", labels: { add: ["bug", "scopesoup:assumption"], remove: [] } }, url);
     assert.equal(response.status, 200, await response.clone().text());
     assert.deepEqual(labelWrites(), [`POST ${R}/14/labels`]);
     assert.deepEqual(labelsOf("14"), ["question", "bug"]);
@@ -353,7 +352,7 @@ describe("label changes in a triage rewrite on GitHub", () => {
 
 describe("scopesoup:needs-decision while a triage rewrite waits for an answer", () => {
   const gh = fakeIssues("harbour/tides", [21, 22, 23, 24, 25]);
-  const ghHost = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: gh.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot" });
+  const ghHost = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: gh.fetch, allowWrites: true, conventions: true, records: gh.records.machine("laptop-a"), login: "scopesoup-bot" });
   let db: Store;
   let acts: ReturnType<typeof createHostActions>;
   let board: ScopeSoupServer;

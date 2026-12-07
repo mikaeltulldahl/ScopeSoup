@@ -133,7 +133,7 @@ describe("draft Items on a GitHub project", { concurrency: 1 }, () => {
   const github = (given?: ReturnType<typeof fakeIssues>) => {
     const fake = given ?? fakeIssues("harbour/tides", [7]);
     if (!given) Object.assign(fake.issues.get("7")!, { title: "Parse tide tables" });
-    const host = createGitHubHost({ token: "ghp-synthetic", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, machine: "laptop-a" });
+    const host = createGitHubHost({ token: "ghp-synthetic", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a") });
     return { fake, host };
   };
 

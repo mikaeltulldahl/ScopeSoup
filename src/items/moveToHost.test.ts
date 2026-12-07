@@ -13,7 +13,7 @@ const AT = "2026-11-25T10:00:00.000Z";
 function setUp() {
   const fake = fakeIssues("harbour/tides", [7]);
   Object.assign(fake.issues.get("7")!, { title: "Tidy the parser", state: "closed", state_reason: "completed" });
-  const to = createGitHubHost({ token: "ghp-synthetic", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, machine: "laptop-a" });
+  const to = createGitHubHost({ token: "ghp-synthetic", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a") });
   const item: WorkItem = {
     ref: { host: "metaBranch", kind: "work", id: "A-1" }, title: "Tidy the parser", state: "todo", hostState: "open", labels: [], blockedBy: [], openChildren: 0, updatedAt: AT,
     log: [{ at: AT, by: { who: "mira", agent: false }, kind: "moved", fields: { to: "#7", host: "github" } }],

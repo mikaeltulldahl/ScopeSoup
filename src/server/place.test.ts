@@ -10,7 +10,8 @@ import { atStep } from "../orchestrator/jobs.ts";
 import { refKey } from "../model/types.ts";
 import type { WorkItem } from "../model/types.ts";
 import { openStore } from "../store/store.ts";
-import { setVote } from "../store/votes.ts";
+import { memoryRecords } from "../hosts/memoryRecords.ts";
+import { besideHost } from "../hosts/records.ts";
 import type { BoardView } from "../core/views.ts";
 import { random } from "../sim/random.ts";
 import { voteToPlace } from "./place.ts";
@@ -129,12 +130,13 @@ test("place: an Item moved in from another lane is placed in the order it was no
   assert.deepEqual(ids(items.map((each) => (each.ref.id === "3" ? { ...each, vote: move.vote } : each)), {}), ["3", "1", "2"]);
 });
 
-test("place on a GitHub Item (vote kept in the store): a drop where it is anyway writes no vote, a move writes one (#312)", async () => {
+test("place on a GitHub Item (vote kept in the records): a drop where it is anyway writes no vote, a move writes one (#312)", async () => {
   const at = "2026-11-22T09:00:00Z";
   const item = (id: string): WorkItem => ({ ref: { host: "github", kind: "work", id }, title: `Tide table ${id}`, state: "todo", hostState: "open", labels: [], blockedBy: [], openChildren: 0, updatedAt: at });
   const store = openStore(":memory:");
   for (const id of ["1", "2"]) store.put(item(id), "sync", at);
-  const server = createServer({ store, port: 0 });
+  const records = memoryRecords(() => at);
+  const server = createServer({ store, port: 0, votes: () => besideHost(records.machine("laptop-a"), () => Date.parse(at)).votes });
   const base = (await server.start()).url;
   try {
     const place = async (before: string | null) => {
@@ -149,6 +151,7 @@ test("place on a GitHub Item (vote kept in the store): a drop where it is anyway
     assert.equal(moved.status, 200, JSON.stringify(moved.body));
     assert.notEqual(moved.body.vote, 0);
     assert.equal(voted(), 1);
+    assert.deepEqual(records.of({ host: "github", id: "2" }).map((line) => [line.kind, line.by.who, line.fields.vote]), [["vote", "Ada", moved.body.vote]]);
   } finally {
     await server.stop();
     store.close();
@@ -159,11 +162,10 @@ test("place on the server: a drop between two Items with one score lands there, 
   const at = "2026-11-22T09:00:00Z";
   const item = (id: string): WorkItem => ({ ref: { host: "github", kind: "work", id }, title: `Tide table ${id}`, state: "todo", hostState: "open", labels: [], blockedBy: [], openChildren: 0, updatedAt: at });
   const store = openStore(":memory:");
-  for (const id of ["1", "2", "3"]) store.put(item(id), "sync", at);
   // Age gives 0.25 a place: with these votes the three have one score, and age orders them 1, 2, 3.
-  setVote(store, item("1").ref, -0.5, "Ada", at);
-  setVote(store, item("2").ref, -0.25, "Ada", at);
-  const server = createServer({ store, port: 0 });
+  for (const [id, vote] of [["1", -0.5], ["2", -0.25], ["3", 0]] as const) store.put({ ...item(id), ...(vote ? { vote } : {}) }, "sync", at);
+  const writes: number[] = [];
+  const server = createServer({ store, port: 0, votes: () => ({ setVotes: async (votes) => (writes.push(votes.length), { shared: "shared" }) }) });
   const base = (await server.start()).url;
   try {
     const headers = { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" };
@@ -172,6 +174,7 @@ test("place on the server: a drop between two Items with one score lands there, 
     const response = await fetch(`${base}/api/item/place`, { method: "POST", headers, body: JSON.stringify({ ref: "github:work:3", before: "github:work:2", lane: "todo" }) });
     assert.equal(response.status, 200, await response.clone().text());
     assert.deepEqual(await order(), ["github:work:1", "github:work:3", "github:work:2"]);
+    assert.equal(writes.length, 1, "all the drop changes is one write");
   } finally {
     await server.stop();
     store.close();

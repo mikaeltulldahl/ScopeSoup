@@ -1,5 +1,5 @@
 // A GitHub Item's links that GitHub has no link for (#368): Related, Conflicts with and Duplicate of on an open issue go in Scope Soup's
-// log comment on the issue, the full list of each in a `links` line, so another machine reads them too (decision 115's wait for a
+// records of the issue, the full list of each in a `links` line, so another machine reads them too (decision 115's wait for a
 // conflict crosses machines). The real adapter with its conventions on a fake GitHub; nothing reaches the network. Synthetic names.
 
 import assert from "node:assert/strict";
@@ -16,9 +16,9 @@ import { openStore } from "../store/store.ts";
 import { createSync } from "../sync/index.ts";
 import { createServer } from "./server.ts";
 
-test("Related and Conflicts with on GitHub are a links line in Scope Soup's log comment: shown as kept there, read by another machine, removed from either Item", async () => {
+test("Related and Conflicts with on GitHub are a links line in the issue's record, with no comment: shown as kept there, read by another machine, removed from either Item", async () => {
   const fake = fakeIssues("harbour/tides", [1, 2, 3]);
-  const github = () => createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot" });
+  const github = (machine = "laptop-a") => createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine(machine), login: "scopesoup-bot" });
   const host = github();
   const store = openStore(":memory:");
   const sync = createSync({ store, hosts: [host], intervalMs: 60_000, setTimer: () => () => {} });
@@ -36,13 +36,12 @@ test("Related and Conflicts with on GitHub are a links line in Scope Soup's log 
     assert.equal(await post({ ref: "github:work:1", add: { type: "conflictsWith", item: "#3" } }), 200);
     assert.deepEqual(await links("1"), ["conflictsWith 3 log", "related 2 log"]);
     assert.deepEqual(await links("3"), ["conflictsWith 1 log"]);
-    const log = (fake.comments.get("1") ?? []).find((comment) => (comment.body ?? "").includes("Scope Soup's log"))?.body ?? "";
-    assert.match(log, /links: related to #2; conflicts with #3; duplicate of none\./);
+    assert.equal(fake.comments.get("1"), undefined);
 
-    // Another machine, with a store of its own, reads them from the issue.
+    // Another machine, with a store of its own, reads them.
     const other = openStore(":memory:");
     try {
-      await createSync({ store: other, hosts: [github()], intervalMs: 60_000, setTimer: () => () => {} }).refreshNow();
+      await createSync({ store: other, hosts: [github("laptop-b")], intervalMs: 60_000, setTimer: () => () => {} }).refreshNow();
       const works = other.list<WorkItem>("work");
       const of = (id: string): string[] => conflictsOf(works.find((work) => work.ref.id === id)!, works, []).map((ref) => ref.id);
       assert.deepEqual([of("1"), of("3"), of("2")], [["3"], ["1"], []]);
@@ -63,7 +62,7 @@ test("Related and Conflicts with on GitHub are a links line in Scope Soup's log 
 
 // One machine of a board on a shared fake GitHub, its store synced once at the start.
 async function machine(fake: ReturnType<typeof fakeIssues>, name: string, change?: (host: ReturnType<typeof createGitHubHost>) => void, syncMs = 0) {
-  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot" });
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine(name), login: "scopesoup-bot" });
   const store = openStore(":memory:");
   const sync = createSync({ store, hosts: [host], intervalMs: 60_000, setTimer: () => () => {} });
   await sync.refreshNow();
@@ -152,66 +151,6 @@ test("a read-back that fails after a blocker is written does not report the writ
   }
 });
 
-test("another log write on the issue does not lose a links line: in this process they take turns, and one from another machine between the write and its read-back is undone", async () => {
-  const fake = fakeIssues("harbour/tides", [1, 2, 3]);
-  const ref = { host: "github", kind: "work" as const, id: "1" };
-  const logOf = (): string[] => (fake.comments.get("1") ?? []).filter((comment) => (comment.body ?? "").includes("Scope Soup's log")).map((comment) => comment.body ?? "");
-  // In this process: the tick's line waits before its PATCH while the link is asked for; the link waits for its turn.
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => (release = resolve));
-  let reached!: () => void;
-  const atGate = new Promise<void>((resolve) => (reached = resolve));
-  let held = false;
-  const slow: typeof fake.fetch = async (url, init) => {
-    if (!held && init?.method === "PATCH" && String(url).includes("/issues/comments/")) {
-      held = true;
-      reached();
-      await gate;
-    }
-    return fake.fetch(url, init);
-  };
-  const tickHost = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: slow, allowWrites: true, conventions: true, login: "scopesoup-bot" });
-  await tickHost.write!.logLine!(ref, { kind: "session", fields: { role: "triage", status: "succeeded" } });
-  // Another machine reads the log now and writes it back, stale, right after this machine's next PATCH of it.
-  const stale = logOf()[0]!;
-  let staleWritten = false;
-  const a = await machine({ ...fake, fetch: async (url, init) => {
-    const answer = await fake.fetch(url, init);
-    if (!staleWritten && held && init?.method === "PATCH" && String(url).includes("/issues/comments/") && String(init.body).includes("conflicts")) {
-      staleWritten = true;
-      await fake.fetch(url, { ...init, body: JSON.stringify({ body: stale }) });
-    }
-    return answer;
-  } }, "laptop-a");
-  try {
-    const tickLine = tickHost.write!.logLine!(ref, { kind: "session", fields: { role: "implement", status: "succeeded" } });
-    await atGate;
-    const link = a.post("/api/item/link", { ref: "github:work:1", add: { type: "conflictsWith", item: "3" } });
-    release();
-    await tickLine;
-    assert.equal(await link, 200);
-    assert.ok(staleWritten);
-    await a.sync.refreshNow();
-    assert.deepEqual(await a.links("1"), ["conflictsWith 3"]);
-    assert.equal(logOf().length, 1);
-    assert.match(logOf()[0]!, /implement/);
-  } finally {
-    await a.stop();
-  }
-});
-
-test("two first log lines at once make one log comment: the second is folded into the first", async () => {
-  const fake = fakeIssues("harbour/tides", [1]);
-  const host = () => createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot" });
-  const ref = { host: "github", kind: "work" as const, id: "1" };
-  // Two machines' hosts (no shared turn): each reads no log comment, then posts one.
-  await Promise.all([host().write!.logLine!(ref, { kind: "session", fields: { role: "triage" } }), host().write!.logLine!(ref, { kind: "session", fields: { role: "review" } })]);
-  const log = (fake.comments.get("1") ?? []).filter((comment) => (comment.body ?? "").includes("Scope Soup's log"));
-  assert.equal(log.length, 1);
-  assert.match(log[0]!.body ?? "", /triage/);
-  assert.match(log[0]!.body ?? "", /review/);
-});
-
 test("the Edit endpoint's blockers from a store that is behind add to GitHub's and take away only what that store had", async () => {
   const fake = fakeIssues("harbour/tides", [1, 2, 3, 4]);
   const a = await machine(fake, "laptop-a");
@@ -244,19 +183,6 @@ test("link requests share the syncs after them: each waits for one that began af
   }
 });
 
-test("a second log comment with a line that cannot be read is left as it is: nothing is folded or deleted that would lose it", async () => {
-  const fake = fakeIssues("harbour/tides", [1]);
-  const marker = (lines: unknown[]): string => `**Scope Soup's log**\n\n<!-- scopesoup:log ${JSON.stringify({ v: 1, lines, dropped: 0 })} -->`;
-  fake.reply(1, "scopesoup-bot", "NONE", marker([{ at: "2026-11-22T08:00:00.000Z", kind: "session", fields: { role: "triage" } }]));
-  fake.reply(1, "scopesoup-bot", "NONE", marker([{ at: "2026-11-22T08:30:00.000Z", kind: "session", fields: { role: "review" } }, { at: 7 }]));
-  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot" });
-  await host.write!.logLine!({ host: "github", kind: "work", id: "1" }, { kind: "session", fields: { role: "implement" } });
-  const logs = (fake.comments.get("1") ?? []).filter((comment) => (comment.body ?? "").includes("scopesoup:log"));
-  assert.equal(logs.length, 2);
-  assert.match(logs[0]!.body ?? "", /implement/);
-  assert.match(logs[1]!.body ?? "", /"at":7/);
-});
-
 test("an Edit is checked whole before it writes: blockers with labels change nothing; a blocker the store has no Item for can be taken away", async () => {
   const fake = fakeIssues("harbour/tides", [1, 2, 3]);
   const a = await machine(fake, "laptop-a");
@@ -279,7 +205,7 @@ test("closing the last sub-issue on GitHub frees its parent at the next poll, th
   const close = (id: string, at: string): void => void Object.assign(fake.issues.get(id)!, { state: "closed", state_reason: "completed", closed_at: at, updated_at: at });
   // Closed before this machine first read the project: an open listing does not have it.
   close("2", "2026-11-20T09:00:00Z");
-  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot" });
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
   const store = openStore(":memory:");
   const sync = createSync({ store, hosts: [host], intervalMs: 60_000, setTimer: () => () => {} });
   const waits = (): number => {

@@ -47,7 +47,7 @@ export interface WorkItem {
   /** The header's own blockers (a person's), when `blockedBy` also has Scope Soup's from the log (meta branch). */
   headerBlockedBy?: Ref[];
   parent?: Ref;
-  /** The parent is only in Scope Soup's log on the host, which cannot keep it (decision 175): the host does not count it as a child. */
+  /** The parent is only in Scope Soup's records of the Item: the host cannot keep it (decision 175): the host does not count it as a child. */
   parentInLog?: true;
   /**
    * The links to other Items the host keeps besides `blockedBy` and the parent (#368): on the meta branch the header's `related`,
@@ -82,7 +82,7 @@ export interface WorkItem {
   openQuestions?: OpenQuestion[];
   /** Answers kept on the host, oldest first (GitHub: answer comments and `A1:` replies). */
   answers?: RecordedAnswer[];
-  /** Scope Soup's own record in the item's comments (GitHub), from which `recover.ts` rebuilds a job after the store is lost. */
+  /** What Scope Soup's record of the item and its comments there say (GitHub, Jira), from which `recover.ts` rebuilds a job after the store is lost. */
   hostRecord?: HostRecord;
   /** In progress on the host with no mark of a person on the Scope Soup board (Jira: no `marked` line in its log): agents leave it alone, as an Item held elsewhere (#379). */
   startedOutside?: true;
@@ -96,7 +96,7 @@ export interface WorkItem {
    * question and an answer from before it belong to an earlier close (#342).
    */
   closedAt?: string;
-  /** The Item was closed as a duplicate of this one (GitHub: the `duplicate` line in Scope Soup's log comment). */
+  /** The Item was closed as a duplicate of this one (GitHub and Jira: the `duplicate` line in Scope Soup's records). */
   duplicateOf?: Ref;
   /**
    * A person's hand-back on a host with no pull requests (Jira: Scope Soup's hand-back comment, `id`), not adopted yet: the branch
@@ -148,12 +148,10 @@ export interface AssumptionSettled {
   work?: true;
 }
 
-/** What Scope Soup's comments on an issue say about where it stands. */
+/** What Scope Soup's record of an issue, and its comments there, say about where it stands. */
 export interface HostRecord {
-  /** The lines of the one log comment, oldest first, all Scope Soup's. */
+  /** The log's lines in its record on the meta branch, oldest first, all Scope Soup's. */
   log: LogRecord[];
-  /** How many older lines the log comment dropped to stay under the comment limit. */
-  dropped: number;
   /** The highest round of the issue's triage rewrite comments: the rounds so far, also when an earlier comment was deleted. */
   rewriteRounds: number;
   /** The ids of the question comments that belong to a rewrite (they do not park the Item on their own). */
@@ -554,36 +552,11 @@ export interface StoredLink {
 export type KeptLinkType = "related" | "conflictsWith" | "duplicateOf";
 export const KEPT_LINK_TYPES: readonly KeptLinkType[] = ["related", "conflictsWith", "duplicateOf"];
 
-/** One such link from an Item to another. `inLog`: kept in Scope Soup's log on the host (a type the host has no link for, #368). */
+/** One such link from an Item to another. `inLog`: kept in Scope Soup's records (a type the host has no link for, #368). */
 export interface KeptLink {
   type: KeptLinkType;
   item: Ref;
   inLog?: true;
-}
-
-/**
- * The links of the types the host has no link for, as the Item's newest `links` line in Scope Soup's log names them (#368): each type
- * the line names is the full list of that type. Ids on the Item's own host.
- */
-export function linksInLog(item: Ref, log: readonly LogRecord[]): KeptLink[] {
-  const line = [...log].reverse().find((each) => each.kind === "links");
-  if (!line) return [];
-  return KEPT_LINK_TYPES.flatMap((type) => {
-    const ids = line.fields[type];
-    return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string" && id !== "" && id !== item.id).map((id) => ({ type, item: { host: item.host, kind: "work" as const, id }, inLog: true as const })) : [];
-  });
-}
-
-/** The parent a `links` line names (decision 175), for a host that cannot keep it: one id in a list, as the other types. */
-export function parentNamed(fields: Record<string, unknown>): string | null {
-  const id = Array.isArray(fields.parent) ? (fields.parent as unknown[])[0] : undefined;
-  return typeof id === "string" && id !== "" ? id : null;
-}
-
-/** The parent the Item's newest `links` line names, if any (decision 175). The host's own parent wins over it. */
-export function parentInLog(item: Ref, log: readonly LogRecord[]): Ref | undefined {
-  const id = parentNamed([...log].reverse().find((each) => each.kind === "links")?.fields ?? {});
-  return id && id !== item.id ? { host: item.host, kind: "work", id } : undefined;
 }
 
 /** One typed link from a triage: the other Item's id as the session wrote it, and why. Text from an agent: data. */

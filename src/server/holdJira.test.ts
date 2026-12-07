@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { ItemPage } from "../core/views.ts";
 import { personOf } from "../core/turns.ts";
-import { CLAIM_PROPERTY, COMMENT_PROPERTY } from "../hosts/jira/conventions.ts";
+import { COMMENT_PROPERTY } from "../hosts/jira/conventions.ts";
 import type { JiraUser } from "../hosts/jira/rest.ts";
 import type { Writable } from "../hosts/jira/testHost.ts";
 import { DC_SCOPESOUP, writable } from "../hosts/jira/testHost.ts";
@@ -56,7 +56,7 @@ interface Board {
   last(id: string): { author: string; text: string; property: Record<string, unknown> | undefined };
 }
 
-async function board(deployment: "cloud" | "datacenter", sleep?: (ms: number) => Promise<void>, more: { people?: JiraUser[]; demo?: boolean; noPeople?: boolean } = {}): Promise<Board> {
+async function board(deployment: "cloud" | "datacenter", beforeAssign?: (w: Writable) => Promise<void>, more: { people?: JiraUser[]; demo?: boolean; noPeople?: boolean } = {}): Promise<Board> {
   const w = writable(deployment, more.people ? { people: more.people } : {});
   // With `noPeople`, Jira never answers who may be assigned.
   if (more.noPeople) w.fake.fail(/user\/assignable\/search/, 500, 1000);
@@ -66,8 +66,13 @@ async function board(deployment: "cloud" | "datacenter", sleep?: (ms: number) =>
   const sync = createSync({ store, hosts: [w.host], intervalMs: 60_000, now: () => new Date(w.clock.ms), setTimer: () => () => {} });
   await sync.refreshNow();
   const now = () => new Date(w.clock.ms);
+  const { setAssignees } = w.host.write!;
+  const host = { ...w.host, write: { ...w.host.write, setAssignees: async (...given: Parameters<NonNullable<typeof setAssignees>>) => {
+    if (given[1].length > 0) await beforeAssign?.(w);
+    return setAssignees!(...given);
+  } } };
   const server = createServer({
-    store, port: 0, now, ...(more.demo ? { machine: "demo", items: demoItemsHost(store, now) } : {}), jiraItems: jiraBoard(w.host, { now, sleep: sleep ?? (async () => {}) }),
+    store, port: 0, now, ...(more.demo ? { machine: "demo", items: demoItemsHost(store, now) } : {}), jiraItems: jiraBoard(host, { now }),
     branches: fixedBranches(() => ({ state: "ready", sha: SHA, ahead: 1 })), syncNow: () => sync.refreshNow(),
   });
   const base = (await server.start()).url;
@@ -187,7 +192,7 @@ for (const deployment of ["cloud", "datacenter"] as const) {
         assert.match(refusal(await b.post("claim", "Robin Example", { id: "five" }))[1], /"five" is not a Jira issue key/);
         assert.equal(b.w.fake.issues.get("DEMO-5")!.fields.assignee, null);
 
-        assert.deepEqual(await b.w.write.claim!(b.w.ref("DEMO-5"), { until: UNTIL, shown: "laptop-a" }), { won: true });
+        assert.deepEqual(await b.w.write.claim!(b.w.ref("DEMO-5"), { until: UNTIL }), { won: true });
         assert.equal((await b.post("claim", "Robin Example", { id: "DEMO-5" })).status, 409);
         assert.match(refusal(await b.post("release", "Robin Example", { id: "DEMO-5" }))[1], /held by scopesoup on laptop-a, an agent that is working on it/);
         assert.equal(b.w.fake.issues.get("DEMO-5")!.fields.assignee, null);
@@ -197,12 +202,8 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       }
     });
 
-    test("an agent's claim that lands while the assignee settles stands: the picked person is unassigned again", async () => {
-      let b: Board | undefined;
-      const self = deployment === "cloud" ? "000000:scopesoup-0002" : "scopesoup";
-      b = await board(deployment, async () => {
-        b!.w.fake.issueProperties["DEMO-5"] = { [CLAIM_PROPERTY]: { v: 1, by: self, claims: [{ machine: "desk", until: UNTIL, released: false, at: "2026-11-21T09:00:00.000Z", nonce: "n1" }] } };
-      });
+    test("an agent's claim that lands just before the assignee shows stands: the picked person is unassigned again", async () => {
+      const b = await board(deployment, async (w) => void (await w.records.machine("desk").append([{ item: w.ref("DEMO-5"), kind: "claimed", by: { who: "scopesoup", agent: true }, fields: { until: UNTIL } }])));
       try {
         assert.match(refusal(await b.post("claim", "Robin Example", { id: "DEMO-5" }))[1], /was taken by scopesoup on desk first, an agent that is working on it\. It is not yours\./);
         assert.equal(b.w.fake.issues.get("DEMO-5")!.fields.assignee, null);

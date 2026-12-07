@@ -17,7 +17,6 @@ import { openProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { readLinks } from "../store/links.ts";
 import { conflictsOf } from "../core/links.ts";
 import { knownAnswers } from "../store/answers.ts";
-import { loadVotes, withVotes } from "../store/votes.ts";
 import { readControl } from "../store/control.ts";
 import { KEYS } from "../store/keys.ts";
 import type { Store } from "../store/store.ts";
@@ -53,7 +52,7 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
     })(),
     ...(queue ? { queue } : {}),
     // Scope Soup's own blockers show as the host's do.
-    works: withVotes(withOutbox(store.list<WorkItem>("work"), loadOutbox(store), loadJobs(store)), loadVotes(store)),
+    works: withOutbox(store.list<WorkItem>("work"), loadOutbox(store), loadJobs(store)),
     changes: store.list<Change>("change"),
     runs: store.list<Run>("run"),
     batches: store.list<Batch>("batch"),

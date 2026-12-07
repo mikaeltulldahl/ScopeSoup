@@ -15,9 +15,8 @@
 // - An answer on the meta branch is recorded only once the item's log took it (`answerAll` in the server), so it is never only here,
 //   and every machine reads it from there.
 //
-// A GitHub Item has no log of its own. Its record is Scope Soup's comments: the log comment's lines and the waiting triage
-// rewrite (`hostRecord`), and the question comments. `jobFromHost` reads those. Its answers stay on GitHub and are read from
-// there, so none is restored into the store.
+// A GitHub or Jira Item is read from its record on the meta branch and the comments with its waiting triage rewrite (`hostRecord`), and
+// from its question comments. `jobFromHost` reads those. Its answers stay on the host and are read from there, so none is restored into the store.
 
 import type { LogRecord, OpenQuestion, RecordedAnswer, Session, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
@@ -138,10 +137,10 @@ function fromSet(job: Job, question: OpenQuestion): string {
 }
 
 /**
- * The job Scope Soup's comments on a GitHub Item describe, or null when the Item may start as new. Pure. A triage rewrite
+ * The job a GitHub or Jira Item's record and comments describe, or null when the Item may start as new. Pure. A triage rewrite
  * that waits comes back with its round, questions and rewrite comment: `original` is the body when its sha256 is the rewrite's
  * `bodySha`, else the current body, and the parked state's reason says so. Open question comments come back as the parked state that names them,
- * so their answers are read from GitHub. Otherwise the log comment's last session says which step starts again, as on the meta branch.
+ * so their answers are read from the host. Otherwise the log's last session says which step starts again, as on the meta branch.
  */
 export function jobFromHost(item: WorkItem): Job | null {
   if (item.state === "done" || item.state === "abandoned") return null;
@@ -334,7 +333,7 @@ export function recoverFromLogs(ctx: Context, items: readonly WorkItem[]): strin
   for (const item of fresh) {
     const key = refKey(item.ref);
     if (ctx.jobs[key]) continue;
-    // A GitHub Item, whose record is Scope Soup's comments (a question comment has an id).
+    // An Item of GitHub or Jira (a question comment has an id).
     const onHost = !item.log && (!!item.hostRecord || (item.openQuestions ?? []).some((question) => question.id !== undefined));
     if (!item.log && !onHost) continue;
     const job = onHost ? jobFromHost(item) : jobFromLog(item);
@@ -345,7 +344,7 @@ export function recoverFromLogs(ctx: Context, items: readonly WorkItem[]): strin
     if (item.backlog && !parkedOf(job)) {
       const owes = owesHandOver(job);
       const what = owes ? "the hand-over of its reviewed change is not made" : `its ${stepAt(job)} step does not start again`;
-      ctx.commit("orchestrator.recover_skipped", `Not rebuilt from the item's ${onHost ? `comments on ${item.ref.host}` : "log"}: ${item.ref.id} is in Backlog, so ${what}. A person moves it to To do to start it again.`, key, { step: stepAt(job), ...(owes ? { owes: "hand-over" } : {}) });
+      ctx.commit("orchestrator.recover_skipped", `Not rebuilt from the item's ${onHost ? `record and comments on ${item.ref.host}` : "log"}: ${item.ref.id} is in Backlog, so ${what}. A person moves it to To do to start it again.`, key, { step: stepAt(job), ...(owes ? { owes: "hand-over" } : {}) });
       continue;
     }
     // Rebuilt on an Item in To do: seen there, so a move to Backlog on another machine gives it up (`readInBacklog`, decision 121).
@@ -356,7 +355,7 @@ export function recoverFromLogs(ctx: Context, items: readonly WorkItem[]): strin
     rebuilt.push(key);
     const parked = parkedOf(job);
     const said = parked ? `parked as "${parked.as}": ${parked.reason}` : owesHandOver(job) ? "reviewed and not merged: the hand-over is done again" : `the ${stepAt(job)} step starts again`;
-    ctx.commit("orchestrator.recovered", `Rebuilt from the item's ${onHost ? `comments on ${item.ref.host}` : "log"}: ${said}`, key, { step: stepAt(job) });
+    ctx.commit("orchestrator.recovered", `Rebuilt from the item's ${onHost ? `record and comments on ${item.ref.host}` : "log"}: ${said}`, key, { step: stepAt(job) });
   }
   store.setValue(SEEN_KEY, JSON.stringify([...known, ...fresh.map((item) => refKey(item.ref))]));
   return rebuilt;

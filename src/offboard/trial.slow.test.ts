@@ -139,13 +139,13 @@ test("stand-in: onboard, run one Item, offboard every group; nothing of Scope So
   writeFileSync(join(configDir, "scopesoup.config.v0.json"), "{}\n");
   writeFileSync(join(dataDir, "scopesoup.sqlite"), "synthetic\n");
   writeFileSync(join(dataDir, "scopesoup.v1.sqlite"), "synthetic\n");
-  const github = fakeGitHub(["bug", "scopesoup:claimed", "scopesoup:needs-decision", "priority:major", "priority:minor"], [{ number: 7, title: "Batch 2", head: batch }]);
+  const github = fakeGitHub(["bug", "scopesoup:assumption", "scopesoup:needs-decision", "priority:major", "priority:minor"], [{ number: 7, title: "Batch 2", head: batch }]);
 
   const options = { git: realGit, github: () => github, dataDir, running: async () => false, out: join(dir, "export"), shortcutFolders: [] };
   // The plan only: everything is on it, and nothing is changed.
   const shown = await offboard(configFile, { ...options, remove: new Set(), includeKept: new Set() });
   const text = shown.lines.join("\n");
-  for (const thing of ["refs/scopesoup/meta", "refs/scopesoup/merge-queue", "refs/scopesoup/resources/emulator/1", batch, "pull request #7", "scopesoup:claimed", "priority:major", "scopesoup.config.v0.json", "scopesoup.v1.sqlite", "CLAUDE.md", ".claude/settings.json", ".scopesoup/scopesoup-setup.mjs", "scopesoup/A-2", "scopesoup/onboard"]) assert.ok(text.includes(thing), `${thing} is not on the plan:\n${text}`);
+  for (const thing of ["refs/scopesoup/meta", "refs/scopesoup/merge-queue", "refs/scopesoup/resources/emulator/1", batch, "pull request #7", "scopesoup:assumption", "priority:major", "scopesoup.config.v0.json", "scopesoup.v1.sqlite", "CLAUDE.md", ".claude/settings.json", ".scopesoup/scopesoup-setup.mjs", "scopesoup/A-2", "scopesoup/onboard"]) assert.ok(text.includes(thing), `${thing} is not on the plan:\n${text}`);
   assert.ok(!text.includes("label bug") && !text.includes("Label priority:minor"), text);
   assert.ok(remoteRefs(remote).includes("refs/scopesoup/meta"));
   // Refused while Scope Soup runs.

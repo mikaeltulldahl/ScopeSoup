@@ -122,7 +122,7 @@ export interface Found {
 }
 
 /** Labels Scope Soup makes and names itself; any other label is on the list only when the manifest says Scope Soup created it. */
-export const SCOPESOUP_LABELS: readonly string[] = ["scopesoup:needs-decision", "scopesoup:claimed", "scopesoup:assumption", "scopesoup:review"];
+export const SCOPESOUP_LABELS: readonly string[] = ["scopesoup:needs-decision", "scopesoup:assumption", "scopesoup:review"];
 /** Put on issues imported into Items: kept by default, it says where each went. */
 export const MOVED_LABEL = "moved-to-scopesoup";
 
@@ -177,7 +177,7 @@ function itemsGroup(found: Found): PlanEntry[] {
     entries.push({
       group: "items", key: "export",
       what: `Export the Items and the shared settings from refs/scopesoup/meta${found.singleplayer ? " in Scope Soup's clone" : ""}`,
-      onRemove: "written as Markdown files (one per Item, with its log) to the export folder, before any ref is deleted",
+      onRemove: "written to the export folder (a Markdown file per Item, with its log, and Scope Soup's records of GitHub's or Jira's issues), before any ref is deleted",
       default: "remove", action: { do: "export-items" },
     });
   }
@@ -206,11 +206,11 @@ function githubGroup(found: Found): PlanEntry[] {
       if (lower === MOVED_LABEL) {
         entries.push({ group: "github", key: `label ${name}`, what: `Label ${name}, on the issues imported into Items`, onRemove: "deleted from the repository and so from every issue", default: "keep", why: "it says which issues moved to Items", action: { do: "delete-label", name } });
       } else if (SCOPESOUP_LABELS.includes(lower) || created.has(lower)) {
-        entries.push({ group: "github", key: `label ${name}`, what: `Label ${name}${created.has(lower) ? ", created by Scope Soup" : ""}`, onRemove: "deleted from the repository and so from every issue (claims and questions included)", default: "remove", action: { do: "delete-label", name } });
+        entries.push({ group: "github", key: `label ${name}`, what: `Label ${name}${created.has(lower) ? ", created by Scope Soup" : ""}`, onRemove: "deleted from the repository and so from every issue (open questions included)", default: "remove", action: { do: "delete-label", name } });
       }
     }
   }
-  entries.push({ group: "github", key: "comments", what: "Comments Scope Soup left: claims, logs, questions and answers, triage rewrites, batch pull request comments", onRemove: "Kept: they are the project's history.", default: "keep", why: "history is never rewritten", action: { do: "none" } });
+  entries.push({ group: "github", key: "comments", what: "Comments Scope Soup left: questions and answers, triage rewrites, batch pull request comments", onRemove: "Kept: they are the project's history.", default: "keep", why: "history is never rewritten", action: { do: "none" } });
   return entries;
 }
 
@@ -265,7 +265,7 @@ function machineGroup(found: Found): PlanEntry[] {
 
 const INTROS: Record<Group, string> = {
   work: "Branches Scope Soup pushed and pull requests it opened. Anything not merged is kept unless you say so for this group's kept entries too: nothing unmerged is lost by default.",
-  items: "The Items and settings on the project's meta ref, and Scope Soup's leases. The Items are exported as Markdown files before the ref is deleted.",
+  items: "The Items, settings and records on the project's meta ref, and Scope Soup's leases. They are exported before the ref is deleted.",
   github: "Labels Scope Soup created. Its comments stay: they are history.",
   project: "What onboarding added to the project's files. Taken out as a patch you read and commit; your checkout is not touched.",
   machine: "Scope Soup's clones, worktrees and folders on this machine, the config folder last. Your own checkout and pool clones are never removed.",

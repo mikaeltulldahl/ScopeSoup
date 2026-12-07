@@ -124,7 +124,6 @@ export interface FakeWriteState {
   issueTypes?: Record<string, FakeIssueType> | undefined;
   issues: Map<string, JiraIssue>;
   comments: Record<string, JiraComment[]>;
-  issueProperties: Record<string, Record<string, unknown>>;
   commentProperties: Record<string, Record<string, unknown>>;
   /** People the fake knows, by account id (Cloud) or name (Data Center), for assignees. */
   people: JiraUser[];
@@ -379,21 +378,15 @@ export function routeWrite(state: FakeWriteState, method: string, rest: string, 
     }
   }
 
-  match = /^\/(issue|comment)\/([^/]+)\/properties\/([^/]+)$/.exec(rest);
-  if ((method === "PUT" || method === "DELETE") && match?.[1] && match[2] && match[3]) {
-    const id = decodeURIComponent(match[2]);
-    const key = decodeURIComponent(match[3]);
+  match = /^\/comment\/([^/]+)\/properties\/([^/]+)$/.exec(rest);
+  if ((method === "PUT" || method === "DELETE") && match?.[1] && match[2]) {
+    const id = decodeURIComponent(match[1]);
+    const key = decodeURIComponent(match[2]);
     if (Buffer.byteLength(key, "utf8") > 255) return refuse(400, "The property key cannot be longer than 255 characters.");
-    let store: Record<string, Record<string, unknown>>;
-    if (match[1] === "issue") {
-      if (!state.issues.has(id)) return missing();
-      store = state.issueProperties;
-    } else {
-      const comment = Object.values(state.comments).flat().find((each) => each.id === id);
-      if (!comment) return refuse(404, "Can not find a comment for the id.");
-      if (userId(comment.author) !== userId(state.user)) return refuse(403, "You do not have the permission to edit this comment.");
-      store = state.commentProperties;
-    }
+    const comment = Object.values(state.comments).flat().find((each) => each.id === id);
+    if (!comment) return refuse(404, "Can not find a comment for the id.");
+    if (userId(comment.author) !== userId(state.user)) return refuse(403, "You do not have the permission to edit this comment.");
+    const store = state.commentProperties;
     if (method === "DELETE") {
       if (!store[id] || !(key in store[id]!)) return refuse(404, `The property with key '${key}' does not exist.`);
       delete store[id]![key];

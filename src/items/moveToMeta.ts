@@ -237,7 +237,7 @@ export function githubOldHost(client: Client): OldHost {
 }
 
 /** Jira: a comment naming the Item (once: found again by its marker line), then closed (abandoned) if chosen. */
-export function jiraOldHost(host: { info: { whoami(): Promise<Actor> }; thread(ref: Ref): Promise<{ comments: readonly JiraThreadComment[] }>; work: { getWork(ref: Ref): Promise<WorkItem | null> }; write?: WritePort }): OldHost {
+export function jiraOldHost(host: { info: { whoami(): Promise<Actor> }; thread(ref: Ref): Promise<readonly JiraThreadComment[]>; work: { getWork(ref: Ref): Promise<WorkItem | null> }; write?: WritePort }): OldHost {
   return {
     kind: "jira",
     async mark(targets, close) {
@@ -255,8 +255,8 @@ export function jiraOldHost(host: { info: { whoami(): Promise<Actor> }; thread(r
         const steps: string[] = [];
         did.set(item.name, steps);
         try {
-          const thread = await host.thread(item.ref);
-          if (!thread.comments.some((comment) => comment.author.id.toLowerCase() === self && comment.markdown.includes(backMarker(id)))) {
+          const comments = await host.thread(item.ref);
+          if (!comments.some((comment) => comment.author.id.toLowerCase() === self && comment.markdown.includes(backMarker(id)))) {
             await write.comment(item.ref, backComment(id, close));
             steps.push("commented");
           }

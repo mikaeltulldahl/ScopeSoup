@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
+import { createGitHubHost } from "../hosts/github/adapter.ts";
 import { createMetaBranchHost } from "../hosts/metaBranch/index.ts";
 import type { MetaBranchHost } from "../hosts/metaBranch/index.ts";
 import type { Jobs } from "../orchestrator/jobs.ts";
@@ -118,6 +119,43 @@ test("without the server: file, claim, and hand back reads the pushed branch's t
   assert.equal(revision.fields.sha, sha);
   assert.equal(revision.fields.branch, "scopesoup/A-1");
   assert.equal(revision.fields.handback, true);
+});
+
+test("on GitHub, list and show fetch the other machines' records and push nothing, also not what waits here", async () => {
+  const { dir, origin } = project();
+  const file = join(dir, "..", "scopesoup.config.json");
+  writeFileSync(file, JSON.stringify({ repoPath: dir, machineName: "laptop-a" }));
+  const clone = join(dir, "..", "other");
+  execFileSyncRetrying("git", ["clone", "--quiet", origin, clone], { windowsHide: true });
+  const machine = (repoDir: string, name: string, shares = () => true, fetchOnly = false): MetaBranchHost => {
+    const host = createMetaBranchHost({ repoDir, allowWrites: true, person: { name: "Ada", email: "ada@example.invalid" }, machine: name, idPrefix: "B", shares, fetchOnly });
+    cleanups.push(() => host.stop());
+    return host;
+  };
+  const by = { who: "scopesoup", agent: true };
+  const one = { host: "github", kind: "work" as const, id: "1" };
+  let online = true;
+  const here = machine(dir, "laptop-a", () => online);
+  await here.records!.read("now");
+  const other = machine(clone, "laptop-b");
+  await other.records!.read("now");
+  await other.records!.append([{ item: one, kind: "claimed", by, fields: { until: new Date(Date.now() + 3600_000).toISOString() } }]);
+  // The server's line here that is not pushed yet.
+  online = false;
+  await here.records!.append([{ item: one, kind: "session", by, fields: { role: "triage" } }]);
+  const there = git(origin, "rev-parse", "refs/scopesoup/meta");
+  assert.equal((await machine(dir, "laptop-a", undefined, true).records!.read("now")).problem, undefined);
+
+  const fake = fakeIssues("harbour/tides", [1]);
+  const c = cli(dir, { SCOPESOUP_CONFIG: file, SCOPESOUP_GITHUB_REPO: "harbour/tides", SCOPESOUP_WRITE: "1" }, {
+    makeHosts: ({ records }) => [createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "ada", ...(records ? { records } : {}) })],
+  });
+  for (const command of [["list"], ["list", "--mine"], ["show", "1"]]) {
+    assert.equal(await c.run(...command), 0, c.err.join("\n"));
+    assert.equal(git(origin, "rev-parse", "refs/scopesoup/meta"), there, command.join(" "));
+  }
+  assert.match(c.out.join("\n"), /held by scopesoup on laptop-b/);
+  assert.match(git(dir, "show", "refs/scopesoup/meta:records/github/1.jsonl"), /"claimed"[^]*"session"/);
 });
 
 test("hand back refuses a branch that is not on the remote or has no commits beyond main, with the reason; nothing is written", async () => {

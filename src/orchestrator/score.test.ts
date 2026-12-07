@@ -6,8 +6,6 @@ import { work } from "../core/testing.ts";
 import { refKey } from "../model/types.ts";
 import type { WorkItem } from "../model/types.ts";
 import { voteWords } from "../model/vote.ts";
-import { openStore } from "../store/store.ts";
-import { loadVotes, setVote, withVotes } from "../store/votes.ts";
 import type { Jobs, JobStep, StepRun } from "./jobs.ts";
 import { atStep } from "./jobs.ts";
 import { explainOrder, older, ordinal, voteForPlace, voteLimits, WEIGHTS } from "./score.ts";
@@ -198,7 +196,7 @@ test("why: place, reasons and what is ahead, in words and without the vote's num
   assert.equal(voteWords(0), "");
 });
 
-test("vote: kept in the item.md header (meta branch) and in the store (GitHub items)", () => {
+test("vote: kept in the item.md header (meta branch)", () => {
   const text = serializeItem("A-1", canonicalItem({ title: "T", vote: -2.35 }));
   assert.match(text, /\nvote: -2.35\n/);
   const parsed = parseItem(text, "A-1");
@@ -206,13 +204,6 @@ test("vote: kept in the item.md header (meta branch) and in the store (GitHub it
   assert.equal(parsed.fields.vote, -2.35);
   assert.equal(serializeItem("A-1", canonicalItem({ title: "T" })).includes("vote"), false);
   assert.equal(parseItem("---\ntitle: T\nstate: todo\nvote: 2.345\n---\n", "A-1").ok, false);
-  const store = openStore(":memory:");
-  const github = { ...work(7), ref: { host: "github", kind: "work" as const, id: "7" } };
-  setVote(store, github.ref, 12.5, "robin", "2026-03-02T10:00:00.000Z");
-  assert.equal(withVotes([github, work(8)], loadVotes(store))[0]!.vote, 12.5);
-  setVote(store, github.ref, 0, "robin", "2026-03-02T10:01:00.000Z");
-  assert.deepEqual(loadVotes(store), {});
-  assert.equal(store.getValue("scopesoup.votes"), "{}");
 });
 
 test("To do has one order: a held Item votes past ready ones, with no edge between them (#372)", () => {

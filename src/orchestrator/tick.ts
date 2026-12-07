@@ -16,7 +16,6 @@ import type { Change, LinkType, LogRecord, RecordedAnswer, Ref, RepoLabel, Sessi
 import { labelsPromptText } from "../model/labels.ts";
 import { refKey } from "../model/types.ts";
 import { providerFor } from "./providers/index.ts";
-import { loadVotes, withVotes } from "../store/votes.ts";
 import { BACKLOG_REASON, busyElsewhere, busyItems, compareItems, foreignChanges, readyItems, sameFilesWait } from "./candidates.ts";
 import { sameFilesWords, waitsOn } from "../core/sameFiles.ts";
 import { earlierText } from "../core/earlier.ts";
@@ -891,7 +890,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
 
   // The lines this machine owes its Items' logs are written first, so the Items read below have them (#298, #337 step 3).
   await flushOutbox(ctx);
-  const items = withVotes(withOutbox(store.list<WorkItem>("work"), loadOutbox(store), jobs), loadVotes(store));
+  const items = withOutbox(store.list<WorkItem>("work"), loadOutbox(store), jobs);
   const itemByKey = new Map(items.map((item) => [refKey(item.ref), item]));
   // An Item that waited for blockers and now waits for fewer, or none, says so: what an Item waits for changed.
   noteBlockersChanged(ctx, seq0);
@@ -1401,7 +1400,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   const others = foreignChanges(changes);
   // Blockers a triage found in this tick hold their item back at once: Scope Soup's record, or on GitHub the re-read
   // after the dependency was written, so the store's items are read again.
-  const readiness = readyItems(withVotes(withOutbox(store.list<WorkItem>("work"), loadOutbox(store), jobs), loadVotes(store)), others, jobs, at);
+  const readiness = readyItems(withOutbox(store.list<WorkItem>("work"), loadOutbox(store), jobs), others, jobs, at);
   // An item a person handed back that is not taken on yet (its branch is not here, agents are not started) is not started as new.
   const fresh = level === 0 ? [] : readiness.ready.filter((each) => !handbacksWaiting.has(refKey(each.ref))).sort(compare);
   // Agents start only from To do (decision 121): with it empty they are idle, and the status line says so.
