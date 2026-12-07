@@ -1,5 +1,5 @@
 // The warning for a private tracker beside a public code repository (decision 178). Scope Soup's records of the tracker's issues are
-// on the code repository's meta branch (decision 176), and its commits, branch names and pull requests carry text based on the issues:
+// on the code repository's meta branch (decision 176), and its commits and branch names carry text based on the issues:
 // with a public code repository, anyone can read that. Only a warning: nothing is blocked. One pure decision; reading the visibility
 // is `src/hosts/github/visibility.ts`.
 
@@ -44,7 +44,7 @@ export function publicCodeWarning(input: PublicCodeCase): string | undefined {
   if (code === null || codeVisibility !== "public" || trackerVisibility === "public" || sameRepository(tracker, code)) return undefined;
   const lead = `${trackerName(tracker)} ${trackerVisibility === "private" ? "is private" : "is not known to be public"}, but the code repository "${code}" is public.`;
   const reaches = mode === "multiplayer"
-    ? `Scope Soup keeps its records of the issues (the log of what was done with agents' summaries, links, votes and claims) on the meta branch of "${code}", and its commits, branch names and pull requests carry text based on the issues. Anyone can read all of that.`
-    : `The records stay on this machine, but the commits, branch names and pull requests Scope Soup sends to "${code}" carry text based on the issues. Anyone can read that.`;
+    ? `Scope Soup keeps its records of the issues (the log of what was done with agents' summaries, links, votes and claims) on the meta branch of "${code}", and its commits and branch names carry text based on the issues. Anyone can read all of that.`
+    : `The records stay on this machine, but the commits and branch names Scope Soup sends to "${code}" carry text based on the issues. Anyone can read that.`;
   return `${lead} ${reaches}`;
 }

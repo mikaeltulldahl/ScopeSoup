@@ -37,13 +37,13 @@ describe("what the warning says", () => {
   test("multiplayer: the records go to the meta branch of the code repository", () => {
     assert.equal(
       publicCodeWarning(GITHUB),
-      `GitHub Issues of "harbour/issues" is private, but the code repository "harbour/tides" is public. Scope Soup keeps its records of the issues (the log of what was done with agents' summaries, links, votes and claims) on the meta branch of "harbour/tides", and its commits, branch names and pull requests carry text based on the issues. Anyone can read all of that.`,
+      `GitHub Issues of "harbour/issues" is private, but the code repository "harbour/tides" is public. Scope Soup keeps its records of the issues (the log of what was done with agents' summaries, links, votes and claims) on the meta branch of "harbour/tides", and its commits and branch names carry text based on the issues. Anyone can read all of that.`,
     );
   });
   test("singleplayer: the records stay on this machine, what is sent to the code repository does not", () => {
     assert.equal(
       publicCodeWarning({ ...JIRA, mode: "singleplayer" }),
-      `Jira project "TIDE" on "harbour.example" is not known to be public, but the code repository "harbour/tides" is public. The records stay on this machine, but the commits, branch names and pull requests Scope Soup sends to "harbour/tides" carry text based on the issues. Anyone can read that.`,
+      `Jira project "TIDE" on "harbour.example" is not known to be public, but the code repository "harbour/tides" is public. The records stay on this machine, but the commits and branch names Scope Soup sends to "harbour/tides" carry text based on the issues. Anyone can read that.`,
     );
   });
 });
