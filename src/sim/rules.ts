@@ -193,7 +193,9 @@ export const RULES: Rule[] = [
           && (i.item.openQuestions ?? []).some((q) => q.by.agent && !!q.by.machine && q.by.machine !== o.machine);
         // The same after this machine lost its store, until a tick rebuilds the job from the host's open question.
         const askedBeforeLoss = !!rebuild[i.key] && !i.job && i.item.needsDecision === true && lane === stageLane(i.item, undefined);
-        if (i.w.kind === "blocker" && lane !== "blocked" && !behind && !askedElsewhere && !askedBeforeLoss) return `${i.id} waits for ${i.w.on.join(", ")} but is in ${lane}, not Blocked`;
+        // Blocked is for what a person moved to To do, or has begun: an Item in Backlog stays there, blocked or not (decision 121, #390).
+        const heldIn = i.item.backlog && stageLane(i.item, i.job) === "backlog" ? "backlog" : "blocked";
+        if (i.w.kind === "blocker" && lane !== heldIn && !behind && !askedElsewhere && !askedBeforeLoss) return `${i.id} waits for ${i.w.on.join(", ")} but is in ${lane}, not ${heldIn === "backlog" ? "Backlog" : "Blocked"}`;
         if (i.w.kind === "person" && i.w.why !== "holds" && i.w.why !== "merge" && lane !== stageLane(i.item, i.job)) return `${i.id}: W is ${wText(i.w)}, so its lane is ${stageLane(i.item, i.job)} (decision 2), but the card is in ${lane}`;
         if (i.w.kind === "nothing" && i.item.state === "done" && lane !== "done") return `${i.id} is done but in ${lane}`;
         // The words of the cause (decision 3): the two timed waits have their own. Read after a tick: between ticks the card is the

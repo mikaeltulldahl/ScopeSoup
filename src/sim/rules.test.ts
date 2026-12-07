@@ -116,6 +116,18 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("A1", blocked("laptop-a")) ?? "", /not Blocked/, "this machine's own question");
     assert.equal(fires("A1", blocked("laptop-b")), null, "laptop-b's question: a wait for answers comes before a blocker (decision 3)");
   });
+  it("A1", "a blocked Item in Backlog anywhere but in Backlog until its work has begun, then anywhere but in Blocked (decision 121, #390)", () => {
+    const at = (lane: "backlog" | "blocked" | "todo", over: Partial<Job> = {}, backlog = true) =>
+      obs({ items: [item("A-1", { kind: "blocker", on: [key("A-2")] }, { item: workItem("A-1", backlog ? { backlog } : {}), job: job("A-1", over), card: card("A-1", { lane }) })] });
+    // A person's one-off triage there, or a job the next tick drops: the board keeps it in Backlog, blocked or not.
+    assert.equal(fires("A1", at("backlog")), null);
+    assert.match(fires("A1", at("blocked")) ?? "", /in blocked, not Backlog/);
+    assert.match(fires("A1", at("todo")) ?? "", /in todo, not Backlog/);
+    assert.match(fires("A1", at("backlog", {}, false)) ?? "", /in backlog, not Blocked/, "an Item in To do");
+    const begun = { at: atStep("implement"), head: "1".repeat(40) };
+    assert.match(fires("A1", at("backlog", begun)) ?? "", /in backlog, not Blocked/, "a change exists");
+    assert.equal(fires("A1", at("blocked", begun)), null);
+  });
   it("A1", "a timed wait whose card says another cause (decision 3, #230)", () => {
     // Read after a tick (between ticks the card is the last tick's, #238).
     const at = (cause: "text" | "timer", reason: string) => obs({ action: { kind: "tick" }, items: [item("A-1", { kind: "start", role: "implement", cause }, { card: card("A-1", { lane: "todo", reason }) })] });
