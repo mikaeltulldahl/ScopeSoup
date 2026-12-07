@@ -107,6 +107,9 @@ import { mergeQueueOn, mergeQueueStopped, pauseRemembering, roleStopped, startAg
 import { KEYS } from "./store/keys.ts";
 import { recordShare } from "./config/shareState.ts";
 import { createBranchProtection } from "./server/branchProtection.ts";
+import { createPublicCode } from "./server/publicCode.ts";
+import { createVisibilityReader } from "./hosts/github/visibility.ts";
+import { repositoryFromUrl } from "./server/project.ts";
 import { NEWER_STORE, STORE_VERSION } from "./store/schema.ts";
 import { openStore } from "./store/store.ts";
 import type { Store } from "./store/store.ts";
@@ -446,8 +449,40 @@ async function main(): Promise<void> {
     })
     : undefined;
 
+  // The warning for a private tracker beside a public code repository (decision 178): read at start without holding anything up, then
+  // every ten minutes (the reader keeps what it read for an hour, a failed read for ten minutes), and said in the console once per wording.
+  const publicCode = createPublicCode({
+    tracker: () => {
+      const host = config?.load().config?.host;
+      return host?.kind === "github" ? { kind: "github", repo: host.repo } : host?.kind === "jira" ? { kind: "jira", site: host.site, project: host.project } : null;
+    },
+    code: () => {
+      const loaded = config?.load().config;
+      if (!loaded) return null;
+      const found = repositoryFromUrl(loaded.remoteUrl ?? remoteUrlOf(loaded.repoPath, loaded.remote));
+      return found?.github ? found.name : null;
+    },
+    mode: () => (multiplayer() ? "multiplayer" : "singleplayer"),
+    readVisibility: createVisibilityReader({ token: env.SCOPESOUP_GITHUB_TOKEN }),
+    loadPutAway: () => store.getValue(KEYS.publicCodePutAway),
+    savePutAway: (value) => store.setValue(KEYS.publicCodePutAway, value),
+    now: Date.now,
+  });
+  let saidPublicCode = "";
+  const sayPublicCode = (): void => {
+    publicCode.read().then((notice) => {
+      if (notice && notice.text !== saidPublicCode) console.log(`Warning: ${notice.text}`);
+      saidPublicCode = notice?.text ?? "";
+    }, () => undefined);
+  };
+  if (!setup) {
+    sayPublicCode();
+    setInterval(sayPublicCode, 10 * 60_000).unref();
+  }
+
   server = createServer({
     ...(readOnly ? { readOnly } : {}),
+    publicCode,
     // This machine lacks what the project's host needs: the board asks for it ("Set up this machine").
     ...(setup ? { machineSetup: setup } : {}),
     upgrade: upgrader,

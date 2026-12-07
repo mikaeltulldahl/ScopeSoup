@@ -741,3 +741,6 @@ export interface ScopeSoupEvent {
 export type AgentsState = "started" | "paused" | "stopped";
 /** The people's switch over mergeQueue: Resume, Pause (a merge under way finishes), or Stop (it is cut off). */
 export type MergeQueueState = "started" | "paused" | "stopped";
+
+/** Whether anyone may read a repository. "unknown": it could not be read, or the host is not GitHub (decision 178). */
+export type Visibility = "public" | "private" | "unknown";

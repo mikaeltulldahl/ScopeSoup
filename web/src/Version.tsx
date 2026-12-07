@@ -2,8 +2,8 @@
 // "Scope Soup X.Y.Z is available". The Settings page has the panel: the check, the release's notes, Upgrade and Go back.
 
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { BranchProtectionWarning, UpgradeView } from "./api.ts";
-import { dismissBranchProtection, fetchBranchProtection, fetchUpgrade, postUpgrade } from "./api.ts";
+import type { BranchProtectionWarning, PublicCodeNotice, UpgradeView } from "./api.ts";
+import { dismissBranchProtection, dismissPublicCode, fetchBranchProtection, fetchPublicCode, fetchUpgrade, postUpgrade } from "./api.ts";
 import { Markdown } from "./Markdown.tsx";
 
 const INSTALLING = "https://github.com/mikaeltulldahl/scopesoup/blob/main/docs/RUNNING.md#installing-and-upgrading";
@@ -84,6 +84,33 @@ export function BranchProtectionNote() {
     <p class="notice notice-paused" role="status" id="branch-protection-note">
       {warning.text}{" "}
       <button type="button" onClick={dismiss}>Dismiss</button>
+    </p>
+  );
+}
+
+/** Until put away for this tracker and code repository: the tracker is not public and the code repository is. Nothing when that is not known. */
+export function PublicCodeNote() {
+  const [notice, setNotice] = useState<PublicCodeNotice | null>(null);
+  useEffect(() => {
+    let gone = false;
+    // The server keeps what it read for an hour (ten minutes when it could not read), so asking often costs no request to GitHub.
+    const read = () => fetchPublicCode().then((next) => !gone && setNotice(next), () => undefined);
+    read();
+    const timer = setInterval(read, 5 * 60_000);
+    return () => {
+      gone = true;
+      clearInterval(timer);
+    };
+  }, []);
+  if (!notice) return null;
+  const putAway = () => {
+    setNotice(null);
+    dismissPublicCode().catch(() => undefined);
+  };
+  return (
+    <p class="notice notice-paused" role="status" id="public-code-note">
+      {notice.text}{" "}
+      <button type="button" onClick={putAway}>Put away</button>
     </p>
   );
 }

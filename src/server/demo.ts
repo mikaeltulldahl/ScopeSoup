@@ -56,6 +56,7 @@ import { versionOf } from "../upgrade/version.ts";
 import { KEYS } from "./snapshot.ts";
 import { demoMedia } from "./demoMedia.ts";
 import { demoCommit, demoHistory, demoSettingsLog, demoSha, seedDemoActivity } from "./demoHistory.ts";
+import { createPublicCode } from "./publicCode.ts";
 import { memoryRequests } from "../hosts/metaBranch/requests.ts";
 
 const SUITE = "full suite";
@@ -1099,6 +1100,16 @@ async function main(): Promise<void> {
     history: async (limit) => demoHistory(store, new Date(), limit),
     commit: async (sha) => demoCommit(sha, new Date()),
     upgrade: demoUpgrader(),
+    // With DEMO_HOST=github or jira the tracker is not public and the code repository (synthetic, no GitHub is asked) is: the board's warning.
+    publicCode: createPublicCode({
+      tracker: () => (process.env.DEMO_HOST === "github" ? { kind: "github", repo: DEMO_REPO } : process.env.DEMO_HOST === "jira" ? { kind: "jira", site: DEMO_JIRA_HOST.site, project: DEMO_JIRA_HOST.project } : null),
+      code: () => "tidepool/tidepool",
+      mode: () => "multiplayer",
+      readVisibility: async (repo) => (repo === DEMO_REPO ? "private" : "public"),
+      loadPutAway: () => store.getValue(KEYS.publicCodePutAway),
+      savePutAway: (value) => store.setValue(KEYS.publicCodePutAway, value),
+      now: Date.now,
+    }),
     // Item 66's images: synthetic pictures drawn in code, kept in memory.
     media: demoMedia(store),
   });
