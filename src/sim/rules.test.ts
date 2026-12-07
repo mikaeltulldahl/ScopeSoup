@@ -17,6 +17,7 @@ import { RULE_IDS, RULES } from "./rules.ts";
 import type { W } from "./waits.ts";
 import { wText } from "./waits.ts";
 import type { Action, Ledger } from "./world.ts";
+import { metaHost } from "./metaHost.ts";
 import { SimWorld } from "./world.ts";
 import { atStep, saveJobs } from "../orchestrator/jobs.ts";
 import { TOO_LARGE } from "../orchestrator/cycle.ts";
@@ -936,13 +937,14 @@ describe("the checker reads what holds a first implement step back as the produc
     await setUp(world);
     return world;
   }
-  /** Plays a tick, and returns W of A-1 after it and what A1, A6 and H5 say is wrong. */
-  async function ticked(world: SimWorld): Promise<{ w: string; wrong: string[]; started: boolean }> {
+  /** Plays a tick, and returns W of A-1 after it and what A1, A6 and H5 say is wrong; `was` is W before it. */
+  async function ticked(world: SimWorld): Promise<{ was: string; w: string; wrong: string[]; started: boolean }> {
     const before = await observe(world, 1, { kind: "sync" }, undefined, 0);
     await world.apply({ kind: "tick" });
     const after = await observe(world, 1, { kind: "tick" }, before, 0);
     const wrong = ["A1", "A6", "H5"].flatMap((id) => fires(id, before, after) ?? []);
-    return { w: wText(after.items.find((each) => each.id === "A-1")!.w), wrong, started: world.runner.requests.some((each) => each.subject.id === "A-1") };
+    const wOf = (o: Observation): string => wText(o.items.find((each) => each.id === "A-1")!.w);
+    return { was: wOf(before), w: wOf(after), wrong, started: world.runner.requests.some((each) => each.subject.id === "A-1") };
   }
 
   test("an Item another machine holds is busy with a person's paths before any triage (decision 170; seed 16, wide 297, long 48)", async () => {
@@ -951,7 +953,26 @@ describe("the checker reads what holds a first implement step back as the produc
       await w.apply({ kind: "foreign-claim", item: "A-2" });
       await w.apply({ kind: "sync" });
     });
-    assert.deepEqual(await ticked(world), { w: "start(implement, same-files)", wrong: [], started: false });
+    assert.deepEqual(await ticked(world), { was: "start(implement, same-files)", w: "start(implement, same-files)", wrong: [], started: false });
+  });
+
+  test("a blocked Item a machine's Scope Soup holds and has not begun is not busy; one an agent claimed itself is", async () => {
+    const heldBy = (who: string, by: "blocker" | "child" | "nothing") => waiting(async (w) => {
+      const a2 = { host: "metaBranch", kind: "work", id: "A-2" } as const;
+      const a3 = { host: "metaBranch", kind: "work", id: "A-3" } as const;
+      const other = metaHost({ remote: w.remote, machine: "laptop-b", idPrefix: "B", now: () => w.now() });
+      if (by === "blocker") await w.host.write!.editWork!(a2, { blockedBy: [a3] });
+      if (by === "child") await w.host.write!.editWork!(a3, { parent: a2 });
+      await other.write!.appendLog!(a2, { kind: "session", by: { who: "scopesoup", agent: true }, fields: { role: "triage", ready: true, outcome: "succeeded", paths: ["src/a.ts"] } });
+      await other.write!.appendLog!(a2, { kind: "claimed", by: { who, agent: true }, fields: { until: new Date(w.ms + 3600_000).toISOString() } });
+      await w.apply({ kind: "sync" });
+    });
+    const starts = { was: "start(implement, slot)", w: "session(implement)", wrong: [], started: true };
+    const waits = { was: "start(implement, same-files)", w: "start(implement, same-files)", wrong: [], started: false };
+    assert.deepEqual(await ticked(await heldBy("scopesoup", "nothing")), waits);
+    assert.deepEqual(await ticked(await heldBy("scopesoup", "blocker")), starts);
+    assert.deepEqual(await ticked(await heldBy("scopesoup", "child")), starts);
+    assert.deepEqual(await ticked(await heldBy("helper", "blocker")), waits);
   });
 
   test("a parent waits on an open child only the host's count tells of (decision 175; wide seed 219)", async () => {

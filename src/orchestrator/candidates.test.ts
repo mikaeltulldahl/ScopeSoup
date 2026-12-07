@@ -41,8 +41,10 @@ test("busyElsewhere leaves out an Item that waits on an open blocker or child un
     item("A-3", { blockedBy: [open.ref], log: [triage, begun] }), // its change exists: busy until that is on main
     item("A-4"),
     item("B-3", { ...free, parent: { host: "metaBranch", kind: "work", id: "A-4" } }),
+    // An agent that claimed it itself, not a machine's Scope Soup: no blocker holds it, and it may be working.
+    item("A-5", { blockedBy: [open.ref], holder: { actor: { id: "helper[bot]", name: "helper[bot]", bot: true } } }),
   ];
-  assert.deepEqual(busyElsewhere(items, {}, NOW, "scopesoup@laptop-a").map((each) => each.item.id), ["A-2", "A-3"]);
+  assert.deepEqual(busyElsewhere(items, {}, NOW, "scopesoup@laptop-a").map((each) => each.item.id), ["A-2", "A-3", "A-5"]);
 });
 
 test("busyElsewhere reads Scope Soup's log on an issue host, where the Item has no meta branch log (#369)", () => {
