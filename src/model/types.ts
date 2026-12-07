@@ -462,6 +462,11 @@ export interface Session {
   streamPath?: string;
   /** The folder the agent ran in (the worktree, or the project's repository in a clone of the pool). A chat turn resumes there: the agent CLI keeps a session per folder. */
   cwd?: string;
+  /**
+   * The commit the remote's main was at in that folder once its branch was ready, read before the agent started: what the session's
+   * work is measured against. Read later, main may already hold what the session pushed.
+   */
+  mainAtStart?: string;
   /** A turn of a person's chat with an earlier session of the item (`agentSessionId`); never a step of the cycle. */
   chat?: true;
   /** The project's setup failed in the folder, so no agent ran: the setup's failure, not the agent's. */
