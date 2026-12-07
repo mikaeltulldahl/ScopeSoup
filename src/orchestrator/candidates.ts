@@ -134,7 +134,7 @@ export function busyElsewhere(items: readonly WorkItem[], jobs: Jobs, now: strin
   return items.flatMap((item) => {
     const holder = item.holder;
     if (item.state === "done" || item.state === "abandoned" || jobs[refKey(item.ref)] || !holder?.actor.bot || holder.actor.id === self || !holdStands(holder, at)) return [];
-    // The meta branch's log, or Scope Soup's log on an issue (GitHub, Jira).
+    // The meta branch's log, or the record of a GitHub or Jira issue.
     const named = namedInLog(item.ref, logOf(item));
     return named ? [named] : [];
   });

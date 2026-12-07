@@ -1,5 +1,5 @@
 // An Item's size and paths (#369): triage's verdict, which a person may change at any time. Triage proposes; its size and paths count
-// at once and never make the Item wait. A person's are a `scope` line in the Item's log (on the meta branch, or in Scope Soup's log on a
+// at once and never make the Item wait. A person's are a `scope` line in the Item's log (on the meta branch, or in Scope Soup's records of a
 // GitHub or Jira issue), so every machine reads them; the newest such line is what counts from then on. A triage after it whose size or
 // paths differ shows them as a proposal beside the person's, which holds nothing: Accept writes them as a person's line. Pure.
 
@@ -23,13 +23,10 @@ export interface Scope {
 /** The `scope` line's kind: a person's size and paths for the Item. */
 export const SCOPE_KIND = "scope";
 
-/** The zero-width space a host's inert text puts in a word (`res​olve`, `@​acme`); never part of a path. */
-const ZERO_WIDTH = /​/g;
-
-/** The paths of a log line's field: strings that are not blank, trimmed, without a host's zero-width spaces, each once. */
+/** The paths of a log line's field: strings that are not blank, trimmed, each once. */
 export function pathsOf(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
-  return [...new Set(value.filter((path): path is string => typeof path === "string").map((path) => path.replace(ZERO_WIDTH, "").trim()).filter((path) => path !== ""))];
+  return [...new Set(value.filter((path): path is string => typeof path === "string").map((path) => path.trim()).filter((path) => path !== ""))];
 }
 
 /** A person's size and paths as the newest `scope` line has them, with who wrote it and when; undefined without one. */
@@ -37,7 +34,7 @@ export function personScope(log: readonly LogRecord[]): (Scope & { size: Size; a
   for (let at = log.length - 1; at >= 0; at--) {
     const line = log[at]!;
     if (line.kind !== SCOPE_KIND || !isSize(line.fields.size)) continue;
-    // On GitHub and Jira Scope Soup's log writes every line as its own: the person is a field.
+    // In the records of GitHub and Jira issues the line is Scope Soup's own: the person is a field.
     const who = typeof line.fields.person === "string" && line.fields.person.trim() ? line.fields.person.trim() : line.by.who;
     return { size: line.fields.size, paths: pathsOf(line.fields.paths), at: line.at, who };
   }
@@ -80,7 +77,7 @@ const samePaths = (a: readonly string[], b: readonly string[]): boolean => {
 export function scopeProposal(log: readonly LogRecord[]): (Scope & { size: Size; at: string }) | undefined {
   const person = personScope(log);
   const triage = triageScope(log);
-  // After it in the log, which is in fold order (meta branch) or as written (Scope Soup's log on an issue).
+  // After it in the log, which is in fold order (meta branch) or as written (the records of GitHub and Jira issues).
   const place = (at: string, kind: (line: LogRecord) => boolean): number => {
     for (let index = log.length - 1; index >= 0; index--) if (log[index]!.at === at && kind(log[index]!)) return index;
     return -1;

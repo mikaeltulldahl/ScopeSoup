@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createGitHubHost } from "./adapter.ts";
-import { answerBody, answersBody, applyThread, dropOldest, logBody, claimBody, hostRecordOf, liveClaims, readMarker, readReplies, readReply, readThread, rewriteBody, withMarker, writeMarker } from "./conventions.ts";
+import { answerBody, answersBody, applyThread, hostRecordOf, readMarker, readReplies, readReply, readThread, rewriteBody, withMarker, writeMarker } from "./conventions.ts";
 import { FAKE_API, fakeGitHub } from "./fakeFetch.ts";
 import { R, REPO, issue } from "./fixtures.ts";
 import type { RestComment } from "./rest.ts";
+import { foldRecord } from "../records.ts";
 
 const SUBJECT = { host: "github", kind: "work" as const, id: "11" };
 const SELF = "scopesoup-bot";
@@ -66,26 +67,6 @@ test("questions and answers from trusted authors; a marker from an untrusted aut
   assert.deepEqual(thread.openQuestions[0]?.by, { who: "scopesoup", agent: true });
   assert.equal(thread.openQuestions[0]?.recommendation, "SQLite");
   assert.deepEqual(thread.answers, []);
-});
-
-test("claims: only the token's own claim markers count; the lowest live one wins, released and expired ones do not", () => {
-  const thread = readThread(SUBJECT, [
-    comment(claimBody("laptop-a", "laptop-a", "2026-11-10T09:00:00Z", false), { id: 1 }),
-    comment(claimBody("laptop-b", "laptop-b", "2026-11-10T11:00:00Z", true), { id: 2 }),
-    comment(claimBody("laptop-z", "laptop-z", "2026-11-10T11:00:00Z", false), { id: 3, user: { login: "stranger" }, author_association: "NONE" }),
-    comment(claimBody("laptop-c", "laptop-c", "2026-11-10T11:00:00Z", false), { id: 4 }),
-  ], SELF);
-  assert.deepEqual(thread.claims.map((each) => [each.id, each.machine, each.released]), [[1, "laptop-a", false], [2, "laptop-b", true], [4, "laptop-c", false]]);
-  assert.deepEqual(liveClaims(thread.claims, Date.parse("2026-11-10T08:30:00Z")).map((each) => each.id), [1, 4]);
-  // laptop-a's claim ran out at 09:00: laptop-c's is the live one.
-  assert.deepEqual(liveClaims(thread.claims, Date.parse("2026-11-10T09:30:00Z")).map((each) => each.id), [4]);
-});
-
-test("an agent's live claim makes a Backlog Item doing, and it is no longer in Backlog (decision 121: Backlog is only state todo)", () => {
-  const item = { ref: { host: "github", kind: "work" as const, id: "7" }, title: "Tide graph", state: "todo" as const, hostState: "open", labels: [], blockedBy: [], openChildren: 0, updatedAt: "2026-11-27T10:00:00Z", backlog: true as const };
-  const thread = { openQuestions: [], answers: [], rewrites: [], log: null, waiting: null, merged: null, claims: [{ id: 1, machine: "laptop-a", until: "2099-01-01T00:00:00Z", released: false }], assumptions: [] };
-  const after = applyThread({ ...item }, thread, () => false, Date.parse("2026-11-27T10:00:00Z"));
-  assert.deepEqual([after.state, after.backlog], ["doing", undefined]);
 });
 
 test("an answer comment marked migrated still counts as given at its own at; nothing writes the mark any more", () => {
@@ -224,19 +205,20 @@ test("a question marked multi-select says so and reads back so", () => {
 test("the question whether to delete a closed Item's branch asks nothing once the issue is open again, nor after a later close (#342)", () => {
   const branch = { id: "5", at: "2026-11-27T09:00:00Z", by: { who: "scopesoup", agent: true }, question: "Delete the work on scopesoup/7 (2 commits not on main), or keep it?", options: [] };
   const other = { ...branch, id: "6", question: "Which unit?" };
-  const thread = { openQuestions: [branch, other], answers: [], rewrites: [], log: null, waiting: null, merged: null, claims: [], assumptions: [] };
+  const thread = { openQuestions: [branch, other], answers: [], rewrites: [], waiting: null, merged: null, assumptions: [] };
+  const none = foldRecord(SUBJECT, []);
   const item = { ref: { host: "github", kind: "work" as const, id: "7" }, title: "Tide graph", labels: [], blockedBy: [], openChildren: 0, updatedAt: "2026-11-27T10:00:00Z" };
   const at = Date.parse("2026-11-27T10:00:00Z");
   // Open again: only the other question is open, and that one alone needs a decision.
-  const open = applyThread({ ...item, state: "todo" as const, hostState: "open" }, { ...thread }, () => false, at);
+  const open = applyThread({ ...item, state: "todo" as const, hostState: "open" }, { ...thread }, none, true, at);
   assert.deepEqual(open.openQuestions?.map((each) => each.id), ["6"]);
-  const reopened = applyThread({ ...item, state: "todo" as const, hostState: "open" }, { ...thread, openQuestions: [branch] }, () => false, at);
+  const reopened = applyThread({ ...item, state: "todo" as const, hostState: "open" }, { ...thread, openQuestions: [branch] }, none, true, at);
   assert.equal(reopened.openQuestions, undefined);
   assert.equal(reopened.needsDecision, undefined);
   // Closed after it was asked: open. Closed again later: it was about the earlier close.
-  const asked = applyThread({ ...item, state: "abandoned" as const, hostState: "closed:not_planned", closedAt: "2026-11-27T08:00:00Z" }, { ...thread, openQuestions: [branch] }, () => false, at);
+  const asked = applyThread({ ...item, state: "abandoned" as const, hostState: "closed:not_planned", closedAt: "2026-11-27T08:00:00Z" }, { ...thread, openQuestions: [branch] }, none, false, at);
   assert.deepEqual(asked.openQuestions?.map((each) => each.id), ["5"]);
-  const later = applyThread({ ...item, state: "abandoned" as const, hostState: "closed:not_planned", closedAt: "2026-11-27T09:30:00Z" }, { ...thread, openQuestions: [branch] }, () => false, at);
+  const later = applyThread({ ...item, state: "abandoned" as const, hostState: "closed:not_planned", closedAt: "2026-11-27T09:30:00Z" }, { ...thread, openQuestions: [branch] }, none, false, at);
   assert.equal(later.openQuestions, undefined);
 });
 
@@ -244,23 +226,5 @@ test("the rounds so far are the highest rewrite round, so a deleted earlier rewr
   // Rounds 1 and 2 were posted; a person deleted round 1's comment.
   const thread = readThread(SUBJECT, [comment(rewriteBody(2, "Show the tides in metres.", "a".repeat(64)), { id: 802 })], SELF);
   assert.equal(thread.rewrites.length, 1);
-  assert.equal(hostRecordOf(thread, () => true).rewriteRounds, 2);
-});
-
-test("the log comment over the limit drops its oldest lines, never the newest links line (#368)", () => {
-  const line = (n: number, kind = "session") => ({ at: `2026-11-22T09:${String(n % 60).padStart(2, "0")}:00Z`, kind, fields: kind === "links" ? { related: [String(n)] } : { summary: "x".repeat(4000) } });
-  assert.deepEqual(dropOldest([line(1), line(2, "links"), line(3), line(4, "links"), line(5)], 3).map((each) => `${each.kind} ${each.at.slice(14, 16)}`), ["links 04", "session 05"]);
-  const lines = [line(0, "links"), line(1, "links"), ...Array.from({ length: 40 }, (_, n) => line(n + 2))];
-  const body = logBody(lines, 0);
-  const kept = readMarker(body)?.data as unknown as { lines: { kind: string; fields: Record<string, unknown> }[]; dropped: number };
-  assert.ok(kept.dropped > 0);
-  assert.deepEqual(kept.lines.filter((each) => each.kind === "links").map((each) => each.fields.related), [["1"]]);
-});
-
-test("the log comment stops dropping when only its pinned links and scope lines are left, and counts only what it dropped (#369)", () => {
-  const big = "x".repeat(40_000);
-  const lines = [{ at: "2026-11-22T09:00:00Z", kind: "session", fields: { summary: "old" } }, { at: "2026-11-22T09:01:00Z", kind: "links", fields: { related: [big] } }, { at: "2026-11-22T09:02:00Z", kind: "scope", fields: { size: "small", paths: [big] } }];
-  const kept = readMarker(logBody(lines, 0))?.data as unknown as { lines: { kind: string }[]; dropped: number };
-  assert.deepEqual(kept.lines.map((each) => each.kind), ["links", "scope"]);
-  assert.equal(kept.dropped, 1);
+  assert.equal(hostRecordOf(thread, foldRecord(SUBJECT, []), () => true).rewriteRounds, 2);
 });

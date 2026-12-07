@@ -355,7 +355,7 @@ export interface ProjectConfig {
    */
   multiplayer: boolean;
   /**
-   * This machine's name where hosts show it: claim comments, log lines, the merge queue lease, session commits. Required, and
+   * This machine's name where hosts show it: claims, log lines, the merge queue lease, session commits. Required, and
    * the only way to name the machine. Never the computer's host name, which a public repository would show to everyone.
    */
   machineName: string;

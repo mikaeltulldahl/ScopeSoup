@@ -12,13 +12,13 @@ import { ORIGINAL_FATES, restructuringWords } from "../model/types.ts";
 import type { RoundFinding, RoundRow } from "./views.ts";
 
 export interface RoundsInput {
-  /** The item's log, oldest first: meta branch's `log`, or GitHub's log comment (`hostRecord.log`). */
+  /** The item's log, oldest first: meta branch's `log`, or a GitHub or Jira issue's record (`hostRecord.log`). */
   log: readonly LogRecord[];
   /** The item's sessions in the store (chat turns are left out here). */
   sessions?: readonly Session[];
   /** Where the orchestrator put the item down, when it did. */
   parked?: Pick<Parked, "as" | "reason" | "at">;
-  /** GitHub's `merged` marker, when the log comment has no `merged` line. */
+  /** A GitHub or Jira issue's `merged` comment: its log has no `merged` line. */
   merged?: { sha: string; target: string; batch?: number; at: string };
 }
 

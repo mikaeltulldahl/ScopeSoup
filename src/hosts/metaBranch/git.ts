@@ -376,10 +376,10 @@ export interface TreeEntry {
   path: string;
 }
 
-/** Every entry under `items/` in the commit's tree, recursively, and the format entry when there is one. */
-export async function listItemsTree(git: RunGit, commit: string): Promise<TreeEntry[]> {
+/** Every entry under these paths in the commit's tree, recursively. */
+export async function listTree(git: RunGit, commit: string, paths: readonly string[]): Promise<TreeEntry[]> {
   if (!isSha(commit)) throw new Error(`"${commit}" is not a commit id`);
-  const result = await git(["ls-tree", "-r", "-z", "-l", "--full-tree", commit, "--", "items", FORMAT_FILE]);
+  const result = await git(["ls-tree", "-r", "-z", "-l", "--full-tree", commit, "--", ...paths]);
   if (result.code !== 0) throw failed("ls-tree", result);
   const entries: TreeEntry[] = [];
   for (const record of result.stdout.toString("utf8").split("\0")) {
@@ -467,7 +467,7 @@ interface Found {
 export async function readMetaTree(git: RunGit, commit: string | null, now: () => string, options: ReadOptions = {}): Promise<MetaTree> {
   if (!commit) return { commit: null, time: now(), files: [], skipped: [], format: { ok: true, format: 0 } };
   const cap = options.maxFileBytes ?? MAX_FILE_BYTES;
-  const entries = await listItemsTree(git, commit);
+  const entries = await listTree(git, commit, ["items", FORMAT_FILE]);
   const byId = new Map<string, Found>();
   const skipped: string[] = [];
   // The format entry; with `-r`, a directory of that name shows as the files in it, which is no format entry either.

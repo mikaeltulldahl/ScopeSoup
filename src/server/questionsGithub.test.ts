@@ -22,7 +22,7 @@ const at = "2026-11-22T09:00:00Z";
 const R = "/repos/harbour/tides/issues";
 const LABEL = "scopesoup:needs-decision";
 const fake = fakeIssues("harbour/tides", [1, 2, 3]);
-const hostOf = () => createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot" });
+const hostOf = () => createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
 const ref = (id: string): Ref => ({ host: "github", kind: "work", id });
 const key = (id: string): string => `github:work:${id}`;
 const DECISIONS: Decision[] = [

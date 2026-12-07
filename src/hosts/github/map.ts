@@ -42,8 +42,6 @@ export function changeRef(scope: Scope, number: number, url?: string): Ref {
 
 /** "A person must act": an open question, or a hold for a person (docs/github-mapping.md). */
 export const NEEDS_DECISION_LABEL = "scopesoup:needs-decision";
-/** Held by a Scope Soup agent, with a claim comment. Never an assignee: an assignee always means a person. */
-export const CLAIMED_LABEL = "scopesoup:claimed";
 /** An implementor decided something itself that a person may accept or overturn. Does not block, and is not needs-decision. */
 export const ASSUMPTION_LABEL = "scopesoup:assumption";
 /** In To do (decision 121): the board sets and removes it. An open issue without it is in Backlog, where no agent starts it. */

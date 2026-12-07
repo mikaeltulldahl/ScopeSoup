@@ -1,5 +1,5 @@
 // A Jira Item's links on its page (#368): Related and Duplicate of are issue links on Jira ("Relates", "Duplicate"), added, removed and
-// read back through `POST /api/item/link`; Conflicts with, which Jira has no link for, goes in Scope Soup's log on the issue, where every
+// read back through `POST /api/item/link`; Conflicts with, which Jira has no link for, goes in Scope Soup's records, where every
 // machine reads it. The real adapter on the fake Jira; synthetic data.
 
 import assert from "node:assert/strict";
@@ -72,7 +72,7 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       }
     });
 
-    test("Duplicate of is a Duplicate link on an open issue, added and removed; Conflicts with is in Scope Soup's log, read on another machine too", async () => {
+    test("Duplicate of is a Duplicate link on an open issue, added and removed; Conflicts with is in the records, with no comment, read on another machine too", async () => {
       const b = await board(deployment);
       try {
         const added = await post(b, { ref: "jira:work:DEMO-5", add: { type: "duplicateOf", item: "DEMO-3" } });
@@ -90,24 +90,14 @@ for (const deployment of ["cloud", "datacenter"] as const) {
         assert.deepEqual(await links(b, "DEMO-5"), ["conflictsWith DEMO-3 log"]);
         assert.deepEqual(await links(b, "DEMO-3"), ["conflictsWith DEMO-5 log"]);
         assert.equal((b.w.fake.issues.get("DEMO-5")?.fields.issuelinks ?? []).length, 0);
-        // Writing the property may not change the issue's `updated`, which another machine's listing goes by: a comment does (#377).
-        assert.match(JSON.stringify(b.w.fake.comments["DEMO-5"] ?? []), /links of this issue that Jira has no link for: conflicts with DEMO-3/);
-        // A request that changes nothing in the line writes no line and no comment; a comment that fails leaves the link written, with
-        // an event that says so (#377).
-        const comments = (): number => (b.w.fake.comments["DEMO-5"] ?? []).length;
-        const had = comments();
+        // A request that changes nothing in the line writes none (#377).
         assert.equal((await post(b, { ref: "jira:work:DEMO-5", add: { type: "conflictsWith", item: "DEMO-3" } })).status, 200);
-        assert.equal(comments(), had);
-        b.w.fake.fail(/\/issue\/DEMO-5\/comment$/, 500, 1, "POST");
-        assert.equal((await post(b, { ref: "jira:work:DEMO-5", add: { type: "conflictsWith", item: "DEMO-2" } })).status, 200);
-        assert.deepEqual(await links(b, "DEMO-5"), ["conflictsWith DEMO-2 log", "conflictsWith DEMO-3 log"]);
-        assert.equal(comments(), had);
-        assert.match(b.store.eventsOfKinds(["orchestrator.host_write_failed"], 10).map((event) => String((event.data as { reason?: string }).reason)).join(" | "), /The links of DEMO-5 are in its log, but the comment .* could not be posted/);
-        assert.equal((await post(b, { ref: "jira:work:DEMO-5", remove: { type: "conflictsWith", item: "DEMO-2" } })).status, 200);
-        // Another machine, with a store of its own, reads it from the issue: its first implement step waits the same (decision 115).
+        assert.equal(b.w.records.of(b.w.ref("DEMO-5")).filter((line) => line.kind === "links").length, 1);
+        assert.equal(b.w.fake.comments["DEMO-5"], undefined);
+        // Another machine, with a store of its own, reads it: its first implement step waits the same (decision 115).
         const other = openStore(":memory:");
         try {
-          await createSync({ store: other, hosts: [b.w.host], intervalMs: 60_000, now: () => new Date(b.w.clock.ms), setTimer: () => () => {} }).refreshNow();
+          await createSync({ store: other, hosts: [b.w.another("laptop-b")], intervalMs: 60_000, now: () => new Date(b.w.clock.ms), setTimer: () => () => {} }).refreshNow();
           const works = other.list<WorkItem>("work");
           const of = (id: string): string[] => conflictsOf(works.find((work) => work.ref.id === id)!, works, []).map((ref) => ref.id);
           assert.deepEqual([of("DEMO-5"), of("DEMO-3")], [["DEMO-3"], ["DEMO-5"]]);
@@ -122,7 +112,7 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       }
     });
 
-    test("a parent Jira cannot keep is in Scope Soup's log (decision 175): set, changed, removed; the parent waits on it, and an Item never has two", async () => {
+    test("a parent Jira cannot keep is in the records (decision 175): set, changed, removed; the parent waits on it, and an Item never has two", async () => {
       const b = await board(deployment);
       const { fake } = b.w;
       const parent = async (id: string): Promise<string[]> => (await page(b, id)).links.filter((link) => link.side === "parent").map((link) => `${link.item.ref.id} ${link.kept}`);
@@ -145,7 +135,7 @@ for (const deployment of ["cloud", "datacenter"] as const) {
         assert.equal(onHost(task), undefined);
         assert.deepEqual(await parent(task), [`${other} log`]);
         assert.deepEqual((await page(b, other)).links.map((link) => `${link.side} ${link.item.ref.id} ${link.kept}`), [`child ${task} log`]);
-        assert.match(JSON.stringify(fake.comments[task] ?? []), new RegExp(`child of ${other}`));
+        assert.equal(fake.comments[task], undefined);
         assert.equal(waits(other), 1);
         assert.equal((await post(b, { ref, add: { type: "conflictsWith", item: "DEMO-2" } })).status, 200);
         assert.deepEqual(await parent(task), [`${other} log`]);
@@ -160,7 +150,7 @@ for (const deployment of ["cloud", "datacenter"] as const) {
         assert.equal((await post(b, { ref, remove: { type: "parent", item: "DEMO-3" }, add: { type: "parent", item: other } })).status, 400);
         assert.deepEqual(await parent(task), ["DEMO-3 log"]);
         if (deployment === "cloud") {
-          // To one Jira keeps (a Task under an Epic): the log's is cleared. Back: Jira's is.
+          // To one Jira keeps (a Task under an Epic): the record's is cleared. Back: Jira's is.
           const kept = await post(b, { ref, remove: { type: "parent", item: "DEMO-3" }, add: { type: "parent", item: epic } });
           assert.equal(kept.status, 200, kept.message);
           assert.deepEqual([onHost(task), await parent(task)], [epic, [`${epic} host`]]);
@@ -170,7 +160,7 @@ for (const deployment of ["cloud", "datacenter"] as const) {
           await b.w.write.editWork!(b.w.ref(task), { parent: b.w.ref(other) });
           assert.equal(onHost(task), undefined);
           assert.equal((await b.w.host.work.getWork(b.w.ref(task)))?.parent?.id, other);
-          // A parent set on Jira itself wins over the log's, and removing it clears both.
+          // A parent set on Jira itself wins over the record's, and removing it clears both.
           fake.issues.get(task)!.fields.parent = { id: "1", key: epic, fields: {} } as never;
           const read = (await b.w.host.work.getWork(b.w.ref(task)))!;
           assert.deepEqual([read.parent?.id, read.parentInLog], [epic, undefined]);
@@ -178,7 +168,7 @@ for (const deployment of ["cloud", "datacenter"] as const) {
         await b.w.write.editWork!(b.w.ref(task), { parent: null });
         assert.equal((await b.w.host.work.getWork(b.w.ref(task)))?.parent, undefined);
         assert.equal(onHost(task), undefined);
-        // A parent that is not there is refused, not kept in the log.
+        // A parent that is not there is refused, not kept in the records.
         await assert.rejects(b.w.write.editWork!(b.w.ref(task), { parent: b.w.ref("DEMO-999") }), /Could not find issue/);
         assert.equal((await b.w.host.work.getWork(b.w.ref(task)))?.parent, undefined);
       } finally {

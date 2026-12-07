@@ -7,6 +7,7 @@
 import { createClient, type FetchLike } from "../hosts/github/client.ts";
 import { createJiraClient } from "../hosts/jira/client.ts";
 import { itemsJql } from "../hosts/jira/map.ts";
+import type { Records } from "../hosts/records.ts";
 import type { HostConnection, MetaPart } from "../config/edit.ts";
 import { isIdPrefix } from "../hosts/metaBranch/ids.ts";
 import type { HostConfig } from "../config/types.ts";
@@ -31,14 +32,14 @@ export interface ConnectDeps {
   githubApi?: string;
 }
 
-/** The new host with writes on, for moving Items: made with the token from the environment and the deps' `fetch`. */
-export function hostFor(kind: ConnectKind, connection: HostConnection, token: string, deps: ConnectDeps, machine: string | undefined, options: { onOutside?: (key: string, reason: string) => void; unfiltered?: boolean } = {}): Host {
+/** The new host with writes on, for moving Items: made with the token from the environment and the deps' `fetch`, and the records on the project's meta branch. */
+export function hostFor(kind: ConnectKind, connection: HostConnection, token: string, deps: ConnectDeps, records: Records | undefined, options: { onOutside?: (key: string, reason: string) => void; unfiltered?: boolean } = {}): Host {
   const host = options.unfiltered ? Object.fromEntries(Object.entries(connection.host).filter(([key]) => key !== "filter")) : connection.host;
   const fetchImpl = deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {};
-  if (kind === "github") return createGitHubHost({ token, repo: String(host.repo), allowWrites: true, conventions: true, ...(machine ? { machine } : {}), ...fetchImpl, ...(deps.githubApi ? { apiUrl: deps.githubApi } : {}) });
+  if (kind === "github") return createGitHubHost({ token, repo: String(host.repo), allowWrites: true, conventions: true, ...(records ? { records } : {}), ...fetchImpl, ...(deps.githubApi ? { apiUrl: deps.githubApi } : {}) });
   return createJiraHost({
     site: String(host.site), project: String(host.project), deployment: host.deployment === "datacenter" ? "datacenter" : "cloud", token, allowWrites: true, conventions: true,
-    ...(connection.email ? { email: connection.email } : {}), ...(machine ? { machine } : {}), ...fetchImpl,
+    ...(connection.email ? { email: connection.email } : {}), ...(records ? { records } : {}), ...fetchImpl,
     ...(typeof host.filter === "string" ? { filter: host.filter } : {}), ...(Array.isArray(host.components) ? { components: host.components as string[] } : {}),
     log: () => undefined,
     ...(options.onOutside ? { onOutsideFilter: options.onOutside } : {}),
@@ -224,7 +225,7 @@ export interface MoveSource {
  * GitHub through the import's reader (`readIssues`) and its step on GitHub (`moveIssues`); Jira through its host, with writes as
  * the project's host has them. The token is the one from the environment; the deps' `fetch` in tests and the demo.
  */
-export function sourceOf(host: Extract<HostConfig, { kind: "github" | "jira" }>, token: string, deps: ConnectDeps, machine: string | undefined): MoveSource {
+export function sourceOf(host: Extract<HostConfig, { kind: "github" | "jira" }>, token: string, deps: ConnectDeps, records: Records | undefined): MoveSource {
   const fetchImpl = deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {};
   if (host.kind === "github") {
     const client = createClient({ token, repo: host.repo, ...fetchImpl, ...(deps.githubApi ? { apiUrl: deps.githubApi } : {}) });
@@ -237,7 +238,7 @@ export function sourceOf(host: Extract<HostConfig, { kind: "github" | "jira" }>,
   }
   const joined = joinConnection(host, { email: host.email });
   if (!joined.ok) throw new Error(joined.error);
-  const jira = hostFor("jira", joined.connection, token, deps, machine) as JiraHost;
+  const jira = hostFor("jira", joined.connection, token, deps, records) as JiraHost;
   return {
     source: `jira:${siteHost(host.site)}/${host.project}`,
     list: async () => (await jira.work.listWork()).items.filter((work) => work.state !== "done" && work.state !== "abandoned").map((work) => ({ id: work.ref.id, title: work.title })),
@@ -249,7 +250,7 @@ export function sourceOf(host: Extract<HostConfig, { kind: "github" | "jira" }>,
         const work = await jira.work.getWork(ref);
         if (!work || work.state === "done" || work.state === "abandoned") continue;
         works.push(work);
-        comments.set(name, (await jira.thread(ref)).comments);
+        comments.set(name, await jira.thread(ref));
       }
       return fromJira(works, comments, host.site);
     },

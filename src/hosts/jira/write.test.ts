@@ -112,10 +112,10 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       void ref;
     });
 
-    test("a parent with nothing below it (a Sub-task) whose log cannot be written either gives an issue of its own, unlinked, with the reason", async () => {
-      const { fake, write, ref } = writable(deployment);
-      fake.fail(/\/properties\//, 500, 9, "PUT");
-      const part = await write.createWork!({ title: "Part", parent: ref("DEMO-5") });
+    test("a parent with nothing below it (a Sub-task) whose record cannot be written either gives an issue of its own, unlinked, with the reason", async () => {
+      const { fake, ref, another, records } = writable(deployment);
+      const full = Object.assign(records.machine("laptop-b"), { refuse: "the disk is full" });
+      const part = await another("laptop-b", { records: full }).write!.createWork!({ title: "Part", parent: ref("DEMO-5") });
       assert.equal(part.linked, false);
       assert.match(part.problem ?? "", /could not put it under DEMO-5: Jira has no issue type below Sub-task in project DEMO/);
       assert.equal(fake.issues.get(part.work.id)!.fields.issuetype?.name, "Task");

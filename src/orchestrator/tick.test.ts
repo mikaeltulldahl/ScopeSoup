@@ -5665,7 +5665,7 @@ test("on GitHub the answer closes the Item as a duplicate, with the target's dat
   w.store.addUsageSample(usage(0.1, 0.1));
   const fake = fakeIssues("harbour/tides", [1, 2]);
   for (const issue of fake.issues.values()) issue.labels.push({ name: "scopesoup:todo" });
-  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot" });
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
   const real = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: w.store });
   const deps = w.depsFor();
   deps.actions.closeDuplicate = real.closeDuplicate;
@@ -5711,7 +5711,7 @@ async function questionWorld(clocked = false) {
   w.store.addUsageSample(usage(0.1, 0.1));
   const fake = fakeIssues("harbour/tides", [1]);
   for (const issue of fake.issues.values()) issue.labels.push({ name: "scopesoup:todo" });
-  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot", ...(clocked ? { now: () => w.clock.ms } : {}) });
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot", ...(clocked ? { now: () => w.clock.ms } : {}) });
   const real = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: w.store });
   const deps = w.depsFor();
   deps.actions.askQuestions = real.askQuestions;
@@ -5982,7 +5982,7 @@ test("a 429 with retry-after holds the writes: the tick finishes in under 1 s wh
   assert.equal(questionsOn(fake).length, 2);
 });
 
-test("after Q2 is deleted unanswered the next question is Q3: the log comment keeps the deleted question and its number", async () => {
+test("after Q2 is deleted unanswered the next question is Q3: the record keeps the deleted question and its number", async () => {
   const { w, fake, deps, sync } = await questionWorld();
   w.runner.end("1", "succeeded", TWO_QUESTIONS);
   await tick(deps);
@@ -5992,9 +5992,7 @@ test("after Q2 is deleted unanswered the next question is Q3: the log comment ke
   await sync();
   await tick(deps);
   assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /was deleted on github: the Item is no longer parked/);
-  const log = (fake.comments.get("1") ?? []).find((comment) => readMarker(comment.body)?.kind === "log");
-  assert.deepEqual(readMarker(log?.body)?.data.deleted, [{ question: "Which unit?", n: 2 }]);
-  assert.match(log?.body ?? "", /Questions deleted on GitHub, not to be asked again: Q2 "Which unit\?"/);
+  assert.deepEqual(fake.records.of({ host: "github", id: "1" }).filter((line) => line.kind === "withdrawn").map((line) => line.fields.questions), [[{ question: "Which unit?", n: 2 }]]);
   assert.deepEqual(roles(w), ["triage", "triage"]);
   w.runner.end("1", "succeeded", { ...TRIAGE_OK, hidesDecision: true, decision: { question: "Which tide datum?", options: ["chart datum", "mean sea level"], recommendation: "chart datum" } });
   await tick(deps);
@@ -6036,7 +6034,7 @@ test("after Q1 (\"Which unit?\") is deleted, the next triage's prompt names it a
   const told = /Questions a person deleted on the host \(do not ask them again; decide these points with your own judgement\):\n- Which unit\?/;
   assert.deepEqual(roles(w), ["triage", "triage"]);
   assert.match(w.runner.requests[1]?.vars.itemBody ?? "", told);
-  // The log comment keeps it, so the next round is told too.
+  // The record keeps it, so the next round is told too.
   w.runner.end("1", "succeeded", TRIAGE_OK);
   await tick(deps);
   w.clock.ms += 1000;
@@ -6068,7 +6066,7 @@ test("a transferred issue (301) and a deleted one (410) leave the store with wor
   // An issue that is deleted answers 410: a full sync's look at it removes it, saying so.
   const other = fakeIssues("harbour/tides", [5, 6]);
   const store = openStore(":memory:");
-  const second = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: other.fetch, conventions: true, login: "scopesoup-bot" });
+  const second = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: other.fetch, conventions: true, records: other.records.machine("laptop-a"), login: "scopesoup-bot" });
   const pair = { info: second.info, work: second.work };
   await syncHost(store, pair, options, now);
   other.deleteIssue(5);
@@ -6091,7 +6089,7 @@ async function labelWorld() {
   fake.labelDescriptions.set("bug", "Something does not work");
   fake.labelDescriptions.set("scopesoup:needs-decision", "A Scope Soup question waits for an answer");
   fake.issues.get("1")!.labels.push({ name: "question" });
-  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot" });
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
   const real = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: w.store });
   const deps = w.depsFor();
   Object.assign(deps.actions, { askQuestions: real.askQuestions, settleQuestions: real.settleQuestions, postRewrite: real.postRewrite, checkRewrite: real.checkRewrite, repoLabels: real.repoLabels });
@@ -6652,7 +6650,7 @@ test("on GitHub the other Item's rewrite and question are posted there, the agen
   w.store.addUsageSample(usage(0.1, 0.1));
   const fake = fakeIssues("harbour/tides", [1, 2]);
   for (const issue of fake.issues.values()) issue.labels.push({ name: "scopesoup:todo" });
-  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, login: "scopesoup-bot" });
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
   const real = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: w.store });
   const deps = w.depsFor();
   deps.actions.askQuestions = real.askQuestions;
@@ -6676,7 +6674,7 @@ test("on GitHub the other Item's rewrite and question are posted there, the agen
 
 // --- a Jira project at level 2, end to end against the fake Jira: every host action is the real one ---
 
-test("Jira at level 2: claimed in a property, a question comment answered by a person's A1: reply, implemented, merged and closed on Jira", async () => {
+test("Jira at level 2: claimed in the records, a question comment answered by a person's A1: reply, implemented, merged and closed on Jira", async () => {
   const w = world(config({ level: 2, ...MERGES }));
   // The fake Jira and the host keep the world's clock.
   const jira = writable("cloud", { clock: w.clock });
@@ -6691,11 +6689,11 @@ test("Jira at level 2: claimed in a property, a question comment answered by a p
     const item = await jira.host.work.getWork(made.work);
     if (item) w.store.put(item, "sync", new Date(w.clock.ms).toISOString());
   };
-  const claimOf = () => jira.fake.issueProperties[made.work.id]?.["scopesoup.claim"] as { claims: { machine: string }[] } | undefined;
+  const claimedBy = () => jira.records.of(made.work).filter((line) => line.kind === "claimed").map((line) => line.by.machine);
 
   await tick(deps);
   assert.deepEqual(roles(w), ["triage"]);
-  assert.deepEqual(claimOf()?.claims.map((each) => each.machine), ["laptop-a"]);
+  assert.deepEqual(claimedBy(), ["laptop-a"]);
   assert.equal(w.store.get<WorkItem>(made.work)?.holder?.actor.id, "scopesoup@laptop-a");
 
   // The triage asks: one question comment with its property, and the needs-decision label.
@@ -6724,16 +6722,14 @@ test("Jira at level 2: claimed in a property, a question comment answered by a p
   };
   await next(TRIAGE_OK);
   assert.deepEqual(roles(w), ["triage", "triage", "implement"]);
-  assert.deepEqual(claimOf()?.claims.map((each) => each.machine), ["laptop-a"]);
   await next(IMPLEMENT_OK);
   assert.match(w.reasons("orchestrator.merged")[0] ?? "", /The implementing session merged it/);
   const closed = jira.fake.issues.get(made.work.id)!;
   assert.deepEqual([closed.fields.status?.name, closed.fields.resolution?.name], ["Done", "Done"]);
   const merged = Object.values(jira.fake.commentProperties).map((each) => each.scopesoup as { kind?: string; sha?: string }).find((each) => each?.kind === "merged");
   assert.equal(merged?.sha, HEAD);
-  // The session lines went to the log property, never a comment.
-  const log = jira.fake.issueProperties[made.work.id]?.["scopesoup.log"] as { lines: { kind: string }[] } | undefined;
-  assert.ok(log?.lines.some((line) => line.kind === "session"), JSON.stringify(log));
+  // The session lines went to the records, never a comment.
+  assert.ok(jira.records.of(made.work).some((line) => line.kind === "session"));
   await sync();
   assert.equal(w.store.get<WorkItem>(made.work)?.state, "done");
 });

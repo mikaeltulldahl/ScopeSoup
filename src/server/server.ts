@@ -39,7 +39,7 @@ import type { OpenDiffResult } from "../orchestrator/diffTool.ts";
 import { orderBands, planOrder } from "../orchestrator/candidates.ts";
 import { SCOPESOUP } from "../orchestrator/hostActions.ts";
 import { explainOrder, voteForPlace, voteLimits } from "../orchestrator/score.ts";
-import { setVote, voteInStore } from "../store/votes.ts";
+import type { Records } from "../hosts/records.ts";
 import { cleanVote } from "../model/vote.ts";
 import { isSha } from "../orchestrator/history.ts";
 import { readMergeQueueNote } from "../orchestrator/mergeQueueLease.ts";
@@ -65,7 +65,7 @@ import type { Media } from "../orchestrator/media.ts";
 import type { Chat } from "../orchestrator/chat.ts";
 import { requestQueueResume } from "../orchestrator/queueHealth.ts";
 import { acceptRestructuring, adoptFound, currentRestructuring, finishRestructuring, goesWords, intoBody, intoWritten, keptPatch, markedParts, partWork, recordPart, restructuringText, stopRestructuring } from "../orchestrator/restructure.ts";
-import type { AnswerWrite, LinkDelta, WorkPatch, WorkPort, WriteOutcome, WritePort } from "../ports/host.ts";
+import type { AnswerWrite, LinkDelta, WorkPatch, WorkPort, WriteOutcome, VotePort, WritePort } from "../ports/host.ts";
 import { AlreadyAnswered, BodyChanged } from "../ports/host.ts";
 import type { Backend } from "../items/service.ts";
 import type { RemoteBranches } from "../items/remoteBranch.ts";
@@ -194,6 +194,10 @@ export interface ServerOptions {
    * board's picked person, through the server's token (`src/items/jiraBackend.ts`).
    */
   jiraItems?: JiraBoard;
+  /** Where the votes on a host's Items are kept when they are not in the Items themselves (GitHub and Jira: the project's meta branch). */
+  votes?: (host: string) => VotePort | undefined;
+  /** Scope Soup's records of GitHub's and Jira's issues, for the hosts a Connect and a move back make. */
+  records?: Records;
   /**
    * The draft Items agents proposed (decision 173): the meta branch they are on (the project's own, or one beside GitHub or Jira),
    * where Approve and Deny write, and where an approved one moves. Its drafts are edited on the Item page through it too.
@@ -278,10 +282,10 @@ export interface ServerOptions {
    * the store is left as it was and `orchestrator.host_write_failed` says why.
    */
   /** `links`: the link types the host keeps besides the blockers (Jira's Related and Duplicate of, #368). */
-  /** `links`: the link types the host keeps as links besides the blockers; `logsLinks`: those it keeps in Scope Soup's log on it (#368). */
+  /** `links`: the link types the host keeps as links besides the blockers; `logsLinks`: those kept in Scope Soup's records (#368). */
   hostEdit?: {
     host: string; edit(item: Ref, patch: WorkPatch): Promise<boolean>; links?: readonly ("related" | "duplicateOf")[]; logsLinks?: readonly KeptLinkType[];
-    /** A person's size and paths in Scope Soup's log on the issue (#369). */
+    /** A person's size and paths in Scope Soup's records of the issue (#369). */
     scope?(item: Ref, scope: { size: string; paths: string[]; person: string }): Promise<boolean>;
   };
   /** The open Items an Item blocks, asked of its host (GitHub's `dependencies/blocking`) once when its page opens. */
@@ -537,8 +541,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   };
   /**
    * `{ ref, direction: "up" | "down" }`: sets the Item's vote so it moves exactly one place in To do (`voteForPlace`),
-   * computed from the order now. On the meta branch host the vote is a header field written like any edit; on GitHub it is kept in
-   * Scope Soup's store. The answer is the Item's new vote, in points.
+   * computed from the order now. The answer is the Item's new vote, in points.
    */
   async function vote(request: IncomingMessage, response: ServerResponse): Promise<void> {
     let body: Record<string, unknown>;
@@ -560,52 +563,47 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     return saveVote(response, current, move.vote);
   }
 
-  /** Keeps an Item's new vote: on the meta branch host a header field written like any edit, on GitHub in Scope Soup's store. */
   /**
-   * Keeps the vote of an Item a drop nudged (`voteToPlace`'s `nudges`), quietly: no log line (the person did not touch it, and on the
-   * meta branch a line would change the stamp a pick on it checks), one write. What refused it, if anything.
+   * Keeps the votes one press or drop sets: the Item's own, and those of Items the drop nudged (`voteToPlace`'s `nudges`, farthest first).
+   * On GitHub and Jira they are lines in Scope Soup's records, in one commit. On the meta branch each is a header field, written in that
+   * order, so a failure or a read in between shows no other card moved; only the Item itself gets a log line (a line on a nudged one
+   * would change the stamp a pick on it checks).
    */
-  async function keepVote(item: WorkItem, next: number): Promise<{ status: number; code: string; message: string } | undefined> {
-    const vote = cleanVote(next);
-    if (vote === cleanVote(item.vote)) return undefined;
-    if (voteInStore(item.ref)) {
-      setVote(store, item.ref, vote, picked() ?? "board", now().toISOString());
-      return undefined;
-    }
-    const write = items?.write;
-    if (!write?.editWork || item.ref.host !== items!.host) return { status: 403, code: "READ_ONLY", message: `The vote of ${item.ref.id} cannot be kept: its host is read-only here.` };
-    try {
-      await write.editWork(item.ref, { vote });
-      return undefined;
-    } catch (error) {
-      return { status: 400, code: "WRITE_REFUSED", message: error instanceof Error ? error.message : String(error) };
-    }
-  }
-
-  /**
-   * Keeps a dropped or voted Item's vote. `nudged`: the drop changed other Items' votes (`voteToPlace`'s nudges), so the drop is
-   * logged on this Item and shared even when its own vote stays.
-   */
-  async function saveVote(response: ServerResponse, current: WorkItem, next: number, note?: string, nudged = false): Promise<void> {
+  async function saveVote(response: ServerResponse, current: WorkItem, next: number, note?: string, nudged: { item: WorkItem; vote: number }[] = []): Promise<void> {
     const said = note ? { note } : {};
     const vote = cleanVote(next);
+    const nudges = nudged.map((each) => ({ item: each.item, vote: cleanVote(each.vote) })).filter((each) => each.vote !== cleanVote(each.item.vote));
     const same = vote === cleanVote(current.vote);
     // A drop where the Item is in the order anyway (one dragged to another lane, say) keeps its vote: nothing to write or log (#312).
-    if (same && !nudged) return sendJson(response, 200, { ref: refKey(current.ref), vote, ...said });
-    if (voteInStore(current.ref)) {
-      if (!same) setVote(store, current.ref, vote, picked() ?? "board", now().toISOString());
-      return sendJson(response, 200, { ref: refKey(current.ref), vote, ...said });
-    }
+    if (same && nudges.length === 0) return sendJson(response, 200, { ref: refKey(current.ref), vote, ...said });
     const write = metaOf(current.ref)?.write;
-    if (!write?.editWork) return sendError(response, 403, "READ_ONLY", `The vote of ${current.ref.id} cannot be kept: its host is read-only here.`);
+    const votes = options.votes?.(current.ref.host);
+    if (!votes && !write?.editWork) return sendError(response, 403, "READ_ONLY", `The vote of ${current.ref.id} cannot be kept here: ${current.ref.host === "metaBranch" ? "its host is read-only" : "without a project configuration there is no meta branch to keep it on"}.`);
     try {
-      const done = same ? { work: current.ref, shared: undefined, conflict: undefined } : await write.editWork(current.ref, { vote });
+      if (votes) {
+        const changed = [...nudges, ...(same ? [] : [{ item: current, vote }])];
+        const who = picked() ?? "board";
+        const done = await votes.setVotes(changed.map((each) => ({ item: each.item.ref, vote: each.vote })), who);
+        const at = now().toISOString();
+        store.tx(() => {
+          for (const each of changed) {
+            const { vote: had, ...work } = store.get<WorkItem>(each.item.ref) ?? each.item;
+            store.put({ ...work, ...(each.vote !== 0 ? { vote: each.vote } : {}) }, who, at);
+            store.appendEvent({ kind: "item.voted", subject: refKey(work.ref), actor: who, data: { from: had ?? 0, to: each.vote } }, at);
+          }
+        });
+        return sendJson(response, 200, { ref: refKey(current.ref), vote, shared: done.shared, ...said });
+      }
+      for (const each of nudges) await write!.editWork!(each.item.ref, { vote: each.vote });
+      const done = same ? { work: current.ref, shared: undefined, conflict: undefined } : await write!.editWork!(current.ref, { vote });
       // Its own vote the same: the drop moved others around it, so the line says the place changed.
-      const logged = write.appendLog ? await write.appendLog(done.work, { kind: "edited", by: by(), fields: { changed: [same ? "place" : "vote"] } }) : done;
+      const logged = write!.appendLog ? await write!.appendLog(done.work, { kind: "edited", by: by(), fields: { changed: [same ? "place" : "vote"] } }) : done;
       await options.syncNow?.();
       return sendJson(response, 200, { ref: refKey(logged.work), vote, shared: logged.shared, conflict: logged.conflict, ...said });
     } catch (error) {
-      return sendError(response, 400, "WRITE_REFUSED", error instanceof Error ? error.message : String(error));
+      const reason = error instanceof Error ? error.message : String(error);
+      if (votes) store.appendEvent({ kind: "orchestrator.host_write_failed", subject: refKey(current.ref), actor: picked() ?? "board", data: { reason: `Could not keep the vote on ${current.ref.id}: ${reason}` } }, now().toISOString());
+      return sendError(response, 400, "WRITE_REFUSED", reason);
     }
   }
 
@@ -666,12 +664,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const cards = lane.cards.filter((card) => card.band === band || card.key === body.ref);
     const move = voteToPlace(cards.flatMap((card) => byKey.get(card.key) ?? []), current, body.before as string | null, { all: snapshot.works, jobs: loadJobs(store), bugLabels: (options.planning?.() ?? { bugLabels: ["bug"] }).bugLabels });
     if (!move.ok) return sendError(response, 409, "PLACE_OFF", move.reason);
-    // Farthest first, then its own: each write keeps the order, so a failure or a read in between shows no other card moved.
-    for (const nudge of move.nudges ?? []) {
-      const refused = await keepVote(byKey.get(nudge.key)!, nudge.vote);
-      if (refused) return sendError(response, refused.status, refused.code, refused.message);
-    }
-    return saveVote(response, current, move.vote, move.note, (move.nudges ?? []).length > 0);
+    return saveVote(response, current, move.vote, move.note, (move.nudges ?? []).map((nudge) => ({ item: byKey.get(nudge.key)!, vote: nudge.vote })));
   }
 
   /** Where an item's decisions are accepted and overturned, if anywhere. */
@@ -2384,7 +2377,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   /**
    * The link types the host of an Item keeps (#368): every type where Scope Soup writes the Items itself (meta branch); on another host
    * with writes on, Blocked by (and its other side, Blocks: GitHub's dependencies, Jira's links), the types it has links for, and the
-   * others in Scope Soup's log on it; none on a read-only host. The others are kept in Scope Soup's own record, on this machine.
+   * others in Scope Soup's records of it; none on a read-only host. The others are kept in Scope Soup's own record, on this machine.
    */
   function linkKeeps(ref: Ref): LinkType[] {
     if (metaOf(ref)?.write.editWork) return [...LINK_TYPES];
@@ -2693,7 +2686,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    */
   /**
    * A person's size and paths for an Item (#369): `{ ref, size, paths? }`. Written as a `scope` line in the Item's log, where triage's
-   * answers are (the meta branch's log, or Scope Soup's log on a GitHub or Jira issue), so every machine reads it; from then on it is what
+   * answers are (the meta branch's log, or Scope Soup's records of a GitHub or Jira issue), so every machine reads it; from then on it is what
    * Scope Soup uses, and a later triage that says otherwise only proposes. A size other than large ends triage's "too large" park here:
    * its question is answered in the log, and the implement step goes next, as the level says.
    */
@@ -3408,9 +3401,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (moving.length > 0 && fromMeta) {
       const token = deps.env[TOKEN_VARIABLE[kind]] ?? "";
       const outside = new Map<string, string>();
-      const to = hostFor(kind, connection, token, deps, options.machine, { onOutside: (key, reason) => outside.set(key, reason) });
+      const to = hostFor(kind, connection, token, deps, options.records, { onOutside: (key, reason) => outside.set(key, reason) });
       // Issues an earlier run made are found by their marker in the whole project, whatever the filter says.
-      const find = kind === "jira" && typeof host.filter === "string" ? hostFor(kind, connection, token, deps, options.machine, { unfiltered: true }).work : undefined;
+      const find = kind === "jira" && typeof host.filter === "string" ? hostFor(kind, connection, token, deps, options.records, { unfiltered: true }).work : undefined;
       // No new session starts on this machine while the Items move; the switches are put back as they were after.
       const actor = person ?? "board";
       const paused = pauseRemembering(store, now().toISOString(), "connect", actor);
@@ -3496,7 +3489,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     let unread = false;
     if (from && token) {
       try {
-        source = sourceOf(from, token, deps, options.machine);
+        source = sourceOf(from, token, deps, options.records);
         open = await source.list();
         lines.push(`${variable} is set and reads ${plural(open.length, "open issue")} of ${where}.`);
       } catch (error) {
@@ -3995,7 +3988,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         }
         const todoCard = boardNow().lanes.find((lane) => lane.lane === "todo")?.cards.find((card) => card.key === ref);
         if (todoCard?.why) page.why = todoCard.why;
-        if (todoCard?.why && page.item.state !== "done" && page.item.state !== "abandoned" && !orderOff(page.item) && (voteInStore(page.item.ref) || !!meta?.write.editWork)) {
+        if (todoCard?.why && page.item.state !== "done" && page.item.state !== "abandoned" && !orderOff(page.item) && (!!options.votes?.(page.item.ref.host) || !!meta?.write.editWork)) {
           page.canVote = true;
           if (todoCard.voteOff) page.voteOff = todoCard.voteOff;
         }

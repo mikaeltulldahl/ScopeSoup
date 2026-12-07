@@ -5,7 +5,7 @@ import { WorkGone } from "../../ports/host.ts";
 import { createJiraHost } from "./adapter.ts";
 import type { Deployment } from "./client.ts";
 import { FAKE_DC_SITE, FAKE_SITE, fakeJira } from "./fakeJira.ts";
-import { CLOUD_EMAIL, CLOUD_ROBIN, cloudComments, cloudIssues, COMMENT_PROPERTIES, DC_ROBIN, dcComments, dcIssues, ISSUE_PROPERTIES, TOKEN } from "./fixtures.ts";
+import { CLOUD_EMAIL, CLOUD_ROBIN, cloudComments, cloudIssues, COMMENT_PROPERTIES, DC_ROBIN, dcComments, dcIssues, TOKEN } from "./fixtures.ts";
 import { jqlTime } from "./map.ts";
 
 function setup(deployment: Deployment, more: { pageSize?: number; moved?: Record<string, string> } = {}) {
@@ -13,7 +13,7 @@ function setup(deployment: Deployment, more: { pageSize?: number; moved?: Record
   const fake = fakeJira({
     deployment, token: TOKEN, ...(cloud ? { email: CLOUD_EMAIL } : {}), user: cloud ? CLOUD_ROBIN : DC_ROBIN,
     issues: cloud ? cloudIssues() : dcIssues(), comments: cloud ? cloudComments() : dcComments(),
-    issueProperties: ISSUE_PROPERTIES, commentProperties: COMMENT_PROPERTIES, ...more,
+    commentProperties: COMMENT_PROPERTIES, ...more,
   });
   const host = createJiraHost({
     site: cloud ? FAKE_SITE : FAKE_DC_SITE, project: "DEMO", deployment, token: TOKEN, ...(cloud ? { email: CLOUD_EMAIL } : {}),
@@ -116,14 +116,13 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       await assert.rejects(moving.work.getWork({ host: "jira", kind: "work", id: "DEMO-9" }), (error: unknown) => error instanceof WorkGone && error.movedTo === "OTHER-3");
     });
 
-    test("thread: comments as Markdown with Scope Soup's comment and issue properties", async () => {
+    test("thread: comments as Markdown with Scope Soup's comment properties", async () => {
       const { host, fake } = setup(deployment);
-      const thread = await host.thread({ host: "jira", kind: "work", id: "DEMO-2" });
-      assert.deepEqual(thread.comments.map((comment) => [comment.id, comment.author.name, comment.created, comment.markdown, comment.properties]), [
+      const comments = await host.thread({ host: "jira", kind: "work", id: "DEMO-2" });
+      assert.deepEqual(comments.map((comment) => [comment.id, comment.author.name, comment.created, comment.markdown, comment.properties]), [
         ["30001", "Robin Example", "2026-11-20T09:10:00.000Z", "Is SSO affected too?", {}],
         ["30002", "Scope Soup Bot", "2026-11-20T09:20:00.000Z", "Scope Soup question Q1\n\nWhich page should the redirect go to?", { scopesoup: { kind: "question", n: 1 } }],
       ]);
-      assert.deepEqual(thread.properties, { "scopesoup.log": { lines: [{ kind: "claimed", at: "2026-11-20T09:00:00Z" }] } });
       // Cloud's fake expands properties on the list; Data Center's reads them per comment. On Cloud the token's own comment that
       // came back with an empty list (30001: the token is Robin's here) is read again on its own, in case the expand gave nothing.
       const perComment = fake.calls.filter((call) => call.path.includes("/comment/")).length;

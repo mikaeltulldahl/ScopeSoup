@@ -23,8 +23,6 @@ export interface FakeJiraSetup {
   user: JiraUser;
   issues?: JiraIssue[];
   comments?: Record<string, JiraComment[]>;
-  /** Issue key -> property key -> value. */
-  issueProperties?: Record<string, Record<string, unknown>>;
   /** Comment id -> property key -> value. */
   commentProperties?: Record<string, Record<string, unknown>>;
   /** Old key -> new key: a moved issue still answers on its old key. */
@@ -65,7 +63,6 @@ export interface FakeJira {
   issues: Map<string, JiraIssue>;
   /** Issue key -> comments, as the writes leave them. */
   comments: Record<string, JiraComment[]>;
-  issueProperties: Record<string, Record<string, unknown>>;
   commentProperties: Record<string, Record<string, unknown>>;
   /** The next `times` requests are answered 429 with these headers. */
   limit(times: number, headers: Record<string, string>): void;
@@ -129,11 +126,10 @@ export function fakeJira(setup: FakeJiraSetup): FakeJira {
   const issues = new Map((setup.issues ?? []).map((issue) => [issue.key, issue]));
   const pageSize = setup.pageSize ?? 100;
   const comments = (setup.comments ??= {});
-  const issueProperties = (setup.issueProperties ??= {});
   const commentProperties = (setup.commentProperties ??= {});
   let tick = Date.parse("2026-11-21T08:00:00.000Z");
   const writes: FakeWriteState = {
-    deployment: setup.deployment, site, user: setup.user, project: setup.project ?? "DEMO", components: setup.components, issueTypes: setup.issueTypes, issues, comments, issueProperties, commentProperties,
+    deployment: setup.deployment, site, user: setup.user, project: setup.project ?? "DEMO", components: setup.components, issueTypes: setup.issueTypes, issues, comments, commentProperties,
     people: [setup.user, ...(setup.people ?? [])], assignable: setup.assignable, commentLimit: setup.commentLimit ?? 32_767,
     now: setup.now ?? (() => (tick += 1000)),
     ids: { comment: 40_000, link: 50_000, issue: 60_000 },
@@ -223,13 +219,11 @@ export function fakeJira(setup: FakeJiraSetup): FakeJira {
       );
       return answer(200, { startAt: start, maxResults: size, total: all.length, comments });
     }
-    match = /^\/(issue|comment)\/([^/]+)\/properties(?:\/([^/]+))?$/.exec(rest);
-    if (method === "GET" && match?.[1] && match[2]) {
-      const id = decodeURIComponent(match[2]);
-      const store = match[1] === "issue" ? setup.issueProperties?.[id] : setup.commentProperties?.[id];
-      if (match[1] === "issue" && !issues.has(id)) return refuse(404, "Issue does not exist or you do not have permission to see it.");
-      if (match[3] === undefined) return answer(200, { keys: Object.keys(store ?? {}).map((key) => ({ key, self: `${site}${path}/${key}` })) });
-      const key = decodeURIComponent(match[3]);
+    match = /^\/comment\/([^/]+)\/properties(?:\/([^/]+))?$/.exec(rest);
+    if (method === "GET" && match?.[1]) {
+      const store = setup.commentProperties?.[decodeURIComponent(match[1])];
+      if (match[2] === undefined) return answer(200, { keys: Object.keys(store ?? {}).map((key) => ({ key, self: `${site}${path}/${key}` })) });
+      const key = decodeURIComponent(match[2]);
       if (!store || !(key in store)) return refuse(404, `The property with key '${key}' does not exist.`);
       return answer(200, { key, value: store[key] });
     }
@@ -242,7 +236,6 @@ export function fakeJira(setup: FakeJiraSetup): FakeJira {
     calls,
     issues,
     comments,
-    issueProperties,
     commentProperties,
     limit(times, headers) {
       limits.push({ times, headers });

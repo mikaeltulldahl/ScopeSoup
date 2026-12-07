@@ -14,7 +14,7 @@ import type { FetchLike } from "../hosts/github/client.ts";
 import { createClient } from "../hosts/github/client.ts";
 import type { MetaBranchHost } from "../hosts/metaBranch/index.ts";
 import { createMetaBranchHost, DEFAULT_META_REF } from "../hosts/metaBranch/index.ts";
-import { createHosts, hostSettings } from "../hostSetup.ts";
+import { createHosts, hostSettings, metaBeside } from "../hostSetup.ts";
 import type { HostSettings } from "../hostSetup.ts";
 import { FROM_CLAUDE_CODE } from "../model/people.ts";
 import type { Git } from "../orchestrator/process.ts";
@@ -98,8 +98,6 @@ export interface CliDeps {
   home?: string | null;
   /** Replaces `git remote get-url`, for tests. */
   remoteUrlOf?: (repoPath: string, remote: string) => string;
-  /** Replaces the wait of a claim on Jira, for tests. */
-  sleep?: (ms: number) => Promise<void>;
 }
 
 /** What a verb does, wherever it runs. */
@@ -117,6 +115,8 @@ interface Doer {
 
 export interface Setup {
   config: ProjectConfig | null;
+  /** This machine's configuration file. */
+  file: string;
   settings: HostSettings;
   /** Where the project's git repository is: a hand-back fetches the item's branch from its remote into it. */
   repo: string;
@@ -146,7 +146,7 @@ export function loadSetup(deps: CliDeps, configPath: string | undefined): Setup 
   // Its server's port is one the system picks: the server says where it is in its data folder.
   const running = config ? runningServer(resolve(deps.cwd, deps.env.SCOPESOUP_DATA ?? join(dirname(file), "data"))) : null;
   return {
-    config, settings, repo: config?.repoPath ?? deps.cwd, remote: config?.remote ?? "origin", mainBranch: config?.mainBranch ?? "main",
+    config, file, settings, repo: config?.repoPath ?? deps.cwd, remote: config?.remote ?? "origin", mainBranch: config?.mainBranch ?? "main",
     identity: identity ? { name: identity.name, repository: identity.repository } : null,
     ...(running ? { server: running.url } : {}),
   };
@@ -221,7 +221,7 @@ function serverDoer(deps: CliDeps, base: string, who: string): Doer {
 // --- directly on the host ---
 
 /** `resolve`: who a name is on the host, where people are accounts (Jira); else the name is the person. */
-function hostDoer(backend: Backend, host: Host, resolve: (name: string) => Promise<Assignee> = async (name) => ({ id: name })): Doer {
+function hostDoer(backend: Backend, host: Host, resolve: (name: string) => Promise<Assignee> = async (name) => ({ id: name }), beside?: Host): Doer {
   return {
     create: (input) => createItem(backend, input),
     claim: (id, from) => claimItem(backend, id, from ? { from } : {}),
@@ -230,7 +230,7 @@ function hostDoer(backend: Backend, host: Host, resolve: (name: string) => Promi
     assign: async (id, to) => assignItem(backend, id, await resolve(to)),
     list: (filter) => listItems(backend, filter),
     show: (id) => itemDetails(backend, id),
-    close: async () => void (await host.stop?.()),
+    close: async () => void (await Promise.all([host.stop?.(), beside?.stop?.()])),
   };
 }
 
@@ -261,14 +261,15 @@ async function open(deps: CliDeps, setup: Setup, values: { as?: string; server?:
     return { doer: hostDoer(backend, host), via: "the meta ref (no server for this project)", kind: "metaBranch" };
   }
   const jira = setup.settings.jira;
+  const beside = setup.config ? metaBeside(setup.config, setup.file, setup.settings.shares ?? (() => setup.config!.multiplayer)) : undefined;
+  const drafts = beside ? { drafts: draftsOf(beside) } : {};
   if (jira) {
-    // `personCommands`: an agent's claim is seen whoever wrote it, since the person's token need not be the server's.
-    const host = (deps.makeHosts ?? ((settings, env) => createHosts(settings, env, () => undefined)))({ from: setup.settings.from, jira, machine: setup.settings.machine, personCommands: true }, deps.env)[0] as JiraHost | undefined;
-    if (!host?.work || !("read" in host)) throw new Refused("The Jira host cannot be read.");
+    const host = (deps.makeHosts ?? ((settings, env) => createHosts(settings, env, () => undefined)))({ from: setup.settings.from, jira, machine: setup.settings.machine, ...(beside?.records ? { records: beside.records } : {}) }, deps.env)[0] as JiraHost | undefined;
+    if (!host?.work || !("people" in host)) throw new Refused("The Jira host cannot be read.");
     // On Jira, as on GitHub, the person is the token's account: the assignee is whoever the token acts as.
     const me = await host.info.whoami();
     if (values.as && values.as !== me.id && values.as !== me.name) throw new Refused(`On Jira the item is held by the token's account, ${me.name}; --as ${values.as} cannot hold it.`);
-    const backend = { ...jiraBackend(host, { person: me, now, mainBranch: setup.mainBranch, branches: branchesOf(deps, setup), ...(deps.sleep ? { sleep: deps.sleep } : {}) }), ...draftsBeside(setup) };
+    const backend = { ...jiraBackend(host, { person: me, now, mainBranch: setup.mainBranch, branches: branchesOf(deps, setup) }), ...drafts };
     // Who `assign --to` names: a person Jira can assign, by account id, user name or display name.
     const board = jiraBoard(host, { now });
     const resolveTo = async (name: string): Promise<Assignee> => {
@@ -283,40 +284,31 @@ async function open(deps: CliDeps, setup: Setup, values: { as?: string; server?:
       }
       return { id: found.person.id, name: found.person.name };
     };
-    return { doer: hostDoer(backend, host, resolveTo), via: `Jira ${jira.project} as ${me.name}`, kind: "jira" };
+    return { doer: hostDoer(backend, host, resolveTo, beside), via: `Jira ${jira.project} as ${me.name}`, kind: "jira" };
   }
   const github = setup.settings.github;
   if (!github) throw new Refused("No item host is configured.");
-  const host = (deps.makeHosts ?? ((settings, env) => createHosts(settings, env, () => undefined)))({ from: setup.settings.from, github, machine: setup.settings.machine }, deps.env)[0];
+  const host = (deps.makeHosts ?? ((settings, env) => createHosts(settings, env, () => undefined)))({ from: setup.settings.from, github, machine: setup.settings.machine, ...(beside?.records ? { records: beside.records } : {}) }, deps.env)[0];
   if (!host?.work) throw new Refused("The GitHub host cannot be read.");
   // On GitHub the person is the token's user: the assignee is whoever the token acts as.
   const login = (await host.info.whoami()).id;
   if (values.as && values.as !== login) throw new Refused(`On GitHub the item is held by the token's user, ${login}; --as ${values.as} cannot hold it.`);
-  const backend: Backend = { kind: "github", host: host.info.id, who: login, work: host.work, write: host.write ?? {}, now, mainBranch: setup.mainBranch, branches: branchesOf(deps, setup), ...draftsBeside(setup) };
-  return { doer: hostDoer(backend, host), via: `GitHub ${github.repo} as ${login}`, kind: "github" };
+  const backend: Backend = { kind: "github", host: host.info.id, who: login, work: host.work, write: host.write ?? {}, ...(host.agentClaim ? { agentClaim: host.agentClaim } : {}), now, mainBranch: setup.mainBranch, branches: branchesOf(deps, setup), ...drafts };
+  return { doer: hostDoer(backend, host, undefined, beside), via: `GitHub ${github.repo} as ${login}`, kind: "github" };
 }
 
-/**
- * The drafts of a GitHub or Jira project (decision 173): its meta branch in this clone, read only (what the server fetched last). A
- * clone without one has none.
- */
-function draftsBeside(setup: Setup): { drafts?: WorkPort } {
-  if (!setup.config) return {};
-  const meta = createMetaBranchHost({ repoDir: setup.config.repoPath });
-  return {
-    drafts: {
-      listWork: async () => {
-        try {
-          const page = await meta.work.listWork();
-          return { ...page, items: page.items.filter((item) => item.proposedBy) };
-        } catch {
-          return { items: [], cursor: "" };
-        }
-      },
-      getWork: async () => null,
-    },
-  };
-}
+/** The drafts of a GitHub or Jira project, on the meta branch beside its host (decision 173). A clone without one has none. */
+const draftsOf = (meta: Host): WorkPort => ({
+  async listWork() {
+    try {
+      const page = await meta.work!.listWork();
+      return { ...page, items: page.items.filter((item) => item.proposedBy) };
+    } catch {
+      return { items: [], cursor: "" };
+    }
+  },
+  getWork: async () => null,
+});
 
 // --- the branch of a hand-back ---
 

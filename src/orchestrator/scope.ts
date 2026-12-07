@@ -6,7 +6,7 @@ import type { Size } from "../core/scope.ts";
 import { personScope } from "../core/scope.ts";
 import type { Job } from "./jobs.ts";
 
-/** An Item's log on any host: the meta branch's, or Scope Soup's log on an issue (GitHub, Jira). */
+/** An Item's log on any host: the meta branch's, or the record of a GitHub or Jira issue. */
 export const logOf = (item: Pick<WorkItem, "log" | "hostRecord"> | null | undefined): readonly LogRecord[] => item?.log ?? item?.hostRecord?.log ?? [];
 
 /**

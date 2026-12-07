@@ -17,7 +17,7 @@ const BASE = "0f1e2d3c4b5a69788796a5b4c3d2e1f001234567";
 const member = (id: string): Ref => ({ host: "github", kind: "work", id });
 
 function hostOn(fake: { fetch: FetchLike }, allowWrites = true) {
-  return createGitHubHost({ token: "t", repo: REPO, apiUrl: CHECKS_API, fetchImpl: fake.fetch, allowWrites, conventions: true, machine: "laptop-a" });
+  return createGitHubHost({ token: "t", repo: REPO, apiUrl: CHECKS_API, fetchImpl: fake.fetch, allowWrites, conventions: true });
 }
 
 test("queueCi exists only with writes on: opening the batch's pull request is a write", () => {

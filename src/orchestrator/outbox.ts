@@ -296,7 +296,7 @@ const factOf = (lines: readonly OwedLine[]) => (line: OwedLine): boolean =>
   !!KINDS[line.kind]?.fact || (line.kind === "revision" && lines.some((each) => each.kind === "merged" && each.fields.sha === line.fields.sha));
 
 /**
- * A job's line in its Item's log: through the outbox where Scope Soup keeps the log (`writeLine`), else (an issue host's log comment)
+ * A job's line in its Item's log: through the outbox where Scope Soup keeps the log (`writeLine`), else (the records of GitHub and Jira issues)
  * written directly, a failure said and not stopping the step.
  */
 export async function logLine(ctx: Context, item: Ref, kind: string, fields: Record<string, unknown>, why: string): Promise<void> {

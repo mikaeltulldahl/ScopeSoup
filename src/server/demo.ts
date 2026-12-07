@@ -717,7 +717,7 @@ export function demoFound(dir: string): Found {
     localBranches: [{ repo: join(dir, "repo"), name: "scopesoup/T-33", sha: demoTip("T-33"), merged: false, onRemote: false }],
     github: {
       repo: "example/tidepool",
-      labels: ["bug", "scopesoup:claimed", "scopesoup:needs-decision", "scopesoup:review", "priority:major"],
+      labels: ["bug", "scopesoup:needs-decision", "scopesoup:review", "priority:major"],
       pulls: [{ number: 212, title: "Scope Soup batch 12", head: "scopesoup/batch-12-4be0c1d" }],
     },
     projectFiles: [{ path: "CLAUDE.md", change: "claude-md-section" }, { path: ".claude/settings.json", change: "plugin-settings" }, { path: ".scopesoup/scopesoup-setup.mjs", change: "setup-script" }],

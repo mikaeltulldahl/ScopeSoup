@@ -59,7 +59,7 @@ export async function handOverToQueue(ctx: Context, job: Job): Promise<void> {
 
 /** A full commit id: a `check` line needs one (the meta branch's fold drops a line without). */
 const isFullSha = (sha: string): boolean => /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(sha);
-/** The failing check's text in a `check` line is cut to this, as a review's findings are in the log comment. */
+/** The failing check's text in a `check` line is cut to this, as a review's findings are. */
 const FINDING_CHARS = 2000;
 const clip = (text: string, chars: number): string => (text.length > chars ? `${text.slice(0, chars - 3)}...` : text);
 

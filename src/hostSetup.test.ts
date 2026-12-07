@@ -3,14 +3,13 @@
 
 import assert from "node:assert/strict";
 import { request } from "node:http";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, test } from "node:test";
 import type { ProjectConfig } from "./config/types.ts";
 import { MACHINE_NAME_MISSING, validateConfig } from "./config/validate.ts";
-import { readMarker } from "./hosts/github/conventions.ts";
 import { fakeIssues, ISSUES_API } from "./hosts/github/fakeIssues.ts";
 import { createTestRepo, itemMd } from "./hosts/metaBranch/testRepo.ts";
-import { createHosts, describeHosts, hostSettings, ignoredVariables, machineSetup } from "./hostSetup.ts";
+import { createHosts, describeHosts, hostSettings, ignoredVariables, machineSetup, metaBeside } from "./hostSetup.ts";
 import { createServer } from "./server/server.ts";
 import { openStore } from "./store/store.ts";
 import { createSync } from "./sync/index.ts";
@@ -137,23 +136,29 @@ test("with a meta branch host the server side never calls fetch: sync, board and
 
 // The machine is named by the required `machineName` setting; the computer's host name never reaches a host.
 for (const name of ["laptop-a", "desk"]) {
-  test(`a GitHub claim comment names the machine ${name}`, async () => {
+  test(`a claim on a GitHub issue is on the meta branch beside it, names the machine ${name}, and leaves the issue alone`, async () => {
     const fake = fakeIssues("harbour/tides", [1]);
     globalThis.fetch = (async (input: string, init?: Parameters<typeof fake.fetch>[1]) => {
       const url = String(input);
       if (url === "https://api.github.com/user") return { status: 200, headers: { get: () => null }, json: async () => ({ login: "scopesoup-bot", id: 1, type: "User" }), text: async () => "" };
       return fake.fetch(url.replace("https://api.github.com", ISSUES_API), init);
     }) as unknown as typeof fetch;
-    const project = config({ repoPath: "/srv/clone", host: { kind: "github", repo: "harbour/tides", write: true }, machineName: name }, "/srv");
-    const settings = hostSettings(project, { SCOPESOUP_MACHINE: "no-longer-read" }, resolve);
-    assert.equal(settings.machine, name);
-    const [host] = createHosts(settings, { SCOPESOUP_GITHUB_TOKEN: "test-token" }, () => undefined);
-    assert.equal(host?.info.claimMachine, name);
-    const until = new Date(Date.now() + 2 * 3600_000).toISOString();
-    assert.deepEqual(await host!.write!.claim!({ host: host!.info.id, kind: "work", id: "1" }, { until, shown: name }), { won: true });
-    const claims = (fake.comments.get("1") ?? []).filter((comment) => readMarker(comment.body)?.kind === "claim");
-    assert.equal(claims.length, 1);
-    assert.match(claims[0]!.body ?? "", new RegExp(`"machine":"${name}"`));
+    const repo = createTestRepo();
+    const project = config({ repoPath: repo.dir, host: { kind: "github", repo: "harbour/tides", write: true }, machineName: name }, repo.dir);
+    const beside = metaBeside(project, join(repo.dir, "scopesoup.config.json"), () => false);
+    try {
+      const settings = hostSettings(project, { SCOPESOUP_MACHINE: "no-longer-read" }, resolve);
+      const [host] = createHosts({ ...settings, records: beside.records! }, { SCOPESOUP_GITHUB_TOKEN: "test-token" }, () => undefined);
+      assert.equal(host?.info.claimMachine, name);
+      const until = new Date(Date.now() + 2 * 3600_000).toISOString();
+      assert.deepEqual(await host!.write!.claim!({ host: host!.info.id, kind: "work", id: "1" }, { until }), { won: true });
+      const line = JSON.parse(repo.git(["show", "refs/scopesoup/meta:records/github/1.jsonl"]).trim()) as { kind: string; by: { machine: string } };
+      assert.deepEqual([line.kind, line.by.machine], ["claimed", name]);
+      assert.equal(fake.comments.get("1"), undefined);
+    } finally {
+      await beside.stop();
+      repo.cleanup();
+    }
   });
 
   test(`meta-branch claim lines and commits name the machine ${name}`, async () => {

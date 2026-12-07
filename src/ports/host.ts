@@ -34,7 +34,7 @@ export interface HostInfo {
   whoami(): Promise<Actor>;
   /** A host that keeps logs per machine (meta branch): this machine's name in the lines it writes. */
   machine?: string;
-  /** A host whose claims are comments, not a log per machine (GitHub): this machine's name in Scope Soup's claim comments. */
+  /** A host whose claims are in Scope Soup's records beside it (GitHub, Jira): this machine's name in them. */
   claimMachine?: string;
   /** The log per machine is shared with other machines (meta branch with writes and a remote), so Scope Soup claims what it starts. */
   shared?: true;
@@ -184,7 +184,7 @@ export interface WorkPatch {
   /**
    * Links to add and remove (#368), applied by the host to the links it has at the moment of the write, so one this machine's store has
    * not read yet (another machine's, or one made on the host) is kept. Blocked by and the types the host keeps; the others are kept in
-   * Scope Soup's log on the host (`links` lines), written by the caller.
+   * Scope Soup's records (`links` lines), written by the caller.
    */
   links?: LinkDelta;
 }
@@ -395,7 +395,7 @@ export interface WritePort {
   askQuestions?(work: Ref, questions: QuestionWrite[]): Promise<{ ids: string[]; at: string; numbers?: number[] }>;
   /**
    * Question comments of Scope Soup's were deleted on the host (a person's "don't ask that"): they are kept with the item
-   * (GitHub: in the log comment) with their numbers, which are never used again, and every other open question of Scope Soup's on
+   * (in its record) with their numbers, which are never used again, and every other open question of Scope Soup's on
    * the item is withdrawn (edited to say so), because the triage runs again. The texts are already inert.
    */
   withdrawQuestions?(work: Ref, deleted: { question: string; n?: number }[]): Promise<void>;
@@ -418,13 +418,10 @@ export interface WritePort {
    * when the rewrite has an answer, and an error when the rewrite comment is gone.
    */
   checkRewrite?(work: Ref, rewrite: string): Promise<void>;
-  /**
-   * Adds a line to Scope Soup's one log comment on the item (GitHub), made with the first line and then edited in place. Its
-   * text is already inert. `fieldsFrom`: fields worked out from the log as the write reads it, merged over `fields`; null writes no
-   * line. A line a write in between took is written again (#377). Throws when the host refuses or does not show it; a `warning` is
-   * something after the line that did not go through (Jira's comment of a `links` line).
-   */
-  logLine?(work: Ref, line: { kind: string; fields: Record<string, unknown>; fieldsFrom?: (log: readonly { kind: string; fields: Record<string, unknown> }[]) => Record<string, unknown> | null }): Promise<void | { warning: string }>;
+  /** Adds a line to the log Scope Soup keeps of the item beside its host (GitHub, Jira: src/hosts/records.ts). Throws when it was not written. */
+  logLine?(work: Ref, line: { kind: string; fields: Record<string, unknown> }): Promise<void>;
+  /** Changes the links, and the parent by its id (null: none), that are kept there because the host cannot keep them. Returns the parent named there before. */
+  logLinks?(work: Ref, change: { links?: LinkDelta; parent?: string | null }): Promise<string | null>;
   /** The item stops waiting for an answer (the label goes) when no question is open on it any more, and no triage rewrite waits. */
   settleQuestions?(work: Ref): Promise<void>;
   /**
@@ -433,9 +430,8 @@ export interface WritePort {
    */
   postAssumptions?(work: Ref, decisions: AssumptionWrite[]): Promise<{ id: string }>;
   /**
-   * A person's verdicts on decisions (`<comment id>-<n>`), sent together: each written into its comment's marker, one edit per
-   * comment; the label goes once no decision on the item is open. Throws `AlreadyAnswered`, before anything is written, when one is
-   * settled already or not there.
+   * A person's verdicts on decisions (`<comment id>-<n>`), sent together in one write to the item's record; the label goes once no
+   * decision on the item is open. Throws `AlreadyAnswered` when one is settled already or not there.
    */
   settleAssumptions?(work: Ref, settles: { id: string; settled: AssumptionSettled }[]): Promise<void>;
   /**
@@ -458,13 +454,12 @@ export interface WritePort {
    */
   changeLabels?(work: Ref, add: string[], remove: string[]): Promise<{ added: string[]; removed: string[] }>;
   /**
-   * Scope Soup claims the item for this machine until `until` (GitHub: a claim comment, then the `scopesoup:claimed` label), or
-   * renews its live claim (the comment edited). Then the lowest live claim must be this one; otherwise this one is released and
-   * the claim is not won. `shown` is the machine's name as people read it, inert already. Throws when the host refuses it.
+   * Scope Soup claims the item for this machine until `until`, or renews its live claim (GitHub, Jira: src/hosts/records.ts). Not won
+   * when a person or another machine has it. Throws when the claim could not be shared with the other machines.
    */
-  claim?(work: Ref, claim: { until: string; shown: string }): Promise<{ won: true } | { won: false; why: string }>;
-  /** Lets go of this machine's claim (its comment edited to released) and, with no other live claim, removes the label. */
-  releaseClaim?(work: Ref, claim: { shown: string }): Promise<void>;
+  claim?(work: Ref, claim: { until: string }): Promise<{ won: true } | { won: false; why: string }>;
+  /** Lets go of this machine's claim. */
+  releaseClaim?(work: Ref): Promise<void>;
   /** Adds and removes assignees (logins) of an item, on a host where the assignee is the holder (GitHub). A person's hold, never a claim. */
   setAssignees?(work: Ref, add: string[], remove: string[]): Promise<void>;
   /**
@@ -485,6 +480,12 @@ export interface WritePort {
   triggerCi?(pipeline: string, gitRef: string, inputs?: Record<string, string>): Promise<Ref | null>;
 }
 
+/** The project's votes on a host that has no field for them: kept in Scope Soup's records beside it, also when the host is read-only. */
+export interface VotePort {
+  /** Sets the votes one action changes, in one write; 0 clears one. `pending`: written here, shared with the other machines later. */
+  setVotes(votes: readonly { item: Ref; vote: number }[], who: string): Promise<Pick<WriteOutcome, "shared" | "problem">>;
+}
+
 /** What the rest of the program is handed for one configured host. */
 export interface Host {
   info: HostInfo;
@@ -498,6 +499,9 @@ export interface Host {
   watch?: WatchPort;
   repository?: RepositoryPort;
   write?: WritePort;
+  votes?: VotePort;
+  /** The agent that holds the Item by its claim in Scope Soup's records, read after a fetch, also when a person is assigned; nothing when none does. */
+  agentClaim?(work: Ref): Promise<string | undefined>;
   /** The merge queue's wait for the project's own CI; only with writes on. */
   queueCi?: QueueCiPort;
 }

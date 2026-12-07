@@ -1,6 +1,6 @@
 // The Jira host: one Jira project (Cloud or Data Center) as a host of work items. It writes only with `allowWrites`
-// (write.ts). With `conventions`, Scope Soup's questions, answers, rewrites, decisions, claims and log are read into each item
-// (conventions.ts). Jira has no pull requests: a Jira project's changes stay on its git remote.
+// (write.ts). With `conventions`, Scope Soup's questions, answers, rewrites and decisions (conventions.ts) and its records (../records.ts)
+// are read into each item. Jira has no pull requests: a Jira project's changes stay on its git remote.
 
 import type { Actor, Priority, Ref, WorkItem } from "../../model/types.ts";
 import type { Capability, Cursor, Host, HostInfo, Page, WorkPort, WritePort } from "../../ports/host.ts";
@@ -10,6 +10,8 @@ import { createJiraClient, JiraError } from "./client.ts";
 import type { JiraScope } from "./map.ts";
 import { actorOf, DEFAULT_ABANDONED_RESOLUTIONS, DEFAULT_BACKLOG_STATUS, DEFAULT_BLOCKS_LINK, DEFAULT_PRIORITIES, ISSUE_FIELDS, isoTime, issueToWork, itemsJql, jqlString, jqlTime, PROPERTY_PREFIX, projectOf, textOf, workRef } from "./map.ts";
 import type { JiraComment, JiraIssue, JiraProperty, JiraUser } from "./rest.ts";
+import type { Records, RecordsView } from "../records.ts";
+import { besideHost, recordIn, withRecords } from "../records.ts";
 import type { JiraRead } from "./conventions.ts";
 import { applyJiraThread, COMMENT_PROPERTY, HANDBACK_KIND, readJiraThread } from "./conventions.ts";
 import type { TransitionTarget } from "./write.ts";
@@ -45,12 +47,12 @@ export interface JiraConfig {
   abandonedResolutions?: string[];
   /** The link type read as "blocked by". Default "Blocks". */
   blocksLink?: string;
-  /** Read Scope Soup's comment and issue properties into each item: more requests per changed issue. */
+  /** Read Scope Soup's comments into each item: more requests per changed issue. */
   conventions?: boolean;
   /** Must be true for the host to get a write port. */
   allowWrites?: boolean;
-  /** This machine's name in Scope Soup's claims. Claims need it, the conventions and writes. */
-  machine?: string;
+  /** Scope Soup's records of the issues, on the project's meta branch. They need the conventions; without them there is no log, claim, vote or verdict. */
+  records?: Records;
   /** The issue type of a new Item. Default "Task". */
   issueType?: string;
   /** The issue type of a split's child, created under its parent. Default "Sub-task". */
@@ -70,13 +72,6 @@ export interface JiraConfig {
    * users, which are asked of Jira every few minutes.
    */
   answerers?: string[];
-  /** How long a claim waits after its write before it reads who stands. Default 2 s. */
-  claimSettleMs?: number;
-  /**
-   * For a person's item commands: an agent's claim in `scopesoup.claim` counts whoever wrote the property, since the person's token
-   * is not the server's. A forged claim only makes the person wait.
-   */
-  claimsOfAnyone?: boolean;
   /** Where a problem that does not stop the host is said (a failed `/myself` or assignable-user read). Default `console.warn`. */
   log?: (line: string) => void;
 }
@@ -93,17 +88,11 @@ export interface JiraThreadComment {
   properties: Record<string, unknown>;
 }
 
-export interface JiraThread {
-  comments: JiraThreadComment[];
-  /** The issue's properties whose key starts with `scopesoup` (`scopesoup.claim`, `scopesoup.log`, `scopesoup.overturns`). */
-  properties: Record<string, unknown>;
-}
-
 export interface JiraHost extends Host {
   info: HostInfo;
   work: WorkPort;
-  /** An issue's comments and Scope Soup's comment and issue properties, as read. */
-  thread(ref: Ref): Promise<JiraThread>;
+  /** An issue's comments with Scope Soup's properties on them, as read. */
+  thread(ref: Ref): Promise<JiraThreadComment[]>;
   /** The same through the trust rule, as the conventions read it. */
   read(ref: Ref): Promise<JiraRead>;
   /** The project's assignable users (asked every five minutes). */
@@ -169,13 +158,13 @@ export function createJiraHost(config: JiraConfig): JiraHost {
   }
 
   const commentLimit = config.commentLimit ?? JIRA_COMMENT_LIMIT;
-  const claims = config.conventions && config.allowWrites && config.machine ? config.machine : undefined;
+  const records = config.conventions ? config.records : undefined;
   const info: HostInfo = {
     id: scope.host,
     capabilities: new Set<Capability>(config.allowWrites ? ["work", "write"] : ["work"]),
     whoami: async () => (await myself()).actor,
     commentLimit,
-    ...(claims ? { claimMachine: claims } : {}),
+    ...(records && config.allowWrites ? { claimMachine: records.machine } : {}),
   };
   /** The sha256 of each issue's description as last read: is a rewrite's original still the description? */
   const bodyShas = new Map<string, string>();
@@ -243,10 +232,10 @@ export function createJiraHost(config: JiraConfig): JiraHost {
     return found;
   }
 
-  const thread = async (ref: Ref): Promise<JiraThread> => threadAs(ref, await selfId());
+  const thread = async (ref: Ref): Promise<JiraThreadComment[]> => threadAs(ref, await selfId());
 
   /** The thread, with the token's own account as read once for it (null: not known). */
-  async function threadAs(ref: Ref, self: string | null): Promise<JiraThread> {
+  async function threadAs(ref: Ref, self: string | null): Promise<JiraThreadComment[]> {
     const key = encodeURIComponent(ref.id);
     // `expand=properties` on the comment list saves a request per comment where Jira honours it (unconfirmed on both); a
     // comment that comes back without `properties` has them read one by one. So does Scope Soup's own comment that comes back with
@@ -265,7 +254,7 @@ export function createJiraHost(config: JiraConfig): JiraHost {
       const text = textOf(scope, comment.body);
       read.push({ id: comment.id, author: actorOf(comment.author), created: isoTime(comment.created), markdown: text.markdown, simplified: text.simplified, properties });
     }
-    return { comments: read, properties: await propertiesAt(`${api}/issue/${key}/properties`) };
+    return read;
   }
 
   /** The token's own account, lower case, or null when it cannot be read yet (then only people's answers count, and it is said). */
@@ -273,7 +262,7 @@ export function createJiraHost(config: JiraConfig): JiraHost {
     try {
       return (await myself()).actor.id.toLowerCase();
     } catch (error) {
-      log(`Jira: could not read the token's own account (/myself), so Scope Soup's own comments and properties do not count this time: ${error instanceof Error ? error.message : String(error)}`);
+      log(`Jira: could not read the token's own account (/myself), so Scope Soup's own comments do not count this time: ${error instanceof Error ? error.message : String(error)}`);
       return null;
     }
   }
@@ -334,12 +323,12 @@ export function createJiraHost(config: JiraConfig): JiraHost {
   /** One issue through the trust rule; the token's account is asked once per read (and kept once known, `myself`). */
   async function read(ref: Ref): Promise<JiraRead> {
     const self = await selfId();
-    const jira = await threadAs(ref, self);
+    const comments = await threadAs(ref, self);
     const may = await answerers();
     // A person's hand-back counts from whoever was the assignee when it was posted, or one named in `answerers`. The changelog is
     // read only for an issue that has one.
-    let handbackFrom = (_comment: JiraThreadComment): boolean => false;
-    if (jira.comments.some((comment) => isHandback(comment) && comment.author.id.toLowerCase() !== self)) {
+    let handbackFrom: ((comment: JiraThreadComment) => boolean) | undefined;
+    if (comments.some((comment) => isHandback(comment) && comment.author.id.toLowerCase() !== self)) {
       let holderAt: (at: string) => string = () => "";
       try {
         holderAt = await assigneeAt(ref);
@@ -351,21 +340,22 @@ export function createJiraHost(config: JiraConfig): JiraHost {
         return configured.has(id) || holderAt(comment.created) === id;
       };
     }
-    return readJiraThread(scope.host, ref, jira, self, (id) => may.has(id), now(), { claimsOfAnyone: config.claimsOfAnyone === true, handbackFrom });
+    return readJiraThread(ref, comments, self, (id) => may.has(id), handbackFrom);
   }
 
   /** Issues with an open question: read again each listing, so a deleted question comment is seen. */
   const parked = new Set<string>();
-  const fill = async (item: WorkItem): Promise<WorkItem> => {
-    const filled = applyJiraThread(item, await read(item.ref), (sha) => !!sha && bodyShas.get(item.ref.id) === sha, now());
+  const recordsHere = async (): Promise<RecordsView | null> => (await records?.read("none")) ?? null;
+  const fill = (item: WorkItem, read: JiraRead, view: RecordsView | null): WorkItem => {
+    const filled = applyJiraThread(item, read, recordIn(view, item.ref), (sha) => !!sha && bodyShas.get(item.ref.id) === sha, now());
     if ((filled.openQuestions?.length ?? 0) > 0) parked.add(item.ref.id);
     else parked.delete(item.ref.id);
     return filled;
   };
 
-  // With the conventions, every listed or fetched issue gets its comments and properties read: a comment bumps the issue's
+  // With the conventions, every listed or fetched issue gets its comments read: a comment bumps the issue's
   // `updated` [known], so a new answer lists its issue.
-  const work: WorkPort = config.conventions
+  const commented: WorkPort = config.conventions
     ? {
       async listWork(since) {
         const page = await plainWork.listWork(since);
@@ -390,15 +380,19 @@ export function createJiraHost(config: JiraConfig): JiraHost {
             if (error.movedTo) movedTo[`${ref.host}:${ref.kind}:${ref.id}`] = error.movedTo;
           }
         }
-        for (const item of items) await fill(item);
+        const threads: JiraRead[] = [];
+        for (const item of items) threads.push(await read(item.ref));
+        const view = await recordsHere();
+        for (const [index, item] of items.entries()) fill(item, threads[index]!, view);
         return { ...page, items, ...(removed.length > 0 ? { removed: [...(page.removed ?? []), ...removed], movedTo: { ...page.movedTo, ...movedTo } } : {}) };
       },
       async getWork(ref) {
         const item = await plainWork.getWork(ref);
-        return item ? fill(item) : null;
+        return item ? fill(item, await read(ref), await recordsHere()) : null;
       },
     }
     : plainWork;
+  const work = records ? withRecords(commented, records, scope.host) : commented;
 
   const write = config.allowWrites
     ? createJiraWrite({
@@ -414,17 +408,15 @@ export function createJiraHost(config: JiraConfig): JiraHost {
         get components() { return (typeof config.components === "function" ? config.components() : config.components) ?? []; },
       },
       onOutsideFilter: config.onOutsideFilter ?? ((key, reason) => log(`Jira: ${key} ${reason}`)),
-      ...(claims ? { machine: claims } : {}),
       self: async () => (await myself()).actor.id,
       read,
       now,
-      sleep: config.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms))),
-      ...(config.claimSettleMs !== undefined ? { claimSettleMs: config.claimSettleMs } : {}),
+      ...(records ? { records } : {}),
     })
     : undefined;
   // The conventions' writes are read back only with the conventions on.
   if (write && !config.conventions) {
-    for (const name of ["askQuestions", "answerQuestion", "answerQuestions", "withdrawQuestions", "postRewrite", "checkRewrite", "logLine", "settleQuestions", "postAssumptions", "settleAssumptions"] as const) delete write[name];
+    for (const name of ["askQuestions", "answerQuestion", "answerQuestions", "postRewrite", "checkRewrite", "settleQuestions", "postAssumptions"] as const) delete write[name];
   }
 
   // The labels the triage may propose: every label on the site (Cloud's `GET /label`; Data Center has no such list [known]).
@@ -434,6 +426,7 @@ export function createJiraHost(config: JiraConfig): JiraHost {
     info,
     work,
     ...(write ? { write } : {}),
+    ...(records ? besideHost(records, now) : {}),
     thread,
     read,
     people,

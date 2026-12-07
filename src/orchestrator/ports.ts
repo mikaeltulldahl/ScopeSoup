@@ -215,7 +215,7 @@ export interface Actions {
    */
   editItem?(item: Ref, patch: WorkPatch): Promise<boolean>;
   /**
-   * A person's size and paths for the item (#369), as a `scope` line in Scope Soup's log on the issue (GitHub, Jira, with writes on),
+   * A person's size and paths for the item (#369), as a `scope` line in Scope Soup's records of the issue (GitHub, Jira, with writes on),
    * which every machine reads; then a re-read. `person` is who set them. Throws when the host refuses; false when the item is not on this host.
    */
   writeScope?(item: Ref, scope: { size: string; paths: string[]; person: string }): Promise<boolean>;
@@ -253,7 +253,7 @@ export interface Actions {
   settleQuestions?(item: Ref): Promise<void>;
   /**
    * Adds a line to the item's own log, on a host that keeps one (meta branch). On GitHub a `session`, `revision`, `review`,
-   * `check` or `edited` line goes into the item's one log comment; a failed write there is `orchestrator.host_write_failed` and
+   * `check` or `edited` line goes into the item's record; a failed write there is `orchestrator.host_write_failed` and
    * does not throw. Elsewhere nothing. `at`: the line's time on the meta branch, when it is not the moment of the write (a line the
    * outbox owed since then).
    */

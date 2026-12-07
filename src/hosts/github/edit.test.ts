@@ -108,10 +108,10 @@ describe("editWork on GitHub", { concurrency: 4 }, () => {
     assert.deepEqual(same.calls, [`GET ${ISSUE}`, `GET ${ISSUE}`]);
   });
 
-  test("state todo: reopens, removes the claim label, and never touches an assignee, needs-decision or other labels", async () => {
-    const f = edit({ issue: issueOf({ state: "closed", state_reason: "completed", labels: [{ name: "tidy" }, { name: "scopesoup:claimed" }, { name: "scopesoup:needs-decision" }] }) }, { state: "todo" });
+  test("state todo: reopens, and never touches an assignee or a label", async () => {
+    const f = edit({ issue: issueOf({ state: "closed", state_reason: "completed", labels: [{ name: "tidy" }, { name: "scopesoup:needs-decision" }] }) }, { state: "todo" });
     await f.done;
-    assert.deepEqual(f.calls, [`GET ${ISSUE}`, `PATCH ${ISSUE}`, `DELETE ${ISSUE}/labels/scopesoup%3Aclaimed`, `GET ${ISSUE}`]);
+    assert.deepEqual(f.calls, [`GET ${ISSUE}`, `PATCH ${ISSUE}`, `GET ${ISSUE}`]);
     assert.deepEqual(f.bodies, [{ state: "open", state_reason: "reopened" }]);
     assert.deepEqual(f.issue.labels, [{ name: "tidy" }, { name: "scopesoup:needs-decision" }]);
   });

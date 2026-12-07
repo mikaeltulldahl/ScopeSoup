@@ -51,7 +51,7 @@ import { findConfig } from "./config/locate.ts";
 import { metaSettings } from "./config/metaSettings.ts";
 import { repositoryOf } from "./config/shared.ts";
 import { recommendations } from "./config/recommend.ts";
-import { createHosts, describeHosts, hostSettings, ignoredVariables, machineSetup } from "./hostSetup.ts";
+import { createHosts, describeHosts, hostSettings, ignoredVariables, machineSetup, metaBeside } from "./hostSetup.ts";
 import { remoteBranches } from "./items/remoteBranch.ts";
 import { jiraBoard } from "./items/jiraBackend.ts";
 import type { JiraHost } from "./hosts/jira/index.ts";
@@ -209,6 +209,10 @@ async function main(): Promise<void> {
   const ignored = ignoredVariables(hostSet, env);
   if (ignored.length > 0) console.log(`The configuration file has a host, so these are not read: ${ignored.join(", ")}.`);
   if (env.SCOPESOUP_MACHINE !== undefined) console.log("SCOPESOUP_MACHINE is no longer read: the configuration file's machineName names this machine.");
+  // A GitHub or Jira project's meta branch beside its host: agents' drafts (decision 173), read into the store with only those, and
+  // Scope Soup's records of the issues (decision 176).
+  const beside = first?.config && !setup && !hostSet.meta && (hostSet.github || hostSet.jira) ? metaBeside(first.config, configFile, multiplayer) : undefined;
+  if (beside?.records) hostSet.records = beside.records;
   // What Scope Soup makes outside its config folder goes on the manifest, for offboarding.
   const configured = createHosts(hostSet, env, console.log, existsSync(configFile) ? (repo, name) => void recordInManifest(configFile, [{ kind: "label", repo, name }], "scopesoup") : undefined,
     (key, reason) => {
@@ -228,12 +232,8 @@ async function main(): Promise<void> {
   // A closed Item's images go `media.keepDaysAfterClose` days after it closed; looked at every hour.
   const mediaTimer = setInterval(() => void media.expire(store.list<WorkItem>("work")).catch(() => undefined), 60 * 60_000);
   mediaTimer.unref();
-  // Agents' drafts are Items on the meta branch (decision 173). A GitHub or Jira project keeps them on a meta branch beside its host:
-  // written as this machine's meta part says (its author and prefix, else Scope Soup and a prefix from the machine's name), shared as
-  // the shared settings are (singleplayer: on this machine's meta ref only), and read into the store with only its drafts.
-  const draftsMeta = first?.config && !setup && !hostSet.meta && (hostSet.github || hostSet.jira) ? draftsMetaHost(first.config, configFile, multiplayer) : undefined;
   const metaItems = configured.find((host): host is MetaBranchHost => "writer" in host && (host as MetaBranchHost).writer !== null && !!host.write?.createWork && !!host.write.editWork && !!host.write.appendLog);
-  const draftsAt: MetaBranchHost | undefined = draftsMeta ?? metaItems;
+  const draftsAt: MetaBranchHost | undefined = beside ?? metaItems;
   const drafts: DraftsHost | undefined = draftsAt?.write ? { host: draftsAt.info.id, write: draftsAt.write, read: (ref) => draftsAt.work.getWork(ref) } : undefined;
   // A draft as the meta branch has it now, for a person's decision: other machines' writes fetched first (a fetch that fails reads
   // what is here).
@@ -243,9 +243,9 @@ async function main(): Promise<void> {
   };
   const sync = createSync({
     store,
-    hosts: draftsMeta ? [...configured, draftsOnly(draftsMeta)] : configured,
+    hosts: beside ? [...configured, draftsOnly(beside)] : configured,
     // The drafts beside GitHub or Jira: an Item there the store still has that is no draft any more leaves at start, not at the next full pass.
-    ...(draftsMeta ? { fullFirst: [draftsMeta.info.id] } : {}),
+    ...(beside ? { fullFirst: [beside.info.id] } : {}),
     intervalMs: Number(env.SCOPESOUP_POLL_SECONDS ?? 20) * 1000,
     pipelines: (env.SCOPESOUP_PIPELINES ?? "").split(",").map((name) => name.trim()).filter(Boolean),
   });
@@ -312,7 +312,7 @@ async function main(): Promise<void> {
     }
     if (writable && actions.changeLabels) labels = { host: writable.info.id, change: actions.changeLabels };
     const editLinks = actions.editItem;
-    if (draftsMeta && writable && writable.info.id !== draftsMeta.info.id) {
+    if (beside && writable && writable.info.id !== beside.info.id) {
       const labelMade = existsSync(configFile) ? (repo: string, name: string) => void recordInManifest(configFile, [{ kind: "label", repo, name }], "scopesoup") : undefined;
       draftsMoveTo = { kind: hostSet.github ? "github" : "jira", open: () => draftMoveTarget(hostSet, env, labelMade), ...(editLinks ? { link: (item: Ref, source: Ref) => editLinks(item, { links: { related: { add: [source], remove: [] } } }) } : {}) };
     }
@@ -464,9 +464,11 @@ async function main(): Promise<void> {
     ...(itemHost?.write ? { items: { host: itemHost.info.id, write: itemHost.write, ...(itemHost.work ? { work: itemHost.work } : {}) } } : {}),
     ...(itemHost?.info.machine ? { machine: itemHost.info.machine } : {}),
     ...(first?.config ? { requests: pickRequests(shared, configFile, first.config.machineName) } : {}),
+    votes: (id: string) => configured.find((host) => host.info.id === id)?.votes,
+    ...(draftsAt?.records ? { records: draftsAt.records } : {}),
     ...(jiraHost ? { jiraItems: jiraBoard(jiraHost, { now: () => new Date() }) } : {}),
     ...(draftsAt?.write
-      ? { drafts: { host: draftsAt.info.id, write: draftsAt.write, read: draftNow, ...(draftsAt.info.machine ? { machine: draftsAt.info.machine } : {}), ...(draftsMoveTo ? { moveTo: draftsMoveTo } : draftsMeta ? { approveOff: `Approve moves a draft to ${hostSet.github ? "GitHub" : "Jira"}, and ${readOnly ?? "writes there are off"}: deny it, or file it there by hand.` } : {}) } }
+      ? { drafts: { host: draftsAt.info.id, write: draftsAt.write, read: draftNow, ...(draftsAt.info.machine ? { machine: draftsAt.info.machine } : {}), ...(draftsMoveTo ? { moveTo: draftsMoveTo } : beside ? { approveOff: `Approve moves a draft to ${hostSet.github ? "GitHub" : "Jira"}, and ${readOnly ?? "writes there are off"}: deny it, or file it there by hand.` } : {}) } }
       : {}),
     ...(description ? { description } : {}),
     ...(hostEdit ? { hostEdit } : {}),
@@ -626,7 +628,7 @@ async function main(): Promise<void> {
     clearInterval(sharedTimer);
     clearInterval(mediaTimer);
     await shared.stop();
-    await Promise.all([...configured, ...(draftsMeta ? [draftsMeta] : [])].map((host) => host.stop?.()));
+    await Promise.all([...configured, ...(beside ? [beside] : [])].map((host) => host.stop?.()));
     await loop?.stop();
     runner?.stopAll("Scope Soup is stopping.");
     await keepAwake?.stop();
@@ -647,26 +649,13 @@ async function main(): Promise<void> {
 }
 
 /**
- * The meta branch a GitHub or Jira project keeps its drafts on (decision 173), in the project's clone, with writes on: as this
- * machine's `meta` part names its author and id prefix, else as Scope Soup with a prefix made from the machine's name.
- */
-function draftsMetaHost(config: ProjectConfig, configFile: string, multiplayer: () => boolean): MetaBranchHost {
-  const part = metaPartOf(configFile);
-  const prefix = part.prefix || `D${config.machineName.replace(/[^A-Za-z0-9]/g, "")}`.slice(0, 16);
-  return createMetaBranchHost({
-    repoDir: config.repoPath, allowWrites: true, machine: config.machineName, remote: config.remote, shares: multiplayer, idPrefix: prefix,
-    person: part.authorName && part.authorEmail ? { name: part.authorName, email: part.authorEmail } : { name: "Scope Soup", email: "scopesoup@localhost.invalid" },
-  });
-}
-
-/**
  * The project's GitHub or Jira host as one Approve of a draft moves it there (decision 173): new instances, as a Connect makes them, so
  * the move's full listing leaves the sync's host (its cursor and caches) alone. On Jira with a filter an earlier Approve's issue is
  * looked for without it, and a new issue outside it stops the move before the draft is closed.
  */
 function draftMoveTarget(hostSet: HostSettings, env: Record<string, string | undefined>, onLabel?: (repo: string, name: string) => void): MoveTarget {
   const outside = new Map<string, string>();
-  const base: HostSettings = { from: hostSet.from, ...(hostSet.machine ? { machine: hostSet.machine } : {}) };
+  const base: HostSettings = { from: hostSet.from, ...(hostSet.machine ? { machine: hostSet.machine } : {}), ...(hostSet.records ? { records: hostSet.records } : {}) };
   const jira = hostSet.jira ? (hostSet.jiraLive?.() ?? hostSet.jira) : undefined;
   const to = createHosts({ ...base, ...(hostSet.github ? { github: hostSet.github } : {}), ...(jira ? { jira } : {}) }, env, () => undefined, onLabel, (key, reason) => outside.set(key, reason))[0]!;
   const unfiltered = jira?.filter ? (({ filter: _filter, ...rest }) => rest)(jira) : undefined;

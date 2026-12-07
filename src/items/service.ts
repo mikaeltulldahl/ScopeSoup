@@ -31,10 +31,8 @@ export interface Backend {
   who: string;
   /** The person as people read them, when `who` is an id (Jira's display name). */
   name?: string;
-  /** Jira: the agent whose live claim stands on the issue (`scopesoup.claim`), whoever wrote it; nothing when none does. */
+  /** GitHub and Jira: `Host.agentClaim`. */
   agentClaim?: (ref: Ref) => Promise<string | undefined>;
-  /** Jira: waits the agents' claim settle time, so a claim written just before an assignee showed can be seen. */
-  settle?: () => Promise<void>;
   /**
    * Jira: the writes go through another account's token (the server's, for the board's picked person), so the host does not say
    * who acted: a hand-back's comment and property name the person, and a release always leaves a comment that names them.
@@ -241,29 +239,28 @@ export async function claimItem(backend: Backend, name: string, options: ClaimOp
   return (await outOfBacklog(backend, done.ref, before)) ? { ...done, message: `${done.message}${MOVED_WORDS}`, movedToTodo: true } : done;
 }
 
+/**
+ * GitHub and Jira, once `person` is assigned: an agent's claim that came first stands, and the assignee is taken off again. An agent
+ * looks for an assignee after its claim is shared, so of two at the same moment at least one sees the other.
+ */
+async function yieldToAgent(backend: Backend, item: WorkItem, person: string, whose: string): Promise<void> {
+  const agent = await backend.agentClaim?.(item.ref);
+  if (!agent) return;
+  await backend.write.setAssignees!(item.ref, [], [person]);
+  throw new Refused(`${wording(item)} was taken by ${agent} first, an agent that is working on it. It is not ${whose}.`);
+}
+
 async function claimOnly(backend: Backend, name: string, options: ClaimOptions): Promise<{ ref: Ref; shared: WriteOutcome["shared"]; message: string }> {
   const ref = itemRef(backend, name);
   const now = backend.now();
   const item = await fetchItem(backend, ref);
   refuse(whyNotClaim(backend, item, now));
-  if (backend.kind === "github") {
+  if (backend.kind !== "metaBranch") {
     if (!backend.write.setAssignees) throw new Refused(`Items cannot be taken on ${backend.host}: it is read-only here.`);
     if (isMe(backend, item)) return { ref, shared: "shared", message: `${wording(item)} is already yours.` };
     await backend.write.setAssignees(ref, [backend.who], []);
-    return { ref, shared: "shared", message: `${backend.who} holds ${wording(item)} (assigned on GitHub). Scope Soup will not start it.` };
-  }
-  if (backend.kind === "jira") {
-    if (!backend.write.setAssignees) throw new Refused(`Items cannot be taken on ${backend.host}: it is read-only here.`);
-    if (isMe(backend, item)) return { ref, shared: "shared", message: `${wording(item)} is already yours.` };
-    await backend.write.setAssignees(ref, [backend.who], []);
-    // An agent's claim checks for an assignee before it writes; one written meanwhile stands, and the assignee is taken off again.
-    await backend.settle?.();
-    const agent = await backend.agentClaim?.(ref);
-    if (agent) {
-      await backend.write.setAssignees(ref, [], [backend.who]);
-      throw new Refused(`${wording(item)} was taken by ${agent} first, an agent that is working on it. It is not yours.`);
-    }
-    return { ref, shared: "shared", message: `${shown(backend)} holds ${wording(item)} (assigned on Jira). Scope Soup will not start it.` };
+    await yieldToAgent(backend, item, backend.who, "yours");
+    return { ref, shared: "shared", message: `${shown(backend)} holds ${wording(item)} (assigned on ${backend.kind === "github" ? "GitHub" : "Jira"}). Scope Soup will not start it.` };
   }
   if (!backend.write.appendLog) throw new Refused(`Items cannot be taken on ${backend.host}: it is read-only here.`);
   if (isMe(backend, item) && live(item, now)) return { ref, shared: "shared", message: `${wording(item)} is already yours.` };
@@ -373,8 +370,8 @@ export async function releaseItem(backend: Backend, name: string, note?: string)
     // Jira names people by account id: the comment names them as people read them, and the text goes out inert.
     const said = `Released by ${shown(backend)}${mine ? "" : `, held by ${jira ? holder.actor.name : holder.actor.id}`}${text ? `: ${text}` : "."}`;
     if ((text || !mine || backend.onBehalf) && backend.write.comment) await backend.write.comment(ref, jira ? inertText(said) : said);
-    // Jira: an agent's claim may stand beside the assignee; then no agent picks it up, that one has it.
-    const agent = jira ? await backend.agentClaim?.(ref) : undefined;
+    // An agent's claim may stand beside the assignee; then no agent picks it up, that one has it.
+    const agent = await backend.agentClaim?.(ref);
     return { ref, shared: "shared", message: `${shown(backend)} released ${whose}${wording(item)} (unassigned). ${agent ? `${agent}, an agent, holds a claim on it.` : "An agent may pick it up."}` };
   }
   if (!backend.write.appendLog) throw new Refused(`Items cannot be released on ${backend.host}: it is read-only here.`);
@@ -438,15 +435,7 @@ export async function assignItem(backend: Backend, name: string, to: Assignee): 
         throw new Refused(`GitHub did not assign ${shownTo} to ${wording(item)}: is it a login with access to the repository? (${error instanceof Error ? error.message : String(error)})`);
       }
     } else await write.setAssignees(ref, [person.id], holder ? [holder.actor.id] : []);
-    // An agent's claim checks for an assignee before it writes (Jira); one written meanwhile stands, and the assignee is taken off again.
-    if (jira) {
-      await backend.settle?.();
-      const agent = await backend.agentClaim?.(ref);
-      if (agent) {
-        await write.setAssignees(ref, [], [person.id]);
-        throw new Refused(`${wording(item)} was taken by ${agent} first, an agent that is working on it. It is not ${shownTo}'s.`);
-      }
-    }
+    await yieldToAgent(backend, item, person.id, `${shownTo}'s`);
     // The host's record says who holds it now, as on the meta branch.
     const after = await backend.work.getWork(ref);
     if (!after || !holdsAs(backend, after, person, now)) throw new Refused(`${wording(item)} is held by ${after?.holder?.actor.name ?? "nobody"} after the change, not by ${shownTo}.`);

@@ -3,18 +3,20 @@
 
 import { branchAsked } from "../../model/branchQuestion.ts";
 import { asLabelChange, changeText, isEmptyChange } from "../../model/labels.ts";
-import type { Actor, Assumption, AssumptionSettled, DecisionOption, HostRewrite, LabelChange, HostRecord, LogRecord, OpenQuestion, OriginalFate, PartGoes, RecordedAnswer, ProposedPart, Ref, WorkItem } from "../../model/types.ts";
-import { asOptions, asRestructuringRecord, KEPT_LINK_TYPES, linksInLog, optionText, parentInLog } from "../../model/types.ts";
+import type { Actor, Assumption, DecisionOption, HostRewrite, LabelChange, HostRecord, OpenQuestion, OriginalFate, PartGoes, RecordedAnswer, ProposedPart, Ref, WorkItem } from "../../model/types.ts";
+import { asOptions, asRestructuringRecord, optionText } from "../../model/types.ts";
 import type { WorkPort } from "../../ports/host.ts";
-import { COMMENT_LIMIT, WorkGone } from "../../ports/host.ts";
+import { WorkGone } from "../../ports/host.ts";
+import type { ItemRecord, Records, RecordsView } from "../records.ts";
+import { applyRecord, nameDuplicate, recordIn } from "../records.ts";
 import type { Client } from "./client.ts";
 import { GitHubError } from "./client.ts";
 import type { Scope } from "./map.ts";
-import { CLAIMED_LABEL, hasLabel, workRef } from "./map.ts";
+import { workRef } from "./map.ts";
 import type { RestComment, RestTimelineEvent } from "./rest.ts";
 
-export type MarkerKind = "question" | "answer" | "rewrite" | "claim" | "log" | "merged" | "batch" | "assumption" | "moved";
-const KINDS = new Set<string>(["question", "answer", "rewrite", "claim", "log", "merged", "batch", "assumption", "moved"]);
+export type MarkerKind = "question" | "answer" | "rewrite" | "merged" | "batch" | "assumption" | "moved";
+const KINDS = new Set<string>(["question", "answer", "rewrite", "merged", "batch", "assumption", "moved"]);
 
 export interface Marker {
   kind: MarkerKind;
@@ -98,44 +100,12 @@ export interface Thread {
   answers: RecordedAnswer[];
   /** The triage rewrites, oldest first: round, the hash of the body each read, and whether it has its answer. */
   rewrites: ThreadRewrite[];
-  /**
-   * Scope Soup's one log comment (the token's own, lowest id), or null when there is none yet. With the highest question
-   * number Scope Soup has used on the issue as far as the log knows (`asked`), and the questions deleted on GitHub, kept so they are
-   * not asked again.
-   */
-  log: { id: number; lines: LogRecord[]; dropped: number } & LogKeep | null;
   /** The newest rewrite, while it waits: no answer, and no other Scope Soup question came after it. */
   waiting: ThreadRewrite | null;
   /** The newest `merged` marker (the closing comment), with the comment's time; null when there is none. */
   merged: Merged | null;
-  /** Scope Soup's claim comments (the token's own), lowest id first, live or not. */
-  claims: ClaimComment[];
-  /** The decisions implementors took themselves, from Scope Soup's `assumption` comments, oldest first, settled or not. */
+  /** The decisions implementors took themselves, from Scope Soup's `assumption` comments, oldest first; their verdicts are in the item's record. */
   assumptions: Assumption[];
-}
-
-/** One claim comment: the machine whose Scope Soup claims the Item, until when, and whether it let go. */
-export interface ClaimComment {
-  id: number;
-  machine: string;
-  until: string;
-  released: boolean;
-}
-
-/** The claims that stand at `now` (ms): not released, `until` not passed. The first (lowest comment id) wins. */
-export const liveClaims = (claims: readonly ClaimComment[], now: number): ClaimComment[] =>
-  claims.filter((claim) => !claim.released && Date.parse(claim.until) > now);
-
-/** The holder an agent's claim shows as, the same actor a claim on the meta branch gives (`scopesoup@laptop-a`). */
-export const claimActor = (machine: string): Actor => ({ id: `scopesoup@${machine}`, name: `scopesoup on ${machine}`, bot: true });
-
-/**
- * A claim comment: one visible line, then the marker. `shown` is the machine name as people see it (made inert by the
- * caller); the marker keeps the name as it is, which is what is compared.
- */
-export function claimBody(machine: string, shown: string, until: string, released: boolean): string {
-  const visible = released ? `Released: Scope Soup (${shown}) no longer works on this.` : `Scope Soup (${shown}) works on this until ${until.slice(11, 16)} UTC.`;
-  return withMarker(visible, "claim", { machine, until, released });
 }
 
 /** What a `merged` marker says, and when its comment was written. */
@@ -164,9 +134,7 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
   const questions: { id: number; n?: number; question: OpenQuestion; optionTexts: string[]; answered: boolean; rewrite?: number; answer?: string }[] = [];
   const answers: RecordedAnswer[] = [];
   const rewrites: ThreadRewrite[] = [];
-  let log: Thread["log"] = null;
   let merged: Merged | null = null;
-  const claims: ClaimComment[] = [];
   const assumptions: Assumption[] = [];
   const answer = (comment: RestComment, text: string, target: (typeof questions)[number] | undefined, extra: { textHash?: string; options?: string[]; by?: string; question?: string; at?: string } = {}): void => {
     if (target) {
@@ -247,20 +215,12 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
         const round = typeof data.round === "number" && Number.isInteger(data.round) && data.round > 0 ? data.round : 0;
         const labels = asLabelChange(data.labels);
         if (round > 0) rewrites.push({ id: String(comment.id), round, bodySha: str(data.bodySha), answered: false, at: comment.created_at, text: rewriteText(comment.body), questions: [], ...(labels ? { labels } : {}) });
-      } else if (marker.kind === "log" && log === null && self !== null && comment.user?.login?.toLowerCase() === self) {
-        // Only the token's own login writes the log; a second log comment (two writers at once) is not read.
-        log = { id: comment.id, ...readLogMarker(marker.data) };
       } else if (marker.kind === "merged") {
         const sha = str(data.sha);
         const batch = typeof data.batch === "number" && Number.isInteger(data.batch) ? data.batch : undefined;
         if (sha) merged = { sha, target: str(data.target), ...(batch !== undefined ? { batch } : {}), at: comment.created_at };
-      } else if (marker.kind === "claim") {
-        // Only the token's own login claims (a marker from anyone else is a plain comment already).
-        const machine = str(data.machine);
-        const until = str(data.until);
-        if (machine && until && !Number.isNaN(Date.parse(until))) claims.push({ id: comment.id, machine, until, released: data.released === true });
       } else if (marker.kind === "assumption" && self !== null && comment.user?.login?.toLowerCase() === self) {
-        // Only the token's own login records decisions and their verdicts (the comment is edited in place).
+        // Only the token's own login records decisions.
         assumptions.push(...readAssumptions(comment.id, comment.created_at, data));
       }
       continue;
@@ -282,7 +242,7 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
   const newest = rewrites[rewrites.length - 1];
   const later = !!newest && questions.some((each) => each.id > Number(newest.id) && each.rewrite !== Number(newest.id));
   const waiting = newest && !newest.answered && !later ? newest : null;
-  return { openQuestions: questions.filter((each) => !each.answered).map((each) => each.question), answers, rewrites, log, waiting, merged, claims, assumptions };
+  return { openQuestions: questions.filter((each) => !each.answered).map((each) => each.question), answers, rewrites, waiting, merged, assumptions };
 }
 
 // --- the decisions an implementor took itself ---
@@ -295,18 +255,10 @@ export interface AssumptionEntry {
   why: string;
 }
 
-/** A verdict in an `assumption` marker: the decision's place in the comment (`n`, from 0), and how it was settled. */
-export interface AssumptionVerdict extends Omit<AssumptionSettled, "item"> {
-  n: number;
-  /** With "overturned": the new Item's number. `work` instead, when the answer went into the running work. */
-  item?: string;
-}
-
 const strs = (value: unknown): string[] => (Array.isArray(value) ? value.map(str).filter(Boolean) : []);
 
-/** The decisions an `assumption` marker records, each with its verdict once it has one. Ids are `<comment id>-<n>`. */
+/** The decisions an `assumption` marker records. Ids are `<comment id>-<n>`. */
 function readAssumptions(id: number, at: string, data: Record<string, unknown>): Assumption[] {
-  const verdicts = readVerdicts(data.settled);
   const out: Assumption[] = [];
   const entries = Array.isArray(data.decisions) ? data.decisions : [];
   entries.forEach((entry, n) => {
@@ -315,52 +267,23 @@ function readAssumptions(id: number, at: string, data: Record<string, unknown>):
     const question = str(fields.question);
     const chosen = str(fields.chosen);
     if (!question || !chosen) return;
-    const verdict = verdicts.find((each) => each.n === n);
-    const settled: AssumptionSettled | undefined = verdict
-      ? { verdict: verdict.verdict, at: verdict.at, by: verdict.by, ...(verdict.answer ? { answer: verdict.answer } : {}), ...(verdict.item ? { item: { host: "github", kind: "work", id: verdict.item } } : {}), ...(verdict.work ? { work: true as const } : {}) }
-      : undefined;
-    out.push({ id: `${id}-${n}`, at, question, chosen, others: strs(fields.others), why: str(fields.why), ...(settled ? { settled } : {}) });
+    out.push({ id: `${id}-${n}`, at, question, chosen, others: strs(fields.others), why: str(fields.why) });
   });
-  return out;
-}
-
-/** The verdicts of an `assumption` marker; one that does not read is left out (its decision stays open). */
-export function readVerdicts(value: unknown): AssumptionVerdict[] {
-  const out: AssumptionVerdict[] = [];
-  for (const each of Array.isArray(value) ? value : []) {
-    if (typeof each !== "object" || each === null || Array.isArray(each)) continue;
-    const fields = each as Record<string, unknown>;
-    const n = typeof fields.n === "number" && Number.isInteger(fields.n) && fields.n >= 0 ? fields.n : -1;
-    if (n < 0 || (fields.verdict !== "accepted" && fields.verdict !== "overturned") || out.some((one) => one.n === n)) continue;
-    const answer = str(fields.answer);
-    const item = str(fields.item);
-    out.push({ n, verdict: fields.verdict, at: str(fields.at), by: str(fields.by) || "someone", ...(answer ? { answer } : {}), ...(item ? { item } : {}), ...(fields.work === true ? { work: true as const } : {}) });
-  }
   return out;
 }
 
 /**
- * Scope Soup's comment with the decisions an implementor took itself: each in words with its verdict once it has one, then the
- * `assumption` marker with the decisions and the verdicts. The texts are inert already.
+ * Scope Soup's comment with the decisions an implementor took itself, in words, then the `assumption` marker with them. The texts are
+ * inert already.
  */
-export function assumptionBody(decisions: readonly AssumptionEntry[], settled: readonly AssumptionVerdict[] = []): string {
-  const line = (each: AssumptionEntry, n: number): string => {
-    const verdict = settled.find((one) => one.n === n);
-    const said = verdict
-      ? verdict.verdict === "accepted"
-        ? ` _Accepted by ${verdict.by}._`
-        : ` _Overturned by ${verdict.by}: ${verdict.answer ?? ""}${verdict.item ? ` Reworked in #${verdict.item}.` : verdict.work ? " It went into the running work." : ""}_`
-      : "";
-    return `${n + 1}. **${each.question}** Chose: ${each.chosen}.${each.others.length > 0 ? ` Other options: ${each.others.join("; ")}.` : ""}${each.why ? ` Why: ${each.why}` : ""}${said}`;
-  };
+export function assumptionBody(decisions: readonly AssumptionEntry[]): string {
+  const line = (each: AssumptionEntry, n: number): string =>
+    `${n + 1}. **${each.question}** Chose: ${each.chosen}.${each.others.length > 0 ? ` Other options: ${each.others.join("; ")}.` : ""}${each.why ? ` Why: ${each.why}` : ""}`;
   const visible = [
     "**The implementor decided these itself**, as cheap to change later; the work went on. Accept or overturn each on Scope Soup's board.",
     decisions.map(line).join("\n"),
   ].join("\n\n");
-  return withMarker(visible, "assumption", {
-    decisions: decisions.map((each) => ({ question: each.question, chosen: each.chosen, others: each.others, why: each.why })),
-    ...(settled.length > 0 ? { settled: settled.map((each) => ({ ...each })) } : {}),
-  });
+  return withMarker(visible, "assumption", { decisions: decisions.map((each) => ({ question: each.question, chosen: each.chosen, others: each.others, why: each.why })) });
 }
 
 /** The proposed description inside a rewrite comment's `<details>`, or the visible part as it is. */
@@ -388,177 +311,15 @@ function picksRecommendation(answer: string, recommendation: string | undefined)
   return wanted !== "" && (given === wanted || given.startsWith(`${wanted}:`));
 }
 
-// --- the log comment ---
-
-/** The writer of every line in the log comment: Scope Soup (`SCOPESOUP` in the orchestrator). */
-const LOG_WRITER = { who: "scopesoup", agent: true };
-/** A session's summary is cut to this in the log comment, and a review's findings to `FINDINGS_CHARS` in all. */
-export const SUMMARY_CHARS = 500;
-export const FINDINGS_CHARS = 2000;
-
-const clip = (text: string, chars: number): string => (text.length > chars ? `${text.slice(0, chars - 3)}...` : text);
-
-/** What the log comment keeps besides its lines: the highest question number used, and the questions deleted on GitHub. */
-export interface LogKeep {
-  asked: number;
-  deleted: { question: string; n?: number }[];
-}
-
 const positive = (value: unknown): number | undefined => (typeof value === "number" && Number.isInteger(value) && value > 0 ? value : undefined);
 
-/** The lines and the dropped count of a log marker; a line that is not `{at, kind, fields}` is skipped. */
-function readLogMarker(data: Record<string, unknown>): { lines: LogRecord[]; dropped: number } & LogKeep {
-  const lines: LogRecord[] = [];
-  for (const line of Array.isArray(data.lines) ? data.lines : []) {
-    if (typeof line !== "object" || line === null) continue;
-    const { at, kind, fields } = line as Record<string, unknown>;
-    if (typeof at !== "string" || typeof kind !== "string" || !kind) continue;
-    const own = typeof fields === "object" && fields !== null && !Array.isArray(fields) ? (fields as Record<string, unknown>) : {};
-    lines.push({ at, by: LOG_WRITER, kind, fields: own });
-  }
-  const dropped = typeof data.dropped === "number" && Number.isInteger(data.dropped) && data.dropped > 0 ? data.dropped : 0;
-  const deleted: LogKeep["deleted"] = [];
-  for (const each of Array.isArray(data.deleted) ? data.deleted : []) {
-    const question = typeof each === "object" && each !== null ? str((each as Record<string, unknown>).question) : "";
-    const n = typeof each === "object" && each !== null ? positive((each as Record<string, unknown>).n) : undefined;
-    if (question) deleted.push({ question, ...(n ? { n } : {}) });
-  }
-  const asked = Math.max(positive(data.asked) ?? 0, ...deleted.map((each) => each.n ?? 0));
-  return { lines, dropped, asked, deleted };
-}
-
-/**
- * Every log comment of the token's own login, oldest first (`readThread` reads only the first). Two writers that each posted the first
- * line at once make two (#377); the log write folds them into the first.
- */
-export function logComments(comments: readonly RestComment[], self: string | null): ({ id: number; lines: LogRecord[]; dropped: number; whole: boolean } & LogKeep)[] {
-  if (self === null) return [];
-  return comments.flatMap((comment) => {
-    const marker = readMarker(comment.body);
-    if (marker?.kind !== "log" || comment.user?.login?.toLowerCase() !== self) return [];
-    const log = readLogMarker(marker.data);
-    // `whole`: every line of it was read, so writing it elsewhere loses none.
-    return [{ id: comment.id, ...log, whole: Array.isArray(marker.data.lines) && marker.data.lines.length === log.lines.length }];
-  });
-}
-
-/** A line's fields as the log comment keeps them: a session's summary cut to 500 characters, a review's (or a check's) findings to 2,000 in all. */
-export function clipLogFields(kind: string, fields: Record<string, unknown>): Record<string, unknown> {
-  const out = { ...fields };
-  if (kind === "session" && typeof out.summary === "string") out.summary = clip(out.summary, SUMMARY_CHARS);
-  if ((kind === "review" || kind === "check") && Array.isArray(out.findings)) {
-    let left = FINDINGS_CHARS;
-    const kept: string[] = [];
-    for (const finding of out.findings) {
-      if (typeof finding !== "string" || left <= 3) continue;
-      const text = clip(finding, left);
-      kept.push(text);
-      left -= text.length;
-    }
-    out.findings = kept;
-  }
-  return out;
-}
-
-const words = (value: unknown): string => (typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "");
-const shortSha = (value: unknown): string => words(value).slice(0, 7);
-
-export interface LogLine {
-  at: string;
-  kind: string;
-  fields: Record<string, unknown>;
-}
-
-/** One log line in words, for people. The fields are inert already. */
-function lineInWords(line: LogLine): string {
-  const f = line.fields;
-  let said: string;
-  if (line.kind === "session") {
-    const minutes = typeof f.durationMs === "number" ? `, ${Math.max(1, Math.round(f.durationMs / 60_000))} min` : "";
-    said = `${words(f.role) || "a"} session ${words(f.outcome) || "ended"}${minutes}${words(f.summary) ? `: ${words(f.summary)}` : "."}${words(f.next) ? ` Next: ${words(f.next)}.` : ""}`;
-  } else if (line.kind === "revision") {
-    said = `revision ${shortSha(f.sha)}${words(f.branch) ? ` on ${words(f.branch)}` : ""}${f.handback === true ? ", handed back" : ""}.`;
-  } else if (line.kind === "review") {
-    const count = Array.isArray(f.findings) ? f.findings.length : 0;
-    said = `review of ${shortSha(f.sha)}: ${words(f.verdict) || "done"}${count > 0 ? `, ${count} finding${count > 1 ? "s" : ""}` : ""}.`;
-  } else if (line.kind === "check") {
-    said = `check of ${shortSha(f.sha)}: ${words(f.verdict) || "done"}${words(f.command) ? ` (${words(f.command)})` : ""}.`;
-  } else if (line.kind === "edited") {
-    const changed = Array.isArray(f.changed) ? f.changed.map(words).filter(Boolean).join(", ") : "";
-    said = `edited ${changed || "the item"}${words(f.via) ? ` via ${words(f.via)}` : ""}.`;
-  } else if (line.kind === "duplicate") {
-    said = `closed as a duplicate of #${words(f.of)}.`;
-  } else if (line.kind === "scope") {
-    const paths = Array.isArray(f.paths) ? f.paths.map(words).filter(Boolean) : [];
-    said = `${words(f.person) || "a person"} set the size to ${words(f.size) || "?"} and the paths to ${paths.length > 0 ? paths.join(", ") : "none"}.`;
-  } else if (line.kind === "links") {
-    const named = LINKS_LINE_LISTS.flatMap((type) => (Array.isArray(f[type]) ? [`${LINKS_LINE_WORDS[type]} ${(f[type] as unknown[]).map((id) => `#${words(id)}`).join(", ") || "none"}`] : []));
-    said = `links: ${named.join("; ") || "none"}.`;
-  } else said = `${words(line.kind)}.`;
-  return `- ${line.at.slice(0, 16).replace("T", " ")} UTC: ${said}`;
-}
-
-/** The lists a `links` line may have: the link types the host has no link for, and the parent it cannot keep (decision 175). */
-const LINKS_LINE_LISTS = [...KEPT_LINK_TYPES, "parent"];
-const LINKS_LINE_WORDS: Record<string, string> = { parent: "child of", related: "related to", conflictsWith: "conflicts with", duplicateOf: "duplicate of" };
-
-/** A `links` line's links in words, for a comment on a host whose log is not shown (Jira's property): "Conflicts with DEMO-3." */
-export function linksComment(fields: Record<string, unknown>): string {
-  const named = LINKS_LINE_LISTS.flatMap((type) => (Array.isArray(fields[type]) && fields[type].length > 0 ? [`${LINKS_LINE_WORDS[type]} ${(fields[type] as unknown[]).map(words).join(", ")}`] : []));
-  return `Scope Soup's links of this issue that Jira has no link for: ${named.join("; ") || "none any more"}.`;
-}
-
-/**
- * `lines` without their `cut` oldest, apart from the newest `links` line and the newest `scope` line: they hold the links the host has
- * no link for (#368) and a person's size and paths (#369), which nothing else keeps, so they are never dropped.
- */
-export function dropOldest<T extends { kind: string }>(lines: readonly T[], cut: number): T[] {
-  const pinned = new Set([lines.findLastIndex((line) => line.kind === "links"), lines.findLastIndex((line) => line.kind === "scope")]);
-  let left = cut;
-  return lines.filter((_line, index) => pinned.has(index) || left-- <= 0);
-}
-
-/**
- * The log comment: the lines in words, newest last, then the marker. Over the comment limit the oldest lines are dropped and counted.
- * `keep` (the highest question number used, the deleted questions) is never dropped. Its texts are inert already.
- */
-export function logBody(lines: readonly LogLine[], dropped: number, keep: LogKeep = { asked: 0, deleted: [] }): string {
-  let kept = [...lines];
-  let gone = dropped;
-  const deleted = keep.deleted.map((each) => `${each.n ? `Q${each.n} ` : ""}"${words(each.question)}"`).join(", ");
-  const build = (): string => {
-    const visible = [
-      "**Scope Soup's log** (one comment, edited in place; newest last)",
-      ...(deleted ? [`_Questions deleted on GitHub, not to be asked again: ${deleted}._`] : []),
-      ...(gone > 0 ? [`_${gone} older line${gone > 1 ? "s" : ""} dropped._`] : []),
-      kept.map(lineInWords).join("\n"),
-    ].join("\n\n");
-    return withMarker(visible, "log", {
-      lines: kept.map((line) => ({ at: line.at, kind: line.kind, fields: line.fields })), dropped: gone,
-      ...(keep.asked > 0 ? { asked: keep.asked } : {}), ...(keep.deleted.length > 0 ? { deleted: keep.deleted } : {}),
-    });
-  };
-  let body = build();
-  while (body.length > COMMENT_LIMIT && kept.length > 1) {
-    // About as many lines as the excess needs, at least one; then built again.
-    const cut = Math.min(kept.length - 1, Math.max(1, Math.floor(((body.length - COMMENT_LIMIT) / body.length) * kept.length)));
-    const next = dropOldest(kept, cut);
-    // Only pinned lines left: nothing more can go (the comment is then over the limit, and GitHub says so).
-    if (next.length === kept.length) break;
-    gone += kept.length - next.length;
-    kept = next;
-    body = build();
-  }
-  return body;
-}
-
 /** The item's record for `recover.ts`. `bodyKnown` says whether the issue's body is the one whose sha256 a rewrite names. */
-export function hostRecordOf(thread: Thread, bodyKnown: (sha: string) => boolean): HostRecord {
+export function hostRecordOf(thread: Thread, kept: ItemRecord, bodyKnown: (sha: string) => boolean): HostRecord {
   const record: HostRecord = {
-    log: thread.log?.lines ?? [], dropped: thread.log?.dropped ?? 0, rewriteRounds: Math.max(0, ...thread.rewrites.map((rewrite) => rewrite.round)),
+    log: kept.log, rewriteRounds: Math.max(0, ...thread.rewrites.map((rewrite) => rewrite.round)),
     rewriteQuestions: thread.rewrites.flatMap((rewrite) => rewrite.questions.flatMap((each) => (each.question.id ? [each.question.id] : []))),
   };
-  if (thread.log && thread.log.deleted.length > 0) record.deletedQuestions = thread.log.deleted.map((each) => each.question);
+  if (kept.deleted.length > 0) record.deletedQuestions = kept.deleted.map((each) => each.question);
   const waiting = thread.waiting;
   if (waiting) {
     const rewrite: HostRewrite = { id: waiting.id, round: waiting.round, at: waiting.at, text: waiting.text, bodyKnown: bodyKnown(waiting.bodySha), questions: waiting.questions.map((each) => each.question), ...(waiting.labels ? { labels: waiting.labels } : {}) };
@@ -569,7 +330,7 @@ export function hostRecordOf(thread: Thread, bodyKnown: (sha: string) => boolean
 
 /**
  * The number the next question on the issue gets: one more than any its trusted question or answer markers name, so none is reused.
- * And more than `used` (the log comment's highest, which counts deleted questions).
+ * And more than `used` (the record's highest, which counts deleted questions).
  */
 export function nextQuestionNumber(comments: RestComment[], self: string | null, used = 0): number {
   let highest = used;
@@ -684,18 +445,10 @@ export function answersBody(entries: readonly { to: number | null; n?: number; g
 }
 
 /**
- * Sets the item's questions, answers and `needsDecision` (`waitsForAnswer`) from its thread. And Scope Soup's record (log comment, rewrites), when it
- * has one; `bodyKnown` says whether the issue's body has the sha256 a rewrite names. An open issue with a live claim at `now`
- * (ms) is doing, held by that claim's machine until its `until`; an assignee (a person's hold) stays the holder.
+ * Sets the item's questions, answers, decisions and `needsDecision` (`waitsForAnswer`) from its thread, and what Scope Soup's record of it
+ * says (`applyRecord`); `open` says whether the host shows it as open. `bodyKnown` says whether the issue's body has the sha256 a rewrite names.
  */
-export function applyThread(item: WorkItem, thread: Thread, bodyKnown: (sha: string) => boolean = () => false, now: number = Date.now()): WorkItem {
-  const claim = liveClaims(thread.claims, now)[0];
-  if (claim && item.hostState === "open") {
-    if (!item.holder) item.holder = { actor: claimActor(claim.machine), until: claim.until };
-    if (item.state === "todo") item.state = "doing";
-    // Backlog is only for an Item in state todo (decision 121).
-    delete item.backlog;
-  }
+export function applyThread(item: WorkItem, thread: Thread, record: ItemRecord, open: boolean, now: number, bodyKnown: (sha: string) => boolean = () => false): WorkItem {
   // The question whether to delete a closed Item's branch (#342) asks only while the Item is closed, and only for its latest close: it
   // asks nothing on the issue opened again, nor after a later close (the issue keeps the comment, and the label, until it is answered).
   const closed = item.state === "done" || item.state === "abandoned";
@@ -704,19 +457,10 @@ export function applyThread(item: WorkItem, thread: Thread, bodyKnown: (sha: str
   // The label's rule: an open question, or a triage rewrite waiting for Accept, Edit or Reject.
   if (waitsForAnswer({ ...thread, openQuestions: asks })) item.needsDecision = true;
   if (thread.answers.length > 0) item.answers = thread.answers;
-  if (thread.log || thread.rewrites.length > 0) item.hostRecord = hostRecordOf(thread, bodyKnown);
+  if (record.log.length > 0 || record.deleted.length > 0 || thread.rewrites.length > 0) item.hostRecord = hostRecordOf(thread, record, bodyKnown);
   if (thread.merged) item.merged = { ...thread.merged };
   if (thread.assumptions.length > 0) item.assumptions = thread.assumptions;
-  // GitHub does not say which issue a duplicate duplicates; Scope Soup's log comment does.
-  const duplicate = item.hostState === "closed:duplicate" ? thread.log?.lines.filter((line) => line.kind === "duplicate" && str(line.fields.of)).pop() : undefined;
-  if (duplicate) item.duplicateOf = { host: item.ref.host, kind: "work", id: str(duplicate.fields.of) };
-  // The links the host has no link for, in Scope Soup's log (#368), next to those it keeps.
-  const logged = linksInLog(item.ref, thread.log?.lines ?? []);
-  if (logged.length > 0) item.links = [...(item.links ?? []).filter((link) => !logged.some((each) => each.type === link.type)), ...logged];
-  // The parent the host cannot keep (decision 175). The host's own wins.
-  const parent = item.parent ? undefined : parentInLog(item.ref, thread.log?.lines ?? []);
-  if (parent) Object.assign(item, { parent, parentInLog: true });
-  return item;
+  return applyRecord(item, record, open, now);
 }
 
 const issueNumberOf = (url: string | undefined): string | null => /\/issues\/(\d+)$/.exec(url ?? "")?.[1] ?? null;
@@ -729,11 +473,8 @@ export interface ConventionsDeps {
   now(): number;
   /** The sha256 of the issue's body as last read, if known (a rewrite's `original` is that body when the hashes match). */
   bodySha?(id: string): string | undefined;
-  /**
-   * The issue has the `scopesoup:claimed` label and no live claim (it expired, or was released and the label stayed): the
-   * adapter removes the label, with writes on. Absent: the label is left, and the Item reads as unclaimed all the same.
-   */
-  staleClaimLabel?(id: string, label: string): Promise<void>;
+  /** Scope Soup's records of the issues; absent on a board with no project configuration. */
+  records?: Records;
 }
 
 /**
@@ -807,17 +548,14 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
     return last !== undefined && last > mergedAt ? last : undefined;
   }
 
-  const fill = async (item: WorkItem, comments: Iterable<RestComment> | undefined): Promise<WorkItem> => {
-    const self = await selfLogin();
-    const thread = readThread(item.ref, [...(comments ?? [])], self);
-    const filled = applyThread(item, thread, (sha) => !!sha && deps.bodySha?.(item.ref.id) === sha, deps.now());
-    // A claim label with no live claim behind it is stale; the next instance that sees it removes it. Not without knowing
-    // the token's login: then no claim comment can be trusted, so none can be told live.
-    const stale = hasLabel(filled.labels, CLAIMED_LABEL);
-    if (stale && self !== null && deps.staleClaimLabel && liveClaims(thread.claims, deps.now()).length === 0) {
-      await deps.staleClaimLabel(item.ref.id, stale);
-      filled.labels = filled.labels.filter((label) => label !== stale);
-    }
+  const recordsHere = async (): Promise<RecordsView | null> => (await deps.records?.read("none")) ?? null;
+
+  const fill = async (item: WorkItem, comments: Iterable<RestComment> | undefined, records: RecordsView | null): Promise<WorkItem> => {
+    const thread = readThread(item.ref, [...(comments ?? [])], await selfLogin());
+    const record = recordIn(records, item.ref);
+    const filled = applyThread(item, thread, record, item.hostState === "open", deps.now(), (sha) => !!sha && deps.bodySha?.(item.ref.id) === sha);
+    // GitHub does not say which issue a duplicate duplicates; the record does.
+    if (filled.hostState === "closed:duplicate") nameDuplicate(filled, record);
     if (filled.merged && filled.hostState === "open") {
       const reopened = await reopenedSince(item.ref.id, filled.merged.at);
       if (reopened) filled.merged.reopened = reopened;
@@ -894,7 +632,8 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
       }
       if (page.unchanged && extra.length === 0 && removed.length === 0) return page;
       const items = [...page.items, ...extra];
-      for (const item of items) await fill(item, kept?.get(item.ref.id)?.values());
+      const records = await recordsHere();
+      for (const item of items) await fill(item, kept?.get(item.ref.id)?.values(), records);
       const { unchanged: _unchanged, ...rest } = page;
       return { ...rest, items, ...(removed.length > 0 ? { removed: [...(rest.removed ?? []), ...removed], movedTo: { ...rest.movedTo, ...movedTo } } : {}) };
     },
@@ -908,7 +647,7 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
         if (comments.size > 0) kept.set(ref.id, comments);
         else kept.delete(ref.id);
       }
-      return fill(item, comments.values());
+      return fill(item, comments.values(), await recordsHere());
     },
   };
 }

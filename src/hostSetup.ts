@@ -4,10 +4,13 @@
 // The rule: a `host` in the file wins, and the SCOPESOUP_GITHUB_REPO, SCOPESOUP_WRITE,
 // SCOPESOUP_META_* variables are then not read. The machine's name is only the file's `machineName`.
 
+import { metaPartOf } from "./config/edit.ts";
 import type { HostConfig, ProjectConfig } from "./config/types.ts";
 import { createGitHubHost } from "./hosts/github/index.ts";
 import { createJiraHost } from "./hosts/jira/index.ts";
+import type { MetaBranchHost } from "./hosts/metaBranch/index.ts";
 import { createMetaBranchHost, DEFAULT_META_REF } from "./hosts/metaBranch/index.ts";
+import type { Records } from "./hosts/records.ts";
 import type { Host } from "./ports/host.ts";
 
 type Env = Record<string, string | undefined>;
@@ -32,8 +35,8 @@ export interface HostSettings {
    * name. Absent only without a configuration file, and then nothing may be written.
    */
   machine?: string;
-  /** The hosts are for a person's item commands (`scopesoup item`), not for the server: Jira then sees agents' claims whoever wrote them. */
-  personCommands?: boolean;
+  /** Scope Soup's records of the GitHub or Jira issues (decision 176); absent, the ones on `meta` when that is there too. */
+  records?: Records;
 }
 
 const ENV_HOST_VARIABLES = ["SCOPESOUP_GITHUB_REPO", "SCOPESOUP_WRITE", "SCOPESOUP_META_REPO", "SCOPESOUP_META_WRITE", "SCOPESOUP_META_AUTHOR_NAME", "SCOPESOUP_META_AUTHOR_EMAIL", "SCOPESOUP_META_PREFIX", "SCOPESOUP_META_REMOTE", "SCOPESOUP_META_FETCH_SECONDS"];
@@ -82,13 +85,28 @@ export function hostSettings(config: ProjectConfig | null, env: Env, resolvePath
   return settings;
 }
 
+/**
+ * The meta branch beside a GitHub or Jira project's host, in the project's clone, with writes on: its drafts (decision 173) and Scope
+ * Soup's records of its issues (decision 176). Its commits are by the author `meta` in this machine's file names, else by Scope Soup, and
+ * a draft's id has its prefix, else one made from the machine's name. Singleplayer (`shares`): this machine's meta ref only.
+ */
+export function metaBeside(config: ProjectConfig, configFile: string, shares: () => boolean): MetaBranchHost {
+  const part = metaPartOf(configFile);
+  const prefix = part.prefix || `D${config.machineName.replace(/[^A-Za-z0-9]/g, "")}`.slice(0, 16);
+  return createMetaBranchHost({
+    repoDir: config.repoPath, allowWrites: true, machine: config.machineName, remote: config.remote, shares, idPrefix: prefix,
+    person: part.authorName && part.authorEmail ? { name: part.authorName, email: part.authorEmail } : { name: "Scope Soup", email: "scopesoup@localhost.invalid" },
+  });
+}
+
 /** Creates the hosts. The GitHub host reads its token from SCOPESOUP_GITHUB_TOKEN, the Jira host from SCOPESOUP_JIRA_TOKEN. */
 export function createHosts(settings: HostSettings, env: Env, log: (line: string) => void = console.log, onLabelCreated?: (repo: string, name: string) => void, onOutsideFilter?: (key: string, reason: string) => void): Host[] {
   const configured: Host[] = [];
+  let records = settings.records;
   const meta = settings.meta;
   if (meta) {
     if (meta.write && !meta.prefix) log("Warning: no id prefix is set (meta.prefix in this machine's scopesoup.config.json, or SCOPESOUP_META_PREFIX), so no item can be created on this machine. Give each machine its own prefix (A, B, ...).");
-    configured.push(createMetaBranchHost({
+    const host = createMetaBranchHost({
       repoDir: meta.repoPath,
       ...(meta.write && meta.authorName && meta.authorEmail
         ? {
@@ -101,14 +119,15 @@ export function createHosts(settings: HostSettings, env: Env, log: (line: string
           ...(meta.prefix ? { idPrefix: meta.prefix } : {}),
         }
         : {}),
-    }));
+    });
+    configured.push(host);
+    records ??= host.records ?? undefined;
   }
   const gh = settings.github;
   if (gh) {
     const token = env.SCOPESOUP_GITHUB_TOKEN;
     if (!token) throw new Error(`The GitHub host ${gh.repo} is configured but SCOPESOUP_GITHUB_TOKEN is not set. The token is only read from the environment.`);
-    // Claim comments name the machine, as the meta branch's lines do.
-    configured.push(createGitHubHost({ token, repo: gh.repo, allowWrites: gh.write, conventions: true, ...(settings.machine ? { machine: settings.machine } : {}), ...(onLabelCreated ? { onLabelCreated: (name: string) => onLabelCreated(gh.repo, name) } : {}) }));
+    configured.push(createGitHubHost({ token, repo: gh.repo, allowWrites: gh.write, conventions: true, ...(records ? { records } : {}), ...(onLabelCreated ? { onLabelCreated: (name: string) => onLabelCreated(gh.repo, name) } : {}) }));
   }
   const jira = settings.jira;
   if (jira) {
@@ -119,11 +138,10 @@ export function createHosts(settings: HostSettings, env: Env, log: (line: string
       const now = settings.jiraLive?.();
       return now && now.site === jira.site && now.project === jira.project ? now : jira;
     };
-    // Claims name the machine, as on GitHub. The project's changes stay on its git remote: Jira has no pull requests.
+    // The project's changes stay on its git remote: Jira has no pull requests.
     configured.push(createJiraHost({
       site: jira.site, project: jira.project, deployment: jira.deployment, token, conventions: true, allowWrites: jira.write,
-      ...(settings.machine ? { machine: settings.machine } : {}),
-      ...(settings.personCommands ? { claimsOfAnyone: true } : {}),
+      ...(records ? { records } : {}),
       // Live: asked at each read and write, so a change in Settings holds from the next one.
       filter: () => live().filter,
       components: () => live().components,

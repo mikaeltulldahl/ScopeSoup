@@ -5,6 +5,7 @@
 import { isItemId } from "./ids.ts";
 import { mergeSettings, SETTINGS_FILE, SETTINGS_LOG } from "./settings.ts";
 import { isRequestsLog } from "./requests.ts";
+import { recordOf } from "../records.ts";
 
 /** One entry of a tree, as `git ls-tree` gives it. */
 export interface TreeEntry {
@@ -38,8 +39,8 @@ export function itemPath(path: string): { id: string; file: "item.md" | "log.jso
   return CONFLICT_FILE.test(name) ? { id, file: "conflict" } : null;
 }
 
-/** An append-only log: an item's `log.jsonl`, the settings' log, or a month's picks' requests (`requests.ts`). */
-export const isLogFile = (path: string): boolean => path === SETTINGS_LOG || isRequestsLog(path) || itemPath(path)?.file === "log.jsonl";
+/** An append-only log: an item's `log.jsonl`, the settings' log, a month's picks' requests (`requests.ts`), or an issue's record (`../records.ts`). */
+export const isLogFile = (path: string): boolean => path === SETTINGS_LOG || isRequestsLog(path) || recordOf(path) !== null || itemPath(path)?.file === "log.jsonl";
 
 // --- logs ---
 
