@@ -209,7 +209,7 @@ test("the State menu's lane edit to To do takes the idle child and leaves a runn
   assert.ok(loadJobs(store)[running.key], "its job runs on");
 });
 
-test("a move over the API to To do or to triage takes the idle child as a pick does, and leaves a running child where it is (J5, #390)", async () => {
+test("a move over the API to To do takes the idle child as a pick does, and leaves a running child where it is; one to triage is the parent's alone (J5, J1, #390)", async () => {
   const at = "2026-11-18T09:00:00Z";
   const move = async (key: string, to: string) => post("/api/item/move", { ref: key, to, seen: (await pageOf(key)).item.stamp }, undefined, agentsBase);
   const parent = await make("Mend the gate");
@@ -236,8 +236,8 @@ test("a move over the API to To do or to triage takes the idle child as a pick d
   const waiting = await make("Buy the grease", other.ref);
   const again = await move(other.key, "triage");
   assert.equal(again.status, 200, JSON.stringify(again.body));
-  assert.deepEqual(again.body.children, { moved: [waiting.ref.id], stayed: [] });
-  assert.ok(pickedFor(loadJobs(store)[waiting.key], "triage"));
+  assert.equal(again.body.children, undefined);
+  assert.equal(loadJobs(store)[waiting.key], undefined, "no triage starts on a Backlog child nobody asked for");
 
   // A refused move moves no child.
   const refused = await move(parent.key, "merge-queue");

@@ -3010,8 +3010,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /**
-   * `POST /api/item/edit` and `POST /api/item/move`. A lane edit (Backlog or To do) and a move to To do or triage move a parent: its idle
-   * open children go with it, the same way a pick moves them (J5, #362, #390). The rest goes straight to `handler`.
+   * `POST /api/item/edit` and `POST /api/item/move`. A lane edit (Backlog or To do) and a move to To do move a parent: its idle open
+   * children go with it, the same way a pick moves them (J5, #362, #390). The rest goes straight to `handler`, a move to triage too: it is
+   * asked for that Item alone (J1).
    */
   async function withChildren(handler: typeof editItem, request: IncomingMessage, response: ServerResponse): Promise<void> {
     let body: Record<string, unknown>;
@@ -3021,7 +3022,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
     }
     const work = typeof body.ref === "string" ? workByKey(body.ref) : undefined;
-    const target = handler === moveItem ? (isMove(body.to) ? pickTarget([{ kind: "move", to: body.to }]) : undefined) : body.lane === "backlog" || body.lane === "todo" ? body.lane : undefined;
+    const to = handler === moveItem ? body.to : body.lane;
+    const target = to === "todo" || (to === "backlog" && handler !== moveItem) ? to : undefined;
     if (!work || !target) {
       const answer = await inProcess(handler, body);
       return sendRaw(response, answer.status, answer.text);
