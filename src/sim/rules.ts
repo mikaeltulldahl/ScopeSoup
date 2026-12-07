@@ -1510,7 +1510,7 @@ export const RULES: Rule[] = [
         const left = o.items.find((child) => child.item.parent && refKey(child.item.parent) === parent.key && !isClosed(child)
           && !(child.item.holder && !child.item.holder.actor.bot)
           // Behind a parent in Backlog: any idle child out of Backlog, one that waits in Blocked on blockers or children of its own too (decision 175).
-          && (to === "todo" && child.card?.lane === "backlog" || to === "backlog" && !child.item.backlog && (child.card?.lane === "todo" || child.card?.lane === "blocked") && !child.job));
+          && (to === "todo" && child.card?.lane === "backlog" && child.w.kind !== "session" || to === "backlog" && !child.item.backlog && (child.card?.lane === "todo" || child.card?.lane === "blocked") && !child.job));
         return left ? `${parent.id} was moved to ${to} at step ${r.step}, and its open child ${left.id} stayed ${to === "backlog" ? "in To do" : "in Backlog"}` : null;
       });
     },

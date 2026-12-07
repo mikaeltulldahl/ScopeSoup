@@ -1254,7 +1254,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const key = refKey(child.ref);
       const lane = buildItemPage(snapshot, key, now())?.lane;
       const job = jobs[key];
-      const underWay = (!!job && !pickedFor(job, "todo")) || lane === "in-progress" || lane === "in-review" || lane === "queued" || lane === "checking";
+      // In Backlog with no session running, a job only waits (its one-off triage is over, or asks a person): the lane is all that changes (#390).
+      const waitsInBacklog = target === "todo" && lane === "backlog" && runningRole(moveInput(child, lane)) === undefined;
+      const underWay = (!!job && !pickedFor(job, "todo") && !waitsInBacklog) || lane === "in-progress" || lane === "in-review" || lane === "queued" || lane === "checking";
       return { child, underWay, plan: childPlan(target, child, underWay, at) };
     });
   }

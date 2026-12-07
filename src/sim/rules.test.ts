@@ -849,6 +849,10 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     // Work under way is not behind a parent in To do, and a triage leaves Backlog children in Backlog.
     assert.equal(fires("J5", obs({ requests: to(toTodo), items: [parent("todo"), child("C-1", "in-progress")] })), null);
     assert.equal(fires("J5", obs({ requests: to([{ kind: "move", to: "triage" }]), items: [parent("todo"), child("C-1", "backlog")] })), null);
+    // In Backlog, a child whose triage runs stays where it is; one whose job only waits is idle, and goes along (#390).
+    const inBacklog = { ...child("C-1", "backlog"), job: job("C-1") };
+    assert.equal(fires("J5", obs({ requests: to(toTodo), items: [parent("todo"), { ...inBacklog, w: { kind: "session", role: "triage" } }] })), null);
+    assert.match(fires("J5", obs({ requests: to(toTodo), items: [parent("todo"), { ...inBacklog, w: { kind: "start", role: "implement", cause: "backlog" } }] })) ?? "", /open child C-1 stayed in Backlog/);
     // A child a person holds stays; a child moved alone is no parent's move.
     const held = { actor: { id: "Ada@laptop-a", name: "Ada" } };
     assert.equal(fires("J5", obs({ requests: to(toTodo), items: [parent("todo"), child("C-1", "backlog", { holder: held })] })), null);

@@ -256,3 +256,24 @@ test("a child given to the parent on another machine, read in by the parent's ow
   assert.deepEqual(moved.body.children, { moved: [late.ref.id], stayed: [] });
   assert.equal((await pageOf(late.key)).lane, "todo");
 });
+
+test("a parent moved to To do takes a Backlog child whose own triage is over, and leaves one whose triage runs (J5, #390)", async () => {
+  const at = "2026-11-18T09:00:00Z";
+  const parent = await make("Clear the gutter");
+  const triaged = await make("Buy the ladder", parent.ref);
+  const running = await make("Rent the skip", parent.ref);
+  const base = { failures: 0, fixRounds: 0, startedAt: at };
+  saveJobs(store, {
+    ...loadJobs(store),
+    [triaged.key]: { ...base, item: triaged.ref, workspace: "w5", branch: "scopesoup/t", at: atStep("implement") },
+    [running.key]: { ...base, item: running.ref, workspace: "w6", branch: "scopesoup/u", at: atStep("triage", { is: "running", session: "s12" }) },
+  });
+  assert.equal((await pageOf(triaged.key)).lane, "backlog");
+
+  const moved = await edit(parent.key, "todo");
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.deepEqual(moved.body.children, { moved: [triaged.ref.id], stayed: [] });
+  assert.equal((await pageOf(triaged.key)).lane, "todo");
+  assert.ok(loadJobs(store)[triaged.key], "its triage is kept");
+  assert.equal((await pageOf(running.key)).lane, "backlog");
+});
