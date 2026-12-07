@@ -1236,11 +1236,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (changed) return sendError(response, 409, "CHANGED", changed);
     const typed = steps as PickStep[];
     const target = pickTarget(typed);
-    // A parent's move takes its open children with it (#362); children under way stay.
-    const kids = target ? childMoves(work, target) : [];
     const first = await pickOne(work, typed, blockedBy, seen);
     if (!first.ok) return sendError(response, first.status, first.code, first.message);
-    const children = target && kids.length > 0 ? await moveChildren(work, target, kids) : undefined;
+    // A parent's move takes its open children with it (#362); children under way stay.
+    const children = target ? await moveChildren(work, target) : undefined;
     options.onRefresh?.();
     if (first.requested) return sendJson(response, 202, { ref, requested: first.requested, ...(children ? { children } : {}) });
     return sendJson(response, 200, { ref, done: first.done, ...(children ? { children } : {}) });
@@ -1262,9 +1261,12 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
 
   /**
    * The children go where their parent went, each through the same code as a pick of its own (no `seen`: the person picked the
-   * parent). Says which came along and which stayed with why, in the parent's History too.
+   * parent). Says which came along and which stayed with why, in the parent's History too; undefined without open children. Called once
+   * the parent has moved: the sync of its own move may have read in a child that another machine gave it (#390).
    */
-  async function moveChildren(parent: WorkItem, target: Target, kids: readonly { child: WorkItem; plan: ChildPlan }[]): Promise<{ moved: string[]; stayed: { item: string; why: string }[] }> {
+  async function moveChildren(parent: WorkItem, target: Target): Promise<{ moved: string[]; stayed: { item: string; why: string }[] } | undefined> {
+    const kids = childMoves(parent, target);
+    if (kids.length === 0) return undefined;
     const moved: string[] = [];
     const stayed: { item: string; why: string }[] = [];
     for (const { child, plan } of kids) {
@@ -3008,10 +3010,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /**
-   * `POST /api/item/edit`. A lane edit (Backlog or To do) is a move of the parent: its idle open children go with it, the same way
-   * a pick moves them (J5, #362, #390). The other edits go straight to `editItem`.
+   * `POST /api/item/edit` and `POST /api/item/move`. A lane edit (Backlog or To do) and a move to To do or triage move a parent: its idle
+   * open children go with it, the same way a pick moves them (J5, #362, #390). The rest goes straight to `handler`.
    */
-  async function editItemWithChildren(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  async function withChildren(handler: typeof editItem, request: IncomingMessage, response: ServerResponse): Promise<void> {
     let body: Record<string, unknown>;
     try {
       body = await readJson(request);
@@ -3019,21 +3021,20 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
     }
     const work = typeof body.ref === "string" ? workByKey(body.ref) : undefined;
-    const target = body.lane === "backlog" || body.lane === "todo" ? body.lane : undefined;
+    const target = handler === moveItem ? (isMove(body.to) ? pickTarget([{ kind: "move", to: body.to }]) : undefined) : body.lane === "backlog" || body.lane === "todo" ? body.lane : undefined;
     if (!work || !target) {
-      const answer = await inProcess(editItem, body);
+      const answer = await inProcess(handler, body);
       return sendRaw(response, answer.status, answer.text);
     }
-    const kids = childMoves(work, target);
-    const answer = await inProcess(editItem, body);
-    if (answer.status >= 400 || kids.length === 0) return sendRaw(response, answer.status, answer.text);
-    const children = await moveChildren(work, target, kids);
+    const answer = await inProcess(handler, body);
+    const children = answer.status < 400 ? await moveChildren(work, target) : undefined;
+    if (!children) return sendRaw(response, answer.status, answer.text);
     options.onRefresh?.();
     let parsed: Record<string, unknown> = {};
     try {
       parsed = JSON.parse(answer.text) as Record<string, unknown>;
     } catch {
-      // The edit's answer is not JSON: the children are still reported.
+      // The answer is not JSON: the children are still reported.
     }
     return sendJson(response, answer.status, { ...parsed, children });
   }
@@ -3768,12 +3769,12 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (path === "/api/chat") return chatSend(request, response);
         if (path === "/api/items") return createItem(request, response);
         if (path === "/api/decisions") return settleDecisions(request, response);
-        if (path === "/api/item/edit") return editItemWithChildren(request, response);
+        if (path === "/api/item/edit") return withChildren(editItem, request, response);
         if (path === "/api/item/link") return linkRequest(request, response);
         if (path === "/api/item/scope") return scopeRequest(request, response);
         if (path === "/api/item/vote") return vote(request, response);
         if (path === "/api/item/place") return place(request, response);
-        if (path === "/api/item/move") return moveItem(request, response);
+        if (path === "/api/item/move") return withChildren(moveItem, request, response);
         if (path === "/api/item/pick") return pickState(request, response);
         if (path === "/api/item/resolve") return resolve(request, response);
         if (path === "/api/item/media/delete") return deleteMedia(request, response);

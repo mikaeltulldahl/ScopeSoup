@@ -208,3 +208,51 @@ test("the State menu's lane edit to To do takes the idle child and leaves a runn
   assert.equal((await pageOf(running.key)).lane, runningLane);
   assert.ok(loadJobs(store)[running.key], "its job runs on");
 });
+
+test("a move over the API to To do or to triage takes the idle child as a pick does, and leaves a running child where it is (J5, #390)", async () => {
+  const at = "2026-11-18T09:00:00Z";
+  const move = async (key: string, to: string) => post("/api/item/move", { ref: key, to, seen: (await pageOf(key)).item.stamp }, undefined, agentsBase);
+  const parent = await make("Mend the gate");
+  const running = await make("Straighten the hinge", parent.ref);
+  const idle = await make("Buy the screws", parent.ref);
+  // The parent in To do with its triage done, and the children still in Backlog: added after its move there.
+  await host.write!.editWork!(parent.ref, { lane: "todo" });
+  saveJobs(store, {
+    ...loadJobs(store),
+    [parent.key]: { item: parent.ref, workspace: "w3", branch: "scopesoup/p", failures: 0, fixRounds: 0, startedAt: at, at: atStep("implement") },
+    [running.key]: { item: running.ref, workspace: "w4", branch: "scopesoup/r", failures: 0, fixRounds: 0, startedAt: at, at: atStep("implement", { is: "running", session: "s11" }) },
+  });
+  await refresh();
+  assert.equal((await pageOf(idle.key)).lane, "backlog");
+
+  const moved = await move(parent.key, "todo");
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.match(String(moved.body.message), /back in To do/);
+  assert.deepEqual(moved.body.children, { moved: [idle.ref.id], stayed: [] });
+  assert.equal((await pageOf(idle.key)).lane, "todo");
+  assert.equal(pickedFor(loadJobs(store)[running.key], "todo"), undefined, "its job runs on");
+
+  const other = await make("Grease the lock");
+  const waiting = await make("Buy the grease", other.ref);
+  const again = await move(other.key, "triage");
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  assert.deepEqual(again.body.children, { moved: [waiting.ref.id], stayed: [] });
+  assert.ok(pickedFor(loadJobs(store)[waiting.key], "triage"));
+
+  // A refused move moves no child.
+  const refused = await move(parent.key, "merge-queue");
+  assert.equal(refused.status, 409, JSON.stringify(refused.body));
+  assert.equal(refused.body.children, undefined);
+});
+
+test("a child given to the parent on another machine, read in by the parent's own move, goes along too (J5, #390)", async () => {
+  const parent = await make("Seal the roof");
+  const late = await make("Buy the sealant");
+  // Written on the meta branch and not read here yet: the store still has it without a parent.
+  await host.write!.editWork!(late.ref, { parent: parent.ref });
+  assert.equal(store.get<WorkItem>(late.ref)?.parent, undefined);
+  const moved = await pick(parent.key, [{ kind: "lane", lane: "todo" }]);
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.deepEqual(moved.body.children, { moved: [late.ref.id], stayed: [] });
+  assert.equal((await pageOf(late.key)).lane, "todo");
+});
