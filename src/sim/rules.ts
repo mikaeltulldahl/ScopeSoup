@@ -341,7 +341,9 @@ export const RULES: Rule[] = [
       // An owed hand-over needs no session and so no slot (the product's W says start(hand-over, next)): one this tick's own settle left
       // owed (an answer read from another board's line, say; it owed none before the tick) is made by the next tick (#282).
       const leftOwed = (i: ItemObs): boolean => i.job?.at.kind === "hand-over" && prevOf(prev, i.key)?.job?.at.kind !== "hand-over";
-      const slot = o.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !leftOwed(i) && !o.tick!.idle!.includes(`${i.id} is not started here`));
+      // What it waited for closed in this tick, after the tick looked for work: an event says so, and the next tick starts it.
+      const freed = (i: ItemObs): boolean => prevOf(prev, i.key)?.w.kind === "blocker" && o.events.some((e) => e.kind === "orchestrator.unblocked" && e.subject === i.key);
+      const slot = o.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !leftOwed(i) && !freed(i) && !o.tick!.idle!.includes(`${i.id} is not started here`));
       return slot ? `the tick says "${o.tick.idle.slice(0, 80)}", yet ${slot.id} waits only for a slot` : null;
     },
   },
@@ -713,7 +715,8 @@ export const RULES: Rule[] = [
         // Busy before the tick and still busy after it: a session that ended in this tick and merged its change is over, and the start
         // that follows in the same tick is rightly let go.
         const busyIn = (i: ItemObs, git: Observation["git"]): boolean => !isClosed(i) && !!i.job && isBusy(i.job, !!i.job.head && git.contains(i.job.head, git.main) === true);
-        const other = prev!.items.find((i) => i.key !== s.item && busyIn(i, prev!.git) && i.used.some((p) => paths.includes(p)) && o.items.some((now) => now.key === i.key && busyIn(now, o.git)));
+        // One that waits on this Item through open blockers and children (decision 175) holds it back from nothing (#389): the two would wait on each other for good.
+        const other = prev!.items.find((i) => i.key !== s.item && !waitsOnItem(prev!, i.key, s.item) && busyIn(i, prev!.git) && i.used.some((p) => paths.includes(p)) && o.items.some((now) => now.key === i.key && busyIn(now, o.git)));
         return other ? `${before.id}'s implement started while ${other.id} is busy on the same paths` : null;
       });
     },
@@ -936,7 +939,9 @@ export const RULES: Rule[] = [
       const switched = (r: { path: string }): boolean => !/^\/api\/(pause|resume|stop)$/.test(r.path) || JSON.stringify(o.switches) !== JSON.stringify(prev?.switches);
       // A request that changed nothing (a second claim of an Item one holds) writes nothing at all, rightly. The store's copy of other
       // Items, which the request's read of the host may bring in (a change another machine's line made), is not its writing.
-      const its = (r: { item?: string }) => o.events.filter((e) => !(r.item && e.subject && /^(work|change)\./.test(e.kind) && !e.subject.endsWith(`:${r.item}`)));
+      // A Child link is written on the child, the other Item (decision 175): that Item's line names the person.
+      const childOf = (r: { body: Record<string, unknown> }): string[] => [r.body.add, r.body.remove].flatMap((each) => { const link = each as { type?: unknown; item?: unknown } | null | undefined; return link?.type === "child" && typeof link.item === "string" ? [link.item.split(":").pop()!.replace(/^#/, "")] : []; });
+      const its = (r: { item?: string; body: Record<string, unknown> }) => o.events.filter((e) => !(r.item && e.subject && /^(work|change)\./.test(e.kind) && ![r.item, ...childOf(r)].some((id) => e.subject!.endsWith(`:${id}`))));
       const quiet = o.requests.find((r) => r.status === 200 && switched(r) && !(r.response as { unchanged?: boolean } | null)?.unchanged && its(r).length > 0 && !its(r).some((e) => e.actor === "Ada" || JSON.stringify(e.data).includes("Ada")));
       return quiet ? `${quiet.path} on ${quiet.item ?? "-"} was accepted with no event naming the person` : null;
     },
@@ -1433,7 +1438,9 @@ export const RULES: Rule[] = [
       return first(o.items, (i) => {
         const before = prevOf(prev, i.key)?.card?.lane;
         if (i.card?.lane !== todo || before !== "backlog") return null;
-        const moved = o.requests.some((r) => r.status === 200 && r.item === i.id && personIntoTodo(r));
+        // Or a person moved its parent, and the answer says it came along (#362).
+        const cameAlong = (r: { response?: unknown }): boolean => ((r.response as { children?: { moved?: string[] } } | null | undefined)?.children?.moved ?? []).includes(i.id);
+        const moved = o.requests.some((r) => r.status === 200 && (r.item === i.id ? personIntoTodo(r) : movedTo(r) === "todo" && cameAlong(r)));
         return moved ? null : `${i.id} moved from Backlog to To do with no person's move`;
       });
     },
@@ -1718,6 +1725,17 @@ function keptLink(id: string, value: unknown): { from: string; type: string; to:
   if (typeof type !== "string" || !to) return null;
   // Blocks is the other's Blocked by, and Child the other's Parent (decision 175).
   return type === "blocks" ? { from: to, type: "blockedBy", to: id } : type === "child" ? { from: to, type: "parent", to: id } : { from: id, type, to };
+}
+
+/** Whether the Item `from` waits on `target` through open Items' blockers and open children. */
+function waitsOnItem(o: Observation, from: string, target: string): boolean {
+  const open = o.items.filter((i) => !isClosed(i));
+  const seen = new Set([from]);
+  for (const at of seen) {
+    const on = [...(open.find((i) => i.key === at)?.item.blockedBy ?? []).map(refKey), ...open.filter((i) => i.item.parent && refKey(i.item.parent) === at).map((i) => i.key)];
+    for (const key of on) if (open.some((i) => i.key === key)) seen.add(key);
+  }
+  return from !== target && seen.has(target);
 }
 
 /** Whether the host has the link (Related and Conflicts with read the same from either Item). */

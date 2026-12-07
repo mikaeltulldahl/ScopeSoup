@@ -456,14 +456,14 @@ function openBlockersOf(store: Store, item: WorkItem, owed = loadOutbox(store)):
 }
 
 /**
- * What holds work under way on `item` back as a blocker does, in words ("blocked by A-3; waits for its 1 open child (A-5)"), or null:
+ * What holds work under way on `item` back as a blocker does, in words after "is" ("blocked by A-3; waiting for its 1 open child (A-5)"), or null:
  * its open blockers (`openBlockersOf`) and its open children (decision 175: a child added while the parent's work runs holds its next
  * step, as a blocker added then does under decision 130). `works`: the store's Items, read once by the caller.
  */
 function heldBackBy(store: Store, item: WorkItem, works: readonly WorkItem[], owed = loadOutbox(store)): string | null {
   const blockers = openBlockersOf(store, item, owed);
   const children = openChildrenOf(item, works);
-  const words = [...(blockers.length > 0 ? [`blocked by ${blockers.map((blocker) => blocker.id).join(", ")}`] : []), ...(children.count > 0 ? [`waits for its ${openChildrenWords(children)}`] : [])];
+  const words = [...(blockers.length > 0 ? [`blocked by ${blockers.map((blocker) => blocker.id).join(", ")}`] : []), ...(children.count > 0 ? [`waiting for its ${openChildrenWords(children)}`] : [])];
   return words.length > 0 ? words.join("; ") : null;
 }
 
