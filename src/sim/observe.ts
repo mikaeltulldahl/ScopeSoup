@@ -15,7 +15,7 @@ import { knownAnswers } from "../store/answers.ts";
 import { switchState } from "../store/control.ts";
 import type { Commit, FakeGit, StashEntry, Worktree } from "./git.ts";
 import type { Role, W } from "./waits.ts";
-import { isBusy, pathsInUse, personHolds, waitsFor } from "./waits.ts";
+import { isBusy, pathsInUse, personHolds, unreadChild, unreadChildKey, waitsFor } from "./waits.ts";
 import type { Wait } from "../core/waits.ts";
 import { waitsFor as productWaitsFor } from "../core/waits.ts";
 import { itemTextHash } from "../core/answerReuse.ts";
@@ -234,7 +234,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const counted = elsewhere.filter((each) => {
       if (each.triagedAt === undefined) return true;
       // It cannot start while it waits on an open blocker or child, so it holds nothing back until then (#390).
-      if (open.get(each.key)!.blockedBy.some((ref) => open.has(refKey(ref))) || openChildrenKeys(each.key).length > 0) return false;
+      if (open.get(each.key)!.blockedBy.some((ref) => open.has(refKey(ref))) || openChildrenKeys(each.key).length > 0 || unreadChild(open.get(each.key)!, items)) return false;
       const theirs = Date.parse(each.triagedAt);
       if (Number.isNaN(theirs) || Number.isNaN(mine)) return Number.isNaN(theirs) && Number.isNaN(mine) ? each.key < refKey(item.ref) : !Number.isNaN(theirs);
       return theirs < mine || (theirs === mine && each.key < refKey(item.ref));
@@ -266,10 +266,10 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const w = waitsFor({
       item, job, live: mine.map((each) => each.role), settling: !!ended && mine.length === 0, ...(settlingRole ? { settlingRole } : {}), open, switches, level: world.configNow.level, usageReserve, now: at,
       workCapped: waiting >= caps.work, paceHolds: live.length === 0 && kickBlocked, liveCount: live.length, slots: world.configNow.settings.maxParallelSessions.value, busy: busyFor(item), claimant,
-      workElsewhere: workElsewhere(job, item),
+      workElsewhere: workElsewhere(job, item), unreadChild: unreadChild(item, items),
     });
     // Its open blockers and open children (decision 175), as the product reads what holds it.
-    const blockers = [...new Set([...item.blockedBy.map(refKey), ...openChildrenKeys(key).map(refKey)])].filter((each) => open.has(each));
+    const blockers = [...new Set([...item.blockedBy.map(refKey), ...openChildrenKeys(key).map(refKey)])].filter((each) => open.has(each)).concat(unreadChild(item, items) ? [unreadChildKey(key)] : []);
     const others = busyFor(item);
     const paths = job ? usedOf(job) : [];
     const conflicts = conflictsOf(key);

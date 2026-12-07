@@ -933,6 +933,21 @@ describe("the checker reads what holds a first implement step back as the produc
     });
     assert.deepEqual(await ticked(world), { w: "start(implement, same-files)", wrong: [], started: false });
   });
+
+  test("a parent waits on an open child only the host's count tells of (decision 175; wide seed 219)", async () => {
+    const world = await waiting(async (w) => {
+      // Held elsewhere, so the tick does not read it for a start.
+      await w.apply({ kind: "foreign-claim", item: "A-2" });
+      await w.apply({ kind: "sync" });
+      await w.host.write!.editWork!({ host: "metaBranch", kind: "work", id: "A-2" }, { parent: { host: "metaBranch", kind: "work", id: "A-1" } });
+      // The store has read the parent again (a claim does), and not yet the child.
+      const read = (await w.host.work!.listWork()).items.find((each) => each.ref.id === "A-1")!;
+      w.store.tx(() => w.store.put(read, "sync", w.now()));
+    });
+    const { w, wrong, started } = await ticked(world);
+    assert.match(w, /^blocker\(/);
+    assert.deepEqual({ wrong, started }, { wrong: [], started: false });
+  });
 });
 
 describe("a parent is a link (decision 175)", { concurrency: 1 }, () => {

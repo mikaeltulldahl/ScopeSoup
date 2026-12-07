@@ -30,6 +30,8 @@ export interface WaitInput {
   settlingRole?: Role;
   /** Open items by ref key, for blockers and children. */
   open: ReadonlyMap<string, WorkItem>;
+  /** The host counts an open child of it that the store does not have as one (`unreadChild`). */
+  unreadChild?: boolean;
   switches: Record<Role, string>;
   level: number;
   usageReserve: boolean;
@@ -83,6 +85,19 @@ export function personHolds(item: WorkItem, claimant: string): boolean {
   return !!holder && holder.actor.bot !== true && holder.actor.id !== claimant;
 }
 
+/**
+ * The host counts more children of `item` than the store has, and more open ones: a child made one elsewhere, read here only as the
+ * parent's count. The parent waits on it as on any open child (decision 175). `items`: the store's, closed ones too.
+ */
+export function unreadChild(item: WorkItem, items: readonly WorkItem[]): boolean {
+  const self = `${item.ref.host}:${item.ref.kind}:${item.ref.id}`;
+  const read = items.filter((each) => each.parent && !each.parentInLog && `${each.parent.host}:${each.parent.kind}:${each.parent.id}` === self);
+  return read.length < (item.children ?? item.openChildren) && read.filter((each) => !closed(each)).length < item.openChildren;
+}
+
+/** How W names a child the store does not have as one: no Item's key. */
+export const unreadChildKey = (parent: string): string => `${parent}'s unread child`;
+
 export function waitsFor(input: WaitInput): W {
   const { item, job } = input;
   if (closed(item) || job?.at.kind === "merged") return { kind: "nothing" };
@@ -112,7 +127,7 @@ export function waitsFor(input: WaitInput): W {
   const self = `${item.ref.host}:${item.ref.kind}:${item.ref.id}`;
   // A parent waits on its open children as on its blockers (decision 175).
   const children = [...input.open.entries()].filter(([, other]) => other.parent && `${other.parent.host}:${other.parent.kind}:${other.parent.id}` === self).map(([key]) => key);
-  const blockers = [...item.blockedBy.map((ref) => `${ref.host}:${ref.kind}:${ref.id}`).filter((key) => input.open.has(key)), ...children];
+  const blockers = [...item.blockedBy.map((ref) => `${ref.host}:${ref.kind}:${ref.id}`).filter((key) => input.open.has(key)), ...children, ...(input.unreadChild ? [unreadChildKey(self)] : [])];
   // A person's Triage pick runs on a blocked Item too (decision 104): they asked for a look at it as it is, blockers and all (#243, A4).
   const pickedTriage = role === "triage" && pickedFor(job, "triage") !== undefined;
   if (blockers.length > 0 && !pickedTriage) return { kind: "blocker", on: [...new Set(blockers)] };
