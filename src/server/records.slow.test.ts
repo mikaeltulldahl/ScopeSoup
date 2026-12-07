@@ -11,16 +11,16 @@ import { refKey } from "../model/types.ts";
 import { createHostActions } from "../orchestrator/hostActions.ts";
 import { personScope } from "../core/scope.ts";
 import type { Host } from "../ports/host.ts";
-import { createServer } from "../server/server.ts";
+import { createServer } from "./server.ts";
 import { openStore } from "../store/store.ts";
 import { createSync } from "../sync/index.ts";
-import { createGitHubHost } from "./github/adapter.ts";
-import { fakeIssues, ISSUES_API } from "./github/fakeIssues.ts";
-import { writable } from "./jira/testHost.ts";
-import { createMetaBranchHost } from "./metaBranch/index.ts";
-import type { TestRepo } from "./metaBranch/testRepo.ts";
-import { cloneTestRepo, createTestRepo } from "./metaBranch/testRepo.ts";
-import type { Records } from "./records.ts";
+import { createGitHubHost } from "../hosts/github/adapter.ts";
+import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
+import { writable } from "../hosts/jira/testHost.ts";
+import { createMetaBranchHost } from "../hosts/metaBranch/index.ts";
+import type { TestRepo } from "../hosts/metaBranch/testRepo.ts";
+import { cloneTestRepo, createTestRepo } from "../hosts/metaBranch/testRepo.ts";
+import type { Records } from "../hosts/records.ts";
 
 const META = "refs/scopesoup/meta";
 const config = (() => {
