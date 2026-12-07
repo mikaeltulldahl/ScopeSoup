@@ -252,3 +252,39 @@ describe("moveItems: what an earlier run moved, and what people changed meanwhil
     assert.equal(reads > 0, true);
   });
 });
+
+describe("moveItems: which earlier Items are read", () => {
+  test("many unrelated earlier Items cause no read, also when reading one of them would fail", async () => {
+    const fake = fakeIssues("harbour/tides", [100]);
+    const to = githubHost(fake);
+    const { from } = source();
+    const earlierItems = Array.from({ length: 40 }, (_, at) => meta(`B-${at + 1}`, { state: "abandoned", log: [movedLine(`#${200 + at}`)] }));
+    const reads: string[] = [];
+    const find = { ...to.work!, getWork: async (ref: Parameters<NonNullable<typeof to.work>["getWork"]>[0]) => (reads.push(ref.id), /^2[0-9][0-9]$/.test(ref.id) ? Promise.reject(new Error("the host is down")) : to.work!.getWork(ref)) };
+    const items = [meta("A-1"), meta("A-2", { parent: m("A-1") })];
+    const before = fake.calls.length;
+    const report = await moveItems({ kind: "github", items, all: [...earlierItems, ...items], from, to, find: find as never, by: "mira" });
+    assert.equal(report.failed, undefined, JSON.stringify(report.failed));
+    assert.equal(reads.some((id) => /^2\d\d$/.test(id)), false, "no earlier Item is looked at");
+    assert.equal(fake.calls.slice(before).filter((call) => /\/issues\/2\d\d/.test(call)).length, 0);
+  });
+
+  test("a failing read of a needed earlier issue stops the move before anything is made, naming the issue; the rerun finishes", async () => {
+    const fake = fakeIssues("harbour/tides", [7]);
+    Object.assign(fake.issues.get("7")!, { state: "closed", state_reason: "completed", body: "Old.\n\nMoved from Scope Soup's meta branch: Item A-1." });
+    const to = githubHost(fake);
+    const { from } = source();
+    let down = true;
+    const find = { ...to.work!, listWork: async () => ({ ...(await to.work!.listWork()), items: [] }), getWork: async (ref: Parameters<NonNullable<typeof to.work>["getWork"]>[0]) => (down && ref.id === "7" ? Promise.reject(new Error("the host is down")) : to.work!.getWork(ref)) };
+    const old = meta("A-1", { state: "abandoned", log: [movedLine("#7")] });
+    const child = meta("A-2", { parent: m("A-1") });
+    const options = { kind: "github" as const, items: [child], all: [old, child], from, find: find as never, to, by: "mira" };
+    const stopped = await moveItems(options);
+    assert.match(stopped.failed?.message ?? "", /#7 could not be read, to see whether A-1 moved there: the host is down/);
+    assert.equal(fake.issues.size, 1, "nothing made");
+    down = false;
+    const done = await moveItems(options);
+    assert.equal(done.failed, undefined, JSON.stringify(done.failed));
+    assert.equal(done.rows[0]!.parent?.to, "#7");
+  });
+});

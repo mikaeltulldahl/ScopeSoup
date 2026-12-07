@@ -51,8 +51,8 @@ export function historyComment(item: WorkItem): string {
   return inertMoved([`History of Item ${item.ref.id} on Scope Soup's meta branch, oldest first:`, "", ...(lines.length > 0 ? lines : ["(no lines)"])].join("\n"));
 }
 
-/** Where an Item went, by its `moved` log line: the new issue's name. */
 const movedLine = (item: WorkItem) => [...(item.log ?? [])].reverse().find((each) => each.kind === "moved" && typeof each.fields.to === "string");
+/** Where an Item went, by its `moved` log line: the new issue's name. */
 const movedTo = (item: WorkItem): string | undefined => {
   const line = movedLine(item);
   return line ? String(line.fields.to) : undefined;
@@ -116,6 +116,39 @@ export interface MoveReport {
   failed?: { id: string; message: string };
 }
 
+/** An issue's text as the marker is looked for in it. */
+const textOf = (work: WorkItem): string => `${work.body ?? ""}\n${work.verification ?? ""}`;
+
+/**
+ * The closed Items an earlier run moved that this run can use: those a ticked Item names (parent, blocker, link, or in its text), those
+ * whose text names a ticked Item (their text is rewritten), and those the ring check reaches from them through parents, children and
+ * blockers. Their issues are the only ones read.
+ */
+function neededEarlier(items: readonly WorkItem[], earlier: readonly WorkItem[], candidates: ReadonlyMap<string, WorkItem>, text: (item: WorkItem) => { body: string; verification: string }): WorkItem[] {
+  if (candidates.size === 0) return [];
+  const said = (item: WorkItem): string => `${text(item).body}\n${text(item).verification}`;
+  const names = (item: WorkItem, ids: Iterable<string>): string[] => {
+    const own = said(item);
+    return [...ids].filter((id) => rewriteIds(own, new Map([[id, "x"]])) !== own);
+  };
+  const ticked = new Set(items.map((item) => item.ref.id));
+  const wanted = new Set<string>();
+  const want = (id: string): void => void (candidates.has(id) && wanted.add(id));
+  for (const item of items) {
+    for (const ref of [...(item.parent ? [item.parent] : []), ...item.blockedBy, ...(item.links ?? []).map((link) => link.item)]) want(ref.id);
+    for (const id of names(item, candidates.keys())) want(id);
+  }
+  for (const item of earlier) if (candidates.has(item.ref.id) && names(item, ticked).length > 0) want(item.ref.id);
+  const byId = new Map([...earlier, ...items].map((item) => [item.ref.id, item]));
+  const queue = [...wanted];
+  for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+    const item = byId.get(id)!;
+    const next = [...(item.parent ? [item.parent.id] : []), ...item.blockedBy.map((ref) => ref.id), ...earlier.filter((each) => each.parent?.id === id).map((each) => each.ref.id)];
+    for (const other of next) if (candidates.has(other) && !wanted.has(other)) (wanted.add(other), queue.push(other));
+  }
+  return [...wanted].map((id) => candidates.get(id)!);
+}
+
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /** Moves the Items, in id order; stops at the first failure. Safe to run again. */
@@ -151,24 +184,30 @@ export async function moveItems(options: MoveOptions): Promise<MoveReport> {
   const earlier = (options.all ?? []).filter((item) => !items.some((each) => each.ref.id === item.ref.id));
   /** The new names of Items moved by an earlier run, each confirmed by its marker on the issue the line names. */
   const names = new Map<string, string>();
-  const carriesMarker = (work: WorkItem, id: string): boolean => [...`${work.body ?? ""}
-${work.verification ?? ""}`.matchAll(MARKER)].some((match) => match[1] === id);
-  const candidates = earlier.filter((item) => (item.state === "done" || item.state === "abandoned") && movedTo(item) !== undefined && movedHost(item) === kind);
+  const candidates = new Map(earlier.filter((item) => (item.state === "done" || item.state === "abandoned") && movedTo(item) !== undefined && movedHost(item) === kind).map((item) => [item.ref.id, item]));
+  /** The earlier Items this run can use, so no read is spent on, or fails for, an issue it never needs. */
+  const needed = neededEarlier(items, earlier, candidates, text);
   try {
-    const listed = items.every((item) => named.has(item.ref.id)) && candidates.length === 0 ? [] : (await reader.listWork()).items;
+    const listed = items.every((item) => named.has(item.ref.id)) && needed.length === 0 ? [] : (await reader.listWork()).items;
     for (const work of listed) {
-      for (const match of `${work.body ?? ""}
-${work.verification ?? ""}`.matchAll(MARKER)) {
+      for (const match of textOf(work).matchAll(MARKER)) {
         const item = items.find((each) => each.ref.id === match[1]);
         if (item && !made.has(item.ref.id) && work.title.trim() === item.title.trim()) made.set(item.ref.id, work.ref);
       }
     }
-    for (const item of candidates) {
+    for (const item of needed) {
       const name = movedTo(item)!;
       const ref = refOfName(name);
       let work: WorkItem | null | undefined = listed.find((each) => each.ref.id === ref.id);
-      if (!work) work = await reader.getWork(ref).catch((error: unknown) => (error instanceof WorkGone ? null : Promise.reject(error)));
-      if (work && carriesMarker(work, item.ref.id)) names.set(item.ref.id, name);
+      if (!work) {
+        // Not being able to read it is not the same as it not being there: leaving the link out would lose it once the old Item is closed.
+        try {
+          work = await reader.getWork(ref);
+        } catch (error) {
+          if (!(error instanceof WorkGone)) return fail(items[0]?.ref.id ?? "", `${name} could not be read, to see whether ${item.ref.id} moved there: ${messageOf(error)}`);
+        }
+      }
+      if (work && [...textOf(work).matchAll(MARKER)].some((match) => match[1] === item.ref.id)) names.set(item.ref.id, name);
     }
   } catch (error) {
     return fail(items[0]?.ref.id ?? "", `the new host's issues could not be read: ${messageOf(error)}`);
@@ -270,7 +309,7 @@ ${work.verification ?? ""}`.matchAll(MARKER)) {
             if (now?.parent?.id !== parent.id) throw new Error(`${newName(kind, parent)} does not show as the parent of ${row.to} after it was set`);
           }
           if (now.parentInLog) {
-          // The parent in the record is what the parent waits on; "relates to" is what a person sees on the issue.
+            // The parent in the record is what the parent waits on; "relates to" is what a person sees on the issue.
             if (!write.linkRelated) throw new Error(`the new host keeps the parent of ${row.to} only in Scope Soup's record and has no "relates to" link to show it`);
             await write.linkRelated(child, parent);
             row.parent = { to: newName(kind, parent), kept: "record", why: parentWhy.get(item.ref.id) ?? "the host could not keep it as a parent" };
