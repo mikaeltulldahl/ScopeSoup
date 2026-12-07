@@ -103,6 +103,19 @@ export async function dismissBranchProtection(): Promise<void> {
   await call("/api/branch-protection/dismiss", { method: "POST" });
 }
 
+/** The warning about a private tracker beside a public code repository (decision 178); null when there is none. */
+export type PublicCodeNotice = import("../../src/server/publicCode.ts").PublicCodeNotice;
+
+export async function fetchPublicCode(): Promise<PublicCodeNotice | null> {
+  const response = await call("/api/public-code", { headers: { Accept: "application/json" } });
+  if (!response.ok) return null;
+  return ((await response.json()) as { notice: PublicCodeNotice | null }).notice;
+}
+
+export async function dismissPublicCode(): Promise<void> {
+  await call("/api/public-code/dismiss", { method: "POST" });
+}
+
 export async function postUpgrade(what: "check" | "get" | "back" | "cancel" | "dismiss"): Promise<UpgradeView> {
   const response = await call(`/api/upgrade/${what}`, { method: "POST" });
   const body = (await response.json().catch(() => null)) as (UpgradeView & { error?: { message?: string } }) | null;

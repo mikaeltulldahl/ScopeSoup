@@ -15,6 +15,7 @@ export type FetchLike = (url: string, init?: { method?: string; headers?: Record
 export const REQUEST_TIMEOUT_MS = 60_000;
 
 export interface ClientConfig {
+  /** From the environment. Empty: requests carry no Authorization header, so only what is public is read. */
   token: string;
   /** "owner/name". */
   repo: string;
@@ -120,6 +121,8 @@ export function createClient(config: ClientConfig): Client {
   const counters = { sent: 0, notModified: 0 };
   let budget: Budget | null = null;
   let blockedUntil = 0;
+  // An empty token sends no Authorization header: only what anyone may read (the visibility reader, without a token).
+  const bearer: Record<string, string> = config.token ? { Authorization: `Bearer ${config.token}` } : {};
 
   function noteBudget(response: FetchResponse): void {
     const remaining = Number(response.headers.get("x-ratelimit-remaining") ?? NaN);
@@ -166,7 +169,7 @@ export function createClient(config: ClientConfig): Client {
     const headers: Record<string, string> = {
       Accept: "application/vnd.github+json",
       "X-GitHub-Api-Version": config.apiVersion ?? DEFAULT_API_VERSION,
-      Authorization: `Bearer ${config.token}`,
+      ...bearer,
       "User-Agent": "scopesoup",
     };
     if (cached) headers["If-None-Match"] = cached.etag;
@@ -224,7 +227,7 @@ export function createClient(config: ClientConfig): Client {
       const response = await fetchImpl(url, {
         method: "GET",
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-        headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": config.apiVersion ?? DEFAULT_API_VERSION, Authorization: `Bearer ${config.token}`, "User-Agent": "scopesoup" },
+        headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": config.apiVersion ?? DEFAULT_API_VERSION, ...bearer, "User-Agent": "scopesoup" },
       });
       noteBudget(response);
       if (response.status < 200 || response.status >= 300) throw await failure(response, url.slice(base.length), 300);
@@ -237,7 +240,7 @@ export function createClient(config: ClientConfig): Client {
       const headers: Record<string, string> = {
         Accept: "application/vnd.github+json",
         "X-GitHub-Api-Version": config.apiVersion ?? DEFAULT_API_VERSION,
-        Authorization: `Bearer ${config.token}`,
+        ...bearer,
         "User-Agent": "scopesoup",
       };
       if (body !== undefined) headers["Content-Type"] = "application/json";

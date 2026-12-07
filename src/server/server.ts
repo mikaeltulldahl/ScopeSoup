@@ -14,6 +14,7 @@ import { buildBoard } from "../core/board.ts";
 import type { HostConfig, ResourceConfig } from "../config/types.ts";
 import type { OffboardView } from "../offboard/plan.ts";
 import type { BranchProtection } from "./branchProtection.ts";
+import type { PublicCode } from "./publicCode.ts";
 import type { Upgrader } from "../upgrade/upgrader.ts";
 import { readResourceState, resourcesView } from "../orchestrator/resources.ts";
 import type { Self } from "../core/holdings.ts";
@@ -333,6 +334,8 @@ export interface ServerOptions {
   media?: Pick<Media, "list" | "read" | "remove" | "pushing">;
   /** The board's warning about an unprotected main branch on the GitHub remote (`branchProtection.ts`). Absent: no GitHub host, so none. */
   branchProtection?: BranchProtection;
+  /** The board's warning about a private tracker beside a public code repository (`publicCode.ts`, decision 178). Absent: none. */
+  publicCode?: PublicCode;
 }
 
 /**
@@ -3374,6 +3377,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const moving = open.filter((work) => ticked.has(work.ref.id));
     const checked = across ? null : await connectHost(options.configFile, connection, { ...editOptions, checkOnly: true });
     const looked = checked?.ok ? await lookAtHost(kind, connection, deps) : { problems: [], lines: [] };
+    // Said before anything is written (decision 178): a private tracker beside a public code repository. Only a warning.
+    const publicCodeWords = checked?.ok && !join && options.publicCode
+      ? await options.publicCode.before(kind === "github" ? { kind: "github", repo: String(host.repo) } : { kind: "jira", site: String(host.site), project: String(host.project) })
+      : null;
     const problems = [
       ...(across ? [`The project's host is ${hostWhere(current)}. Going from there to ${HOST_NAME[kind]} goes through the meta branch: "Move back to the meta branch" first, then Connect.`] : []),
       ...(checked && !checked.ok ? checked.errors : looked.problems),
@@ -3391,6 +3398,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       ]
       : [
         ...looked.lines,
+        ...(publicCodeWords ? [`Warning: ${publicCodeWords}`] : []),
         `Host: ${target}${host.write ? "" : ", read-only"}, for every machine (one commit to the shared settings${person ? ` by ${person}` : ""}).`,
         ...(connection.email !== undefined ? [`Saves jira.email (${connection.email}) on this machine only.`] : []),
         ...(moving.length > 0 ? [`Moves ${plural(moving.length, "Item")} to ${target}: ${moving.map((work) => work.ref.id).join(", ")}. Each becomes an issue with its text and history; the old Item is closed, naming it.`] : []),
@@ -3800,6 +3808,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
           const asked = requestQueueResume(store, now().toISOString(), picked() ?? "board");
           return asked.ok ? sendJson(response, 200, { requested: true }) : sendError(response, 409, "QUEUE_NOT_PAUSED", asked.reason);
         }
+        if (path === "/api/public-code/dismiss") {
+          options.publicCode?.dismiss();
+          return sendJson(response, 200, { notice: null });
+        }
         if (path === "/api/branch-protection/dismiss") {
           options.branchProtection?.dismiss();
           return sendJson(response, 200, { warning: null });
@@ -3908,6 +3920,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
           return sendJson(response, 200, { now: now().toISOString(), available: false, reason: `The list could not be made: ${error instanceof Error ? error.message : String(error)}` });
         }
       }
+      if (path === "/api/public-code") return sendJson(response, 200, { notice: (await options.publicCode?.read()) ?? null });
       if (path === "/api/branch-protection") return sendJson(response, 200, { warning: (await options.branchProtection?.read()) ?? null });
       if (path === "/api/upgrade") {
         if (!options.upgrade) return sendError(response, 404, "NO_UPGRADE", "This server has no upgrade.");

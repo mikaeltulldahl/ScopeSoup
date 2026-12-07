@@ -16,7 +16,7 @@ import { Overview } from "./Overview.tsx";
 import { Queue } from "./Queue.tsx";
 import { Settings } from "./Settings.tsx";
 import { StopUsing } from "./StopUsing.tsx";
-import { BranchProtectionNote, UpgradeNote, VersionFooter } from "./Version.tsx";
+import { BranchProtectionNote, PublicCodeNote, UpgradeNote, VersionFooter } from "./Version.tsx";
 import { MachineSetupNote } from "./Connect.tsx";
 import { useRoute } from "./route.ts";
 import { StatusLine, UnsharedNotice } from "./StatusLine.tsx";
@@ -144,6 +144,7 @@ function App() {
       {/* A switch that changes takes the note off on the server; read it again at once. */}
       <UpgradeNote switches={Object.values(switches).join(" ")} />
       <BranchProtectionNote />
+      <PublicCodeNote />
       <MachineSetupNote />
       {(error || failed) && <p class="notice notice-bad" role="alert">{failed ?? `Cannot reach the server: ${error}`}</p>}
       {/* Work of jobs that went (closed, or another machine went on) that this machine could not push yet (#271): tried every 30 minutes. */}
