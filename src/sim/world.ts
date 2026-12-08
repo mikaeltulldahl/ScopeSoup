@@ -162,6 +162,8 @@ export interface Restructured {
   stuck?: string;
   /** Those of the step `step`. */
   now: ItemWrite[];
+  /** What other requests of a person wrote since, on any board, each with how many of `writes` were made before it. */
+  since?: { after: number; writes: ItemWrite[] }[];
   /** Ended as carried out whole, or stopped halfway. */
   over?: "done" | "stopped";
   /** The last step that touched it. */
@@ -298,6 +300,8 @@ export class SimWorld {
   rival: ((id: string, proposal: string, v: number) => Promise<Rival | null>) | null = null;
   /** This machine sleeps when the write of the restructuring that is under way is made, until this is over. */
   private asleep: (() => Promise<void>) | null = null;
+  /** The writes of the person's requests that are under way (`request`), and how many those are. */
+  private asked = { open: 0, writes: [] as ItemWrite[] };
   /** A restructuring's new Items made without the remote: they reach it at the first sync that does, as the real host's unshared commits. */
   private unshared: NewWork[] = [];
   /** The tick threw: the rules read it (G2). */
@@ -465,8 +469,17 @@ export class SimWorld {
     };
   }
 
+  /** A person's request made these writes: the restructurings of before it, but for its own, may look otherwise now (O1). */
+  private noteSince(writes: ItemWrite[], own?: Restructured): void {
+    if (writes.length > 0) for (const each of this.ledger.restructured?.values() ?? []) if (each !== own) (each.since ??= []).push({ after: each.writes.length, writes });
+  }
+
   /** One request to the server, in the process, as the board's person. */
   async request(method: "GET" | "POST", path: string, body?: Record<string, unknown>, item?: string): Promise<{ status: number; json: unknown }> {
+    if (method === "POST" && this.restructures) {
+      if (this.asked.open++ === 0) this.asked.writes = [];
+      this.remote.watched ??= this.asked.writes;
+    }
     const text = body === undefined ? "" : JSON.stringify(body);
     const req = Object.assign(Readable.from(text === "" ? [] : [Buffer.from(text)]), {
       url: path, method, headers: { host: "127.0.0.1", "content-type": "application/json", "x-scopesoup-person": PERSON },
@@ -492,6 +505,10 @@ export class SimWorld {
       json = out ? JSON.parse(out) : null;
     } catch {
       json = out;
+    }
+    if (method === "POST" && this.restructures && --this.asked.open === 0 && this.remote.watched === this.asked.writes) {
+      this.remote.watched = null;
+      this.noteSince(this.asked.writes);
     }
     if (method === "POST") {
       this.ledger.requests.push({ step: this.step, path, body: body ?? {}, status, response: json, ...(item ? { item } : {}) });
@@ -1142,6 +1159,7 @@ export class SimWorld {
     if (got.status === 200 && closed && plan.ops.some((op) => op.op === "link" && op.type === "blockedBy") && !writes.some((write) => write.id === closed)) this.wantedBack = closed;
     entry.writes.push(...writes);
     entry.now = writes;
+    this.noteSince(writes, entry);
     if (got.status === 200 && action !== "reject") entry.over = action === "stop" ? "stopped" : "done";
     if (rivalWon) entry.over = "done";
     // What the person accepted is theirs: the texts, and the closes.

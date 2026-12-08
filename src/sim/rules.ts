@@ -8,6 +8,7 @@
 import { itemTextHash } from "../core/answerReuse.ts";
 import type { RestructureOp } from "../model/restructure.ts";
 import { refKey } from "../model/types.ts";
+import type { ItemWrite } from "./metaHost.ts";
 import type { Restructured } from "./world.ts";
 import type { ItemObs, Observation } from "./observe.ts";
 import type { W } from "./waits.ts";
@@ -1825,25 +1826,15 @@ function writtenWrong(o: Observation, id: string, restructured: Restructured): s
   const marker = new RegExp(`^Item (\\S+) of restructuring ${id} of `, "m");
   const names = new Map<string, string>();
   const times = new Map<string, number>();
-  // Done in an earlier step: a person may have changed it since, and it is not done again.
-  const earlier = new Set<string>();
+  /** The place in `writes` of the last write that did it. */
+  const places = new Map<string, number>();
   const listed = restructured.lists.flat();
   // Made first, so a link to a new Item reads by its name.
   for (const write of restructured.writes) if (!write.before) names.set(write.id, marker.exec(write.after.body)?.[1] ?? write.id);
   const name = (item: string): string => names.get(item) ?? item;
-  for (const write of restructured.writes) {
-    const { id: item, before, after } = write;
+  /** The links a write added and removed, and its Item's new state. */
+  const linksAndState = ({ id: item, before, after }: ItemWrite): string[] => {
     const it = name(item);
-    const happened = (what: string): void => {
-      times.set(what, (times.get(what) ?? 0) + 1);
-      if (!restructured.now.includes(write)) earlier.add(what);
-    };
-    if (!before) happened(`create ${it}`);
-    else if (itemTextHash(before) !== itemTextHash(after)) {
-      happened(`edit ${it}`);
-      if (!listed.some((op) => op.op === "edit" && op.item === it && op.seen === itemTextHash(before))) return `its edit of ${item} replaced a text it was not made on: ${before.body}`;
-      if (`metaBranch:work:${item}` !== restructured.item && !restructured.on.has(`${item} ${itemTextHash(before)}`)) return `its edit of ${item} replaced a text that triage did not have when it started and nobody chose to replace: ${before.body}`;
-    }
     const links = (fields: typeof after | undefined): Set<string> => new Set([
       ...(fields?.parent ? [linkWords(it, "parent", name(fields.parent))] : []), ...(fields?.blockedBy ?? []).map((to) => linkWords(it, "blockedBy", name(to))),
       ...(fields?.related ?? []).map((to) => linkWords(it, "related", name(to))), ...(fields?.conflictsWith ?? []).map((to) => linkWords(it, "conflictsWith", name(to))),
@@ -1851,9 +1842,25 @@ function writtenWrong(o: Observation, id: string, restructured: Restructured): s
     ]);
     const had = links(before);
     const has = links(after);
-    for (const each of has) if (!had.has(each)) happened(`link ${each}`);
-    for (const each of had) if (!has.has(each)) happened(`unlink ${each}`);
-    if (after.state !== (before?.state ?? "todo")) happened(after.state === "abandoned" ? `close ${it}` : `${after.state} ${it}`);
+    return [
+      ...[...has].filter((each) => !had.has(each)).map((each) => `link ${each}`), ...[...had].filter((each) => !has.has(each)).map((each) => `unlink ${each}`),
+      ...(after.state !== (before?.state ?? "todo") ? [after.state === "abandoned" ? `close ${it}` : `${after.state} ${it}`] : []),
+    ];
+  };
+  for (const [place, write] of restructured.writes.entries()) {
+    const { id: item, before, after } = write;
+    const it = name(item);
+    const happened = (what: string): void => {
+      times.set(what, (times.get(what) ?? 0) + 1);
+      places.set(what, place);
+    };
+    if (!before) happened(`create ${it}`);
+    else if (itemTextHash(before) !== itemTextHash(after)) {
+      happened(`edit ${it}`);
+      if (!listed.some((op) => op.op === "edit" && op.item === it && op.seen === itemTextHash(before))) return `its edit of ${item} replaced a text it was not made on: ${before.body}`;
+      if (`metaBranch:work:${item}` !== restructured.item && !restructured.on.has(`${item} ${itemTextHash(before)}`)) return `its edit of ${item} replaced a text that triage did not have when it started and nobody chose to replace: ${before.body}`;
+    }
+    linksAndState(write).forEach(happened);
   }
   const wanted = (op: RestructureOp): string[] => (op.op === "link" || op.op === "unlink" ? [`${op.op} ${linkWords(op.item, op.type, op.to)}`]
     : [`${op.op} ${op.item}`, ...(op.op === "close" && op.duplicateOf ? [`link ${linkWords(op.item, "duplicateOf", op.duplicateOf)}`] : [])]);
@@ -1866,8 +1873,12 @@ function writtenWrong(o: Observation, id: string, restructured: Restructured): s
   if (restructured.over !== "done" || !host || o.remote.down) return null;
   const made = new Map([...names].map(([item, as]) => [as, item]));
   const now = (as: string) => host.get(`metaBranch:work:${made.get(as) ?? as}`);
+  // What a person's own request undid after it was done is not done again.
+  const undone = new Set((restructured.since ?? []).flatMap(({ after, writes }) => writes.flatMap((write) => [
+    ...linksAndState(write).flatMap((what) => (what.startsWith("link ") ? [`un${what}`] : what.startsWith("unlink ") ? [what.slice(2)] : [])), ...(write.before?.state === "abandoned" && write.after.state !== "abandoned" ? [`close ${name(write.id)}`] : []),
+  ]).filter((what) => (places.get(what) ?? Infinity) < after)));
   for (const op of restructured.lists.at(-1) ?? []) {
-    if (earlier.has(wanted(op)[0]!)) continue;
+    if (undone.has(wanted(op)[0]!)) continue;
     const item = now(op.item);
     if (op.op === "create" || op.op === "edit") {
       if (!times.has(`${op.op} ${op.item}`)) return `it is done, and "${op.op} ${op.item}" never happened`;

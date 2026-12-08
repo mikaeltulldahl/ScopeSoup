@@ -878,7 +878,10 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("O1", restructured([madeAs("A-3"), EDITED, { ...EDITED, after: fields({ body: "New. New." }) }])) ?? "", /"edit A-2" happened 2 times/);
     assert.match(fires("O1", restructured([madeAs("A-3")], { over: "done" })) ?? "", /it is done, and "edit A-2" never happened/);
     assert.match(fires("O1", restructured([madeAs("A-3"), EDITED], { over: "done" }, [workItem("A-1"), workItem("A-2"), workItem("A-3")])) ?? "", /the link "new-1 parent A-1" is not there/);
-    assert.equal(fires("O1", restructured([madeAs("A-3"), EDITED], { over: "done", now: [EDITED] }, [workItem("A-1"), workItem("A-2"), workItem("A-3")])), null, "taken away since an earlier step");
+    const unlinked = (since: Restructured["since"]) => fires("O1", restructured([madeAs("A-3"), EDITED], { over: "done", now: [EDITED], ...(since ? { since } : {}) }, [workItem("A-1"), workItem("A-2"), workItem("A-3")]));
+    const took: ItemWrite = { id: "A-3", before: madeAs("A-3").after, after: { ...madeAs("A-3").after, parent: "A-2" } };
+    assert.equal(unlinked([{ after: 1, writes: [took] }]), null, "a person gave it another parent after it was made");
+    for (const since of [undefined, [{ after: 0, writes: [took] }], [{ after: 1, writes: [EDITED] }]]) assert.match(unlinked(since) ?? "", /the link "new-1 parent A-1" is not there/);
     const marked = (id: string) => workItem(id, { body: madeAs(id).after.body, parent: workItem("A-1").ref });
     assert.match(fires("O1", restructured([madeAs("A-3")], {}, [workItem("A-1"), workItem("A-2"), marked("A-3"), marked("A-4")])) ?? "", /A-3 and A-4 are both "Item new-1 of restructuring abc12345/);
     assert.match(fires("O1", restructured([{ ...EDITED, before: fields({ body: "A person's newer text." }) }])) ?? "", /replaced a text it was not made on: A person's newer text\./);
