@@ -1575,7 +1575,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       failures: 0, fixRounds: 0, startedAt: at, ...(entry.item.backlog ? {} : { seenInTodo: true as const }),
       // It takes the Item on as this tick read it, before its claim: what the claim's fetch brings in is read back below.
       epoch: othersLines(deps.actions.claimant, entry.item),
-      ...(skipped ? { triage: { ready: true, size: skipped.size, paths: [], hidesDecision: false } } : {}), at: atStep(step) };
+      ...(skipped ? { triage: { ready: true, size: skipped.size, paths: [] } } : {}), at: atStep(step) };
     // The ceiling as it is now, before anything is taken for the start: a person may have lowered it during this tick.
     const ceilingFirst = Math.min(slots, deps.config.load().config?.settings.maxParallelSessions.value ?? slots);
     if (running >= ceilingFirst) {

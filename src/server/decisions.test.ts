@@ -174,7 +174,7 @@ test("a triage's rewrite: keeping the recommendation accepts it in one action, t
   const question = { question: "Metric or imperial?", options: [{ label: "Metric", description: "Metres." }, { label: "Imperial", description: "Feet." }], recommendation: "Metric" };
   const job: Job = {
     item: subject, workspace: "w", branch: `scopesoup/${subject.id}`, failures: 0, fixRounds: 0, startedAt: at,
-    triage: { ready: true, size: "small", paths: [], hidesDecision: true, decision: question, decisions: [question], rewrite: "Show the tide table in metres." },
+    triage: { ready: true, size: "small", paths: [], decisions: [question], rewrite: "Show the tide table in metres." },
     at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage, round 1: a rewrite of the description and 1 question waits for an answer: 1. Metric or imperial?", at }, ask: { is: "rewrite", rewrite: { original: "Tide table units.", text: "Show the tide table in metres.", questions: [question], round: 1 } } }
   };
   store.tx(() => saveJobs(store, { ...loadJobs(store), [ref]: job }));
@@ -227,7 +227,7 @@ test("meta branch: Accept is refused when another machine changed the descriptio
   const at = clock();
   store.tx(() => saveJobs(store, { ...loadJobs(store), [ref]: {
     item: subject, workspace: "w", branch: `scopesoup/${subject.id}`, failures: 0, fixRounds: 0, startedAt: at,
-    triage: { ready: true, size: "small", paths: [], hidesDecision: false, rewrite: "Colour the tide table by height." },
+    triage: { ready: true, size: "small", paths: [], rewrite: "Colour the tide table by height." },
     at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage, round 1: a rewrite of the description waits for a person to accept, edit or reject.", at }, ask: { is: "rewrite", rewrite: { original: "Tide colours.", text: "Colour the tide table by height.", questions: [], round: 1 } } }
   } }));
   // A person on another machine answered the park with their own text: the description changed there, and this board's store has not
@@ -259,7 +259,7 @@ async function labelRewrite(title: string): Promise<{ ref: string; at: string }>
   const at = clock();
   store.tx(() => saveJobs(store, { ...loadJobs(store), [ref]: {
     item: subject, workspace: "w", branch: `scopesoup/${subject.id}`, failures: 0, fixRounds: 0, startedAt: at,
-    triage: { ready: true, size: "small", paths: [], hidesDecision: false, rewrite: `${title}, in metres.` },
+    triage: { ready: true, size: "small", paths: [], rewrite: `${title}, in metres.` },
     at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage, round 1: a rewrite of the description waits for a person to accept, edit or reject. Labels: +bug, −question.", at }, ask: { is: "rewrite", rewrite: { original: `${title}.`, text: `${title}, in metres.`, questions: [], round: 1, labels: { add: ["bug"], remove: ["question"] } } } }
   } }));
   return { ref, at };

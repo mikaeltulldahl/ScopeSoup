@@ -1370,7 +1370,7 @@ test("decisions with a blank question are not counted: not in the reason, the lo
   w.runner.end("1", "succeeded", { ...TRIAGE_OK, hidesDecision: true, decisions: two });
   await w.run();
   assert.equal(w.job("1")?.triage?.decisions?.length, 2);
-  assert.equal(w.job("1")?.triage?.decision?.question, "Round up or down?");
+  assert.equal(w.job("1")?.triage?.decisions?.[0]?.question, "Round up or down?");
   assert.equal(jobQuestions(w.job("1")!).length, 2);
   assert.match(w.reasons("orchestrator.needs_decision").find((reason) => reason.startsWith("Triage found")) ?? "", /^Triage found 2 decisions for a person before the work can start: 1\. Round up or down\? 2\. Which currency\?$/);
   assert.equal(w.lines.filter((line) => line.startsWith("1 question ")).length, 2);
@@ -1379,7 +1379,7 @@ test("decisions with a blank question are not counted: not in the reason, the lo
   w.runner.end("2", "succeeded", { ...TRIAGE_OK, hidesDecision: true, decisions: [blank, { question: "Keep the old format?", options: ["a", "b"], recommendation: "a" }] });
   await w.run();
   assert.deepEqual(jobQuestions(w.job("2")!), []);
-  assert.equal(w.job("2")?.triage?.decision?.question, "Keep the old format?");
+  assert.equal(w.job("2")?.triage?.decisions?.[0]?.question, "Keep the old format?");
   assert.equal(w.lines.filter((line) => line.startsWith("2 question ")).length, 1);
 });
 
@@ -3705,7 +3705,7 @@ test("held for a split: a person's medium read from the log, set on another boar
   for (const [verdict, reason] of [[true, TOO_LARGE], [undefined, TOO_LARGE], [true, SET_LARGE]] as const) {
     const w = world(config(), [item("1")]);
     const at = new Date(T0).toISOString();
-    const job: Job = { item: ref("1"), workspace: workspaceKey(ref("1")), branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: at, at: atStep("triage"), triage: { ready: true, size: "large", paths: ["src/a"], hidesDecision: false } };
+    const job: Job = { item: ref("1"), workspace: workspaceKey(ref("1")), branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: at, at: atStep("triage"), triage: { ready: true, size: "large", paths: ["src/a"] } };
     job.at = { kind: "parked", step: "triage", parked: { as: "not-ready", reason, at, ...(verdict ? { verdict } : {}) } } as Job["at"];
     saveJobs(w.store, { [refKey(ref("1"))]: job });
     // Still large in the log: held.

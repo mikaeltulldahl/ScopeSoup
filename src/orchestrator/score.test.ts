@@ -16,7 +16,7 @@ const asJob = (step: JobStep, fields: object, run?: StepRun) => ({ ...fields, at
 
 const TRIAGED = { log: [{ at: "2026-03-02T10:00:00.000Z", by: { who: "scopesoup", agent: true as const }, kind: "session" as const, fields: { role: "triage" } }] };
 const job = (id: number, size: "small" | "medium" | "large" = "medium", started = false) =>
-  ({ [refKey(work(id).ref)]: asJob(started ? "implement" : "triage", { ...(started ? { implement: { done: true } } : {}), triage: { size, ready: true, paths: [], hidesDecision: false } }) }) as unknown as Jobs;
+  ({ [refKey(work(id).ref)]: asJob(started ? "implement" : "triage", { ...(started ? { implement: { done: true } } : {}), triage: { size, ready: true, paths: [] } }) }) as unknown as Jobs;
 const order = (items: WorkItem[], jobs: Jobs = {}): string[] => [...items].sort(compareItems(["bug"], jobs, items)).map((item) => item.ref.id);
 
 test("score: a started Item beats a fresh one of slightly higher priority", () => {
@@ -57,7 +57,7 @@ test("score: size, bugs, and the Items an Item unblocks all weigh", () => {
 
 test("score: started means code written; an answer or a past session is not a start", () => {
   const key = refKey(work(2).ref);
-  const base = { triage: { size: "medium", ready: true, paths: [], hidesDecision: false } };
+  const base = { triage: { size: "medium", ready: true, paths: [] } };
   const items = [work(1, { priority: "major", ...TRIAGED }), work(2, { ...TRIAGED, answers: [{ at: "2026-03-03T10:00:00.000Z", by: { who: "a" }, text: "yes" }] } as never)];
   const answered = { ...job(1), [key]: asJob("triage", { ...base, answerArrived: "x" }, { is: "waiting", resume: "s" }) } as unknown as Jobs;
   assert.deepEqual(order(items, answered), ["1", "2"]);

@@ -178,8 +178,7 @@ export interface AboutOther {
 }
 
 /**
- * The triage's answer. The prompt asks for `questions`; `hidesDecision` is true when there is at least one, and the
- * questions are kept as `decisions`. Older stored answers may also carry `risk` and `riskReason`, which nothing reads.
+ * The triage's answer. The prompt asks for `questions`, kept as `decisions`.
  */
 export interface TriageAnswer {
   ready: boolean;
@@ -188,10 +187,7 @@ export interface TriageAnswer {
   paths: string[];
   /** Other Items or missing facts that stand in the way. */
   blockers?: string[];
-  hidesDecision: boolean;
-  /** The first of `decisions` (what the rest of the program reads when it wants one question). */
-  decision?: Decision;
-  /** Every open decision triage found, in the order it gave them. */
+  /** Every open decision triage found, in the order it gave them: each has a question. Absent when there is none. */
   decisions?: Decision[];
   /** A restructuring triage proposes, with why (decision 179). */
   restructure?: { reason: string; ops: RestructureOp[] };
@@ -1631,14 +1627,11 @@ export function asTriage(value: unknown): TriageAnswer | null {
   // An older answer that said it hides a decision and named none is not one a person can act on.
   if (value.hidesDecision === true && decisions.length === 0) return null;
   if (value.size !== "small" && value.size !== "medium" && value.size !== "large") return null;
-  const answer: TriageAnswer = { ready: value.ready, size: value.size, paths: strings(value.paths) ? value.paths : [], hidesDecision: decisions.length > 0 };
+  const answer: TriageAnswer = { ready: value.ready, size: value.size, paths: strings(value.paths) ? value.paths : [] };
   if (typeof value.notReadyReason === "string") answer.notReadyReason = value.notReadyReason;
   const blockers = strings(value.blockers) ? value.blockers.filter((each) => each.trim()) : [];
   if (blockers.length > 0) answer.blockers = blockers;
-  if (decisions.length > 0) {
-    answer.decision = decisions[0];
-    answer.decisions = decisions;
-  }
+  if (decisions.length > 0) answer.decisions = decisions;
   // A restructuring whose operations are not ones is left out; whether they can be carried out is checked when it is shown.
   if (isObj(value.restructure)) {
     const { reason, ops } = value.restructure;

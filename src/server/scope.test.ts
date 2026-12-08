@@ -65,7 +65,7 @@ describe("an Item's size and paths on its page (#369)", { concurrency: 3 }, () =
       // Triage said large and named a path; it parked the Item as too large (its job here).
       await host.write!.appendLog!(ref, { kind: "session", by: { who: "scopesoup", agent: true }, fields: triageFields("large", ["src/channel"]) });
       const job: Job = { item: ref, workspace: workspaceKey(ref), branch: "scopesoup/A-1", failures: 0, fixRounds: 0, startedAt: clock(), at: atStep("triage") };
-      job.triage = { ready: true, size: "large", paths: ["src/channel"], hidesDecision: false };
+      job.triage = { ready: true, size: "large", paths: ["src/channel"] };
       parkJob(job, { as: "not-ready", reason: TOO_LARGE, at: clock(), verdict: true });
       saveJobs(store, { [key]: job });
       await sync.refreshNow();

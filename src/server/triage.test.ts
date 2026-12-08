@@ -91,7 +91,7 @@ test("an Item parked on its triage's questions stays in Your turn", async () => 
   level = 1;
   const decision = { question: "Which way?", options: [{ label: "A", description: "one way" }, { label: "B", description: "the other" }], recommendation: "A" };
   const jobs: Jobs = {
-    "fake:work:1": { item: item("1").ref, workspace: "w1", branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: at, triage: { ready: false, size: "small", paths: [], hidesDecision: true, decision, decisions: [decision] }, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "a question", at } } },
+    "fake:work:1": { item: item("1").ref, workspace: "w1", branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: at, triage: { ready: false, size: "small", paths: [], decisions: [decision] }, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "a question", at } } },
   };
   saveJobs(store, jobs);
   const board = await fullBoard();

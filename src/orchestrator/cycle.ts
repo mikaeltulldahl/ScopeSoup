@@ -1564,20 +1564,17 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     toTriage(job);
     // An answer with a rewrite goes through the rewrite loop. One without (from earlier) is settled as before.
     if (answer.rewrite !== undefined) return triage(ctx, job, answer, item);
-    const decision = answer.decision;
-    // Counted as park and jobQuestions count: only decisions with a question (asTriage already drops blank ones).
-    const asked = (answer.decisions ?? []).filter((d) => d.question.trim());
-    const several = asked.length > 1;
+    const [decision, ...more] = answer.decisions ?? [];
     // Every decision goes to a person, whatever the risk and whether a recommendation is given (core rule 5).
     // With several a person is asked all of them; only a single one is answered from a recorded answer.
-    if (answer.hidesDecision && (several || !(decision?.question.trim() && (await reuseAnswer(ctx, job, item, decision, "triage"))))) {
-      const text = several
-        ? `Triage found ${asked.length} decisions for a person before the work can start: ${asked.map((d, i) => `${i + 1}. ${d.question}`).join(" ")}`
-        : decision
-        ? `${decision.question} Options: ${decision.options.map(optionText).join(" | ") || "none given"}. Recommended: ${decision.recommendation || "nothing"}.`
-        : "Triage found a decision only a person may make, and did not say which.";
-      const asks: Ask | undefined = several ? { is: "questions", list: asked } : decision?.question.trim() ? { is: "question", decision } : undefined;
-      return park(ctx, job, "needs-decision", text, asks ? { asks } : {});
+    if (decision && more.length > 0) {
+      const list = [decision, ...more];
+      const text = `Triage found ${list.length} decisions for a person before the work can start: ${list.map((d, i) => `${i + 1}. ${d.question}`).join(" ")}`;
+      return park(ctx, job, "needs-decision", text, { asks: { is: "questions", list } });
+    }
+    if (decision && !(await reuseAnswer(ctx, job, item, decision, "triage"))) {
+      const text = `${decision.question} Options: ${decision.options.map(optionText).join(" | ") || "none given"}. Recommended: ${decision.recommendation || "nothing"}.`;
+      return park(ctx, job, "needs-decision", text, { asks: { is: "question", decision } });
     }
     return afterTriage(ctx, job, answer);
   }

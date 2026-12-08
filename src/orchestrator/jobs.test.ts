@@ -48,7 +48,7 @@ test("a decision in an answer keeps options as { label, description }, plain tex
     ready: true, size: "small", paths: [], hidesDecision: true, risk: "high", riskReason: "r",
     decision: { question: "Which?", options: [{ label: "A", description: "why a" }, "B: plain", 7], recommendation: "A", context: " Note. " },
   });
-  assert.deepEqual(triage?.decision, { question: "Which?", options: [{ label: "A", description: "why a" }, "B: plain"], recommendation: "A", context: "Note." });
+  assert.deepEqual(triage?.decisions?.[0], { question: "Which?", options: [{ label: "A", description: "why a" }, "B: plain"], recommendation: "A", context: "Note." });
   const implement = asImplement({ done: false, summary: "s", risk: "low", needs: "decision", decision: { question: "Q?", options: ["x"], recommendation: "" } });
   assert.deepEqual(implement?.decision, { question: "Q?", options: ["x"], recommendation: "" });
 });
@@ -58,8 +58,8 @@ test("a trailing (recommended) the model wrote in an option label is dropped, an
     ready: true, size: "small", paths: [], hidesDecision: true,
     decision: { question: "Which?", options: [{ label: "Whole numbers (Recommended)", description: "d" }, "Other (RECOMMENDED) "], recommendation: "Whole numbers (recommended)" },
   });
-  assert.deepEqual(triage?.decision?.options, [{ label: "Whole numbers", description: "d" }, "Other"]);
-  assert.equal(triage?.decision?.recommendation, "Whole numbers");
+  assert.deepEqual(triage?.decisions?.[0]?.options, [{ label: "Whole numbers", description: "d" }, "Other"]);
+  assert.equal(triage?.decisions?.[0]?.recommendation, "Whole numbers");
 });
 
 // Shortened from what real sessions answered: the fields after the summary ran into its string as tool-call markup.
@@ -161,7 +161,7 @@ const B = { who: "scopesoup", machine: "laptop-b", agent: true };
 const decisions = ["Should it do part 1?", "Should it do part 2?"].map((question) => ({ question, options: ["yes", "no"], recommendation: "yes" }));
 const parkedJob = (several: boolean): Job => ({
   item: { host: "metaBranch", kind: "work", id: "A-1" }, workspace: "w", branch: "scopesoup/A-1", failures: 0, fixRounds: 0, startedAt: ASKED_AT, parks: 2,
-    triage: { ready: true, size: "small", paths: [], hidesDecision: true, decision: decisions[0]!, ...(several ? { decisions } : {}) },
+    triage: { ready: true, size: "small", paths: [], decisions: several ? decisions : [decisions[0]!] },
   at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: several ? "Triage found 2 decisions" : decisions[0]!.question, at: ASKED_AT }, ask: several ? { is: "questions", list: decisions } : { is: "question", decision: decisions[0]! } },
 });
 const question = (text: string, set: string, at = ASKED_AT): LogRecord => ({ at, by: B, kind: "question", fields: { question: text, parked: "needs-decision", set } });

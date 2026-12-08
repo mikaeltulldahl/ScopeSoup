@@ -291,7 +291,7 @@ test("a triage's proposal shows only on its own Item; accepted, the link is writ
   };
   const job: Job = {
     item: subject, workspace: "w", branch: `scopesoup/${subject.id}`, failures: 0, fixRounds: 0, startedAt: at,
-    triage: { ready: true, size: "small", paths: [], hidesDecision: false, decision: question, decisions: [question], rewrite: "Show the last table fetched." },
+    triage: { ready: true, size: "small", paths: [], decisions: [question], rewrite: "Show the last table fetched." },
     at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage, round 1.", at }, ask: { is: "rewrite", rewrite: { original: "Show the last table.", text: "Show the last table fetched.", questions: [question], round: 1 } } },
   };
   store.tx(() => saveJobs(store, { ...loadJobs(store), [a]: job }));
@@ -349,7 +349,7 @@ test("a link proposal about an Item a person closes is off the board at once, an
   // The machine that asked has the job too.
   const job: Job = {
     item: subject, workspace: "w", branch: `scopesoup/${subject.id}`, failures: 0, fixRounds: 0, startedAt: at,
-    triage: { ready: true, size: "small", paths: [], hidesDecision: false, decision: questions[0]!, decisions: questions, rewrite: "Ring an hour before high tide." },
+    triage: { ready: true, size: "small", paths: [], decisions: questions, rewrite: "Ring an hour before high tide." },
     at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason, at }, ask: { is: "rewrite", rewrite: { original: "Ring at high tide.", text: "Ring an hour before high tide.", questions, round: 1 } } },
   };
   store.tx(() => saveJobs(store, { ...loadJobs(store), [a]: job }));
@@ -380,7 +380,7 @@ function parkLinks(subject: string, links: { type: Decision["link"] extends infe
   }));
   const job: Job = {
     item: refOf(subject), workspace: "w", branch: `scopesoup/${idOf(subject)}`, failures: 0, fixRounds: 0, startedAt: at,
-    triage: { ready: true, size: "small", paths: [], hidesDecision: false, decision: questions[0]!, decisions: questions, rewrite: "New text." },
+    triage: { ready: true, size: "small", paths: [], decisions: questions, rewrite: "New text." },
     at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage, round 1.", at }, ask: { is: "rewrite", rewrite: { original: "Old text.", text: "New text.", questions, round: 1 } } },
   };
   store.tx(() => saveJobs(store, { ...loadJobs(store), [subject]: job }));

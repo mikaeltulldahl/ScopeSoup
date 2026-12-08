@@ -316,7 +316,7 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
     item(41, "Show tide times for the next seven days", { body: REWRITE_ORIGINAL, verification: "The week view lists 28 tides for the test harbour." });
     step("t-41", 41, "triage", "opus", 40, 4);
     job(41, {
-      triage: { ready: true, size: "small", paths: ["src/week"], hidesDecision: true, decision: REWRITE_QUESTION, decisions: [REWRITE_QUESTION], rewrite: REWRITE_TEXT },
+      triage: { ready: true, size: "small", paths: ["src/week"], decisions: [REWRITE_QUESTION], rewrite: REWRITE_TEXT },
       at: {
         kind: "parked", step: "triage", parked: { as: "needs-decision", reason: `Triage, round 1: a rewrite of the description and 1 question wait for an answer: 1. ${REWRITE_QUESTION.question}`, at: at(-36) },
         ask: { is: "rewrite", rewrite: { original: REWRITE_ORIGINAL, text: REWRITE_TEXT, questions: [REWRITE_QUESTION], round: 1 } },
@@ -327,7 +327,7 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
     });
     step("t-52", 52, "triage", "opus", 30, 5);
     job(52, {
-      triage: { ready: true, size: "small", paths: [], hidesDecision: true, decision: DEMO_QUESTIONS[0]!, decisions: DEMO_QUESTIONS },
+      triage: { ready: true, size: "small", paths: [], decisions: DEMO_QUESTIONS },
       at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: `The triage asks ${DEMO_QUESTIONS.length} questions.`, at: at(-25) }, ask: { is: "questions", list: DEMO_QUESTIONS } },
     });
     // A triage proposes to restructure item 53 (`DEMO_OPS`).
@@ -340,14 +340,14 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
     item(46, "Tide alerts for every harbour", { body: "Push an alert before each high tide, for any harbour, with per-harbour thresholds and quiet hours." });
     step("t-46", 46, "triage", "opus", 12, 3);
     job(46, {
-      triage: { ready: true, size: "large", paths: ["src/alerts", "src/harbours"], hidesDecision: false },
+      triage: { ready: true, size: "large", paths: ["src/alerts", "src/harbours"] },
       at: { kind: "parked", step: "triage", parked: { as: "not-ready", reason: "Triage: too large for one change (large means a story), and it proposed no split. Split it into smaller Items first, or answer here to have triage propose the split.", at: at(-9), verdict: true } },
     });
     // Item 87's triage proposes a link a person has not answered yet (#368): nothing is linked until they accept it.
     item(87, "Yesterday's table when offline", { body: LINK_ORIGINAL });
     step("t-87", 87, "triage", "opus", 8, 3);
     job(87, {
-      triage: { ready: true, size: "small", paths: ["src/offline"], hidesDecision: false, decision: LINK_QUESTION, decisions: [LINK_QUESTION], rewrite: LINK_TEXT },
+      triage: { ready: true, size: "small", paths: ["src/offline"], decisions: [LINK_QUESTION], rewrite: LINK_TEXT },
       at: {
         kind: "parked", step: "triage", parked: { as: "needs-decision", reason: `Triage, round 1: a rewrite of the description and 1 question wait for an answer: 1. ${LINK_QUESTION.question}`, at: at(-5) },
         ask: { is: "rewrite", rewrite: { original: LINK_ORIGINAL, text: LINK_TEXT, questions: [LINK_QUESTION], round: 1 } },

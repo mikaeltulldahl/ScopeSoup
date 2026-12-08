@@ -89,7 +89,7 @@ function asking(id: string, count: number): Job {
   const decisions = Array.from({ length: count }, (_, index) => ({ question: `Question ${index + 1}?`, options: [{ label: "a", description: "" }, { label: "b", description: "" }], recommendation: "a" }));
   return job(id, {
     at: parkedAt({ as: "needs-decision", reason: "asks", at: "2026-11-20T10:00:00Z" }, "triage", count > 1 ? { is: "questions", list: decisions } : { is: "question", decision: decisions[0]! }),
-    triage: { ready: true, size: "small", paths: [], hidesDecision: true, decision: decisions[0], decisions, risk: "low", riskReason: "" },
+    triage: { ready: true, size: "small", paths: [], decisions, risk: "low", riskReason: "" },
   } as Partial<Job>);
 }
 

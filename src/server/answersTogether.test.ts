@@ -62,7 +62,7 @@ async function parkedJob(id: string): Promise<string[]> {
     ...loadJobs(store),
     [key(id)]: jobFor(ref(id), ({
       at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Two questions.", at, questions: asked!.ids, askedAt: asked!.at }, ask: { is: "questions", list: DECISIONS } },
-      triage: { ready: true, size: "small", paths: [], hidesDecision: true, decision: DECISIONS[0]!, decisions: DECISIONS },
+      triage: { ready: true, size: "small", paths: [], decisions: DECISIONS },
     })),
   });
   return asked!.ids;
@@ -128,7 +128,7 @@ describe("answers sent together on GitHub", () => {
           kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage, round 1.", at },
           ask: { is: "rewrite", rewrite: { original: fake.issues.get("3")!.body ?? "", text: "Show the tides in metres.", questions: [question], round: 1 }, posted: { id: rewrite!.id, questions: asked!.ids } },
         },
-        triage: { ready: true, size: "small", paths: [], hidesDecision: true, decisions: [question], rewrite: "Show the tides in metres." },
+        triage: { ready: true, size: "small", paths: [], decisions: [question], rewrite: "Show the tides in metres." },
       })),
     });
     fake.clear();
@@ -152,7 +152,7 @@ describe("answers sent together in Scope Soup's store", () => {
     const item = work(id, { title: "Mend the fence" });
     store.put(item, "sync", T0);
     const k = refKey(item.ref);
-    saveJobs(store, { ...loadJobs(store), [k]: jobFor(item.ref, ({ at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Two questions.", at: T0 }, ask: { is: "questions", list: DECIDE } }, triage: { ready: true, size: "small", paths: [], hidesDecision: true, decision: DECIDE[0]!, decisions: DECIDE } })) });
+    saveJobs(store, { ...loadJobs(store), [k]: jobFor(item.ref, ({ at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Two questions.", at: T0 }, ask: { is: "questions", list: DECIDE } }, triage: { ready: true, size: "small", paths: [], decisions: DECIDE } })) });
     return k;
   };
 

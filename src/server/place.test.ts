@@ -23,7 +23,7 @@ import { itemStamp } from "../core/item-page.ts";
 const asJob = (step: JobStep, fields: object) => ({ ...fields, at: atStep(step) });
 
 const TRIAGED = { log: [{ at: "2026-03-02T10:00:00.000Z", by: { who: "scopesoup", agent: true as const }, kind: "session" as const, fields: { role: "triage" } }] };
-const triaged = (ids: number[]): Jobs => Object.fromEntries(ids.map((id) => [refKey(work(id).ref), asJob("triage", { triage: { size: id % 2 ? "small" : "large", ready: true, paths: [], hidesDecision: false } })])) as unknown as Jobs;
+const triaged = (ids: number[]): Jobs => Object.fromEntries(ids.map((id) => [refKey(work(id).ref), asJob("triage", { triage: { size: id % 2 ? "small" : "large", ready: true, paths: [] } })])) as unknown as Jobs;
 const sorted = (items: WorkItem[], jobs: Jobs): WorkItem[] => [...items].sort(compareItems(["bug"], jobs, items));
 const ids = (items: WorkItem[], jobs: Jobs): string[] => sorted(items, jobs).map((item) => item.ref.id);
 

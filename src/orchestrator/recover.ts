@@ -223,8 +223,7 @@ export function jobFromHost(item: WorkItem): Job | null {
       const link = linkAsked(item.ref, each.question);
       return { ...plainChoices(decisionOf(each)), ...(link ? proposing(item.ref, { ...link, ...(each.context ? { reason: each.context } : {}) }) : {}) };
     });
-    job.triage ??= { ready: true, size: "medium", paths: [], hidesDecision: false };
-    job.triage.hidesDecision = questions.length > 0;
+    job.triage ??= { ready: true, size: "medium", paths: [] };
     const ids = rewrite.questions.flatMap((question) => (question.id ? [question.id] : []));
     const askedAt = rewrite.questions[rewrite.questions.length - 1]?.at;
     const asks: Ask = {
@@ -276,7 +275,7 @@ function fromLines(item: WorkItem, log: readonly LogRecord[], startedAt: string)
   if (triage) {
     const size = triage.fields.size;
     job.triage = {
-      ready: true, size: size === "small" || size === "large" ? size : "medium", paths: triageScope(log)?.paths ?? [], hidesDecision: false,
+      ready: true, size: size === "small" || size === "large" ? size : "medium", paths: triageScope(log)?.paths ?? [],
     };
   }
   const implement = lastOf("implement");
@@ -298,8 +297,7 @@ function fromLines(item: WorkItem, log: readonly LogRecord[], startedAt: string)
 function parkOnDecisions(job: Job, set: readonly OpenQuestion[]): Job {
   const decisions: Decision[] = set.map(decisionOf);
   parkJob(job, { as: "needs-decision", reason: `Triage found ${decisions.length} decisions for a person before the work can start: ${decisions.map((d, i) => `${i + 1}. ${d.question}`).join(" ")}`, at: fromSet(job, set[0]!) }, { is: "questions", list: decisions });
-  job.triage ??= { ready: true, size: "medium", paths: [], hidesDecision: true };
-  job.triage.hidesDecision = true;
+  job.triage ??= { ready: true, size: "medium", paths: [] };
   return job;
 }
 
@@ -308,7 +306,7 @@ function askedOne(job: Job, item: WorkItem, asked: OpenQuestion): Ask | undefine
   // A proposed restructuring is still waiting for a person.
   if (asked.proposal) return { is: "restructuring", proposal: { ...restructuringNow(item, asked.proposal)! } };
   if (asked.options.length === 0) return undefined;
-  job.triage ??= { ready: true, size: "medium", paths: [], hidesDecision: true };
+  job.triage ??= { ready: true, size: "medium", paths: [] };
   return { is: "question", decision: decisionOf(asked) };
 }
 

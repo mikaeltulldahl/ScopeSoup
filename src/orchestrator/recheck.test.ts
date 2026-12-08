@@ -244,7 +244,7 @@ describe("a waiting Item's triage again", { concurrency: 8 }, () => {
     const jobs = loadJobs(w.store);
     jobs[refKey(ref("1"))] = {
       item: ref("1"), workspace: "w1", branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: new Date(T0).toISOString(),
-      triage: { ready: true, size: "small", paths: [], hidesDecision: false, rewrite: "Do 1." },
+      triage: { ready: true, size: "small", paths: [], rewrite: "Do 1." },
       triaged: { at: new Date(T0).toISOString(), ...text, blockers: [refKey(ref("2"))] }, at: atStep("implement")
     };
     w.store.tx(() => saveJobs(w.store, jobs));
@@ -282,7 +282,7 @@ describe("what counts as a change", () => {
     const work = item("1");
     const job: Job = {
       item: ref("1"), workspace: "w", branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: new Date(T0).toISOString(),
-      triage: { ready: true, size: "small", paths: [], hidesDecision: false, rewrite: "Do 1 well." },
+      triage: { ready: true, size: "small", paths: [], rewrite: "Do 1 well." },
       triaged: adoptWritten({ at: new Date(T0).toISOString(), ...triagedText(work), blockers: [] }, ["Do 1 well."]), at: atStep("implement")
     };
     assert.deepEqual(staleWithoutGit(job, work, [work]).reasons, []);
@@ -292,7 +292,7 @@ describe("what counts as a change", () => {
   });
 
   test("a triage from earlier has no record of what it saw: nothing counts, not its age either", () => {
-    const job: Job = { item: ref("1"), workspace: "w", branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: new Date(T0).toISOString(), triage: { ready: true, size: "small", paths: [], hidesDecision: false, rewrite: "" }, at: atStep("implement") };
+    const job: Job = { item: ref("1"), workspace: "w", branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: new Date(T0).toISOString(), triage: { ready: true, size: "small", paths: [], rewrite: "" }, at: atStep("implement") };
     assert.deepEqual(staleWithoutGit(job, item("1", { body: "Changed." }), []).reasons, []);
   });
 
@@ -301,7 +301,7 @@ describe("what counts as a change", () => {
     const other = item("2");
     const triaged = triagedNow(triagedText(work), work, [work, other, item("3", { state: "done" })], new Date(T0).toISOString(), MAIN_A, [{ type: "related", item: "#2" }, { type: "related", item: "3" }, { type: "related", item: "#9" }]);
     assert.deepEqual(triaged.linked, [refKey(ref("2"))]);
-    const job: Job = { item: ref("1"), workspace: "w", branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: new Date(T0).toISOString(), triage: { ready: true, size: "small", paths: [], hidesDecision: false, rewrite: "Do 1." }, triaged, at: atStep("implement") };
+    const job: Job = { item: ref("1"), workspace: "w", branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: new Date(T0).toISOString(), triage: { ready: true, size: "small", paths: [], rewrite: "Do 1." }, triaged, at: atStep("implement") };
     assert.deepEqual(staleWithoutGit(job, work, [work, other]).reasons, []);
     assert.deepEqual(staleWithoutGit(job, work, [work, item("2", { state: "abandoned" })]).reasons, ["an Item it is linked to is closed (2)"]);
   });
@@ -316,7 +316,7 @@ describe("triage again within its share (#217)", { concurrency: 4 }, () => {
   function waitingAt(id: string, at: number): Job {
     return {
       item: ref(id), workspace: `w${id}`, branch: `scopesoup/${id}`, failures: 0, fixRounds: 0, startedAt: new Date(at).toISOString(), seenInTodo: true,
-      triage: { ready: true, size: "small", paths: [], hidesDecision: false, rewrite: `Do ${id}.` },
+      triage: { ready: true, size: "small", paths: [], rewrite: `Do ${id}.` },
       triaged: { at: new Date(at).toISOString(), ...triagedText(item(id)), blockers: [] }, at: atStep("implement"),
     };
   }
@@ -486,7 +486,7 @@ describe("Items that change the same files", { concurrency: 4 }, () => {
   function waitingJob(id: string, paths: string[]): Job {
     return {
       item: ref(id), workspace: `w${id}`, branch: `scopesoup/${id}`, failures: 0, fixRounds: 0, startedAt: new Date(T0).toISOString(),
-      triage: { ready: true, size: "small", paths, hidesDecision: false, rewrite: `Do ${id}.` },
+      triage: { ready: true, size: "small", paths, rewrite: `Do ${id}.` },
       triaged: { at: new Date(T0).toISOString(), ...triagedText(item(id)), blockers: [] }, at: atStep("implement")
     };
   }
