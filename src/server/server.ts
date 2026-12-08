@@ -74,7 +74,7 @@ import type { RestructureHold } from "./restructureHold.ts";
 import { heldElsewhere, holdRestructuring } from "./restructureHold.ts";
 import { acceptRestructuring, endRestructuring, newWork, recordDone, restructuringOf, restructuringText, withoutMarkers } from "../orchestrator/restructure.ts";
 import type { AnswerWrite, LinkDelta, SharedWrite, WorkPatch, WorkPort, WriteOutcome, VotePort, WritePort } from "../ports/host.ts";
-import { AlreadyAnswered, BodyChanged } from "../ports/host.ts";
+import { AlreadyAnswered, BodyChanged, WriteLater } from "../ports/host.ts";
 import type { Backend } from "../items/service.ts";
 import type { RemoteBranches } from "../items/remoteBranch.ts";
 import type { Row } from "../items/service.ts";
@@ -2181,9 +2181,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       plan.done = [...(plan.done ?? []), ...done].sort((a, b) => a.op - b.op);
       recordDone(store, subject, plan, done, who, at());
     };
-    const stopped = (index: number, why: unknown): LinkProblem => ({
+    const stopped = (index: number, why: unknown, next = "Accept again to finish (nothing is done twice), or Stop here to end it with what is done."): LinkProblem => ({
       status: 502, code: "RESTRUCTURE_INCOMPLETE",
-      message: `${soFar()}; "${opWords(ops, ops[index]!)}" failed: ${(why instanceof Error ? why.message : String(why)).replace(/[.\s]+$/, "")}. Accept again to finish (nothing is done twice), or Stop here to end it with what is done.`,
+      message: `${soFar()}; "${opWords(ops, ops[index]!)}" failed: ${(why instanceof Error ? why.message : String(why)).replace(/[.\s]+$/, "")}. ${next}`,
     });
     // On the meta branch the text is kept as given; elsewhere it is made inert (edits by `hostEdit` itself, but for the title).
     const meta = metaOf(subject) !== undefined;
@@ -2259,7 +2259,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
           await writeFields(refOf(op.item), { state: "abandoned", ...(op.duplicateOf ? { duplicateOf: refOf(op.duplicateOf) } : {}) }, ["state", ...(op.duplicateOf ? ["duplicate of"] : [])], via, { onlyShared: true });
         } catch (error) {
           // The close of the Item itself, made though its answer was lost, takes the question off the page: nobody could press again.
-          if (!own || (await read(subject).catch(() => null))?.state !== "abandoned") throw error;
+          if (!own) throw error;
+          if ((await read(subject).catch(() => null))?.state !== "abandoned") {
+            // The meta branch took back its own copy of a close that may have landed: only the next fetch shows it.
+            return meta && error instanceof WriteLater ? stopped(index, error, "It may be done already: reload when the connection is back, and accept again only if the restructuring is still offered.") : stopped(index, error);
+          }
         }
         record([{ op: index }]);
         const untold = await lost("tell");
