@@ -211,9 +211,11 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
     async workHeld(branch, workspace, built = true) {
       const head = git.branches.get(branch);
       const tree = git.worktrees.get(workspace);
-      if (!built && (!head || !tree)) return head && git.between(git.main, head).some((c) => c.by === "agent") ? `${branch} has commits over main.` : null;
-      if (!head || !tree) return `${branch} or its worktree is not there.`;
-      if (git.between(git.main, head).some((c) => c.by === "agent")) return `${branch} has commits over main.`;
+      if (head && git.contains(head, git.main) !== true) return `${branch} has commits over main.`;
+      const pushed = git.remoteBranches.get(branch);
+      if (pushed && git.contains(pushed, git.main) !== true) return `The pushed ${branch} has commits over main.`;
+      if (!tree) return built ? `The worktree of ${branch} is not there.` : null;
+      if (!head) return `${branch} is not there.`;
       if (tree.branch !== branch || tree.detached) return `The worktree is not on ${branch}.`;
       const stashed = git.stash.find((entry) => entry.scopesoup && entry.workspace === workspace && !git.stashSafe(entry, branch));
       if (stashed) return `The worktree has a stash entry (${stashed.sha}) on ${stashed.branch}.`;

@@ -1,7 +1,7 @@
 // The item page: the item drawn with everything attached. It stores nothing of its own.
 
 import { itemTextHash } from "./answerReuse.ts";
-import { doneOps } from "./restructure.ts";
+import { doneOps, listKey } from "./restructure.ts";
 import type { Ref, Run, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { assumptionViews, batchView, changeLink, itemLink, sessionView } from "./board.ts";
@@ -178,8 +178,10 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
   if (proposal) {
     // The stored version is a person's edit, and knows what is done; the log's line keeps triage's.
     const chosen = parked?.proposal ?? proposal;
-    const named = [...new Set(chosen.ops.flatMap((op) => [op.item, ..."to" in op ? [op.to] : [], ..."duplicateOf" in op && op.duplicateOf ? [op.duplicateOf] : []]))];
+    const created = new Set(chosen.ops.flatMap((op) => (op.op === "create" ? [op.item] : [])));
+    const named = [...new Set(chosen.ops.flatMap((op) => [op.item, ..."to" in op ? [op.to] : [], ..."duplicateOf" in op && op.duplicateOf ? [op.duplicateOf] : []]))].filter((name) => !created.has(name));
     page.proposal = {
+      id: listKey(chosen),
       reason: proposal.reason,
       ops: chosen.ops,
       items: Object.fromEntries(named.flatMap((name) => {

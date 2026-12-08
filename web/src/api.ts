@@ -206,10 +206,11 @@ export async function postProposedRewrite(ref: string, at: string, action: "acce
 }
 
 /**
- * A person's decision on a proposed restructuring: accept it, accept it with a person's own `ops` (edit), reject it, or stop it with what is done.
+ * A person's decision on a proposed restructuring: accept it, accept it with a person's own `ops` (edit), reject it, or stop it with what is done. `id` names
+ * the list they were shown (`proposal.id`).
  */
-export async function postProposal(ref: string, action: "accept" | "edit" | "reject" | "stop", fields: { ops?: RestructureOp[]; to?: string } = {}): Promise<{ released: boolean }> {
-  const response = await call("/api/proposal", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref, action, ...fields }) });
+export async function postProposal(ref: string, action: "accept" | "edit" | "reject" | "stop", id: string, ops?: RestructureOp[]): Promise<{ released: boolean }> {
+  const response = await call("/api/proposal", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref, id, action, ...(ops ? { ops } : {}) }) });
   const body = (await response.json().catch(() => null)) as { released?: boolean; error?: { message?: string } } | null;
   if (!response.ok) throw new Error(body?.error?.message ?? `The server answered ${response.status}.`);
   return { released: body?.released === true };

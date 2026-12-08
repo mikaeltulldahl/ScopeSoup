@@ -410,8 +410,11 @@ export interface Job {
    * queue again: the implementor's fix round makes a new one first. Cleared when a new revision is handed over.
    */
   sentBack?: string;
-  /** The Item's text as the running triage was given it, kept for `triaged` when its answer is taken. */
-  triaging?: TriagedText;
+  /**
+   * The texts as the running triage found them: its Item's, kept for `triaged` when its answer is taken, and of every other open Item of the
+   * host `itemTextHash` by id, so an edit it proposes of one is only ever written over a text it can have read.
+   */
+  triaging?: { text: TriagedText; others: Record<string, string> };
   /** What the newest triage saw, so a waiting Item whose triage is out of date gets one again (`staleTriage`). */
   triaged?: Triaged;
   startedAt: string;

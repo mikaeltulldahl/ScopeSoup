@@ -132,7 +132,7 @@ export function restructuringText(subject: Ref, proposal: Restructuring, done: r
   }).join("\n\n");
 }
 
-/** The work an Item's branch and workspace hold on this machine, as a sentence, or null when there is none: closing the Item would leave it behind. */
+/** The work an Item's branch (here or pushed) and workspace hold, as a sentence, or null when there is none: closing the Item would leave it behind. */
 export async function workLeft(store: Store, runner: Pick<AgentRunner, "workHeld">, item: Ref): Promise<string | null> {
   const job = loadJobs(store)[refKey(item)];
   const built = job !== undefined && (job.implement !== undefined || job.head !== undefined || stepAt(job) !== "triage");

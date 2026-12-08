@@ -539,6 +539,8 @@ export interface ItemPage {
    * branch; `at` and `by` name it) or from the orchestrator's parked state. The text is data.
    */
   proposal?: {
+    /** Names the list as it is shown here; a decision on it is sent with it (`listKey`). */
+    id: string;
     reason: string; at?: string; by?: LogWriter;
     ops: RestructureOp[]; carried?: string;
     /** The operations carried out so far (a failed accept did some); accepting does the rest. */

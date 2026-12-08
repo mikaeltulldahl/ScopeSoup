@@ -717,13 +717,28 @@ function EditDiff({ op, now, done }: { op: OpOf<"edit">; now: Proposed["items"][
   const fields = [["Title", now?.title, op.title], ["Description", now?.description, op.description], ["Verification", now?.verification, op.verification]] as const;
   return (
     <>
-      {fields.map(([label, before, after]) => after !== undefined && (
+      {fields.map(([label, before, after]) => after?.trim() && (
         <div key={label}>
           <p class="muted">{label}</p>
           {done || now === undefined ? <Markdown text={after} /> : <RewriteDiff before={before ?? ""} after={after} />}
         </div>
       ))}
     </>
+  );
+}
+
+/**
+ * In an edit whose Item has a newer text than the edit was made on: that text beside it. Accepting is refused until the person says to
+ * replace it: pressing Edit alone, or changing another operation, does not.
+ */
+function NewerText({ op, now, replace }: { op: OpOf<"edit">; now: Proposed["items"][string] | undefined; replace: (seen: string) => void }) {
+  if (!now || now.seen === op.seen) return null;
+  return (
+    <div class="restructure-wide">
+      <p class="error">The text of {now.label} changed after this was proposed. What your version changes in the text as it is now:</p>
+      <EditDiff op={op} now={now} done={false} />
+      <button type="button" onClick={() => replace(now.seen)}>Replace the newer text</button>
+    </div>
   );
 }
 
@@ -763,16 +778,19 @@ const OP_LABEL: Record<RestructureOp["op"], string> = { create: "New item", edit
 function RestructureProposal({ page, proposal, now, reload, primary }: { page: ItemPage; proposal: Proposed; now: number; reload: () => void; primary: boolean }) {
   const main = primary ? "primary" : undefined;
   const [draft, setDraft] = useState<RestructureOp[] | null>(null);
+  // The list a draft was begun from: the page may show another one by the time it is sent, and the server then refuses it.
+  const [draftOf, setDraftOf] = useState(proposal.id);
+  const shown = draft ? draftOf : proposal.id;
   const { busy, error, send } = useSend();
   const begun = proposal.done.length > 0;
   const isDone = (index: number): boolean => proposal.done.some((each) => each.op === index);
   const decide = (action: "accept" | "edit" | "reject" | "stop") =>
-    send(() => postProposal(page.item.key, action, { ...(action === "edit" && draft ? { ops: draft } : {}), ...(proposal.at ? { to: proposal.at } : {}) }).then(reload));
-  // An edit starts from the text as it stands on this page: what the person saved it over.
-  const edit = () => setDraft(proposal.ops.map((op) => {
-    const text = op.op === "edit" ? proposal.items[op.item] : undefined;
-    return op.op === "edit" && text ? { ...op, seen: text.seen } : op;
-  }));
+    send(() => postProposal(page.item.key, action, shown, action === "edit" && draft ? draft : undefined).then(reload));
+  const edit = () => {
+    setDraft(proposal.ops);
+    setDraftOf(proposal.id);
+  };
+  const change = (index: number, patch: Record<string, string>): void => setDraft(draft!.map((each, at) => (at === index ? { ...each, ...patch } as RestructureOp : each)));
   const add = (kind: string): void => {
     const ops = draft ?? [];
     const free = Array.from({ length: ops.length + 1 }, (_, index) => `new-${index + 1}`).find((name) => !ops.some((op) => op.item === name))!;
@@ -820,7 +838,8 @@ function RestructureProposal({ page, proposal, now, reload, primary }: { page: I
                   </button>
                 )}
               </legend>
-              <OpFields op={op} change={(patch) => setDraft(draft.map((each, at) => (at === index ? { ...each, ...patch } as RestructureOp : each)))} />
+              <OpFields op={op} change={(patch) => change(index, patch)} />
+              {op.op === "edit" && <NewerText op={op} now={proposal.items[op.item]} replace={(seen) => change(index, { seen })} />}
             </fieldset>
           ))}
           <p>

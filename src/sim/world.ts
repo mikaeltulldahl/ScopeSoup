@@ -981,7 +981,7 @@ export class SimWorld {
     const cut = this.remote.cut;
     const send = async (what: string, seen: typeof proposal): Promise<{ status: number; error?: { code?: string; message?: string } }> => {
       this.remote.watched = writes;
-      const answer = await this.request("POST", "/api/proposal", { ref: key, action: what, ...(what === "edit" ? { ops: own } : {}), ...(seen.at ? { to: seen.at } : {}) }, id);
+      const answer = await this.request("POST", "/api/proposal", { ref: key, id: seen.id, action: what, ...(what === "edit" ? { ops: own } : {}) }, id);
       this.remote.watched = null;
       return { status: answer.status, ...(answer.json as { error?: { code?: string; message?: string } } | null) };
     };
@@ -1346,6 +1346,6 @@ export interface PageJson {
   };
   questions?: { at: string; options: DecisionOption[]; recommendation?: string }[];
   proposedRewrite?: { at: string; text: string };
-  proposal?: { at?: string; done: { op: number }[]; problems: { op: number; why: string }[]; items: Record<string, { seen: string }> };
+  proposal?: { id: string; done: { op: number }[]; problems: { op: number; why: string }[]; items: Record<string, { seen: string }> };
   moves?: Record<string, { why?: string } | undefined>;
 }

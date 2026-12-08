@@ -47,7 +47,7 @@ import { closeMerged } from "./mergedClose.ts";
 import { readSessionResult } from "./runner.ts";
 import { driveQueue, settleQueueBelowLevel4 } from "./queueMerge.ts";
 import { checkHoldings, readHoldings, WorkNotFound } from "./workspaces.ts";
-import { awaitsImplement, retriageCandidate, triagedText, recheckPromptText, staleTriage, startRecheck } from "./recheck.ts";
+import { awaitsImplement, retriageCandidate, triagingOn, recheckPromptText, staleTriage, startRecheck } from "./recheck.ts";
 import { itemTextHash } from "../core/answerReuse.ts";
 import { loadSlots } from "./slots.ts";
 import { dropOverturns, readOverturns } from "./overturns.ts";
@@ -1676,8 +1676,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
             ctx.say("orchestrator.hierarchy_unread", `The issue types of ${entry.item.ref.host} could not be read for the triage of ${entry.item.ref.id}: ${errorText(error)} Its proposed parents are checked when they are shown.`, key);
           }
         }
-        // The Item's text as this triage is given it, kept with its answer.
-        if (step === "triage") job.triaging = triagedText(entry.item);
+        // The texts as this triage finds them, kept with its answer.
+        if (step === "triage") job.triaging = triagingOn(entry.item, store.list<WorkItem>("work"));
         // Checked again with no await before the start: a chat turn a person began meanwhile keeps the item.
         if (runner.busy?.(job.item)) {
           reasons.push(`${entry.item.ref.id} waits: a person is talking to one of its sessions`);
