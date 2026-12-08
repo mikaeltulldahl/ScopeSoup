@@ -775,7 +775,7 @@ function LostText({ lost, proposal }: { lost: LostTextOf[]; proposal: Proposed }
   const items = [...new Set(lost.map((each) => each.item))];
   if (items.length === 0) return null;
   return (
-    <div class="error">
+    <div class="notice notice-paused">
       {items.map((item) => (
         <div key={item}>
           <p>Your version takes this text out of <OpItem name={item} proposal={proposal} />, and no item gets it. It will be gone:</p>

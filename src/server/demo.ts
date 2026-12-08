@@ -92,7 +92,7 @@ export const DEMO_QUESTIONS: Decision[] = [
   },
 ];
 
-const FAVOURITES = { title: "Favourite harbours, shared by link and kept offline", body: "Let people mark harbours as favourites, list them on the start screen, share one by link, and keep their tables for use offline." };
+const FAVOURITES = { title: "Favourite harbours, shared by link and kept offline", body: "Let people mark harbours as favourites, list them on the start screen, share one by link, and keep their tables for use offline.\n\nThe share button on a favourite copies the same link." };
 const SHARED_LINK = { title: "Share a harbour by link", body: "A link that opens the app on one harbour's tide table." };
 
 /** The triage's proposed restructuring of item 53: it keeps the favourites themselves, the sharing goes into item 82, and two new Items take the rest. */
