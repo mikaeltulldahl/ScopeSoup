@@ -1252,12 +1252,12 @@ export const RULES: Rule[] = [
       const answered = (memo.answered ??= {}) as Record<string, number>;
       for (const i of o.items) {
         const unpushed = i.job?.unpushed;
-        // No push is tried while a person holds the Item.
+        // No push is tried while a person holds the Item, nor beside a running session (its wrap-up, say), whose end pushes.
         const personHolds = !!i.item.holder && !i.item.holder.actor.bot;
         // A merge with another machine's push that conflicts waits for a person (the board shows it), not for the remote.
         const failed = pushFailing(i.job)?.lastError ?? "";
         const conflicts = failed.startsWith(MERGE_CONFLICTS) || failed.startsWith(CHECKED_OUT);
-        if (!unpushed || personHolds || conflicts || o.remote.down || (o.remote.refusing ?? []).includes(i.job!.branch)) delete could[i.key];
+        if (!unpushed || personHolds || i.live.length > 0 || conflicts || o.remote.down || (o.remote.refusing ?? []).includes(i.job!.branch)) delete could[i.key];
         else {
           could[i.key] ??= { since: o.at, ticks: 0 };
           if (isTick(o) && Date.parse(o.at) >= Date.parse(could[i.key]!.since) + 10 * 60_000) could[i.key]!.ticks++;

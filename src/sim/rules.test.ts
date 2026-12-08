@@ -605,6 +605,9 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("H6", ...ticks(later)) ?? "", /could be pushed since .* still not/);
     assert.equal(fires("H6", ...ticks(later, { down: true })), null);
     assert.equal(fires("H6", ...ticks(later, { refusing: ["scopesoup/A-1"] })), null);
+    const beside = ticks(later).map((each) => ({ ...each, items: each.items.map((i) => ({ ...i, live })) }));
+    assert.equal(fires("H6", ...beside), null, "a session runs on it (#390)");
+    assert.match(fires("H6", ...beside, ...ticks(later), ...ticks(new Date(Date.parse(later) + 11 * 60_000).toISOString())) ?? "", /still not/, "the session is over");
     assert.equal(fires("H6", ...ticks(AT)), null, "within the 10 minutes a try may not be due yet");
   });
   it("H6", "a job goes with work only here, neither pushed nor owed, unless a person abandoned the Item (#288)", () => {
