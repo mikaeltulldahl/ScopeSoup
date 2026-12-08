@@ -7,9 +7,8 @@ import type { Job, Jobs } from "./jobs.ts";
 import type { NamedFiles } from "../core/sameFiles.ts";
 import { holdsBack, mayConflictWith, namedInLog, sameFilesAs, triageTime } from "../core/sameFiles.ts";
 import { childMap, openChildrenOf, openChildrenWords } from "../core/links.ts";
-import { awaitsImplement } from "./recheck.ts";
 import type { Phase } from "../core/phase.ts";
-import { sessionOf } from "../core/phase.ts";
+import { firstImplement, sessionOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
 import { jobScope, logOf } from "./scope.ts";
 
@@ -156,7 +155,7 @@ function isBusy(job: Job, phase: Phase): boolean {
     case "with-person":
       return true;
     case "implement":
-      return phase.run.is === "running" || !awaitsImplement(job);
+      return phase.run.is === "running" || !firstImplement(phase);
     // Parked for a person: busy once a change exists, or once the implement step itself began and asked.
     case "asked":
     case "stuck":
@@ -181,7 +180,7 @@ export interface SameFilesWait {
  * start implementing, or that waits for none.
  */
 export function sameFilesWait(job: Job, all: readonly NamedFiles[], conflicts: readonly Ref[], log: readonly LogRecord[] = [], waitsOnIt: (other: Ref) => boolean = () => false): SameFilesWait | null {
-  if (sessionOf(phaseOf(job)) !== undefined || !awaitsImplement(job)) return null;
+  if (sessionOf(phaseOf(job)) !== undefined || !firstImplement(phaseOf(job))) return null;
   const triagedAt = triageTime(log);
   // A busy Item that waits on this one through blockers (`waitsOnIt`) holds it back from nothing: the two would wait on each other for good.
   const busy = all.filter((each) => holdsBack(each, job.item, triagedAt) && !waitsOnIt(each.item));
