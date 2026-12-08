@@ -166,7 +166,7 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
   };
   const parkedHere = index.parkedByWork.get(key);
   // A restructuring decided on another machine's board waits for nobody; the next tick lets this machine's job go.
-  const parked = parkedHere?.proposal && restructuringDecided(item, parkedHere.proposal.id) ? undefined : parkedHere;
+  const parked = parkedHere?.ask?.is === "restructuring" && restructuringDecided(item, parkedHere.ask.proposal.id) ? undefined : parkedHere;
   // The steps from the item's log (meta branch), or from Scope Soup's records (GitHub, Jira); costs and links from the store's sessions.
   const mergedMark = item.merged && !item.merged.reopened ? item.merged : undefined;
   page.rounds = buildRounds({
@@ -176,9 +176,10 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
     ...(mergedMark ? { merged: mergedMark } : {}),
   });
   const proposed = (item.openQuestions ?? []).filter((question) => question.proposal).pop();
-  const proposal = proposed?.proposal ?? parked?.proposal;
+  const kept = parked?.ask?.is === "restructuring" ? parked.ask.proposal : undefined;
+  const proposal = proposed?.proposal ?? kept;
   if (proposal) {
-    const chosen = restructuringNow(item, parked?.proposal) ?? proposal;
+    const chosen = restructuringNow(item, kept) ?? proposal;
     const created = new Set(chosen.ops.flatMap((op) => (op.op === "create" ? [op.item] : [])));
     const named = [...new Set(chosen.ops.flatMap((op) => [op.item, ..."to" in op ? [op.to] : [], ..."duplicateOf" in op && op.duplicateOf ? [op.duplicateOf] : []]))].filter((name) => !created.has(name));
     page.proposal = {
@@ -195,11 +196,7 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
       ...(proposed ? { at: proposed.at, by: proposed.by } : {}),
     };
   }
-  if (parked) {
-    // "queued" and "handed-over" are ends of the cycle, not questions: an answer does not restart them.
-    const answer = parked.answered ? "elsewhere" : parked.as === "queued" || parked.as === "handed-over" ? "none" : "open";
-    page.parked = { as: parked.as, reason: parked.reason, at: parked.at, answer, ...(parked.canStartOver ? { canStartOver: true } : {}), ...(parked.decision ? { decision: parked.decision } : {}), ...(parked.questions && parked.questions.length > 0 ? { questions: parked.questions } : {}), ...(parked.rewrite ? { rewrite: parked.rewrite } : {}) };
-  }
+  if (parked) page.parked = parked;
   const proposedRewrite = (snapshot.proposedRewrites ?? []).find((each) => refKey(each.subject) === key);
   if (proposedRewrite) page.proposedRewrite = { askedBy: proposedRewrite.askedBy, original: proposedRewrite.original, text: proposedRewrite.text, at: proposedRewrite.at };
   // The links from both sides (#368), with the Items GitHub says this one blocks.
@@ -208,7 +205,7 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
   page.links = found.map(({ side, other, kept, by, reason, at }) => ({ side, item: otherItem(other, index), kept, ...(by ? { by } : {}), ...(reason ? { reason } : {}), ...(at ? { at } : {}) }));
   const ring = item.state === "done" || item.state === "abandoned" ? null : ringOf(item, index);
   if (ring) page.ring = `${ringWords(ring, false, refLabel)}.`;
-  page.proposals = (parked?.rewrite?.questions ?? []).flatMap((question) => (question.link ? [{ index: question.index, type: question.link.type, item: otherItem(question.link.item, index), ...(question.link.reason ? { reason: question.link.reason } : {}), ...(question.stopsOn ? { close: question.stopsOn } : {}) }] : []));
+  page.proposals = (parked?.ask?.is === "rewrite" ? parked.ask.rewrite.questions : []).flatMap((question) => (question.link ? [{ index: question.index, type: question.link.type, item: otherItem(question.link.item, index), ...(question.link.reason ? { reason: question.link.reason } : {}), ...(question.stopsOn ? { close: question.stopsOn } : {}) }] : []));
   return page;
 }
 

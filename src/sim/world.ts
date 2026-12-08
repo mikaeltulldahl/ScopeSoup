@@ -7,7 +7,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ConfigSource } from "../config/loader.ts";
 import type { ProjectConfig } from "../config/types.ts";
 import { validateConfig } from "../config/validate.ts";
-import type { DecisionOption, Ref, SessionStatus, WorkItem } from "../model/types.ts";
+import type { DecisionOption, Parked, Ref, SessionStatus, WorkItem } from "../model/types.ts";
 import { optionText, refKey } from "../model/types.ts";
 import { SET_LARGE } from "../orchestrator/scope.ts";
 import { restructuringDecided, restructuringNow } from "../core/restructure.ts";
@@ -1388,12 +1388,13 @@ export class SimWorld {
     }
     const parkedAt = stale ? "2026-01-01T00:00:00.000Z" : page.parked?.at;
     const parked = page.parked;
-    if (parked?.rewrite && parkedAt) {
-      const choices = parked.rewrite.questions.map((q) => choose(q));
+    const ask = parked?.ask;
+    if (ask?.is === "rewrite" && parkedAt) {
+      const choices = ask.rewrite.questions.map((q) => choose(q));
       // Each answer at its question's place: one about an Item that is closed now is not asked, and has none (decision 184).
       const answers: string[] = [];
       const labels: (string | undefined)[] = [];
-      parked.rewrite.questions.forEach((q, i) => {
+      ask.rewrite.questions.forEach((q, i) => {
         answers[q.index] = choices[i]!.text;
         labels[q.index] = choices[i]!.label;
       });
@@ -1412,18 +1413,18 @@ export class SimWorld {
         const settled = (got.json as { settled?: string }).settled;
         // A rewrite that only changes whitespace from the text the page showed changes nothing (with several machines, the page may
         // be behind the remote's text, and accepting it rightly leaves that text alone).
-        const same = parked.rewrite.text.replace(/\s+/g, " ").trim() === (page.item.body ?? "").replace(/\s+/g, " ").trim();
+        const same = ask.rewrite.text.replace(/\s+/g, " ").trim() === (page.item.body ?? "").replace(/\s+/g, " ").trim();
         // A rewrite that proposes no text (only questions) writes none at Accept (#296, seed 264).
-        const proposes = parked.rewrite.text.replace(/\s+/g, " ").trim() !== ((parked.rewrite as { original?: string }).original ?? "").replace(/\s+/g, " ").trim();
-        if (settled === "accepted" && !same && proposes) this.ledger.texts.set(key, { title: page.item.title, body: parked.rewrite.text.trim() });
+        const proposes = ask.rewrite.text.replace(/\s+/g, " ").trim() !== ask.rewrite.original.replace(/\s+/g, " ").trim();
+        if (settled === "accepted" && !same && proposes) this.ledger.texts.set(key, { title: page.item.title, body: ask.rewrite.text.trim() });
         if (settled === "edited") this.ledger.texts.set(key, { title: page.item.title, body: text });
         choices.forEach(({ text }) => this.ledger.answers.push({ step: this.step, item: key, text }));
         noteClose(Array.from(labels), decisions.map((decision) => (decision.duplicateOf ? decision.stopsOn : undefined)));
       }
       return;
     }
-    if (parked?.questions && parked.questions.some((q) => q.answer === undefined) && parkedAt) {
-      const open = parked.questions.map((q, i) => ({ q, i })).filter((each) => each.q.answer === undefined);
+    if (ask?.is === "questions" && ask.list.some((q) => q.answer === undefined) && parkedAt) {
+      const open = ask.list.map((q, i) => ({ q, i })).filter((each) => each.q.answer === undefined);
       const chosen = this.fair || r.chance(0.7) ? open : [open[0]!];
       const picked = chosen.map(({ q, i }) => ({ question: i, choice: choose(q) }));
       const answers = picked.map(({ question, choice }) => ({ question, answer: choice.text }));
@@ -1445,8 +1446,8 @@ export class SimWorld {
       this.count(got.status === 200 ? "scope-set" : "scope-refused");
       return;
     }
-    if (parked?.answer === "open") {
-      const choice = parked.decision ? choose(parked.decision) : { text: "Go on with it." };
+    if (ask && ask.is !== "answered-elsewhere") {
+      const choice = ask.is === "question" ? choose(ask.decision) : ask.is === "questions" ? choose(ask.list[0]!) : { text: "Go on with it." };
       const text = choice.text;
       const got = await this.request("POST", "/api/answer", { ref: key, answer: text, ...(parkedAt ? { parkedAt } : {}) }, id);
       // One they answered before, shown until the next tick takes the answer, is not asked again.
@@ -1511,12 +1512,7 @@ export class SimWorld {
 export interface PageJson {
   item: { ref: Ref; title: string; state: string; body?: string };
   lane: string | null;
-  parked?: {
-    as: string; reason: string; at: string; answer: "open" | "elsewhere" | "none"; canStartOver?: boolean;
-    decision?: { options: DecisionOption[]; recommendation: string };
-    questions?: { options: DecisionOption[]; recommendation: string; answer?: string }[];
-    rewrite?: { text: string; questions: { index: number; options: DecisionOption[]; recommendation: string }[] };
-  };
+  parked?: Parked;
   questions?: { at: string; question: string; options: DecisionOption[]; recommendation?: string }[];
   proposedRewrite?: { at: string; text: string };
   proposal?: { id: string; ops: RestructureOp[]; elsewhere?: { machine: string }; done: { op: number }[]; problems: { op: number; why: string }[]; items: Record<string, { seen: string }> };

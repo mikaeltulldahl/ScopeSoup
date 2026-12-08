@@ -158,7 +158,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   const shown = buildIndex(snapshot);
   const asksOn = (key: string): string[] => {
     const parked = shown.parkedByWork.get(key);
-    return [...(shown.work.get(key)?.openQuestions ?? []).map((each) => each.question), ...(parked ? [parked.reason, ...(parked.rewrite?.questions ?? []).map((each) => each.question)] : [])];
+    return [...(shown.work.get(key)?.openQuestions ?? []).map((each) => each.question), ...(parked ? [parked.reason, ...(parked.ask?.is === "rewrite" ? parked.ask.rewrite.questions : []).map((each) => each.question)] : [])];
   };
   const cards = new Map<string, CardView>();
   for (const lane of board.lanes) for (const card of lane.cards) cards.set(card.key, card);

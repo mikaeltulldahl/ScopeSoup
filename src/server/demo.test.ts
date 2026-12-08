@@ -7,7 +7,7 @@ import { readConfigView } from "../config/edit.ts";
 import { buildBoard } from "../core/board.ts";
 import { buildItemPage } from "../core/item-page.ts";
 import { LANES } from "../core/lanes.ts";
-import { ref, T0 } from "../core/testing.ts";
+import { askOfParked, ref, T0 } from "../core/testing.ts";
 import type { WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { overturnsFor } from "../orchestrator/overturns.ts";
@@ -116,9 +116,9 @@ test("the demo shows today's Scope Soup: triage questions and a rewrite, session
     }
 
     // Item 52 parked on two triage questions, one of them multi-select; item 41 on a triage rewrite.
-    const questions = pages.find((page) => page.item.label === "#52")!.parked?.questions ?? [];
+    const questions = askOfParked(pages.find((page) => page.item.label === "#52")!.parked, "questions").list;
     assert.deepEqual(questions.map((each) => each.multiSelect === true), [false, true]);
-    assert.ok(pages.find((page) => page.item.label === "#41")!.parked?.rewrite?.text);
+    assert.ok(askOfParked(pages.find((page) => page.item.label === "#41")!.parked, "rewrite").rewrite.text);
     // Item 46: triage found it too large, so a person may press Implement anyway; the implementor's models per size are set.
     assert.match(pages.find((page) => page.item.label === "#46")!.parked?.reason ?? "", /^Triage: too large for one change/);
     assert.deepEqual(settings.present && settings.config?.roles.implement.modelBySize, { small: "haiku", large: "opus" });

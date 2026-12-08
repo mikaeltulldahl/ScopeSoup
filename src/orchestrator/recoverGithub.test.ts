@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { before, describe, test } from "node:test";
 import { linkQuestion } from "../core/questions.ts";
+import { askOfParked } from "../core/testing.ts";
 import { validateConfig } from "../config/validate.ts";
 import { createGitHubHost } from "../hosts/github/adapter.ts";
 import { readMarker } from "../hosts/github/conventions.ts";
@@ -152,7 +153,8 @@ describe("recovery from GitHub", () => {
     assert.doesNotMatch(parkedOf(job)?.reason ?? "", /no longer known/);
     // The board reads it from the job.
     const parked = loadSnapshot(store, new Date().toISOString()).parked?.find((each) => each.subject.id === "5");
-    assert.deepEqual([parked?.rewrite?.text, parked?.rewrite?.round, parked?.rewrite?.questions.map((each) => each.question)], [REWRITE, 2, [QUESTION.question]]);
+    const { rewrite } = askOfParked(parked, "rewrite");
+    assert.deepEqual([rewrite.text, rewrite.round, rewrite.questions.map((each) => each.question)], [REWRITE, 2, [QUESTION.question]]);
     assert.deepEqual(fake.issues.get("5")!.labels.map((label) => (typeof label === "string" ? label : label.name)), ["scopesoup:needs-decision"]);
 
     const actions = actionsOn(store);

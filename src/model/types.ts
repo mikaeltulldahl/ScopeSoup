@@ -464,34 +464,47 @@ export interface Turn {
 
 // --- Parked and answers ---
 
-/** "handed-over": left to a person to merge (a pull request the session opened, or a change that waited for an approval that was removed). */
-export type ParkedKind = "queued" | "handed-over" | "needs-decision" | "not-ready" | "escalated";
+/**
+ * What a parked Item asks a person, as the job's own `Ask` (src/orchestrator/jobs.ts) and what is known of its answers make it. Every reader
+ * tells the cases apart by `is`.
+ */
+export type ParkedAsk =
+  /** The parked state's `reason` is the question. */
+  | { is: "text" }
+  /** One question. `holdUntil`: the implementor that asked holds the Item until then (#5, #338): an answer before it resumes its session. */
+  | { is: "question"; decision: Omit<ParkedQuestion, "answer">; holdUntil?: string }
+  /**
+   * Several questions from triage, in order, each with its answer once given. An answer names its question by its place in the list
+   * (`question` in `POST /api/answer`); the item is picked up once all have one.
+   */
+  | { is: "questions"; list: ParkedQuestion[] }
+  /**
+   * The triage's rewrite of the description with its questions, settled together (`POST /api/rewrite`). `left`: what the host still has no
+   * answer to: "rewrite" when every question has one and only Accept, Edit or Reject is left; "nothing" when that is given too, and the
+   * machine that took it goes on.
+   */
+  | { is: "rewrite"; rewrite: ParkedRewrite; left: "all" | "rewrite" | "nothing" }
+  /** Triage's proposed restructuring of the item (a person accepts, edits or rejects it). */
+  | { is: "restructuring"; proposal: Restructuring }
+  /** Nothing any more: a person on another machine's board answered it, and the next tick goes on. `reason` says who and what. */
+  | { is: "answered-elsewhere" };
 
 /** An item the orchestrator has put down, and why. Most parked wait for a person. */
-export interface Parked {
+export type Parked = {
   subject: Ref;
-  as: ParkedKind;
   reason: string;
   at: string;
   /** An answer goes on with the implement or fix step that asked; "Start over" (back to triage) is offered as a separate action. */
   canStartOver?: boolean;
-  /** For "needs-decision": the question as triage phrased it. */
-  decision?: { question: string; options: DecisionOption[]; recommendation: string; context?: string; multiSelect?: true };
-  /** For "needs-decision": triage's proposed restructuring of the item (a person accepts, edits or rejects it). */
-  proposal?: Restructuring;
+} & (
   /**
-   * For "needs-decision" on several questions from triage: every one, in order, with the answer once given. An answer
-   * names its question by its place in this list (`question` in `POST /api/answer`); the item is picked up once all have one.
-   * Absent for a single question (`decision`).
+   * Ends of the cycle, not questions: an answer does not restart them. "handed-over": left to a person to merge (a pull request the
+   * session opened, or a change that waited for an approval that was removed).
    */
-  questions?: ParkedQuestion[];
-  /** The triage's rewrite of the description, with its questions (recommendations pre-selected on the Item page). */
-  rewrite?: ParkedRewrite;
-  /** An implementor that asked holds the Item for a quick answer until then (#5, #338): an answer before it resumes its session. */
-  holdUntil?: string;
-  /** A person on another machine's board answered it: nothing is asked any more, and the next tick goes on. `reason` says who and what. */
-  answered?: true;
-}
+  | { as: "queued" | "handed-over"; ask?: undefined }
+  | { as: "not-ready" | "escalated"; ask: Extract<ParkedAsk, { is: "text" | "answered-elsewhere" }> }
+  | { as: "needs-decision"; ask: ParkedAsk }
+);
 
 /** How the triage says an Item relates to another, and the links a person keeps (#368). */
 export type LinkType = "blockedBy" | "blocks" | "duplicateOf" | "conflictsWith" | "related";
@@ -541,8 +554,6 @@ export interface ParkedRewrite {
    * `stopsOn`: an answer that stops the Item (close it as a duplicate, hold for a conflict) and still keeps the rewrite.
    */
   questions: { index: number; question: string; options: DecisionOption[]; recommendation: string; context?: string; multiSelect?: true; stopsOn?: string; /** A link the triage proposed (#368): answered Accept or Reject. */ link?: { type: LinkType; item: Ref; reason?: string } }[];
-  /** On the host: "questions": every question has its answer and the rewrite waits for Accept, Edit or Reject; "decided": the rewrite has its decision, and the machine that took it goes on. */
-  answered?: "questions" | "decided";
   /** The label changes proposed with the rewrite (existing labels only, never `scopesoup:*`), applied with it at Accept. */
   labels?: LabelChange;
   /** Labels the triage named that the repository does not have: dropped, and noted here. */

@@ -555,8 +555,9 @@ function useHeld(itemKey: string, ids: readonly string[], start: () => Record<st
  * stay open. With a parked Item, the panel shows its title, why it is parked, and Start over.
  */
 function QuestionsPanel({ page, questions, now, reload, primary, note }: { page: ItemPage; questions: PanelQuestion[]; now: number; reload: () => void; primary: boolean; note?: ComponentChildren }) {
-  const parked = page.parked && !page.parked.rewrite && !page.proposal ? page.parked : undefined;
-  const canAnswer = parked ? parked.answer === "open" : true;
+  const parked = panelParked(page);
+  const canAnswer = takesAnswer(parked);
+  const elsewhere = parked?.ask?.is === "answered-elsewhere";
   const ids = questions.map((question) => question.id);
   const [held, change, sent] = useHeld(page.item.key, ids);
   const { busy, error, send } = useSend();
@@ -566,23 +567,22 @@ function QuestionsPanel({ page, questions, now, reload, primary, note }: { page:
     const text = isAnswered(held[question.id], options) ? answerText(held[question.id], options) : "";
     return text ? [{ id: question.id, entry: { answer: text, ...question.entry } }] : [];
   });
-  const several = parked?.questions && parked.questions.length > 0;
   const sendAll = () =>
     send(() => postAnswers(page.item.key, ready.map((each) => each.entry), parked?.at).then(() => {
       sent(ready.map((each) => each.id));
       reload();
     }));
   return (
-    <section class={parked?.as === "queued" || parked?.answer === "elsewhere" ? "panel" : "panel panel-yours"}>
-      <h3>{parked?.answer === "elsewhere" ? "Answered" : parked ? (parked.as === "queued" && page.item.state === "done" ? "Merged" : PARKED_TITLES[parked.as]) : questions.length > 1 ? "Questions" : "Question"}</h3>
+    <section class={parked?.as === "queued" || elsewhere ? "panel" : "panel panel-yours"}>
+      <h3>{elsewhere ? "Answered" : parked ? (parked.as === "queued" && page.item.state === "done" ? "Merged" : PARKED_TITLES[parked.as]) : questions.length > 1 ? "Questions" : "Question"}</h3>
       {note}
-      {parked && (several ? (
-        <p class="question">{parked.questions!.length} questions wait for your answers. The {itemNoun()} is picked up once all are answered.</p>
-      ) : !parked.decision && open.length === 0 ? (
+      {parked && (parked.ask?.is === "questions" ? (
+        <p class="question">{parked.ask.list.length} questions wait for your answers. The {itemNoun()} is picked up once all are answered.</p>
+      ) : open.length === 0 ? (
         <p class="question">{parked.reason}</p>
       ) : null)}
-      {parked && <p class="muted">{asks(parked) ? "Asked" : "Since"} {ago(parked.at, now)}.</p>}
-      {parked?.as === "not-ready" && parked.answer !== "elsewhere" && <OverruleTriage page={page} />}
+      {parked && <p class="muted">{canAnswer ? "Asked" : "Since"} {ago(parked.at, now)}.</p>}
+      {parked?.as === "not-ready" && !elsewhere && <OverruleTriage page={page} />}
       {questions.length > 0 && <QuestionSteps questions={questions} held={held} send="answer" canAnswer={canAnswer} busy={busy} change={change} />}
       {canAnswer && open.length > 0 && (
         <div class="answer">
@@ -629,39 +629,48 @@ function OverruleTriage({ page }: { page: ItemPage }) {
   );
 }
 
-/** The parked state asks the person something (a decision, questions, or why it waits for an answer), so it says when it asked. */
-const asks = (parked: NonNullable<ItemPage["parked"]>): boolean => parked.answer === "open" || !!parked.decision || (parked.questions?.length ?? 0) > 0;
+/** The parked state as the questions panel shows it: a rewrite and a proposed restructuring have panels of their own. */
+const panelParked = (page: ItemPage): ItemPage["parked"] => (page.parked?.ask?.is === "rewrite" || page.proposal ? undefined : page.parked);
 
-/**
- * The item's open questions for the panel, in order: the parked state's (its several questions, its one decision, or why it waits
- * when a person may answer), then the questions in the item's log that are not the parked state's own.
- */
-function panelQuestions(page: ItemPage, now: number): PanelQuestion[] {
-  const parked = page.parked && !page.parked.rewrite && !page.proposal ? page.parked : undefined;
-  const out: PanelQuestion[] = [];
-  const own = (text: string) => page.questions.find((question) => !question.proposal && question.question === text);
-  if (parked?.questions && parked.questions.length > 0) {
-    parked.questions.forEach((question, index) => out.push({
-      id: `parked:${parked.at}:${index}`, question: question.question, options: question.options, recommendation: question.recommendation,
-      ...(question.context ? { context: question.context } : {}), ...(question.multiSelect ? { multiSelect: true } : {}),
-      ...(question.answer !== undefined ? { answered: question.answer } : {}), entry: { question: index },
-    }));
-  } else if (parked?.decision) {
-    // The log line park wrote for the decision is named, so it is the one the answer closes.
-    const line = own(parked.decision.question);
-    out.push({
-      id: `parked:${parked.at}`, question: parked.decision.question, options: parked.decision.options, recommendation: parked.decision.recommendation,
-      ...(parked.decision.context ? { context: parked.decision.context } : {}), ...(parked.decision.multiSelect ? { multiSelect: true } : {}),
-      entry: line ? { to: line.at } : {},
-    });
-  } else if (parked?.answer === "open") {
-    const line = own(parked.reason);
-    out.push({ id: `parked:${parked.at}`, question: parked.reason, options: [], entry: line ? { to: line.at } : {} });
+/** Questions can be answered here: the Item is not parked, or its parked state asks a person something still. */
+const takesAnswer = (parked: ItemPage["parked"]): boolean => !parked || (parked.ask !== undefined && parked.ask.is !== "answered-elsewhere");
+
+/** The parked state's own questions for the panel: its several questions, its one, or why it waits when a person may answer. */
+function parkedQuestions(page: ItemPage): PanelQuestion[] {
+  const parked = panelParked(page);
+  // The log line park wrote for the question is named, so it is the one the answer closes.
+  const entry = (text: string): PanelQuestion["entry"] => {
+    const line = page.questions.find((question) => !question.proposal && question.question === text);
+    return line ? { to: line.at } : {};
+  };
+  switch (parked?.ask?.is) {
+    case "questions":
+      return parked.ask.list.map((question, index) => ({
+        id: `parked:${parked.at}:${index}`, question: question.question, options: question.options, recommendation: question.recommendation,
+        ...(question.context ? { context: question.context } : {}), ...(question.multiSelect ? { multiSelect: true } : {}),
+        ...(question.answer !== undefined ? { answered: question.answer } : {}), entry: { question: index },
+      }));
+    case "question": {
+      const { question, options, recommendation, context, multiSelect } = parked.ask.decision;
+      return [{ id: `parked:${parked.at}`, question, options, recommendation, ...(context ? { context } : {}), ...(multiSelect ? { multiSelect } : {}), entry: entry(question) }];
+    }
+    case "text":
+      return [{ id: `parked:${parked.at}`, question: parked.reason, options: [], entry: entry(parked.reason) }];
+    case "rewrite":
+    case "restructuring":
+    case "answered-elsewhere":
+    case undefined:
+      return [];
   }
+}
+
+/** The item's open questions for the panel, in order: the parked state's, then the questions in the item's log that are not its own. */
+function panelQuestions(page: ItemPage, now: number): PanelQuestion[] {
+  const out = parkedQuestions(page);
+  const ask = page.parked?.ask;
+  const asked = ask?.is === "question" ? [ask.decision] : ask?.is === "questions" ? ask.list : ask?.is === "rewrite" ? ask.rewrite.questions : [];
   for (const question of page.questions) {
-    if (question.proposal || question.question === page.parked?.decision?.question || question.question === page.parked?.reason) continue;
-    if ((page.parked?.rewrite?.questions ?? []).some((each) => each.question === question.question)) continue;
-    if ((page.parked?.questions ?? []).some((each) => each.question === question.question)) continue;
+    if (question.proposal || question.question === page.parked?.reason || asked.some((each) => each.question === question.question)) continue;
     out.push({
       id: `q:${question.id ?? question.at}`, question: question.question, options: question.options,
       ...(question.recommendation ? { recommendation: question.recommendation } : {}), ...(question.context ? { context: question.context } : {}),
@@ -1573,11 +1582,12 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
 
   // What waits for the person, in page order; the first panel that has a button for it holds the page's one primary button.
   const questions = panelQuestions(page, now);
-  const showQuestions = (page.parked && !page.proposal && !page.parked.rewrite) || questions.length > 0;
-  const questionsAsk = showQuestions && (page.parked ? page.parked.answer === "open" : true) && questions.some((question) => question.answered === undefined);
+  const rewrite = page.parked?.ask?.is === "rewrite" ? page.parked.ask.rewrite : undefined;
+  const showQuestions = panelParked(page) !== undefined || questions.length > 0;
+  const questionsAsk = showQuestions && takesAnswer(page.parked) && questions.some((question) => question.answered === undefined);
   const openDecisions = page.assumptions.some((decision) => !decision.settled) && page.canSettle === true;
   const asking = [
-    page.parked?.rewrite ? "rewrite" : "",
+    rewrite ? "rewrite" : "",
     page.proposedRewrite ? "proposed-rewrite" : "",
     questionsAsk ? "questions" : "",
     openDecisions ? "decisions" : "",
@@ -1703,7 +1713,7 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
       <Scope page={page} reload={reload} />
 
       {/* What waits for you, each with the orange border while it is open. */}
-      {page.parked?.rewrite && <RewritePanel key={page.parked.at} page={page} rewrite={page.parked.rewrite} reload={reload} primary={primary === "rewrite"} />}
+      {rewrite && <RewritePanel key={page.parked!.at} page={page} rewrite={rewrite} reload={reload} primary={primary === "rewrite"} />}
       {page.proposedRewrite && <ProposedRewritePanel key={page.proposedRewrite.at} page={page} proposed={page.proposedRewrite} reload={reload} primary={primary === "proposed-rewrite"} />}
 
       {showQuestions && <QuestionsPanel note={<>{item.draft && <DraftSource draft={item.draft} />}{page.media && imagesInQuestions ? <MediaNote media={page.media} error={mediaError} /> : null}</>} key={`${page.parked?.at ?? ""}:${questions.map((question) => question.id).join(",")}`} page={page} questions={questions} now={now} reload={reload} primary={primary === "questions"} />}

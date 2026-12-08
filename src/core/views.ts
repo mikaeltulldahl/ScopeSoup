@@ -2,7 +2,7 @@
 
 import type { RestructureOp } from "../model/restructure.ts";
 import type { OpProblem } from "./restructure.ts";
-import type { Actor, Assumption, BatchMemberState, DecisionOption, BatchStatus, DraftRole, ConflictVersions, HistoryLine, LinkType, LogWriter, OpenQuestion, Priority, Ref, ParkedRewrite, ParkedKind, ParkedQuestion, RunStatus, SessionRole, SessionStatus, TurnActor, UsageWindowKind, VerdictValue, WorkState } from "../model/types.ts";
+import type { Actor, Assumption, BatchMemberState, BatchStatus, DraftRole, ConflictVersions, HistoryLine, LinkType, LogWriter, OpenQuestion, Priority, Ref, Parked, RunStatus, SessionRole, SessionStatus, TurnActor, UsageWindowKind, VerdictValue, WorkState } from "../model/types.ts";
 import type { BisectMark } from "./bisect.ts";
 import type { AllowanceUse, AllowanceWords } from "./allowanceBudget.ts";
 import type { ForecastPoint, UsageAttribution, UsagePlot } from "./usage.ts";
@@ -556,8 +556,8 @@ export interface ItemPage {
   };
   /** Set by the server when the item is in conflict: `item.md` as it stands and the versions put aside. The text is data. */
   conflict?: ConflictVersions;
-  /** Set when the orchestrator has put the item down. `answer`: a person's answer picks it up again ("open"), one was given on another machine's board and the next tick goes on ("elsewhere"), or it asks for none ("none"). */
-  parked?: { as: ParkedKind; reason: string; at: string; answer: "open" | "elsewhere" | "none"; /** Offers "Start over": drop the work so far and start at triage. */ canStartOver?: boolean; decision?: { question: string; options: DecisionOption[]; recommendation: string; context?: string; multiSelect?: true }; /** Several open questions, each answered on its own (by its index); the item is picked up once all have an answer. */ questions?: ParkedQuestion[]; /** The triage's rewrite and its questions, settled together (`POST /api/rewrite`). */ rewrite?: ParkedRewrite };
+  /** Set when the orchestrator has put the item down. What it asks (`ask`) says what a person can do about it here. */
+  parked?: Parked;
   /**
    * A rewrite of the description another Item's triage proposed with no question (decision 110): Accept, Edit or Reject with
    * `POST /api/proposed-rewrite`, naming `at`. The Item's work goes on meanwhile. Text from an agent: data.

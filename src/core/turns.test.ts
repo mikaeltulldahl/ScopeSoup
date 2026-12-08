@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Change } from "../model/types.ts";
+import type { Restructuring } from "../model/restructure.ts";
+import type { Change, Parked, ParkedAsk } from "../model/types.ts";
 import type { Snapshot } from "./snapshot.ts";
 import type { Run } from "./phase.ts";
 import { itemTextHash } from "./answerReuse.ts";
@@ -265,34 +266,37 @@ test("the your-turn list: everyone's turns only, most unblocking first, then old
 });
 
 test("every kind of parked Item for people starts with what to do, and nothing a person cannot act on is in Your turn", () => {
-  const parked = (as: "needs-decision" | "handed-over" | "not-ready" | "escalated", extra = {}) => ({ subject: ref("work", 1), as, reason: "Because.", at: T0, ...extra });
-  const reasonOf = (r: ReturnType<typeof parked>, changes: Change[] = []) => turnOf(snapshot({ works: [work(1)], changes, parked: [r] }), 1).reason;
+  const base = { subject: ref("work", 1), reason: "Because.", at: T0 };
+  const deciding = (ask: ParkedAsk): Parked => ({ ...base, as: "needs-decision", ask });
+  const handedOver: Parked = { ...base, as: "handed-over" };
+  const [notReady, escalated] = (["not-ready", "escalated"] as const).map((as): Parked => ({ ...base, as, ask: { is: "text" } })) as [Parked, Parked];
+  const reasonOf = (r: Parked, changes: Change[] = []) => turnOf(snapshot({ works: [work(1)], changes, parked: [r] }), 1).reason;
   const option = { label: "A", description: "a" };
   const decision = { question: "Which?", options: [option], recommendation: "A" };
-  assert.match(reasonOf(parked("needs-decision", { decision })), /^Pick an option: Which\?/);
+  assert.match(reasonOf(deciding({ is: "question", decision })), /^Pick an option: Which\?/);
   // An implementor holding the Item for a quick answer (#338): how long its session still waits for one.
   const holdUntil = new Date(Date.parse(T0) + 42 * 60_000).toISOString();
-  assert.equal(reasonOf(parked("needs-decision", { decision, holdUntil })), "Pick an option: Which? (its session waits 42 min more for a quick answer, then sums up and stops)");
-  assert.match(reasonOf(parked("needs-decision", { decision, holdUntil: T0 })), /^Pick an option: Which\? \(its session's wait for a quick answer is over/);
+  assert.equal(reasonOf(deciding({ is: "question", decision, holdUntil })), "Pick an option: Which? (its session waits 42 min more for a quick answer, then sums up and stops)");
+  assert.match(reasonOf(deciding({ is: "question", decision, holdUntil: T0 })), /^Pick an option: Which\? \(its session's wait for a quick answer is over/);
   // Several open questions: how many are still open, and the first of those.
   const questions = [{ ...decision, question: "First?", answer: "a" }, { ...decision, question: "Second?" }, { ...decision, question: "Third?" }];
-  assert.match(reasonOf(parked("needs-decision", { decision, questions })), /^Answer 2 of 3 questions: Second\?/);
-  assert.match(reasonOf(parked("needs-decision", { decision: { ...decision, options: [] } })), /^Answer the question: Which\?/);
-  const ops = [{ op: "create", item: "new-1", title: "One", description: "", verification: "" }];
-  assert.match(reasonOf(parked("needs-decision", { proposal: { reason: "Too large.", ops } })), /^Accept, edit or reject the proposed restructuring: Too large./);
-  assert.match(reasonOf(parked("handed-over")), /^Merge branch scopesoup\/1: /);
-  assert.match(reasonOf(parked("handed-over"), [change(77, [1])]), /^Merge pull request 77: /);
-  assert.match(reasonOf(parked("not-ready")), /^Answer or edit the item/);
-  assert.match(reasonOf(parked("escalated")), /^Look at it and decide/);
+  assert.match(reasonOf(deciding({ is: "questions", list: questions })), /^Answer 2 of 3 questions: Second\?/);
+  assert.match(reasonOf(deciding({ is: "question", decision: { ...decision, options: [] } })), /^Answer the question: Which\?/);
+  const proposal: Restructuring = { id: "5eed0001", reason: "Too large.", ops: [{ op: "create", item: "new-1", title: "One", description: "", verification: "" }] };
+  assert.match(reasonOf(deciding({ is: "restructuring", proposal })), /^Accept, edit or reject the proposed restructuring: Too large./);
+  assert.match(reasonOf(handedOver), /^Merge branch scopesoup\/1: /);
+  assert.match(reasonOf(handedOver, [change(77, [1])]), /^Merge pull request 77: /);
+  assert.match(reasonOf(notReady), /^Answer or edit the item/);
+  assert.match(reasonOf(escalated), /^Look at it and decide/);
 
   // The your-turn list says only what waits and how many, not the text of the question.
-  const waitsOf = (r: ReturnType<typeof parked>, changes: Change[] = []) => turnOf(snapshot({ works: [work(1)], changes, parked: [r] }), 1).waits;
-  assert.equal(waitsOf(parked("needs-decision", { decision, questions })), "2 questions");
-  assert.equal(waitsOf(parked("needs-decision", { decision })), "1 question");
-  assert.equal(waitsOf(parked("needs-decision", { proposal: { reason: "Too large.", ops } })), "a restructuring to accept");
-  assert.deepEqual([waitsOf(parked("handed-over")), waitsOf(parked("not-ready")), waitsOf(parked("escalated"))], ["to merge", "not ready", "escalated"]);
+  const waitsOf = (r: Parked, changes: Change[] = []) => turnOf(snapshot({ works: [work(1)], changes, parked: [r] }), 1).waits;
+  assert.equal(waitsOf(deciding({ is: "questions", list: questions })), "2 questions");
+  assert.equal(waitsOf(deciding({ is: "question", decision })), "1 question");
+  assert.equal(waitsOf(deciding({ is: "restructuring", proposal })), "a restructuring to accept");
+  assert.deepEqual([waitsOf(handedOver), waitsOf(notReady), waitsOf(escalated)], ["to merge", "not ready", "escalated"]);
 
-  const mixed = snapshot({ works: [work(1), work(2, { needsDecision: true }), work(3)], parked: [parked("escalated")] });
+  const mixed = snapshot({ works: [work(1), work(2, { needsDecision: true }), work(3)], parked: [escalated] });
   const listed = yourTurn(assessAll(buildIndex(mixed), now));
   assert.deepEqual(listed.map((each) => each.turn.subject.id).sort(), ["1", "2"]);
   for (const each of listed) assert.match(each.turn.reason, /^[A-Z]/);
@@ -326,11 +330,11 @@ test("a person's hold is their turn and has no stall timer: a passed until or a 
 
 test("an Item parked after a person handed it back is that person's turn; other parked Items are everyone's", () => {
   const handback = { at: at(-30), by: { who: "alice", machine: "laptop-a", agent: false }, kind: "revision", fields: { sha: "a".repeat(40), branch: "scopesoup/3", handback: true } };
-  const parked = [
-    { subject: ref("work", 3), as: "handed-over" as const, reason: "Level 2: merge it.", at: at(-5) },
-    { subject: ref("work", 4), as: "needs-decision" as const, reason: "Which parser?", at: at(-4) },
-    { subject: ref("work", 5), as: "escalated" as const, reason: "The fix did not converge.", at: at(-3) },
-    { subject: ref("work", 6), as: "escalated" as const, reason: "Gave up.", at: at(-2) },
+  const parked: Parked[] = [
+    { subject: ref("work", 3), as: "handed-over", reason: "Level 2: merge it.", at: at(-5) },
+    { subject: ref("work", 4), as: "needs-decision", reason: "Which parser?", at: at(-4), ask: { is: "text" } },
+    { subject: ref("work", 5), as: "escalated", reason: "The fix did not converge.", at: at(-3), ask: { is: "text" } },
+    { subject: ref("work", 6), as: "escalated", reason: "Gave up.", at: at(-2), ask: { is: "text" } },
   ];
   const later = { ...handback, at: at(-20), by: { who: "scopesoup", machine: "laptop-a", agent: true }, fields: { sha: "b".repeat(40), branch: "scopesoup/6" } };
   const snap = snapshot({
@@ -362,7 +366,7 @@ test("Your turn per person: everyone's turns and their own, not another person's
 
 test("a question is in every person's Your turn until someone answers it, even on an item a person holds or handed back", () => {
   const handback = { at: at(-30), by: { who: "alice", machine: "laptop-a", agent: false }, kind: "revision", fields: { sha: "a".repeat(40), branch: "scopesoup/2", handback: true } };
-  const asked = (id: number) => ({ subject: ref("work", id), as: "needs-decision" as const, reason: "Which parser?", at: at(-4) });
+  const asked = (id: number): Parked => ({ subject: ref("work", id), as: "needs-decision", reason: "Which parser?", at: at(-4), ask: { is: "text" } });
   const waiting = snapshot({ works: [work(1), work(2, { log: [handback] }), work(3, { holder: { actor: bob, until: far } })], parked: [asked(1), asked(2)] });
   const all = assessAll(buildIndex(waiting), now);
   const ids = (person?: string) => yourTurn(all, person ? { person } : undefined).map((each) => each.situation.item.ref.id).sort();
@@ -411,7 +415,7 @@ test("with a job, the lane and the reason follow what the Item waits for (decisi
   const reviewing = snapshot({ works: [work(1)], sessions: [session(1, subject, { role: "review" })], jobs: [{ subject, stage: "implement", step: "review", phase: { at: "review", run: { is: "waiting" } } }] });
   assert.equal(laneOf(reviewing, 1), "in-review");
   // A question at implement, with a commit and no change read yet: In progress, never Queued.
-  const asked = snapshot({ works: [work(1)], parked: [{ subject, as: "needs-decision", reason: "Which?", at: T0 }], jobs: [{ subject, stage: "implement", step: "implement", phase: { at: "asked", from: "implement", ask: { is: "question" }, posting: false } }] });
+  const asked = snapshot({ works: [work(1)], parked: [{ subject, as: "needs-decision", reason: "Which?", at: T0, ask: { is: "text" } }], jobs: [{ subject, stage: "implement", step: "implement", phase: { at: "asked", from: "implement", ask: { is: "question" }, posting: false } }] });
   assert.equal(laneOf(asked, 1), "in-progress");
   // Before any change: To do.
   assert.equal(laneOf({ ...asked, jobs: [{ subject, stage: "start", step: "triage", phase: { at: "asked", from: "triage", ask: { is: "question" }, posting: false } }] }, 1), "todo");

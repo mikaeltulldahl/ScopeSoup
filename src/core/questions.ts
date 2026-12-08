@@ -61,15 +61,16 @@ export function asksNow(snapshot: Snapshot): Snapshot {
     }),
     ...(snapshot.parked ? {
       parked: snapshot.parked.map((parked) => {
-        const { rewrite, subject } = parked;
-        if (!rewrite) {
+        const { subject } = parked;
+        if (parked.as !== "needs-decision" || parked.ask.is !== "rewrite") {
           // A job rebuilt from the log has only the words of the rewrite's line, which another machine may have asked anew since.
           const log = snapshot.works.find((work) => refKey(work.ref) === refKey(subject))?.log ?? [];
           const { rewrite: round, asks: asked } = [...log].reverse().find((line) => line.kind === "question" && line.fields.question === parked.reason)?.fields ?? {};
           return typeof round === "number" && Array.isArray(asked) ? { ...parked, reason: without(subject, parked.reason, round, asked.filter((each) => typeof each === "string")) } : parked;
         }
+        const { rewrite } = parked.ask;
         const reason = without(subject, parked.reason, rewrite.round, rewrite.questions.map((each) => each.question));
-        return { ...parked, reason, rewrite: { ...rewrite, questions: rewrite.questions.filter((each) => asks(subject, each.question)) } };
+        return { ...parked, reason, ask: { ...parked.ask, rewrite: { ...rewrite, questions: rewrite.questions.filter((each) => asks(subject, each.question)) } } };
       }),
     } : {}),
   };

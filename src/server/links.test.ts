@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { linkQuestion, rewriteAsks } from "../core/questions.ts";
 import type { ItemPage } from "../core/views.ts";
+import { askOfParked } from "../core/testing.ts";
 import { createMetaBranchHost } from "../hosts/metaBranch/index.ts";
 import type { MetaBranchHost } from "../hosts/metaBranch/index.ts";
 import type { TestRepo } from "../hosts/metaBranch/testRepo.ts";
@@ -326,7 +327,7 @@ test("a link proposal about an Item a person closes is off the board at once, an
   await host.write!.appendLog!(subject, { kind: "question", by: { who: "scopesoup", agent: true }, fields: { question: reason, options: [], parked: "needs-decision", rewrite: 1, asks: texts } });
   const asked = async (): Promise<string[]> => {
     const shown = await page(a);
-    return [...shown.questions.map((each) => each.question), ...(shown.parked ? [shown.parked.reason, ...(shown.parked.rewrite?.questions ?? []).map((each) => `${each.index} ${each.question}`)] : [])];
+    return [...shown.questions.map((each) => each.question), ...(shown.parked ? [shown.parked.reason, ...(shown.parked.ask?.is === "rewrite" ? shown.parked.ask.rewrite.questions : []).map((each) => `${each.index} ${each.question}`)] : [])];
   };
   const state = async (to: string): Promise<void> => assert.equal((await post("/api/item/edit", { ref: b, state: to })).status, 200);
   await state("doing");
@@ -353,11 +354,11 @@ test("a link proposal about an Item a person closes is off the board at once, an
     at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason, at }, ask: { is: "rewrite", rewrite: { original: "Ring at high tide.", text: "Ring an hour before high tide.", questions, round: 1 } } },
   };
   store.tx(() => saveJobs(store, { ...loadJobs(store), [a]: job }));
-  assert.deepEqual((await page(a)).parked?.rewrite?.questions.map((each) => [each.index, each.question]), [[0, texts[0]], [1, texts[1]]]);
+  assert.deepEqual(askOfParked((await page(a)).parked, "rewrite").rewrite.questions.map((each) => [each.index, each.question]), [[0, texts[0]], [1, texts[1]]]);
   await state("abandoned");
   const left = await page(a);
   assert.equal(left.parked?.reason, rewriteAsks(1, [texts[1]!]));
-  assert.deepEqual(left.parked?.rewrite?.questions.map((each) => [each.index, each.question]), [[1, texts[1]]]);
+  assert.deepEqual(askOfParked(left.parked, "rewrite").rewrite.questions.map((each) => [each.index, each.question]), [[1, texts[1]]]);
   assert.deepEqual(left.proposals.map((each) => [each.index, each.item.ref.id]), [[1, times.id]]);
 
   // A question still asked needs its answer. The one that is gone needs none, and keeps the rewrite.

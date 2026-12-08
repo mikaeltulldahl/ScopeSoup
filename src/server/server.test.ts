@@ -5,7 +5,7 @@ import type { IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { at, change, ref, session, T0, verdict, work } from "../core/testing.ts";
+import { askOfParked, at, change, ref, session, T0, verdict, work } from "../core/testing.ts";
 import type { BoardView, ItemPage, StatusView, UsageView } from "../core/views.ts";
 import type { Store } from "../store/store.ts";
 import { openStore } from "../store/store.ts";
@@ -384,7 +384,7 @@ test("POST /api/answer records the answer, picks a put-down item up again, and s
     },
   });
   const page = (await (await fetch(`${base}/api/item?ref=${key}`)).json()) as ItemPage;
-  assert.deepEqual([page.actor, page.parked?.as, page.parked?.answer, page.parked?.decision?.options], ["anyone", "needs-decision", "open", ["Old", "New"]]);
+  assert.deepEqual([page.actor, page.parked?.as, askOfParked(page.parked, "question").decision.options], ["anyone", "needs-decision", ["Old", "New"]]);
   assert.match(page.reason, /^Pick an option: Old name or new name\?/);
   const board = (await (await fetch(`${base}/api/board`)).json()) as BoardView;
   assert.ok(board.yourTurn.some((card) => card.key === key));
@@ -425,12 +425,12 @@ test("POST /api/answer with two open questions: the page lists both, the first a
   });
   const pageOf = async () => (await (await fetch(`${base}/api/item?ref=${key}`)).json()) as ItemPage;
   const page = await pageOf();
-  assert.deepEqual(page.parked?.questions?.map((each) => [each.question, each.options.map((option) => (typeof option === "string" ? option : option.label)), each.recommendation, each.answer]), [
+  const { list } = askOfParked(page.parked, "questions");
+  assert.deepEqual(list.map((each) => [each.question, each.options.map((option) => (typeof option === "string" ? option : option.label)), each.recommendation, each.answer]), [
     ["Round up or down?", ["Up", "Down"], "Down", undefined],
     ["Which currency?", ["SEK", "EUR"], "SEK", undefined],
   ]);
-  assert.equal(page.parked?.questions?.[1]?.context, "Tickets are sold in both.");
-  assert.equal(page.parked?.answer, "open");
+  assert.equal(list[1]?.context, "Tickets are sold in both.");
 
   const post = (body: unknown) => fetch(`${base}/api/answer`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify(body) });
   // Which question is answered must be said, by index, and must exist.
@@ -448,11 +448,11 @@ test("POST /api/answer with two open questions: the page lists both, the first a
   assert.deepEqual([first.status, await first.json()], [200, { recorded: true, released: false, open: 1 }]);
   assert.ok(parkedOf(loadJobs(store)[key]), "the item still parked");
   const between = await pageOf();
-  assert.deepEqual(between.parked?.questions?.map((each) => each.answer), [undefined, "EUR"]);
+  assert.deepEqual(askOfParked(between.parked, "questions").list.map((each) => each.answer), [undefined, "EUR"]);
   // A second answer to the same question is refused; the first stays.
   const again = await post({ ref: key, answer: "SEK", question: 1, parkedAt: T0 });
   assert.deepEqual([again.status, ((await again.json()) as { error: { code: string } }).error.code], [409, "ALREADY_ANSWERED"]);
-  assert.deepEqual((await pageOf()).parked?.questions?.map((each) => each.answer), [undefined, "EUR"]);
+  assert.deepEqual(askOfParked((await pageOf()).parked, "questions").list.map((each) => each.answer), [undefined, "EUR"]);
 
   const before = store.lastSeq();
   const second = await post({ ref: key, answer: "Down", question: 0, parkedAt: T0 });
@@ -531,7 +531,7 @@ test("POST /api/answer: a to naming the log line of one of several questions ans
   const second = await post({ ref: key, answer: "B", to: at(-2) });
   assert.deepEqual([second.status, await second.json()], [200, { recorded: true, released: false, open: 1 }]);
   const page = (await (await fetch(`${base}/api/item?ref=${key}`)).json()) as ItemPage;
-  assert.deepEqual(page.parked?.questions?.map((each) => each.answer), [undefined, "B"]);
+  assert.deepEqual(askOfParked(page.parked, "questions").list.map((each) => each.answer), [undefined, "B"]);
   // Answering it again, by index or by its log line, is refused.
   assert.equal((await post({ ref: key, answer: "A", question: 1, parkedAt: T0 })).status, 409);
   assert.equal((await post({ ref: key, answer: "A", to: at(-2) })).status, 409);
