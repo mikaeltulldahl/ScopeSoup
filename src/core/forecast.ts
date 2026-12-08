@@ -173,6 +173,15 @@ export interface PaceDecision {
   reason: string;
   /** The window that decided a refusal (the one furthest over its line). */
   window?: UsageWindowKind;
+  /** With nothing running: when every window over its line is back under it (ms); not told while sessions run. */
+  resumeAt?: number;
+}
+
+/** What holds the next session back for pacing, for the board's cards: the window that decided, and when it goes on, when that can be told. */
+export interface PaceHold {
+  window?: UsageWindowKind;
+  /** ISO time. */
+  resumeAt?: string;
 }
 
 function pct(share: number): string {
@@ -197,6 +206,7 @@ export function paceCheck(input: PaceInput): PaceDecision {
   const sample = input.sample;
   if (!sample) return idle ? { allow: true, reason: "No usage reading yet: one session may start to get one." } : { allow: false, reason: "no usage reading to pace by; waiting for one from the running sessions" };
   const readAt = Date.parse(sample.at);
+  let resumeAt: number | undefined;
   let worst: { kind: UsageWindowKind; over: number; expect: number; line: number; end: number; used: number } | undefined;
   const parts: string[] = [];
   for (const window of sample.windows) {
@@ -206,7 +216,13 @@ export function paceCheck(input: PaceInput): PaceDecision {
     if (idle) {
       const line = paceLevel(input.budget[kind], resetsAt, kind, input.now);
       parts.push(`${PACE_NAMES[kind]} ${pct(window.utilization)} of its ${pct(line)}`);
-      if (window.utilization > line && window.utilization > FRESH_USE[kind] && (!worst || window.utilization - line > worst.over)) worst = { kind, over: window.utilization - line, expect: window.utilization, line, end: input.now, used: window.utilization };
+      if (window.utilization > line && window.utilization > FRESH_USE[kind]) {
+        if (!worst || window.utilization - line > worst.over) worst = { kind, over: window.utilization - line, expect: window.utilization, line, end: input.now, used: window.utilization };
+        // The line reaches the use at this time, or the window resets first.
+        const budget = input.budget[kind];
+        const caught = budget > 0 ? resetsAt - PACE_WINDOW_MS[kind] + (window.utilization / budget) * PACE_WINDOW_MS[kind] : resetsAt;
+        resumeAt = Math.max(resumeAt ?? 0, Math.min(resetsAt, caught));
+      }
       continue;
     }
     // What the running sessions have not shown in the reading yet: the share of each one's expected run still ahead of the reading.
@@ -219,7 +235,7 @@ export function paceCheck(input: PaceInput): PaceDecision {
   }
   if (parts.length === 0) return idle ? { allow: true, reason: "No live usage reading (the windows reset since): one session may start to get one." } : { allow: false, reason: "the windows reset since the last usage reading; waiting for a new one from the running sessions" };
   if (!worst) return { allow: true, reason: idle ? `Within the pace: ${parts.join(", ")}.` : `Within the pace: with one more session ${parts.join(", ")}.` };
-  if (idle) return { allow: false, window: worst.kind, reason: `the ${PACE_NAMES[worst.kind]} is at ${pct(worst.used)}, over its pace line (${pct(worst.line)} now); the next session starts when the line has caught up` };
+  if (idle) return { allow: false, window: worst.kind, ...(resumeAt !== undefined ? { resumeAt } : {}), reason: `the ${PACE_NAMES[worst.kind]} is at ${pct(worst.used)}, over its pace line (${pct(worst.line)} now); the next session starts when the line has caught up` };
   const when = clock(new Date(worst.end), new Date(input.now));
   return {
     allow: false,
@@ -230,13 +246,16 @@ export function paceCheck(input: PaceInput): PaceDecision {
 
 /**
  * How many sessions at once the pace allows now, at most `ceiling`: the running ones, and more of `next` while each still passes
- * `paceCheck`. With the reason the count stops there.
+ * `paceCheck`. With the reason the count stops there, and `held` when the pace (not the ceiling) stops it.
  */
-export function sessionsThatFit(input: PaceInput, ceiling: number): { count: number; reason: string } {
+export function sessionsThatFit(input: PaceInput, ceiling: number): { count: number; reason: string; held?: PaceHold } {
   const running = [...input.running];
   while (running.length < ceiling) {
     const decision = paceCheck({ ...input, running });
-    if (!decision.allow) return { count: Math.max(running.length, input.running.length), reason: decision.reason };
+    if (!decision.allow) {
+      const held: PaceHold = { ...(decision.window ? { window: decision.window } : {}), ...(decision.resumeAt !== undefined ? { resumeAt: new Date(decision.resumeAt).toISOString() } : {}) };
+      return { count: Math.max(running.length, input.running.length), reason: decision.reason, held };
+    }
     running.push({ estimate: input.next, startedAt: input.now });
   }
   return { count: running.length, reason: ceiling === 1 ? "the ceiling is 1 session" : `the ceiling is ${ceiling} sessions` };

@@ -133,6 +133,24 @@ function resetWords(ctx: TurnContext): string {
   return resets[0] === undefined ? "" : `; the window resets in ${durationWords(resets[0] - ctx.now.getTime())}`;
 }
 
+/**
+ * Words for a step that waits for a session while usage pacing holds every start back (decision 133; the tick's own reading, kept in
+ * the snapshot), or undefined: the step waits for a slot then. A time that has passed is not told.
+ */
+function pacedWords(ctx: TurnContext): string | undefined {
+  const held = ctx.index.snapshot.paced;
+  if (!held) return undefined;
+  const left = held.resumeAt === undefined ? 0 : Date.parse(held.resumeAt) - ctx.now.getTime();
+  if (held.resumeAt !== undefined && left <= 0) return undefined;
+  const window = held.window ? ` (${held.window === "seven_day" ? "weekly" : "5-hour"} window)` : "";
+  return `held back by usage pacing${window}${left > 0 ? `; goes on in ${durationWords(left)}` : ""}`;
+}
+
+/** The end of a waiting card's reason: `free` (its words for a slot) unless pacing holds the start back. */
+function slotWords(ctx: TurnContext, free: string): string {
+  return pacedWords(ctx) ?? free;
+}
+
 function batchName(ref: Ref): string {
   return `batch ${ref.id}`;
 }
@@ -221,7 +239,7 @@ function todoTurn(situation: Situation, ctx: TurnContext): Draft {
   // Its next step is the implement (it is triaged, or needs no triage), and no implementor takes it now: implementors are
   // paused, or the level is below 2. The status line says which; the card says only "ready".
   if (!triageNext && !pickRuns && (ctx.index.snapshot.implement !== "started" || (ctx.index.snapshot.level ?? 2) < 2)) return { actor: "nobody", tone: "waiting", reason: "ready" };
-  return nextStepTurn(situation, ctx, { actor: "agent", tone: "waiting", reason: "ready; waiting for a free agent slot" });
+  return nextStepTurn(situation, ctx, { actor: "agent", tone: "waiting", reason: `ready; ${slotWords(ctx, "waiting for a free agent slot")}` });
 }
 
 /**
@@ -279,17 +297,17 @@ function progressTurn(situation: Situation, ctx: TurnContext): Draft {
   const { item, change, batch, member, session } = situation;
   if (batch && member?.state === "culprit") {
     if (session && isLive(session)) return { ...sessionTurn(session, ctx), reason: `it broke ${batchName(batch.ref)}; ${sessionTurn(session, ctx).reason}` };
-    return nextStepTurn(situation, ctx, { actor: "agent", tone: "blocked", since: batch.finishedAt, reason: `it broke ${batchName(batch.ref)} and was taken out; waiting for an implementor session` });
+    return nextStepTurn(situation, ctx, { actor: "agent", tone: "blocked", since: batch.finishedAt, reason: `it broke ${batchName(batch.ref)} and was taken out; ${slotWords(ctx, "waiting for an implementor session")}` });
   }
   if (session && isLive(session)) return sessionTurn(session, ctx);
-  if (change) return nextStepTurn(situation, ctx, { actor: "agent", tone: "waiting", since: change.updatedAt, reason: "its pull request is not marked ready for review and no session is running; waiting for a free agent slot" });
+  if (change) return nextStepTurn(situation, ctx, { actor: "agent", tone: "waiting", since: change.updatedAt, reason: `its pull request is not marked ready for review and no session is running; ${slotWords(ctx, "waiting for a free agent slot")}` });
   // The change is not read from the host yet (the meta branch before its next sync): the job says which step is next.
   const job = ctx.index.jobByWork.get(refKey(item.ref));
-  if (job) return nextStepTurn(situation, ctx, { actor: "agent", tone: "waiting", reason: `its ${job.step} step waits for a free agent slot` });
+  if (job) return nextStepTurn(situation, ctx, { actor: "agent", tone: "waiting", reason: `its ${job.step} step ${pacedWords(ctx) ? `is ${pacedWords(ctx)}` : "waits for a free agent slot"}` });
   if (session) return sessionTurn(session, ctx);
   if (item.holder) return heldTurn(item, ctx);
   // Marked In progress by a person (#379): agents start it before anything in To do, when a slot is free.
-  return { actor: "agent", tone: "waiting", reason: "marked In progress; waiting for a free agent slot, ahead of To do" };
+  return { actor: "agent", tone: "waiting", reason: `marked In progress; ${slotWords(ctx, "waiting for a free agent slot, ahead of To do")}` };
 }
 
 function reviewTurn(situation: Situation, change: Change, ctx: TurnContext): Draft {
@@ -304,17 +322,17 @@ function reviewTurn(situation: Situation, change: Change, ctx: TurnContext): Dra
   if (situation.approved && level !== undefined && level < 4) return nextStepTurn(situation, ctx, queueTurn(situation, change, ctx));
   const verdicts = currentVerdicts(change);
   const failed = verdicts.filter((verdict) => verdict.value === "fail");
-  if (failed.some((verdict) => verdict.dimension === "ci")) return nextStepTurn(situation, ctx, { actor: "agent", tone: "blocked", since: change.updatedAt, reason: "the checks failed on the current revision; waiting for an implementor session" });
+  if (failed.some((verdict) => verdict.dimension === "ci")) return nextStepTurn(situation, ctx, { actor: "agent", tone: "blocked", since: change.updatedAt, reason: `the checks failed on the current revision; ${slotWords(ctx, "waiting for an implementor session")}` });
   if (failed.length > 0) {
-    return nextStepTurn(situation, ctx, { actor: "agent", tone: "blocked", since: change.updatedAt, reason: `the ${list(failed.map((verdict) => verdict.dimension))} verdict is a fail; waiting for an implementor session` });
+    return nextStepTurn(situation, ctx, { actor: "agent", tone: "blocked", since: change.updatedAt, reason: `the ${list(failed.map((verdict) => verdict.dimension))} verdict is a fail; ${slotWords(ctx, "waiting for an implementor session")}` });
   }
   if (change.verdicts.some((verdict) => verdict.stale && verdict.dimension === "review")) {
-    return nextStepTurn(situation, ctx, { actor: "agent", tone: "waiting", since: change.updatedAt, reason: "it has a new revision since the last review; waiting for a reviewer session" });
+    return nextStepTurn(situation, ctx, { actor: "agent", tone: "waiting", since: change.updatedAt, reason: `it has a new revision since the last review; ${slotWords(ctx, "waiting for a reviewer session")}` });
   }
   // Below level 3 nobody reviews, and the review switch is not shown: the change waits for its implementor to merge it.
   if (level !== undefined && level < 3) return nextStepTurn(situation, ctx, belowReviewTurn(change, level, ctx));
   if (ctx.index.snapshot.review !== "started") return { actor: "agent", tone: "blocked", since: change.updatedAt, reason: "waiting for a reviewer session, and review is paused (Resume on In review)" };
-  return nextStepTurn(situation, ctx, { actor: "agent", tone: "waiting", since: change.updatedAt, reason: "waiting for a reviewer session" });
+  return nextStepTurn(situation, ctx, { actor: "agent", tone: "waiting", since: change.updatedAt, reason: slotWords(ctx, "waiting for a reviewer session") });
 }
 
 /** A change not merged below level 3, where nobody reviews: at level 2 its implementor merges it; below that nothing is built or merged. */

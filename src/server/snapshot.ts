@@ -16,6 +16,7 @@ import { openProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { readLinks } from "../store/links.ts";
 import { conflictsOf } from "../core/links.ts";
 import { knownAnswers } from "../store/answers.ts";
+import { readPacing } from "../orchestrator/pacing.ts";
 import { readControl } from "../store/control.ts";
 import { KEYS } from "../store/keys.ts";
 import type { Store } from "../store/store.ts";
@@ -39,10 +40,12 @@ function parse<T>(text: string | null, fallback: T, ok: (value: unknown) => bool
 export function loadSnapshot(store: Store, now: string, self?: string): Snapshot {
   const queue = readQueueHealth(store);
   const idle = store.getValue(KEYS.idle);
+  const paced = readPacing(store)?.held;
   const proposedRewrites = openProposedRewrites(store);
   return {
     ...(proposedRewrites.length > 0 ? { proposedRewrites } : {}),
     ...(idle ? { idle } : {}),
+    ...(paced ? { paced } : {}),
     ...(() => {
       // Not while a job here owns the branch: that job pushes it, and the entry waits.
       const jobs = loadJobs(store);

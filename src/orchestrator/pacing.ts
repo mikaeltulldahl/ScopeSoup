@@ -4,7 +4,7 @@
 
 import type { ProjectConfig } from "../config/types.ts";
 import { estimateSession, paceCheck, sessionsThatFit } from "../core/forecast.ts";
-import type { PaceDecision, PastSession, SessionEstimate } from "../core/forecast.ts";
+import type { PaceDecision, PaceHold, PastSession, SessionEstimate } from "../core/forecast.ts";
 import { sessionUse, usageRole } from "../core/usage.ts";
 import { RETRIAGE_WINDOW_MS, retriageBudget } from "../core/retriage.ts";
 import type { RetriageBudget } from "../core/retriage.ts";
@@ -41,6 +41,8 @@ export interface PacingState {
   /** How many at once the pace allows now (at most the ceiling), and why no more. */
   cap: number;
   why: string;
+  /** Set when the pace, not the ceiling, is what stops more sessions: the board's cards say so. */
+  held?: PaceHold;
   /** Things waiting for a person, and the caps on new triage and new work. */
   waiting: number;
   caps: WaitingCaps;
@@ -56,7 +58,7 @@ export interface Pacer {
   /** A session of `role` started now: it counts as running for the next check. */
   started(role: SessionRole): void;
   /** How many at once the pace allows now, at most `ceiling`. */
-  fits(ceiling: number): { count: number; reason: string };
+  fits(ceiling: number): { count: number; reason: string; held?: PaceHold };
   /** Whether one more triage taken again on Scope Soup's own choice fits `settings.retriageShare` (#217). */
   retriage(): RetriageBudget;
 }

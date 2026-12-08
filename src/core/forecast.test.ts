@@ -195,3 +195,18 @@ test("estimateSession: the median of the role's newest sessions per window, the 
   const many = [...Array.from({ length: 10 }, (_, i) => past(10, 0.07, undefined, i)), ...Array.from({ length: 5 }, (_, i) => past(10, 0.9, undefined, 100 + i))];
   assert.equal(estimateSession(many, 60 * MIN).use.five_hour, 0.07);
 });
+
+test("pace hold: nothing running over the line says when the line catches up; running sessions or the ceiling say none", () => {
+  // Week: 60 % at half its length, budget 80 %: the line (40 % now) reaches 60 % at 126 h of 168, 42 h from now.
+  const idle = paceCheck(pace({ sample: reading(0.1, 0.6), running: [] }));
+  assert.equal(idle.allow, false);
+  assert.equal(idle.resumeAt, nowMs + 42 * 3600_000);
+  const held = sessionsThatFit(pace({ sample: reading(0.1, 0.6), running: [] }), 4).held;
+  assert.deepEqual(held, { window: "seven_day", resumeAt: new Date(nowMs + 42 * 3600_000).toISOString() });
+  // Both windows over: the later catch-up counts, and a line that would pass the reset ends at the reset.
+  assert.equal(paceCheck(pace({ sample: reading(0.9, 0.6), running: [] })).resumeAt, nowMs + 42 * 3600_000);
+  // Sessions running: held, but no time told.
+  assert.deepEqual(sessionsThatFit(pace({ sample: reading(0.6, 0.1) }), 8).held, { window: "five_hour" });
+  // The ceiling stops it, not the pace.
+  assert.equal(sessionsThatFit(pace({}), 4).held, undefined);
+});

@@ -7510,6 +7510,9 @@ test("the pace: under the pace line up to the ceiling starts; close to it fewer 
   const again = await tight.run();
   assert.equal(again.started.length, 0);
   assert.match(again.idle ?? "", /1 session is running; no more sessions start for now: the 5-hour window is at 45 %/);
+  // The board's snapshot carries the hold (one source with the Usage tab), and the ceiling's stop is no hold.
+  assert.deepEqual(loadSnapshot(tight.store, new Date().toISOString()).paced, { window: "five_hour" });
+  assert.equal(loadSnapshot(room.store, new Date().toISOString()).paced, undefined);
   // A higher budget raises the line: a second starts.
   const fast = world(config({ settings: { ...CEILING_4, budgetFiveHour: { value: 1.5, reason: "demo day" } } }), [item("1"), item("2"), item("3")]);
   fast.store.addUsageSample(usage(0.45, 0.1));

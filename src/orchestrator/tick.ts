@@ -1252,7 +1252,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     const ceiling = config.settings.maxParallelSessions.value;
     const fit = pace.fits(ceiling);
     const share = retriageShare ?? pace.retriage();
-    writePacing(store, { at, running: runningByRole(store), ceiling, cap: fit.count, why: fit.reason, waiting: waitingNow, caps, waits: [...capWaits], retriage: { used: share.used, share: share.share, reason: share.reason } });
+    writePacing(store, { at, running: runningByRole(store), ceiling, cap: fit.count, why: fit.reason, ...(fit.held ? { held: fit.held } : {}), waiting: waitingNow, caps, waits: [...capWaits], retriage: { used: share.used, share: share.share, reason: share.reason } });
     reasons.push(...capWaits);
     if (capWaits.size > 0) report.capped = [...capWaits];
     // A blocker this tick closed (the store has it at once) frees what waited for it in this tick.
