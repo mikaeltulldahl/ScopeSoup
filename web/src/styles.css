@@ -363,16 +363,15 @@ button.choice-mark:hover:not(:disabled) { background: none; }
 .answer textarea { font: inherit; width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--text); resize: vertical; }
 .answer textarea:disabled { background: var(--sunken); color: var(--muted); cursor: not-allowed; }
 .answer button { justify-self: start; }
-/* Editing a restructuring: one compact grid per part, the board's input and select style. */
+/* Editing a restructuring: one compact grid per operation, the board's input and select style. */
 .restructure-field { display: grid; gap: 3px; min-width: 0; font-size: 0.82rem; color: var(--muted); }
 .restructure-edit input, .restructure-edit select { font: inherit; font-size: 0.9rem; color: var(--text); width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); min-height: 34px; }
 .restructure-edit textarea { font-size: 0.9rem; padding: 6px 8px; }
-.restructure-edit > .restructure-field { max-width: 22rem; }
 .restructure-part { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 6px 10px; margin: 0; padding: 6px 10px 10px; border: 1px solid var(--line); border-radius: 6px; min-width: 0; }
 .restructure-part legend { display: flex; align-items: center; gap: 8px; padding: 0 4px; font-size: 0.82rem; font-weight: 650; color: var(--muted); }
 .answer .restructure-remove { min-height: 0; padding: 0 8px; font-size: 0.76rem; font-weight: 500; }
-.tag-into { white-space: normal; gap: 0.3em; }
-.tag-into a { color: inherit; }
+.restructure-ops { padding-left: 1.6em; list-style: decimal; }
+.restructure-ops > li { margin-bottom: 8px; }
 @media (min-width: 640px) {
   .restructure-part { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .restructure-wide { grid-column: 1 / -1; }

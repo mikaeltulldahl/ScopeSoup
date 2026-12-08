@@ -6,6 +6,7 @@ import { KEYS } from "../store/keys.ts";
 import { setRolesForTest } from "../store/control.ts";
 import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
+import { itemTextHash } from "../core/answerReuse.ts";
 import { fixedConfig } from "../config/loader.ts";
 import type { ProjectConfig } from "../config/types.ts";
 import { validateConfig } from "../config/validate.ts";
@@ -460,21 +461,22 @@ test("an item left parked on an old proposed rewrite (removed) is not held by it
   assert.equal(laptop.requests[0]?.role, "triage");
 });
 
-test("a proposed restructuring waits across a deleted store, with its parts and the item's fate", async () => {
+test("a proposed restructuring waits across a deleted store, with its operations", async () => {
   const { host, item } = await project();
   const key = refKey(item);
-  const parts = [{ title: "First half", description: "Do half.", verification: "Half works.", goes: "original" }, { title: "Second half", description: "Do the rest.", verification: "All works.", goes: "related" }];
+  const ops = [{ op: "create", item: "new-1", title: "Second half", description: "Do the rest.", verification: "All works." }, { op: "link", item: "new-1", type: "related", to: item.id }, { op: "edit", item: item.id, title: "First half" }];
   const first = start(host);
   await first.run();
-  await first.end("succeeded", { ...TRIAGE_OK, restructure: { reason: "Two changes.", original: "keeps", parts } });
+  await first.end("succeeded", { ...TRIAGE_OK, restructure: { reason: "Two changes.", ops } });
   assert.equal(parkedOf(loadJobs(first.store)[key])?.as, "needs-decision");
 
   const second = start(host);
   await second.run();
   assert.equal(second.requests.length, 0, "nothing is started while the restructuring waits");
-  assert.deepEqual(restructuringOf(loadJobs(second.store)[key])?.parts, parts);
-  assert.equal(restructuringOf(loadJobs(second.store)[key])?.original, "keeps");
-  assert.deepEqual(second.store.get<WorkItem>(item)?.openQuestions?.[0]?.proposal?.parts, parts);
+  // Each edit names the text it was proposed on, so a newer one is still not overwritten.
+  const parked = ops.map((op) => (op.op === "edit" ? { ...op, seen: itemTextHash(second.store.get<WorkItem>(item)!) } : op));
+  assert.deepEqual(restructuringOf(loadJobs(second.store)[key])?.ops, parked);
+  assert.deepEqual(second.store.get<WorkItem>(item)?.openQuestions?.[0]?.proposal?.ops, parked);
 });
 
 test("an implementer's question with options survives a deleted store, and the answer resumes the item", async () => {

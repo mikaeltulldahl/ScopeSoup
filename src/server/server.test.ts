@@ -564,7 +564,7 @@ test("POST /api/start-over drops a job parked on an implement question, offers t
   assert.equal((await pageOf()).parked?.canStartOver, undefined);
   assert.equal(loadSnapshot(store, new Date().toISOString()).parked?.find((parked) => refKey(parked.subject) === key)?.canStartOver, undefined);
   assert.equal((await post({ ref: key })).status, 409);
-  saveJobs(store, { [key]: { ...job, at: { kind: "parked", step: "implement", parked: { as: "needs-decision", reason: "restructure?", at: T0 }, ask: { is: "restructuring", proposal: { id: "abc12345", reason: "too large", original: "umbrella" as const, parts: [{ title: "Part one", description: "", verification: "", goes: "child" as const }] } } } } });
+  saveJobs(store, { [key]: { ...job, at: { kind: "parked", step: "implement", parked: { as: "needs-decision", reason: "restructure?", at: T0 }, ask: { is: "restructuring", proposal: { id: "abc12345", reason: "too large", ops: [{ op: "create" as const, item: "new-1", title: "Part one", description: "", verification: "" }] } } } } });
   assert.equal((await pageOf()).parked?.canStartOver, undefined);
   assert.equal((await post({ ref: key })).status, 409);
   saveJobs(store, { [key]: { ...job, at: { kind: "parked", step: "implement", parked: { as: "handed-over", reason: "The session opened a pull request.", at: T0 } } } });

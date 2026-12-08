@@ -18,6 +18,7 @@ import type { PublicCode } from "./publicCode.ts";
 import type { Upgrader } from "../upgrade/upgrader.ts";
 import { readResourceState, resourcesView } from "../orchestrator/resources.ts";
 import type { Self } from "../core/holdings.ts";
+import { isSelfPerson } from "../core/holdings.ts";
 import { knownPeople, peopleNames, PERSON_HEADER, readPersonHeader } from "./person.ts";
 import { buildItemList, parseListQuery } from "../core/item-list.ts";
 import { buildItemPage, busyWords, itemStamp } from "../core/item-page.ts";
@@ -27,9 +28,13 @@ import type { SharingReport } from "../hosts/metaBranch/writer.ts";
 import { toStatusView } from "../core/status.ts";
 import { PRIORITIES, isPriority } from "../model/priority.ts";
 import type { CommitView, DiffView, DropView, HistoryView, ItemBranchState, ItemPage } from "../core/views.ts";
-import type { Assumption, CreatedPart, LabelChange, LogWriter, OpenQuestion, OriginalFate, Priority, ProposedPart, Ref, Parked, ParkedQuestion, Restructuring, Session, UsageWindowKind, WorkItem, WorkState } from "../model/types.ts";
+import type { Assumption, LabelChange, LogWriter, OpenQuestion, Priority, Ref, Parked, ParkedQuestion, Session, UsageWindowKind, WorkItem, WorkState } from "../model/types.ts";
 import { isLive } from "../core/lanes.ts";
-import { asParts, asRestructuring, ORIGINAL_FATES, refKey, restructuringProblem, restructuringWords } from "../model/types.ts";
+import type { DoneOp, Restructuring, RestructureOp } from "../model/restructure.ts";
+import { asOps, opsWords, opWords, proposedOf } from "../model/restructure.ts";
+import { refKey } from "../model/types.ts";
+import type { OpProblem, StructureNow } from "../core/restructure.ts";
+import { checkOps, doneOps, editStands, hasWords, listKey, opRef } from "../core/restructure.ts";
 import type { KeptLinkType, LinkType } from "../model/types.ts";
 import { KEPT_LINK_TYPES } from "../model/types.ts";
 import { keptAs, LINK_WORDS, linksOf, PARENT_LINK_TYPES, PARENT_WORDS, parentLoops, refOf, waitsThrough } from "../core/links.ts";
@@ -45,7 +50,7 @@ import { cleanVote } from "../model/vote.ts";
 import { isSha } from "../orchestrator/history.ts";
 import { readMergeQueueNote } from "../orchestrator/mergeQueueLease.ts";
 import { letGoOwedClaim, readOwedPushes } from "../orchestrator/owedPushes.ts";
-import { acceptedLinks, LINK_TYPES, parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, noteLinksWritten, startLinksWriting, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
+import { acceptedLinks, answeredInLog, LINK_TYPES, parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, noteLinksWritten, startLinksWriting, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
 import { restartedSince, workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { applyMove, childPlan, isMove, MOVES, moveWhys, openDescendants, pickTarget, ROLE_WORDS, runningRole } from "./moves.ts";
@@ -65,7 +70,7 @@ import { workBranch } from "../orchestrator/paths.ts";
 import type { Media } from "../orchestrator/media.ts";
 import type { Chat } from "../orchestrator/chat.ts";
 import { requestQueueResume } from "../orchestrator/queueHealth.ts";
-import { acceptRestructuring, adoptFound, currentRestructuring, finishRestructuring, goesWords, intoBody, intoWritten, keptPatch, markedParts, partWork, recordPart, restructuringText, stopRestructuring } from "../orchestrator/restructure.ts";
+import { acceptRestructuring, endRestructuring, newWork, recordDone, restructuringOf, restructuringText, withoutMarkers } from "../orchestrator/restructure.ts";
 import type { AnswerWrite, LinkDelta, WorkPatch, WorkPort, WriteOutcome, VotePort, WritePort } from "../ports/host.ts";
 import { AlreadyAnswered, BodyChanged } from "../ports/host.ts";
 import type { Backend } from "../items/service.ts";
@@ -91,8 +96,9 @@ import { countWithoutTriage, withoutTriageKeys } from "./triage.ts";
 import type { ControlAction } from "../store/control.ts";
 import { itemTextHash, optionTexts } from "../core/answerReuse.ts";
 import type { Store } from "../store/store.ts";
-import { hostParts, loadSnapshot } from "./snapshot.ts";
+import { loadSnapshot } from "./snapshot.ts";
 import { inertText } from "../orchestrator/hostText.ts";
+import { workingWhy } from "../orchestrator/aboutOthers.ts";
 import type { AssumptionOutcome, AssumptionPick } from "../orchestrator/assumptions.ts";
 import { keepOverturn } from "../orchestrator/overturns.ts";
 import { createEventStreams } from "./sse.ts";
@@ -266,11 +272,13 @@ export interface ServerOptions {
   /** The saves of the shared settings, newest first, for History (`GET /api/settings/log`). */
   settingsLog?: () => SettingsLogEntry[];
   /**
-   * The hosts a proposed restructuring makes its parts on (`createWork`, `editWork`, `linkChild`), one per host Scope Soup may create
-   * items on; an item's restructuring goes to its own host. For an item of a host not listed, the host is read-only here: accepting
+   * The hosts a proposed restructuring makes its new Items on, one per host Scope Soup may create items on (edits, links and closes go
+   * where the board's own do); an item's restructuring goes to its own host. For an item of a host not listed, the host is read-only here: accepting
    * records it and a person carries it out by hand.
    */
   restructure?: RestructureHost[];
+  /** The work an Item's branch and workspace hold on this machine, as a sentence, or null when there is none: such an Item is not closed by a restructuring. */
+  workLeft?: (item: Ref) => Promise<string | null>;
   /**
    * Replaces an issue's description with the triage rewrite a person accepted or edited, on a host whose items cannot
    * be edited here otherwise (GitHub, with writes on). `replace` makes the text safe for the host (`hostActions`), throws when the
@@ -377,14 +385,14 @@ class AnswerRefused extends Error {
   }
 }
 
-/** A host a proposed restructuring makes its parts on. `verificationInBody`: it has no verification field (GitHub), so it goes into the text. */
+/** A host a proposed restructuring makes its new Items on. `verificationInBody`: it has no verification field (GitHub), so it goes into the text. */
 export interface RestructureHost {
   host: string;
   write: WritePort;
-  /** Reads an item from the host as it is now: an existing Item's description just before parts are added to it, and after. */
+  /** Reads an item from the host as it is now: an existing Item's text just before it is edited, and after. */
   read?: (ref: Ref) => Promise<WorkItem | null>;
   verificationInBody?: boolean;
-  /** Its items are numbered issues (GitHub): a part's line names the parent `#N`, which the host links. */
+  /** Its items are numbered issues (GitHub): a new Item's marker line names the Item `#N`, which the host links. */
   issueNumbers?: boolean;
 }
 
@@ -394,6 +402,9 @@ function sameParked(job: Job | undefined, parkedAt: string): boolean {
   const parked = parkedOf(job);
   return !!parked && Date.parse(parked.at) === Date.parse(parkedAt);
 }
+
+/** How long the page shows what it found of an Item's work before it looks again. */
+const WORK_LEFT_MS = 60_000;
 
 export function sharedSavedText(saved: SharedSaved, by: string): string {
   const at = `Saved for every machine${saved.commit ? ` as ${saved.commit.slice(0, 7)}` : ""} by ${by}, and in effect now; the other machines take it at their next fetch.`;
@@ -1461,8 +1472,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /**
-   * A person decides on a proposed restructuring: `{ ref, action, parts?, original?, to? }` with `action` "accept", "edit" (a
-   * person's own `parts` and `original`), "reject", or "stop" (end it with the parts made so far). See `restructureDecision`. (A proposed rewrite of the item's text was removed.)
+   * A person decides on a proposed restructuring: `{ ref, id, action, ops? }` with `id` the list as the page showed it (`listKey`; refused
+   * when it is another by now) and `action` "accept", "edit" (a person's own `ops`), "reject", or "stop" (end it with what is done so far).
+   * See `restructureDecision`.
    */
   async function proposal(request: IncomingMessage, response: ServerResponse): Promise<void> {
     let body: Record<string, unknown>;
@@ -1471,20 +1483,20 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     } catch (error) {
       return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
     }
-    const { ref, action, to } = body;
-    if (typeof ref !== "string" || (action !== "accept" && action !== "edit" && action !== "reject" && action !== "stop")) {
-      return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "action": "accept" | "edit" | "reject" | "stop", "parts"?, "original"?, "to"? }.');
+    const { ref, id, action } = body;
+    if (typeof ref !== "string" || typeof id !== "string" || (action !== "accept" && action !== "edit" && action !== "reject" && action !== "stop")) {
+      return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "id": "the id of the proposal on the item page", "action": "accept" | "edit" | "reject" | "stop", "ops"? }.');
     }
-    if (to !== undefined && (typeof to !== "string" || Number.isNaN(Date.parse(to)))) return sendError(response, 400, "BAD_FIELD", "to must be the `at` of the open proposal.");
     const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
     const item = snapshot.works.find((work) => refKey(work.ref) === ref);
     if (!item) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const parked = (snapshot.parked ?? []).find((each) => refKey(each.subject) === ref);
     const open = (item.openQuestions ?? []).filter((question) => question.proposal);
-    const asked = typeof to === "string" ? open.find((question) => Date.parse(question.at) === Date.parse(to)) : open[open.length - 1];
-    // The job's copy knows which children exist already. A stored proposal without parts (an old rewrite) is not one.
-    const proposed = parked?.proposal?.parts?.length ? parked.proposal : asked?.proposal;
-    if (!proposed?.parts?.length) return sendError(response, 404, "NO_PROPOSAL", `No proposed restructuring is waiting on ${ref}.`);
+    // The job's copy is a person's own version after an edit, and knows what is done already.
+    const proposed = parked?.proposal ?? open[open.length - 1]?.proposal;
+    const asked = open.find((question) => question.proposal!.id === proposed?.id) ?? open[open.length - 1];
+    if (!proposed) return sendError(response, 404, "NO_PROPOSAL", `No proposed restructuring is waiting on ${ref}.`);
+    if (listKey(proposed) !== id) return sendError(response, 409, "PROPOSAL_CHANGED", `The restructuring proposed on ${ref} is not the one this page shows any more, so nothing was done. Reload the item and decide on the list as it is now.`);
     // On GitHub the restructuring is a question comment, and a person's decision an answer comment to it.
     const onHost = options.questions && item.ref.host === options.questions.host ? asked?.id : undefined;
     return restructureDecision(response, body, item, parked, asked, proposed, action, onHost);
@@ -1837,319 +1849,310 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     return sendJson(response, 200, { recorded: true, ...("rerun" in outcome ? { rerun: true } : { settled: outcome.settled }), ...(written ? { written: true } : {}), ...(labelsDone ? { labels: labelsDone } : {}) });
   }
 
-  /** Items whose split is being created now: a second press is refused instead of making the children twice. */
+  /** Items whose restructuring is being carried out now: a second press is refused instead of doing it twice. */
   const restructuring = new Set<string>();
 
-  /** Writes a person's decision on a proposal to the item's log (meta branch), naming the question, and answers the request. */
-  async function logDecision(response: ServerResponse, subject: Ref, text: string, decision: "accepted" | "edited" | "rejected", asked: { at: string; by: LogWriter } | undefined, result: Record<string, unknown>): Promise<void> {
-    const write = metaOf(subject)?.write;
-    if (write?.appendLog) {
-      let logged: WriteOutcome;
-      try {
-        logged = await write.appendLog(subject, { kind: "answer", by: by(), fields: { answer: text, proposal: decision, ...(asked ? { to: asked.at, toBy: asked.by } : {}) } });
-      } catch (error) {
-        options.onRefresh?.();
-        return sendJson(response, 200, { ...result, logged: false, problem: error instanceof Error ? error.message : String(error) });
-      }
-      await options.syncNow?.();
-      return sendJson(response, 200, { ...result, logged: true, shared: logged.shared });
-    }
-    options.onRefresh?.();
-    return sendJson(response, 200, result);
+  /** Why an Item cannot be changed under whoever works on it, in words after its id. */
+  function workedOn(): (item: WorkItem) => string | undefined {
+    const index = buildIndex(loadSnapshot(store, snapshotNow(), ownClaimant));
+    const jobs = loadJobs(store);
+    return (item) => {
+      const key = refKey(item.ref);
+      const working = busyWords(index, key) ?? (item.startedOutside ? `it is in progress on ${item.ref.host}` : undefined);
+      if (working) return working;
+      // The person who accepts may hold it themselves.
+      const { holder, ...rest } = item;
+      return workingWhy({ claimant: ownClaimant, at: now().toISOString() }, holder && isSelfPerson(holder.actor, self()) ? rest : item, jobs[key]) ?? undefined;
+    };
+  }
+
+  /** Work that a close would leave without its Item (decision 175), as read last: an open page asks again and again, and the answer reads the git remote. */
+  const left = new Map<string, { at: number; why?: string }>();
+  async function workLeft(item: Ref, fresh: boolean): Promise<string | undefined> {
+    const key = refKey(item);
+    const known = left.get(key);
+    if (known && !fresh && now().getTime() - known.at < WORK_LEFT_MS) return known.why;
+    const why = (await options.workLeft?.(item))?.replace(/\.$/, "");
+    left.set(key, { at: now().getTime(), ...(why ? { why } : {}) });
+    return why;
   }
 
   /**
-   * A person decides on a proposed restructuring (decision 94). Edit gives a person's own `parts` (each with where it goes) and
-   * `original` (what becomes of the Item), only while nothing is made. Accept and edit make the parts on the host, in order: a new
-   * child, related or unlinked Item, or the parts' text added to an existing Item (once per Item, to its description as read just
-   * before); then the Item keeps its part (its text narrowed, and triaged again), becomes the parent of the parts (decision 175), or is closed as replaced.
-   * Each part is recorded as it is made, and its text ends with a marker line carrying the restructuring's id, so a retry after a
-   * failure (even on a store rebuilt from nothing) links what is not linked yet and makes only the rest. Stop here ends it with the
-   * parts made so far and records the rest as text on the Item. On a host Scope Soup cannot write, nothing is made: the decision is
-   * recorded with the restructuring as text, for a person to carry out. Reject starts the item over at triage, with the rejection
-   * passed on; once a part exists it is refused, since it would leave the parts without the decision.
+   * What a restructuring of `subject` is checked against: the Items as they stand, what the host allows, and whose work an edit or a close
+   * would hit. `fresh`: for a decision, so what is kept for the page is read again.
+   */
+  async function structureNow(subject: Ref, ops: readonly RestructureOp[], done: readonly DoneOp[], fresh: boolean): Promise<StructureNow> {
+    const closing = await Promise.all(ops.flatMap((op) => (op.op === "close" ? [{ host: subject.host, kind: "work" as const, id: op.item }] : [])).map(async (item) => [refKey(item), await workLeft(item, fresh)] as const));
+    const leaves = new Map(closing);
+    const write = restructureHost(subject)?.write;
+    const fixed = new Map<string, string>();
+    for (const [index, op] of ops.entries()) {
+      const item = op.op === "edit" && op.description !== undefined && !done.some((each) => each.op === index) ? store.get<WorkItem>({ host: subject.host, kind: "work", id: op.item }) : null;
+      const why = item ? await write?.descriptionFixed?.(item.ref) : null;
+      if (item && why) fixed.set(refKey(item.ref), why);
+    }
+    const hierarchy = await write?.hierarchy?.();
+    const worked = workedOn();
+    return {
+      subject, works: store.list<WorkItem>("work"), done, ...(hierarchy ? { hierarchy } : {}),
+      held: (item, op) => worked(item) ?? (op === "close" ? leaves : fixed).get(refKey(item.ref)),
+      linkRefused: (works, links) => {
+        const planned = planOpLinks(subject, ops, links, done, works);
+        return "why" in planned ? planned : undefined;
+      },
+    };
+  }
+
+  /** The writes of a restructuring's link operations (`links`, in that order), planned on `works`, or the first that cannot be made and why. */
+  function planOpLinks(subject: Ref, ops: readonly RestructureOp[], links: readonly number[], done: readonly DoneOp[], works: readonly WorkItem[]): { links: LinkPlan; parents: ParentWrite[] } | OpProblem {
+    const byKey = new Map(works.map((work) => [refKey(work.ref), work]));
+    const refOf = (name: string): Ref => opRef({ subject, done }, ops, name);
+    const changes: LinkChange[] = [];
+    const parents: ParentChange[] = [];
+    const opOf = new Map<LinkChange | ParentChange, number>();
+    for (const index of links) {
+      const op = ops[index]!;
+      if (op.op !== "link" && op.op !== "unlink") continue;
+      const from = byKey.get(refKey(refOf(op.item)));
+      const to = byKey.get(refKey(refOf(op.to))) ?? (op.op === "unlink" ? unknownWork(refOf(op.to)) : undefined);
+      if (!from || !to) return { op: index, why: `${(from ? refOf(op.to) : refOf(op.item)).id} could not be read from ${subject.host} yet` };
+      const change = op.op === "link" ? "add" as const : "remove" as const;
+      if (op.type === "parent") parents.push({ op: change, child: from, parent: to });
+      else changes.push({ op: change, subject: from, type: op.type, other: to, made: { by: `triage, accepted by ${by().who}` } });
+      opOf.set((op.type === "parent" ? parents : changes).at(-1)!, index);
+    }
+    const linkPlan = planLinks(changes, parents, works);
+    const refused = linkPlan.refused[0];
+    if (refused) return { op: opOf.get(refused.change)!, why: refused.problem.message };
+    const parentPlan = planParents(parents, linkPlan, works);
+    return "problem" in parentPlan ? { op: opOf.get(parentPlan.change)!, why: parentPlan.problem.message } : { links: linkPlan, parents: parentPlan.writes };
+  }
+
+  /**
+   * A person decides on a proposed restructuring (decision 179). Edit gives a person's own `ops`, only while nothing is done. Accept and
+   * edit check the list against the Items as they are now (`checkOps`; refused whole, with every reason) and carry it out (`carryOut`).
+   * Stop here ends it with what is done and records the rest as text on the Item. On a host Scope Soup cannot write, nothing is done: the
+   * decision is recorded with the restructuring as text, for a person to carry out. Reject starts the item over at triage, with the
+   * rejection passed on; once something is done it is refused, since that would leave it without the decision.
    */
   async function restructureDecision(response: ServerResponse, body: Record<string, unknown>, item: WorkItem, parked: Parked | undefined, asked: { at: string; by: LogWriter } | undefined, proposed: Restructuring, action: "accept" | "edit" | "reject" | "stop", onHost?: string): Promise<void> {
     const subject = item.ref;
     const ref = refKey(subject);
+    const who = by().who;
     const question = `Proposed restructuring: ${proposed.reason}`;
     const isParked = parked?.as === "needs-decision";
-    /** The decision as an answer comment to the restructuring's question comment. False, with the error sent, when it could not be posted. */
-    const decideOnHost = async (text: string, decision: "accepted" | "edited" | "rejected", already = ""): Promise<boolean> => {
+    /**
+     * Writes the decision where the question is: an answer comment, or a line in the Item's log. Before the job ends, so a write that fails
+     * leaves it parked for another press, never an open question without its job. What it adds to the response, else what stopped it.
+     */
+    const decide = async (text: string, decision: "accepted" | "edited" | "rejected"): Promise<{ told: Record<string, unknown> } | { code: "ALREADY_ANSWERED" | "WRITE_REFUSED"; message: string }> => {
+      const log = onHost ? undefined : metaOf(subject)?.write;
       try {
-        await options.questions!.answer(subject, onHost!, { answer: text, proposal: decision, by: by().who });
-        return true;
+        if (onHost) await options.questions!.answer(subject, onHost, { answer: text, proposal: decision, by: who });
+        if (!log?.appendLog) return { told: {} };
+        // There already when its answer got lost on the way back.
+        const job = loadJobs(store)[ref];
+        const read = store.get<WorkItem>(subject);
+        if (job && read && answeredInLog(job, read)) return { told: { logged: true } };
+        const line = await log.appendLog(subject, { kind: "answer", by: by(), fields: { answer: text, proposal: decision, ...(asked ? { to: asked.at, toBy: asked.by } : {}) } });
+        return { told: { logged: true, shared: line.shared } };
       } catch (error) {
         options.onRefresh?.();
-        const reason = error instanceof Error ? error.message : String(error);
-        if (error instanceof AlreadyAnswered) sendError(response, 409, "ALREADY_ANSWERED", `${reason}${already}`);
-        else {
-          store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: by().who, data: { reason: `Could not post the decision on the restructuring of ${subject.id} on ${subject.host}: ${reason}` } }, now().toISOString());
-          sendError(response, 400, "WRITE_REFUSED", `${reason}${already}`);
-        }
-        return false;
+        const message = error instanceof Error ? error.message : String(error);
+        if (error instanceof AlreadyAnswered) return { code: "ALREADY_ANSWERED", message };
+        store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: who, data: { reason: `Could not write the decision on the restructuring of ${subject.id} on ${subject.host}: ${message}` } }, now().toISOString());
+        return { code: "WRITE_REFUSED", message };
       }
     };
-    const stored = currentRestructuring(store, subject);
-    const fixed = stored ?? proposed;
-    // The parts that exist: recorded in the store, or found on the host by their marker lines.
-    const existing = new Map([...(stored?.created ?? []).map((each) => [each.part, each.ref] as const), ...[...markedParts(loadSnapshot(store, snapshotNow(), ownClaimant).works, subject, fixed)].map(([part, work]) => [part, work.ref] as const)]);
-    if (action === "reject") {
-      if (existing.size > 0) return sendError(response, 409, "PARTS_CREATED", `Some parts of ${ref} exist already: accept the restructuring to finish it, Stop here to end it with what exists, or close those parts first.`);
-      const text = `Rejected the proposed restructuring of the item (${restructuringWords(proposed.original, proposed.parts)}; it was proposed because: ${proposed.reason}). Do not propose it again.`;
-      if (onHost) {
-        if (!(await decideOnHost(text, "rejected"))) return;
-        const released = isParked ? releaseJob(store, subject, by().who, now().toISOString(), `${by().who} rejected the proposed restructuring.`) : false;
-        options.onRefresh?.();
-        return sendJson(response, 200, { recorded: true, released });
-      }
+    /** Ends the request: the answer kept here too (GitHub's and Jira's are read from their comments), `end` in the same transaction. */
+    const settle = async (text: string, told: Record<string, unknown>, result: Record<string, unknown>, end: (at: string) => void): Promise<void> => {
       const at = now().toISOString();
-      const released = store.tx(() => {
-        addAnswer(store, { subject, answer: text, by: by().who, at, question });
-        return isParked ? releaseJob(store, subject, by().who, at, `${by().who} rejected the proposed restructuring.`) : false;
+      store.tx(() => {
+        if (!onHost) addAnswer(store, { subject, answer: text, by: who, at, question });
+        end(at);
       });
-      return logDecision(response, subject, text, "rejected", asked, { recorded: true, released });
+      await options.syncNow?.();
+      options.onRefresh?.();
+      return sendJson(response, 200, { recorded: true, ...result, ...told });
+    };
+    const refused = (problem: { code: "ALREADY_ANSWERED" | "WRITE_REFUSED"; message: string }, more = ""): void => sendError(response, problem.code === "ALREADY_ANSWERED" ? 409 : 400, problem.code, `${problem.message}${more}`);
+    const doneNow = (): DoneOp[] => doneOps(store.list<WorkItem>("work"), subject, proposed);
+    let done = doneNow();
+    if (action === "reject") {
+      if (done.length > 0) return sendError(response, 409, "RESTRUCTURE_BEGUN", `A part of the restructuring of ${ref} is done already: accept it to finish it, or Stop here to end it with what is done.`);
+      const text = `Rejected the proposed restructuring of the item (${proposed.ops.map((op) => opWords(proposed.ops, op)).join("; ")}; it was proposed because: ${proposed.reason}). Do not propose it again.`;
+      const decided = await decide(text, "rejected");
+      if ("code" in decided) return refused(decided);
+      const result: Record<string, unknown> = {};
+      return settle(text, decided.told, result, (at) => void (result.released = isParked ? releaseJob(store, subject, who, at, `${who} rejected the proposed restructuring.`) : false));
     }
     if (!isParked && !onHost) return sendError(response, 409, "NOT_PARKED", `${ref} is not parked on the proposed restructuring (any more): reload the item.`);
-    if (restructuring.has(ref)) return sendError(response, 409, "RESTRUCTURE_RUNNING", `The parts of ${ref} are being made now.`);
+    if (restructuring.has(ref)) return sendError(response, 409, "RESTRUCTURE_RUNNING", `The restructuring of ${ref} is being carried out now.`);
     if (action === "stop") {
-      // Ends it with what exists: the rest, and the Item's own change, are for a person, as text on the Item.
-      if (existing.size === 0) return sendError(response, 409, "NOTHING_MADE", `No part of ${ref} exists yet: reject the restructuring instead.`);
-      const names = [...existing].sort((a, b) => a[0] - b[0]).map(([, made]) => made.id).join(", ");
-      const toMake = fixed.parts.filter((part) => part.goes !== "original").length;
-      const rest = restructuringText(subject, { ...fixed, ...(fixed.carried ?? proposed.carried ? { carried: fixed.carried ?? proposed.carried } : {}) }, new Set(existing.keys()));
-      const reason = `${by().who} stopped the restructuring with ${existing.size} of ${toMake} parts made (${names}): carry out the rest by hand.`;
-      const text = `Stopped the proposed restructuring with ${existing.size} of ${toMake} parts made (${names}). Scope Soup makes nothing more: carry out the rest by hand.\n\n${rest}`;
-      const at = now().toISOString();
-      if (onHost) {
-        if (!(await decideOnHost(text, "accepted"))) return;
-        stopRestructuring(store, subject, by().who, at, reason);
-        options.onRefresh?.();
-        return sendJson(response, 200, { recorded: true, stopped: true, text: rest });
-      }
-      store.tx(() => {
-        addAnswer(store, { subject, answer: text, by: by().who, at, question });
-        stopRestructuring(store, subject, by().who, at, reason);
-      });
-      return logDecision(response, subject, text, "accepted", asked, { recorded: true, stopped: true, text: rest });
+      // Ends it with what is done: the rest is for a person, as text on the Item.
+      if (done.length === 0) return sendError(response, 409, "NOTHING_DONE", `Nothing of the restructuring of ${ref} is done yet: reject it instead.`);
+      const rest = restructuringText(subject, proposed, done);
+      const count = `${done.length} of ${proposed.ops.length} operations done (${done.map((each) => `${opWords(proposed.ops, proposed.ops[each.op]!)}${each.made ? ` as ${each.made.id}` : ""}`).join("; ")})`;
+      const reason = `${who} stopped the restructuring with ${count}: carry out the rest by hand.`;
+      const text = `Stopped the proposed restructuring with ${count}. Scope Soup does nothing more of it: carry out the rest by hand.\n\n${rest}`;
+      const decided = await decide(text, "accepted");
+      if ("code" in decided) return refused(decided);
+      return settle(text, decided.told, { stopped: true, text: rest }, (at) => endRestructuring(store, subject, "stopped", who, at, reason));
     }
-    let edited: { original: OriginalFate; parts: ProposedPart[] } | undefined;
+    const begun = (): void => sendError(response, 409, "RESTRUCTURE_BEGUN", `A part of the restructuring of ${ref} is done already, so it can no longer be edited: Accept finishes it, or Stop here ends it with what is done.`);
+    let edited: RestructureOp[] | undefined;
     if (action === "edit") {
-      // Once a part exists the restructuring is fixed: an edit would be silently set aside, so it is refused.
-      if (existing.size > 0) return sendError(response, 409, "PARTS_CREATED", `Some parts of ${ref} exist already, so it can no longer be edited: Accept finishes the same restructuring, or Stop here ends it with what exists.`);
-      const original = body.original ?? proposed.original;
-      edited = asRestructuring({ original, parts: body.parts });
-      if (!edited) {
-        const parts = asParts(body.parts);
-        const whole = Array.isArray(body.parts) && parts.length === body.parts.length && ORIGINAL_FATES.includes(original as OriginalFate);
-        return sendError(response, 400, "BAD_FIELD", (whole && restructuringProblem(original as OriginalFate, parts)) || 'parts must be a list of { title, description, verification, goes, into? } (goes: "original", "child", "related", "unlinked" or "into", into naming an Item), each with a title; original "keeps", "umbrella" or "replaced".');
-      }
+      // Once something is done the restructuring is fixed: an edit would be silently set aside, so it is refused.
+      if (done.length > 0) return begun();
+      const read = asOps(body.ops);
+      if ("problem" in read) return sendError(response, 400, "BAD_FIELD", read.problem);
+      edited = read.ops;
     }
     const decision = action === "edit" ? "edited" : "accepted";
+    const changes = action === "edit" ? " with changes" : "";
     const writer = restructureHost(subject);
     if (!writer) {
-      const chosen = { ...fixed, ...(edited ?? {}) };
-      const listed = restructuringText(subject, { ...chosen, ...(proposed.carried ? { carried: proposed.carried } : {}) });
-      const reason = `${by().who} accepted the restructuring (${restructuringWords(chosen.original, chosen.parts)}). Scope Soup cannot write to this host: carry it out by hand.`;
-      const text = `Accepted the proposed restructuring${action === "edit" ? " with changes" : ""}. Scope Soup made nothing (the host is read-only here): carry it out by hand.\n\n${listed}`;
-      const at = now().toISOString();
-      store.tx(() => {
-        addAnswer(store, { subject, answer: text, by: by().who, at, question });
-        finishRestructuring(store, subject, by().who, at, reason);
-      });
-      return logDecision(response, subject, text, decision, asked, { recorded: true, created: [], byHand: true, text: listed });
+      const chosen = { ...proposed, ops: edited ?? proposed.ops };
+      const listed = restructuringText(subject, chosen);
+      const text = `Accepted the proposed restructuring${changes}. Scope Soup did nothing (the host is read-only here): carry it out by hand.\n\n${listed}`;
+      const decided = await decide(text, decision);
+      if ("code" in decided) return refused(decided);
+      return settle(text, decided.told, { byHand: true, text: listed }, (at) => endRestructuring(store, subject, "by-hand", who, at, `${who} accepted the restructuring (${opsWords(chosen.ops)}). Scope Soup cannot write to this host: carry it out by hand.`));
     }
-    // What is made follows a person's edit only while nothing exists; that version is checked before anything is written.
-    const planned = edited ?? fixed;
-    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
-    const index = buildIndex(snapshot);
-    const target = (part: ProposedPart): WorkItem | undefined => snapshot.works.find((work) => work.ref.host === subject.host && work.ref.id === part.into && work.ref.id !== subject.id);
-    const unknown = planned.parts.findIndex((part) => part.goes === "into" && !target(part));
-    if (unknown >= 0) return sendError(response, 400, "BAD_TARGET", `Part ${unknown + 1} goes into ${planned.parts[unknown]!.into}, which is not another Item on ${subject.host}: edit where it goes.`);
-    const closed = planned.parts.findIndex((part, at) => part.goes === "into" && !existing.has(at) && (target(part)!.state === "done" || target(part)!.state === "abandoned"));
-    if (closed >= 0) return sendError(response, 400, "TARGET_CLOSED", `Part ${closed + 1} goes into ${planned.parts[closed]!.into}, which is ${target(planned.parts[closed]!)!.state}: edit where it goes.`);
-    if (planned.original === "replaced") {
-      // Closing an Item that is being worked on would leave that work without its Item.
-      const job = loadJobs(store)[ref];
-      const busy = busyWords(index, ref) ?? (job && !parkedOf(job) ? "a job of Scope Soup's runs on it" : undefined);
-      if (busy) return sendError(response, 409, "ITEM_BUSY", `${ref} is not closed as replaced while ${busy}: wait for it, or edit the restructuring so the Item keeps a part or becomes the parent of the parts.`);
-    }
-    const edits = planned.original !== "umbrella" || planned.parts.some((part) => part.goes === "into");
-    if (edits && !writer.write.editWork) return sendError(response, 400, "WRITE_REFUSED", `Scope Soup cannot change Items on ${subject.host}: edit the restructuring to make only new Items under it as their parent, or reject it.`);
     restructuring.add(ref);
     try {
-      // What exists already, from the host too: parts made before the store was rebuilt, or whose record was lost.
+      // What is done already, from the host too: written before the store was rebuilt, or without its record.
       await options.syncNow?.();
-      let plan: Restructuring | undefined;
-      if (onHost) {
-        // The parts are the items that carry the part lines, found on GitHub each time; they are not stored. The person's
-        // edit counts while none exists; a job keeps it for a retry.
-        const kept = currentRestructuring(store, subject);
-        const base = kept ?? proposed;
-        const found = hostParts(store, subject, base);
-        const chosen = found.length === 0 && edited ? edited : { original: base.original, parts: base.parts };
-        if (kept) acceptRestructuring(store, subject, found.length === 0 ? edited : undefined, by().who, now().toISOString());
-        const carried = kept?.carried ?? proposed.carried;
-        plan = { id: base.id, reason: proposed.reason, ...chosen, ...(carried ? { carried } : {}), created: found };
-      } else {
-        adoptFound(store, subject, loadSnapshot(store, snapshotNow(), ownClaimant).works, by().who, now().toISOString());
-        plan = acceptRestructuring(store, subject, edited, by().who, now().toISOString());
-      }
-      if (!plan) return sendError(response, 409, "NOT_PARKED", `${ref} is not parked on the proposed restructuring (any more): reload the item.`);
-      const parts = plan.parts;
-      const marks = { parent: subject, id: plan.id, ...(writer.issueNumbers ? { issueNumbers: true } : {}) };
-      const toMake = parts.filter((part) => part.goes !== "original").length;
-      const made = new Map((plan.created ?? []).map((each) => [each.part, each]));
-      const record = (part: CreatedPart): void => {
-        if (!onHost) recordPart(store, subject, part, by().who, now().toISOString());
-      };
-      const incomplete = (at: number, problem: string): void => {
+      done = doneNow();
+      if (edited && done.length > 0) return begun();
+      const plan: Restructuring = { ...proposedOf(proposed), ops: edited ?? proposed.ops, done };
+      // In the turn for links: no link request of this board plans or writes in between.
+      const problem = await inLinkTurn(() => carryOut(subject, plan, edited, writer, onHost !== undefined)).catch(linkFailure);
+      if (problem) {
         options.onRefresh?.();
-        sendError(response, 502, "RESTRUCTURE_INCOMPLETE", `${made.size} of ${toMake} parts exist; part ${at + 1} failed: ${problem} Accept again to finish (a part already made is linked if it needs to be, and not made again), or Stop here to end it with what exists.`);
-      };
-      /** Links a related part where the host keeps links; true when it is linked (or the host has none to make). */
-      const relate = async (at: number, work: Ref, because?: string): Promise<boolean> => {
-        const extra = because !== undefined ? { relatedBecause: because } : {};
-        if (writer.write.linkRelated) {
-          try {
-            await writer.write.linkRelated(subject, work);
-          } catch (error) {
-            const unlinked = { part: at, ref: work, linked: false, ...extra };
-            made.set(at, unlinked);
-            record(unlinked);
-            incomplete(at, `linking ${work.id} as related: ${error instanceof Error ? error.message : String(error)}`);
-            return false;
-          }
-        }
-        const linked = { part: at, ref: work, linked: true, ...extra };
-        made.set(at, linked);
-        record(linked);
-        return true;
-      };
-      const fresh = loadSnapshot(store, snapshotNow(), ownClaimant).works;
-      for (let at = 0; at < parts.length; at++) {
-        const part = parts[at]!;
-        if (part.goes === "original") continue;
-        const before = made.get(at);
-        if (before?.linked) continue;
-        if (before && part.goes === "related") {
-          if (!(await relate(at, before.ref))) return;
-          continue;
-        }
-        if (before && part.goes === "child" && before.relatedBecause !== undefined) {
-          // A retry of a child that could not go under its parent: the related link again, not the parent link.
-          if (!(await relate(at, before.ref, before.relatedBecause))) return;
-          continue;
-        }
-        if (before) {
-          // Made, but not under the item yet: link it instead of making another.
-          if (!writer.write.linkChild) return incomplete(at, `${before.ref.id} is not linked under ${subject.id} and this host cannot link it: link it by hand.`);
-          try {
-            await writer.write.linkChild(subject, before.ref);
-          } catch (error) {
-            // The host refuses it under the Item: linked as related instead (#364), where the host keeps links apart from the text.
-            if (!writer.write.linkRelated) return incomplete(at, `linking ${before.ref.id}: ${error instanceof Error ? error.message : String(error)}`);
-            if (!(await relate(at, before.ref, error instanceof Error ? error.message : String(error)))) return;
-            continue;
-          }
-          made.set(at, { ...before, linked: true });
-          record({ ...before, linked: true });
-          continue;
-        }
-        if (part.goes === "into") {
-          // Every part into this Item at once, added to its description as read just before the write, so none overwrites another.
-          const group = parts.flatMap((each, other) => (each.goes === "into" && each.into === part.into && !made.has(other) ? [{ part: each, index: other }] : []));
-          const known = fresh.find((work) => work.ref.host === subject.host && work.ref.id === part.into) ?? target(part);
-          if (!known) return incomplete(at, `${part.into} is not an Item on ${subject.host} any more.`);
-          const into = known.ref;
-          try {
-            const current = writer.read ? await writer.read(into) : known;
-            if (!current) return incomplete(at, `${into.id} is not an Item on ${subject.host} any more.`);
-            const text = intoBody(current.body ?? "", group, marks);
-            if (text !== (current.body ?? "").trim()) await writer.write.editWork!(into, { body: text });
-            // The re-read must show every section: a description changed at the same moment loses none silently.
-            const after = writer.read ? await writer.read(into) : null;
-            if (after && !intoWritten(`${after.body ?? ""}\n${after.verification ?? ""}`, group.map((each) => each.index), marks)) {
-              return incomplete(at, `the description of ${into.id} does not show the added text; it may have been changed at the same moment.`);
-            }
-          } catch (error) {
-            if (error instanceof BodyChanged) return incomplete(at, `the description of ${into.id} changed, or holds what Scope Soup cannot write back: ${error.message}`);
-            return incomplete(at, `adding it to ${into.id}: ${error instanceof Error ? error.message : String(error)}`);
-          }
-          for (const each of group) {
-            const added = { part: each.index, ref: into, linked: true };
-            made.set(each.index, added);
-            record(added);
-          }
-          continue;
-        }
-        let done: WriteOutcome;
-        try {
-          done = await writer.write.createWork!(partWork(part, at, { ...marks, lane: fresh.find((work) => refKey(work.ref) === refKey(subject))?.backlog ? "backlog" : "todo", ...(plan.carried ? { carried: plan.carried } : {}), ...(writer.verificationInBody ? { verificationInBody: true } : {}), ...(options.aiLabel?.() ? { label: options.aiLabel() } : {}), by: by() }));
-        } catch (error) {
-          return incomplete(at, error instanceof Error ? error.message : String(error));
-        }
-        if (part.goes === "related") {
-          // Recorded unlinked first, so a failed link is made again on a retry, not the Item.
-          made.set(at, { part: at, ref: done.work, linked: false });
-          record({ part: at, ref: done.work, linked: false });
-          if (!(await relate(at, done.work))) return;
-          continue;
-        }
-        // Recorded before anything else, linked or not, so it is never made twice.
-        const child = { part: at, ref: done.work, linked: done.linked !== false };
-        made.set(at, child);
-        record(child);
-        // The host refused it under the Item (its type has nothing below it, or the project lacks the child type): related instead (#364).
-        // (A host without `linkRelated`, GitHub, keeps stopping as incomplete: its refusals can be a passing failure, and the text alone links nothing.)
-        if (!child.linked) {
-          const problem = done.problem ?? `${done.work.id} was made but not linked under ${subject.id}.`;
-          if (!writer.write.linkRelated) return incomplete(at, problem);
-          if (!(await relate(at, done.work, problem))) return;
-        }
+        return sendError(response, problem.status, problem.code, problem.message);
       }
-      // Then the Item itself, last, so a retry finds every part and only does this again (the same text, the same close).
-      const where = parts.flatMap((part, at) => (made.has(at) ? [`${made.get(at)!.ref.id} (${made.get(at)!.relatedBecause !== undefined ? `linked as related to ${subject.id}, not a sub-item: ${made.get(at)!.relatedBecause}` : goesWords(part, subject)})`] : [])).join(", ");
-      const replacements = [...new Map([...made.values()].sort((a, b) => a.part - b.part).map((each) => [refKey(each.ref), each.ref])).values()];
-      const kept = parts.find((part) => part.goes === "original");
-      try {
-        if (plan.original === "keeps") await writer.write.editWork!(subject, keptPatch(kept!));
-        if (plan.original === "replaced") {
-          // Replaced by one existing Item and nothing new: a duplicate of it.
-          const duplicateOf = replacements.length === 1 && parts.every((part) => part.goes === "into") ? replacements[0] : undefined;
-          await writer.write.editWork!(subject, { state: "abandoned", ...(duplicateOf ? { duplicateOf } : {}) });
-        }
-      } catch (error) {
-        options.onRefresh?.();
-        return sendError(response, 502, "RESTRUCTURE_INCOMPLETE", `All ${toMake} parts exist; changing ${subject.id} failed: ${error instanceof Error ? error.message : String(error)} Accept again to finish, or Stop here to leave ${subject.id} as it is.`);
-      }
-      const names = replacements.map((each) => each.id).join(", ");
-      const reason = plan.original === "keeps"
-        ? `Restructured: ${subject.id} keeps "${kept!.title}"; the rest went to ${where}. Triage looks at it again.`
-        : plan.original === "umbrella"
-          ? `Restructured into ${where}.`
-          : `Replaced by ${names}: ${where}.`;
-      const fate = plan.original === "keeps" ? `${subject.id} keeps "${kept!.title}", its text narrowed to that part.` : plan.original === "umbrella" ? `${subject.id} is the parent of the new parts and waits until they are done.` : `${subject.id} is closed, replaced by ${names}.`;
-      const text = `Accepted the proposed restructuring${action === "edit" ? " with changes" : ""}: ${where}. ${fate}`;
-      const at = now().toISOString();
-      store.tx(() => {
-        if (!onHost) addAnswer(store, { subject, answer: text, by: by().who, at, question });
-        // It keeps a part, or is the parent of the parts (decision 175: it waits on its children, then is triaged and worked on like any
-        // Item): released, so it starts afresh. Replaced, it is closed.
-        finishRestructuring(store, subject, by().who, at, reason, plan.original !== "replaced");
-      });
-      // The parts exist; the decision goes last, so pressing again after a failure only posts it.
-      if (onHost && !(await decideOnHost(text, decision, " The parts exist: accept again to post the decision."))) return;
-      await options.syncNow?.();
-      return logDecision(response, subject, text, decision, asked, { recorded: true, created: [...made.values()].sort((a, b) => a.part - b.part).map((each) => refKey(each.ref)) });
+      const lines = plan.ops.map((op, index) => {
+        const made = plan.done!.find((each) => each.op === index)?.made;
+        return `${opWords(plan.ops, op)}${made ? ` (${made.id})` : ""}`;
+      }).join("; ");
+      const text = `Accepted the proposed restructuring${changes}: ${lines}.`;
+      // Everything is done; the decision goes last, so pressing again after a failure only posts it. One that is there already ends it too.
+      const decided = await decide(text, decision);
+      if ("code" in decided && decided.code === "WRITE_REFUSED") return refused(decided, " The restructuring is done: accept again to write the decision.");
+      const gone = plan.ops.some((op) => op.op === "close" && refKey(opRef({ subject, done: plan.done! }, plan.ops, op.item)) === ref);
+      return await settle(text, "told" in decided ? decided.told : {}, { created: plan.done!.flatMap((each) => (each.made ? [refKey(each.made)] : [])) }, (at) => endRestructuring(store, subject, gone ? "closed" : "done", who, at, `Restructured: ${lines}.`));
     } finally {
       restructuring.delete(ref);
     }
   }
 
-  /** The host this item's restructuring is made on: the one the item lives on, when Scope Soup may create items there. */
+  /**
+   * Carries out what is left of an accepted restructuring, in the order of `checkOps`' plan; each operation is recorded (in `plan.done` and the job)
+   * once it is written. Every Item it edits is read from the host before the check, so nothing is written when one's text is not the one the
+   * edit was made on, and again just before its own write. Returns what stopped it: nothing is undone, and accepting again goes on from there.
+   */
+  async function carryOut(subject: Ref, plan: Restructuring, edited: RestructureOp[] | undefined, writer: RestructureHost, onHost: boolean): Promise<LinkProblem | null> {
+    const who = by().who;
+    const { ops } = plan;
+    const at = (): string => now().toISOString();
+    // Asked again after the sync: another person's press or a move may have ended it.
+    if (!onHost && restructuringOf(loadJobs(store)[refKey(subject)])?.id !== plan.id) return { status: 409, code: "NOT_PARKED", message: `${refKey(subject)} is not parked on the proposed restructuring (any more): reload the item.` };
+    /** The Item as the host has it now, into the store as well, where the check and the links are planned. */
+    const read = async (ref: Ref): Promise<WorkItem | null> => {
+      const item = writer.read ? await writer.read(ref) : store.get<WorkItem>(ref);
+      if (item && writer.read) store.put(item, "sync", at());
+      return item;
+    };
+    const refOf = (name: string): Ref => opRef({ subject, done: plan.done ?? [] }, ops, name);
+    let checked: ReturnType<typeof checkOps>;
+    try {
+      for (const [index, op] of ops.entries()) if (op.op === "edit" && !plan.done?.some((each) => each.op === index) && store.get<WorkItem>(refOf(op.item))) await read(refOf(op.item));
+      checked = checkOps(ops, await structureNow(subject, ops, plan.done ?? [], true));
+    } catch (error) {
+      return { status: 502, code: "CHECK_FAILED", message: `Nothing was written: ${subject.host} could not be read. ${error instanceof Error ? error.message : String(error)}` };
+    }
+    if ("problems" in checked) return { status: 409, code: "RESTRUCTURE_REFUSED", message: `The restructuring cannot be carried out as it stands; nothing was written now. ${checked.problems.map((each) => `${each.op + 1}. ${each.why}`).join(" ")}` };
+    acceptRestructuring(store, subject, edited, plan.done ?? [], who, at());
+    const record = (done: DoneOp[]): void => {
+      plan.done = [...(plan.done ?? []), ...done].sort((a, b) => a.op - b.op);
+      recordDone(store, subject, plan, done, who, at());
+    };
+    const stopped = (index: number, why: unknown): LinkProblem => ({
+      status: 502, code: "RESTRUCTURE_INCOMPLETE",
+      message: `${plan.done?.length ?? 0} of ${ops.length} operations are done; "${opWords(ops, ops[index]!)}" failed: ${(why instanceof Error ? why.message : String(why)).replace(/[.\s]+$/, "")}. Accept again to finish (nothing is done twice), or Stop here to end it with what is done.`,
+    });
+    // On the meta branch the text is kept as given; elsewhere it is made inert (edits by `hostEdit` itself, but for the title).
+    const meta = metaOf(subject) !== undefined;
+    const inert = (text: string): string => withoutMarkers(meta ? text : inertText(text));
+    const via = `restructuring of ${subject.id}`;
+    const label = options.aiLabel?.();
+    const lane = store.get<WorkItem>(subject)?.backlog ? "backlog" : "todo";
+    for (const { op: index, parent } of checked.plan.creates) {
+      const op = ops[index]!;
+      if (op.op !== "create") continue;
+      try {
+        if (meta) metaWrites++;
+        else hostWrites++;
+        const made = (await writer.write.createWork!(newWork(op, { subject, id: plan.id, inert, lane, by: by(), ...(parent ? { parent: refOf(parent) } : {}), ...(plan.carried ? { carried: plan.carried } : {}), ...(writer.verificationInBody ? { verificationInBody: true } : {}), ...(writer.issueNumbers ? { issueNumbers: true } : {}), ...(label ? { label } : {}) }))).work;
+        // Recorded before anything else, so it is never made twice. A parent the host did not take is written with the links.
+        record([{ op: index, made }]);
+        await read(made);
+      } catch (error) {
+        return stopped(index, error);
+      }
+    }
+    for (const index of checked.plan.edits) {
+      const op = ops[index]!;
+      if (op.op !== "edit") continue;
+      const ref = refOf(op.item);
+      try {
+        const current = await read(ref);
+        if (!current) return stopped(index, `${ref.id} is not an Item on ${ref.host} any more`);
+        const stands = editStands(current, op);
+        if (stands === "changed") return stopped(index, `the text of ${ref.id} changed meanwhile, and the newer text is not overwritten`);
+        if (stands === "open") {
+          const patch: WorkPatch = { ...(op.title !== undefined ? { title: inert(op.title) } : {}), ...(op.description !== undefined ? { body: withoutMarkers(op.description) } : {}), ...(op.verification !== undefined ? { verification: withoutMarkers(op.verification) } : {}) };
+          await writeFields(ref, patch, [...(op.title !== undefined ? ["title"] : []), ...(op.description !== undefined ? ["description"] : []), ...(op.verification !== undefined ? ["verification"] : [])], via);
+          const after = await read(ref);
+          if (!after || !hasWords(after, op)) return stopped(index, `${ref.id} does not show the new text; it may have been changed at the same moment`);
+        }
+        record([{ op: index }]);
+      } catch (error) {
+        return stopped(index, error);
+      }
+    }
+    const { links } = checked.plan;
+    if (links.length > 0) {
+      const planned = planOpLinks(subject, ops, links, plan.done ?? [], store.list<WorkItem>("work"));
+      if ("why" in planned) return stopped(planned.op, planned.why);
+      const failed = await writeParents(planned.parents, who, subject);
+      if (failed) return stopped(links.find((index) => (ops[index] as { type?: string }).type === "parent")!, failed.message);
+      const unlinked = await writeLinks(planned.links, who, subject);
+      if (unlinked) return stopped(links.find((index) => (ops[index] as { type?: string }).type !== "parent")!, unlinked.message);
+      record(links.map((op) => ({ op })));
+    }
+    for (const index of checked.plan.closes) {
+      const op = ops[index]!;
+      if (op.op !== "close") continue;
+      try {
+        // Asked again: work may have started on it while the rest was written.
+        const item = store.get<WorkItem>(refOf(op.item));
+        const held = item && (workedOn()(item) ?? (await workLeft(item.ref, true)));
+        if (held) return stopped(index, held);
+        await writeFields(refOf(op.item), { state: "abandoned", ...(op.duplicateOf ? { duplicateOf: refOf(op.duplicateOf) } : {}) }, ["state", ...(op.duplicateOf ? ["duplicate of"] : [])], via);
+        record([{ op: index }]);
+      } catch (error) {
+        return stopped(index, error);
+      }
+    }
+    return null;
+  }
+
+  /** The host this item's restructuring is carried out on: the one the item lives on, when Scope Soup may write items there. */
   function restructureHost(subject: Ref): RestructureHost | undefined {
-    return (options.restructure ?? []).find((each) => each.host === subject.host && each.write.createWork !== undefined);
+    const writable = metaOf(subject)?.write.editWork !== undefined || options.hostEdit?.host === subject.host;
+    return writable ? (options.restructure ?? []).find((each) => each.host === subject.host && each.write.createWork !== undefined) : undefined;
   }
 
   /** A list given as a list or as one comma-separated text. Null when it is neither. */
@@ -2398,7 +2401,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (write?.editWork) {
       metaWrites++;
       const done = await write.editWork(ref, patch);
-      if (write.appendLog) await write.appendLog(done.work, { kind: "edited", by: by(), fields: { changed, ...(via ? { via } : {}) } });
+      if (write.appendLog) await write.appendLog(done.work, { kind: "edited", by: by(), fields: { changed, ...(patch.state ? { state: patch.state } : {}), ...(via ? { via } : {}) } });
       return;
     }
     if (options.hostEdit && ref.host === options.hostEdit.host) {
@@ -2479,9 +2482,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * host's close as a duplicate. Related and Conflicts with read the same from both Items: an add that is there from the other Item
    * changes nothing, and a remove takes it from whichever Item has it. Who made an added link is in `made`.
    */
-  function planLinks(changes: readonly LinkChange[], parents: readonly ParentChange[] = []): LinkPlan {
+  function planLinks(changes: readonly LinkChange[], parents: readonly ParentChange[] = [], read: readonly WorkItem[] = store.list<WorkItem>("work")): LinkPlan {
     // Without the parents the same request takes away: an edit of a Parent link into Blocked by the same Item makes no ring.
-    const works = store.list<WorkItem>("work").map((work) => (parents.some((each) => each.op === "remove" && sameRef(each.child.ref, work.ref) && work.parent && sameRef(work.parent, each.parent.ref)) ? withParent(work, null) : work));
+    const works = read.map((work) => (parents.some((each) => each.op === "remove" && sameRef(each.child.ref, work.ref) && work.parent && sameRef(work.parent, each.parent.ref)) ? withParent(work, null) : work));
     const stored = readLinks(store);
     const byKey = new Map(works.map((work) => [refKey(work.ref), work]));
     const slots = new Map<string, LinkSlots>();
@@ -2819,14 +2822,14 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * waits (a parent waits on its open children, so a child that already waits on its parent, through blockers or children, would wait
    * for good, decision 106), or a host with writes off. A change that is there already writes nothing.
    */
-  function planParents(changes: readonly ParentChange[], plan: LinkPlan): { writes: ParentWrite[] } | { problem: LinkProblem } {
+  function planParents(changes: readonly ParentChange[], plan: LinkPlan, read: readonly WorkItem[] = store.list<WorkItem>("work")): { writes: ParentWrite[] } | { problem: LinkProblem; change: ParentChange } {
     if (changes.length === 0) return { writes: [] };
     // The Items with the blockers the plan leaves them, and each parent as planned so far.
     const blockers = new Map(plan.slots.map((slot) => [refKey(slot.work.ref), [...slot.now.header, ...slot.now.own]]));
-    let works = store.list<WorkItem>("work").map((work) => (blockers.has(refKey(work.ref)) ? { ...work, blockedBy: blockers.get(refKey(work.ref))! } : work));
+    let works = read.map((work) => (blockers.has(refKey(work.ref)) ? { ...work, blockedBy: blockers.get(refKey(work.ref))! } : work));
     const planned = new Map<string, ParentWrite>();
-    const refuse = (status: number, code: string, message: string) => ({ problem: { status, code, message } });
     for (const change of changes) {
+      const refuse = (status: number, code: string, message: string) => ({ problem: { status, code, message }, change });
       const child = works.find((work) => sameRef(work.ref, change.child.ref));
       if (!child) return refuse(404, "ITEM_NOT_FOUND", `No item ${change.child.ref.id}.`);
       if (!metaOf(child.ref)?.write.editWork && !(options.hostEdit && child.ref.host === options.hostEdit.host)) {
@@ -4009,7 +4012,13 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
           page.canVote = true;
           if (todoCard.voteOff) page.voteOff = todoCard.voteOff;
         }
-        if (page.proposal?.parts) page.proposal.canCreate = restructureHost(page.item.ref) !== undefined;
+        if (page.proposal && restructureHost(page.item.ref)) {
+          page.proposal.canCreate = true;
+          // Checked as Accept will check it; when the host does not answer, Accept says so.
+          const { ops } = page.proposal;
+          const checked = await structureNow(page.item.ref, ops, page.proposal.done.map(({ op, made }) => ({ op, ...(made ? { made: made.ref } : {}) })), false).then((now) => checkOps(ops, now), () => undefined);
+          if (checked && "problems" in checked) page.proposal.problems = checked.problems;
+        }
         const onHost = options.hostEdit !== undefined && page.item.ref.host === options.hostEdit.host;
         if (assumptionHost(page.item.ref)) page.canSettle = true;
         // Links are kept on the host where it keeps the type, else in Scope Soup's record: so they can always be made here (#368).

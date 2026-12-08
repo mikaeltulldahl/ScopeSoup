@@ -3,7 +3,7 @@
 import { logOf } from "../orchestrator/scope.ts";
 import { loadOutbox, withOutbox } from "../orchestrator/outbox.ts";
 import type { JobStage, Snapshot, RunnerState, SyncState } from "../core/snapshot.ts";
-import type { Batch, Change, CreatedPart, ProposedPart, Ref, Parked, ParkedQuestion, Run, Session, WorkItem } from "../model/types.ts";
+import type { Batch, Change, Ref, Parked, ParkedQuestion, Run, Session, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
 import { loadJobs, jobQuestions, resumesStep, parkedOf, stepAt, askOf, answeredOf, pushNotice, keepsOf } from "../orchestrator/jobs.ts";
@@ -11,7 +11,6 @@ import { phaseOf, pickOf } from "../orchestrator/phase.ts";
 import { readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { busyElsewhere, busyItems, sameFilesWait } from "../orchestrator/candidates.ts";
 import { waitsOn } from "../core/sameFiles.ts";
-import { markedParts, partLinked } from "../orchestrator/restructure.ts";
 import { readQueueHealth } from "../orchestrator/queueHealth.ts";
 import { openProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { readLinks } from "../store/links.ts";
@@ -72,12 +71,9 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
       // A rewrite's questions are shown with the rewrite, not as the parked state's one decision.
       const rewrite = ask?.is === "rewrite" ? ask.rewrite : undefined;
       const decision = ask?.is === "question" ? ask.decision : ask?.is === "questions" ? ask.list[0] : undefined;
-      // A job stored with a proposed rewrite (removed) has no parts; the tick releases it.
-      const stored = ask?.is === "restructuring" && ask.proposal.parts?.length ? ask.proposal : undefined;
+      const proposal = ask?.is === "restructuring" ? ask.proposal : undefined;
       // On GitHub each question is a comment, and its answer is read from there.
       const onHost = parked.questions;
-      // There a restructuring's parts are the items that carry its part lines; they are not stored.
-      const proposal = stored && onHost ? { ...stored, created: hostParts(store, job.item, stored) } : stored;
       const hostAnswers = onHost ? store.get<WorkItem>(job.item)?.answers ?? [] : [];
       const questions = jobQuestions(job).map((each, index): ParkedQuestion => {
         const answer = onHost ? hostAnswers.find((given) => given.to !== undefined && given.to === onHost[index])?.answer : answeredOf(job).find((given) => given.index === index)?.answer;
@@ -121,11 +117,3 @@ export function jobStage(job: Job, now: string): JobStage {
   const push = pushNotice(job, now);
   return { subject: job.item, stage, step: stepAt(job), phase, ...(pickOf(job)?.to === stepAt(job) ? { picked: true as const } : {}), ...(job.parks ? { parks: job.parks } : {}), ...(push ? { push } : {}), ...(job.elsewhere ? { elsewhere: job.elsewhere } : {}) };
 }
-
-/** The parts of an item's restructuring that exist on its host, found by their part lines; a child is `linked` when it is a sub-issue of the item. */
-export function hostParts(store: Store, item: Ref, proposal: { id: string; parts: readonly ProposedPart[] }): CreatedPart[] {
-  return [...markedParts(store.list<WorkItem>("work", item.host), item, proposal)]
-    .map(([part, work]) => ({ part, ref: work.ref, linked: partLinked(proposal.parts[part]!, work, item) }))
-    .sort((a, b) => a.part - b.part);
-}
-

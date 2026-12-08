@@ -8,7 +8,10 @@
 import { jobScope, logOf } from "./scope.ts";
 import type { Change, DraftRole, LabelChange, RecordedAnswer, Ref, RepoLabel, Session, WorkItem } from "../model/types.ts";
 import { changeText, isEmptyChange, keepProposal } from "../model/labels.ts";
-import { optionText, refKey, restructuringWords } from "../model/types.ts";
+import { optionText, refKey } from "../model/types.ts";
+import type { RestructureOp } from "../model/restructure.ts";
+import { itemTextHash } from "../core/answerReuse.ts";
+import { opsWords, proposedOf } from "../model/restructure.ts";
 import { closeAnswer, duplicatePair, reusableAnswer } from "../core/answerReuse.ts";
 import { childMap, hasLink } from "../core/links.ts";
 import { readLinks } from "../store/links.ts";
@@ -43,7 +46,7 @@ import type { ProposedDraft, ProposedResult } from "./drafts.ts";
 import { proposeDrafts } from "./drafts.ts";
 import type { ProjectConfig } from "../config/types.ts";
 import { aiLabelOf, reviewSettings } from "../config/types.ts";
-import { busyWhy, duplicateAsked, duplicatePairSettled, workingWhy, isOpenItem, keepAboutOthers, linkedItem as namedItem, proposeRewrite, readWaitingAbouts, reportedDuplicates, writeWaitingAbouts } from "./aboutOthers.ts";
+import { busyWhy, duplicateAsked, duplicatePairSettled, isOpenItem, keepAboutOthers, linkedItem as namedItem, proposeRewrite, readWaitingAbouts, reportedDuplicates, writeWaitingAbouts } from "./aboutOthers.ts";
 import type { WaitingAbout } from "./aboutOthers.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 import { plural } from "../model/plural.ts";
@@ -454,16 +457,16 @@ async function tellPeople(ctx: Context, job: Job, as: ParkedAs, reason: string, 
   const posted = as === "needs-decision" && (rewriting
     ? actions.postRewrite !== undefined && (await rewriteOnHost(ctx, job, rewriting))
     : actions.askQuestions !== undefined && (await askOnHost(ctx, job, proposal
-      ? [{ question: `Proposed restructuring: ${proposal.reason}`, options: [], recommendation: "", proposal: { id: proposal.id, reason: proposal.reason, original: proposal.original, parts: proposal.parts, ...(proposal.carried ? { carried: proposal.carried } : {}) } }]
+      ? [{ question: `Proposed restructuring: ${proposal.reason}`, options: [], recommendation: "", proposal: proposedOf(proposal) }]
       : questions.length > 0 ? questions : [decision ?? { question: reason, options: [], recommendation: "" }])));
   if (!posted) {
     // The questions of one park are one set: a later park's set replaces it in the log (decision 1 of #211).
     const set = parkSet(job);
     await ctx.act("put the item on a person's list", key, () => actions.answerTurn(job.item, ask, reason));
     const lines: Record<string, unknown>[] = questions.map((each) => ({ question: each.question, options: each.options, ...(each.recommendation ? { recommendation: each.recommendation } : {}), ...(each.context ? { context: each.context } : {}), ...(each.multiSelect ? { multiSelect: true } : {}), parked: as, set }));
-    // The parts a restructuring has made so far stay in the store: the log line keeps what a person decides on.
+    // What has been done of a restructuring stays in the store: the log line keeps what a person decides on.
     const fields: Record<string, unknown> = proposal
-      ? { question: reason, proposal: { id: proposal.id, reason: proposal.reason, original: proposal.original, parts: proposal.parts, ...(proposal.carried ? { carried: proposal.carried } : {}) } }
+      ? { question: reason, proposal: proposedOf(proposal) }
       : decision
         ? { question: decision.question, options: decision.options, ...(decision.recommendation ? { recommendation: decision.recommendation } : {}), ...(decision.context ? { context: decision.context } : {}), ...(decision.multiSelect ? { multiSelect: true } : {}) }
         : { question: reason };
@@ -789,19 +792,17 @@ async function ask(ctx: Context, job: Job, who: string, decision: Decision | und
 }
 
 /**
- * Triage proposes to restructure the item: parked until a person accepts, edits or rejects it. A part into an existing Item is
- * named by that Item's id here when the store knows it. The answers recorded on the item so far are carried over into each new part.
+ * Triage proposes to restructure the item: parked until a person accepts, edits or rejects it. The edit of the triaged Item itself is on its
+ * text now, with the triage's own rewrite if a person took it. The answers recorded on the item so far are carried over into each new Item.
  */
 function parkRestructure(ctx: Context, job: Job, proposed: NonNullable<TriageAnswer["restructure"]>, why: string | undefined): Promise<void> {
-  // A person's decisions, not their verdicts on earlier proposals (a rejected restructuring or rewrite says nothing about a part).
-  const answers = knownAnswers(ctx.deps.store).filter((answer) => !/^Proposed (split|rewrite|restructuring): /.test(answer.question ?? ""));
+  // A person's decisions, not their verdicts on earlier proposals (a rejected restructuring or rewrite says nothing about a new Item).
+  const answers = knownAnswers(ctx.deps.store).filter((answer) => !/^(Proposed (split|rewrite|restructuring): |Triage proposes to restructure the Item: |Triage rewrite, round )/.test(answer.question ?? ""));
   const carried = answersText(answers, refKey(job.item));
-  const parts = proposed.parts.map((part) => {
-    const named = part.goes === "into" ? linkedItem(ctx, job.item, part.into!) : null;
-    return named ? { ...part, into: named.ref.id } : part;
-  });
-  const reason = `Triage proposes to restructure the Item: ${restructuringWords(proposed.original, parts)}.${proposed.reason ? ` ${proposed.reason}` : ""}${why?.trim() ? ` ${why.trim()}` : ""}`;
-  const proposal = { id: restructuringId(job.item, ctx.at), reason, original: proposed.original, parts, ...(carried ? { carried } : {}) };
+  const own = ctx.deps.store.get<WorkItem>(job.item);
+  const ops = proposed.ops.map((op) => (op.op === "edit" && op.item === job.item.id && own ? { ...op, seen: itemTextHash(own) } : op));
+  const reason = `Triage proposes to restructure the Item: ${opsWords(ops)}.${proposed.reason ? ` ${proposed.reason}` : ""}${why?.trim() ? ` ${why.trim()}` : ""}`;
+  const proposal = { id: restructuringId(job.item, ops, ctx.at), reason, ops, ...(carried ? { carried } : {}) };
   return park(ctx, job, "needs-decision", `${reason} Accept, edit or reject it on the item page.`, "decision", undefined, { asks: { is: "restructuring", proposal } });
 }
 
@@ -1393,11 +1394,11 @@ function triageWords(output: Record<string, unknown>): string {
   const reason = typeof output.notReadyReason === "string" && output.notReadyReason.trim() ? ` ${output.notReadyReason.trim()}` : "";
   const asked = Array.isArray(output.decisions) ? output.decisions.length : output.decision ? 1 : 0;
   const restructure = typeof output.restructure === "object" && output.restructure !== null ? output.restructure as Record<string, unknown> : {};
-  const parts = Array.isArray(restructure.parts) ? restructure.parts.length : 0;
+  const ops = Array.isArray(restructure.ops) ? restructure.ops as { op: "create" }[] : [];
   return [
     output.ready ? `Ready${size}.` : `Not ready${size}.${reason}`,
     ...(asked > 0 ? [`${asked} question${asked === 1 ? "" : "s"} for a person.`] : []),
-    ...(parts > 0 ? [`Proposes a restructuring into ${plural(parts, "part")}.`] : []),
+    ...(ops.length > 0 ? [`Proposes a restructuring: ${opsWords(ops)}.`] : []),
   ].join(" ");
 }
 
@@ -1496,11 +1497,15 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     pickDone(job, "triage");
     const answer = asTriage(record.output);
     if (!answer) return failed(ctx, job, `The triage answer does not have the expected shape, has tool-call markup inside a string, or gives no reason for "not ready" or no question for "needs decision". The answer was: ${JSON.stringify(record.output ?? null).slice(0, 4000)}`);
+    // An edit of another Item is on the text it had when this triage started: a text a person wrote since is not one triage has read. The
+    // triaged Item's own comes when it parks (`parkRestructure`), after the rewrite.
+    const read = job.triaging?.others ?? {};
+    if (answer.restructure) answer.restructure.ops = answer.restructure.ops.map((op) => (op.op === "edit" ? { ...op, seen: read[op.item] ?? "" } : op));
     job.triage = answer;
     keepAboutOthers(ctx, job, "triage", answer.aboutOthers);
     await keepDrafts(ctx, job, "triage", answer.drafts);
     // What this triage saw, so it is taken again once that is out of date.
-    const text = job.triaging ?? (item ? triagedText(item) : undefined);
+    const text = job.triaging?.text ?? (item ? triagedText(item) : undefined);
     if (text) job.triaged = triagedNow(text, item, ctx.deps.store.list<WorkItem>("work"), ctx.at, main, answer.links ?? []);
     delete job.triaging;
     toTriage(job);
@@ -1796,7 +1801,7 @@ async function recordDecisions(ctx: Context, job: Job, decisions: readonly Taken
 
 /** Triage's verdicts once its questions (and its rewrite) are settled: a restructuring, not ready, too large, or implement. */
 async function afterTriage(ctx: Context, job: Job, answer: TriageAnswer, settled = ""): Promise<void> {
-  // A restructuring is proposed whatever `ready` says or the size: the parts are what can be made ready, and a large Item's
+  // A restructuring is proposed whatever `ready` says or the size: its Items are what can be made ready, and a large Item's
   // split is that restructuring. So the parks below come only from a triage that proposed none.
   if (answer.restructure) return parkRestructure(ctx, job, answer.restructure, answer.ready ? undefined : answer.notReadyReason);
   const blockers = answer.blockers?.length ? ` Blockers: ${answer.blockers.join("; ")}.` : "";

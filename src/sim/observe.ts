@@ -47,6 +47,8 @@ export interface ItemObs {
 export interface GitObs {
   main: string;
   branches: Map<string, string>;
+  /** The remote's branches other than main. */
+  pushed: Map<string, string>;
   tags: Map<string, string>;
   stash: StashEntry[];
   worktrees: Worktree[];
@@ -309,7 +311,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     ...(first ? { firstEvent: JSON.stringify(first) } : {}),
     answers: knownAnswers(store), tick: action.kind === "tick" || action.kind === "inside-tick" ? world.lastTick : null, tickError: world.tickError,
     git: {
-      main: git.main, branches: new Map(git.branches), tags: new Map(git.tags), stash: git.stash.map((entry) => ({ ...entry })), unique: uniqueLeftovers(git), worktrees: [...git.worktrees.values()].map((t) => ({ ...t, dirty: [...t.dirty], untracked: [...t.untracked] })),
+      main: git.main, branches: new Map(git.branches), pushed: new Map(git.remoteBranches), tags: new Map(git.tags), stash: git.stash.map((entry) => ({ ...entry })), unique: uniqueLeftovers(git), worktrees: [...git.worktrees.values()].map((t) => ({ ...t, dirty: [...t.dirty], untracked: [...t.untracked] })),
       owners: new Map(git.owners), deleted: [...git.deleted], remoteDeleted: git.origin.remoteDeleted.filter((each) => each.machine === git.machine), mainMoves: [...git.mainMoves],
       contains: (a, d) => git.contains(a, d), commit: (sha) => git.commits.get(sha), touching: (since, until, paths) => touchingCount(git, since, until, paths),
     },

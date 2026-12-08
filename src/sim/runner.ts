@@ -1,7 +1,8 @@
 // The simulator's runner: an AgentRunner whose sessions start when the tick asks and end when the simulator says, over the
 // fake git. Below it (processes, streams, worktrees on disk) is not simulated.
 
-import type { Ref, Session, SessionStatus } from "../model/types.ts";
+import { itemTextHash } from "../core/answerReuse.ts";
+import type { Ref, Session, SessionStatus, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { AgentRunner, SessionRequest } from "../orchestrator/ports.ts";
 import { sessionResultKey } from "../orchestrator/runner.ts";
@@ -18,6 +19,8 @@ export interface LiveSession {
   limitAtStart: number;
   /** The simulator's step when it started. */
   startedStep: number;
+  /** A triage: the text of every Item as the store had it when it started, by id (`itemTextHash` and the description). */
+  texts?: Map<string, { hash: string; body: string }>;
 }
 
 export interface SimRunner extends AgentRunner {
@@ -71,7 +74,7 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
       // the worktree up to it, #271): not while the remote cannot be read. It throws before anything is recorded.
       if (ctx.strict && ctx.failWrites?.()) throw new RemoteUnread("the remote could not be read");
       runner.requests.push(request);
-      live.set(session.ref.id, { session, request, limitAtStart: ctx.limit(), startedStep: ctx.step() });
+      live.set(session.ref.id, { session, request, limitAtStart: ctx.limit(), startedStep: ctx.step(), ...(request.role === "triage" ? { texts: new Map(store.list<WorkItem>("work").map((each) => [each.ref.id, { hash: itemTextHash(each), body: each.body ?? "" }])) } : {}) });
       git.ensureWorktree(request.workspace, request.branch, refKey(request.subject), !request.chat);
       session.mainAtStart = git.main;
       store.put(session, "orchestrator", now());
@@ -205,11 +208,14 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
       if (!head) throw new Error(`no branch ${branch}`);
       return git.between(git.main, head).filter((c) => c.by === "agent").length;
     },
-    async workHeld(branch, workspace) {
+    async workHeld(branch, workspace, built = true) {
       const head = git.branches.get(branch);
       const tree = git.worktrees.get(workspace);
-      if (!head || !tree) return `${branch} or its worktree is not there.`;
-      if (git.between(git.main, head).some((c) => c.by === "agent")) return `${branch} has commits over main.`;
+      if (head && git.contains(head, git.main) !== true) return `${branch} has commits over main.`;
+      const pushed = git.remoteBranches.get(branch);
+      if (pushed && git.contains(pushed, git.main) !== true) return `The pushed ${branch} has commits over main.`;
+      if (!tree) return built ? `The worktree of ${branch} is not there.` : null;
+      if (!head) return `${branch} is not there.`;
       if (tree.branch !== branch || tree.detached) return `The worktree is not on ${branch}.`;
       const stashed = git.stash.find((entry) => entry.scopesoup && entry.workspace === workspace && !git.stashSafe(entry, branch));
       if (stashed) return `The worktree has a stash entry (${stashed.sha}) on ${stashed.branch}.`;

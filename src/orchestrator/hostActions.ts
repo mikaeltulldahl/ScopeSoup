@@ -16,6 +16,7 @@ import { AlreadyAnswered } from "../ports/host.ts";
 import type { Store } from "../store/store.ts";
 import type { Actions } from "./ports.ts";
 import { inertText } from "./hostText.ts";
+import { mapTexts } from "../model/restructure.ts";
 import { isOwnLabel } from "../model/labels.ts";
 import { loadJobs, rewriteOf } from "./jobs.ts";
 import type { Git } from "./process.ts";
@@ -334,6 +335,11 @@ export function createHostActions(deps: HostActionsDeps): Actions {
             }
             const changed = Object.keys(inert).filter((field) => inert[field as keyof WorkPatch] !== undefined).flatMap((field) => (field === "links" ? Object.keys(delta).map((type) => FIELD_WORDS[type] ?? type) : [FIELD_WORDS[field] ?? field]));
             await logOnHost(item, "edited", { changed, via: "board", ...(patch.body !== undefined ? { wasSha: was } : {}) });
+            // GitHub does not say what a closed duplicate is a duplicate of: the line does, as in `closeDuplicate`.
+            if (patch.state === "abandoned" && patch.duplicateOf) {
+              await logOnHost(item, "duplicate", { of: patch.duplicateOf.id });
+              await readAfterWrite(item);
+            }
           }
           if (logged.length > 0) {
             try {
@@ -356,17 +362,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
           const asked = await write.askQuestions!(item, questions.map((each) => ({
             ...each, question: inertText(each.question), options: each.options.map(inertOption),
             ...(each.recommendation ? { recommendation: inertText(each.recommendation) } : {}), ...(each.context ? { context: inertText(each.context) } : {}),
-            ...(each.proposal
-              ? {
-                proposal: {
-                  reason: inertText(each.proposal.reason),
-                  id: each.proposal.id,
-                  original: each.proposal.original,
-                  parts: each.proposal.parts.map((part) => ({ ...part, title: inertText(part.title), description: inertText(part.description), verification: inertText(part.verification) })),
-                  ...(each.proposal.carried ? { carried: inertText(each.proposal.carried) } : {}),
-                },
-              }
-              : {}),
+            ...(each.proposal ? { proposal: mapTexts(each.proposal, inertText) } : {}),
           })));
           await readAfterWrite(item);
           return asked;
@@ -404,6 +400,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       }
       : {}),
 
+    ...(write?.hierarchy ? { hierarchy: async (item: Ref) => (mine(item) ? write.hierarchy!() : null) } : {}),
     // The labels a triage may propose: the repository's list (GitHub), or every label the host's items have (meta branch).
     ...(host.work?.labels || (write?.appendLog && write.editWork)
       ? {

@@ -38,7 +38,7 @@ test("a release given while a tick holds its jobs is not undone by the tick's sa
 
 test("a proposal accepted while a tick holds its jobs is not undone by the tick's save", () => {
   const store = openStore(":memory:");
-  const proposal = { id: "abc12345", reason: "too large", original: "umbrella" as const, parts: [{ title: "Part one", description: "", verification: "", goes: "child" as const }] };
+  const proposal = { id: "abc12345", reason: "too large", ops: [{ op: "create" as const, item: "new-1", title: "Part one", description: "", verification: "" }] };
   const asNeedsDecision = { ...parked, as: "needs-decision" } as unknown as JobParked;
   store.tx(() => saveJobs(store, { [K1]: job("1", { at: parkedAt(asNeedsDecision, "implement", { is: "restructuring", proposal }) }), [K2]: job("2") }));
   const tick = loadJobs(store);
