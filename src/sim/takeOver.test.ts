@@ -11,7 +11,7 @@ import { WRAP_UP } from "../orchestrator/tick.ts";
 import type { WorkItem } from "../model/types.ts";
 
 const ID = "A-1";
-const READY = { ready: true, size: "small", paths: ["src/a.ts"], hidesDecision: false };
+const READY = { ready: true, size: "small", paths: ["src/a.ts"] };
 const LARGE = { ...READY, size: "large" };
 
 interface Play {

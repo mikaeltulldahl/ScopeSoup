@@ -46,7 +46,7 @@ function git(cwd: string, ...args: string[]): string {
 }
 
 /** One answer every role's reading accepts: a ready triage, a finished implementor, an approving review. */
-const ANSWER = { ready: true, size: "small", paths: ["work.txt"], hidesDecision: false, done: true, summary: "Did it.", verdict: "approve", findings: [] };
+const ANSWER = { ready: true, size: "small", paths: ["work.txt"], done: true, summary: "Did it.", verdict: "approve", findings: [] };
 
 interface World {
   dir: string;

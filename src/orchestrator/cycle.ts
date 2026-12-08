@@ -1439,7 +1439,7 @@ function linkWords(links: readonly unknown[]): string[] {
 function triageWords(output: Record<string, unknown>): string {
   const size = typeof output.size === "string" ? `, ${output.size}` : "";
   const reason = typeof output.notReadyReason === "string" && output.notReadyReason.trim() ? ` ${output.notReadyReason.trim()}` : "";
-  const asked = Array.isArray(output.decisions) ? output.decisions.length : output.decision ? 1 : 0;
+  const asked = asTriage(output)?.decisions?.length ?? 0;
   const restructure = typeof output.restructure === "object" && output.restructure !== null ? output.restructure as Record<string, unknown> : {};
   const ops = Array.isArray(restructure.ops) ? restructure.ops as { op: "create" }[] : [];
   return [

@@ -1620,17 +1620,12 @@ export function asTriage(value: unknown): TriageAnswer | null {
   if (hasMarkup(value)) return null;
   // A "not ready" without its reason is not an answer a person can act on.
   if (!value.ready && !(typeof value.notReadyReason === "string" && value.notReadyReason.trim())) return null;
-  // The questions, or the `decisions` list or single `decision` an older answer gave.
-  const older = Array.isArray(value.decisions) ? value.decisions : value.decision !== undefined ? [value.decision] : [];
-  const listed = Array.isArray(value.questions) && (value.questions.length > 0 || older.length === 0) ? value.questions : older;
   const decisions: Decision[] = [];
   // A question left blank is dropped here, so every count (the reason, the log, the page) sees the same list.
-  for (const entry of listed as unknown[]) {
+  for (const entry of Array.isArray(value.questions) ? (value.questions as unknown[]) : []) {
     const decision = asDecision(entry);
     if (decision) decisions.push(decision);
   }
-  // An older answer that said it hides a decision and named none is not one a person can act on.
-  if (value.hidesDecision === true && decisions.length === 0) return null;
   if (value.size !== "small" && value.size !== "medium" && value.size !== "large") return null;
   const answer: TriageAnswer = { ready: value.ready, size: value.size, paths: strings(value.paths) ? value.paths : [] };
   if (typeof value.notReadyReason === "string") answer.notReadyReason = value.notReadyReason;

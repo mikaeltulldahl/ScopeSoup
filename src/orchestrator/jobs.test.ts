@@ -14,13 +14,13 @@ test("a stored answer that carries the removed tests or untested fields is still
   assert.ok(implement);
   assert.equal(implement.summary, "s");
   assert.equal("tests" in implement, false);
-  const triage = asTriage({ ready: true, size: "small", paths: [], hidesDecision: false, risk: "low", riskReason: "r", untested: "src/export" });
+  const triage = asTriage({ ready: true, size: "small", paths: [], risk: "low", riskReason: "r", untested: "src/export" });
   assert.ok(triage);
   assert.equal("untested" in triage, false);
 });
 
 test("a triage answer with tool-call markup inside a string is malformed", () => {
-  const base = { ready: false, size: "large", paths: [], hidesDecision: false, risk: "high" };
+  const base = { ready: false, size: "large", paths: [], risk: "high" };
   const broken = { ...base, riskReason: 'still merges on host writes.</riskReason>\n<parameter name="notReadyReason">Size is large: it bundles four pieces</notReadyReason>' };
   assert.equal(asTriage(broken), null);
   assert.equal(asTriage({ ...base, riskReason: "r", notReadyReason: 'x</notReadyReason>' }), null);
@@ -28,7 +28,7 @@ test("a triage answer with tool-call markup inside a string is malformed", () =>
 });
 
 test("a triage answer that quotes an HTML closing tag is not malformed", () => {
-  const base = { ready: true, size: "small", hidesDecision: false, risk: "low" };
+  const base = { ready: true, size: "small", risk: "low" };
   assert.deepEqual(asTriage({ ...base, paths: [], blockers: ["The web change wraps text in <summary>x</summary>."] })?.blockers, ["The web change wraps text in <summary>x</summary>."]);
   assert.ok(asTriage({ ...base, paths: ["web/a</div>.html"], riskReason: "r" }));
   assert.equal(asTriage({ ...base, ready: false, paths: [], riskReason: "r", notReadyReason: "closes </div> early" })?.notReadyReason, "closes </div> early");
@@ -36,27 +36,34 @@ test("a triage answer that quotes an HTML closing tag is not malformed", () => {
 
 test("a not-ready or needs-decision triage answer without its reason is malformed", () => {
   const base = { size: "small", paths: [], risk: "low", riskReason: "r" };
-  assert.equal(asTriage({ ...base, ready: false, hidesDecision: false }), null);
-  assert.equal(asTriage({ ...base, ready: false, hidesDecision: false, notReadyReason: "  " }), null);
-  assert.equal(asTriage({ ...base, ready: false, hidesDecision: true, decision: { question: "Which?" } }), null);
-  assert.equal(asTriage({ ...base, ready: true, hidesDecision: true }), null);
-  assert.ok(asTriage({ ...base, ready: true, hidesDecision: false }));
+  assert.equal(asTriage({ ...base, ready: false }), null);
+  assert.equal(asTriage({ ...base, ready: false, notReadyReason: "  " }), null);
+  assert.ok(asTriage({ ...base, ready: true }));
 });
 
 test("a decision in an answer keeps options as { label, description }, plain text options, and the context", () => {
   const triage = asTriage({
-    ready: true, size: "small", paths: [], hidesDecision: true, risk: "high", riskReason: "r",
-    decision: { question: "Which?", options: [{ label: "A", description: "why a" }, "B: plain", 7], recommendation: "A", context: " Note. " },
+    ready: true, size: "small", paths: [], risk: "high", riskReason: "r",
+    questions: [{ question: "Which?", options: [{ label: "A", description: "why a" }, "B: plain", 7], recommendation: "A", context: " Note. " }],
   });
   assert.deepEqual(triage?.decisions?.[0], { question: "Which?", options: [{ label: "A", description: "why a" }, "B: plain"], recommendation: "A", context: "Note." });
   const implement = asImplement({ done: false, summary: "s", risk: "low", needs: "decision", decision: { question: "Q?", options: ["x"], recommendation: "" } });
   assert.deepEqual(implement?.decision, { question: "Q?", options: ["x"], recommendation: "" });
 });
 
+test("a triage answer's old `decisions`, `decision` and `hidesDecision` keys are not read", () => {
+  const base = { ready: true, size: "small", paths: [] };
+  const question = { question: "Which?", options: ["a", "b"], recommendation: "a" };
+  assert.equal(asTriage({ ...base, decisions: [question] })?.decisions, undefined);
+  assert.equal(asTriage({ ...base, decision: question })?.decisions, undefined);
+  assert.ok(asTriage({ ...base, hidesDecision: true }));
+  assert.equal(asTriage({ ...base, questions: [question, { ...question, question: " " }] })?.decisions?.length, 1);
+});
+
 test("a trailing (recommended) the model wrote in an option label is dropped, and the recommendation still matches its label", () => {
   const triage = asTriage({
-    ready: true, size: "small", paths: [], hidesDecision: true,
-    decision: { question: "Which?", options: [{ label: "Whole numbers (Recommended)", description: "d" }, "Other (RECOMMENDED) "], recommendation: "Whole numbers (recommended)" },
+    ready: true, size: "small", paths: [],
+    questions: [{ question: "Which?", options: [{ label: "Whole numbers (Recommended)", description: "d" }, "Other (RECOMMENDED) "], recommendation: "Whole numbers (recommended)" }],
   });
   assert.deepEqual(triage?.decisions?.[0]?.options, [{ label: "Whole numbers", description: "d" }, "Other"]);
   assert.equal(triage?.decisions?.[0]?.recommendation, "Whole numbers");
@@ -131,7 +138,7 @@ test("a review answer with markup in a finding is malformed; an HTML closing tag
 });
 
 test("a triage answer with a field run into another string is recovered", () => {
-  const raw = { ready: false, size: "large", paths: [], hidesDecision: false, riskReason: 'r</riskReason>\n<parameter name="notReadyReason">Size is large</notReadyReason>' };
+  const raw = { ready: false, size: "large", paths: [], riskReason: 'r</riskReason>\n<parameter name="notReadyReason">Size is large</notReadyReason>' };
   const { value, recovered } = recoverFields(raw);
   assert.deepEqual(recovered, ["notReadyReason"]);
   assert.equal(asTriage(value)?.notReadyReason, "Size is large");
