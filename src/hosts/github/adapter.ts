@@ -163,6 +163,20 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     },
   };
 
+  /**
+   * The token's own login, lower case; null when the token cannot say it: then only people's answers count. A failure that can change by
+   * itself is thrown: without the login Scope Soup's own questions and rewrites read as nobody's, so they would be posted again, or the
+   * label taken off.
+   */
+  async function ownLogin(): Promise<string | null> {
+    try {
+      return (await info.whoami()).id.toLowerCase();
+    } catch (error) {
+      if (transient(error)) throw error;
+      return null;
+    }
+  }
+
   // --- work ---
 
   const issueRef = (issue: RestIssue): Ref => {
@@ -219,7 +233,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
   };
 
   const commented = config.conventions
-    ? withConventions(plainWork, { client, scope, whoami: () => info.whoami(), now, bodySha: (id) => bodyShas.get(id), ...(records ? { records } : {}) })
+    ? withConventions(plainWork, { client, scope, ownLogin, now, bodySha: (id) => bodyShas.get(id), ...(records ? { records } : {}) })
     : plainWork;
   const work = records ? withRecords(commented, records, scope.host) : commented;
 
@@ -538,12 +552,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
 
   /** The issue's comments (the path the conventions layer lists too, so they share one ETag) and its questions and answers. */
   async function threadOf(subject: Ref): Promise<{ comments: RestComment[]; self: string | null; thread: ReturnType<typeof readThread> }> {
-    let self: string | null;
-    try {
-      self = (await info.whoami()).id.toLowerCase();
-    } catch {
-      self = null;
-    }
+    const self = await ownLogin();
     const comments = (await client.list<RestComment>(r(`/issues/${subject.id}/comments?per_page=100`))).data;
     return { comments, self, thread: readThread(subject, comments, self) };
   }

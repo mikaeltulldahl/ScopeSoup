@@ -265,9 +265,18 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
 
   // --- the conventions' writes ---
 
+  /**
+   * The thread as a write needs it. The token's own account is read first, and a failure there goes on: without it Scope Soup's own questions and
+   * rewrites read as nobody's, so they would be posted again, or the label taken off.
+   */
+  async function readOwn(ref: Ref): Promise<JiraRead> {
+    await deps.self();
+    return deps.read(ref);
+  }
+
   async function answerQuestions(subject: Ref, entries: readonly { to: string | null; answer: AnswerWrite }[]): Promise<{ open: number }> {
     if (entries.length === 0) throw new Error(`No answer to post on ${subject.id}.`);
-    const read = await deps.read(subject);
+    const read = await readOwn(subject);
     const { thread } = read;
     const numbered = entries.map(({ to, answer: given }) => {
       if (to === null) return { to: null, given };
@@ -281,7 +290,7 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
     const { markdown, property } = splitMarked(answersBody(numbered, by));
     checkSize(subject, "The answer", markdown, property);
     await postComment(subject, markdown, property);
-    const after = await deps.read(subject);
+    const after = await readOwn(subject);
     for (const { to, answer: given } of entries) {
       if (to === null) continue;
       const counted = after.thread.answers.find((answer) => answer.to === to);
@@ -678,7 +687,7 @@ ${note}` : ""}`;
      */
     async askQuestions(subject, questions) {
       try {
-        const read = await deps.read(subject);
+        const read = await readOwn(subject);
         const self = (await deps.self()).toLowerCase();
         const open = new Set(read.thread.openQuestions.map((question) => question.id));
         const taken = new Set<string>();
@@ -713,7 +722,7 @@ ${note}` : ""}`;
     },
 
     async withdrawQuestions(subject, deleted) {
-      const read = await deps.read(subject);
+      const read = await readOwn(subject);
       const open = new Set(read.thread.openQuestions.map((question) => question.id));
       for (const [id, data] of read.data) {
         if (!open.has(id) || data.kind !== "question") continue;
@@ -735,7 +744,7 @@ ${note}` : ""}`;
         property.text = rewrite.text.trim();
         checkSize(subject, "The rewrite", markdown, property);
         await addNeedsDecision(subject);
-        const same = (await deps.read(subject)).thread.rewrites.find((each) => !each.answered && each.round === rewrite.round && each.bodySha === bodySha && each.text === rewrite.text.trim() && changeText(each.labels) === changeText(rewrite.labels));
+        const same = (await readOwn(subject)).thread.rewrites.find((each) => !each.answered && each.round === rewrite.round && each.bodySha === bodySha && each.text === rewrite.text.trim() && changeText(each.labels) === changeText(rewrite.labels));
         if (same) return { id: same.id, at: same.at };
         const posted = await postComment(subject, markdown, property);
         return { id: posted.id, at: isoTime(posted.created) };
@@ -745,14 +754,14 @@ ${note}` : ""}`;
     },
 
     async checkRewrite(subject, id) {
-      const rewrite = (await deps.read(subject)).thread.rewrites.find((each) => each.id === id);
+      const rewrite = (await readOwn(subject)).thread.rewrites.find((each) => each.id === id);
       if (!rewrite) throw new Error(`The rewrite comment ${id} on ${subject.id} is gone (it may have been deleted).`);
       if (rewrite.answered) throw new AlreadyAnswered(`The rewrite of round ${rewrite.round} on ${subject.id} has an answer already.`);
       if (descriptionSha((await issueOf(subject)).fields.description) !== rewrite.bodySha) throw new BodyChanged(`The description of ${subject.id} changed on Jira since the rewrite of round ${rewrite.round} was written.`);
     },
 
     async settleQuestions(subject) {
-      await settle(subject, await deps.read(subject));
+      await settle(subject, await readOwn(subject));
     },
 
     async postAssumptions(subject, decisions) {
@@ -765,7 +774,7 @@ ${note}` : ""}`;
     checkVerdicts: (subject, ids) => checkVerdicts(deps.records!, subject, ids),
     /** The verdicts of one Send go into the record in one commit. */
     async settleAssumptions(subject, settles) {
-      await writeVerdicts(deps.records!, subject, (await deps.read(subject)).thread.assumptions, settles);
+      await writeVerdicts(deps.records!, subject, (await readOwn(subject)).thread.assumptions, settles);
     },
   };
   if (recorded) Object.assign(write, recorded);
