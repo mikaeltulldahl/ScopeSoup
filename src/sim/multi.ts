@@ -31,7 +31,7 @@ import type { Rule } from "./rules.ts";
 import { RULES } from "./rules.ts";
 import type { SessionRequest } from "../orchestrator/ports.ts";
 import { wText } from "./waits.ts";
-import type { Action } from "./world.ts";
+import type { Action, Rival } from "./world.ts";
 import { PERSON, SimWorld, T0 } from "./world.ts";
 
 /**
@@ -339,14 +339,25 @@ export class MultiWorld {
   }
 
   /** Another machine whose person has the restructuring on their page, and how they accept it (`SimWorld.rival`). */
-  private async rival(m: Machine, id: string, proposal: string, v: number): ReturnType<NonNullable<SimWorld["rival"]>> {
+  private async rival(m: Machine, id: string, proposal: string, v: number): Promise<Rival | null> {
     const other = random(v).pick(this.machines.filter((each) => each !== m && each.link.down === 0));
     if (!other) return null;
     other.world.step = this.step;
     await other.world.sync();
     const shown = (await other.world.page(id))?.proposal;
     if (!shown?.id.startsWith(`${proposal}-`) || shown.elsewhere) return null;
-    return { ops: shown.ops, press: async () => (await other.world.request("POST", "/api/proposal", { ref: other.world.key(id), id: shown.id, action: "accept" }, id)).status };
+    const press = async (list = shown.id): Promise<number> => (await other.world.request("POST", "/api/proposal", { ref: other.world.key(id), id: list, action: "accept" }, id)).status;
+    const rival: Rival = {
+      ops: shown.ops, press,
+      again: async () => {
+        await other.world.sync();
+        const now = (await other.world.page(id))?.proposal;
+        rival.ops = now?.ops ?? rival.ops;
+        return press(now?.id);
+      },
+      wait: (ms) => this.setClock(this.ms + ms),
+    };
+    return rival;
   }
 
   /** Fetches the meta remote into the machine's store, then carries out the picks asked of it. */

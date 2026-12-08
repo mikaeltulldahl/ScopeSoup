@@ -14,12 +14,8 @@ const ONE = process.env.SCOPESOUP_SIM_SEED ? Number(process.env.SCOPESOUP_SIM_SE
 const TRACE = process.env.SCOPESOUP_SIM_TRACE === "1";
 const STEPS = Number(process.env.SCOPESOUP_SIM_STEPS ?? 100);
 
-/**
- * Not judged: B4, as in `restructure.property.test.ts`; and M1 where the only answers that differ are decisions on restructurings. The
- * machine one was made on has it twice (seed 2): the store keeps it under another question than the log's answer line is read with.
- */
-const TWICE = /^the machines act on different answers on \S+: only \S+ has (\["\w+( and accepted)? the proposed restructuring.*"\]|\[\]), only \S+ (\["\w+( and accepted)? the proposed restructuring.*"\]|\[\])$/;
-const judged = ({ rule, message }: { rule: string; message: string }): boolean => rule !== "B4" && !(rule === "M1" && TWICE.test(message));
+/** As in `restructure.property.test.ts`. */
+const judged = ({ rule }: { rule: string }): boolean => rule !== "B4";
 
 it("with several machines, an accepted restructuring happens exactly once and can always be finished or stopped", async (t) => {
   const seen = new Map<string, number>();
@@ -31,5 +27,5 @@ it("with several machines, an accepted restructuring happens exactly once and ca
   }
   t.diagnostic([...seen].sort().map(([what, count]) => `${what} ${count}`).join(", "));
   assert.equal(failed.size, 0, [...failed.values()].join("\n\n"));
-  if (ONE === undefined) for (const what of ["accept", "both", "by-rival", "finished"]) assert.ok(seen.get(`restructure-${what}`), `no restructure-${what} in the runs`);
+  if (ONE === undefined) for (const what of ["accept", "both", "by-rival", "finished", "slept", "offline"]) assert.ok(seen.get(`restructure-${what}`), `no restructure-${what} in the runs`);
 });

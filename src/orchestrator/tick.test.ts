@@ -4734,7 +4734,7 @@ test("a restructuring that the log says was decided on another machine's board l
   w.store.put(item("1", { log: [question, { at, by: { who: "Ada", agent: false }, kind: "answer", fields: { answer: "Rejected.", proposal: "rejected", to: at } }] }), "sync", at);
   await w.run();
   assert.equal(restructuringOf(w.job("1")), undefined);
-  assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /^Ada decided on the restructuring of 1 \(read from the item's log\)\.$/);
+  assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /^Ada decided on the restructuring of 1 \(read from the item's log\)$/);
 });
 
 test("a triage that proposes a restructuring parks it, with a person's recorded answers carried over; one that does not hold together is left out", async () => {

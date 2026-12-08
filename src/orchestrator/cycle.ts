@@ -704,22 +704,16 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
 export function followLog(ctx: Context, job: Job, item: WorkItem): boolean {
   const asked = askedInLog(job, item);
   const key = refKey(job.item);
-  // A restructuring decided on another machine's board (decision 183): the Item starts afresh, as it does there.
-  const proposal = restructuringOf(job);
-  const decided = proposal && !parkedOf(job)?.questions ? restructuringDecided(item, proposal.id) : undefined;
-  if (decided) {
-    const was = releaseIn(ctx.jobs, key, decided.by ?? ACTOR);
-    if (was) ctx.commit("orchestrator.job_released", `${decided.by ?? "A person"} decided on the restructuring of ${job.item.id} (read from the item's log).`, key, { was });
-    return was !== null;
-  }
   if (!asked) {
-    // Its question not read back yet (posted late, after a failed post), but already answered by its set: on this board while its
+    // A restructuring decided on another machine's board (decision 183), which starts the Item afresh as it does there. Or its question not read back yet (posted late, after a failed post), but already answered by its set: on this board while its
     // work could not be pushed or its implementor wrapped up, which the answer could not release then (#271, #337).
     if (!answeredInLog(job, item)) return false;
-    const line = (item.log ?? []).filter((each) => each.kind === "answer" && !each.by.agent && each.fields.toSet === parkSet(job)).pop()!;
-    const was = releaseIn(ctx.jobs, key, line.by.who);
+    const proposal = restructuringOf(job);
+    const line = (item.log ?? []).filter((each) => each.kind === "answer" && !each.by.agent && each.fields.toSet === parkSet(job)).pop();
+    const who = proposal ? restructuringDecided(item, proposal.id)?.by : line?.by.who;
+    const was = releaseIn(ctx.jobs, key, who ?? ACTOR);
     if (!was) return false;
-    ctx.commit("orchestrator.job_released", `${line.by.who} answered: ${String(line.fields.answer ?? "")} (read from the item's log)`, key, { was });
+    ctx.commit("orchestrator.job_released", `${who ?? "A person"} ${proposal ? `decided on the restructuring of ${job.item.id}` : `answered: ${String(line?.fields.answer ?? "")}`} (read from the item's log)`, key, { was });
     return true;
   }
   const several = jobQuestions(job);

@@ -73,7 +73,7 @@ import { requestQueueResume } from "../orchestrator/queueHealth.ts";
 import type { RestructureHold } from "./restructureHold.ts";
 import { heldElsewhere, holdRestructuring } from "./restructureHold.ts";
 import { acceptRestructuring, endRestructuring, newWork, recordDone, restructuringOf, restructuringText, withoutMarkers } from "../orchestrator/restructure.ts";
-import type { AnswerWrite, LinkDelta, WorkPatch, WorkPort, WriteOutcome, VotePort, WritePort } from "../ports/host.ts";
+import type { AnswerWrite, LinkDelta, SharedWrite, WorkPatch, WorkPort, WriteOutcome, VotePort, WritePort } from "../ports/host.ts";
 import { AlreadyAnswered, BodyChanged } from "../ports/host.ts";
 import type { Backend } from "../items/service.ts";
 import type { RemoteBranches } from "../items/remoteBranch.ts";
@@ -2017,6 +2017,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const done = (made.done = doneOps(store.list<WorkItem>("work"), subject, proposed));
     if (listKey(proposed) !== listKey(shown)) return no(409, "PROPOSAL_CHANGED", `The restructuring proposed on ${ref} is not the one this page shows any more, so nothing was done. Reload the item and decide on the list as it is now.`);
     const question = `Proposed restructuring: ${proposed.reason}`;
+    /** The log has the decision of an earlier press, in its words. */
+    let inLog = false;
     /**
      * Writes the decision where the question is: an answer comment, or a line in the Item's log. Before the job ends, so a write that fails
      * leaves it parked for another press, never an open question without its job. What it adds to the response, else what stopped it.
@@ -2028,8 +2030,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (!log?.appendLog) return { told: {} };
         // There already when its answer got lost on the way back.
         const read = store.get<WorkItem>(subject);
-        if (read && restructuringDecided(read, proposed.id)) return { told: { logged: true } };
-        const line = await log.appendLog(subject, { kind: "answer", by: by(), fields: { answer: text, proposal: decision, ...(asked ? { to: asked.at, toBy: asked.by } : {}) } });
+        if (read && restructuringDecided(read, proposed.id)) {
+          inLog = true;
+          return { told: { logged: true } };
+        }
+        const line = await log.appendLog(subject, { kind: "answer", by: by(), fields: { answer: text, question, proposal: decision, ...(asked ? { to: asked.at, toBy: asked.by } : {}) } }, { onlyShared: true });
         return { told: { logged: true, shared: line.shared } };
       } catch (error) {
         options.onRefresh?.();
@@ -2044,7 +2049,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const at = now().toISOString();
       made.over = true;
       store.tx(() => {
-        if (!onHost) addAnswer(store, { subject, answer: text, by: who, at, question });
+        if (!onHost && !inLog) addAnswer(store, { subject, answer: text, by: who, at, question });
         end(at);
       });
       await options.syncNow?.();
@@ -2110,12 +2115,12 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     return settle(text, "told" in decided ? decided.told : {}, { created: plan.done!.flatMap((each) => (each.made ? [refKey(each.made)] : [])) }, (at) => endRestructuring(store, subject, gone ? "closed" : "done", who, at, `Restructured: ${lines}.`));
   }
 
-  /** The restructuring `id` as it waits on the Item now, in the job parked on it here or as an open question; nothing once it is over. */
-  function waitingList(subject: Ref, id: string): { proposed: Restructuring; isParked: boolean } | undefined {
+  /** The restructuring (`id`, or any) as it waits on the Item now, in the job parked on it here or as an open question; nothing once it is over. */
+  function waitingList(subject: Ref, id?: string): { proposed: Restructuring; isParked: boolean } | undefined {
     const kept = restructuringOf(loadJobs(store)[refKey(subject)]);
     const item = store.get<WorkItem>(subject);
     const proposed = item ? restructuringNow(item, kept) : kept;
-    return proposed?.id === id ? { proposed, isParked: kept !== undefined } : undefined;
+    return proposed && (id === undefined || proposed.id === id) ? { proposed, isParked: kept !== undefined } : undefined;
   }
 
   /**
@@ -2147,18 +2152,22 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     }
     if ("problems" in checked) return { status: 409, code: "RESTRUCTURE_REFUSED", message: `The restructuring cannot be carried out as it stands; nothing was written now. ${checked.problems.map((each) => `${each.op + 1}. ${each.why}`).join(" ")}` };
     // The person's own version is shared before anything of it is written, so another machine never goes on with triage's.
-    const unshared = edited && (await hold?.keep([], edited));
+    const unshared = edited && (await hold?.tell([], edited));
     if (unshared) return unshared;
     acceptRestructuring(store, subject, edited, plan.done ?? [], who, at());
-    /** Before each write: why this machine is not the one that carries the list out any more. */
-    const lost = async (): Promise<LinkProblem | null> => (await hold?.keep(plan.done ?? [])) ?? null;
+    const soFar = (): string => `${plan.done?.length ?? 0} of ${ops.length} operations are done`;
+    /** Before each write (`keep`), and after the links and each close, which the Items do not show as this list's (`tell`): why this machine must stop, if it must. */
+    const lost = async (how: "keep" | "tell" = "keep"): Promise<LinkProblem | null> => {
+      const why = await hold?.[how](plan.done ?? []);
+      return why ? { ...why, message: `${why.message} ${soFar()}.` } : null;
+    };
     const record = (done: DoneOp[]): void => {
       plan.done = [...(plan.done ?? []), ...done].sort((a, b) => a.op - b.op);
       recordDone(store, subject, plan, done, who, at());
     };
     const stopped = (index: number, why: unknown): LinkProblem => ({
       status: 502, code: "RESTRUCTURE_INCOMPLETE",
-      message: `${plan.done?.length ?? 0} of ${ops.length} operations are done; "${opWords(ops, ops[index]!)}" failed: ${(why instanceof Error ? why.message : String(why)).replace(/[.\s]+$/, "")}. Accept again to finish (nothing is done twice), or Stop here to end it with what is done.`,
+      message: `${soFar()}; "${opWords(ops, ops[index]!)}" failed: ${(why instanceof Error ? why.message : String(why)).replace(/[.\s]+$/, "")}. Accept again to finish (nothing is done twice), or Stop here to end it with what is done.`,
     });
     // On the meta branch the text is kept as given; elsewhere it is made inert (edits by `hostEdit` itself, but for the title).
     const meta = metaOf(subject) !== undefined;
@@ -2174,9 +2183,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       try {
         if (meta) metaWrites++;
         else hostWrites++;
-        const made = (await writer.write.createWork!(newWork(op, { subject, id: plan.id, inert, lane, by: by(), ...(parent ? { parent: refOf(parent) } : {}), ...(plan.carried ? { carried: plan.carried } : {}), ...(writer.verificationInBody ? { verificationInBody: true } : {}), ...(writer.issueNumbers ? { issueNumbers: true } : {}), ...(label ? { label } : {}) }))).work;
+        const { work: made, shared, problem } = await writer.write.createWork!(newWork(op, { subject, id: plan.id, inert, lane, by: by(), ...(parent ? { parent: refOf(parent) } : {}), ...(plan.carried ? { carried: plan.carried } : {}), ...(writer.verificationInBody ? { verificationInBody: true } : {}), ...(writer.issueNumbers ? { issueNumbers: true } : {}), ...(label ? { label } : {}) }), { onlyShared: true });
         // Recorded before anything else, so it is never made twice. A parent the host did not take is written with the links.
         record([{ op: index, made }]);
+        if (shared === "pending") return stopped(index, waits(made, problem));
         await read(made);
       } catch (error) {
         return stopped(index, error);
@@ -2195,7 +2205,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (stands === "changed") return stopped(index, `the text of ${ref.id} changed meanwhile, and the newer text is not overwritten`);
         if (stands === "open") {
           const patch: WorkPatch = { ...(op.title !== undefined ? { title: inert(op.title) } : {}), ...(op.description !== undefined ? { body: withoutMarkers(op.description) } : {}), ...(op.verification !== undefined ? { verification: withoutMarkers(op.verification) } : {}) };
-          await writeFields(ref, patch, [...(op.title !== undefined ? ["title"] : []), ...(op.description !== undefined ? ["description"] : []), ...(op.verification !== undefined ? ["verification"] : [])], via);
+          await writeFields(ref, patch, [...(op.title !== undefined ? ["title"] : []), ...(op.description !== undefined ? ["description"] : []), ...(op.verification !== undefined ? ["verification"] : [])], via, { onlyShared: true });
           const after = await read(ref);
           if (!after || !hasWords(after, op)) return stopped(index, `${ref.id} does not show the new text; it may have been changed at the same moment`);
         }
@@ -2210,11 +2220,13 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (other) return other;
       const planned = planOpLinks(subject, ops, links, plan.done ?? [], store.list<WorkItem>("work"));
       if ("why" in planned) return stopped(planned.op, planned.why);
-      const failed = await writeParents(planned.parents, who, subject);
+      const failed = await writeParents(planned.parents, who, subject, { onlyShared: true });
       if (failed) return stopped(links.find((index) => (ops[index] as { type?: string }).type === "parent")!, failed.message);
-      const unlinked = await writeLinks(planned.links, who, subject);
+      const unlinked = await writeLinks(planned.links, who, subject, { onlyShared: true });
       if (unlinked) return stopped(links.find((index) => (ops[index] as { type?: string }).type !== "parent")!, unlinked.message);
       record(links.map((op) => ({ op })));
+      const untold = await lost("tell");
+      if (untold) return untold;
     }
     for (const index of checked.plan.closes) {
       const op = ops[index]!;
@@ -2226,8 +2238,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (held) return stopped(index, held);
         const other = await lost();
         if (other) return other;
-        await writeFields(refOf(op.item), { state: "abandoned", ...(op.duplicateOf ? { duplicateOf: refOf(op.duplicateOf) } : {}) }, ["state", ...(op.duplicateOf ? ["duplicate of"] : [])], via);
+        await writeFields(refOf(op.item), { state: "abandoned", ...(op.duplicateOf ? { duplicateOf: refOf(op.duplicateOf) } : {}) }, ["state", ...(op.duplicateOf ? ["duplicate of"] : [])], via, { onlyShared: true });
         record([{ op: index }]);
+        const untold = await lost("tell");
+        if (untold) return untold;
       } catch (error) {
         return stopped(index, error);
       }
@@ -2482,11 +2496,15 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /** Writes fields of an Item where it can be: the meta branch with an `edited` line, or the host through `hostEdit` (which logs itself). */
-  async function writeFields(ref: Ref, patch: WorkPatch, changed: string[], via?: string): Promise<void> {
+  /** A write that could be neither shared nor taken back. */
+  const waits = (ref: Ref, problem = "the push did not land"): string => `${ref.id} is written here, and the other machines get it with the next push that lands: ${problem}`;
+
+  async function writeFields(ref: Ref, patch: WorkPatch, changed: string[], via?: string, how: SharedWrite = {}): Promise<void> {
     const write = metaOf(ref)?.write;
     if (write?.editWork) {
       metaWrites++;
-      const done = await write.editWork(ref, patch);
+      const done = await write.editWork(ref, patch, how);
+      if (how.onlyShared && done.shared === "pending") throw new Error(waits(ref, done.problem));
       if (write.appendLog) await write.appendLog(done.work, { kind: "edited", by: by(), fields: { changed, ...(patch.state ? { state: patch.state } : {}), ...(via ? { via } : {}) } });
       return;
     }
@@ -2660,7 +2678,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * for its own blockers, decision 148), then Scope Soup's record of who made each link added, and the links it keeps itself; a link that
    * was there before and after is left as it was. A host's refusal is said in an event about `about`, and stops the writes there.
    */
-  async function writeLinks(plan: LinkPlan, who: string, about: Ref): Promise<LinkProblem | null> {
+  async function writeLinks(plan: LinkPlan, who: string, about: Ref, how: SharedWrite = {}): Promise<LinkProblem | null> {
     const at = (): string => now().toISOString();
     const key = (ref: Ref): string => refKey(ref);
     const minus = (a: readonly Ref[], b: readonly Ref[]): Ref[] => a.filter((each) => !b.some((other) => sameRef(other, each)));
@@ -2682,7 +2700,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       for (const type of KEPT_LINK_TYPES) if (keeps.includes(type)) note(type, slot.was.lists[type], slot.now.lists[type]);
       const ownGone = minus(slot.was.own, slot.now.own).map((each) => each.id);
       try {
-        if (changed.length > 0) await writeFields(ref, { links: delta }, changed);
+        if (changed.length > 0) await writeFields(ref, { links: delta }, changed, undefined, how);
         const ownLog = metaOf(ref)?.write.appendLog;
         if (ownGone.length > 0 && ownLog) {
           metaWrites++;
@@ -2694,7 +2712,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
               const had = lines.at(-1)?.fields.on;
               return { on: (Array.isArray(had) ? had : []).filter((id) => typeof id === "string" && !ownGone.includes(id)), after: lines.length };
             },
-          });
+          }, how);
         }
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
@@ -2945,12 +2963,12 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * Sets the parents of `writes` back to what they were, after a later write of the same request was refused. The refusal, with what was
    * set back and what could not be, exactly as it is now.
    */
-  async function undoParents(writes: readonly ParentWrite[], refusal: string): Promise<string> {
+  async function undoParents(writes: readonly ParentWrite[], refusal: string, how: SharedWrite = {}): Promise<string> {
     const said: string[] = [];
     for (const { child, parent, was } of [...writes].reverse()) {
       const words = (ref: Ref | null): string => ref?.id ?? "none";
       try {
-        await writeFields(child, { parent: was }, ["parent"]);
+        await writeFields(child, { parent: was }, ["parent"], undefined, how);
         said.push(`The parent of ${child.id} is ${words(was)} again.`);
       } catch (error) {
         said.push(`The parent of ${child.id} was changed from ${words(was)} to ${words(parent)} and could not be set back: ${error instanceof Error ? error.message : String(error)}`);
@@ -2963,14 +2981,14 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * Writes the parents `planParents` planned, each on its child's host (a sub-issue, Jira's parent field or the log, the meta branch
    * header). When one is refused, those before it are set back.
    */
-  async function writeParents(writes: readonly ParentWrite[], who: string, about: Ref): Promise<LinkProblem | null> {
+  async function writeParents(writes: readonly ParentWrite[], who: string, about: Ref, how: SharedWrite = {}): Promise<LinkProblem | null> {
     for (const [at, { child, parent }] of writes.entries()) {
       try {
-        await writeFields(child, { parent }, ["parent"]);
+        await writeFields(child, { parent }, ["parent"], undefined, how);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         store.appendEvent({ kind: "orchestrator.host_write_failed", subject: refKey(about), actor: who, data: { reason: `Could not change the parent of ${child.id} on ${child.host}: ${reason}` } }, now().toISOString());
-        return { status: 400, code: "WRITE_REFUSED", message: await undoParents(writes.slice(0, at), reason) };
+        return { status: 400, code: "WRITE_REFUSED", message: await undoParents(writes.slice(0, at), reason, how) };
       }
     }
     return null;
@@ -4098,11 +4116,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
           page.canVote = true;
           if (todoCard.voteOff) page.voteOff = todoCard.voteOff;
         }
-        if (page.proposal && restructureHost(page.item.ref)) {
+        const restructures = page.proposal && restructureHost(page.item.ref);
+        if (page.proposal && restructures) {
           page.proposal.canCreate = true;
-          const { machine } = restructureHost(page.item.ref)!;
-          const waits = store.get<WorkItem>(page.item.ref);
-          const elsewhere = machine && waits ? heldElsewhere(waits, restructuringNow(waits, restructuringOf(loadJobs(store)[refKey(waits.ref)]))?.id, machine, now().getTime()) : undefined;
+          const item = store.get<WorkItem>(page.item.ref);
+          const elsewhere = restructures.machine && item ? heldElsewhere(item, waitingList(item.ref)?.proposed.id, restructures.machine, now().getTime()) : undefined;
           if (elsewhere) page.proposal.elsewhere = { who: elsewhere.who, machine: elsewhere.machine, until: elsewhere.until };
           // Checked as Accept will check it; when the host does not answer, Accept says so.
           const { ops } = page.proposal;

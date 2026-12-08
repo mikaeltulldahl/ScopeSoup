@@ -1742,6 +1742,13 @@ export const RULES: Rule[] = [
     id: "O1",
     why: "Each operation of an accepted restructuring happens exactly once, whatever broke halfway, and nothing else is written for it; an edit replaces only the text it was made on (#395).",
     check(o) {
+      // Also one that reached the remote later than it was made.
+      const marked = new Map<string, string>();
+      for (const item of o.ledger.restructured ? o.hostRead?.items.values() ?? [] : []) {
+        const line = /^Item \S+ of restructuring \S+ of \S+\.$/m.exec(item.body ?? "")?.[0];
+        if (line && marked.has(line)) return `${marked.get(line)} and ${item.ref.id} are both "${line}"`;
+        if (line) marked.set(line, item.ref.id);
+      }
       for (const [id, each] of o.ledger.restructured ?? []) {
         if (each.step !== o.step) continue;
         const wrong = writtenWrong(o, id, each);
@@ -1808,13 +1815,19 @@ function writtenWrong(o: Observation, id: string, restructured: Restructured): s
   const marker = new RegExp(`^Item (\\S+) of restructuring ${id} of `, "m");
   const names = new Map<string, string>();
   const times = new Map<string, number>();
-  const happened = (what: string): void => void times.set(what, (times.get(what) ?? 0) + 1);
+  // Done in an earlier step: a person may have changed it since, and it is not done again.
+  const earlier = new Set<string>();
   const listed = restructured.lists.flat();
   // Made first, so a link to a new Item reads by its name.
   for (const write of restructured.writes) if (!write.before) names.set(write.id, marker.exec(write.after.body)?.[1] ?? write.id);
   const name = (item: string): string => names.get(item) ?? item;
-  for (const { id: item, before, after } of restructured.writes) {
+  for (const write of restructured.writes) {
+    const { id: item, before, after } = write;
     const it = name(item);
+    const happened = (what: string): void => {
+      times.set(what, (times.get(what) ?? 0) + 1);
+      if (!restructured.now.includes(write)) earlier.add(what);
+    };
     if (!before) happened(`create ${it}`);
     else if (itemTextHash(before) !== itemTextHash(after)) {
       happened(`edit ${it}`);
@@ -1844,6 +1857,7 @@ function writtenWrong(o: Observation, id: string, restructured: Restructured): s
   const made = new Map([...names].map(([item, as]) => [as, item]));
   const now = (as: string) => host.get(`metaBranch:work:${made.get(as) ?? as}`);
   for (const op of restructured.lists.at(-1) ?? []) {
+    if (earlier.has(wanted(op)[0]!)) continue;
     const item = now(op.item);
     if (op.op === "create" || op.op === "edit") {
       if (!times.has(`${op.op} ${op.item}`)) return `it is done, and "${op.op} ${op.item}" never happened`;

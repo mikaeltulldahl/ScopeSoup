@@ -54,6 +54,8 @@ import {
   writeTreeEntries,
 } from "./plumbing.ts";
 import type { ItemInput } from "./serialize.ts";
+import type { SharedWrite } from "../../ports/host.ts";
+import { WriteLater } from "../../ports/host.ts";
 import { RefusedWrite, canonicalItem, serializeItem, serializeLogLine } from "./serialize.ts";
 import { plural } from "../../model/plural.ts";
 
@@ -172,7 +174,7 @@ export interface LineWrite {
 
 export type ItemEdit = ItemFields | ((current: ItemFields) => ItemFields);
 
-export interface EditOptions {
+export interface EditOptions extends SharedWrite {
   /**
    * The edit settles a conflict: it supersedes these versions put aside, named by their blob ids as
    * `versions(id)` gives them. Only those are removed; a version the person has not seen stays, and
@@ -246,7 +248,7 @@ export interface Writer {
   /** Lines in the records of GitHub's or Jira's issues (src/hosts/records.ts), all in one commit; then the ref is shared. */
   appendRecords(lines: readonly RecordWrite[]): Promise<{ commit: string | null; sharing: SharingReport }>;
   /** `lines` are written to the new item's log in the same commit. */
-  createItem(input: ItemInput, lines?: LineWrite[]): Promise<WriteResult>;
+  createItem(input: ItemInput, lines?: LineWrite[], options?: SharedWrite): Promise<WriteResult>;
   /**
    * Creates many items in one commit (an import), with links between them by key. The git processes it starts do not
    * grow with the number of items: one tree read, one read of the existing headers when `unique` is used, one `fast-import`
@@ -255,7 +257,7 @@ export interface Writer {
   createItems(batch: readonly BatchItem[], options?: BatchOptions): Promise<BatchResult>;
   editItem(id: string, edit: ItemEdit, options?: EditOptions): Promise<WriteResult>;
   /** Several lines go in one commit. */
-  appendLog(id: string, line: LineWrite | readonly LineWrite[]): Promise<WriteResult>;
+  appendLog(id: string, line: LineWrite | readonly LineWrite[], options?: SharedWrite): Promise<WriteResult>;
   /** Fetches, puts own unshared commits on top, pushes. Never throws for a sharing problem: it is in the report. */
   share(): Promise<SharingReport>;
   /**
@@ -483,7 +485,7 @@ export function createWriter(config: WriterConfig): Writer {
   }
 
   /** One write: read the ref, plan, commit, move the ref from where it was read. Done again when another writer was first. */
-  async function commitWrite(plan: (state: ReadState) => Promise<Plan>): Promise<{ id: string; commit: string | null; changed: boolean; tree: Map<string, TreeEntry> }> {
+  async function commitWrite(plan: (state: ReadState) => Promise<Plan>): Promise<{ id: string; commit: string | null; parent: string | null; changed: boolean; tree: Map<string, TreeEntry> }> {
     for (let attempt = 1; attempt <= localAttempts; attempt++) {
       let parent: string | null;
       let tree: Map<string, TreeEntry>;
@@ -524,7 +526,7 @@ export function createWriter(config: WriterConfig): Writer {
       }
       const id = planned.id;
       if (planned.changes.size === 0) {
-        if (!fromCache) return { id, commit: parent, changed: false, tree };
+        if (!fromCache) return { id, commit: parent, parent, changed: false, tree };
         tipCache = null;
         continue;
       }
@@ -563,7 +565,7 @@ export function createWriter(config: WriterConfig): Writer {
       });
       if (await moveMeta(commit, parent)) {
         tipCache = { commit, tree: made.tree };
-        return { id, commit, changed: true, tree: made.tree };
+        return { id, commit, parent, changed: true, tree: made.tree };
       }
       tipCache = null;
     }
@@ -990,10 +992,16 @@ export function createWriter(config: WriterConfig): Writer {
     return (last = report);
   }
 
-  async function write(plan: (state: ReadState) => Promise<Plan>): Promise<WriteResult> {
+  async function write(plan: (state: ReadState) => Promise<Plan>, options: SharedWrite = {}): Promise<WriteResult> {
     const done = await commitWrite(plan);
     // A write that changed nothing still pushes what an earlier round left behind.
     const sharing = await shareNow(false);
+    // Taken back while nothing is on top of it. Should the push have landed after all, the next fetch brings the commit here again.
+    if (options.onlyShared && sharing.state === "pending" && done.changed && done.commit && done.parent && (await moveMeta(done.parent, done.commit))) {
+      tipCache = null;
+      sharing.waiting = Math.max(0, sharing.waiting - 1);
+      throw new WriteLater(`the other machines could not be told, so it was not kept here either: ${sharing.problem ?? "the push did not land"}`);
+    }
     const moved = sharing.renamed.find((rename) => rename.from === done.id);
     const id = moved?.to ?? done.id;
     // The tree this write made is still the ref's when sharing did not move the ref (heads() in sharing drops the cache if it did): no read.
@@ -1146,7 +1154,7 @@ export function createWriter(config: WriterConfig): Writer {
       });
     },
 
-    createItem(input, lines = []) {
+    createItem(input, lines = [], options = {}) {
       const prefix = config.idPrefix;
       if (prefix === undefined) return Promise.reject(new RefusedWrite("No id prefix is configured for this machine: items cannot be created here."));
       let fields: ItemFields;
@@ -1168,7 +1176,7 @@ export function createWriter(config: WriterConfig): Writer {
             changes.set(`items/${id}/log.jsonl`, { text: log });
           }
           return { id, message: `${id}: create`, changes };
-        }),
+        }, options),
       );
     },
 
@@ -1280,11 +1288,11 @@ export function createWriter(config: WriterConfig): Writer {
           const settled = aside.filter((file) => supersedes.has(state.tree.get(file)?.sha ?? ""));
           for (const file of settled) changes.set(file, null);
           return { id, message: `${id}: ${settled.length > 0 ? "resolve the conflict in item.md" : "edit item.md"}`, changes };
-        });
+        }, options);
       });
     },
 
-    appendLog(id, line) {
+    appendLog(id, line, options = {}) {
       return serial(async () => {
         checkId(id);
         await refuseMovedId(id);
@@ -1311,7 +1319,7 @@ export function createWriter(config: WriterConfig): Writer {
           if (problem) throw new RefusedWrite(`The log of ${id} is append-only: ${problem}.`);
           if (Buffer.byteLength(next, "utf8") > Math.min(maxAppend, MAX_FILE_BYTES)) throw new RefusedWrite(`The log of ${id} would be over ${Math.min(maxAppend, MAX_FILE_BYTES)} bytes; nothing more is appended to it.`);
           return { id, message: `${id}: append ${[...new Set(each.map((one) => one.kind))].join(", ")}`, changes: new Map<string, PathChange>([[path, { text: next }]]) };
-        });
+        }, options);
       });
     },
 

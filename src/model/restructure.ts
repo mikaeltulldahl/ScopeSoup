@@ -52,6 +52,8 @@ export interface BegunRestructuring {
   machine: string;
   /** The restructuring is that machine's until then. */
   until: string;
+  /** The last line's own id, which the machine's next line names (`follows`). */
+  take: string;
   /** The person's own version of the list, when they changed it. */
   ops?: RestructureOp[];
   done: DoneOp[];
@@ -59,19 +61,20 @@ export interface BegunRestructuring {
 
 /**
  * The restructurings begun, from the lines in the file's order, which is the order the remote took them in. A line takes the restructuring
- * when no other machine has it at the line's time; one that does not take it counts for nothing.
+ * when no other machine has it at the line's time. One that `follows` a line of its machine (to keep it, or let it go) counts only right
+ * after that line: not once another machine had it in between, also when that one let it go since. The others count for nothing.
  */
 export function begunIn(lines: readonly { at: string; kind: string; by: { who: string; machine?: string }; fields: Record<string, unknown> }[]): BegunRestructuring[] {
   const begun = new Map<string, BegunRestructuring>();
   for (const { at, kind, by, fields } of lines) {
-    const { id, until } = fields;
-    if (kind !== "restructuring" || typeof id !== "string" || typeof until !== "string" || Number.isNaN(Date.parse(until)) || !by.machine) continue;
+    const { id, until, take, follows } = fields;
+    if (kind !== "restructuring" || typeof id !== "string" || typeof take !== "string" || typeof until !== "string" || Number.isNaN(Date.parse(until)) || !by.machine) continue;
     const had = begun.get(id);
-    if (had && had.machine !== by.machine && Date.parse(had.until) > Date.parse(at)) continue;
+    if (follows !== undefined ? had?.take !== follows : had && had.machine !== by.machine && Date.parse(had.until) > Date.parse(at)) continue;
     const read = fields.ops === undefined ? undefined : asOps(fields.ops);
     const own = read && "ops" in read ? read.ops : undefined;
     const ops = own ?? had?.ops;
-    begun.set(id, { id, who: by.who, machine: by.machine, until, ...(ops ? { ops } : {}), done: joinDone(own ? [] : had?.done ?? [], asDone(fields.done)) });
+    begun.set(id, { id, who: by.who, machine: by.machine, until, take, ...(ops ? { ops } : {}), done: joinDone(own ? [] : had?.done ?? [], asDone(fields.done)) });
   }
   return [...begun.values()];
 }

@@ -88,7 +88,7 @@ export function describeLine(entry: LogEntry): string {
     case "approved":
       return "Approved the draft.";
     case "restructuring":
-      return `Began to decide on the proposed restructuring, or went on with it (${Array.isArray(d.done) ? d.done.length : 0} operations done).`;
+      return "Began to decide on the proposed restructuring.";
     case "edited":
       // A description replaced by an accepted triage rewrite keeps the text it replaced in its line.
       return `${words(d.changed) ? `Changed ${words(d.changed).replace(/; /g, ", ")}` : "Edited the item"}${words(d.via) ? ` (${words(d.via)})` : ""}.${typeof d.was === "string" ? ` Before: ${d.was.trim() || "(no description)"}` : ""}`;
@@ -135,7 +135,8 @@ export function describeLine(entry: LogEntry): string {
 }
 
 function history(picture: LogPicture): HistoryLine[] {
-  return picture.lines.map((entry) => {
+  // A restructuring is begun once; the lines that keep it, note what is done or let it go are for the machines (decision 183).
+  return picture.lines.filter((entry) => entry.kind !== "restructuring" || entry.data.follows === undefined).map((entry) => {
     const text = describeLine(entry);
     return { at: entry.at, by: actorOf(entry.by), kind: entry.kind, text: text.length <= MAX_HISTORY_TEXT ? text : `${text.slice(0, MAX_HISTORY_TEXT - 1)}…` };
   });

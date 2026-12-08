@@ -47,6 +47,7 @@ const SITES: Record<string, () => Promise<Site>> = {
     };
     const first = machine("laptop-c").host;
     const { work: subject } = await first.write!.createWork!({ title: "Show the tides", body: "Heights and times." });
+    await first.write!.createWork!({ title: "Show the moon", body: "Its phases." });
     return { clock, subject, machine, stop: () => clones.forEach((each) => each.cleanup()) };
   },
   GitHub: async () => {
@@ -78,6 +79,8 @@ interface Board {
   afterWrite?: (count: number) => Promise<void> | void;
   /** The machine is gone: no write of it goes through any more. */
   dead: boolean;
+  /** The Items cannot be written, its lines still can. */
+  failing: boolean;
   online: (on: boolean) => void;
   page: () => Promise<ItemPage>;
   post: (action: string, more?: Record<string, unknown>) => Promise<{ status: number; code: string; message: string }>;
@@ -108,6 +111,7 @@ async function on(name: string, run: (board: (machine: string) => Promise<Board>
       };
       const noted = <A extends unknown[], R>(words: (...args: A) => string, call: (...args: A) => Promise<R>) => async (...args: A): Promise<R> => {
         alive();
+        if (b.failing) throw new Error("The host did not answer.");
         const result = await call(...args);
         b.wrote.push(words(...args));
         await b.afterWrite?.(b.wrote.length);
@@ -140,7 +144,7 @@ async function on(name: string, run: (board: (machine: string) => Promise<Board>
       const key = refKey(site.subject);
       const page = async (): Promise<ItemPage> => (await (await fetch(`${url}/api/item?ref=${key}`)).json()) as ItemPage;
       const b: Board = {
-        wrote: [], dead: false, online: made.online, page,
+        wrote: [], dead: false, failing: false, online: made.online, page,
         items: async () => {
           await sync();
           return store.list<WorkItem>("work");
@@ -242,6 +246,49 @@ for (const name of Object.keys(SITES)) {
       assert.deepEqual(tides(await b.items()), BOTH);
     }));
 
+    for (const how of ["dies", "fails and lets go"] as const) {
+      test(`a machine that slept while another went on and ${how} does not go on from what it knew`, () => on(name, async (board, site) => {
+        const [a, b] = [await board("laptop-a"), await board("laptop-b")];
+        a.afterWrite = async () => {
+          a.afterWrite = undefined;
+          site.clock.ms += HOLD_MS;
+          await b.items();
+          b.afterWrite = () => void (b[how === "dies" ? "dead" : "failing"] = true);
+          assert.equal((await b.post("accept")).status, 502);
+          if (how === "dies") site.clock.ms += HOLD_MS;
+        };
+        const woke = await a.post("accept");
+        assert.deepEqual([woke.status, woke.code], [409, "RESTRUCTURE_ELSEWHERE"], woke.message);
+        assert.match(woke.message, /^Ada went on with the restructuring of .* on laptop-b meanwhile, .* Reload the item and decide again/);
+        assert.deepEqual([a.wrote, b.wrote], [["create Tide heights"], ["create Tide times"]]);
+        // Pressed again, it starts from what both did.
+        const again = await a.post("accept");
+        assert.equal(again.status, 200, again.message);
+        const items = await a.items();
+        assert.deepEqual(tides(items), BOTH);
+        assert.equal(titleOf(items, site.subject), "Show the tide chart");
+      }));
+    }
+
+    test("links and closes written by a machine that died are known as done", () => on(name, async (board, site, ops) => {
+      const a = await board("laptop-a");
+      const twin = (await a.items()).find((item) => refKey(item.ref) !== refKey(site.subject) && item.state === "todo" && !item.holder);
+      const own: RestructureOp[] = [{ op: "link", item: site.subject.id, type: "blockedBy", to: twin!.ref.id }, ops[2]!, { op: "close", item: twin!.ref.id }];
+      // The edit, then the link, then the close.
+      a.afterWrite = (count) => void (a.failing = count === 2);
+      assert.equal((await a.post("edit", { ops: own })).status, 502);
+      const b = await board("laptop-b");
+      assert.deepEqual((await b.page()).proposal?.done.map((each) => each.op), [0, 1]);
+    }));
+
+    test("a person's version that is too long to share is refused with the reason", () => on(name, async (board, _site, ops) => {
+      const a = await board("laptop-a");
+      const refused = await a.post("edit", { ops: [{ ...ops[0]!, description: "Long. ".repeat(4000) }] });
+      assert.deepEqual([refused.status, refused.code], [400, "WRITE_REFUSED"], refused.message);
+      assert.match(refused.message, /your version of the list is too long to share with the other machines\. Shorten its texts/);
+      assert.deepEqual(a.wrote, []);
+    }));
+
     test("a machine that cannot share its hold does nothing, and the others are not kept waiting", () => on(name, async (board) => {
       const [a, b] = [await board("laptop-a"), await board("laptop-b")];
       a.online(false);
@@ -259,3 +306,25 @@ for (const name of Object.keys(SITES)) {
     }));
   });
 }
+
+test("on the meta branch, a machine that loses the remote halfway stops at the write it cannot share, and the new Items are made once", () => on("the meta branch", async (board, site) => {
+  const [a, b] = [await board("laptop-a"), await board("laptop-b")];
+  a.afterWrite = () => {
+    a.afterWrite = undefined;
+    a.online(false);
+  };
+  const stopped = await a.post("accept");
+  assert.deepEqual([stopped.status, stopped.code], [502, "RESTRUCTURE_INCOMPLETE"], stopped.message);
+  assert.match(stopped.message, /^1 of 3 operations are done; "New Item "Tide times"" failed: the other machines could not be told, so it was not kept here either: /);
+  assert.deepEqual(tides(await a.items()), ["Tide heights"]);
+  site.clock.ms += HOLD_MS;
+  await b.items();
+  const other = await b.post("accept");
+  assert.equal(other.status, 200, other.message);
+  a.online(true);
+  site.clock.ms += HOLD_MS;
+  for (const each of [await a.items(), await (await board("laptop-d")).items()]) assert.deepEqual(tides(each), BOTH);
+  // One Accept is one line of the Item's history, however often its machine told the others of it.
+  const item = (await b.page()).history.filter((line) => line.kind === "restructuring");
+  assert.deepEqual(item.map((line) => line.text), ["Began to decide on the proposed restructuring.", "Began to decide on the proposed restructuring."]);
+}));

@@ -3,6 +3,7 @@
 // stands (`begunIn`). Every line also says what is done, and a person's own version of the list, for the machine that goes on from there.
 
 import { randomUUID } from "node:crypto";
+import { RefusedWrite } from "../hosts/metaBranch/serialize.ts";
 import type { BegunRestructuring, DoneOp, RestructureOp } from "../model/restructure.ts";
 import type { Ref, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
@@ -20,8 +21,10 @@ export interface HoldRefusal {
 }
 
 export interface RestructureHold {
-  /** Before a write, with what is done so far: why this machine must stop, if it must. `ops`: the person's own version, shared before anything of it is written. */
-  keep(done: readonly DoneOp[], ops?: readonly RestructureOp[]): Promise<HoldRefusal | null>;
+  /** Before a write, with what is done so far: why this machine must stop, if it must. */
+  keep(done: readonly DoneOp[]): Promise<HoldRefusal | null>;
+  /** The same, and tells the others at once: what is done, or the person's own version (`ops`) before anything of it is written. */
+  tell(done: readonly DoneOp[], ops?: readonly RestructureOp[]): Promise<HoldRefusal | null>;
   /** Another machine may go on at once, from `done`. A line that cannot be written leaves it to run out. */
   letGo(done: readonly DoneOp[]): Promise<void>;
 }
@@ -54,53 +57,59 @@ export async function holdRestructuring(options: HoldOptions): Promise<Restructu
   const ref = refKey(subject);
   let until = 0;
   let last = false;
-  const line = async (to: number, done: readonly DoneOp[], ops?: readonly RestructureOp[]): Promise<{ shared: string; problem?: string }> => {
-    // `take` makes each line its own: an identical one would be dropped.
-    const input = { kind: "restructuring", by: { who, agent: false }, fields: { id, until: new Date(to).toISOString(), take: randomUUID(), ...(done.length > 0 ? { done } : {}), ...(ops ? { ops } : {}) } };
+  /** This machine's last line that stands. */
+  let mine: string | undefined;
+  const line = async (take: string, follows: string | undefined, to: number, done: readonly DoneOp[], ops?: readonly RestructureOp[]): Promise<{ shared: string; problem?: string }> => {
+    const input = { kind: "restructuring", by: { who, agent: false }, fields: { id, until: new Date(to).toISOString(), take, ...(follows ? { follows } : {}), ...(done.length > 0 ? { done } : {}), ...(ops ? { ops } : {}) } };
     return write.appendLog ? write.appendLog(subject, input) : write.logLine!(subject, input);
   };
   const elsewhere = (by: BegunRestructuring): HoldRefusal => ({
     status: 409, code: "RESTRUCTURE_ELSEWHERE",
-    message: `${by.who} decided on the restructuring of ${ref} on ${by.machine}, which carries it out now, so nothing more was done here. If ${by.machine} stops halfway, it can be finished or stopped here after ${by.until}.`,
+    message: Date.parse(by.until) > now()
+      ? `${by.who} decided on the restructuring of ${ref} on ${by.machine}, which carries it out now, so nothing more was done here. If ${by.machine} stops halfway, it can be finished or stopped here after ${by.until}.`
+      : `${by.who} went on with the restructuring of ${ref} on ${by.machine} meanwhile, so nothing more was done here. Reload the item and decide again: it goes on from what both did.`,
   });
   const unshared = (why: string): HoldRefusal => ({
     status: 502, code: "NOT_SHARED",
     message: `Nothing more was done of the restructuring of ${ref}: the other machines could not be told that this one carries it out (${why.replace(/[.\s]+$/, "")}). Try again.`,
   });
   const take = async (done: readonly DoneOp[], ops?: readonly RestructureOp[]): Promise<HoldRefusal | null> => {
-    const first = until === 0;
+    const take = randomUUID();
     try {
       const before = await read();
-      if (first) last = begunOn(before, id)?.machine === machine;
+      if (!mine) last = begunOn(before, id)?.machine === machine;
       const decided = before && over(before, last);
       if (decided) return decided;
-      const other = before && heldElsewhere(before, id, machine, now());
-      if (other) return elsewhere(other);
+      const other = before && (mine ? begunOn(before, id) : heldElsewhere(before, id, machine, now()));
+      if (other && other.take !== mine) return elsewhere(other);
       const to = now() + HOLD_MS;
-      const sent = await line(to, done, ops);
+      const sent = await line(take, mine, to, done, ops);
       if (sent.shared === "pending") {
         // One the others cannot see holds nothing, and must not once it is pushed later.
-        await line(now(), done).catch(() => undefined);
+        await line(randomUUID(), take, now(), done).catch(() => undefined);
         return unshared(sent.problem ?? "the push did not land");
       }
       // The push brought the other machines' lines: the one taken first stands.
       const after = await read();
       const stands = begunOn(after, id);
-      if (!stands || stands.machine !== machine) return stands ? elsewhere(stands) : unshared("its line is not there");
+      if (stands?.take !== take) return stands ? elsewhere(stands) : unshared("its line is not there");
       until = to;
+      mine = take;
       return after && over(after, last);
     } catch (error) {
+      if (error instanceof RefusedWrite) return { status: 400, code: "WRITE_REFUSED", message: `Nothing more was done of the restructuring of ${ref}: ${ops ? "your version of the list is too long to share with the other machines. Shorten its texts" : "the other machines cannot be told that this one carries it out"} (${error.message.replace(/[.\s]+$/, "")}).` };
       return unshared(error instanceof Error ? error.message : String(error));
     }
   };
-  const letGo = async (done: readonly DoneOp[]): Promise<void> => void (await line(now(), done).catch(() => undefined));
+  const letGo = async (done: readonly DoneOp[]): Promise<void> => void (await line(randomUUID(), mine, now(), done).catch(() => undefined));
   const refused = await take([]);
   if (refused) {
-    if (until > 0) await letGo([]);
+    if (mine) await letGo([]);
     return refused;
   }
   return {
-    keep: async (done, ops) => (ops || until - now() < RENEW_MS ? take(done, ops) : null),
+    keep: async (done) => (until - now() < RENEW_MS ? take(done) : null),
+    tell: take,
     letGo,
   };
 }

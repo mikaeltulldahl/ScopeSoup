@@ -141,7 +141,7 @@ test("a list from triage or a person is read whole or named as wrong; `#` before
 
 describe("a restructuring begun on some machine (decision 183)", () => {
   const at = (minute: number): string => `2026-11-18T09:${String(minute).padStart(2, "0")}:00Z`;
-  const begins = (machine: string, minute: number, until: number, fields: Record<string, unknown> = {}) => ({ at: at(minute), kind: "restructuring", by: { who: `ada on ${machine}`, machine }, fields: { id: "abc12345", until: at(until), ...fields } });
+  const begins = (machine: string, minute: number, until: number, fields: Record<string, unknown> = {}) => ({ at: at(minute), kind: "restructuring", by: { who: `ada on ${machine}`, machine }, fields: { id: "abc12345", until: at(until), take: `${machine}${minute}`, ...fields } });
   const OPS: RestructureOp[] = [create("new-1"), create("new-2")];
 
   test("the line the remote took first stands until it runs out or is let go, whatever the clocks say; one that did not take it counts for nothing", () => {
@@ -149,6 +149,9 @@ describe("a restructuring begun on some machine (decision 183)", () => {
     assert.deepEqual(taken(begins("b", 1, 6), begins("a", 0, 5, { done: [{ op: 0 }] })), ["b until 06, done "]);
     assert.deepEqual(taken(begins("a", 0, 5, { done: [{ op: 0 }] }), begins("b", 5, 10, { done: [{ op: 1 }] })), ["b until 10, done 0,1"]);
     assert.deepEqual(taken(begins("a", 0, 5), begins("a", 1, 1, { done: [{ op: 0, made: ref("9") }] }), begins("b", 2, 7)), ["b until 07, done 0"]);
+    // A line that keeps it counts right after its machine's last one only, also when the machine in between let it go.
+    assert.deepEqual(taken(begins("a", 0, 5), begins("a", 7, 12, { follows: "a0" })), ["a until 12, done "]);
+    assert.deepEqual(taken(begins("a", 0, 5), begins("b", 5, 10), begins("b", 6, 6, { follows: "b5" }), begins("a", 7, 12, { follows: "a0" })), ["b until 06, done "]);
     assert.deepEqual(taken(begins("a", 0, 5), begins("b", 1, 6, { id: "ffffffff" })), ["a until 05, done ", "b until 06, done "]);
     assert.deepEqual(begunIn([{ ...begins("a", 0, 5), by: { who: "ada" } }, begins("a", 0, 5, { until: "later" })]), []);
   });

@@ -21,13 +21,14 @@ import type { TickReport } from "../orchestrator/tick.ts";
 import { tick, WRAP_UP } from "../orchestrator/tick.ts";
 import { initialState } from "../queue/state.ts";
 import type { PickRequestPort, ScopeSoupServer } from "../server/server.ts";
+import { HOLD_MS } from "../server/restructureHold.ts";
 import { createServer } from "../server/server.ts";
 import { applyControl, mergeQueueOn, mergeQueueStopped, pauseAtStartup, setRolesForTest } from "../store/control.ts";
 import { KEYS } from "../store/keys.ts";
 import type { Store } from "../store/store.ts";
 import { openStore } from "../store/store.ts";
 import { syncHost } from "../sync/syncHost.ts";
-import type { Host } from "../ports/host.ts";
+import type { Host, NewWork, WriteOutcome, WritePort } from "../ports/host.ts";
 import { FakeGit, PATHS } from "./git.ts";
 import type { StashEntry } from "./git.ts";
 import { parseItem } from "../hosts/metaBranch/item.ts";
@@ -139,6 +140,15 @@ export interface WorldOptions {
   ageing?: true;
   /** Triage now and then proposes a restructuring (decision 179), and the person decides on it, with the connection breaking halfway. */
   restructures?: true;
+}
+
+/** Another machine's person with the same restructuring on their page: the list they see, their Accept of it, and time that passes for every machine. */
+export interface Rival {
+  ops: RestructureOp[];
+  press: () => Promise<number>;
+  /** Accept of the list as their page shows it by then. */
+  again: () => Promise<number>;
+  wait: (ms: number) => void;
 }
 
 /** A restructuring a person accepted: the lists they sent or saw (their own version too), and every write made for it, in order. */
@@ -282,8 +292,12 @@ export class SimWorld {
   readonly restructures: boolean;
   /** By the ref key of the Item: the texts its triage started with, when it proposed a restructuring. */
   triagedOn = new Map<string, Map<string, { hash: string; body: string }>>();
-  /** Another machine's person with the same restructuring on their page (`multi.ts`): the list they see, and their Accept of it. */
-  rival: ((id: string, proposal: string, v: number) => Promise<{ ops: RestructureOp[]; press: () => Promise<number> } | null>) | null = null;
+  /** Set by `multi.ts`. */
+  rival: ((id: string, proposal: string, v: number) => Promise<Rival | null>) | null = null;
+  /** This machine sleeps when the write of the restructuring that is under way is made, until this is over. */
+  private asleep: (() => Promise<void>) | null = null;
+  /** New Items made without the remote: they reach it at the first sync that does, as the real host's unshared commits. */
+  private unshared: NewWork[] = [];
   /** The tick threw: the rules read it (G2). */
   tickError: string | null = null;
   ledger: Ledger = { requests: [], closesAsked: new Map(), duplicatesClosed: new Map(), texts: new Map(), ended: [], answers: [], asksInFair: new Map(), skipped: 0, seen: new Map() };
@@ -316,6 +330,7 @@ export class SimWorld {
     this.configNow = makeConfig(options.level, options.slots, this.machine);
     this.source = { load: () => ({ config: this.configNow, changed: false }) };
     this.host = metaHost({ remote: this.remote, machine: this.machine, idPrefix: machine?.idPrefix ?? "A", now: () => this.now() });
+    if (this.restructures) this.host = { ...this.host, write: this.restructureWrites(this.host.write!) };
     // Agents' drafts (decision 173) on the same meta branch, under their own prefix, so the ids of the Items people file stay as they were.
     this.draftsHost = metaHost({ remote: this.remote, machine: this.machine, idPrefix: `D${machine?.idPrefix ?? "A"}`, now: () => this.now() });
     this.actions = createHostActions({ host: this.host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => this.configNow, store: this.store });
@@ -419,8 +434,28 @@ export class SimWorld {
 
   async sync(): Promise<void> {
     if (this.remote.down > 0) return;
+    for (const input of this.unshared.splice(0)) await this.host.write!.createWork!(input);
     await syncHost(this.store, this.host, { pipelines: [], recentLimit: 0, batchLimit: 0, full: true }, () => this.now());
     this.readBackOwed = false;
+  }
+
+  /** The host's writes, after which this machine may sleep (`asleep`), and whose new Items are kept when the remote is gone, unless only a shared one is wanted. */
+  private restructureWrites(write: WritePort): WritePort {
+    const thenSleep = async (done: WriteOutcome): Promise<WriteOutcome> => {
+      const sleep = this.asleep;
+      this.asleep = null;
+      await sleep?.();
+      return done;
+    };
+    return {
+      ...write,
+      createWork: async (input, options) => {
+        if (this.remote.down === 0 || options?.onlyShared) return thenSleep(await write.createWork!(input, options));
+        this.unshared.push(input);
+        return { work: this.ref(`unshared-${this.unshared.length}`), shared: "pending", conflict: false };
+      },
+      editWork: async (ref, patch, options) => thenSleep(await write.editWork!(ref, patch, options)),
+    };
   }
 
   /** One request to the server, in the process, as the board's person. */
@@ -1017,11 +1052,30 @@ export class SimWorld {
     if (rival && r.chance(0.6)) this.remote.cut = null;
     const pressed: Promise<number>[] = [];
     this.remote.watched = writes;
+    // Or this machine sleeps after a write until its hold ran out, and the other goes on, breaks at some write itself or finishes.
+    let slept = false;
+    if (rival && r.chance(0.4)) {
+      const breaks = r.chance(0.7) ? { after: 1 + r.int(5), how: r.chance(0.5) ? "before" as const : "lost" as const } : null;
+      this.remote.cut = null;
+      this.asleep = async () => {
+        slept = true;
+        rival.wait(HOLD_MS + 5 * 60_000);
+        this.remote.cut = breaks;
+        pressed.push(rival.again());
+        await pressed[0];
+        this.remote.cut = null;
+      };
+    }
     // Either may be the first by a moment.
-    if (rival && (this.remote.cut || r.chance(0.5))) pressed.push(r.chance(0.5) ? rival.press() : Promise.resolve().then(rival.press));
+    else if (rival && (this.remote.cut || r.chance(0.5))) pressed.push(r.chance(0.5) ? rival.press() : Promise.resolve().then(rival.press));
     else if (rival) this.remote.cut = { after: r.int(5), then: () => void pressed.push(Promise.resolve().then(rival.press)) };
     // This machine loses its connection for a while in the middle: another one may finish it.
-    else if (this.rival && !this.fair && !this.remote.cut && r.chance(0.4)) this.remote.cut = { after: r.int(5), then: () => void (this.remote.down = 3 + r.int(15)) };
+    else if (this.rival && !this.fair && !this.remote.cut && r.chance(0.4)) {
+      this.remote.cut = { after: r.int(5), then: () => {
+        this.remote.down = 3 + r.int(15);
+        this.count("restructure-offline");
+      } };
+    }
     const cut = this.remote.cut;
     const send = async (what: string, seen: typeof proposal): Promise<{ status: number; error?: { code?: string; message?: string } }> => {
       this.remote.watched = writes;
@@ -1030,6 +1084,7 @@ export class SimWorld {
       rivalWon ||= rivals.includes(200);
       rivalBegan ||= rivals.some((status) => status !== 409);
       this.remote.watched = null;
+      this.asleep = null;
       return { status: answer.status, ...(answer.json as { error?: { code?: string; message?: string } } | null) };
     };
     let rivalWon = false;
@@ -1037,6 +1092,7 @@ export class SimWorld {
     let got = await send(action, proposal);
     if (pressed.length > 0) this.count("restructure-both");
     if (rivalWon) this.count("restructure-by-rival");
+    if (slept && rivalBegan && !rivalWon) this.count("restructure-slept");
     let retried: RestructureOp[] | undefined;
     const broke = cut !== null && this.remote.cut === null;
     this.remote.cut = null;
@@ -1068,7 +1124,7 @@ export class SimWorld {
     entry.step = this.step;
     // Not the list of the one who was refused.
     if (rival && rivalBegan && !rivalWon) entry.lists.push(rival.ops);
-    if ((action === "accept" || action === "edit") && !(pressed.length > 0 && got.status === 409)) entry.lists.push(action === "edit" ? own : plan.ops);
+    if ((action === "accept" || action === "edit") && !(pressed.length > 0 && !slept && got.status === 409)) entry.lists.push(action === "edit" ? own : plan.ops);
     if (rival && rivalWon) entry.lists.push(rival.ops);
     if (retried) entry.lists.push(retried);
     entry.writes.push(...writes);

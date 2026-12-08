@@ -46,7 +46,7 @@ export interface OpsPlan {
 
 type EditOp = Extract<RestructureOp, { op: "edit" }>;
 
-const closed = (item: WorkItem): boolean => item.state === "done" || item.state === "abandoned";
+const closed = (item: Partial<Pick<WorkItem, "state">>): boolean => item.state === "done" || item.state === "abandoned";
 /** Text without what making it inert changes. */
 const inertless = (text: string): string => hostImageText(text).replaceAll("\u200b", "");
 /** The words alone. */
@@ -144,12 +144,15 @@ export function restructuringNow(item: Pick<WorkItem, "openQuestions" | "restruc
   return { ...base, ops, done: JSON.stringify(ops) === JSON.stringify(base.ops) ? joinDone(base.done ?? [], begun.done) : begun.done };
 }
 
+/** What of an Item says whether a question to a person was decided. */
+export type DecidedOn = Pick<WorkItem, "log" | "openQuestions" | "answers"> & Partial<Pick<WorkItem, "state">>;
+
 /**
  * Whether the restructuring was decided, as the Item's host says, and by whom: its question was asked there (`comment`: as this comment,
  * on GitHub and Jira) and is open no more. A close ends the questions of a meta branch Item; a list that closes its own Item then only
  * lacks its decision, so a close alone does not count there.
  */
-export function restructuringDecided(item: WorkItem, id: string, comment?: string): { by?: string; as?: unknown } | undefined {
+export function restructuringDecided(item: DecidedOn, id: string, comment?: string): { by?: string; as?: unknown } | undefined {
   if ((item.openQuestions ?? []).some((question) => question.proposal?.id === id || (comment !== undefined && question.id === comment))) return undefined;
   if (comment !== undefined) {
     const by = item.answers?.find((answer) => answer.to === comment)?.by;

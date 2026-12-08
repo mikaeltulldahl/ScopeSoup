@@ -9,6 +9,8 @@ import { asOptions, refKey } from "../model/types.ts";
 import { asLabelChange } from "../model/labels.ts";
 import type { Store } from "../store/store.ts";
 import { itemTextHash } from "../core/answerReuse.ts";
+import type { DecidedOn } from "../core/restructure.ts";
+import { restructuringDecided } from "../core/restructure.ts";
 import { pushStuck } from "../core/turns.ts";
 import type { ProposedDraft } from "./drafts.ts";
 import { resumesStep as phaseResumes } from "../core/phase.ts";
@@ -1302,19 +1304,20 @@ export function askedInLog(job: Job, item: Pick<WorkItem, "log" | "openQuestions
 
 /**
  * Whether the Item's log answers the park the job waits on already: an answer naming its set (written on this board while the questions
- * could not be posted yet), or an answer to its questions as `askedInLog` reads them. The one test of "is this park answered" (#337): a
+ * could not be posted yet), an answer to its questions as `askedInLog` reads them, or a restructuring decided (`restructuringDecided`). The one test of "is this park answered" (#337): a
  * job it says yes to keeps its claim (#271), and `followLog` lets it go on at the first tick no wrap-up runs.
  */
-export function answeredInLog(job: Job, item: Pick<WorkItem, "log" | "openQuestions">): boolean {
+export function answeredInLog(job: Job, item: DecidedOn): boolean {
   const parked = parkedOf(job);
   if (!parked) return false;
+  const ask = askOf(job);
+  if (ask?.is === "restructuring") return !parked.questions && restructuringDecided(item, ask.proposal.id) !== undefined;
   // Every question of the set: one answered of two is still a wait.
   const asked = askedInLog(job, item);
   if (asked && asked.length > 0) return asked.every((each) => !each.open);
-  // Its questions not read back yet. Not a park whose post is owed (it is read back once posted, with the answer), nor a rewrite or a
-  // restructuring: their answer line is written before what its own request settles, and an answer line alone does not settle them.
-  const ask = askOf(job);
-  if (parked.retry === "post" || ask?.is === "rewrite" || ask?.is === "restructuring") return false;
+  // Its questions not read back yet. Not a park whose post is owed (it is read back once posted, with the answer), nor a rewrite: its
+  // answer line is written before what its own request settles, and an answer line alone does not settle it.
+  if (parked.retry === "post" || ask?.is === "rewrite") return false;
   // Answers naming its set, one for the whole set or one for each of its questions.
   const set = parkSet(job);
   const named = (item.log ?? []).filter((line) => line.kind === "answer" && !line.by.agent && line.fields.toSet === set);
