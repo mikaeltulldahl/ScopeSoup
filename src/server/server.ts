@@ -3883,7 +3883,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       "Content-Length": String(found.bytes.length),
       "X-Content-Type-Options": "nosniff",
       // Opened on its own (an SVG above all): nothing it holds may run, load or be framed.
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox",
+      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; sandbox",
       "Content-Disposition": "inline",
       "Cross-Origin-Resource-Policy": "same-origin",
       "Cache-Control": "private, no-cache",

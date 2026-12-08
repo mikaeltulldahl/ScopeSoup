@@ -100,3 +100,11 @@ describe("which Host a server answers", { concurrency: 4 }, () => {
     assert.equal((await ask(lanPort, "/api/refresh", { Host: "desk.example:4310", Origin: "http://elsewhere.example" }, "POST")).status, 403);
   });
 });
+
+describe("which pages may frame a board", { concurrency: 4 }, () => {
+  test("only a page of the same address: the app's, whose frame has the board under /p/<slug>/ of its own", async () => {
+    const policy = async (port: number, path: string) => (await ask(port, path, { Host: `127.0.0.1:${port}` })).headers["content-security-policy"];
+    for (const path of ["/", "/queue"]) assert.equal(await policy(projectPort, path), "frame-ancestors 'self'", path);
+    for (const path of ["/", "/p/one-aaaaaa/"]) assert.equal(await policy(appPort, path), "frame-ancestors 'self'", `the app, ${path}`);
+  });
+});
