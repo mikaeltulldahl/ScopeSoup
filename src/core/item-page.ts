@@ -1,5 +1,6 @@
 // The item page: the item drawn with everything attached. It stores nothing of its own.
 
+import { historyOf } from "./history.ts";
 import { itemTextHash } from "./answerReuse.ts";
 import { doneOps, listKey, restructuringNow } from "./restructure.ts";
 import type { Ref, Run, WorkItem } from "../model/types.ts";
@@ -161,7 +162,7 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
     rounds: [],
     links: [],
     proposals: [],
-    history: item.history ?? [],
+    history: historyOf(item),
     assumptions: assumptionViews(item, index),
   };
   const parked = index.parkedByWork.get(key);
