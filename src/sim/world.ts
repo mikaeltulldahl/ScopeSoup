@@ -907,7 +907,7 @@ export class SimWorld {
    * now and then a list the check refuses.
    */
   private proposeOps(id: string, r: Rng, texts: ReadonlyMap<string, { body: string }>): Record<string, unknown>[] | null {
-    if (!r.chance(0.8) || this.items().length > 12) return null;
+    if (!r.chance(0.7) || this.items().length > 12) return null;
     const open = this.items().filter((each) => !each.draft && each.state !== "done" && each.state !== "abandoned");
     const others = open.filter((each) => each.ref.id !== id).map((each) => each.ref.id);
     const n = r.int(1_000_000);
@@ -939,6 +939,13 @@ export class SimWorld {
       const worked = others.filter((each) => [this.git.branches, this.git.remoteBranches].some((all) => all.has(`scopesoup/${each}`) && this.git.contains(all.get(`scopesoup/${each}`)!, this.git.main) !== true));
       const closed = r.chance(0.35) ? id : worked.length > 0 && r.chance(0.7) ? r.pick(worked) : r.pick(others);
       const of = r.pick([...others, ...made].filter((each) => each !== closed));
+      // Work that nothing else says is there: a branch left here by an earlier job, or pushed by a person from a clone of their own.
+      const branch = `scopesoup/${closed}`;
+      if (closed && closed !== id && !this.git.branches.has(branch) && !this.git.remoteBranches.has(branch) && r.chance(0.5)) {
+        const here = r.chance(0.5);
+        (here ? this.git.branches : this.git.remoteBranches).set(branch, this.git.commit([this.git.main], [r.pick(PATHS)!], `work on ${closed}`, here ? "agent" : "person"));
+        if (here) this.git.owners.set(`refs/heads/${branch}`, { item: this.key(closed), scopesoup: true });
+      }
       if (closed) ops.push({ op: "close", item: closed, ...(of && r.chance(0.5) ? { duplicateOf: of } : {}) });
     }
     if (ops.length === 0) return null;
@@ -995,11 +1002,13 @@ export class SimWorld {
     // Shown without problems, and only the connection broke: accepting (again, at once, now and then) finishes it.
     const elsewhere = broke && cut !== null && "then" in cut;
     if (got.status !== 200 && !elsewhere && this.remote.down === 0) {
-      let clean = action === "accept" && !stuck;
+      // After a lost store the question is there and its job is not (yet): the server says so, and this machine's triage starts afresh.
+      const parked = restructuringOf(this.jobs()[key]) !== undefined;
+      let clean = action === "accept" && !stuck && parked;
       if (broke && r.chance(0.5)) {
         await this.sync();
         const again = (await this.page(id))?.proposal;
-        clean ||= action === "edit" && again?.problems.length === 0;
+        clean ||= action === "edit" && parked && again?.problems.length === 0;
         if (again) {
           got = await send("accept", again);
           counted("accept");

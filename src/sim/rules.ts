@@ -1789,6 +1789,8 @@ export const RULES: Rule[] = [
         for (const { id: giver, before, after } of each.writes) {
           const kept = new Set(lines(after.body));
           for (const line of lines(before?.body)) {
+            // A new Item's own marker line is no text: it is broken where another Item gets it.
+            if (/^Item \S+ of restructuring /.test(line)) continue;
             if (kept.has(line) || !each.lists.flat().some((op) => (op.op === "create" || op.op === "edit") && op.item !== giver && lines(op.description).includes(line))) continue;
             const given = each.writes.some((write) => write.id !== giver && lines(write.after.body).includes(line)) || [...(host?.values() ?? [])].some((item) => item.ref.id !== giver && lines(item.body).includes(line));
             if (!given) return `the restructuring ${id} of ${each.item} took "${line}" from ${giver}, and no Item it goes to has it`;
