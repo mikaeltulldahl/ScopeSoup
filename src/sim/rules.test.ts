@@ -420,6 +420,11 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
   });
   it("E3", "an answer the person never sent", () => {
     assert.match(fires("E3", obs({ answers: [{ subject: { host: "metaBranch", kind: "work", id: "A-1" }, answer: "feet", by: "Ada", at: AT }] })) ?? "", /never sent/);
+    // A refused request counts only when its write landed and the reply was lost.
+    const answers = [{ subject: { host: "metaBranch", kind: "work" as const, id: "A-1" }, answer: "Accepted the proposed restructuring.", by: "Ada", at: AT }];
+    const refused = (message: string) => obs({ answers, ledger: ledger({ requests: [{ step: 1, path: "/api/proposal", body: {}, status: 400, response: { error: { code: "WRITE_REFUSED", message } }, item: "A-1" }] }) });
+    assert.equal(fires("E3", refused("the connection broke after the write Accept again.")), null);
+    assert.match(fires("E3", refused("the connection broke Accept again.")) ?? "", /never sent/);
   });
   it("E4", "a session merged without being told, and nobody is told (decision 108)", () => {
     const g = new FakeGit();

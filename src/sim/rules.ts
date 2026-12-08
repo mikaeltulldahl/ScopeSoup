@@ -868,7 +868,9 @@ export const RULES: Rule[] = [
     check(o) {
       const sent = new Set(o.ledger.answers.map((a) => a.text));
       // A person's settling of a rewrite or a move is recorded as an answer in the server's words: it counts if a request of theirs was on that Item.
-      const asked = new Set(o.ledger.requests.filter((r) => r.status === 200 && r.item).map((r) => r.item));
+      // One whose write landed and only the remote's reply was lost is refused, and its answer is there all the same.
+      const landed = (r: { response: unknown }): boolean => /the connection broke after the write/.test((r.response as { error?: { message?: string } } | null)?.error?.message ?? "");
+      const asked = new Set(o.ledger.requests.filter((r) => (r.status === 200 || landed(r)) && r.item).map((r) => r.item));
       const made = o.answers.find((a) => !sent.has(a.answer) && !/scopesoup/i.test(a.by) && !asked.has(a.subject.id));
       return made ? `an answer "${made.answer.slice(0, 60)}" by ${made.by} on ${made.subject.id} that the person never sent` : null;
     },
