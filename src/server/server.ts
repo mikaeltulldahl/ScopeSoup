@@ -2024,8 +2024,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const done = (made.done = doneOps(store.list<WorkItem>("work"), subject, proposed));
     if (listKey(proposed) !== listKey(shown)) return no(409, "PROPOSAL_CHANGED", `The restructuring proposed on ${ref} is not the one this page shows any more, so nothing was done. Reload the item and decide on the list as it is now.`);
     const question = `Proposed restructuring: ${proposed.reason}`;
-    /** The log has the decision of an earlier press, in its words. */
-    let inLog = false;
+    /** The decision is kept in the store too: not where the host has it in comments, nor when the log has an earlier press's or did not take this one. */
+    let keepHere = !onHost;
     /**
      * Writes the decision where the question is: an answer comment, or a line in the Item's log. Before the job ends, so a write that fails
      * leaves it parked for another press, never an open question without its job. What it adds to the response, else what stopped it.
@@ -2038,7 +2038,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         // There already when its answer got lost on the way back.
         const read = store.get<WorkItem>(subject);
         if (read && restructuringDecided(read, proposed.id)) {
-          inLog = true;
+          keepHere = false;
           return { told: { logged: true } };
         }
         const line = await log.appendLog(subject, { kind: "answer", by: by(), fields: { answer: text, question, proposal: decision, ...(asked ? { to: asked.at, toBy: asked.by } : {}) } }, { onlyShared: true });
@@ -2056,7 +2056,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const at = now().toISOString();
       made.over = true;
       store.tx(() => {
-        if (!onHost && !inLog) addAnswer(store, { subject, answer: text, by: who, at, question });
+        if (keepHere) addAnswer(store, { subject, answer: text, by: who, at, question });
         end(at);
       });
       await options.syncNow?.();
@@ -2117,9 +2117,12 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const text = `Accepted the proposed restructuring${changes}: ${lines}.`;
     // Everything is done; the decision goes last, so pressing again after a failure only posts it. One that is there already ends it too.
     const decided = await decide(text, decision);
-    if ("code" in decided && decided.code === "WRITE_REFUSED") return refused(decided, " The restructuring is done: accept again to write the decision.");
     const gone = plan.ops.some((op) => op.op === "close" && refKey(opRef({ subject, done: plan.done! }, plan.ops, op.item)) === ref);
-    return settle(text, "told" in decided ? decided.told : {}, { created: plan.done!.flatMap((each) => (each.made ? [refKey(each.made)] : [])) }, (at) => endRestructuring(store, subject, gone ? "closed" : "done", who, at, `Restructured: ${lines}.`));
+    const untold = "code" in decided && decided.code === "WRITE_REFUSED";
+    // A close in the log ended the question with the Item, so no page offers another press: it is over without its decision (decision 186).
+    if (untold && (onHost || !gone)) return refused(decided, " The restructuring is done: accept again to write the decision.");
+    if (untold) keepHere = false;
+    return settle(text, "told" in decided ? decided.told : untold ? { logged: false, problem: decided.message } : {}, { created: plan.done!.flatMap((each) => (each.made ? [refKey(each.made)] : [])) }, (at) => endRestructuring(store, subject, gone ? "closed" : "done", who, at, `Restructured: ${lines}.`));
   }
 
   /** The restructuring (`id`, or any) as it waits on the Item now, in the job parked on it here or as an open question; nothing once it is over. */
@@ -2238,6 +2241,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     for (const index of checked.plan.closes) {
       const op = ops[index]!;
       if (op.op !== "close") continue;
+      const own = refKey(refOf(op.item)) === refKey(subject);
       try {
         // Asked again: work may have started on it while the rest was written.
         const item = store.get<WorkItem>(refOf(op.item));
@@ -2245,10 +2249,16 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (held) return stopped(index, held);
         const other = await lost();
         if (other) return other;
-        await writeFields(refOf(op.item), { state: "abandoned", ...(op.duplicateOf ? { duplicateOf: refOf(op.duplicateOf) } : {}) }, ["state", ...(op.duplicateOf ? ["duplicate of"] : [])], via, { onlyShared: true });
+        try {
+          await writeFields(refOf(op.item), { state: "abandoned", ...(op.duplicateOf ? { duplicateOf: refOf(op.duplicateOf) } : {}) }, ["state", ...(op.duplicateOf ? ["duplicate of"] : [])], via, { onlyShared: true });
+        } catch (error) {
+          // The close of the Item itself, made though its answer was lost, takes the question off the page: nobody could press again.
+          if (!own || (await read(subject).catch(() => null))?.state !== "abandoned") throw error;
+        }
         record([{ op: index }]);
         const untold = await lost("tell");
-        if (untold) return untold;
+        // That the others could not be told stops nothing after the close of the Item itself, the last operation.
+        if (untold && !(own && untold.code === "NOT_SHARED")) return untold;
       } catch (error) {
         return stopped(index, error);
       }
