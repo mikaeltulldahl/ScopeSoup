@@ -1148,7 +1148,7 @@ export function pullRequestIn(merged: string | undefined): string | null {
  * After a person's answer to that (`askedBy`), a branch still not merged goes on as the level says (`afterAnswer`).
  */
 async function sessionMerged(ctx: Context, job: Job, item: WorkItem | null, askedBy?: string): Promise<void> {
-  await settleSessionMerge(ctx, job, item, askedBy, false);
+  await settleSessionMerge(ctx, job, item, askedBy, "at-this-level");
 }
 
 /**
@@ -1157,12 +1157,15 @@ async function sessionMerged(ctx: Context, job: Job, item: WorkItem | null, aske
  * it cannot be shown, so the answer is settled as the level says.
  */
 async function mergedUnderEarlierLevel(ctx: Context, job: Job, item: WorkItem | null, allowed: boolean): Promise<boolean> {
-  return settleSessionMerge(ctx, job, item, undefined, allowed ? "allowed" : "forbidden");
+  return settleSessionMerge(ctx, job, item, undefined, allowed ? "at-its-start" : "never");
 }
 
-/** `late`: only finish the Item when main holds the merge; otherwise return false and write nothing. */
-async function settleSessionMerge(ctx: Context, job: Job, item: WorkItem | null, askedBy: string | undefined, mode: false | "allowed" | "forbidden"): Promise<boolean> {
-  const late = mode !== false;
+/**
+ * `mayMerge`: the level the session was allowed to merge at. When that is not the level now, the Item is only finished (or, for a session
+ * that was never to merge, parked) if main holds the merge; otherwise it returns false and writes nothing.
+ */
+async function settleSessionMerge(ctx: Context, job: Job, item: WorkItem | null, askedBy: string | undefined, mayMerge: "at-this-level" | "at-its-start" | "never"): Promise<boolean> {
+  const late = mayMerge !== "at-this-level";
   const { runner } = ctx.deps;
   const key = refKey(job.item);
   const main = ctx.config.mainBranch;
@@ -1173,11 +1176,9 @@ async function settleSessionMerge(ctx: Context, job: Job, item: WorkItem | null,
   let contains: boolean | null;
   let onBase: boolean | null = false;
   let squash: string | null = null;
-  // Without a base or an approved revision: the branch here lacks the revision the log names (`job.head`), and main lacks it too, so the
-  // branch here is not the work (#354).
-  let lacks = false;
-  // The branch here lacks it, but main has it: the named revision is the head read.
-  let stale = false;
+  // Without a base or an approved revision, the branch here may lack the revision the log names (`job.head`). "merged-elsewhere": main has
+  // it, so it is the head read. "not-the-work": main lacks it too (#354).
+  let branchHere: "the-work" | "merged-elsewhere" | "not-the-work" = "the-work";
   // A merge found after the fact is this round's: its head is new since the round's session started.
   const base = late ? (job.roundBase ?? job.base) : job.base;
   try {
@@ -1191,8 +1192,8 @@ async function settleSessionMerge(ctx: Context, job: Job, item: WorkItem | null,
       if ((await runner.contains(job.branch, named, tip)) === true) {
         head = named;
         contains = true;
-        stale = true;
-      } else lacks = true;
+        branchHere = "merged-elsewhere";
+      } else branchHere = "not-the-work";
     }
     if (base) onBase = await runner.contains(job.branch, head, base);
     // Main does not contain the head, but the session names a commit: a squash merge, when that commit is on main, new since the
@@ -1205,7 +1206,7 @@ async function settleSessionMerge(ctx: Context, job: Job, item: WorkItem | null,
   }
   // A branch here made at a newer main for a step of this machine's, which the hand-over could not move to the work (it is checked out
   // in a worktree, or has commits of its own): on main, but not the work, so no merge; and no revision is written from it (#354).
-  if (lacks) {
+  if (branchHere === "not-the-work") {
     if (late) return false;
     await park(ctx, job, "escalated", `The implementor said ${job.branch} is done, but ${job.branch} here (at ${head.slice(0, 7)}) does not hold its work, revision ${job.head!.slice(0, 7)}, which ${name} does not contain either. The branch here could not be moved to it: it is checked out in a worktree, or has commits of its own. Free it, and answer here to look again.`, { retry: "hand-over" });
     return true;
@@ -1221,7 +1222,7 @@ async function settleSessionMerge(ctx: Context, job: Job, item: WorkItem | null,
   const ownHead = base !== undefined || job.reviewedHead === undefined || head === job.reviewedHead;
   const merged = contains === true && ownHead ? head : squash;
   if (late && !merged) return false;
-  if (merged && mode === "forbidden") {
+  if (merged && mayMerge === "never") {
     // Its instructions said to commit and stop: a merge nobody reviewed, or at level 4 one the merge queue's check never saw.
     await park(
       ctx, job, "escalated",
@@ -1229,7 +1230,7 @@ async function settleSessionMerge(ctx: Context, job: Job, item: WorkItem | null,
     );
     return true;
   }
-  if (!stale) await writeRevision(ctx, job);
+  if (branchHere === "the-work") await writeRevision(ctx, job);
   if (merged) {
     markMerged(job, merged);
     const how = contains === true
