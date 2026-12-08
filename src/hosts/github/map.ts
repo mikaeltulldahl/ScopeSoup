@@ -217,7 +217,8 @@ export function ciVerdict(checkRuns: RestCheckRun[], headSha: string): Verdict {
   return { dimension: "ci", value, revision: headSha, stale: false };
 }
 
-export function pullToChange(scope: Scope, pull: RestPull, reviews: RestReview[], checkRuns: RestCheckRun[]): Change {
+/** `checkRuns` null: the checks could not be read (no permission): the change has no CI verdict, which is not "none" (no checks) and not a pass. */
+export function pullToChange(scope: Scope, pull: RestPull, reviews: RestReview[], checkRuns: RestCheckRun[] | null): Change {
   const merged = !!(pull.merged ?? pull.merged_at);
   const change: Change = {
     ref: changeRef(scope, pull.number, pull.html_url),
@@ -229,7 +230,7 @@ export function pullToChange(scope: Scope, pull: RestPull, reviews: RestReview[]
     branch: pull.head.ref,
     // GitHub has no revision list: the head commit is the one revision, and when it was pushed is not in the pull.
     revisions: [{ id: pull.head.sha, sha: pull.head.sha, createdAt: pull.created_at, author: actorOf(pull.user) }],
-    verdicts: [...reviewVerdicts(reviews, pull.head.sha, pull.requested_reviewers), ciVerdict(checkRuns, pull.head.sha)],
+    verdicts: [...reviewVerdicts(reviews, pull.head.sha, pull.requested_reviewers), ...(checkRuns ? [ciVerdict(checkRuns, pull.head.sha)] : [])],
     labels: labelNames(pull.labels),
     works: worksInBody(pull.body).map((number) => workRef(scope, number)),
     updatedAt: pull.updated_at,

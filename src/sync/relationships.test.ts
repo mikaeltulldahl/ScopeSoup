@@ -145,7 +145,8 @@ describe("a relationship changed on GitHub reaches every board within a minute",
 });
 
 describe("a record from another machine is applied at the next poll, also while another part of the host keeps failing", () => {
-  const failing = { activeRuns: () => Promise.reject(new Error("403: Resource not accessible")) } as unknown as CiPort;
+  let tried = 0;
+  const failing = { activeRuns: () => { tried++; return Promise.reject(new Error("500: Bad gateway")); } } as unknown as CiPort;
   const hosts: Record<string, () => { host: Host; other: Host; item: Ref }> = {
     GitHub() {
       const fake = fakeIssues("harbour/tides", [1, 2]);
@@ -175,7 +176,9 @@ describe("a record from another machine is applied at the next poll, also while 
       sync.start();
       while (!next) await new Promise((done) => setImmediate(done));
       for (let each = 0; each < 5; each++) await poll();
-      assert.ok(store.eventsOfKinds(["sync.failed"], 10).length >= 5);
+      // The failing part is asked at every poll (decision 180) but written once, not at every poll (#416).
+      assert.ok(tried >= 5);
+      assert.equal(store.eventsOfKinds(["sync.failed"], 10).length, 1);
       await other.votes!.setVotes([{ item, vote: 2.5 }], "Ada");
       assert.equal(await poll(), POLL_MS);
       assert.equal(store.get<WorkItem>(item)!.vote, 2.5);

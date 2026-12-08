@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Batch, Change, Ref, Run, Runner, WorkItem } from "../model/types.ts";
-import type { Host, HostEvent, Page } from "../ports/host.ts";
+import { type Host, type HostEvent, NotPermitted, type Page } from "../ports/host.ts";
+import { buildBoard } from "../core/board.ts";
 import { openStore } from "../store/store.ts";
 import { loadSnapshot } from "../server/snapshot.ts";
 import { createSync } from "./sync.ts";
@@ -54,6 +55,8 @@ function fakeHost() {
     batches: [] as Batch[],
     asked: [] as string[],
     failWork: null as string | null,
+    failRuns: null as Error | null,
+    failRunners: null as Error | null,
     onWatch: null as ((event: HostEvent) => void) | null,
     unwatched: 0,
     gate: null as Promise<void> | null,
@@ -88,8 +91,14 @@ function fakeHost() {
         state.asked.push(`recentRuns ${pipeline} ${limit}`);
         return state.recent.get(pipeline) ?? [];
       },
-      activeRuns: async () => state.active,
-      runners: async () => state.runners,
+      activeRuns: async () => {
+        if (state.failRuns) throw state.failRuns;
+        return state.active;
+      },
+      runners: async () => {
+        if (state.failRunners) throw state.failRunners;
+        return state.runners;
+      },
     },
     batches: { listBatches: async (limit) => state.batches.slice(0, limit) },
     watch: {
@@ -237,7 +246,8 @@ test("a failing part is recorded, the other parts still run, and the loop backs 
     await t.sync.refreshNow();
   }
   assert.deepEqual(delays, [3000, 3000, 3000]);
-  assert.ok(failed.length >= 2);
+  // The same failure again is not written at each poll (this clock moves a second per reading, so the 3 s wait passes now and then).
+  assert.ok(failed.length < 5, `${failed.length}`);
 
   t.state.failWork = null;
   await t.sync.refreshNow();
@@ -318,4 +328,62 @@ test("a host named in fullFirst gets a full pass at the first cycle: what it no 
     assert.deepEqual(t.state.asked.filter((asked) => asked.includes("Work")), first ? ["listWork -", "getWork 2"] : ["listWork w0"]);
     assert.deepEqual(t.store.list<WorkItem>("work").map((item) => item.ref.id), first ? ["1"] : ["1", "2"]);
   }
+});
+
+test("a part that keeps failing the same way is logged once, again when it changes or after the longest wait, and when it comes back and fails again", async () => {
+  let at = Date.parse("2026-11-16T10:00:00Z");
+  const t = setup({ maxBackoffMs: 60_000, now: () => new Date(at) });
+  const failed = () => t.store.eventsAfter(0, 1000).filter((event) => event.kind === "sync.failed");
+  t.state.failRuns = new Error("GitHub 500 on /actions/runs: boom");
+  for (let round = 0; round < 5; round++) {
+    at += 20_000;
+    await t.sync.refreshNow();
+  }
+  // Polls at 20 s: written at the first, and again once a minute has passed.
+  assert.equal(failed().length, 2);
+  assert.equal(loadSnapshot(t.store, new Date(at).toISOString()).sync.error, "fake runs: GitHub 500 on /actions/runs: boom");
+
+  t.state.failRuns = new Error("offline");
+  await t.sync.refreshNow();
+  assert.equal(failed().length, 3);
+  at += 20_000;
+  await t.sync.refreshNow();
+  assert.equal(failed().length, 3);
+
+  t.state.failRuns = null;
+  await t.sync.refreshNow();
+  t.state.failRuns = new Error("offline");
+  await t.sync.refreshNow();
+  assert.equal(failed().length, 4);
+});
+
+test("a part the host does not permit is no failure: no event, a good sync, Items and the polls as before, and the part stays empty", async () => {
+  const t = setup();
+  t.state.workPages.push({ items: [work("1")], cursor: "w1" });
+  t.state.failRuns = new NotPermitted('CI runs are not shown: the token cannot read GitHub Actions. Give it the "Actions" repository permission (read-only) to show them.');
+  t.state.failRunners = new NotPermitted("Runners are not shown: needs Administration.");
+  t.sync.start();
+  for (let round = 0; round < 3; round++) await t.sync.refreshNow();
+  assert.ok(!t.kinds().includes("sync.failed"));
+  assert.deepEqual(t.store.list<WorkItem>("work", "fake").map((item) => item.ref.id), ["1"]);
+  assert.ok(t.store.getValue(lastOkKey("fake")));
+  assert.equal(t.sync.nextDelayMs(), 1000);
+  const state = loadSnapshot(t.store, new Date().toISOString()).sync;
+  assert.ok(state.lastAt);
+  assert.equal(state.error, undefined);
+  assert.equal(buildBoard(loadSnapshot(t.store, new Date().toISOString()), new Date()).status.alerts.length, 0);
+
+  // Granted while Scope Soup runs: the next poll reads, and the note is gone.
+  t.state.failRuns = null;
+  t.state.failRunners = null;
+  t.state.active = [run("31", "running")];
+  await t.sync.refreshNow();
+  assert.deepEqual(t.store.list<Run>("run").map((stored) => stored.ref.id), ["31"]);
+  assert.equal(loadSnapshot(t.store, new Date().toISOString()).sync.error, undefined);
+
+  // Taken away again: what was read while permitted does not stay as if current.
+  t.state.failRuns = new NotPermitted("no");
+  await t.sync.refreshNow();
+  assert.deepEqual(t.store.list<Run>("run"), []);
+  t.sync.stop();
 });
