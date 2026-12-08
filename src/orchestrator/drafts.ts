@@ -129,13 +129,16 @@ export async function proposeDrafts(store: Store, drafts: DraftsHost, from: Ref,
   return result;
 }
 
+/** What a project beside GitHub or Jira reads of its meta branch's Items: a draft, or one that was a draft (denied, or moved on Approve). */
+export const isDraftRow = (work: WorkItem): boolean => work.proposedBy !== undefined && (work.draft === true || work.state === "done" || work.state === "abandoned");
+
 /**
  * A meta branch host as a GitHub or Jira project reads it beside its own host: only its drafts, still drafts or closed (denied, or moved
  * on Approve), so no open Item there is ever work on this project (an approved draft is its new issue). Its other Items (a move's
  * leftovers) stay off the board; no changes or watch.
  */
 export function draftsOnly(host: Host & { work: NonNullable<Host["work"]> }): Host {
-  const shown = (work: WorkItem): boolean => work.proposedBy !== undefined && (work.draft === true || work.state === "done" || work.state === "abandoned");
+  const shown = isDraftRow;
   const only = (page: Page<WorkItem>): Page<WorkItem> => ({ ...page, items: page.items.filter(shown) });
   return {
     info: host.info,

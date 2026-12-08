@@ -206,6 +206,21 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const quoted = workItem("A-1", { openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true }, question: 'Triage proposes a link: A-1 is blocked by DA-1 "Follow-up of A-2".', options: [] }] });
     assert.equal(fires("B4", obs({ items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { host: quoted }), item("DA-1", NOTHING), item("A-2", NOTHING, { item: workItem("A-2", { state: "done" }) })] })), null);
   });
+  it("B4", "a triage's link proposal about a closed Item: never on a board, and on the host until the next tick (#419)", () => {
+    const link = 'Triage, round 1: a rewrite of the description and 1 question waits for an answer: 1. Triage proposes a link: A-1 is blocked by A-2 "Tide table".';
+    const at = (action: Action, closed: boolean, question: string, asks: string[] = []) => obs({ action, items: [
+      item("A-1", { kind: "person", why: "rewrite" }, { asks, host: workItem("A-1", { openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true }, question, options: [] }] }) }),
+      item("A-2", NOTHING, { item: workItem("A-2", closed ? { state: "abandoned" } : {}) }),
+    ] });
+    const close: Action = { kind: "close", item: "A-2", state: "abandoned" };
+    assert.equal(fires("B4", at(tick, false, link, [link])), null);
+    assert.match(fires("B4", at(tick, false, link, [link]), at(close, true, link, [link])) ?? "", /the board asks on A-1 about a link to A-2/);
+    assert.equal(fires("B4", at(tick, false, link), at(close, true, link), at({ kind: "sync" }, true, link)), null);
+    assert.match(fires("B4", at(tick, false, link), at(close, true, link), at(tick, true, link)) ?? "", /about A-2, which is closed/);
+    // Another question about it is judged at once.
+    const other = "Close A-2 as a duplicate of A-1?";
+    assert.match(fires("B4", at(tick, false, other), at(close, true, other)) ?? "", /about A-2, which is closed/);
+  });
   it("B4", "with several machines: a close first read in the tick that asked waits for the next tick; another machine's question is its own (#284)", () => {
     const asks = (machine: string) => workItem("A-1", { openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true, machine }, question: "Close A-2 as a duplicate of A-1?", options: [] }] });
     const at = (action: Action, host: WorkItem, closed: boolean) => obs({ machine: "laptop-a", action, items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { host }), item("A-2", NOTHING, { item: workItem("A-2", closed ? { state: "done" } : {}) })] });
@@ -863,6 +878,9 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("O1", restructured([madeAs("A-3"), EDITED, { ...EDITED, after: fields({ body: "New. New." }) }])) ?? "", /"edit A-2" happened 2 times/);
     assert.match(fires("O1", restructured([madeAs("A-3")], { over: "done" })) ?? "", /it is done, and "edit A-2" never happened/);
     assert.match(fires("O1", restructured([madeAs("A-3"), EDITED], { over: "done" }, [workItem("A-1"), workItem("A-2"), workItem("A-3")])) ?? "", /the link "new-1 parent A-1" is not there/);
+    assert.equal(fires("O1", restructured([madeAs("A-3"), EDITED], { over: "done", now: [EDITED] }, [workItem("A-1"), workItem("A-2"), workItem("A-3")])), null, "taken away since an earlier step");
+    const marked = (id: string) => workItem(id, { body: madeAs(id).after.body, parent: workItem("A-1").ref });
+    assert.match(fires("O1", restructured([madeAs("A-3")], {}, [workItem("A-1"), workItem("A-2"), marked("A-3"), marked("A-4")])) ?? "", /A-3 and A-4 are both "Item new-1 of restructuring abc12345/);
     assert.match(fires("O1", restructured([{ ...EDITED, before: fields({ body: "A person's newer text." }) }])) ?? "", /replaced a text it was not made on: A person's newer text\./);
     assert.match(fires("O1", restructured([EDITED], { on: new Set() })) ?? "", /replaced a text that triage did not have when it started and nobody chose to replace: Old\./);
     assert.match(fires("O1", restructured([{ id: "A-1", before: fields(), after: fields({ state: "abandoned" }) }])) ?? "", /"close A-1" was written, and no operation asks for it/);
@@ -970,6 +988,15 @@ describe("runs the simulator shrank, held since their fix (links, #368)", { conc
       { kind: "tick" },
     ]);
   });
+});
+
+test("B4: restructuring seed 53, shrunk: a triage's link proposal about an Item a person just closed is off the board at once (#419)", async () => {
+  await holdsOn("B4", { items: 6, level: 3, slots: 3, steps: 300, profile: "normal", ageing: true, restructures: true }, [
+    { kind: "tick" },
+    { kind: "end", item: "A-3", v: 805062 },
+    { kind: "tick" },
+    { kind: "close", item: "A-2", state: "abandoned" },
+  ]);
 });
 
 /** A run the simulator shrank once, replayed: since its fix the rule holds on it. */

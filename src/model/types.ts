@@ -241,6 +241,8 @@ export interface OpenQuestion {
   fixed?: true;
   /** Set when the question is a proposed restructuring of the item. */
   proposal?: Restructuring;
+  /** The question is a triage's rewrite on one line (a meta-branch log): its round, and each question it asks. */
+  rewrite?: { round: number; questions: string[] };
   /** The park that asked it (a meta-branch log's `set`): an answer names it too, as two parks of one instant may ask the same text. */
   set?: string;
 }
@@ -531,9 +533,10 @@ export interface ParkedRewrite {
   /** Round of the rewrite loop, from 1; there is no cap. */
   round: number;
   /**
+   * `index`: its place among the answers `POST /api/rewrite` takes; one that asks nothing any more is left out here (decision 184).
    * `stopsOn`: an answer that stops the Item (close it as a duplicate, hold for a conflict) and still keeps the rewrite.
    */
-  questions: { question: string; options: DecisionOption[]; recommendation: string; context?: string; multiSelect?: true; stopsOn?: string; /** A link the triage proposed (#368): answered Accept or Reject. */ link?: { type: LinkType; item: Ref; reason?: string } }[];
+  questions: { index: number; question: string; options: DecisionOption[]; recommendation: string; context?: string; multiSelect?: true; stopsOn?: string; /** A link the triage proposed (#368): answered Accept or Reject. */ link?: { type: LinkType; item: Ref; reason?: string } }[];
   /** The label changes proposed with the rewrite (existing labels only, never `scopesoup:*`), applied with it at Accept. */
   labels?: LabelChange;
   /** Labels the triage named that the repository does not have: dropped, and noted here. */

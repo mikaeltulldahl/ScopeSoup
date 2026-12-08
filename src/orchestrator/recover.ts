@@ -21,6 +21,7 @@
 import { restructuringNow } from "../core/restructure.ts";
 import type { LogRecord, OpenQuestion, RecordedAnswer, Session, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
+import { linkAsked, rewriteAsks } from "../core/questions.ts";
 import type { Store } from "../store/store.ts";
 import type { Context } from "./context.ts";
 import { SCOPESOUP } from "./hostActions.ts";
@@ -155,7 +156,10 @@ export function jobFromHost(item: WorkItem): Job | null {
   const { job, sessions, newest, review } = fromLines(item, log, startedAt);
 
   if (rewrite) {
-    const questions = rewrite.questions.map(decisionOf);
+    const questions = rewrite.questions.map((each): Decision => {
+      const link = linkAsked(item.ref, each.question);
+      return { ...decisionOf(each), ...(link ? { link: { ...link, ...(each.context ? { reason: each.context } : {}) } } : {}) };
+    });
     job.triage ??= { ready: true, size: "medium", paths: [], hidesDecision: false };
     job.triage.hidesDecision = questions.length > 0;
     const ids = rewrite.questions.flatMap((question) => (question.id ? [question.id] : []));
@@ -165,9 +169,7 @@ export function jobFromHost(item: WorkItem): Job | null {
       rewrite: { original: (item.body ?? "").trim(), text: rewrite.text, questions, round: rewrite.round, ...(rewrite.labels ? { labels: rewrite.labels } : {}) },
       posted: { id: rewrite.id, questions: ids, ...(askedAt ? { askedAt } : {}) },
     };
-    const said = questions.length > 0
-      ? `Triage, round ${rewrite.round}: a rewrite of the description and ${questions.length === 1 ? "1 question waits" : `${questions.length} questions wait`} for an answer: ${questions.map((each, index) => `${index + 1}. ${each.question}`).join(" ")}`
-      : `Triage, round ${rewrite.round}: a rewrite of the description waits for a person to accept, edit or reject.`;
+    const said = rewriteAsks(rewrite.round, questions.map((each) => each.question));
     const note = rewrite.bodyKnown ? "" : " The description the rewrite read is no longer known: the current one is shown as the original.";
     parkJob(job, { as: "needs-decision", reason: `${said}${note}`, at: rewrite.at }, asks);
     return job;

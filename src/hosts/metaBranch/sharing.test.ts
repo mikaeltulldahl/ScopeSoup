@@ -212,6 +212,33 @@ test("a round that cannot push counts the commits that wait, and a later one tha
   assert.deepEqual([back.state, back.waiting], ["shared", 0]);
 });
 
+test("a write that only counts when shared is taken back when its push fails, and comes back when the push had landed after all", async () => {
+  const origin = remote();
+  let answerLost = false;
+  const clone = cloneTestRepo(origin);
+  const network: RunGit = async (args, input, env) => {
+    const ran = await gitIn(clone.dir)(args, input, env);
+    return answerLost ? { code: 128, stdout: Buffer.alloc(0), stderr: "fatal: the connection was lost (test)" } : ran;
+  };
+  const a = laptop(origin, "laptop-a", "W", { network }, clone);
+  await port(a).createWork({ title: "Shared" });
+  const tip = clone.git(["rev-parse", REF]);
+  answerLost = true;
+  const url = clone.git(["remote", "get-url", "origin"]);
+  clone.git(["remote", "set-url", "origin", `${url}-gone`]);
+  await assert.rejects(port(a).createWork({ title: "Not kept" }, { onlyShared: true }), /could not be told, so it was not kept here either/);
+  await assert.rejects(port(a).editWork(work("W-1"), { title: "Not kept" }, { onlyShared: true }), /not kept here either/);
+  await assert.rejects(port(a).appendLog(work("W-1"), claim, { onlyShared: true }), /not kept here either/);
+  assert.equal(clone.git(["rev-parse", REF]), tip);
+  clone.git(["remote", "set-url", "origin", url]);
+  await assert.rejects(port(a).createWork({ title: "Landed" }, { onlyShared: true }), /not kept here either/);
+  assert.equal(clone.git(["rev-parse", REF]), tip);
+  answerLost = false;
+  assert.equal((await writer(a).share()).state, "shared");
+  assert.match(show(clone, "items/W-2/item.md"), /title: Landed/);
+  assert.deepEqual((await a.host.work.listWork()).items.map((item) => item.title), ["Shared", "Landed"]);
+});
+
 test("two laptops with one id prefix: the item created second moves to the next free id with its own lines, and is never merged into the other", async () => {
   const origin = remote();
   const a = laptop(origin, "laptop-a", "X");

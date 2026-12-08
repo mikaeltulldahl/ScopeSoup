@@ -33,6 +33,8 @@ export interface Rule {
 
 const OWN = "scopesoup@laptop-a";
 const isClosed = (i: ItemObs): boolean => i.item.state === "done" || i.item.state === "abandoned";
+/** The Items a triage proposes a link to in a question's text. */
+const linksAsked = (text: string): string[] => [...text.matchAll(/Triage proposes a link: \S+ [a-z ]+ (\S+) "/g)].map((match) => match[1]!);
 const prevOf = (prev: Observation | undefined, key: string): ItemObs | undefined => prev?.items.find((each) => each.key === key);
 /** The kinds `ctx.say` writes: standing conditions, written again only when their words change. */
 const SAID_KINDS = new Set(["orchestrator.idle", "orchestrator.claim_lost", "orchestrator.about_other_wait", "orchestrator.budget_wait", "orchestrator.resource_wait", "orchestrator.workspace_wait", "orchestrator.merge_queue_wait", "orchestrator.overturn_wait", "orchestrator.handback_waits"]);
@@ -398,7 +400,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "B4",
-    why: "Nothing stale is shown: no open question names a closed Item, and no closed Item has an open question (#199, #209, #198, #196). With several machines each judges its own questions, and a close from another machine is excused only in the observation of the tick that first read it, which asked before that read (#284).",
+    why: "Nothing stale is shown: no open question names a closed Item, and no closed Item has an open question (#199, #209, #198, #196). With several machines each judges its own questions, and a close from another machine is excused only in the observation of the tick that first read it, which asked before that read (#284). A triage's link proposal is off every board at once, and off the host by the next tick (#419).",
     check(o, _prev, memo) {
       // Per closed Item, how many ticks this machine had run when it first read it closed; a reopen forgets it.
       const ticks = ((memo.ticks as number | undefined) ?? 0) + (isTick(o) ? 1 : 0);
@@ -419,7 +421,13 @@ export const RULES: Rule[] = [
       // Multiplayer only: read closed in this very tick, which composed its questions from the store before that read, or at a fetch since
       // this machine's last tick. The excuse lasts until the next tick; the observations after it judge the question as any other.
       const justRead = (id: string): boolean => !!o.machine && readAt[id] === ticks && (isTick(o) || !!atFetch[id]);
-      const closed = o.items.filter((i) => isClosed(i) && !justRead(i.id)).map((i) => i.id);
+      const shut = o.items.filter(isClosed).map((i) => i.id);
+      const closed = shut.filter((id) => !justRead(id));
+      const shown = first(o.items, (i) => {
+        const about = (i.asks ?? []).flatMap(linksAsked).find((id) => shut.includes(id));
+        return about ? `the board asks on ${i.id} about a link to ${about}, which is closed` : null;
+      });
+      if (shown) return shown;
       return first(o.items, (i) => {
         if (!i.host) return null;
         // A question another Item's agent asked names that Item as the asker, not as its subject.
@@ -428,7 +436,9 @@ export const RULES: Rule[] = [
         for (const q of (i.host.openQuestions ?? []).filter((each) => !/^Asked by /.test(each.question) && !elsewhere(each))) {
           // An Item's title quoted in the question ("Follow-up of A-2") names no Item: only the ids outside quotes count.
           const words = q.question.replace(/"[^"]*"/g, '""');
-          const named = closed.find((id) => new RegExp(`\\b${id}\\b`).test(words));
+          // The host has a link proposal until the first tick after the close was read; no board shows it (above).
+          const waits = linksAsked(q.question).filter((id) => readAt[id] === ticks);
+          const named = closed.find((id) => !waits.includes(id) && new RegExp(`\\b${id}\\b`).test(words));
           if (named && i.id !== named) return `${i.id} still asks "${q.question.slice(0, 60)}", about ${named}, which is closed`;
         }
         return null;

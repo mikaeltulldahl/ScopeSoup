@@ -67,6 +67,8 @@ export interface Store {
   /** Small values that are not objects: cursors, settings, the pause flag. No event is written. */
   getValue(key: string): string | null;
   setValue(key: string, value: string): void;
+  /** Forgets a small value (a cursor of a host that is no longer read). No event is written. */
+  deleteValue(key: string): void;
 
   addUsageSample(sample: UsageSample): void;
   latestUsageSample(): UsageSample | null;
@@ -211,6 +213,7 @@ function storeOn(db: DatabaseSync, format: StoreFormat, known: number): Store {
   const selectLastSeq = db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM events");
   const selectValue = db.prepare("SELECT value FROM kv WHERE key = ?");
   const upsertValue = writable("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value");
+  const deleteValue = writable("DELETE FROM kv WHERE key = ?");
   const insertUsage = writable("INSERT INTO usage_samples (at, json) VALUES (?, ?)");
   const selectUsageSince = db.prepare("SELECT json FROM usage_samples WHERE at >= ? ORDER BY id");
   const selectUsage = db.prepare("SELECT json FROM usage_samples ORDER BY id DESC LIMIT 1");
@@ -324,6 +327,11 @@ function storeOn(db: DatabaseSync, format: StoreFormat, known: number): Store {
     setValue(key, value) {
       refuse();
       upsertValue!.run(key, value);
+    },
+
+    deleteValue(key) {
+      refuse();
+      deleteValue!.run(key);
     },
 
     addUsageSample(sample) {

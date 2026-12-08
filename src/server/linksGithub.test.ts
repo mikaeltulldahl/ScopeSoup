@@ -199,6 +199,51 @@ test("an Edit is checked whole before it writes: blockers with labels change not
   }
 });
 
+test("an issue reopened on GitHub that closes a ring of waits: the board says the Items wait on each other and which link to remove, until it is removed (decision 184)", async () => {
+  const fake = fakeIssues("harbour/tides", [1, 2, 3, 4]);
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
+  const store = openStore(":memory:");
+  const sync = createSync({ store, hosts: [host], intervalMs: 60_000, setTimer: () => () => {} });
+  await sync.refreshNow();
+  const result = validateConfig({ project: "tides", machineName: "laptop-a", repoPath: "/srv/clone" }, "/srv/scopesoup");
+  if (!result.ok) assert.fail(result.errors.join("; "));
+  const actions = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => result.config, store });
+  const server = createServer({ store, port: 0, hostEdit: { host: "github", edit: actions.editItem!, logsLinks: loggedLinkTypes(host.write) }, syncNow: () => sync.refreshNow() });
+  const base = (await server.start()).url;
+  const post = async (path: string, body: unknown): Promise<{ status: number; error?: { code: string; message: string } }> => {
+    const response = await fetch(base + path, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify(body) });
+    return { status: response.status, ...((await response.json()) as object) };
+  };
+  const link = async (id: string, change: Record<string, unknown>): Promise<void> => assert.equal((await post("/api/item/link", { ref: `github:work:${id}`, ...change })).status, 200);
+  const shown = async (id: string): Promise<Pick<ItemPage, "actor" | "waits" | "reason" | "ring">> => {
+    const { actor, waits, reason, ring } = (await (await fetch(`${base}/api/item?ref=github:work:${id}`)).json()) as ItemPage;
+    return { actor, ...(waits ? { waits } : {}), reason, ...(ring ? { ring } : {}) };
+  };
+  try {
+    for (const id of ["1", "2", "3", "4"]) assert.equal((await post("/api/item/edit", { ref: `github:work:${id}`, lane: "todo" })).status, 200);
+    await link("1", { add: { type: "blockedBy", item: "2" } });
+    await link("2", { add: { type: "blockedBy", item: "3" } });
+    await link("4", { add: { type: "blockedBy", item: "1" } });
+    assert.equal((await post("/api/item/edit", { ref: "github:work:2", state: "done" })).status, 200);
+    await link("3", { add: { type: "blockedBy", item: "1" } });
+    const refused = await post("/api/item/edit", { ref: "github:work:2", state: "todo" });
+    assert.deepEqual([refused.status, refused.error?.code], [409, "RING"]);
+    assert.equal(fake.issues.get("2")!.state, "closed");
+
+    fake.reopen(2);
+    await sync.refreshNow();
+    const words = '#1, #2 and #3 wait on each other for good (#1 blocked by #2, #2 blocked by #3, #3 blocked by #1). Remove one of these links, such as "#3 blocked by #1".';
+    for (const id of ["1", "2", "3"]) assert.deepEqual(await shown(id), { actor: "anyone", waits: "a link to remove", reason: words, ring: words }, id);
+    // One that waits on the ring is not in it.
+    assert.deepEqual(await shown("4"), { actor: "nobody", reason: "blocked by #1" });
+    await link("3", { remove: { type: "blockedBy", item: "1" } });
+    assert.deepEqual(await shown("1"), { actor: "nobody", reason: "blocked by #2" });
+  } finally {
+    await server.stop();
+    store.close();
+  }
+});
+
 test("closing the last sub-issue on GitHub frees its parent at the next poll, though GitHub does not touch the parent and the store lacks a sub-issue closed before", async () => {
   const fake = fakeIssues("harbour/tides", [1, 2, 3, 4]);
   for (const child of ["2", "3"]) fake.issues.get(child)!.parent_issue_url = `${ISSUES_API}/repos/harbour/tides/issues/1`;

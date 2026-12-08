@@ -4,11 +4,13 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
+import { linkQuestion, rewriteAsks } from "../core/questions.ts";
 import type { ItemPage } from "../core/views.ts";
 import { createMetaBranchHost } from "../hosts/metaBranch/index.ts";
 import type { MetaBranchHost } from "../hosts/metaBranch/index.ts";
 import type { TestRepo } from "../hosts/metaBranch/testRepo.ts";
 import { createTestRepo } from "../hosts/metaBranch/testRepo.ts";
+import type { Ref } from "../model/types.ts";
 import type { Store } from "../store/store.ts";
 import { openStore } from "../store/store.ts";
 import { createSync } from "../sync/index.ts";
@@ -153,6 +155,46 @@ test("rings through a parent are refused: a new child blocked by its parent or b
   assert.equal((await post("/api/item/link", { ref: child, add: { type: "blockedBy", item: idOf(top) } })).status, 409);
 });
 
+test("a reopen that would close a ring of waits is refused, naming the Items and a link to remove; without the link it goes through (decision 184)", async () => {
+  const a = await make("Chart index");
+  const b = await make("Chart borders", { todo: true });
+  const c = await make("Chart colours");
+  const [idA, idB, idC] = [a, b, c].map(idOf);
+  assert.equal((await post("/api/item/link", { ref: a, add: { type: "blockedBy", item: idB } })).status, 200);
+  // A parent waits on its children: "B parent of C" is a wait of the ring as a blocker is.
+  assert.equal((await post("/api/item/link", { ref: b, add: { type: "child", item: idC } })).status, 200);
+  assert.equal((await post("/api/item/edit", { ref: b, state: "done" })).status, 200);
+  assert.equal((await post("/api/item/link", { ref: c, add: { type: "blockedBy", item: idA } })).status, 200);
+  const before = repo.git(["rev-parse", META]);
+  for (const body of [{ ref: b, state: "todo" }, { ref: b, state: "todo", lane: "backlog" }, { ref: b, state: "doing" }]) {
+    const refused = await post("/api/item/edit", body);
+    assert.equal(refused.status, 409, JSON.stringify(refused.body));
+    assert.deepEqual(refused.body.error, {
+      code: "RING",
+      message: `${idB} is not reopened: ${idA}, ${idB} and ${idC} would wait on each other for good (${idA} blocked by ${idB}, ${idB} parent of ${idC}, ${idC} blocked by ${idA}). Remove one of these links, such as "${idC} blocked by ${idA}", then reopen it.`,
+    });
+  }
+  assert.equal(repo.git(["rev-parse", META]), before);
+  // The State menu's pick says the same.
+  const pick = await post("/api/item/pick", { ref: b, seen: (await page(b)).item.stamp, steps: [{ kind: "state", state: "todo" }, { kind: "lane", lane: "todo" }] });
+  assert.equal(pick.status, 409);
+  assert.match(String((pick.body.error as { message: string }).message), /would wait on each other for good/);
+  assert.equal((await post("/api/item/link", { ref: c, remove: { type: "blockedBy", item: idA } })).status, 200);
+  assert.equal((await post("/api/item/edit", { ref: b, state: "todo" })).status, 200);
+});
+
+test("a reopen and the link that would close the ring with it, sent at once, are not both written (decision 184)", async () => {
+  for (let round = 0; round < 3; round++) {
+    const a = await make(`Buoy list ${round}`);
+    const b = await make(`Buoy icons ${round}`, { blockedBy: [idOf(a)] });
+    const c = await make(`Buoy names ${round}`, { blockedBy: [idOf(b)] });
+    assert.equal((await post("/api/item/edit", { ref: b, state: "done" })).status, 200);
+    const requests = [() => post("/api/item/link", { ref: a, add: { type: "blockedBy", item: idOf(c) } }), () => post("/api/item/edit", { ref: b, state: "todo" })];
+    const got = await Promise.all((round % 2 ? requests.reverse() : requests).map((send) => send()));
+    assert.deepEqual(got.map((each) => each.status).sort(), [200, 409]);
+  }
+});
+
 test("a Parent link is edited into Blocked by the same Item, and back, in one request each", async () => {
   const top = await make("Lock times");
   const child = await make("Lock colours", { parent: idOf(top) });
@@ -246,6 +288,66 @@ test("a triage's proposal shows only on its own Item; accepted, the link is writ
   assert.deepEqual(await linksOn(a), [`blockedBy ${idOf(b)} by triage, accepted by Ada`]);
   assert.deepEqual(await linksOn(b), [`blocks ${idOf(a)} by triage, accepted by Ada`]);
   assert.equal((await page(a)).links[0]?.reason, "Needs the harbour first.");
+});
+
+test("a link proposal about an Item a person closes is off the board at once, and its place stays; a reopen brings it back (decision 184)", async () => {
+  const a = await make("Tide alarm", { body: "Ring at high tide." });
+  const b = await make("Alarm sounds");
+  const c = await make("Alarm times");
+  const [subject, sounds, times] = [a, b, c].map((each) => ({ host: "metaBranch", kind: "work" as const, id: idOf(each) })) as [Ref, Ref, Ref];
+  const options = [{ label: "Accept", description: "The link is kept." }, { label: "Reject", description: "No link." }];
+  const questions: Decision[] = [
+    { question: linkQuestion(subject.id, "blockedBy", sounds.id, "Alarm sounds"), options, recommendation: "Accept", link: { type: "blockedBy", item: sounds } },
+    { question: linkQuestion(subject.id, "related", times.id, "Alarm times"), options, recommendation: "Accept", link: { type: "related", item: times } },
+  ];
+  const texts = questions.map((each) => each.question);
+  const reason = rewriteAsks(1, texts);
+  const at = clock();
+  // The line on the meta branch, as the tick writes it: another machine's board has only this.
+  await host.write!.appendLog!(subject, { kind: "question", by: { who: "scopesoup", agent: true }, fields: { question: reason, options: [], parked: "needs-decision", rewrite: 1, asks: texts } });
+  const asked = async (): Promise<string[]> => {
+    const shown = await page(a);
+    return [...shown.questions.map((each) => each.question), ...(shown.parked ? [shown.parked.reason, ...(shown.parked.rewrite?.questions ?? []).map((each) => `${each.index} ${each.question}`)] : [])];
+  };
+  const state = async (to: string): Promise<void> => assert.equal((await post("/api/item/edit", { ref: b, state: to })).status, 200);
+  await state("doing");
+  assert.deepEqual(await asked(), [reason]);
+  await state("abandoned");
+  assert.deepEqual(await asked(), [rewriteAsks(1, [texts[1]!])]);
+  await state("todo");
+  assert.deepEqual(await asked(), [reason]);
+
+  // A job rebuilt from the log has the line's words and no questions of its own: its reason reads as the line does.
+  const rebuilt: Job = {
+    item: subject, workspace: "w", branch: `scopesoup/${subject.id}`, failures: 0, fixRounds: 0, startedAt: at,
+    at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason, at } },
+  };
+  store.tx(() => saveJobs(store, { ...loadJobs(store), [a]: rebuilt }));
+  await state("abandoned");
+  assert.equal((await page(a)).parked?.reason, rewriteAsks(1, [texts[1]!]));
+  await state("todo");
+
+  // The machine that asked has the job too.
+  const job: Job = {
+    item: subject, workspace: "w", branch: `scopesoup/${subject.id}`, failures: 0, fixRounds: 0, startedAt: at,
+    triage: { ready: true, size: "small", paths: [], hidesDecision: false, decision: questions[0]!, decisions: questions, rewrite: "Ring an hour before high tide." },
+    at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason, at }, ask: { is: "rewrite", rewrite: { original: "Ring at high tide.", text: "Ring an hour before high tide.", questions, round: 1 } } },
+  };
+  store.tx(() => saveJobs(store, { ...loadJobs(store), [a]: job }));
+  assert.deepEqual((await page(a)).parked?.rewrite?.questions.map((each) => [each.index, each.question]), [[0, texts[0]], [1, texts[1]]]);
+  await state("abandoned");
+  const left = await page(a);
+  assert.equal(left.parked?.reason, rewriteAsks(1, [texts[1]!]));
+  assert.deepEqual(left.parked?.rewrite?.questions.map((each) => [each.index, each.question]), [[1, texts[1]]]);
+  assert.deepEqual(left.proposals.map((each) => [each.index, each.item.ref.id]), [[1, times.id]]);
+
+  // A question still asked needs its answer. The one that is gone needs none, and keeps the rewrite.
+  assert.equal((await post("/api/rewrite", { ref: a, parkedAt: at, answers: [], action: "accept" })).status, 400);
+  const accepted = await post("/api/rewrite", { ref: a, parkedAt: at, answers: ["", "Accept"], action: "accept" });
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+  assert.equal(accepted.body.settled, "accepted");
+  assert.match(header(a), new RegExp(`^related: ${times.id}$`, "m"));
+  assert.doesNotMatch(header(a), /^blockedBy:/m);
 });
 
 /** Parks a triage's rewrite on `subject` with link proposals `links` (each answered Accept or Reject); the moment it parked. */

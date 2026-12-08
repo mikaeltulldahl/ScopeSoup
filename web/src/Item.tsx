@@ -934,8 +934,8 @@ function RewriteDiff({ before, after }: { before: string; after: string }) {
 function RewritePanel({ page, rewrite, reload, primary }: { page: ItemPage; rewrite: ParkedRewrite; reload: () => void; primary: boolean }) {
   const main = primary ? "primary" : undefined;
   const parked = page.parked!;
-  const questions: PanelQuestion[] = rewrite.questions.map((question, index) => ({
-    id: `rewrite:${parked.at}:${index}`, question: question.question, options: question.options, recommendation: question.recommendation,
+  const questions: PanelQuestion[] = rewrite.questions.map((question) => ({
+    id: `rewrite:${parked.at}:${question.index}`, question: question.question, options: question.options, recommendation: question.recommendation,
     ...(question.context ? { context: question.context } : {}), ...(question.multiSelect ? { multiSelect: true } : {}), entry: {},
   }));
   // The recommendation picked to begin with: its option, or (matching none) its words as Other.
@@ -943,7 +943,9 @@ function RewritePanel({ page, rewrite, reload, primary }: { page: ItemPage; rewr
     const row = optionRows(question.options, question.recommendation).find((each) => each.recommended);
     return [question.id, row ? { picked: [row.label], other: null } : { picked: [], other: question.recommendation ?? "" }];
   }));
-  const [held, change, sent] = useHeld(page.item.key, questions.map((question) => question.id), start);
+  const [kept, change, sent] = useHeld(page.item.key, questions.map((question) => question.id), start);
+  // A question that comes back while the page is open (its Item was reopened) begins with its recommendation too.
+  const held = { ...start(), ...kept };
   const recommended = questions.map((question) => answerText(start()[question.id], sendOf(question, "label")));
   const answers = questions.map((question) => answerText(held[question.id], sendOf(question, "label")));
   const [editing, setEditing] = useState(false);
@@ -958,8 +960,10 @@ function RewritePanel({ page, rewrite, reload, primary }: { page: ItemPage; rewr
   const closing = answers.some((answer, index) => answer.trim() !== recommended[index]!.trim() && rewrite.questions[index]!.stopsOn !== undefined && answer.trim() === rewrite.questions[index]!.stopsOn!.trim());
   // Someone edited the description since the rewrite was written; Accept is refused; Edit or Reject decides with it in view.
   const changed = (page.item.body ?? "").trim() !== rewrite.original.trim();
+  // Each answer at its question's place; one that asks nothing any more has none.
+  const placed = Array.from({ length: Math.max(0, ...rewrite.questions.map((question) => question.index + 1)) }, (_, place) => answers[rewrite.questions.findIndex((question) => question.index === place)] ?? "");
   const decide = (action: "accept" | "edit" | "reject") =>
-    send(() => postRewrite(page.item.key, parked.at, answers, action, action === "edit" ? text : undefined, action === "edit" ? parseLabelChange(labelText) : undefined).then(() => {
+    send(() => postRewrite(page.item.key, parked.at, placed, action, action === "edit" ? text : undefined, action === "edit" ? parseLabelChange(labelText) : undefined).then(() => {
       sent(questions.map((question) => question.id));
       reload();
     }));
@@ -1153,6 +1157,7 @@ function Relationships({ page, reload }: { page: ItemPage; reload: () => void })
           {can && page.canEdit && !finished && <>{" "}<button type="button" onClick={() => newChild(id)}>New child {itemNoun()}</button></>}
         </span>
       </div>
+      {page.ring && <p class="error">{page.ring}</p>}
       {adding && <LinkForm start={{ type: "blockedBy", item: "" }} parents={parents} busy={busy} words="Add" onSave={(link) => write(() => postLink(page.item.key, { add: link }))} onCancel={() => setAdding(false)} />}
       {page.links.length === 0 && page.proposals.length === 0 && !adding && <p class="empty">No links to other {itemNoun(true)}.</p>}
       <ul class="rows">

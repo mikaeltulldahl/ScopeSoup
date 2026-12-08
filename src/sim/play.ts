@@ -107,6 +107,7 @@ export function draw(world: SimWorld, rnd: Rng, options: RunOptions): Action {
   // ends by itself, so the hand-over owed beside the running session is what the tick reads (#211 step 3, #268).
   const owedOverSession = !world.shared && options.long === true && open.some((i) => owesHandOver(jobs[`metaBranch:work:${i.ref.id}`]) && live.includes(i.ref.id));
   if (owedOverSession && rnd.chance(0.8)) return { kind: "tick" };
+  if (world.wantedBack !== undefined && rnd.chance(0.3)) return { kind: "reopen", item: world.wantedBack };
   const kind = rnd.weighted(weights);
   // An abandoned Item asks whether to throw its branch away (#342): its question is answered as any other.
   const asking = [...open.filter((i) => parkedOf(jobs[`metaBranch:work:${i.ref.id}`]) || (i.openQuestions ?? []).length > 0), ...items.filter((i) => i.state === "abandoned" && openBranchQuestion(i))].map((i) => i.ref.id);

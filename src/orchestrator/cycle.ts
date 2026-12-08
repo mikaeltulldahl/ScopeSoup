@@ -16,6 +16,7 @@ import { closeAnswer, duplicatePair, reusableAnswer } from "../core/answerReuse.
 import { childMap, hasLink } from "../core/links.ts";
 import { restructuringDecided } from "../core/restructure.ts";
 import { readLinks } from "../store/links.ts";
+import { linkQuestion, rewriteAsks } from "../core/questions.ts";
 import { answersText, knownAnswers } from "../store/answers.ts";
 import { CHECKED_OUT, COMMIT_REFUSED, MERGE_CONFLICTS, pushStuck } from "../core/turns.ts";
 import { CheckedOutElsewhere, CommitRefused, MergeConflict } from "./worktree.ts";
@@ -479,6 +480,7 @@ async function tellPeople(ctx: Context, job: Job, as: ParkedAs, reason: string, 
       for (const line of lines) line.step = "implement";
     }
     if (rewriting) fields.rewrite = rewriting.round;
+    if (rewriting && rewriting.questions.length > 0) fields.asks = rewriting.questions.map((each) => each.question);
     if (retry) fields.retry = retry;
     if (questions.length === 0) lines.push(fields);
     // Where Scope Soup keeps the log (meta branch) each line goes through the outbox: owed until it is read back, and asked meanwhile, for
@@ -1912,7 +1914,7 @@ function linkProposals(ctx: Context, job: Job, links: readonly ItemLinkAnswer[],
     const that = other.ref.id;
     const stop = link.type === "duplicateOf" ? closeAnswer(self, that) : undefined;
     questions.push({
-      question: linkQuestion(self, link.type, that, other.title),
+      question: linkQuestion(self, link.type, that, clipText(other.title.replace(/\s+/g, " ").trim(), 200)),
       options: [
         { label: ACCEPT_LINK, description: `The link is kept${link.type === "blockedBy" ? `, and ${self} waits in Blocked until ${that} is done` : link.type === "blocks" ? `, and ${that} waits in Blocked until ${self} is done` : ""}.` },
         ...(stop ? [{ label: stop, description: closes ? `The link is kept, and Scope Soup closes ${self} on the host as a duplicate of ${that} (abandoned).` : `The link is kept, and ${self} is parked; close it on the host yourself.` }] : []),
@@ -1925,12 +1927,6 @@ function linkProposals(ctx: Context, job: Job, links: readonly ItemLinkAnswer[],
     });
   }
   return questions;
-}
-
-/** The words of a link proposal: "Triage proposes a link: A-3 is blocked by A-1 "its title"." */
-function linkQuestion(self: string, type: LinkType, that: string, title: string): string {
-  const words: Record<LinkType, string> = { blockedBy: "is blocked by", blocks: "blocks", related: "is related to", duplicateOf: "is a duplicate of", conflictsWith: "conflicts with" };
-  return `Triage proposes a link: ${self} ${words[type]} ${that} "${clipText(title.replace(/\s+/g, " ").trim(), 200)}".`;
 }
 
 /**
@@ -1982,9 +1978,7 @@ function rewriteReason(rewrite: Rewrite): string {
   const { round, questions, labels, droppedLabels: dropped = [] } = rewrite;
   const labelNote = !labels || isEmptyChange(labels) ? "" : ` Labels: ${changeText(labels)}.`;
   const droppedNote = dropped.length > 0 ? ` The triage named label${dropped.length > 1 ? "s" : ""} the repository does not have, dropped: ${dropped.join(", ")}.` : "";
-  return questions.length > 0
-    ? `Triage, round ${round}: a rewrite of the description and ${questions.length === 1 ? "1 question waits" : `${questions.length} questions wait`} for an answer: ${questions.map((each, index) => `${index + 1}. ${each.question}`).join(" ")}${labelNote}${droppedNote}`
-    : `Triage, round ${round}: a rewrite of the description waits for a person to accept, edit or reject.${labelNote}${droppedNote}`;
+  return `${rewriteAsks(round, questions.map((each) => each.question))}${labelNote}${droppedNote}`;
 }
 
 /**
