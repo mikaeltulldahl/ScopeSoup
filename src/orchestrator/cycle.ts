@@ -851,13 +851,13 @@ function parkRestructure(ctx: Context, job: Job, proposed: NonNullable<TriageAns
   return park(ctx, job, "needs-decision", `${reason} Accept, edit or reject it on the item page.`, { asks: { is: "restructuring", proposal } });
 }
 
+/** What the implementor is told besides its message: merge the approved change, or the round for an approval's `should` findings. */
+type Told = { merge?: true; shouldRound?: true };
+
 /**
  * Sends the change back to the implementor: its own agent session is resumed with `message` (review findings, a failed
  * merging), so it keeps its context. Without a known session the implement step starts afresh with the message after its prompt.
  */
-/** What the implementor is told besides its message: merge the approved change, or the round for an approval's `should` findings. */
-type Told = { merge?: true; shouldRound?: true };
-
 function backToImplementor(ctx: Context, job: Job, message: string, reason: string, told: Told = {}): void {
   const key = refKey(job.item);
   // A person's overturns kept for the work go with it, and are taken out of the list in the same transaction.

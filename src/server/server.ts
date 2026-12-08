@@ -1036,10 +1036,6 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     return sendJson(response, 200, { recorded: true, released, ...(waits.length > 1 ? { open: left } : {}) });
   }
 
-  /**
-   * A person starts an item over that is parked on a question or escalation of its implement step: `{ ref }`. The job is
-   * dropped (branch, review round and findings with it) and the item starts at triage. An answer would go on with the step instead.
-   */
   /** One message of a person to a session of the Item; 202 once the turn is started, the reply follows on `GET /api/chat`. */
   async function chatSend(request: IncomingMessage, response: ServerResponse): Promise<void> {
     let body: Record<string, unknown>;
@@ -1059,10 +1055,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     return sendJson(response, 202, { turn: sent.turn.id });
   }
 
-  /** What a move is decided from, for an Item as the store has it now. */
   /** When this process first read each pick request: a request lapses from then, whatever the clock of the machine that wrote it. */
   const firstSeen = new Map<string, number>();
 
+  /** What a move is decided from, for an Item as the store has it now. */
   function moveInput(work: WorkItem, lane: ItemPage["lane"]): MoveInput {
     const key = refKey(work.ref);
     const live = store.list<Session>("session").find((session) => refKey(session.subject) === key && !session.chat && isLive(session));
@@ -1480,6 +1476,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     return requestState(request, at, firstSeen.get(request.id));
   }
 
+  /**
+   * A person starts an item over that is parked on a question or escalation of its implement step: `{ ref }`. The job is
+   * dropped (branch, review round and findings with it) and the item starts at triage. An answer would go on with the step instead.
+   */
   async function startOver(request: IncomingMessage, response: ServerResponse): Promise<void> {
     let body: Record<string, unknown>;
     try {

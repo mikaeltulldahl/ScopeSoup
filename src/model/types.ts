@@ -496,7 +496,6 @@ export interface Parked {
 /** How the triage says an Item relates to another, and the links a person keeps (#368). */
 export type LinkType = "blockedBy" | "blocks" | "duplicateOf" | "conflictsWith" | "related";
 
-/** A link kept on one side only, apart from `blockedBy` (whose other side is Blocks) and the parent (#368). */
 /**
  * Scope Soup's record of a link a person made or accepted (#368): who made it and why (`by` "triage, accepted by …" for an accepted
  * proposal, with its reason), and whether the host keeps it (`kept: "host"`) or only this record does (`kept: "scopesoup"`, a type the
@@ -512,6 +511,7 @@ export interface StoredLink {
   kept: "host" | "scopesoup";
 }
 
+/** A link kept on one side only, apart from `blockedBy` (whose other side is Blocks) and the parent (#368). */
 export type KeptLinkType = "related" | "conflictsWith" | "duplicateOf";
 export const KEPT_LINK_TYPES: readonly KeptLinkType[] = ["related", "conflictsWith", "duplicateOf"];
 
