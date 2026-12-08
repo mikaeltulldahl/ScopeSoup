@@ -34,16 +34,16 @@ async function isBranch(git: Git, repo: string, name: string): Promise<boolean> 
  */
 export async function workOutsideBranch(git: Git, repo: string, base: string, branch: string): Promise<string | null> {
   const head = await readLog(git, repo, "HEAD");
-  if (!head) return `The log of HEAD in the workspace cannot be read, so commits and stashes made on another branch cannot be told apart from earlier ones`;
+  if (!head) return "The log of HEAD in the workspace cannot be read, so whether the session made commits elsewhere or a stash cannot be told.";
   // Oldest first.
   head.reverse();
-  const toBranch = new RegExp(`^checkout: moving from .* to ${branch.replace(/[.*+?^${}()|[\]\/]/g, "\$&")}$`);
-  let first = head.findIndex((entry) => toBranch.test(entry.message));
+  const toBranch = (message: string): boolean => message.startsWith("checkout: moving from ") && message.endsWith(` to ${branch}`);
+  let first = head.findIndex((entry) => toBranch(entry.message));
   let startAt = first >= 0 ? head[first]!.at : 0;
   if (first < 0) {
     const created = await readLog(git, repo, `refs/heads/${branch}`);
     const oldest = created?.[created.length - 1];
-    if (!oldest) return `${branch} was not checked out in this workspace according to its log, so earlier work cannot be told from this Item's`;
+    if (!oldest) return `${branch} was not checked out in this workspace according to its log, so earlier work cannot be told from this Item's.`;
     startAt = oldest.at;
     first = Math.max(0, head.findIndex((entry) => entry.at >= startAt));
   }
@@ -70,10 +70,10 @@ export async function workOutsideBranch(git: Git, repo: string, base: string, br
     const subject = (await git(["log", "-1", "--format=%s", move.sha], repo)).stdout.trim();
     const holders = (await git(["branch", "--contains", move.sha, "--format=%(refname:short)"], repo)).stdout.split("\n").map((line) => line.trim()).filter(Boolean);
     const where = holders.length > 0 ? `on ${holders.slice(0, 3).join(", ")}${holders.length > 3 ? ` and ${holders.length - 3} more` : ""}` : `on no branch, only in the log of HEAD (git reflog)`;
-    lines.push(`the commit ${move.sha.slice(0, 10)} (${subject.slice(0, 60)}), not on ${base.replace(/^refs\/remotes\//, "")}, ${where}`);
+    lines.push(`${move.sha.slice(0, 10)} (${subject.slice(0, 60)}), ${where}`);
   }
   if (lines.length > 0) {
-    return `The workspace made ${lines.length === 1 ? "work" : `${lines.length} commits`} that is not on ${branch} or main: ${lines.slice(0, 3).join("; ")}${lines.length > 3 ? `; and ${lines.length - 3} more` : ""}.`;
+    return `The workspace has ${lines.length === 1 ? "a commit" : `${lines.length} commits`} made here but not on ${branch} or main: ${lines.slice(0, 3).join("; ")}${lines.length > 3 ? `; and ${lines.length - 3} more` : ""}.`;
   }
   // The stash list is shared by every worktree of the repository: an entry is this workspace's when it was made after the start, on a
   // branch HEAD was on then (or, detached, on the commit HEAD was at then).
