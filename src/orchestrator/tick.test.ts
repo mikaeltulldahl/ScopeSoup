@@ -9,6 +9,7 @@ import { fixedConfig } from "../config/loader.ts";
 import type { ProjectConfig } from "../config/types.ts";
 import { validateConfig } from "../config/validate.ts";
 import type { Change, LogRecord, ScopeSoupEvent, Ref, Session, SessionStatus, UsageSample, WorkItem } from "../model/types.ts";
+import type { RestructureOp } from "../model/restructure.ts";
 import { optionText, refKey } from "../model/types.ts";
 import { branchQuestion } from "../model/branchQuestion.ts";
 import { buildBoard } from "../core/board.ts";
@@ -4715,31 +4716,30 @@ test("a proposed rewrite of the item's text in an answer (removed) is dropped: n
   assert.equal(w.lines.filter((line) => line.includes(" question ")).length, 0);
 });
 
-const PARTS = [
-  { title: "Part one", description: "Do the first half.", verification: "Test one.", goes: "child" as const },
-  { title: "Part two", description: "Do the second half.", verification: "Test two.", goes: "into" as const, into: "2" },
-];
-const RESTRUCTURE = { reason: "Two changes; the second belongs to item 2.", original: "umbrella", parts: PARTS.map((part) => (part.into ? { ...part, into: "#2" } : part)) };
-const RESTRUCTURE_REASON = "Triage proposes to restructure the Item: 1 new child Item, 1 into #2; the Item becomes their parent. Two changes; the second belongs to item 2.";
+const CREATE = { op: "create" as const, item: "new-1", title: "Part one", description: "Do the first half.", verification: "Test one." };
+const RESTRUCTURE = { reason: "Two changes; the second belongs to item 2.", ops: [CREATE, { op: "link", item: "new-1", type: "parent", to: "#1" }, { op: "edit", item: "#2", description: "Its own work, and the second half." }] };
+/** As parked: an Item is named by its id, and an edit names the text it was proposed on. */
+const opsOn = (two: WorkItem | null): RestructureOp[] => [CREATE, { op: "link", item: "new-1", type: "parent", to: "1" }, { op: "edit", item: "2", seen: two ? itemTextHash(two) : "", description: "Its own work, and the second half." }];
+const RESTRUCTURE_REASON = "Triage proposes to restructure the Item: 1 new Item, 1 edit, 1 link change. Two changes; the second belongs to item 2.";
 
 test("a triage that proposes a restructuring parks it, with a person's recorded answers carried over; one that does not hold together is left out", async () => {
-  const w = world(config(), [item("1")]);
+  const w = world(config(), [item("1"), item("2", { backlog: true, body: "Its own work." })]);
+  const OPS = opsOn(item("2", { body: "Its own work." }));
   addAnswer(w.store, { subject: ref("1"), answer: "Keep the old format.", by: "Ada", at: "2026-11-18T08:00:00.000Z", question: "Which format?" });
   await w.run();
   // Proposed whatever the size: a duplicate can be small.
   await step(w, "1", "succeeded", { ...TRIAGE_OK, restructure: RESTRUCTURE });
   const job = w.job("1");
   assert.equal(parkedOf(job)?.as, "needs-decision");
-  assert.deepEqual(restructuringOf(job)?.parts, PARTS, "the Item a part goes into is named by its id");
-  assert.equal(restructuringOf(job)?.original, "umbrella");
+  assert.deepEqual(restructuringOf(job)?.ops, OPS);
   assert.equal(restructuringOf(job)?.carried, "- Asked: Which format?\n  Answered: Keep the old format.");
   assert.equal(restructuringOf(job)?.reason, RESTRUCTURE_REASON);
   assert.deepEqual(w.calls, ["answerTurn 1 decision"]);
   // In the log too, so a restart (or another machine) puts it back.
-  assert.match(w.lines[0] ?? "", /^1 question \{"question":"Triage proposes.*"proposal":\{"id":"[0-9a-f]{8}","reason":"Triage proposes.*","original":"umbrella","parts":\[\{"title":"Part one".*"goes":"child"\},\{.*"goes":"into","into":"2"\}\],"carried":"- Asked: Which format\?.*"\},"parked":"needs-decision","set":"1@[^"]+"\}$/);
+  assert.match(w.lines[0] ?? "", /^1 question \{"question":"Triage proposes.*"proposal":\{"id":"[0-9a-f]{8}","reason":"Triage proposes.*","ops":\[\{"op":"create","item":"new-1","title":"Part one".*\},\{"op":"edit","item":"2","seen":"[^"]+",.*\}\],"carried":"- Asked: Which format\?.*"\},"parked":"needs-decision","set":"1@[^"]+"\}$/);
   // The board shows it as a person's turn.
   const held = loadSnapshot(w.store, new Date().toISOString()).parked?.find((each) => each.subject.id === "1");
-  assert.deepEqual(held?.proposal?.parts, PARTS);
+  assert.deepEqual(held?.proposal?.ops, OPS);
 
   // A verdict on an earlier proposal is not a decision to carry.
   const later = world(config(), [item("1")]);
@@ -4748,8 +4748,8 @@ test("a triage that proposes a restructuring parks it, with a person's recorded 
   await step(later, "1", "succeeded", { ...TRIAGE_OK, restructure: RESTRUCTURE });
   assert.equal(restructuringOf(later.job("1"))?.carried, undefined);
 
-  // The Item keeps a part but none goes to it, or a part has no title: left out, and the triage goes on as if none was given.
-  for (const restructure of [{ ...RESTRUCTURE, original: "keeps" }, { ...RESTRUCTURE, parts: [...PARTS, { title: " ", description: "", verification: "", goes: "child" }] }]) {
+  // No operations, or a new Item without a title: left out, and the triage goes on as if none was given.
+  for (const restructure of [{ ...RESTRUCTURE, ops: [] }, { ...RESTRUCTURE, ops: [...RESTRUCTURE.ops, { ...CREATE, item: "new-2", title: " " }] }]) {
     const odd = world(config(), [item("1")]);
     await odd.run();
     await step(odd, "1", "succeeded", { ...TRIAGE_OK, restructure });
@@ -5856,14 +5856,13 @@ test("a proposed restructuring is a question comment with the restructuring in i
   const job = loadJobs(w.store)[ghKey("1")]!;
   const [asked] = fake.comments.get("1")!;
   assert.deepEqual(parkedOf(job)?.questions, [String(asked!.id)]);
-  assert.equal(asked!.body!.split("\n\n<!--")[0], `**Q1: Proposed restructuring: ${RESTRUCTURE_REASON}**\n\n1. **Part one** (new sub-issue): Do the first half.\n2. **Part two** (added to #2): Do the second half.\n\nThis Item becomes the parent of its sub-issues.\n\nAccept, edit or reject the restructuring on Scope Soup's board.`);
-  assert.deepEqual(readMarker(asked!.body)?.data.proposal, { id: restructuringOf(job)!.id, reason: RESTRUCTURE_REASON, original: "umbrella", parts: PARTS });
+  assert.equal(asked!.body!.split("\n\n<!--")[0], `**Q1: Proposed restructuring: ${RESTRUCTURE_REASON}**\n\n1. New Item "Part one": Do the first half.\n2. Add link: "Part one" child of #1\n3. Edit #2 (description)\n\nAccept, edit or reject the restructuring on Scope Soup's board.`);
+  assert.deepEqual(readMarker(asked!.body)?.data.proposal, { id: restructuringOf(job)!.id, reason: RESTRUCTURE_REASON, ops: opsOn(w.store.get<WorkItem>({ ...job.item, id: "2" })) });
   assert.match(restructuringOf(job)!.id, /^[0-9a-f]{8}$/, "its own id, carried by its marker lines");
-  // The Item page reads it from the comment; the parts are found on GitHub, none yet.
+  // The Item page reads it from the comment; what is done is found on GitHub, nothing yet.
   const page = buildItemPage(loadSnapshot(w.store, new Date().toISOString()), ghKey("1"), new Date(w.clock.ms))!;
-  assert.deepEqual(page.proposal?.parts, PARTS);
-  assert.equal(page.proposal?.original, "umbrella");
-  assert.equal(page.proposal?.created, undefined);
+  assert.deepEqual(page.proposal?.ops, opsOn(w.store.get<WorkItem>({ ...job.item, id: "2" })));
+  assert.deepEqual(page.proposal?.done, []);
   assert.deepEqual(w.calls.filter((call) => call.startsWith("answerTurn")), []);
 });
 

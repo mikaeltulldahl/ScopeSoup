@@ -14,7 +14,7 @@ import type { Store } from "../store/store.ts";
 import { openStore } from "../store/store.ts";
 import { createSync } from "../sync/index.ts";
 import { loadAnswers } from "../store/answers.ts";
-import type { Job, Proposal } from "../orchestrator/jobs.ts";
+import type { Job } from "../orchestrator/jobs.ts";
 import { loadJobs, saveJobs, stepAt, parkedOf, writingOf, rewriteOf, settledOf } from "../orchestrator/jobs.ts";
 import type { ScopeSoupServer } from "./server.ts";
 import { createServer } from "./server.ts";
@@ -162,27 +162,6 @@ test("a decision on a proposal is refused for a bad action and when none is wait
   assert.equal((await post("/api/proposal", { ref, action: "accept" })).status, 404);
   assert.equal((await post("/api/proposal", { ref, action: "maybe" })).status, 400);
   assert.equal((await post("/api/proposal", { ref: "metaBranch:work:nope", action: "reject" })).status, 404);
-});
-
-test("a job stored with an old proposed rewrite shows no proposal, and none can be accepted", async () => {
-  const kept = openStore(":memory:");
-  const itemRef = { host: "fake", kind: "work" as const, id: "7" };
-  const at = "2026-11-18T09:00:00Z";
-  kept.put({ ref: itemRef, title: "Thing", body: "Old text.", state: "todo", hostState: "open", labels: [], blockedBy: [], openChildren: 0, updatedAt: at }, "sync", at);
-  const proposal = { description: "New text.", reason: "Because." } as unknown as Proposal;
-  saveJobs(kept, { "fake:work:7": { item: itemRef, workspace: "w", branch: "scopesoup/7", failures: 0, fixRounds: 0, startedAt: at, at: { kind: "parked", step: "implement", parked: { as: "needs-decision", reason: "A implement session proposes a new description for the item: Because.", at }, ask: { is: "restructuring", proposal } } } });
-  const plain = createServer({ store: kept, port: 0 });
-  const url = (await plain.start()).url;
-  try {
-    const shown = (await (await fetch(`${url}/api/item?ref=fake:work:7`)).json()) as ItemPage;
-    assert.equal(shown.proposal, undefined);
-    const response = await fetch(`${url}/api/proposal`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify({ ref: "fake:work:7", action: "accept" }) });
-    assert.equal(response.status, 404);
-    assert.ok(loadJobs(kept)["fake:work:7"], "the tick releases it, not the page");
-  } finally {
-    await plain.stop();
-    kept.close();
-  }
 });
 
 test("a triage's rewrite: keeping the recommendation accepts it in one action, the description changes and the old text stays in the history", async () => {

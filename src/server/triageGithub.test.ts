@@ -9,11 +9,11 @@ import { validateConfig } from "../config/validate.ts";
 import { createGitHubHost } from "../hosts/github/adapter.ts";
 import { readMarker } from "../hosts/github/conventions.ts";
 import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
+import type { RestructureOp } from "../model/restructure.ts";
 import type { Ref, WorkItem } from "../model/types.ts";
-import { createHostActions } from "../orchestrator/hostActions.ts";
+import { createHostActions, loggedLinkTypes } from "../orchestrator/hostActions.ts";
 import type { Job } from "../orchestrator/jobs.ts";
 import { loadJobs, saveJobs, parkedOf, atStep, rewriteOf, settledOf } from "../orchestrator/jobs.ts";
-import { restructuringOf } from "../orchestrator/restructure.ts";
 import { TooLarge } from "../ports/host.ts";
 import { knownAnswers } from "../store/answers.ts";
 import type { Store } from "../store/store.ts";
@@ -30,12 +30,12 @@ const ref = (id: string): Ref => ({ host: "github", kind: "work", id });
 const key = (id: string): string => `github:work:${id}`;
 const QUESTION = { question: "Metric or imperial?", options: [{ label: "Metric", description: "Metres." }, { label: "Imperial", description: "Feet." }], recommendation: "Metric" };
 const REWRITE = "Show the tide table in metres.";
-const PARTS = [
-  { title: "Tide heights", description: "Read the heights.", verification: "Heights show.", goes: "child" as const },
-  { title: "Tide times", description: "Read the times.", verification: "Times show.", goes: "child" as const },
-  { title: "Tide chart", description: "Draw the chart.", verification: "The chart shows.", goes: "child" as const },
-];
-const REASON = "Triage: too large for one change; it proposes 3 parts.";
+/** Three new Items under the triaged one. */
+const opsUnder = (parent: string): RestructureOp[] => ([["heights", "Read the heights."], ["times", "Read the times."], ["chart", "Draw the chart."]] as const).flatMap(([name, description]) => [
+  { op: "create" as const, item: `new-${name}`, title: `Tide ${name} (${parent})`, description, verification: `The ${name} show.` },
+  { op: "link" as const, item: `new-${name}`, type: "parent" as const, to: parent },
+]);
+const REASON = "Triage proposes 3 new Items.";
 
 let store: Store;
 let server: ScopeSoupServer;
@@ -57,7 +57,8 @@ function serverOn(into: Store, acts: ReturnType<typeof createHostActions>): Scop
     store: into, port: 0,
     questions: { host: "github", answer: acts.answerQuestion!, checkRewrite: acts.checkRewrite! },
     description: { host: "github", replace: acts.replaceDescription! },
-    restructure: [{ host: "github", write: host.write!, verificationInBody: true, issueNumbers: true }],
+    hostEdit: { host: "github", edit: acts.editItem!, logsLinks: loggedLinkTypes(host.write) },
+    restructure: [{ host: "github", write: host.write!, read: (asked) => host.work.getWork(asked), verificationInBody: true, issueNumbers: true }],
     syncNow: () => syncInto(into),
   });
 }
@@ -162,18 +163,18 @@ describe("triage rewrites and restructurings as comments", () => {
 
   test("a restructuring too large for a comment posts nothing", async () => {
     fake.clear();
-    const huge = [{ title: "All of it", description: "Tides. ".repeat(9000), verification: "", goes: "child" as const }];
-    await assert.rejects(actions.askQuestions!(ref("5"), [{ question: `Proposed restructuring: ${REASON}`, options: [], parked: "needs-decision", step: "triage", proposal: { id: "abc12345", reason: REASON, original: "umbrella" as const, parts: huge } }]), TooLarge);
+    const huge = [{ op: "create" as const, item: "new-1", title: "All of it", description: "Tides. ".repeat(9000), verification: "" }];
+    await assert.rejects(actions.askQuestions!(ref("5"), [{ question: `Proposed restructuring: ${REASON}`, options: [], parked: "needs-decision", step: "triage", proposal: { id: "abc12345", reason: REASON, ops: huge } }]), TooLarge);
     assert.deepEqual(writes(), []);
   });
 
-  test("with the store deleted mid-restructuring, the next Accept links the existing children and creates only the missing parts", async () => {
+  test("with the store deleted mid-restructuring, the next Accept makes no Item again and adds only the missing links", async () => {
     store.put((await host.work.getWork(ref("4")))!, "sync", at);
-    const asked = await actions.askQuestions!(ref("4"), [{ question: `Proposed restructuring: ${REASON}`, options: [], parked: "needs-decision", step: "triage", proposal: { id: "abc12345", reason: REASON, original: "umbrella" as const, parts: PARTS } }]);
-    assert.deepEqual(readMarker(fake.comments.get("4")!.at(-1)!.body)!.data.proposal, { id: "abc12345", reason: REASON, original: "umbrella", parts: PARTS });
-    saveJobs(store, { ...loadJobs(store), [key("4")]: jobFor("4", ({ at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: REASON, at, questions: asked!.ids, askedAt: asked!.at }, ask: { is: "restructuring", proposal: { id: "abc12345", reason: REASON, original: "umbrella" as const, parts: PARTS } } } })) });
+    const asked = await actions.askQuestions!(ref("4"), [{ question: `Proposed restructuring: ${REASON}`, options: [], parked: "needs-decision", step: "triage", proposal: { id: "abc12345", reason: REASON, ops: opsUnder("4") } }]);
+    assert.deepEqual(readMarker(fake.comments.get("4")!.at(-1)!.body)!.data.proposal, { id: "abc12345", reason: REASON, ops: opsUnder("4") });
+    saveJobs(store, { ...loadJobs(store), [key("4")]: jobFor("4", ({ at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: REASON, at, questions: asked!.ids, askedAt: asked!.at }, ask: { is: "restructuring", proposal: { id: "abc12345", reason: REASON, ops: opsUnder("4") } } } })) });
 
-    // Part 1 is created and linked; part 2 is created, but GitHub refuses its link.
+    // All three are created, but GitHub takes only the first one's link.
     let links = 0;
     fake.onCall = (call) => {
       if (call === `POST ${R}/4/sub_issues` && ++links === 1) fake.refusesSubIssues = true;
@@ -183,19 +184,13 @@ describe("triage rewrites and restructurings as comments", () => {
     fake.refusesSubIssues = false;
     assert.equal(first.status, 502);
     assert.equal(await errorCode(first), "RESTRUCTURE_INCOMPLETE");
-    assert.deepEqual([...fake.issues.keys()], ["1", "2", "3", "4", "5", "6", "7"]);
-    // `created` is not stored: the children are the sub-issues with the part line.
-    assert.equal(restructuringOf(loadJobs(store)[key("4")])?.created, undefined);
+    assert.deepEqual([...fake.issues.keys()], ["1", "2", "3", "4", "5", "6", "7", "8"]);
+    assert.match(fake.issues.get("6")!.body ?? "", /Item new-heights of restructuring abc12345 of #4\.$/);
 
-    // Part 1 was made before the line changed, naming the ref key: it is still found.
-    const old = fake.issues.get("6")!;
-    assert.match(old.body ?? "", /Part 1 of restructuring abc12345 of #4\.$/);
-    old.body = (old.body ?? "").replace("Part 1 of restructuring abc12345 of #4.", "Part 1 of restructuring abc12345 of github:work:4.");
-    old.updated_at = "2026-11-22T11:00:00Z";
     // The store is deleted: a new one is synced from GitHub, with no job.
     const fresh = openStore(":memory:");
     await syncInto(fresh);
-    assert.equal(fresh.get<WorkItem>(ref("4"))?.openQuestions?.[0]?.proposal?.parts.length, 3);
+    assert.equal(fresh.get<WorkItem>(ref("4"))?.openQuestions?.[0]?.proposal?.ops.length, 6);
     const freshActions = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config, store: fresh });
     const second = serverOn(fresh, freshActions);
     const url = (await second.start()).url;
@@ -204,12 +199,12 @@ describe("triage rewrites and restructurings as comments", () => {
       const done = await post("/api/proposal", { ref: key("4"), action: "accept" }, url);
       assert.equal(done.status, 200, await done.clone().text());
       assert.deepEqual(((await done.json()) as { created: string[] }).created, [key("6"), key("7"), key("8")]);
-      // #7 is linked, #8 created; nothing else is made.
-      assert.deepEqual(writes(), [`POST ${R}/4/sub_issues`, `POST ${R}`, `POST ${R}/4/sub_issues`, `POST ${R}/4/comments`, `DELETE ${LABEL_PATH.replace("%s", "4")}`]);
+      // #7 and #8 are linked; nothing is made.
+      assert.deepEqual(writes(), [`POST ${R}/4/sub_issues`, `POST ${R}/4/sub_issues`, `POST ${R}/4/comments`, `DELETE ${LABEL_PATH.replace("%s", "4")}`]);
       assert.deepEqual([...fake.issues.keys()], ["1", "2", "3", "4", "5", "6", "7", "8"]);
-      for (const [index, child] of ["6", "7", "8"].entries()) {
+      for (const [child, name] of [["6", "heights"], ["7", "times"], ["8", "chart"]] as const) {
         assert.equal(fake.issues.get(child)!.parent_issue_url, `${ISSUES_API}${R}/4`);
-        assert.match(fake.issues.get(child)!.body ?? "", new RegExp(`Part ${index + 1} of restructuring abc12345 of ${child === "6" ? "github:work:4" : "#4"}\\.$`));
+        assert.match(fake.issues.get(child)!.body ?? "", new RegExp(`Item new-${name} of restructuring abc12345 of #4\.$`));
       }
       assert.deepEqual([lastMarker("4").data.to, lastMarker("4").data.proposal], [Number(asked!.ids[0]), "accepted"]);
       assert.equal(fresh.getValue("person.answers"), null);
@@ -222,9 +217,9 @@ describe("triage rewrites and restructurings as comments", () => {
 
   test("Reject of a restructuring posts an answer comment with proposal rejected and un-parks the Item", async () => {
     store.put((await host.work.getWork(ref("5")))!, "sync", at);
-    const parts = PARTS.slice(0, 2).map((part) => ({ ...part, title: `${part.title} (5)` }));
-    const asked = await actions.askQuestions!(ref("5"), [{ question: `Proposed restructuring: ${REASON}`, options: [], parked: "needs-decision", step: "triage", proposal: { id: "abc12345", reason: REASON, original: "umbrella" as const, parts } }]);
-    saveJobs(store, { ...loadJobs(store), [key("5")]: jobFor("5", ({ at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: REASON, at, questions: asked!.ids, askedAt: asked!.at }, ask: { is: "restructuring", proposal: { id: "abc12345", reason: REASON, original: "umbrella" as const, parts } } } })) });
+    const ops = opsUnder("5");
+    const asked = await actions.askQuestions!(ref("5"), [{ question: `Proposed restructuring: ${REASON}`, options: [], parked: "needs-decision", step: "triage", proposal: { id: "abc12345", reason: REASON, ops } }]);
+    saveJobs(store, { ...loadJobs(store), [key("5")]: jobFor("5", ({ at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: REASON, at, questions: asked!.ids, askedAt: asked!.at }, ask: { is: "restructuring", proposal: { id: "abc12345", reason: REASON, ops } } } })) });
     const response = await post("/api/proposal", { ref: key("5"), action: "reject" });
     assert.equal(response.status, 200, await response.clone().text());
     assert.deepEqual(await response.json(), { recorded: true, released: true });
