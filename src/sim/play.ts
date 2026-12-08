@@ -286,6 +286,8 @@ export async function play(seed: number, options: RunOptions, given?: Action[], 
   } else {
     for (let i = 0; i < options.steps; i++) await run(draw(world, rnd, options));
     await run({ kind: "fair" });
+    // A store lost just before: the person pulls the Items into To do in the first round, so they are read first.
+    if (world.items().length === 0) await run({ kind: "sync" });
     // The tail: N rounds, or until every Item is at an end.
     // Two ticks a round: about 40 ticks plus 25 per Item, as the issue starts N at.
     const rounds = 20 + 12 * (options.restructures ? world.items().length : options.items);
