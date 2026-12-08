@@ -26,6 +26,7 @@ import { linkAsked, rewriteAsks } from "../core/questions.ts";
 import type { Store } from "../store/store.ts";
 import type { Context } from "./context.ts";
 import { SCOPESOUP } from "./hostActions.ts";
+import { plainText } from "./hostText.ts";
 import type { Ask, Decision, Finding, Job, JobStep, ParkedAs } from "./jobs.ts";
 import { formatFindings, atStep, editParked, owesHandOver, parkJob, parkedOf, proposing, stepAt, WRAPPED_UP } from "./jobs.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
@@ -159,7 +160,7 @@ export function jobFromHost(item: WorkItem): Job | null {
   if (rewrite) {
     const questions = rewrite.questions.map((each): Decision => {
       const link = linkAsked(item.ref, each.question);
-      return { ...decisionOf(each), ...(link ? proposing(item.ref, { ...link, ...(each.context ? { reason: each.context } : {}) }) : {}) };
+      return { ...plainChoices(decisionOf(each)), ...(link ? proposing(item.ref, { ...link, ...(each.context ? { reason: each.context } : {}) }) : {}) };
     });
     job.triage ??= { ready: true, size: "medium", paths: [], hidesDecision: false };
     job.triage.hidesDecision = questions.length > 0;
@@ -277,6 +278,12 @@ function resumeFromLines(job: Job, log: readonly LogRecord[], sessions: readonly
   }
   return null;
 }
+
+/** The host holds a question's options and recommendation made inert; the answers they are compared with are read plain (`plainText`). */
+const plainChoices = (decision: Decision): Decision => ({
+  ...decision, recommendation: plainText(decision.recommendation),
+  options: decision.options.map((option) => (typeof option === "string" ? plainText(option) : { ...option, label: plainText(option.label) })),
+});
 
 const decisionOf = (asked: OpenQuestion): Decision => ({ question: asked.question, options: asked.options, recommendation: asked.recommendation ?? "", ...(asked.context ? { context: asked.context } : {}), ...(asked.multiSelect ? { multiSelect: true as const } : {}) });
 

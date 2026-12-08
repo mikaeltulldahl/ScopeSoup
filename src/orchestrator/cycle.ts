@@ -5,6 +5,7 @@
 // reviewed change through the merge queue; no change waits for a person's approval.
 // Every other end parks the Item with a reason: needs a decision, not ready, escalated.
 
+import { plainText } from "./hostText.ts";
 import { jobScope, logOf } from "./scope.ts";
 import type { Change, DraftRole, LabelChange, RecordedAnswer, Ref, RepoLabel, Session, WorkItem } from "../model/types.ts";
 import { changeText, isEmptyChange, keepProposal } from "../model/labels.ts";
@@ -662,13 +663,14 @@ async function questionsDeleted(ctx: Context, item: Ref, deleted: AskedText[]): 
 export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Promise<boolean> {
   const posted = rewritePosted(job);
   const rewrite = parkedRewrite(job);
-  if (!posted || posted.questions.length === 0 || !rewrite) return false;
-  if (posted.askedAt && Date.parse(item.updatedAt) < Date.parse(posted.askedAt)) return false;
-  const key = refKey(job.item);
+  if (!posted || !rewrite) return false;
   // The rewrite itself was decided on the host, by this board's request or another machine's. Whoever decided goes on with the settle
-  // (links, a stop); this one only sees to it once that has not happened for a while (#432).
+  // (links, a stop); this one only sees to it once that has not happened for a while (#432). A rewrite with no questions is decided alone.
   const decided = (item.answers ?? []).find((answer) => answer.to === posted.id);
   if (decided) return followDecided(ctx, job, item, rewrite, posted.questions, decided);
+  if (posted.questions.length === 0) return false;
+  if (posted.askedAt && Date.parse(item.updatedAt) < Date.parse(posted.askedAt)) return false;
+  const key = refKey(job.item);
   if (posted.answered) return false;
   const open = new Set((item.openQuestions ?? []).map((question) => question.id));
   const given = posted.questions.map((id) => (item.answers ?? []).find((answer) => answer.to === id));
@@ -683,7 +685,7 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
     return true;
   }
   if (given.some((answer) => !answer)) return false;
-  const answers = given.map((answer) => answer!.answer);
+  const answers = given.map((answer) => plainText(answer!.answer));
   const settle = ctx.deps.actions.settleQuestions;
   if (keepsRecommendations(rewrite, answers)) {
     notePosted(job, { ...posted, answered: true });
@@ -719,8 +721,7 @@ async function followDecided(ctx: Context, job: Job, item: WorkItem, rewrite: Re
     ctx.commit("orchestrator.job_released", `The triage's rewrite (round ${rewrite.round}) was decided on ${job.item.host} and Scope Soup went on with ${job.item.id} since: nothing is left for this job.`, key, { was });
     return true;
   }
-  // The host has the answers made inert (a keyword broken by an invisible character), so they are read as the options they picked.
-  const answers = ids.map((id) => (item.answers ?? []).find((answer) => answer.to === id)?.answer.replaceAll("​", ""));
+  const answers = ids.map((id) => { const given = (item.answers ?? []).find((answer) => answer.to === id)?.answer; return given === undefined ? undefined : plainText(given); });
   if (answers.some((answer) => answer === undefined)) return false;
   const action = decided.proposal === "rejected" ? "reject" : decided.proposal === "edited" ? "edit" : "accept";
   const settle = rewriteSettle(rewrite, answers as string[], action, ctx.at);
