@@ -4,7 +4,7 @@
 // shown or kept. The Items a person ticks move with `src/items/moveToHost.ts`; the rest stay on the meta branch. The same dialog
 // in join mode sets up a machine for the host the project already has ("Set up this machine").
 
-import { createClient, type FetchLike } from "../hosts/github/client.ts";
+import { createClient, type FetchLike, GitHubError } from "../hosts/github/client.ts";
 import { createJiraClient } from "../hosts/jira/client.ts";
 import { itemsJql } from "../hosts/jira/map.ts";
 import type { Records } from "../hosts/records.ts";
@@ -159,9 +159,11 @@ const messageOf = (error: unknown): string => (error instanceof Error ? error.me
 
 /**
  * Looks at the host with the token from the environment: the repository (and whether the token may write to it), or the Jira
- * account and how many open issues of the project (within the filter) would be the Items. Reads only.
+ * account and how many open issues of the project (within the filter) would be the Items. Reads only. For GitHub it also says
+ * which reads a fine-grained token cannot make (#416): the CI runs and runners only fill parts of the board, so their missing
+ * permission is a line, not a problem; with `waitsForGitHubCi` (`mergeQueue.ci: "github"`) the checks the queue waits for are tried too.
  */
-export async function lookAtHost(kind: ConnectKind, connection: HostConnection, deps: ConnectDeps): Promise<{ problems: string[]; lines: string[] }> {
+export async function lookAtHost(kind: ConnectKind, connection: HostConnection, deps: ConnectDeps, needs: { waitsForGitHubCi?: boolean } = {}): Promise<{ problems: string[]; lines: string[] }> {
   const variable = TOKEN_VARIABLE[kind];
   const token = deps.env[variable];
   const host = connection.host;
@@ -175,11 +177,32 @@ export async function lookAtHost(kind: ConnectKind, connection: HostConnection, 
     const repo = String(host.repo);
     try {
       const client = createClient({ token, repo, ...fetchImpl, ...(deps.githubApi ? { apiUrl: deps.githubApi } : {}) });
-      const found = (await client.get<{ full_name?: string; has_issues?: boolean; permissions?: { push?: boolean } }>(client.repoPath(""))).data;
+      const found = (await client.get<{ full_name?: string; has_issues?: boolean; default_branch?: string; permissions?: { push?: boolean } }>(client.repoPath(""))).data;
       const problems: string[] = [];
       if (found.has_issues === false) problems.push(`${repo} has issues turned off on GitHub. Turn them on in the repository's settings first.`);
       if (write && found.permissions?.push !== true) problems.push(`The token in ${variable} cannot write to ${repo}. Give it write access to issues, or connect read-only.`);
-      return { problems, lines: [`${variable} is set and reads ${found.full_name ?? repo}${write && found.permissions?.push === true ? ", with write access" : ""}.`] };
+      const lines = [`${variable} is set and reads ${found.full_name ?? repo}${write && found.permissions?.push === true ? ", with write access" : ""}.`];
+      /** True when GitHub refuses a read for lack of a permission; any other answer (also a failure) says nothing here. */
+      const refused = async (path: string): Promise<boolean> => {
+        try {
+          await client.get(client.repoPath(path));
+          return false;
+        } catch (error) {
+          return error instanceof GitHubError && error.status === 403 && !error.rateLimited;
+        }
+      };
+      if (problems.length === 0) {
+        // One line for what a narrow token cannot read; nothing here is a problem: the Items, changes and records sync without it.
+        const gaps: string[] = [];
+        if (await refused("/actions/runs?per_page=1")) gaps.push(`GitHub Actions ("Actions", read-only): the board shows no CI runs${needs.waitsForGitHubCi ? " and a failed batch check reaches the implementor as a link without its log" : ""}`);
+        const head = encodeURIComponent(found.default_branch ?? "HEAD");
+        if (await refused(`/commits/${head}/check-runs?per_page=1`)) {
+          gaps.push(`check runs (the "Checks" permission: GitHub's documentation does not say whether a fine-grained token can have it, and names a classic token with the repo scope): a pull request's checks are shown as unknown${needs.waitsForGitHubCi ? ', and mergeQueue.ci "github" would merge nothing' : ""}`);
+        }
+        if (needs.waitsForGitHubCi && (await refused(`/commits/${head}/status?per_page=1`))) gaps.push('commit statuses ("Commit statuses", read-only): mergeQueue.ci "github" would merge nothing');
+        if (gaps.length > 0) lines.push(`Warning: the token cannot read ${gaps.join("; ")}. Everything else works.`);
+      }
+      return { problems, lines };
     } catch (error) {
       return { problems: [`GitHub did not answer for ${repo} with the token in ${variable}: ${messageOf(error)}`], lines: [] };
     }

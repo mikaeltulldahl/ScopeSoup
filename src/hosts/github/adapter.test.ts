@@ -4,7 +4,8 @@ import { createGitHubHost } from "./adapter.ts";
 import type { FakeRoute } from "./fakeFetch.ts";
 import { FAKE_API, fakeGitHub } from "./fakeFetch.ts";
 import { R, REPO, check, issue, job, pull, review, workflowRun } from "./fixtures.ts";
-import type { HostEvent } from "../../ports/host.ts";
+import { GitHubError } from "./client.ts";
+import { type HostEvent, NotPermitted } from "../../ports/host.ts";
 
 const OPEN_ISSUES = `${R}/issues?state=open&sort=updated&direction=asc&per_page=100`;
 const OPEN_PULLS = `${R}/pulls?state=open&sort=created&direction=asc&per_page=100`;
@@ -180,6 +181,38 @@ test("getChange reads mergeability from the single pull", async () => {
   assert.equal(await host.changes.getChange({ host: "github", kind: "change", id: "404" }), null);
 });
 
+test("a token that cannot read the check runs: the change is synced with no CI verdict (unknown, not passed), then with it once the permission is given", async () => {
+  const routes = pullRoutes();
+  routes[`${R}/commits/sha21a/check-runs?per_page=100`] = NO_RIGHTS;
+  routes[`${R}/commits/sha22a/check-runs?per_page=100`] = NO_RIGHTS;
+  let clock = Date.parse("2026-11-10T12:00:00Z");
+  const { fake, host } = setup(routes, { now: () => clock });
+  const first = await host.changes.listChanges();
+  assert.equal(first.items.length, 2);
+  for (const change of first.items) {
+    assert.ok(!change.verdicts.some((verdict) => verdict.dimension === "ci"), "no ci verdict at all: not pass, not none, not pending");
+  }
+  assert.ok(first.items[0]?.verdicts.some((verdict) => verdict.dimension === "review"), "the reviews are still read");
+  const asked = fake.calls.length;
+  const same = await host.changes.listChanges(first.cursor);
+  assert.equal(same.items.length, 0, "unchanged, and the refused read is not asked again");
+  assert.equal(fake.calls.filter((call) => call.path.includes("check-runs")).length, 2);
+  assert.ok(fake.calls.length > asked);
+
+  fake.set(`${R}/commits/sha21a/check-runs?per_page=100`, { body: { total_count: 1, check_runs: [check(1, "test", "completed", "success")] } });
+  fake.set(`${R}/commits/sha22a/check-runs?per_page=100`, { body: { total_count: 1, check_runs: [check(4, "test", "in_progress")] } });
+  clock += 5 * 60_000;
+  const granted = await host.changes.listChanges(first.cursor);
+  assert.deepEqual(granted.items.map((change) => change.verdicts.find((verdict) => verdict.dimension === "ci")?.value), ["pass", "pending"]);
+  // And taken away again: the change is reported again, without the verdict.
+  fake.set(`${R}/commits/sha21a/check-runs?per_page=100`, NO_RIGHTS);
+  fake.set(`${R}/commits/sha22a/check-runs?per_page=100`, NO_RIGHTS);
+  clock += 5 * 60_000;
+  const taken = await host.changes.listChanges(granted.cursor);
+  assert.equal(taken.items.length, 2);
+  assert.ok(taken.items.every((change) => !change.verdicts.some((verdict) => verdict.dimension === "ci")));
+});
+
 const ciRoutes = (): Record<string, FakeRoute | unknown[]> => ({
   [`${R}/actions/runs?status=queued&per_page=100`]: {
     body: { workflow_runs: [workflowRun(31, { status: "queued", conclusion: null, head_branch: "batch/7" })] },
@@ -244,15 +277,65 @@ test("workflow runs become runs: pipeline is the workflow name, active runs carr
   ]);
 });
 
-test("runners without admin rights: empty, remembered, and no longer a capability", async () => {
+const NO_RIGHTS = { status: 403, body: { message: "Resource not accessible by personal access token" } };
+
+test("runners without the Administration permission: NotPermitted, not asked again for a while, then asked again and noticed", async () => {
   const routes = ciRoutes();
-  routes[`${R}/actions/runners?per_page=100`] = { status: 403, body: { message: "Resource not accessible by personal access token" } };
-  const { fake, host } = setup(routes);
+  routes[`${R}/actions/runners?per_page=100`] = NO_RIGHTS;
+  let clock = Date.parse("2026-11-10T12:00:00Z");
+  const { fake, host } = setup(routes, { now: () => clock });
   assert.ok(host.info.capabilities.has("runners"));
-  assert.deepEqual(await host.ci.runners(), []);
-  assert.deepEqual(await host.ci.runners(), []);
+  await assert.rejects(host.ci.runners(), (error) => error instanceof NotPermitted && /Administration/.test(error.message));
+  await assert.rejects(host.ci.runners(), NotPermitted);
   assert.equal(fake.calls.length, 1);
   assert.ok(!host.info.capabilities.has("runners"));
+
+  // The permission is given while Scope Soup runs: the next ask, after the wait, sees the runners.
+  fake.set(`${R}/actions/runners?per_page=100`, { body: { runners: [{ id: 1, name: "box-1", status: "online", busy: false }] } });
+  await assert.rejects(host.ci.runners(), NotPermitted);
+  clock += 5 * 60_000;
+  assert.deepEqual((await host.ci.runners()).map((runner) => runner.name), ["box-1"]);
+  assert.ok(host.info.capabilities.has("runners"));
+});
+
+test("runs without the Actions permission: NotPermitted naming it, asked once per wait; a rate limit or a 500 is still an error", async () => {
+  const routes = ciRoutes();
+  for (const path of [`${R}/actions/runs?status=queued&per_page=100`, `${R}/actions/runs?status=in_progress&per_page=100`, `${R}/actions/workflows?per_page=100`, `${R}/actions/runs?head_sha=sha29&per_page=100`]) routes[path] = NO_RIGHTS;
+  let clock = Date.parse("2026-11-10T12:00:00Z");
+  const { fake, host } = setup(routes, { now: () => clock });
+  for (const ask of [() => host.ci.activeRuns(), () => host.ci.recentRuns("Full suite", 2), () => host.ci.runsFor("sha29")]) {
+    await assert.rejects(ask(), (error) => error instanceof NotPermitted && /"Actions"/.test(error.message));
+  }
+  const sent = fake.calls.length;
+  await assert.rejects(host.ci.activeRuns(), NotPermitted);
+  assert.equal(fake.calls.length, sent);
+
+  const failing = setup({ ...ciRoutes(), [`${R}/actions/runs?status=queued&per_page=100`]: { status: 500, body: { message: "boom" } } }).host;
+  await assert.rejects(failing.ci.activeRuns(), (error) => error instanceof GitHubError && error.status === 500);
+  const limited = setup({ ...ciRoutes(), [`${R}/actions/runs?status=queued&per_page=100`]: { status: 429, body: { message: "slow down" } } }).host;
+  await assert.rejects(limited.ci.activeRuns(), (error) => error instanceof GitHubError && error.status === 429);
+
+  fake.set(`${R}/actions/runs?status=queued&per_page=100`, { body: { workflow_runs: [] } });
+  fake.set(`${R}/actions/runs?status=in_progress&per_page=100`, { body: { workflow_runs: [] } });
+  clock += 5 * 60_000;
+  assert.deepEqual(await host.ci.activeRuns(), []);
+});
+
+test("the watch's runs probe is skipped while Actions is refused, and the other probes still report", async () => {
+  const probes = {
+    work: `${R}/issues?state=all&sort=updated&direction=desc&per_page=1`,
+    changes: `${R}/pulls?state=all&sort=updated&direction=desc&per_page=1`,
+    ci: `${R}/actions/runs?per_page=1`,
+  };
+  const timers: (() => void)[] = [];
+  const { fake, host } = setup({ [probes.work]: [issue(11)], [probes.changes]: [pull(21)], [probes.ci]: NO_RIGHTS }, { setTimer: (fn) => (timers.push(fn), () => undefined) });
+  const events: HostEvent[] = [];
+  await host.watch.watch((event) => events.push(event));
+  fake.set(probes.work, [issue(12)]);
+  timers.shift()?.();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(events.map((event) => [event.hint, event.subject?.id]), [["work", "12"]]);
+  assert.equal(fake.calls.filter((call) => call.path === probes.ci).length, 1);
 });
 
 test("whoami and apiBudget", async () => {

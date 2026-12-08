@@ -11,7 +11,7 @@ import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
 import { buildBoard } from "../core/board.ts";
-import type { HostConfig, ResourceConfig } from "../config/types.ts";
+import { type HostConfig, mergeQueueCi, type ResourceConfig } from "../config/types.ts";
 import type { OffboardView } from "../offboard/plan.ts";
 import type { BranchProtection } from "./branchProtection.ts";
 import type { PublicCode } from "./publicCode.ts";
@@ -3379,7 +3379,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const ticked = new Set(Array.isArray(body.move) ? body.move.filter((id): id is string => typeof id === "string") : []);
     const moving = open.filter((work) => ticked.has(work.ref.id));
     const checked = across ? null : await connectHost(options.configFile, connection, { ...editOptions, checkOnly: true });
-    const looked = checked?.ok ? await lookAtHost(kind, connection, deps) : { problems: [], lines: [] };
+    const looked = checked?.ok ? await lookAtHost(kind, connection, deps, { waitsForGitHubCi: view.present && view.config != null && mergeQueueCi(view.config) === "github" }) : { problems: [], lines: [] };
     // Said before anything is written (decision 178): a private tracker beside a public code repository. Only a warning.
     const publicCodeWords = checked?.ok && !join && options.publicCode
       ? await options.publicCode.before(kind === "github" ? { kind: "github", repo: String(host.repo) } : { kind: "jira", site: String(host.site), project: String(host.project) })

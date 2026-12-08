@@ -1,10 +1,10 @@
 // One pass over one host: pulls what the host has into the store. Each part fails on its own.
 
 import { childMap } from "../core/links.ts";
-import type { Batch, Change, Ref, Run, WorkItem } from "../model/types.ts";
+import type { Batch, Change, Ref, Run, Runner, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Host, Relationships } from "../ports/host.ts";
-import { WorkGone } from "../ports/host.ts";
+import { NotPermitted, WorkGone } from "../ports/host.ts";
 import type { Store } from "../store/store.ts";
 
 export const ACTOR = "sync";
@@ -54,7 +54,7 @@ export function outdated(works: readonly WorkItem[], now: readonly Relationships
   return [...stale.values()];
 }
 
-/** Returns the failures, one per part that threw. Never throws. */
+/** Returns the failures, one per part that threw. A part the host does not permit (`NotPermitted`: a token without a permission) stays empty and is no failure. Never throws. */
 export async function syncHost(store: Store, host: Host, options: HostSyncOptions, now: () => string): Promise<PartFailure[]> {
   const hostId = host.info.id;
   const failures: PartFailure[] = [];
@@ -62,7 +62,7 @@ export async function syncHost(store: Store, host: Host, options: HostSyncOption
     try {
       await fn();
     } catch (error) {
-      failures.push({ part: name, error: errorText(error) });
+      if (!(error instanceof NotPermitted)) failures.push({ part: name, error: errorText(error) });
     }
   };
 
@@ -162,8 +162,18 @@ export async function syncHost(store: Store, host: Host, options: HostSyncOption
 
   if (ci) {
     await part("runs", async () => {
-      const active = await ci.activeRuns();
       const stored = store.list<Run>("run", hostId);
+      let active: Run[];
+      try {
+        active = await ci.activeRuns();
+      } catch (error) {
+        // Not permitted any more: what was read while it was is not kept as if current.
+        if (error instanceof NotPermitted && stored.length > 0) {
+          const at = now();
+          store.tx(() => stored.forEach((run) => store.remove(run.ref, ACTOR, at)));
+        }
+        throw error;
+      }
       const isActive = (run: Run): boolean => run.status === "queued" || run.status === "running";
       const activeIds = new Set(active.map((run) => run.ref.id));
 
@@ -201,14 +211,22 @@ export async function syncHost(store: Store, host: Host, options: HostSyncOption
     const runners = ci.runners?.bind(ci);
     if (runners) {
       await part("runners", async () => {
-        const list = [...(await runners())].sort((a, b) => a.id.localeCompare(b.id));
-        const json = JSON.stringify(list);
-        const key = runnersKey(hostId);
-        if (store.getValue(key) === json) return;
-        store.tx(() => {
-          store.setValue(key, json);
-          store.appendEvent({ kind: "runner.updated", actor: ACTOR, data: { host: hostId, runners: list } }, now());
-        });
+        const save = (read: readonly Runner[]): void => {
+          const list = [...read].sort((a, b) => a.id.localeCompare(b.id));
+          const json = JSON.stringify(list);
+          const key = runnersKey(hostId);
+          if (store.getValue(key) === json) return;
+          store.tx(() => {
+            store.setValue(key, json);
+            store.appendEvent({ kind: "runner.updated", actor: ACTOR, data: { host: hostId, runners: list } }, now());
+          });
+        };
+        try {
+          save(await runners());
+        } catch (error) {
+          if (error instanceof NotPermitted) save([]);
+          throw error;
+        }
       });
     }
   }
