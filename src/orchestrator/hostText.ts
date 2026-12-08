@@ -54,12 +54,17 @@ function findRun(line: string, from: number, n: number): number {
 /**
  * The inline code spans of ordinary lines. Only what no host could read otherwise counts as code: a span opens and closes on one line
  * with runs of the same length, not after a backslash, not inside an unclosed `<...`, and without a `|` (a table splits its cells
- * before it reads spans). A backtick run with no such partner is plain text. A doubt makes the text plain, which is made inert.
+ * before it reads spans). A backtick run with no such partner is plain text, and so is the rest of its paragraph, since it can pair with one
+ * on a later line. Raw HTML has no spans up to a blank line, or at all after a tag like `pre` (`raw`). A doubt makes the text plain, which
+ * is made inert.
  */
-function spans(text: string): TextPiece[] {
+function spans(text: string, raw: boolean): TextPiece[] {
   const pieces: TextPiece[] = [];
   const add = (code: boolean, piece: string): void => void (piece && pieces.push({ code, text: piece }));
+  let doubt = raw;
   for (const line of text.split(/(?<=\n)/)) {
+    if (line.trim() === "") doubt = raw;
+    else if (HTML_LINE.test(line)) doubt = true;
     let at = 0;
     let from = 0;
     while (at < line.length) {
@@ -76,7 +81,8 @@ function spans(text: string): TextPiece[] {
       const close = findRun(line, at + run, run);
       const before = line.slice(0, at);
       const inTag = before.lastIndexOf("<") >= 0 && before.indexOf(">", before.lastIndexOf("<")) < 0;
-      if (close < 0 || inTag || line.slice(at, close + run).includes("|")) {
+      if (close < 0) doubt = true;
+      if (doubt || inTag || line.slice(at, close + run).includes("|")) {
         at += run;
         continue;
       }
@@ -90,7 +96,8 @@ function spans(text: string): TextPiece[] {
   return pieces;
 }
 
-const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+/** Not indented: one in a list ends with its list item, whether or not it was closed. */
+const FENCE_OPEN = /^(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 /** A line that starts raw HTML, which a host reads without Markdown until a blank line, and with some tags (`pre`, a comment) until their end. */
 const HTML_LINE = /^ {0,3}<[A-Za-z/!?]/;
@@ -111,12 +118,12 @@ export function splitCode(text: string): TextPiece[] {
     else pieces.push({ ...each });
   };
   let plain = "";
+  let htmlRaw = false;
   const flush = (): void => {
-    for (const each of spans(plain)) add(each);
+    for (const each of spans(plain, htmlRaw)) add(each);
     plain = "";
   };
   let fence: { char: string; length: number; text: string } | undefined;
-  let htmlRaw = false;
   let htmlBlock = false;
   for (const raw of text.split(/(?<=\n)/)) {
     const line = raw.replace(/\r?\n$/, "");

@@ -99,3 +99,14 @@ test("a bare #12 and GH-12 link to nothing, outside code, and read the same", ()
 #8
 \`\`\``);
 });
+
+test("a mention that a host would not read as code is made inert, though backticks are around it", () => {
+  for (const text of [
+    "a ` left open\nand ` @name ` after it",
+    "<div>\n`@name`\n</div>",
+    "<pre>\n\n`@name`\n\n</pre>",
+    "- a list\n  ```\n@name is out of the list\n  ```",
+  ]) assert.ok(!inertTextKeepingCode(text).includes("@name"), text);
+  // A new paragraph starts over.
+  assert.equal(inertTextKeepingCode("a ` left open\n\nand `@name` is code"), "a ` left open\n\nand `@name` is code");
+});

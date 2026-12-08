@@ -347,7 +347,6 @@ export class TooLarge extends Error {
   }
 }
 
-/** Every method is optional: a host implements what it can. */
 /** What a move carries into the new issue's record (`WritePort.carryOver`). `from` is the old Item's id. */
 export interface CarriedFacts {
   from: string;
@@ -357,6 +356,7 @@ export interface CarriedFacts {
   scope?: { size: string; paths: string[]; person: string };
 }
 
+/** Every method is optional: a host implements what it can. */
 export interface WritePort {
   /**
    * The link types `editWork` keeps on the host besides the blockers (#368): Jira's Related and Duplicate of as issue links. Absent: the
