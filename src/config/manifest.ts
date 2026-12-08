@@ -48,7 +48,7 @@ export function parseEntry(line: string): ManifestEntry | null {
   const at = isText(o.at) ? o.at : "";
   const by = isText(o.by) ? o.by : "";
   if (o.kind === "folder" && isText(o.path) && isText(o.what)) return { kind: "folder", path: o.path, what: o.what, at, by };
-  if (o.kind === "ref" && isText(o.ref) && o.ref.startsWith("refs/scopesoup/") && isText(o.what)) return { kind: "ref", ref: o.ref, what: o.what, at, by };
+  if (o.kind === "ref" && isText(o.ref) && /^refs\/scopesoup(-backup)?\//.test(o.ref) && isText(o.what)) return { kind: "ref", ref: o.ref, what: o.what, at, by };
   if (o.kind === "branch" && isText(o.branch) && isText(o.what)) return { kind: "branch", branch: o.branch, what: o.what, at, by };
   if (o.kind === "label" && isText(o.repo) && isText(o.name)) return { kind: "label", repo: o.repo, name: o.name, at, by };
   if (o.kind === "project-file" && isText(o.path) && typeof o.change === "string" && CHANGES.includes(o.change)) return { kind: "project-file", path: o.path, change: o.change as ProjectChange, at, by };
