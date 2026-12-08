@@ -37,7 +37,7 @@ export interface ItemObs {
   card?: CardView;
   /** The questions this machine's board asks on it, in words. */
   asks?: string[];
-  /** The served page with the server's additions (moves), for Items that wait for a person. */
+  /** The served page with the server's additions (moves), for Items that wait for a person, or whose questions are all answered. */
   served?: PageJson | null;
   /** The paths its triage named. */
   paths: string[];
@@ -286,7 +286,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const holder = item.holder;
     const product = job ? productWaitsFor({
       phase: phaseOf(job), ...(pickOf(job) ? { pick: pickOf(job)! } : {}),
-      facts: { closed: closedState(item), heldByPerson: personHolds(item, claimant), backlog: !!item.backlog, blockers, textHash: itemTextHash(item) },
+      facts: { closed: closedState(item), heldByPerson: personHolds(item, claimant), answered: shown.parkedByWork.get(key)?.ask?.is === "answered-elsewhere", backlog: !!item.backlog, blockers, textHash: itemTextHash(item) },
       world: {
         now: at, switches, level: world.configNow.level, usageReserve, paceHolds: live.length === 0 && kickBlocked, workCapped: waiting >= caps.work,
         sameFiles: others.filter((other) => other.paths.some((p) => paths.includes(p)) || conflicts.includes(other.key.split(":").pop()!) || other.conflicts.includes(item.ref.id)).map((other) => other.key),
@@ -299,7 +299,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const tickStep = action.kind === "tick" || action.kind === "inside-tick";
     const was = previous?.items.find((each) => each.key === key);
     const same = was?.served !== undefined && was.w.kind === w.kind && JSON.stringify(was.w) === JSON.stringify(w);
-    const served = w.kind === "person" && tickStep ? (same ? was!.served : await world.page(item.ref.id)) : undefined;
+    const served = w.kind === "answered" || (w.kind === "person" && tickStep) ? (same ? was!.served : await world.page(item.ref.id)) : undefined;
     const asks = asksOn(key);
     itemObs.push({ key, id: item.ref.id, item, ...(asks.length > 0 ? { asks } : {}), paths: job ? pathsOf(job) : [], used: job ? usedOf(job) : [], host: hostItems ? (hostItems.get(key) ?? null) : null, ...(job ? { job } : {}), w, ...(product ? { product } : {}), ...(cards.get(key) ? { card: cards.get(key)! } : {}), ...(served !== undefined ? { served } : {}), live: mine });
   }

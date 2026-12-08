@@ -18,7 +18,7 @@ import type { Job } from "./jobs.ts";
 import { forkPoint, watchMain } from "./mainGuard.ts";
 import { othersLines } from "./recover.ts";
 import { workBranch, workspaceKey, BRANCH_PREFIX } from "./paths.ts";
-import { atStep, sessionIdOf } from "./jobs.ts";
+import { atStep, jobNow, sessionIdOf } from "./jobs.ts";
 
 const SEEN_KEY = "orchestrator.handbacks";
 
@@ -102,9 +102,10 @@ export async function adoptHandbacks(ctx: Context, items: readonly WorkItem[], c
     const holder = item.holder;
     const held = holdStands(holder, Date.parse(ctx.at));
     if (held && holder?.actor.id !== actions.claimant) continue;
-    if (sessionIdOf(ctx.jobs[key])) continue;
+    const before = jobNow(store, ctx.jobs, key);
+    if (sessionIdOf(before)) continue;
     // Jira: a job of the Item already stands, so this hand-back is not taken on over it (nor replayed).
-    if (handed.comment && ctx.jobs[key]) continue;
+    if (handed.comment && before) continue;
     if (!handed.branch.startsWith(BRANCH_PREFIX) || handed.branch === BRANCH_PREFIX) {
       ctx.say("orchestrator.handback_refused", `The hand-back of ${item.ref.id} names the branch ${handed.branch}, which is not an item branch (${BRANCH_PREFIX}...). Scope Soup does not review it.`, key);
       pending.delete(key);
@@ -138,6 +139,8 @@ export async function adoptHandbacks(ctx: Context, items: readonly WorkItem[], c
     const main = await watchMain(ctx, job, `when the hand-back of ${item.ref.id} was taken on`);
     const base = main ? await forkPoint(ctx, job, head, main) : undefined;
     if (base) job.base = base;
+    // A person changed the Item's job, or made one, meanwhile: the hand-back waits for the next tick, which looks again (#451).
+    if (jobNow(store, ctx.jobs, key) !== before) continue;
     ctx.jobs[key] = job;
     seen.add(handed.key);
     pending.delete(key);

@@ -4,6 +4,7 @@ import { logOf } from "../orchestrator/scope.ts";
 import { loadOutbox, withOutbox } from "../orchestrator/outbox.ts";
 import type { JobStage, Snapshot, RunnerState, SyncState } from "../core/snapshot.ts";
 import type { Batch, Change, Ref, Parked, ParkedAsk, Run, Session, WorkItem } from "../model/types.ts";
+import { refKey } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
 import { loadJobs, resumesStep, parkedOf, stepAt, askOf, answeredOf, answeredElsewhere, settledWords, askedInLog, rewriteLeft, pushNotice, keepsOf } from "../orchestrator/jobs.ts";
 import { phaseOf, pickOf } from "../orchestrator/phase.ts";
@@ -41,6 +42,8 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
   const idle = store.getValue(KEYS.idle);
   const paced = readPacing(store)?.held;
   const proposedRewrites = openProposedRewrites(store);
+  const works = withOutbox(store.list<WorkItem>("work"), loadOutbox(store), loadJobs(store));
+  const byKey = new Map(works.map((work) => [refKey(work.ref), work]));
   return {
     ...(proposedRewrites.length > 0 ? { proposedRewrites } : {}),
     ...(idle ? { idle } : {}),
@@ -53,7 +56,7 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
     })(),
     ...(queue ? { queue } : {}),
     // Scope Soup's own blockers show as the host's do.
-    works: withOutbox(store.list<WorkItem>("work"), loadOutbox(store), loadJobs(store)),
+    works,
     changes: store.list<Change>("change"),
     runs: store.list<Run>("run"),
     batches: store.list<Batch>("batch"),
@@ -65,7 +68,8 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
       const control = readControl(store);
       return { paused: control.agents !== "started", agents: control.agents, triage: control.triage, implement: control.implement, review: control.review, mergeQueue: control.mergeQueue };
     })(),
-    parked: Object.values(loadJobs(store)).flatMap((job) => parkedView(job, store.get<WorkItem>(job.item), self) ?? []),
+    // Read from the Items as `works` has them and the tick reads them: an answer to a question its log is still owed counts (#450).
+    parked: Object.values(loadJobs(store)).flatMap((job) => parkedView(job, byKey.get(refKey(job.item)) ?? null, self) ?? []),
     // Absent with no job at all (a board with no orchestrator): the lanes are read from the host alone.
     ...(() => {
       const jobs = Object.values(loadJobs(store)).map((job) => jobStage(job, now));
@@ -103,11 +107,11 @@ function parkedView(job: Job, item: WorkItem | null, self: string | undefined): 
   const elsewhere = item ? answeredElsewhere(job, item, self) : undefined;
   if (elsewhere) return { subject: job.item, as, reason: elsewhere, at, ask: { is: "answered-elsewhere" } };
   const base = { subject: job.item, reason, at, ...(resumesStep(job) ? { canStartOver: true } : {}) };
-  if (as !== "needs-decision") return { ...base, as, ask: { is: "text" } };
-  const ask = parkedAsk(job, item);
+  const ask = as === "needs-decision" ? parkedAsk(job, item) : undefined;
   // Answered here before the tick goes on: it asks nothing, as when another machine's board answered it.
-  const settled = item ? settledWords(job, item, ask.is === "questions" ? ask.list.map((each) => each.answer) : []) : undefined;
-  return settled ? { subject: job.item, as, reason: settled, at, ask: { is: "answered-elsewhere" } } : { ...base, as, ask };
+  const settled = item ? settledWords(job, item, ask?.is === "questions" ? ask.list.map((each) => each.answer) : []) : undefined;
+  if (settled) return { subject: job.item, as, reason: settled, at, ask: { is: "answered-elsewhere" } };
+  return as === "needs-decision" ? { ...base, as, ask: ask! } : { ...base, as, ask: { is: "text" } };
 }
 
 /** What a job parked on a decision asks, with the answers known here. */

@@ -5,7 +5,7 @@ import type { WaitFacts, WaitWorld } from "./waits.ts";
 import { waitsFor, WRITING_WAIT_MS } from "./waits.ts";
 
 const now = "2026-01-01T12:00:00.000Z";
-const facts: WaitFacts = { closed: false, heldByPerson: false, backlog: false, blockers: [], textHash: "h" };
+const facts: WaitFacts = { closed: false, heldByPerson: false, answered: false, backlog: false, blockers: [], textHash: "h" };
 const world: WaitWorld = { now };
 const w = (phase: Phase, more: Partial<WaitFacts> = {}, inWorld: Partial<WaitWorld> = {}, pick?: Parameters<typeof waitsFor>[0]["pick"]) => waitsFor({ phase, facts: { ...facts, ...more }, world: { ...world, ...inWorld }, ...(pick ? { pick } : {}) });
 const waiting = (why: "first" | "again" = "first"): Phase => ({ at: "implement", run: { is: "waiting" }, why });
@@ -23,6 +23,8 @@ describe("waitsFor: one W from the phase, the Item and the world", { concurrency
     assert.deepEqual(w({ at: "asked", from: "triage", ask: { is: "rewrite" }, posting: false }), { kind: "person", why: "rewrite" });
     assert.deepEqual(w({ at: "asked", from: "triage", ask: { is: "rewrite" }, posting: true }), { kind: "person", why: "escalated" });
     assert.deepEqual(w({ at: "stuck", from: "hand-over" }), { kind: "person", why: "escalated" });
+    assert.deepEqual(w({ at: "asked", from: "triage", ask: { is: "questions", n: 3, answered: 2 }, posting: false }, { answered: true }), { kind: "answered" });
+    assert.deepEqual(w({ at: "stuck", from: "hand-over" }, { answered: true, heldByPerson: true }), { kind: "person", why: "holds" });
     assert.deepEqual(w({ at: "with-person" }), { kind: "person", why: "merge" });
     assert.deepEqual(w({ at: "queued" }), { kind: "queue" });
     assert.deepEqual(w({ at: "hand-over" }), { kind: "start", role: "hand-over", cause: "next" });

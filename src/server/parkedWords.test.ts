@@ -58,6 +58,19 @@ test("all of several questions answered, before the tick: nobody's turn, in word
   assert.doesNotMatch(`${card.waits} ${stuck.card.waits}`, /0 questions/);
 });
 
+test("a question, a not-ready or an escalation answered here while its push is owed: nobody's turn but the push's (#450)", () => {
+  const unpushed = { unpushed: { owed: true } } as Partial<Job>;
+  for (const as of ["needs-decision", "not-ready", "escalated"] as const) {
+    const at = { kind: "parked", step: "implement", parked: { as, reason: "Is it metres?", at: AT }, ...(as === "needs-decision" ? { ask: { is: "question", decision: decision("Is it metres?") } } : {}) } as Job["at"];
+    const open = shown(work("metaBranch", { log: [asked("Is it metres?")], openQuestions: [{ at: AT, by: BOT, question: "Is it metres?", options: [], set: `1@${AT}` }], needsDecision: true }), undefined as never, { ...unpushed, at });
+    assert.equal(open.page.actor, "anyone", as);
+    const done = shown(work("metaBranch", { log: [asked("Is it metres?"), answered("yes", "Is it metres?")] }), undefined as never, { ...unpushed, at });
+    assert.equal(done.page.parked?.ask?.is, "answered-elsewhere", as);
+    assert.equal(done.page.parked?.reason, "Ada answered: yes. The work goes on once scopesoup/1 is pushed from here.", as);
+    assert.equal(done.page.actor, "nobody", as);
+  }
+});
+
 const rewrite = (questions = PARTS) => ({ original: "Old text.", text: "New text.", round: 1, questions });
 const posted = { id: "c0", questions: ["c1", "c2"] };
 const hostAnswer = (to: string, answer: string): RecordedAnswer => ({ subject: { host: "github", kind: "work", id: "1" }, to, answer, by: "Ada", at: AT, ...(to === "c0" ? { proposal: "accepted" as const } : {}) });

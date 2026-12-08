@@ -223,7 +223,7 @@ Four switches, each on the overview lane it feeds, and the stop switch in the bo
 | Stop | the header | | `POST /api/stop` | `control.stopped` |
 
 - **Pause** on an agent role's lane: nothing new of that role starts; the others go on. Running sessions finish their current step; a step that is next for that role waits and keeps no slot. Review paused (or implementors, at level 2) also leaves hand-backs waiting.
-- **Pause** on the merge queue: no new merging starts and the queue builds no new batch. A merging under way finishes: its check runs to the end and it pushes if green. With `mergeQueue.ci: "github"` nothing is merged while merging is paused; a green batch merges once merging is started.
+- **Pause** on the merge queue: no new merging starts and the queue builds no new batch. A merging under way finishes: its check runs to the end and it pushes if green. With `mergeQueue.ci: "github"` nothing is merged while merging is paused; a green batch merges once merging is started. What the queue had decided before is still applied: the Item's log lines, its close, its released claim, or a question to a person. So too after Stop and a restart, as a start-up turns "stopped" into "paused". Nothing new reaches the main branch by it.
 - **Stop** (core rule 3, [`RULES.md`](RULES.md)): pauses all four, ends running sessions and cuts off a merge under way at its next safe point: a running check is stopped and nothing is pushed. The four show as "stopped"; each must be resumed again.
 - `POST /api/agents/start` and `/api/agents/pause` set the three agent roles at once. `POST /api/pause` and `/api/resume` do the same for all four.
 

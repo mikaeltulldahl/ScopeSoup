@@ -20,6 +20,8 @@ export type Wait =
   | { kind: "session"; role: Step }
   /** `n`: the questions still unanswered, when it asks several. */
   | { kind: "person"; why: PersonWhy; n?: number }
+  /** Parked for a person, and everything it asked is answered: the next tick goes on, or the push it waits for does (decision 197). */
+  | { kind: "answered" }
   | { kind: "blocker"; on: string[] }
   | { kind: "queue" }
   | { kind: "start"; role: Step | "hand-over"; cause: StartCause };
@@ -29,6 +31,8 @@ export interface WaitFacts {
   closed: boolean;
   /** A person (not an agent) holds it. */
   heldByPerson: boolean;
+  /** Everything the parked job asked is answered, as the board shows it. */
+  answered: boolean;
   backlog: boolean;
   /** The keys of what holds it as a blocker does: its open blockers, the host's and Scope Soup's own, and its open children (decision 175). */
   blockers: readonly string[];
@@ -74,6 +78,7 @@ export function waitsFor(input: WaitInput): Wait {
   if (facts.closed) return { kind: "nothing" };
   // Decision 3: a person's hold comes first, then the job's own state.
   const held = (): Wait | null => (facts.heldByPerson ? { kind: "person", why: "holds" } : null);
+  const heldOrAnswered = (): Wait | null => held() ?? (facts.answered ? { kind: "answered" } : null);
   switch (phase.at) {
     case "merged":
       return { kind: "nothing" };
@@ -82,14 +87,14 @@ export function waitsFor(input: WaitInput): Wait {
     case "review":
       return held() ?? (phase.run.is === "running" ? { kind: "session", role: phase.at } : startWait(phase.at, phase.run, phase.at === "implement" && phase.why === "first", input));
     case "asked":
-      return held() ?? (phase.posting ? { kind: "person", why: "escalated" }
+      return heldOrAnswered() ?? (phase.posting ? { kind: "person", why: "escalated" }
         : phase.ask.is === "questions" ? { kind: "person", why: "answer", n: Math.max(0, phase.ask.n - phase.ask.answered) }
         : phase.ask.is === "question" ? { kind: "person", why: "answer", n: 1 }
         : { kind: "person", why: phase.ask.is });
     case "not-ready":
-      return held() ?? { kind: "person", why: "not-ready" };
+      return heldOrAnswered() ?? { kind: "person", why: "not-ready" };
     case "stuck":
-      return held() ?? { kind: "person", why: "escalated" };
+      return heldOrAnswered() ?? { kind: "person", why: "escalated" };
     case "with-person":
       return held() ?? { kind: "person", why: "merge" };
     case "queued":

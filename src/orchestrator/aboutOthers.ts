@@ -11,7 +11,7 @@ import { knownAnswers } from "../store/answers.ts";
 import type { Store } from "../store/store.ts";
 import type { Context } from "./context.ts";
 import type { AboutOther, Decision, Job } from "./jobs.ts";
-import { askOf, changedRewrite, rewriteOf, sameText, parkedOf } from "./jobs.ts";
+import { pickedFor, askOf, changedRewrite, rewriteOf, sameText, parkedOf } from "./jobs.ts";
 import type { ProposedRewriteView } from "../core/snapshot.ts";
 import { plural } from "../model/plural.ts";
 import { changeHandedOn, sessionOf, stepOf } from "../core/phase.ts";
@@ -256,6 +256,8 @@ export function busyWhy(ctx: Context, item: WorkItem, job: Job | undefined): str
   const working = workingWhy({ busy: (ref) => runner.busy?.(ref) === true, claimant: actions.claimant, at: ctx.at }, item, job);
   if (working) return working;
   if (job && phaseOf(job).at === "asked") return "it waits for a person's answer to its own questions";
+  // Its job is about to go (a move the tick read after its own look at the job): a question written now would go with the job and stay open.
+  if (pickedFor(job, "todo") !== undefined) return "a person put it back, and its work is dropped first";
   return null;
 }
 

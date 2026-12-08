@@ -41,7 +41,7 @@ At level 4 Scope Soup itself merges reviewed changes on the main branch, always 
 - When the main branch moved and the push is refused, the queue builds a new chain on the new main branch and checks again. It never pushes a commit the check did not pass.
 - A failed check or a conflict goes back to the implementor's session. Scope Soup never resolves a conflict itself.
 - Without a check (no `checkCommand`, and not `mergeQueue.ci: "github"`) nothing merges; the item goes to a person.
-- No new merging starts while merging is paused (its Pause, Stop, or after a start-up); a merge under way finishes on Pause. After Stop nothing is pushed, and a check that is running is stopped.
+- No new merging starts while merging is paused (its Pause, Stop, or after a start-up); a merge under way finishes on Pause. After Stop nothing is pushed, and a check that is running is stopped. What the queue decided before is applied to its Items while it is paused, also after Stop and a restart (a start-up turns "stopped" into "paused"): nothing new reaches the main branch by it.
 - Nothing is pushed to a remote that is not `remoteUrl`. Git's hooks run as usual.
 - People may still push to the main branch. Scope Soup's merging is then refused and starts again from the fetch.
 

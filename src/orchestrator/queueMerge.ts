@@ -17,7 +17,7 @@ import { closeMerged } from "./mergedClose.ts";
 import { giveLease, takeLease } from "./mergeQueueLease.ts";
 import { clearResumeRequest, recordFlakyTests, recordQueueNote, resumeRequestedBy, shortExcerpt } from "./queueHealth.ts";
 import { phaseOf } from "./phase.ts";
-import { markMerged, parkedOf, release, toReview } from "./jobs.ts";
+import { jobNow, markMerged, parkedOf, release, toReview } from "./jobs.ts";
 import { logLine } from "./outbox.ts";
 
 /** Hands a reviewed change to the queue and lets the item be parked as "queued". */
@@ -107,7 +107,8 @@ async function apply(ctx: Context, notice: Notice): Promise<void> {
     case "mark-merged":
       for (const member of notice.members) {
         const key = refKey(member.change);
-        const job = ctx.jobs[key];
+        // As it is now: the mark is saved with its event before anything else is awaited, so no change of a person's loses it (#451).
+        const job = jobNow(ctx.deps.store, ctx.jobs, key);
         if (!job) continue;
         // Applied only to the job that waits in the queue with this revision: one that moved on is not marked from an old notice. A
         // notice delivered again (a restart before the outbox let it go) finds the job merged as it says, and is carried out again
@@ -131,7 +132,7 @@ async function apply(ctx: Context, notice: Notice): Promise<void> {
       return;
     case "send-back": {
       const key = refKey(notice.change);
-      const job = ctx.jobs[key];
+      const job = jobNow(ctx.deps.store, ctx.jobs, key);
       if (!job || phaseOf(job).at !== "queued") return;
       const { finding, what } = sendBackText(ctx, notice.reason, command);
       // A red batch is a failed check on this change's commit; a conflict is not a check and has no line.
@@ -172,7 +173,7 @@ async function apply(ctx: Context, notice: Notice): Promise<void> {
     case "parked":
       // CI on GitHub did not finish in time, or never ran: the change parked for a person; an answer hands it over again.
       for (const change of notice.changes) {
-        const job = ctx.jobs[refKey(change)];
+        const job = jobNow(ctx.deps.store, ctx.jobs, refKey(change));
         if (!job || phaseOf(job).at !== "queued") continue;
         // A change that left the queue for a person's hold: the person may have changed it, so it is reviewed again, not handed over (#306).
         if (job.queued === undefined) {
@@ -201,8 +202,8 @@ function backToReview(ctx: Context): void {
 /**
  * One tick of the queue: changes that are no longer waiting leave it, a queue the engine paused goes on when a person
  * resumed it on the Queue page, then the queue is driven until it waits for nothing. While merging is paused (Pause
- * merging, Stop, start-up) nothing is driven. Resuming the merge queue switch does not resume a queue the engine paused itself: that is
- * the queue's own health pause, with its own Resume.
+ * merging, Stop, start-up) nothing is driven; what the queue decided before is still applied, unless Stop is on (#450). Resuming the
+ * merge queue switch does not resume a queue the engine paused itself: that is the queue's own health pause, with its own Resume.
  */
 export async function driveQueue(ctx: Context, items: readonly WorkItem[]): Promise<void> {
   const { queue, store } = ctx.deps;
@@ -237,9 +238,10 @@ export async function driveQueue(ctx: Context, items: readonly WorkItem[]): Prom
     runs.delete(queue);
   }
   const waiting = leave();
-  // No drain runs: what the queue decided is applied, then the changes that left it for a hold go back to review. While a drain runs, a
-  // merge it decided may still wait in its outbox; after Stop nothing is applied, so they wait, out of the queue.
-  if (leftForHold(ctx).length > 0 && !mergeQueueStopped(store)) {
+  // No drain runs: what the queue decided is applied (a drain started below does it itself; while merging is paused none starts, and a
+  // change merged before a restart would stay open until a person resumed), then the changes that left it for a hold go back to review.
+  // While a drain runs, a merge it decided may still wait in its outbox; after Stop nothing is applied, so they wait, out of the queue.
+  if ((leftForHold(ctx).length > 0 || !mergeQueueOn(store)) && !mergeQueueStopped(store)) {
     try {
       await queue.deliverDecided({ note: (kind, reason, data) => ctx.commit(kind, reason, undefined, data), deliver: (notice) => apply(ctx, notice) });
       backToReview(ctx);

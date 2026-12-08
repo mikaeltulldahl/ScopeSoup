@@ -1011,11 +1011,13 @@ function snapshotOf(jobs: Jobs): Map<string, string> {
  * minutes while the server may release, accept or edit jobs; the save merges against this.
  */
 const baselines = new WeakMap<Jobs, Map<string, string>>();
+/** The stored text each loaded map was last read from or saved as: while the store still has it, nobody else changed a job. */
+const storedAs = new WeakMap<Jobs, string | null>();
 
 /** Whether someone else (the server: a person's pick, an answer) changed the job in the store since `jobs` was loaded or last saved. */
 export function changedInStore(store: Store, jobs: Jobs, key: string): boolean {
   const base = baselines.get(jobs);
-  if (!base) return false;
+  if (!base || store.getValue(KEY) === storedAs.get(jobs)) return false;
   const stored = readStored(store)[key];
   return (stored === undefined ? undefined : JSON.stringify(stored)) !== base.get(key);
 }
@@ -1023,12 +1025,12 @@ export function changedInStore(store: Store, jobs: Jobs, key: string): boolean {
 /**
  * What someone else did to the job in the store since `jobs` was loaded or last saved: nothing, a person's pick (decision 104: it
  * asks for an interrupt or a drop, or changes the step, the kind of case or what the job is parked on), or another change (an answer, a
- * hold).
+ * hold). A job someone made meanwhile for an Item that had none (`starting` undefined) is a pick too.
  */
-export function changedMeanwhile(store: Store, jobs: Jobs, key: string, starting?: Job): "none" | "picked" | "changed" {
+export function changedMeanwhile(store: Store, jobs: Jobs, key: string, starting: Job | undefined): "none" | "picked" | "changed" {
   // A save since the tick took the job it is `starting` (another Item's start) may have read someone else's change into the map and
   // its baseline: the map then holds another job than that one, and the change is told against the job the tick took.
-  const folded = starting !== undefined && jobs[key] !== starting;
+  const folded = jobs[key] !== starting;
   if (!folded && !changedInStore(store, jobs, key)) return "none";
   const stored = readStored(store)[key];
   const text = baselines.get(jobs)?.get(key);
@@ -1051,8 +1053,46 @@ export function adoptStored(store: Store, jobs: Jobs, key: string): Job | undefi
   return stored;
 }
 
+/**
+ * A person settled a rewrite proposed on an Item while the tick works on its job: the only change the board makes to a job that leaves
+ * where its work is (`triaged.also`, `awaitWritten`). It is put into the tick's own job, which goes on: taking the stored one instead
+ * would lose the result the tick is taking, or have it taken twice (#451). Null: another change, or a job one side does not have.
+ */
+function withTextWritten(base: string | undefined, stored: Job | undefined, mine: Job | undefined): Job | null {
+  if (base === undefined || !stored || !mine) return null;
+  const rest = (job: Job): string => {
+    const { triaged: _triaged, ...copy } = job;
+    awaitText(copy, undefined);
+    return JSON.stringify(copy);
+  };
+  const before = JSON.parse(base) as Job;
+  if (rest(before) !== rest(stored)) return null;
+  const also = [...new Set([...(mine.triaged?.also ?? []), ...(stored.triaged?.also ?? [])])].slice(-6);
+  if (mine.triaged && also.length > 0) mine.triaged = { ...mine.triaged, also };
+  awaitText(mine, writingOf(stored));
+  return mine;
+}
+
+/**
+ * The job as it is now: the store's when someone else (a person's pick or answer) changed it since `jobs` was loaded or last saved, which
+ * then is the map's, else the map's own. The tick takes each job so when it comes to it, and again after an await: another object than
+ * the one it had, or none, is a person's change (or the job went), and what it read before does not count (#451). Only a text written
+ * at a person's accept goes into the tick's own job (`withTextWritten`).
+ */
+export function jobNow(store: Store, jobs: Jobs, key: string): Job | undefined {
+  if (!changedInStore(store, jobs, key)) return jobs[key];
+  const mine = jobs[key];
+  const base = baselines.get(jobs)?.get(key);
+  const stored = adoptStored(store, jobs, key);
+  const folded = withTextWritten(base, stored, mine);
+  if (folded) jobs[key] = folded;
+  return jobs[key];
+}
+
 export function loadJobs(store: Store): Jobs {
+  const text = store.getValue(KEY);
   const jobs = readStored(store);
+  storedAs.set(jobs, text);
   baselines.set(jobs, snapshotOf(jobs));
   return jobs;
 }
@@ -1075,16 +1115,18 @@ export function saveJobs(store: Store, jobs: Jobs): void {
   const merged: Jobs = {};
   for (const key of new Set([...base.keys(), ...mine.keys(), ...storedText.keys()])) {
     const storedChanged = storedText.get(key) !== base.get(key);
-    // Someone else's change wins over the tick's: it is a person's word.
-    const from = storedChanged ? stored : jobs;
-    if (from[key]) merged[key] = from[key];
+    // Someone else's change wins over the tick's: it is a person's word. A text written at a person's accept goes into the tick's.
+    const job = storedChanged ? (withTextWritten(base.get(key), stored[key], jobs[key]) ?? stored[key]) : jobs[key];
+    if (job) merged[key] = job;
   }
   for (const key of Object.keys(jobs)) if (!(key in merged)) delete jobs[key];
   for (const [key, job] of Object.entries(merged)) if (jobs[key] !== job) jobs[key] = job;
   // A job of an older shape stays as it is until the tick drops it with its event (`dropUnreadable`).
   const raw = readRaw(store);
   const kept = Object.fromEntries(unreadable(store).filter((key) => !(key in merged)).map((key) => [key, raw[key]]));
-  store.setValue(KEY, JSON.stringify({ ...kept, ...merged }));
+  const text = JSON.stringify({ ...kept, ...merged });
+  store.setValue(KEY, text);
+  storedAs.set(jobs, text);
   baselines.set(jobs, snapshotOf(merged));
 }
 
@@ -1343,12 +1385,15 @@ function goesOnWords(job: Job): string {
 /**
  * What a park that asks nothing any more says, when its answers are in here before the tick has gone on and `answeredElsewhere` does not
  * apply: every one of several questions answered (`answers`, as the card shows them), a restructuring decided in the log on this board
- * (the meta branch), or a rewrite decided on the host (GitHub, Jira). Nothing when something is still asked. Derived each time, never stored.
+ * (the meta branch), a rewrite decided on the host (GitHub, Jira), or anything else the log says is answered or ended (`answeredInLog`: a
+ * question, a not-ready or an escalation answered here while its work waits to be pushed, say). Nothing when something is still asked: a
+ * rewrite answered on this board too, whose own request settles it, or is pressed again when a write of it failed. Derived each time,
+ * never stored.
  */
 export function settledWords(job: Job, item: Pick<WorkItem, "log" | "openQuestions" | "answers">, answers: readonly (string | undefined)[]): string | undefined {
   const ask = askOf(job);
-  if (ask?.is === "questions") {
-    return answers.length > 0 && answers.every((each) => each !== undefined) ? `Every question is answered: ${answers.join(" | ").replace(/[.\s]+$/, "")}. ${goesOnWords(job)}` : undefined;
+  if (ask?.is === "questions" && answers.length > 0 && answers.every((each) => each !== undefined)) {
+    return `Every question is answered: ${answers.join(" | ").replace(/[.\s]+$/, "")}. ${goesOnWords(job)}`;
   }
   if (ask?.is === "restructuring" && !parkedOf(job)?.questions) {
     const decided = restructuringDecided(item, ask.proposal.id);
@@ -1357,7 +1402,10 @@ export function settledWords(job: Job, item: Pick<WorkItem, "log" | "openQuestio
     return line && !line.by.agent ? `${line.by.who || "A person"} answered: ${String(line.fields.answer).replace(/[.\s]+$/, "")}. ${goesOnWords(job)}` : `The restructuring is decided. ${goesOnWords(job)}`;
   }
   if (ask?.is === "rewrite" && rewriteLeft(job, item) === "nothing") return `The triage's rewrite (round ${ask.rewrite.round}) was decided on ${job.item.host}; the machine that decided goes on with it, or this one does after a few minutes`;
-  return undefined;
+  if (!answeredInLog(job, item)) return undefined;
+  const given = (askedInLog(job, item) ?? []).flatMap((each) => (each.answer ? [each.answer] : []));
+  if (given.length === 0) return `What it asked is answered or ended in the item's log. ${goesOnWords(job)}`;
+  return ask?.is === "rewrite" ? undefined : `${given.at(-1)!.by || "A person"} answered: ${given.map((each) => each.text).join(" | ").replace(/[.\s]+$/, "")}. ${goesOnWords(job)}`;
 }
 
 /**

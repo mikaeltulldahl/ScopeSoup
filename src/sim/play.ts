@@ -21,6 +21,8 @@ export interface RunOptions extends WorldOptions {
   /** Random steps before the fair tail. */
   steps: number;
   profile: Profile;
+  /** The person often acts during a tick, at any of its awaits (#451). A profile of its own, so the other runs draw as they did. */
+  meanwhile?: boolean;
   /** The long run: losing the store is a step too. */
   long?: boolean;
   /** Print every step (SCOPESOUP_SIM_TRACE=1). */
@@ -102,7 +104,7 @@ export function draw(world: SimWorld, rnd: Rng, options: RunOptions): Action {
   const reviewing = approved.filter((id) => [...world.runner.live.values()].some((l) => l.session.subject.id === id && l.session.role === "review"));
   // The person watches the board: while such a moment lasts (a proposed rewrite on a busy Item, an approved change), they act sooner.
   const hot = both.length > 0 || approved.length > 0;
-  const weights: Record<string, number> = { ...WEIGHTS[options.profile], ...(options.long ? { lose: 0.3 } : {}), ...(world.shared || !options.long ? {} : { busy: reviewing.length > 0 ? 4 * HOT : hot ? HOT : BUSY[options.profile] }) };
+  const weights: Record<string, number> = { ...WEIGHTS[options.profile], ...(options.meanwhile ? { tick: 12, inside: 20 } : {}), ...(options.long ? { lose: 0.3 } : {}), ...(world.shared || !options.long ? {} : { busy: reviewing.length > 0 ? 4 * HOT : hot ? HOT : BUSY[options.profile] }) };
   // A person's Merge queue pick over a session that still runs: the tick that ends that session for it mostly comes before the session
   // ends by itself, so the hand-over owed beside the running session is what the tick reads (#211 step 3, #268).
   const owedOverSession = !world.shared && options.long === true && open.some((i) => owesHandOver(jobs[`metaBranch:work:${i.ref.id}`]) && live.includes(i.ref.id));
@@ -180,6 +182,12 @@ export function draw(world: SimWorld, rnd: Rng, options: RunOptions): Action {
       return { kind: "lose-store" };
     case "inside": {
       const inner = rnd.chance(0.5) && asking.length > 0 ? { kind: "answer" as const, item: rnd.pick(asking)!, v: v() } : person();
+      // Mostly on an Item whose session is over or that is parked: the tick is about to move it. A start is an await as any other.
+      if (options.meanwhile && rnd.chance(0.9)) {
+        const moving = open.filter((i) => jobs[`metaBranch:work:${i.ref.id}`]).map((i) => i.ref.id);
+        const onMoving = moving.length > 0 && inner.kind !== "answer" && rnd.chance(0.6);
+        return { kind: "inside-tick", inner: onMoving ? (rnd.chance(0.5) ? { kind: "move", item: rnd.pick(moving)!, v: v() } : { kind: "lane", item: rnd.pick(moving)!, to: rnd.chance(0.5) ? "backlog" : "todo" }) : inner, after: 1 + rnd.int(12) };
+      }
       return { kind: "inside-tick", inner };
     }
     default:
@@ -312,7 +320,7 @@ export function actionText(action: Action): string {
     case "answer":
       return `person answers ${action.item} (${action.v})`;
     case "inside-tick":
-      return `tick, with inside it: ${actionText(action.inner)}`;
+      return `tick, with inside it${action.after === undefined ? "" : ` after ${action.after} awaits`}: ${actionText(action.inner)}`;
     case "clock":
       return `clock +${action.ms / 1000} s`;
     default: {

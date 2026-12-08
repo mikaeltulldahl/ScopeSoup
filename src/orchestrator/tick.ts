@@ -36,7 +36,7 @@ import type { Store } from "../store/store.ts";
 import type { UsageCheckDecision } from "./usageCheck.ts";
 import type { Job, Jobs, PickTo, Recheck } from "./jobs.ts";
 import type { RetriageBudget } from "../core/retriage.ts";
-import { adoptStored, changedMeanwhile, dropUnreadable, loadJobs, NO_DECISIONS, takenText, WRITING_WAIT_MS, LINKS_WRITING_MS, atStep, stepAt, sessionIdOf, parkedOf, mergeApproved, shouldRoundOf, writingOf, waitingOf, endSession, markMerged, awaitText, startSession, pickedFor, pickDone, endingOver, STEP_PICK, settledOf, rewritePosted, parkSet, asImplement, setKeeps, keepsOf, answeredInLog } from "./jobs.ts";
+import { adoptStored, changedMeanwhile, dropUnreadable, jobNow, loadJobs, NO_DECISIONS, takenText, WRITING_WAIT_MS, LINKS_WRITING_MS, atStep, stepAt, sessionIdOf, parkedOf, mergeApproved, shouldRoundOf, writingOf, waitingOf, endSession, markMerged, awaitText, startSession, pickedFor, pickDone, endingOver, STEP_PICK, settledOf, rewritePosted, parkSet, asImplement, setKeeps, keepsOf, answeredInLog } from "./jobs.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 import { RemoteUnread } from "./worktree.ts";
 import { readOwedPushes } from "./owedPushes.ts";
@@ -246,17 +246,21 @@ async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkIte
  */
 async function mergedMeanwhile(ctx: Context, key: string): Promise<void> {
   const { actions, runner } = ctx.deps;
-  const job = ctx.jobs[key];
-  if (!job?.head || !actions.closesItself || parkedOf(job) || job.at.kind === "merged") return;
-  const head = job.head;
+  const rebuilt = ctx.jobs[key];
+  if (!rebuilt?.head || !actions.closesItself || parkedOf(rebuilt) || rebuilt.at.kind === "merged") return;
+  const { head, branch } = rebuilt;
   let tip: string;
   try {
-    tip = (await runner.fetchMain(job.branch)).main;
-    if ((await runner.contains(job.branch, head, tip)) !== true) return;
+    tip = (await runner.fetchMain(branch)).main;
+    if ((await runner.contains(branch, head, tip)) !== true) return;
   } catch (error) {
-    ctx.say("orchestrator.main_unread", `Could not tell whether ${job.branch}, rebuilt from the item's log, is merged: ${errorText(error)}`, key);
+    ctx.say("orchestrator.main_unread", `Could not tell whether ${branch}, rebuilt from the item's log, is merged: ${errorText(error)}`, key);
     return;
   }
+  // Marked on the job as it is now, since only this tick looks: one a person changed meanwhile merged all the same (#451). Not one they
+  // start again: its work so far is set aside.
+  const job = jobNow(ctx.deps.store, ctx.jobs, key);
+  if (job?.head !== head || pickedFor(job, "todo") !== undefined) return;
   markMerged(job, head);
   ctx.commit("orchestrator.merged", `${job.branch} is on ${ctx.config.mainBranch} of ${ctx.config.remote} as ${head.slice(0, 7)}: it merged while no store here knew.`, key, { sha: head, main: tip, by: "recovered" });
   await logLine(ctx, job.item, "merged", { sha: head, target: ctx.config.mainBranch }, `${job.branch} merged to ${ctx.config.mainBranch} as ${head.slice(0, 7)}.`);
@@ -302,6 +306,8 @@ async function keepHold(ctx: Context, key: string, job: Job, item: WorkItem): Pr
       ctx.say("orchestrator.wrap_up_failed", `${item.ref.id}'s implementor could not be resumed to wrap up: ${errorText(error)}`, key, thrownData(error));
     }
   }
+  // The wrap-up did not start, and a person answered (or picked) while it was tried: the hold is over by their change.
+  if (!started && jobNow(store, ctx.jobs, key) !== job) return "changed";
   if (started) {
     setKeeps(job, { is: "wrapping", session: started });
     ctx.commit("orchestrator.wrap_up", `${restarted ? `Scope Soup restarted while ${item.ref.id} held for a quick answer` : `Nobody answered ${item.ref.id}'s question while its session's prompt cache stayed warm (until ${hold.until})`}: its implementor's session ${started} is resumed to commit its work and sum up.`, key, { session: started });
@@ -512,7 +518,7 @@ async function dropAsked(ctx: Context, jobs: Jobs, key: string, job: Job, item: 
   }
   // Moved to Backlog on a board that did not know the park (posted after the move): its questions end, as that move ends them (#290).
   const ended = by === undefined ? await endOpenQuestions(ctx, job, item, `${item?.ref.id ?? key} was put back in Backlog`) : 0;
-  if (ended === "failed") return;
+  if (ended === "failed" || jobNow(ctx.deps.store, jobs, key) !== job) return;
   delete jobs[key];
   forgetPush(ctx, key);
   ctx.commit("orchestrator.job_dropped", `${reason}${ended > 0 ? " Its open question is ended in the log." : ""}`, key, by !== undefined ? { by } : { backlog: true });
@@ -540,6 +546,8 @@ async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Prom
   // Sessions the tick counted as running that a lost claim stopped, and that are over now: their slots are free for this tick's starts.
   let freed = 0;
   const lost = async (job: Job, item: WorkItem, key: string, why: string): Promise<void> => {
+    // A person changed it while the claim was asked for: the next tick finds the claim lost with the job as they left it.
+    if (jobNow(store, ctx.jobs, key) !== job) return;
     const reason = `The claim on ${item.ref.id} was lost: ${why}.`;
     if (parkedOf(job) || job.at.kind === "hand-over") {
       ctx.say("orchestrator.claim_lost", reason, key);
@@ -560,9 +568,10 @@ async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Prom
     ctx.say("orchestrator.claim_lost", `${reason} ${stopped > 0 ? "Its session here is stopped and the" : "The"} work here is parked for a person: another machine may be working on it.`, key);
     await park(ctx, job, "escalated", `${reason} Another machine may be working on it, so the work here stopped. Check which machine holds it before answering.`, { silent: true });
   };
-  for (const [key, job] of Object.entries(ctx.jobs)) {
+  for (const key of Object.keys(ctx.jobs)) {
+    const job = jobNow(store, ctx.jobs, key);
     const item = itemByKey.get(key);
-    if (!item || item.state === "done" || item.state === "abandoned") continue;
+    if (!job || !item || item.state === "done" || item.state === "abandoned") continue;
     // Merged, or only waiting for a person's answers: nothing is held for it (`releaseClaimsHeldForNothing`). A wait whose session or
     // question lines are owed keeps and renews it: those lines are written only under a live claim written since they were owed, which
     // read the remote first (decision 163). So the claim is written again at once, or taken again when nobody holds it.
@@ -811,7 +820,7 @@ function deletedText(item: WorkItem): string {
 
 /**
  * Takes the result of the job's own session once that is over ("taken": the job moved on). "gone": another machine goes on with the Item,
- * or settling the result closed the job.
+ * settling the result closed the job, or a person changed the job first: the next tick takes the result, or not, as their change says.
  */
 async function takeResult(ctx: Context, key: string, job: Job, item: WorkItem | null, over: boolean, ownSession: string): Promise<"running" | "gone" | "taken"> {
   const { jobs } = ctx;
@@ -826,7 +835,7 @@ async function takeResult(ctx: Context, key: string, job: Job, item: WorkItem | 
   // hold the Item, or to ask about it, keeps it from being taken here.
   const lapsed = !!item && !over && claimLapsed(ctx, job);
   if (lapsed) await holdFor(ctx, job);
-  if (!jobs[key]) return "gone";
+  if (jobNow(store, jobs, key) !== job) return "gone";
   const elsewhere = lapsed ? othersAsk(ctx, store.get<WorkItem>(job.item) ?? item!) : undefined;
   if (elsewhere) {
     await dropForOther(ctx, job, `${job.item.id} is out of date here: ${elsewhere}`);
@@ -840,9 +849,10 @@ async function takeResult(ctx: Context, key: string, job: Job, item: WorkItem | 
     const base = head ? await forkPoint(ctx, job, head, main) : undefined;
     if (base) job.base = base;
   }
+  if (jobNow(store, jobs, key) !== job) return "gone";
   await settle(ctx, job, session, readSessionResult(store, ownSession), item, main);
   // Settled away (a triage dropped because its Item was closed meanwhile): its job, workspace and branch are seen to already.
-  if (!jobs[key]) return "gone";
+  if (jobNow(store, jobs, key) !== job) return "gone";
   return "taken";
 }
 
@@ -881,7 +891,7 @@ async function handOver(ctx: Context, key: string, job: Job, item: WorkItem, cla
  */
 async function takePersonsMerge(ctx: Context, key: string, job: Job, handOverStuck: boolean, claimHere: ClaimHere): Promise<void> {
   const { config } = ctx;
-  const { runner } = ctx.deps;
+  const { runner, store } = ctx.deps;
   try {
     const tip = (await runner.fetchMain(job.branch)).main;
     let head = await runner.head(job.branch);
@@ -894,7 +904,7 @@ async function takePersonsMerge(ctx: Context, key: string, job: Job, handOverStu
     // the machine that made it (#299). Without a base, only the revision the reviewer approved counts.
     const ownWork = job.base !== undefined ? head !== job.base && (await runner.contains(job.branch, head, job.base)) !== true : job.reviewedHead !== undefined ? head === job.reviewedHead : !handOverStuck;
     // A failed hand-over's wait held no claim (#271): the Item is claimed before the merge is written and the Item closed.
-    if (ownWork && (await runner.contains(job.branch, head, tip)) === true && (!handOverStuck || (await claimHere(job)))) {
+    if (ownWork && (await runner.contains(job.branch, head, tip)) === true && (!handOverStuck || (await claimHere(job))) && jobNow(store, ctx.jobs, key) === job) {
       markMerged(job, head);
       ctx.commit("orchestrator.merged", `${job.branch} is on ${config.mainBranch} of ${config.remote} as ${head.slice(0, 7)}: a person merged it.`, key, { sha: head, main: tip, by: "person" });
       await logLine(ctx, job.item, "merged", { sha: head, target: config.mainBranch }, `${job.branch} merged to ${config.mainBranch} as ${head.slice(0, 7)}.`);
@@ -938,22 +948,26 @@ async function closeJob(ctx: Context, key: string, job: Job, item: WorkItem | nu
   await sweep(ctx, key);
 }
 
-/** Claims the job's Item for this machine before it acts on it: false when it could not. */
+/** Claims the job's Item for this machine before it acts on it: false when it could not, or when a person changed the job meanwhile. */
 type ClaimHere = (job: Job) => Promise<boolean>;
 
 /**
  * Step 1b of the tick for one job: whatever ended, was answered or was asked for since the last tick moves it on. The order is behaviour.
  * First what stops its work (a close, a pick, a chat turn, a move out of To do), then its session's result, then what another machine or a
- * person did meanwhile, and last the close and the next step. A check of `jobs[key]` after an await: the job went during it.
+ * person did meanwhile, and last the close and the next step.
  * "running": a session or a chat turn runs on the Item and takes a slot. Otherwise the job moved, waits (one holding for a quick answer is
  * counted after the loop) or is gone.
  *
- * `job` is the one the loop took: a person's change during an await puts another one in `ctx.jobs`. `merging`: an owed hand-over may be
- * made, as the switches were when the step began. `queueLeft`: below level 4, nothing of the merge queue's is in flight any more.
+ * `job` and `item` are as the loop found them when it came to them. After an await `still` asks whether the job is that one yet: it went,
+ * or a person changed it, and then nothing more is done with what was read before; the next tick goes on from their change (#451). What
+ * is written before such a check, or between two, stands: the store keeps the person's change over the tick's (`saveJobs`).
+ * `merging`: an owed hand-over may be made, as the switches were when the step began. `queueLeft`: below level 4, nothing of the merge
+ * queue's is in flight any more.
  */
 async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | null, { merging, queueLeft, claimHere }: { merging: boolean; queueLeft: boolean; claimHere: ClaimHere }): Promise<"running" | "not-running"> {
   const { jobs, config, at } = ctx;
   const { store, runner } = ctx.deps;
+  const still = (): boolean => jobNow(store, jobs, key) === job;
   // The parked state as this tick found it: one the tick parks below is not in the item it read.
   const parkedBefore = parkedOf(job);
   // A post that failed in an earlier tick; one that fails in this tick is tried again by the next.
@@ -984,6 +998,7 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
   if (item && !over && item.backlog && job.othersAsked && !pickedFor(job, "triage") && waitingStep(phaseOf(job)) === "triage" && settledOf(job) === undefined) {
     // What is only here goes first, before its worktree (decision 139): a job these questions made may have built work since.
     await pushBeforeGoing(ctx, job, `${item.ref.id} is in Backlog`);
+    if (!still()) return "not-running";
     delete jobs[key];
     ctx.commit("orchestrator.job_closed", `A person answered what other Items' agents asked about ${item.ref.id}, which is in Backlog: nothing runs on it until a person moves it to To do, and its triage then has the answers.`, key);
     await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
@@ -994,7 +1009,7 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
   if (keepsOf(job) && item && !over) {
     const held = await keepHold(ctx, key, job, item);
     if (held === "wrapping") return "running";
-    if (held === "changed" || !jobs[key]) return "not-running";
+    if (held === "changed" || !still()) return "not-running";
   }
   // Work that could not be pushed is pushed again on its own before the claim may go (#271), never beside a running session. A wait
   // that holds no claim (rebuilt from the log) claims the Item first; when another machine's Scope Soup holds it, that machine goes on
@@ -1004,6 +1019,7 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
     if (!(await saveWork(ctx, job, `Work on ${item.ref.id} so far, kept while it waits for a person`)) && parkedOf(job)) {
       await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));
     }
+    if (!still()) return "not-running";
   }
   const ownSession = sessionIdOf(job);
   if (ownSession) {
@@ -1020,7 +1036,7 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
   }
   // A parked rewrite the description reads as now (another board's accept, or a person's edit) asks nothing any more (#285).
   if (item && !over && (await caughtUpRewrite(ctx, job, item))) return "not-running";
-  if (!jobs[key]) return "not-running";
+  if (!still()) return "not-running";
   // A person settled the triage's rewrite: triage's other verdicts follow, without a session.
   const settled = phaseOf(job);
   // The rewrite's wait held no claim (#271): this machine claims the Item before it acts on the settle, or another machine goes on.
@@ -1030,6 +1046,7 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
     if (links && "writing" in links && Date.parse(at) - Date.parse(links.writing) < LINKS_WRITING_MS) return "not-running";
     if (!(await claimHere(job))) return "not-running";
     await afterRewrite(ctx, job);
+    if (!still()) return "not-running";
   }
   // Below level 2 nothing is built, so nothing is handed over either: the hand-over waits for the level to come back.
   if (phaseOf(job).at === "hand-over" && merging && config.level >= 2 && item && item.state !== "done" && item.state !== "abandoned") {
@@ -1039,17 +1056,17 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
   // A duplicate question parked here about a pair a person settled on the other Item is withdrawn (decision 119).
   if (item && item.state !== "done" && item.state !== "abandoned" && (await withdrawSettledDuplicates(ctx, job))) return "not-running";
   // Another machine's Scope Soup won the claim the withdrawal needed and goes on: the job here is gone.
-  if (!jobs[key]) return "not-running";
+  if (!still()) return "not-running";
   // The question comments it is parked on were answered or deleted on GitHub.
   if (parkedOf(job)?.questions && item && (await followQuestions(ctx, job, item))) return "not-running";
-  if (!jobs[key]) return "not-running";
+  if (!still()) return "not-running";
   // The rewrite's question comments were answered by replies, or deleted.
   if (rewritePosted(job) && item && (await followRewrite(ctx, job, item))) return "not-running";
-  if (!jobs[key]) return "not-running";
+  if (!still()) return "not-running";
   // A person's size in use is not large: the park for a split is over here too, whichever board it was set on (#369). Before its question
   // is read as answered, which would start it again at triage.
   if (parkedOf(job) && parkedOf(job) === parkedBefore && !sessionIdOf(job) && item && !over && (await endHeldForSplit(ctx, job, item))) return "not-running";
-  if (!jobs[key]) return "not-running";
+  if (!still()) return "not-running";
   // The questions it is parked on in the item's log were answered on another machine's board (#248).
   if (parkedOf(job) && parkedOf(job) === parkedBefore && !sessionIdOf(job) && item && !over && followLog(ctx, job, item)) return "not-running";
   // A person merged the branch handed over to them, and nothing but Scope Soup closes an Item here: done once main holds the head.
@@ -1061,7 +1078,7 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
   const handOverStuck = phase.at === "stuck" && phase.from === "hand-over";
   if (item && ctx.deps.actions.closesItself && (handing === "with-person" || handOverWaits || handOverStuck) && item.state === "todo") {
     await takePersonsMerge(ctx, key, job, handOverStuck, claimHere);
-    if (!jobs[key]) return "not-running";
+    if (!still()) return "not-running";
   }
   // A merged change whose Item could not be closed on the host (it did not answer): the close is tried again.
   const owed = job.at.kind === "merged" ? job.at.closeOwed : undefined;
@@ -1172,8 +1189,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   for (const key of recoverFromLogs(ctx, items)) {
     await mergedMeanwhile(ctx, key);
     // A wait rebuilt here over work only this clone has (the store was lost before its push): pushed before its claim may go (#271).
-    const rebuilt = jobs[key];
-    if (rebuilt && parkedOf(rebuilt) && (await hasLocalWork(ctx, rebuilt))) {
+    const local = jobs[key] && parkedOf(jobs[key]) ? await hasLocalWork(ctx, jobs[key]) : false;
+    const rebuilt = jobNow(store, jobs, key);
+    if (rebuilt && parkedOf(rebuilt) && local) {
       rebuilt.unpushed = { owed: true };
       ctx.commit("orchestrator.push_owed", `${rebuilt.item.id}, rebuilt from its log, has work on ${rebuilt.branch} found only here: it is pushed before the claim goes.`, key);
     }
@@ -1191,7 +1209,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // status line names them, so it says why nothing started while one would take a free slot (#290).
   const unclaimed: string[] = [];
   const claimHere = async (job: Job): Promise<boolean> => {
-    if (await holdFor(ctx, job)) return true;
+    if (await holdFor(ctx, job)) return jobNow(store, jobs, refKey(job.item)) === job;
     const held = store.get<WorkItem>(job.item)?.holder;
     const person = !!held && !held.actor.bot && holdStands(held, Date.parse(ctx.at));
     if (jobs[refKey(job.item)]) unclaimed.push(`${job.item.id} is not started here: ${person ? `held by ${held!.actor.name}` : "it waits for its claim"}`);
@@ -1202,8 +1220,14 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // gives the change to the queue, which pushes the main branch. Below level 4 Scope Soup merges nothing and the merge queue's
   // switch is not shown: the hand-over looks at what the implementor did and may resume it, so it waits for the implementors'.
   const merging = config.level >= 4 ? mergeQueueOn(store) : switchState(store, "implement") === "started";
-  for (const [key, job] of Object.entries(jobs)) {
-    if ((await settleJob(ctx, key, job, itemByKey.get(key) ?? null, { merging, queueLeft, claimHere })) === "running") running++;
+  for (const key of Object.keys(jobs)) {
+    // As they are now: a person may have changed them while the tick awaited something for another job (#451). The two go together: a
+    // move writes both.
+    const job = jobNow(store, jobs, key);
+    if (!job) continue;
+    const read = store.get<WorkItem>(job.item);
+    const item = read ? withOutbox([read], loadOutbox(store), jobs)[0]! : null;
+    if ((await settleJob(ctx, key, job, item, { merging, queueLeft, claimHere })) === "running") running++;
   }
 
   // An implementor holding its Item for a quick answer keeps its slot (#5); one wrapping up was counted with the running sessions.
@@ -1221,7 +1245,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // up one the tick read so at its start (#243), so the next tick does not do it with nothing new read. So is one another machine went
   // on with while this machine's claim had run out (#282: it claimed, asked a person and let go, and the renewal won the claim back):
   // the job here is out of date, as step 1b finds.
-  for (const [key, job] of Object.entries(jobs)) {
+  for (const key of Object.keys(jobs)) {
+    const job = jobNow(store, jobs, key);
+    if (!job) continue;
     const before = itemByKey.get(key);
     const read = store.get<WorkItem>(job.item);
     // As in step 1b: not while a session or a person's chat turn runs on it.
@@ -1329,7 +1355,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   const owed = loadOutbox(store);
   // Those about to close with nothing left first: an Item that waited for one of them then starts in this tick.
   const closing = ([, job]: [string, Job]): number => (job.nothingLeft?.approved ? 0 : 1);
-  for (const [key, job] of Object.entries(jobs).sort((a, b) => closing(a) - closing(b))) {
+  for (const [key] of Object.entries(jobs).sort((a, b) => closing(a) - closing(b))) {
+    const job = jobNow(store, jobs, key);
+    if (!job) continue;
     const item = itemByKey.get(key);
     // A job that owes its hand-over has no session to start: the next tick repeats the hand-over.
     // A draft (decision 173) gets no session, whatever its job asked for (a pick made before it was read as one).
@@ -1476,6 +1504,11 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     const key = refKey(entry.item.ref);
     // Started earlier in this tick (an Item chosen to triage again comes up twice in the line).
     if (entry.job && (sessionIdOf(entry.job) || sessionIdOf(jobs[key]))) continue;
+    // A person changed it, or made a job for it, since it was put in the line: what put it there may not hold. The next tick looks again.
+    if (jobNow(store, jobs, key) !== (entry.job ?? undefined)) {
+      reasons.push(`${entry.item.ref.id} waits: a person changed it while other Items were started`);
+      continue;
+    }
     // An item that states its own size (a `size:small` or `size:medium` label), with nothing waiting on an answer, skips the first
     // look from level 2; every other new item starts with triage. At level 1 nothing goes past triage, so there every new
     // item gets its triage. With risk classes gone the size label alone decides.
@@ -1712,7 +1745,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
           continue;
         }
         // A person picked a state for the Item while its start was prepared (decision 104): their pick stands, and nothing starts.
-        if (entry.job && changedMeanwhile(store, jobs, key, entry.job) === "picked") {
+        if (changedMeanwhile(store, jobs, key, entry.job ?? undefined) === "picked") {
           reasons.push(`${entry.item.ref.id} waits: a person changed it while its ${step} step was prepared`);
           continue;
         }
@@ -1743,7 +1776,10 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // Someone changed the job while the session started (the runner stored it after an await). A person's pick wins: the session is
     // ended, not taken. Another change (an answer, a hold) is kept, and so is the session.
     let target = job;
-    const meanwhile = entry.job ? changedMeanwhile(store, jobs, key, entry.job) : "none";
+    // Main is read before that: from the check on, nothing is awaited until the job with its session is saved. A pick during an await in
+    // between would win over the session, which would run on with no job that knows it (#451).
+    const watched = step === "implement" ? await watchMain(ctx, job, `once the implement session for ${entry.item.ref.id} started`) : null;
+    const meanwhile = changedMeanwhile(store, jobs, key, entry.job ?? undefined);
     if (meanwhile === "picked") {
       const ended = runner.stopFor?.(job.item, "Stopped: a person picked a state for the Item while this session started.", true) ?? 0;
       ctx.commit("orchestrator.stopped", `A person picked a state for ${entry.item.ref.id} while its ${step} session ${session.ref.id} started: ${ended > 0 ? "the session is ended and " : ""}its result is not taken.`, key, { role: step, session: session.ref.id });
@@ -1762,7 +1798,6 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // started; main read here, with the session running, may already hold the session's own merge, which then looks like no work at
     // all. That read still guards main; it is the base only when the runner gave none.
     if (step === "implement") {
-      const watched = await watchMain(ctx, target, `once the implement session for ${entry.item.ref.id} started`);
       const main = session.mainAtStart ?? watched;
       if (main) {
         target.roundBase = main;

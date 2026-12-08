@@ -8,6 +8,8 @@ import type { AgentRunner, SessionRequest } from "../orchestrator/ports.ts";
 import { sessionResultKey } from "../orchestrator/runner.ts";
 import type { Store } from "../store/store.ts";
 import { sweepLeftovers } from "../orchestrator/strayRefs.ts";
+import type { Slots } from "../orchestrator/slots.ts";
+import { SLOTS_KEY } from "../orchestrator/slots.ts";
 import type { FakeGit } from "./git.ts";
 import { WriteLater } from "../ports/host.ts";
 import { RemoteUnread } from "../orchestrator/worktree.ts";
@@ -63,6 +65,11 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
     store.setValue(sessionResultKey(session.ref.id), JSON.stringify({ output, resumeAt }));
     store.put(over, "orchestrator", now());
   };
+  /** Which worktree an Item holds, where the real runner keeps it: the tick frees one held for an Item with no work under way. */
+  const noteHeld = (): void => {
+    const held: Slots = Object.fromEntries([...git.worktrees.values()].map((tree) => [tree.workspace, { workspace: tree.workspace, item: tree.item, branch: tree.branch, held: true, at: now() }]));
+    store.setValue(SLOTS_KEY, JSON.stringify(held));
+  };
   const runner: SimRunner = {
     live, requests: [], released: [], refusedDeletes: [],
     async start(request) {
@@ -76,6 +83,7 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
       runner.requests.push(request);
       live.set(session.ref.id, { session, request, limitAtStart: ctx.limit(), startedStep: ctx.step(), ...(request.role === "triage" ? { texts: new Map(store.list<WorkItem>("work").map((each) => [each.ref.id, { hash: itemTextHash(each), body: each.body ?? "" }])) } : {}) });
       git.ensureWorktree(request.workspace, request.branch, refKey(request.subject), !request.chat);
+      noteHeld();
       session.mainAtStart = git.main;
       store.put(session, "orchestrator", now());
       if (ctx.during) await ctx.during();
@@ -115,6 +123,7 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
     async releaseWorkspace(workspace, reason) {
       runner.released.push(`${workspace}: ${reason ?? ""}`);
       git.removeWorktree(workspace);
+      noteHeld();
     },
     async sweepLeftovers(work) {
       const sessions = [...live.values()].map((each) => ({ item: refKey(each.session.subject), branch: each.request.branch }));
@@ -126,6 +135,7 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
         throw new Error(`refused to delete ${branch}`);
       }
       for (const [workspace, tree] of git.worktrees) if (tree.branch === branch) git.removeWorktree(workspace);
+      noteHeld();
       git.deleteBranch(branch);
       if (!only?.localOnly) git.deleteRemoteBranch(branch);
     },
@@ -171,6 +181,7 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
           continue;
         }
         for (const [workspace, tree] of git.worktrees) if (tree.branch === branch) git.removeWorktree(workspace);
+        noteHeld();
         git.deleteBranch(branch);
         if (there !== undefined) git.deleteRemoteBranch(branch);
         deleted.push(branch);

@@ -27,7 +27,7 @@ import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import type { Ask, AskedText, Decision, ItemLinkAnswer, Job, JobParked, Keeps, Rewrite, SettledRewrite, JobStep, ParkedAs, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
-import { ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobQuestions, naming, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
+import { ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobNow, jobQuestions, naming, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
@@ -58,7 +58,7 @@ import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
 import { othersLines, readAgain, headInLog, restartedSince, rewriteRounds } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
-import { loadOutbox, logLine, owesQuestion, withOutbox, writeLine } from "./outbox.ts";
+import { restartLines, loadOutbox, logLine, owesQuestion, withOutbox, writeLine } from "./outbox.ts";
 
 const SCOPESOUP_WHO = SCOPESOUP.who;
 
@@ -104,7 +104,8 @@ const LIST: Record<Exclude<ParkedAs, "queued">, Parameters<Actions["answerTurn"]
 
 /**
  * Ends the cycle for now, and tells a person (`LIST`) unless it is queued or `silent`. `asks` is what a park on a decision asks (none:
- * its reason is the question).
+ * its reason is the question). Nothing is parked or asked when a person changed the job since the tick took it: their change stands, and
+ * what led here is looked at again from it (#451).
  */
 export async function park(ctx: Context, job: Job, as: ParkedAs, reason: string, marks: { retry?: "hand-over"; byStep?: true; verdict?: true; asks?: Ask; hold?: string; silent?: true } = {}): Promise<void> {
   const key = refKey(job.item);
@@ -115,6 +116,7 @@ export async function park(ctx: Context, job: Job, as: ParkedAs, reason: string,
     ? { is: "holding", until: holdUntil(ctx.config, marks.hold), ...(ctx.deps.runner.instance ? { instance: ctx.deps.runner.instance } : {}) }
     : undefined;
   if (!keeps && !job.unpushed && as !== "queued" && as !== "handed-over" && (await hasLocalWork(ctx, job))) job.unpushed = { owed: true };
+  if (changedSince(ctx, job)) return;
   parkJob(job, { as, reason, at: ctx.at, ...(marks.retry ? { retry: marks.retry } : {}), ...(marks.byStep ? { byStep: true } : {}), ...(marks.verdict ? { verdict: true } : {}) }, marks.asks, keeps);
   job.parks = nextPark(job, ctx.deps.store.get<WorkItem>(job.item)?.log);
   // A person's ask was for the step that ended here (decision 104). One whose session is still to be ended (a lost claim parks the job
@@ -489,6 +491,9 @@ async function tellPeople(ctx: Context, job: Job, as: Exclude<ParkedAs, "queued"
     // Where Scope Soup keeps the log (meta branch) each line goes through the outbox: owed until it is read back, and asked meanwhile, for
     // every reader here (decision 163). One the log refuses for good parks the job as an escalation that says so.
     for (const line of lines) {
+      // A person ended this park meanwhile (a move, an answer): a question written now would stay open with nobody to ask (#451).
+      const now = jobNow(ctx.deps.store, ctx.jobs, key);
+      if (!parkedOf(now) || parkSet(now!) !== set) return;
       if (!actions.keepsLog) {
         await ctx.act("write the question to the item's log", key, () => actions.appendLog(job.item, "question", line));
         continue;
@@ -862,6 +867,8 @@ type Told = { merge?: true; shouldRound?: true };
  */
 function backToImplementor(ctx: Context, job: Job, message: string, reason: string, told: Told = {}): void {
   const key = refKey(job.item);
+  // A person changed the job meanwhile (`next`): the overturns stay in the list for the work that goes on.
+  if (changedSince(ctx, job)) return;
   // A person's overturns kept for the work go with it, and are taken out of the list in the same transaction.
   const overturns = handable(ctx, job);
   ctx.deps.store.tx(() => {
@@ -899,8 +906,9 @@ export function overturnsBack(ctx: Context, job: Job): boolean {
   return true;
 }
 
-/** The step succeeded; the next one starts after the short continuation delay. */
+/** The step succeeded; the next one starts after the short continuation delay. Not when a person changed the job meanwhile, as `park`. */
 function next(ctx: Context, job: Job, step: JobStep, reason: string, told: Told = {}): void {
+  if (changedSince(ctx, job)) return;
   job.failures = 0;
   nextStep(job, step, later(ctx.at, CONTINUE_MS), told);
   ctx.commit("orchestrator.step", reason, refKey(job.item), { next: step });
@@ -935,6 +943,7 @@ async function failed(ctx: Context, job: Job, why: string, byStep = true): Promi
  * neither reviewed nor merged, but implemented again. The reason goes into the event.
  */
 export function backToImplement(ctx: Context, job: Job, reason: string): void {
+  if (changedSince(ctx, job)) return;
   handOverTaken(job);
   job.failures = 0;
   delete job.head;
@@ -1343,7 +1352,7 @@ async function writeRevision(ctx: Context, job: Job): Promise<void> {
   const { runner } = ctx.deps;
   await ctx.act("write the revision to the item's log", refKey(job.item), async () => {
     const sha = await runner.head(job.branch);
-    if (sha === job.head) return;
+    if (sha === job.head || changedSince(ctx, job)) return;
     job.head = sha;
     await logLine(ctx, job.item, "revision", { sha, branch: job.branch }, `${job.branch} is at a new revision, ${sha.slice(0, 7)}.`);
   });
@@ -1354,6 +1363,7 @@ async function writeReview(ctx: Context, job: Job, answer: ReviewAnswer): Promis
   const { runner } = ctx.deps;
   await ctx.act("write the review to the item's log", refKey(job.item), async () => {
     const sha = job.head ?? (await runner.head(job.branch));
+    if (changedSince(ctx, job)) return;
     const pass = answer.verdict === "approve" && !answer.findings.some((finding) => finding.severity === "must");
     const findings = answer.findings.slice(0, 20).map((finding) => clipText(`[${finding.severity}]${finding.file ? ` ${finding.file}:` : ""} ${finding.text}`, 600));
     await logLine(ctx, job.item, "review", { sha, verdict: pass ? "pass" : "fail", findings, model: ctx.config.roles.review.model }, `The review of ${sha.slice(0, 7)} ${pass ? "passed" : "asks for changes"}.`);
@@ -1458,9 +1468,24 @@ function setupHostText(ctx: Context, session: Session): string {
 
 /** Called once for a job whose session is over. `main`: where the remote's main is, read right after the session. */
 export async function settle(ctx: Context, job: Job, session: Session | null, record: SessionResultRecord, item: WorkItem | null, main?: string | null): Promise<void> {
+  const { store } = ctx.deps;
+  const key = refKey(job.item);
+  const restarts = (): number => {
+    const work = store.get<WorkItem>(job.item);
+    return work ? restartLines(work) : 0;
+  };
+  const before = restarts();
   await settleStep(ctx, job, session, record, item, main);
-  if (session) await writeSession(ctx, job, session, record);
+  // A person's pick came before the result was saved: their job still names the session, whose result is then not taken (#451). Once it
+  // was saved, the session has its line whatever a person did to the job since.
+  if (!session || sessionIdOf(jobNow(store, ctx.jobs, key)) === session.ref.id) return;
+  // A restart in the log since is not ended by the line of work from before it, as with a line owed then (decision 159).
+  if (restarts() > before) return ctx.commit("orchestrator.line_dropped", `${job.item.id}'s ${session.role} session ended (${session.status}). It is not written to the Item's log: a person started the Item again since.`, key, { line: "session" });
+  await writeSession(ctx, job, session, record);
 }
+
+/** A person changed the job since the tick took it: nothing more of its result is written or asked (#451). */
+const changedSince = (ctx: Context, job: Job): boolean => jobNow(ctx.deps.store, ctx.jobs, refKey(job.item)) !== job;
 
 async function settleStep(ctx: Context, job: Job, session: Session | null, record: SessionResultRecord, item: WorkItem | null, main?: string | null): Promise<void> {
   const key = refKey(job.item);
@@ -1595,6 +1620,7 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     });
     keepAboutOthers(ctx, job, "implement", about);
     await keepDrafts(ctx, job, "implementor", answer.drafts);
+    if (changedSince(ctx, job)) return;
     // The decisions it took itself go on the Item first, whether it finished or stopped to ask.
     if (answer.decisions?.length) await recordDecisions(ctx, job, answer.decisions);
     // Stopped without a question after a command was refused: a setting for a person, not a question.
@@ -1680,7 +1706,9 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     if (job.head !== undefined) job.reviewedHead = job.head;
     else delete job.reviewedHead;
     await writeReview(ctx, job, answer);
+    if (changedSince(ctx, job)) return;
     await keepDrafts(ctx, job, "reviewer", answer.drafts);
+    if (changedSince(ctx, job)) return;
     const must = answer.findings.filter((finding) => finding.severity === "must");
     // Commits that came while the reviewer checked that nothing was left: it did not review them.
     if (checkedNothing && !nothing && answer.verdict === "approve" && must.length === 0) {
@@ -2193,6 +2221,7 @@ export async function afterRewrite(ctx: Context, job: Job): Promise<void> {
     if (work?.backlog && pickedFor(job, "triage") === undefined) {
       // What is only here, or a push owed from an earlier park, goes first: the worktree is freed once the job is gone (decision 139).
       await pushBeforeGoing(ctx, job, `${job.item.id} is in Backlog`);
+      if (changedSince(ctx, job)) return;
       delete ctx.jobs[refKey(job.item)];
       ctx.commit("orchestrator.job_closed", `A person settled what ${rewrite.askedBy.join(" and ")} asked about ${job.item.id}, which is in Backlog: nothing runs on it until a person moves it to To do, and its triage then has the answers.`, refKey(job.item));
       return;
@@ -2528,7 +2557,7 @@ export async function writeAboutOthers(ctx: Context): Promise<void> {
       return kept;
     });
     if (entries.length === 0) continue;
-    const existing = ctx.jobs[key];
+    const existing = jobNow(store, ctx.jobs, key);
     const busy = busyWhy(ctx, item, existing);
     if (busy) {
       ctx.say("orchestrator.about_other_wait", `Questions from ${[...new Set(entries.map((each) => each.askedBy))].join(" and ")} wait for ${item.ref.id}: ${busy}.`, key);
@@ -2561,6 +2590,8 @@ export async function writeAboutOthers(ctx: Context): Promise<void> {
         continue;
       }
     }
+    // A person changed its job, or made one, meanwhile: the questions still wait, and the next tick looks whether it is free (#451).
+    if (jobNow(store, ctx.jobs, key) !== existing) continue;
     ctx.forget("orchestrator.about_other_wait", key);
     const askedBy = [...new Set(entries.map((each) => each.askedBy))];
     const questions = entries.flatMap((each) => each.questions);
