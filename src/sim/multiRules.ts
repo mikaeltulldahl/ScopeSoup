@@ -353,13 +353,17 @@ export const MULTI_RULES: MultiRule[] = [
       const goesOn = (memo.goesOn ??= {}) as Record<string, { machine: string; since: number; from: number }>;
       const inputs = (memo.inputs ??= {}) as Record<string, number>;
       const note = (key: string, step: number): void => void (inputs[key] = Math.max(inputs[key] ?? 0, step));
+      // The Items that waited for a split before this step: only there is a smaller size an answer (#369).
+      const split = (memo.split ?? []) as string[];
+      memo.split = [...o.remote].filter(([, files]) => foldLog(parseLog(files.log)).openQuestions.some((each) => /too large for one change/.test(each.question))).map(([id]) => id);
+      const sized = (memo.sized as number | undefined) ?? -1;
+      memo.sized = o.step;
       for (const m of o.machines) {
         for (const a of m.ledger.answers) note(a.item, a.step);
         for (const r of m.ledger.requests) {
           if (!r.item || (r.status !== 200 && r.status !== 202) || !/^\/api\/(item\/move|item\/pick|item\/scope|start-over|rewrite|proposal)$/.test(r.path)) continue;
           const item = m.items.find((each) => each.ref.id === r.item);
-          // A size is an answer only to a park for a split, which a smaller one ends (#369).
-          if (r.path === "/api/item/scope" && (r.body.size === "large" || !item?.log?.some((line) => line.kind === "question" && /too large for one change/.test(String(line.fields.question))))) continue;
+          if (r.path === "/api/item/scope" && (r.body.size === "large" || r.step <= sized || !split.includes(r.item))) continue;
           if (item) note(refKey(item.ref), r.step);
         }
         const asked = m.events.filter((e) => e.kind === "orchestrator.about_other_written" && e.subject);
@@ -384,8 +388,9 @@ export const MULTI_RULES: MultiRule[] = [
         const key = refKey({ host: "metaBranch", kind: "work", id });
         const entries = parseLog(files.log).entries;
         for (const entry of entries.slice(read[id] ?? 0)) {
-          // Nor an `answer` of Scope Soup's: it ends a question that machine asked (a size set smaller, #369), and whoever wins the claim goes on.
-          if (!entry.by.agent || !entry.by.machine || entry.kind === "claimed" || entry.kind === "released" || entry.kind === "answer") continue;
+          if (!entry.by.agent || !entry.by.machine || entry.kind === "claimed" || entry.kind === "released") continue;
+          // Nor does a machine go on that ends its own question (a size set smaller, #369): whoever wins the claim then does.
+          if (entry.kind === "answer" && entries.some((each) => each.kind === "question" && each.by.machine === entry.by.machine && Date.parse(each.at) === Date.parse(String(entry.data.to)))) continue;
           // A session's end line is the write-up of the session it ends: the step that session started at.
           const began = entry.kind === "session" ? o.machines.find((m) => m.name === entry.by.machine)?.started.filter((s) => refKey(s.request.subject) === key).at(-1)?.step : undefined;
           acts.push({ key, machine: entry.by.machine, what: `wrote a ${entry.kind} line`, step: o.step, ...(began !== undefined ? { began } : {}) });
