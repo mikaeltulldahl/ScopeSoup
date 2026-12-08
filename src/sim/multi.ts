@@ -189,8 +189,11 @@ const FIRST_MACHINE_ONLY = new Set(["C3", "H3"]);
 const OFFLINE_EXCUSED = new Set(["C2", "C3", "H3"]);
 /** Rules that a person's request excuses: one on another machine's board counts too. */
 const EXCUSED_BY_ANY_BOARD = new Set(["C1", "J2", "J3"]);
-/** Rules about "run again at once": with another machine's step in between, the second tick may read what it pushed (F3). */
-const ALONE_ONLY = new Set(["F3"]);
+/**
+ * Rules that compare with the step before: with another machine's step in between, this one may read what it pushed ("run again at
+ * once", F3; a card another machine moved, read by an assign, L2).
+ */
+const ALONE_ONLY = new Set(["F3", "L2"]);
 
 export function rulesFor(index: number): Rule[] {
   return RULES.filter((rule) => !NOT_PER_MACHINE.has(rule.id) && (index === 0 || !FIRST_MACHINE_ONLY.has(rule.id)));
@@ -534,7 +537,7 @@ export async function playMulti(seed: number, options: MultiOptions, multiRules:
       let message: string | null;
       try {
         const seen = EXCUSED_BY_ANY_BOARD.has(rule.id) ? anyBoard : o;
-        // Without a previous step the rule only learns (F3's memory of what was said), and finds nothing.
+        // Without a previous step F3 only learns (its memory of what was said), and L2 only reads who holds the Item.
         const before = ALONE_ONLY.has(rule.id) && m.othersActedAt > m.checkedAt ? undefined : m.prev;
         message = rule.check(only ? { ...seen, final: true } : seen, before, m.memo.get(rule.id)!);
       } catch (error) {

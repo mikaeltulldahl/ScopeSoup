@@ -94,6 +94,30 @@ describe("M9: a wait for answers belongs to no machine, and one machine goes on 
     assert.match(fires(first, merged) ?? "", /laptop-a went on after the last person's input on it \(step 2\), and laptop-b wrote a merged line on it too/);
   });
 
+  it("does not count an answer line that ends a question of that machine's as going on (#390)", () => {
+    const input = ledger({ answers: [{ step: 2, item: KEY, text: "Go on." }] });
+    const run = (asker: string, wrote: string) => {
+      const asked = [line(1, asker, "question", { question: "Split it?", set: "1" })];
+      const log = [...asked, wrote];
+      const a = machine("laptop-a", { jobs: { [KEY]: waiting }, ledger: input });
+      return fires(obs([{ ...a, ledger: ledger() }, machine("laptop-b")], asked, 1), obs([a, machine("laptop-b")], log, 2), obs([a, machine("laptop-b", { started: [started(3)], jobs: { [KEY]: waiting } })], log, 3));
+    };
+    const end = line(2, "laptop-a", "answer", { answer: "Size set to medium: no longer held for a split.", to: iso(1) });
+    assert.equal(run("laptop-a", end), null);
+    assert.match(run("laptop-c", end) ?? "", /laptop-a went on .* laptop-b started/, "another machine's question");
+    assert.match(run("laptop-a", line(2, "laptop-a", "revision", { sha: "a".repeat(40) })) ?? "", /laptop-a went on .* laptop-b started/);
+  });
+
+  it("counts a smaller size as a person's input only while the Item waits for a split (#390)", () => {
+    const question = line(1, "laptop-a", "question", { question: "Triage: too large for one change.", set: "1" });
+    const end = line(2, "laptop-a", "answer", { answer: "Split by hand.", to: iso(1) });
+    const sized = ledger({ requests: [{ step: 4, path: "/api/item/scope", body: { size: "small" }, status: 200, response: {}, item: "A-1" }] });
+    const at = (step: number, log: string[], a: Partial<MachineObs>, b: Partial<MachineObs> = {}) => obs([machine("laptop-a", { jobs: { [KEY]: waiting }, ...a }), machine("laptop-b", { jobs: { [KEY]: waiting }, ...b })], log, step);
+    const run = (log: string[]) => fires(at(3, log, { started: [started(3)] }), at(4, log, { started: [started(3)], ledger: sized }), at(5, log, { started: [started(3)], ledger: sized }, { started: [started(5)] }));
+    assert.equal(run([question]), null);
+    assert.match(run([question, end]) ?? "", /laptop-a went on .* laptop-b started/);
+  });
+
   it("holds when a person's input comes between, the first machine's claim ran out, or it let the Item go", () => {
     const once = ledger({ answers: [{ step: 2, item: KEY, text: "This one." }] });
     const twice = ledger({ answers: [...once.answers, { step: 4, item: KEY, text: "That one." }] });

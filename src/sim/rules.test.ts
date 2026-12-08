@@ -150,6 +150,22 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
   it("A2", "a person's turn while a session works on it (#194)", () => {
     assert.match(fires("A2", obs({ items: [item("A-1", { kind: "session", role: "implement" }, { card: card("A-1", { lane: "in-progress", actor: "anyone" }) })] })) ?? "", /person's turn/);
   });
+  it("A2", "a person's turn on a question a person answered on another machine's board (#390)", () => {
+    const set = `1@${AT}`;
+    const bot = { who: "scopesoup", agent: true, machine: "laptop-a" };
+    const open = { at: AT, by: bot, question: "Metres?", options: [], set };
+    const asked = { at: AT, by: bot, kind: "question", fields: { question: "Metres?", set } };
+    const answer = { at: AT, by: { who: "Ada", agent: false, machine: "laptop-b" }, kind: "answer", fields: { answer: "Yes", to: AT, toSet: set } };
+    const parked = job("A-1", { parks: 1, at: { kind: "parked", step: "implement", parked: { as: "needs-decision", reason: "Metres?", at: AT, byStep: true } } });
+    const at = (actor: "anyone" | "nobody", answered: boolean) => {
+      const work = workItem("A-1", { log: answered ? [asked, answer] : [asked], ...(answered ? {} : { openQuestions: [open], needsDecision: true }) });
+      return obs({ machine: "laptop-a", items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { item: work, job: parked, card: card("A-1", { lane: "in-progress", actor }) })] });
+    };
+    assert.match(fires("A2", at("anyone", true)) ?? "", /though a person on another machine's board answered it/);
+    assert.equal(fires("A2", at("nobody", true)), null);
+    assert.equal(fires("A2", at("anyone", false)), null);
+    assert.match(fires("A2", at("nobody", false)) ?? "", /waits for a person/);
+  });
   it("A3", "an open question line on the host while nothing asks (#209)", () => {
     const host = workItem("A-1", { openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true }, question: "Close it?", options: [] }] });
     assert.match(fires("A3", obs({ items: [item("A-1", { kind: "not-started" }, { host })] })) ?? "", /open question/);
@@ -620,6 +636,18 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("H6", ...beside), null, "a session runs on it (#390)");
     assert.match(fires("H6", ...beside, ...ticks(later), ...ticks(new Date(Date.parse(later) + 11 * 60_000).toISOString())) ?? "", /still not/, "the session is over");
     assert.equal(fires("H6", ...ticks(AT)), null, "within the 10 minutes a try may not be due yet");
+  });
+  it("H6", "a wait a person answered on another machine's board does not go on (#390)", () => {
+    const set = `1@${AT}`;
+    const log = [
+      { at: AT, by: { who: "scopesoup", agent: true, machine: "laptop-a" }, kind: "question", fields: { question: "Not ready.", set } },
+      { at: AT, by: { who: "Ada", agent: false, machine: "laptop-b" }, kind: "answer", fields: { answer: "Go on", to: AT, toSet: set } },
+    ];
+    const at = (over: Partial<Job> = {}) => obs({ machine: "laptop-a", action: tick, items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { item: workItem("A-1", { log }), job: job("A-1", { parks: 1, at: { kind: "parked", step: "triage", parked: { as: "not-ready", reason: "Not ready.", at: AT } }, ...over }) })] });
+    const ticks = (n: number, over?: Partial<Job>) => Array.from({ length: n }, () => at(over));
+    assert.match(fires("H6", ...ticks(5)) ?? "", /answered everything A-1 waits on, yet it has not gone on here 4 ticks later/);
+    assert.equal(fires("H6", ...ticks(4)), null);
+    assert.equal(fires("H6", ...ticks(5, { unpushed: { since: AT } as Job["unpushed"] })), null, "it waits for the push");
   });
   it("H6", "a job goes with work only here, neither pushed nor owed, unless a person abandoned the Item (#288)", () => {
     const g = new FakeGit();

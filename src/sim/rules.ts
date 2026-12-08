@@ -105,6 +105,13 @@ function parkAnswered(i: ItemObs): boolean {
   return log.some((line) => line.kind === "answer" && !line.by.agent && (line.fields.toSet === set || (typeof line.fields.to === "string" && asked.includes(Date.parse(line.fields.to)))));
 }
 
+/** Whether a person on another machine's board answered every question of the set this machine's job is parked on, as its store reads the log. */
+function answeredThere(i: ItemObs, machine: string | undefined): boolean {
+  const parked = parkedOf(i.job);
+  const set = parked ? `${i.job!.parks ?? 0}@${parked.at}` : undefined;
+  return parked !== undefined && answersElsewhere(i.item, machine, i.job).length > 0 && !(i.item.openQuestions ?? []).some((q) => q.set === set || Date.parse(q.at) === Date.parse(parked.at));
+}
+
 /** The session a held implementor's wrap-up runs as (#5), if one does. */
 function wrapUpOf(job: Job | undefined): string | undefined {
   const keeps = keepsOf(job);
@@ -217,13 +224,15 @@ export const RULES: Rule[] = [
   },
   {
     id: "A2",
-    why: "Your turn is exactly what a person can act on: never while a session works on it, never missing when a person is waited for (#194).",
+    why: "Your turn is exactly what a person can act on: never while a session works on it, never missing when a person is waited for (#194), and not for questions a person answered on another machine's board, from when this one read it (#390).",
     check(o) {
       return first(o.items, (i) => {
         if (!i.card) return null;
         const personTurn = i.card.actor === "anyone" || i.card.actor === "person";
         if (i.w.kind === "session" && !i.w.settling && personTurn) return `${i.id} is a person's turn while a ${i.w.role} session works on it`;
-        if (i.w.kind === "person" && i.w.why !== "holds" && !personTurn) return `${i.id} waits for a person (${wText(i.w)}) but the card's actor is ${i.card.actor}`;
+        const answered = i.w.kind === "person" && i.w.why !== "holds" && answeredThere(i, o.machine);
+        if (answered && personTurn && i.card.waits !== "a push that fails" && !i.item.needsDecision) return `${i.id} is a person's turn ("${i.card.reason}"), though a person on another machine's board answered it`;
+        if (i.w.kind === "person" && i.w.why !== "holds" && !personTurn && !answered) return `${i.id} waits for a person (${wText(i.w)}) but the card's actor is ${i.card.actor}`;
         return null;
       });
     },
@@ -1199,10 +1208,10 @@ export const RULES: Rule[] = [
   },
   {
     id: "H4",
-    why: "No dead end: an Item that waits for a person offers that person something to do (#183).",
+    why: "No dead end: an Item that waits for a person offers that person something to do (#183), unless one answered it on another machine's board.",
     check(o) {
       return first(o.items, (i) => {
-        if (i.w.kind !== "person" || i.w.why === "holds" || i.served === undefined) return null;
+        if (i.w.kind !== "person" || i.w.why === "holds" || i.served === undefined || answeredThere(i, o.machine)) return null;
         const p = i.served;
         if (!p) return `${i.id} waits for a person (${wText(i.w)}) but its page cannot be read`;
         const offered = !!(p.parked?.canAnswer || p.parked?.rewrite || p.parked?.questions?.some((q) => q.answer === undefined) || p.parked?.canStartOver || (p.questions ?? []).length > 0 || p.proposedRewrite || Object.values(p.moves ?? {}).some((m) => m && !m.why));
@@ -1244,7 +1253,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "H6",
-    why: "What a wait keeps here ends (#5, #271): the tick after its hold is over, or the first tick after a restart, resumes the implementor to wrap up or ends the hold; the tick after its wrap-up is over ends it; and work only here that a push could not take keeps its claim, shows on the board as a person's turn once it failed for 10 minutes, and is pushed by the second tick after the next try is due once the remote takes it (not while a person holds the Item or a session runs on it): no hold outlives its end with nothing running, and no work only here is let go, hidden or left unpushed.",
+    why: "What a wait keeps here ends (#5, #271): the tick after its hold is over, or the first tick after a restart, resumes the implementor to wrap up or ends the hold; the tick after its wrap-up is over ends it; and work only here that a push could not take keeps its claim, shows on the board as a person's turn once it failed for 10 minutes, and is pushed by the second tick after the next try is due once the remote takes it (not while a person holds the Item or a session runs on it): no hold outlives its end with nothing running, and no work only here is let go, hidden or left unpushed. And a wait a person answered on another machine's board goes on here within a few ticks that read it, once nothing here holds it back (#390).",
     check(o, prev, memo) {
       // Items that held when Scope Soup restarted: the next tick wraps up, whatever time the hold has left.
       const restarted = (memo.restarted ??= []) as string[];
@@ -1257,7 +1266,13 @@ export const RULES: Rule[] = [
       const could = (memo.could ??= {}) as Record<string, { since: string; ticks: number }>;
       // Items whose push went through while a park waited, every question of it answered in the log: it goes on within a few ticks.
       const answered = (memo.answered ??= {}) as Record<string, number>;
+      // The ticks since a person on another machine's board answered the whole wait, with no session here and nothing to push.
+      const there = (memo.there ??= {}) as Record<string, number>;
       for (const i of o.items) {
+        const as = parkedOf(i.job)?.as;
+        if (as === undefined || as === "queued" || as === "handed-over" || i.live.length > 0 || i.job!.unpushed || isClosed(i) || !answeredThere(i, o.machine)) delete there[i.key];
+        else if (!(i.key in there)) there[i.key] = 0;
+        else if (isTick(o)) there[i.key]!++;
         const unpushed = i.job?.unpushed;
         // No push is tried while a person holds the Item, nor beside a running session (its wrap-up, say), whose end pushes.
         const personHolds = !!i.item.holder && !i.item.holder.actor.bot;
@@ -1295,6 +1310,7 @@ export const RULES: Rule[] = [
       return first(o.items, (i) => {
         if ((could[i.key]?.ticks ?? 0) > 2) return `${i.id}'s work could be pushed since ${could[i.key]!.since}, and ${could[i.key]!.ticks} ticks after its try was due it is still not`;
         if ((answered[i.key] ?? 0) > 3) return `${i.id}'s work was pushed, and every question it waits on is answered in the log, yet it has not gone on ${answered[i.key]} ticks later`;
+        if ((there[i.key] ?? 0) > 3) return `a person on another machine's board answered everything ${i.id} waits on, yet it has not gone on here ${there[i.key]} ticks later`;
         // A closed Item keeps no job: what it owes is on the owed list.
         if (isClosed(i) && i.job?.unpushed && isTick(o)) return `${i.id} is ${i.item.state}, but its job still owes a push`;
         // No job goes with work only here (decision 139, #288): where claims are shared, a job the tick dropped whose branch is kept with

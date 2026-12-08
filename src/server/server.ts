@@ -28,7 +28,7 @@ import type { SharingReport } from "../hosts/metaBranch/writer.ts";
 import { toStatusView } from "../core/status.ts";
 import { PRIORITIES, isPriority } from "../model/priority.ts";
 import type { CommitView, DiffView, DropView, HistoryView, ItemBranchState, ItemPage } from "../core/views.ts";
-import type { Assumption, LabelChange, LogWriter, OpenQuestion, Priority, Ref, Parked, ParkedQuestion, Session, UsageWindowKind, WorkItem, WorkState } from "../model/types.ts";
+import type { Assumption, LabelChange, LogWriter, OpenQuestion, Priority, Ref, Parked, ParkedQuestion, RecordedAnswer, Session, UsageWindowKind, WorkItem, WorkState } from "../model/types.ts";
 import { isLive } from "../core/lanes.ts";
 import type { DoneOp, Restructuring, RestructureOp } from "../model/restructure.ts";
 import { asOps, opsWords, opWords, proposedOf } from "../model/restructure.ts";
@@ -74,7 +74,7 @@ import type { RestructureHold } from "./restructureHold.ts";
 import { heldElsewhere, holdRestructuring } from "./restructureHold.ts";
 import { acceptRestructuring, endRestructuring, newWork, recordDone, restructuringOf, restructuringText, withoutMarkers } from "../orchestrator/restructure.ts";
 import type { AnswerWrite, LinkDelta, SharedWrite, WorkPatch, WorkPort, WriteOutcome, VotePort, WritePort } from "../ports/host.ts";
-import { AlreadyAnswered, BodyChanged, WriteLater } from "../ports/host.ts";
+import { AlreadyAnswered, BodyChanged, FETCH_WITHIN_MS, WriteLater } from "../ports/host.ts";
 import type { Backend } from "../items/service.ts";
 import type { RemoteBranches } from "../items/remoteBranch.ts";
 import type { Row } from "../items/service.ts";
@@ -227,6 +227,8 @@ export interface ServerOptions {
   machine?: string;
   /** Brings the store up to date after a write, so the answer and the board show it. */
   syncNow?: () => Promise<void>;
+  /** How long a link or a reopen waits to read what the other machines shared (decision 193). Default `FETCH_WITHIN_MS`. */
+  fetchWithinMs?: number;
   /**
    * The picks' requests on the meta ref (decision 104, src/hosts/metaBranch/requests.ts): a pick for an Item whose work runs on
    * another machine is written here, and the requests for this machine are carried out by `carryOutRequests`. `machine` is this
@@ -807,6 +809,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (item.proposedBy && entries.some((each) => each.to === undefined && each.index === undefined && draftAction(each.text) !== undefined)) return sendError(response, 409, "NOT_A_DRAFT", `${item.ref.id} is not a draft any more: reload it.`);
     const parked = (snapshot.parked ?? []).find((each) => refKey(each.subject) === ref);
     if (options.questions && subject.host === options.questions.host) return answerOnHost(response, item, parked, entries, parkedAt);
+    // Naming a question in the log (`to`) answers that one, whoever asked it; one that is not open is refused below.
+    if (parked?.answered && entries.some((each) => each.to === undefined)) return sendError(response, 409, "ALREADY_ANSWERED", parked.reason);
     const several = parked?.questions ?? [];
     const open = item.openQuestions ?? [];
     const resolved: { text: string; index: number; target?: ParkedQuestion; asked?: OpenQuestion; question?: string }[] = [];
@@ -836,9 +840,13 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const at = now().toISOString();
     type Outcome = { released: boolean; open?: number } | { refused: AnswerRefusal; index: number };
     type Resolved = (typeof resolved)[number];
-    const addOne = (each: Resolved): void => {
+    /** What the answer rests on, in the store and in the log alike, so every machine can reuse it (`reusableAnswer`). */
+    const basis = (each: Resolved): Pick<RecordedAnswer, "textHash" | "options"> => {
       const asking = each.target?.options ?? each.asked?.options ?? parked?.decision?.options;
-      addAnswer(store, { subject, answer: each.text, by: by().who, at, textHash: itemTextHash(item), ...(parkedOf(parkedJob) ? { set: parkSet(parkedJob!) } : {}), ...(each.question ? { question: each.question } : {}), ...(asking && asking.length > 0 ? { options: optionTexts(asking) } : {}) });
+      return { textHash: itemTextHash(item), ...(asking && asking.length > 0 ? { options: optionTexts(asking) } : {}) };
+    };
+    const addOne = (each: Resolved): void => {
+      addAnswer(store, { subject, answer: each.text, by: by().who, at, ...basis(each), ...(parkedOf(parkedJob) ? { set: parkSet(parkedJob!) } : {}), ...(each.question ? { question: each.question } : {}) });
     };
     // Each answer is in the store already: sent again after it was recorded (the first reply was lost), it is not refused (#238).
     const already = (): boolean => {
@@ -877,7 +885,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const job = loadJobs(store)[ref];
       if (!resolved.some((each) => each.target) && parkedAt !== undefined && !sameParked(job, parkedAt)) return refuse("parked-changed", -1);
       for (const each of resolved) {
-        const refused = each.target ? answerRefusal(job, each.index, parkedAt) : undefined;
+        // Answered in the job, or on another machine's board, which the job does not have before the tick.
+        const refused = each.target ? answerRefusal(job, each.index, parkedAt) ?? (each.target.answer !== undefined ? "answered" : undefined) : undefined;
         if (refused) return refuse(refused, each.index);
       }
       // A question the store has not read back is named by the park that asked it (`toSet`) and its text.
@@ -885,7 +894,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       // The question as the store records it, when the line does not name it otherwise, so every machine reads the same answer back.
       const lines = resolved.map((each) => {
         const named = each.asked?.question ?? (set ? each.target?.question : undefined);
-        return { kind: "answer", by: by(), fields: { answer: each.text, ...(each.asked ? { to: each.asked.at, toBy: each.asked.by, toQuestion: each.asked.question, ...(each.asked.set ? { toSet: each.asked.set } : {}) } : set ? { toSet: set, ...(each.target ? { toQuestion: each.target.question } : {}) } : {}), ...(each.question && each.question !== named ? { question: each.question } : {}) } };
+        return { kind: "answer", by: by(), fields: { answer: each.text, ...basis(each), ...(each.asked ? { to: each.asked.at, toBy: each.asked.by, toQuestion: each.asked.question, ...(each.asked.set ? { toSet: each.asked.set } : {}) } : set ? { toSet: set, ...(each.target ? { toQuestion: each.target.question } : {}) } : {}), ...(each.question && each.question !== named ? { question: each.question } : {}) } };
       });
       let written = 0;
       try {
@@ -1587,6 +1596,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const [status, code, message] = refusals[before];
       return sendError(response, status, code, message);
     }
+    const decidedThere = (snapshot.parked ?? []).find((each) => refKey(each.subject) === ref && each.answered);
+    if (decidedThere) return sendError(response, 409, "ALREADY_ANSWERED", decidedThere.reason);
     const rewrite = parkedRewrite(job)!;
     const parkedReason = parkedOf(job)!.reason;
     const keeps = keepsRecommendations(rewrite, answers);
@@ -1651,8 +1662,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return `${said}${labelsSaid}${labelsFailed}`;
     };
     /** The answers recorded: one per question, and the decision when there is one. */
-    const recorded = (decision: string | undefined): { question: string; answer: string }[] => [
-      ...rewrite.questions.map((question, index) => ({ question: question.question, answer: answers[index]! })),
+    const recorded = (decision: string | undefined): Pick<RecordedAnswer, "question" | "answer" | "textHash" | "options">[] => [
+      ...rewrite.questions.map((question, index) => ({ question: question.question, answer: answers[index]!, textHash: itemTextHash(item), ...(question.options.length > 0 ? { options: optionTexts(question.options) } : {}) })),
       ...(decision !== undefined ? [{ question: `Triage rewrite, round ${rewrite.round}`, answer: decision }] : []),
     ];
     // On the meta branch the store records the answers the log's line names (`answers`), so every machine reads back the same ones.
@@ -1709,10 +1720,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (refused) return { refused };
       // As the log's line names them (meta branch), else as the writes went.
       const decision = !keeps ? undefined : (loggedDecision ?? decided(replaced, replaceProblem, labelsDone, labelsFailed));
-      recorded(decision).forEach((each, index) => {
-        const question = rewrite.questions[index];
-        addAnswer(store, { subject, answer: each.answer, by: by().who, at, question: each.question, ...(question ? { textHash: itemTextHash(item), ...(question.options.length > 0 ? { options: optionTexts(question.options) } : {}) } : {}) });
-      });
+      for (const each of recorded(decision)) addAnswer(store, { subject, by: by().who, at, ...each });
       if (labelProblem !== undefined) {
         store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: by().who, data: { reason: `Could not change the labels of ${subject.id} on ${subject.host}: ${labelProblem}.` } }, at);
       }
@@ -2547,12 +2555,12 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /**
-   * The turn link changes take, one at a time (plan, write): `inLinkTurn` runs `work` once the ones before it are done, and answers only
-   * once a sync that began after its write is done, so the page and the tick see it (#377). A turn that wrote on the meta branch syncs
-   * before the next turn plans, since the plan reads the store; turns through `hostEdit` read their Items back themselves and share the
-   * sync after them (`syncSince`). A turn that wrote nothing answers at once. The writes are counted, and a turn compares the counts
-   * from its start with those from its end, so no other sync can clear the sign of its write. Host calls time out in the clients, so no
-   * turn waits for good.
+   * The turn link changes take, one at a time (read what is shared, plan, write): `inLinkTurn` runs `work` once the ones before it are
+   * done, and answers only once a sync that began after its write is done, so the page and the tick see it (#377). A turn that wrote on
+   * the meta branch syncs before the next turn plans, since the plan reads the store; turns through `hostEdit` read their Items back
+   * themselves and share the sync after them (`syncSince`). A turn that wrote nothing does not sync after it. The writes are counted, and
+   * a turn compares the counts from its start with those from its end, so no other sync can clear the sign of its write. Host calls time
+   * out in the clients, so no turn waits for good.
    */
   let linkTurn: Promise<unknown> = Promise.resolve();
   let metaWrites = 0;
@@ -2584,10 +2592,23 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
   /** A turn that failed before it could say why (`writeLinks` says a host's refusal itself). */
   const linkFailure = (error: unknown): LinkProblem => ({ status: 502, code: "WRITE_FAILED", message: `The links could not be written: ${error instanceof Error ? error.message : String(error)}` });
+  /**
+   * What the other machines shared, read into the store before a ring of waits is looked for (decision 193). A remote that does not answer
+   * in time, or a sync that waits for it, holds nobody up: the plan is made on what is here.
+   */
+  async function readShared(): Promise<void> {
+    const fetchShared = options.items?.work?.fetch;
+    if (!fetchShared) return;
+    const read = fetchShared().catch(() => undefined).then(syncSince);
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([read, new Promise<void>((done) => (timer = setTimeout(done, options.fetchWithinMs ?? FETCH_WITHIN_MS)))]);
+    clearTimeout(timer);
+  }
   async function inLinkTurn<T>(work: () => Promise<T>): Promise<T> {
     let wrote = false;
     let synced = false;
     const turn = linkTurn.then(async () => {
+      await readShared();
       const metaBefore = metaWrites;
       const hostBefore = hostWrites;
       try {
@@ -3051,7 +3072,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const parent = parentName ? namedWork(itemRef(parentName), parentName) : undefined;
     if (parentName && !parent) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${parentName} to put it under.`);
     // A blocker that is the parent, or waits on it, would wait on the new Item too (decision 106): the parent waits on its children.
-    if (parent) {
+    if (parent && blockedBy.length > 0) {
+      await readShared();
       const works = store.list<WorkItem>("work");
       for (const each of blockedBy.map(itemRef)) {
         const blocker = works.find((work) => sameRef(work.ref, each));

@@ -27,23 +27,26 @@ const str = (value: unknown): string => (typeof value === "string" ? value : "")
 /**
  * The answers in an Item's log (meta branch), each with the question it names, as the answering server recorded them: a line's
  * `answers` when it stands for several (a triage rewrite's answers and its decision), else its `answer`, with the question its
- * `question` gives, else its `toQuestion`, else the line its `to` names. Pure.
+ * `question` gives, else its `toQuestion`, else the line its `to` names, and the Item's text it was given on (`textHash`). Pure.
  */
 export function answersFromLog(item: WorkItem): RecordedAnswer[] {
   const log = item.log ?? [];
   return log.flatMap((line): RecordedAnswer[] => {
     if (line.kind !== "answer" || line.by.agent || !str(line.fields.answer)) return [];
-    const one = (answer: string, question: string): RecordedAnswer => ({ subject: item.ref, answer, by: line.by.who, at: line.at, ...(question ? { question } : {}) });
+    const one = (answer: string, question: string, given: { textHash?: unknown; options?: unknown }): RecordedAnswer => {
+      const options = Array.isArray(given.options) ? given.options.filter((each) => typeof each === "string") : [];
+      return { subject: item.ref, answer, by: line.by.who, at: line.at, ...(question ? { question } : {}), ...(str(given.textHash) ? { textHash: str(given.textHash) } : {}), ...(options.length > 0 ? { options } : {}) };
+    };
     if (Array.isArray(line.fields.answers)) {
       return line.fields.answers.flatMap((each: unknown) => {
-        const { answer, question } = (typeof each === "object" && each !== null ? each : {}) as { answer?: unknown; question?: unknown };
-        return str(answer) ? [one(str(answer), str(question))] : [];
+        const given = (typeof each === "object" && each !== null ? each : {}) as { answer?: unknown; question?: unknown; textHash?: unknown; options?: unknown };
+        return str(given.answer) ? [one(str(given.answer), str(given.question), given)] : [];
       });
     }
     // `toQuestion` before the line `to` names: several questions may share one instant.
     const to = str(line.fields.to);
     const asked = to ? log.find((each) => each.kind === "question" && Date.parse(each.at) === Date.parse(to)) : undefined;
-    return [one(str(line.fields.answer), str(line.fields.question) || str(line.fields.toQuestion) || str(asked?.fields.question))];
+    return [one(str(line.fields.answer), str(line.fields.question) || str(line.fields.toQuestion) || str(asked?.fields.question), line.fields)];
   });
 }
 

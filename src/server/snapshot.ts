@@ -6,7 +6,7 @@ import type { JobStage, Snapshot, RunnerState, SyncState } from "../core/snapsho
 import type { Batch, Change, Ref, Parked, ParkedQuestion, Run, Session, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
-import { loadJobs, jobQuestions, resumesStep, parkedOf, stepAt, askOf, answeredOf, rewriteAnswered, pushNotice, keepsOf } from "../orchestrator/jobs.ts";
+import { loadJobs, jobQuestions, resumesStep, parkedOf, stepAt, askOf, answeredOf, answeredElsewhere, askedInLog, rewriteAnswered, pushNotice, keepsOf } from "../orchestrator/jobs.ts";
 import { phaseOf, pickOf } from "../orchestrator/phase.ts";
 import { readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { busyElsewhere, busyItems, sameFilesWait } from "../orchestrator/candidates.ts";
@@ -69,6 +69,9 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
     parked: Object.values(loadJobs(store)).flatMap((job): Parked[] => {
       const parked = parkedOf(job);
       if (!parked) return [];
+      const item = store.get<WorkItem>(job.item);
+      const elsewhere = item ? answeredElsewhere(job, item, self) : undefined;
+      if (elsewhere) return [{ subject: job.item, as: parked.as, reason: elsewhere, at: parked.at, answered: true }];
       const asked = parked.as === "needs-decision";
       const ask = asked ? askOf(job) : undefined;
       // A rewrite's questions are shown with the rewrite, not as the parked state's one decision.
@@ -77,13 +80,16 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
       const proposal = ask?.is === "restructuring" ? ask.proposal : undefined;
       // On GitHub each question is a comment, and its answer is read from there.
       const onHost = parked.questions;
-      const hostAnswers = onHost ? store.get<WorkItem>(job.item)?.answers ?? [] : [];
+      const hostAnswers = onHost ? item?.answers ?? [] : [];
+      // One of several answered on another machine's board is answered here too, before the tick takes it into the job.
+      const inLog = item ? askedInLog(job, item) ?? [] : [];
       const questions = jobQuestions(job).map((each, index): ParkedQuestion => {
-        const answer = onHost ? hostAnswers.find((given) => given.to !== undefined && given.to === onHost[index])?.answer : answeredOf(job).find((given) => given.index === index)?.answer;
+        const answer = onHost ? hostAnswers.find((given) => given.to !== undefined && given.to === onHost[index])?.answer
+          : answeredOf(job).find((given) => given.index === index)?.answer ?? inLog.find((given) => given.question.trim() === each.question.trim())?.answer?.text;
         return { ...each, ...(answer !== undefined ? { answer } : {}) };
       });
       const keeps = keepsOf(job);
-      return [{ subject: job.item, as: parked.as, reason: parked.reason, at: parked.at, ...(keeps?.is === "holding" ? { holdUntil: keeps.until } : {}), ...(resumesStep(job) ? { canStartOver: true } : {}), ...(decision && !proposal ? { decision } : {}), ...(proposal ? { proposal } : {}), ...(questions.length > 0 ? { questions } : {}), ...(rewrite ? { rewrite: { original: rewrite.original, text: rewrite.text, round: rewrite.round, ...((): { answered?: "questions" | "decided" } => { const answered = rewriteAnswered(job, store.get<WorkItem>(job.item)); return answered ? { answered } : {}; })(), questions: rewrite.questions.map(({ question, options, recommendation, context, multiSelect, stopsOn, link }, index) => ({ index, question, options, recommendation, ...(context ? { context } : {}), ...(multiSelect ? { multiSelect } : {}), ...(stopsOn ? { stopsOn } : {}), ...(link ? { link } : {}) })), ...(rewrite.labels ? { labels: rewrite.labels } : {}), ...(rewrite.droppedLabels ? { droppedLabels: rewrite.droppedLabels } : {}) } } : {}) }];
+      return [{ subject: job.item, as: parked.as, reason: parked.reason, at: parked.at, ...(keeps?.is === "holding" ? { holdUntil: keeps.until } : {}), ...(resumesStep(job) ? { canStartOver: true } : {}), ...(decision && !proposal ? { decision } : {}), ...(proposal ? { proposal } : {}), ...(questions.length > 0 ? { questions } : {}), ...(rewrite ? { rewrite: { original: rewrite.original, text: rewrite.text, round: rewrite.round, ...((): { answered?: "questions" | "decided" } => { const answered = rewriteAnswered(job, item); return answered ? { answered } : {}; })(), questions: rewrite.questions.map(({ question, options, recommendation, context, multiSelect, stopsOn, link }, index) => ({ index, question, options, recommendation, ...(context ? { context } : {}), ...(multiSelect ? { multiSelect } : {}), ...(stopsOn ? { stopsOn } : {}), ...(link ? { link } : {}) })), ...(rewrite.labels ? { labels: rewrite.labels } : {}), ...(rewrite.droppedLabels ? { droppedLabels: rewrite.droppedLabels } : {}) } } : {}) }];
     }),
     // Absent with no job at all (a board with no orchestrator): the lanes are read from the host alone.
     ...(() => {

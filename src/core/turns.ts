@@ -389,6 +389,7 @@ function testTurn(situation: Situation, ctx: TurnContext): Draft {
  * an item a person holds or handed back is that person's turn; otherwise everyone's.
  */
 function parkedTurn(parked: Parked, situation: Situation, now: Date): Draft {
+  if (parked.answered) return { actor: "nobody", tone: "waiting", since: parked.at, reason: parked.reason };
   const person = parked.as === "needs-decision" || parked.as === "not-ready" ? undefined : personOf(situation);
   const base = { ...(person ? { actor: "person" as const, person } : { actor: "anyone" as const }), tone: "yours" as const, since: parked.at };
   if (parked.as === "needs-decision" && parked.decision && parked.holdUntil) {
@@ -448,11 +449,12 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
     const advice = pushAdvice(push.error, ITEM_BRANCH_PREFIX + item.ref.id);
     // Its questions still open: of several, those without an answer; one question asked otherwise.
     const asked = parked?.as === "needs-decision" ? parked.questions ?? [] : [];
-    const open = parked?.as !== "needs-decision" ? 0 : asked.length > 0 ? asked.filter((question) => question.answer === undefined).length : 1;
+    const open = parked?.as !== "needs-decision" || parked.answered ? 0 : asked.length > 0 ? asked.filter((question) => question.answer === undefined).length : 1;
     const also = open > 0 ? ` It also waits for ${open} question${open === 1 ? "" : "s"}.` : "";
     return { actor: "anyone", tone: "yours", since: push.since, waits: "a push that fails", reason: `Its work could not be ${commit ? "committed" : "pushed"} since ${push.since}: ${push.error} ${advice}, and goes on once it is through.${also}` };
   }
-  if (parked && parked.as !== "queued") return parkedTurn(parked, situation, ctx.now);
+  // Answered on another machine's board, it asks nothing more, unless the Item has another question open.
+  if (parked && parked.as !== "queued" && !(parked.answered && item.needsDecision)) return parkedTurn(parked, situation, ctx.now);
   // An open question in the item's own record does not take the turn from a session that works on the Item, nor from a step that waits
   // for the description a person's answer wrote: the store reads the Item as it was before that answer, its question too (#268).
   if (item.needsDecision && !(situation.session && isLive(situation.session)) && !waitsForWrittenText(situation, ctx) && !settledAsks(situation, ctx)) return { actor: "anyone", tone: "yours", waits: "1 question", reason: "Answer the question: the item needs a decision" };
