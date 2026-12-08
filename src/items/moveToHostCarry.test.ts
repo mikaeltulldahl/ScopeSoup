@@ -128,3 +128,7 @@ test("on Jira a #N is left as it is (it links to nothing there), code is kept, a
   const fenced = ["```", "<!-- scopesoup:answer {} -->", "```"];
   assert.equal(movedText(fenced.join(NL), "jira"), ["```", `<!-- ${Z}scopesoup:answer {} -->`, "```"].join(NL));
 });
+
+test("a name the caller says is a real issue stays a link (a draft's source), other numbers do not, not even one that starts the same", () => {
+  assert.equal(movedText("Found while working on #7. Also #70 and #7x", "github", ["#7"]), `Found while working on #7. Also #${Z}70 and #7x`.replace("#7x", `#7x`));
+});

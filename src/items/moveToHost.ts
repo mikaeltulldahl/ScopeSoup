@@ -43,8 +43,11 @@ export function inertMoved(text: string): string {
  * `inertMoved` does (also where a code span is malformed or unclosed: it is not code then), and on GitHub a bare `#12` links to nothing.
  * Marker lines and Scope Soup's hidden marks are broken everywhere, in code too, since what reads the text on the host does not know code.
  */
-export function movedText(text: string, kind: "github" | "jira"): string {
-  return withoutMarkerLines(inertTextKeepingCode(text, { issueLinks: kind === "jira" })).replace(/<!--(\s*)scopesoup:/gi, "<!--$1​scopesoup:");
+export function movedText(text: string, kind: "github" | "jira", keep: readonly string[] = []): string {
+  let out = inertTextKeepingCode(text, { issueLinks: kind === "jira" });
+  // `keep`: names (`#7`) of issues that really exist and that the text is meant to link (a draft's "Found while working on #7").
+  if (kind === "github") for (const name of keep) if (/^#\d+$/.test(name)) out = out.replace(new RegExp(`#\\u200b(?=${name.slice(1)}(?!\\d))`, "g"), "#");
+  return withoutMarkerLines(out).replace(/<!--(\s*)scopesoup:/gi, "<!--$1​scopesoup:");
 }
 
 /** How a new issue is named in text: `#12` on GitHub (so GitHub links it), the key on Jira. */
@@ -110,6 +113,8 @@ export interface MoveOptions {
   known?: ReadonlyMap<string, string>;
   /** Right after an issue is made, before anything else: the caller records it, so a retry or a Deny knows of it (an approved draft's). */
   created?(item: WorkItem, name: string): Promise<unknown>;
+  /** Names of issues (`#7`) that exist on the new host and that the moved text is meant to link, kept as links when a bare `#N` is broken (a draft's source). */
+  keepLinks?: readonly string[];
   /** The new issues get the Items' labels too (an approved draft's AI label, decision 173). A Connect leaves them. */
   labels?: true;
 }
@@ -201,7 +206,7 @@ export async function moveItems(options: MoveOptions): Promise<MoveReport> {
   const report: MoveReport = { rows: items.map((item) => ({ id: item.ref.id, title: item.title, did: [] })) };
   const rowOf = (item: WorkItem): MoveRow => report.rows[items.indexOf(item)]!;
   const by = { who: options.by, agent: false };
-  const text = (item: WorkItem) => ({ body: movedText((item.body ?? "").trim(), kind), verification: movedText((item.verification ?? "").trim(), kind) });
+  const text = (item: WorkItem) => ({ body: movedText((item.body ?? "").trim(), kind, options.keepLinks), verification: movedText((item.verification ?? "").trim(), kind, options.keepLinks) });
   const fail = (id: string, message: string): MoveReport => ({ ...report, failed: { id, message } });
 
   const refOfName = (name: string): Ref => ({ host: to.info.id, kind: "work", id: kind === "github" ? name.replace(/^#/, "") : name });
