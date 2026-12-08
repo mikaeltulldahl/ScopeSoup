@@ -33,6 +33,8 @@ export interface FakeJiraSetup {
   project?: string;
   /** The components the project has: a new issue naming another is refused with 400. Default: any name. */
   components?: string[];
+  /** The priority names the site has: a new issue naming another is refused with 400. Default: Highest, High, Medium, Low, Lowest. */
+  priorities?: string[];
   /** The issue types and their levels (`CUSTOM_ISSUE_TYPES` for a custom hierarchy). Default: Jira's standard ones. */
   issueTypes?: Record<string, FakeIssueType>;
   /** People who may be assignees, besides `user`. */
@@ -129,7 +131,7 @@ export function fakeJira(setup: FakeJiraSetup): FakeJira {
   const commentProperties = (setup.commentProperties ??= {});
   let tick = Date.parse("2026-11-21T08:00:00.000Z");
   const writes: FakeWriteState = {
-    deployment: setup.deployment, site, user: setup.user, project: setup.project ?? "DEMO", components: setup.components, issueTypes: setup.issueTypes, issues, comments, commentProperties,
+    deployment: setup.deployment, site, user: setup.user, project: setup.project ?? "DEMO", components: setup.components, priorities: setup.priorities, issueTypes: setup.issueTypes, issues, comments, commentProperties,
     people: [setup.user, ...(setup.people ?? [])], assignable: setup.assignable, commentLimit: setup.commentLimit ?? 32_767,
     now: setup.now ?? (() => (tick += 1000)),
     ids: { comment: 40_000, link: 50_000, issue: 60_000 },

@@ -269,6 +269,24 @@ describe("POST /api/connect", { concurrency: 4 }, () => {
     }
   });
 
+  test("from the meta branch: the plan says what goes along, which labels are new on Jira and what is not kept", async () => {
+    const jira = jiraFake();
+    const s = await setUp({ env: { SCOPESOUP_JIRA_TOKEN: TOKEN }, fetchImpl: jira.fetch }, { write: metaWrites().write });
+    try {
+      s.store.put(work(1, { title: "Tide table", labels: ["tides", "needs review", "scopesoup:todo"], priority: "major" }), "sync", T0);
+      const plan = await s.post({ ...jiraBody, move: ["1"] });
+      assert.deepEqual(plan.body.problems, []);
+      const text = plan.body.lines.join(" ");
+      assert.match(text, /Priority and labels go along/);
+      assert.match(text, /New labels on Jira \(a label exists by being used\): tides, needs-review\./);
+      assert.match(text, /1: label "needs review" becomes "needs-review" \(Jira labels hold no spaces\); 1: label scopesoup:todo is Scope Soup's own/);
+      const none = await s.post({ ...jiraBody, move: [] });
+      assert.doesNotMatch(none.body.lines.join(" "), /Priority and labels/);
+    } finally {
+      await s.stop();
+    }
+  });
+
   test("from the meta branch: lists the open Items, moves the ticked ones once, rewrites their references, closes them there", async () => {
     const jira = jiraFake();
     const before = jira.issues.size;
@@ -457,6 +475,20 @@ describe("POST /api/connect back to the meta branch (#134)", { concurrency: 4 },
       assert.equal((github.comments.get("2") ?? []).filter((comment) => readMarker(comment.body)?.kind === "moved").length, 1);
       assert.equal(s.store.eventsOfKinds(["items.moved"], 10).length, 1);
       assert.equal(readControl(s.store).implement, "paused", "this machine's agents stay paused: the old host is read until the restart");
+    } finally {
+      await s.stop();
+    }
+  });
+
+  test("the plan says which priority and labels come, and which do not (decision 189)", async () => {
+    const github = tides();
+    Object.assign(github.issues.get("1")!, { labels: [{ name: "charts" }, { name: "priority:minor" }, { name: "scopesoup:todo" }] });
+    const s = await setUp(deps(github), { own: BARE, shared: GITHUB, meta: fakeMeta("B") });
+    try {
+      const plan = await s.post(back({ move: ["#1", "#2"] }));
+      assert.deepEqual(plan.body.problems, []);
+      assert.match(plan.body.lines.join(" "), /Priority and labels come along\. Not kept as they were: #1: label scopesoup:todo is Scope Soup's own bookkeeping, so it is not copied\./);
+      assert.deepEqual(plan.body.items?.map((item) => Object.keys(item).join()), ["id,title", "id,title", "id,title"], "the list stays id and title");
     } finally {
       await s.stop();
     }
