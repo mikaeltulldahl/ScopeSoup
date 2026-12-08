@@ -2,7 +2,7 @@
 // resumed with the findings -> review)* -> hand over. Kept in the store so a restart resumes instead of forgetting.
 
 import type { FenceSeen } from "../core/fence.ts";
-import type { DecisionOption, ItemLinkAnswer, LabelChange, LinkType, LogRecord, Ref, WorkItem } from "../model/types.ts";
+import type { DecisionOption, ItemLinkAnswer, LabelChange, LinkType, LogRecord, OpenQuestion, Ref, WorkItem } from "../model/types.ts";
 import type { Restructuring, RestructureOp } from "../model/restructure.ts";
 import { asOps } from "../model/restructure.ts";
 import { asOptions, refKey } from "../model/types.ts";
@@ -1455,6 +1455,11 @@ export function settleRewrite(store: Store, item: Ref, answers: readonly string[
 /** The set a park's questions carry in the item's log: the park's count and moment, so a job rebuilt from the log does not reuse an old one (#230). */
 export function parkSet(job: Job): string {
   return `${job.parks ?? 0}@${parkedOf(job)?.at ?? ""}`;
+}
+
+/** How an answer line in the Item's log names the question it answers, which the log's fold and `askedInLog` match it by. */
+export function naming(asked: Pick<OpenQuestion, "at" | "by" | "question" | "set">): Record<string, unknown> {
+  return { to: asked.at, toBy: asked.by, toQuestion: asked.question, ...(asked.set ? { toSet: asked.set } : {}) };
 }
 
 /**

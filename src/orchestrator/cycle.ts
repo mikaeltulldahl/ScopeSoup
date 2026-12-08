@@ -27,7 +27,7 @@ import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import type { Ask, AskedText, Decision, ItemLinkAnswer, LinkType, Job, JobParked, Keeps, Rewrite, SettledRewrite, JobStep, ParkedAs, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
-import { ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobQuestions, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, keepsOf, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
+import { ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobQuestions, naming, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, keepsOf, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
@@ -360,7 +360,7 @@ export async function endOpenQuestions(ctx: Context, job: Job, item: WorkItem | 
   const open = (item.openQuestions ?? []).filter((question) => !question.proposal && question.set === set && (anyMachine || own(question.by)));
   if (open.length === 0) return 0;
   try {
-    for (const asked of open) await ctx.deps.actions.appendLog(job.item, "answer", { answer: why, to: asked.at, toBy: asked.by, toQuestion: asked.question, toSet: set });
+    for (const asked of open) await ctx.deps.actions.appendLog(job.item, "answer", { answer: why, ...naming(asked) });
   } catch (error) {
     ctx.say("orchestrator.host_write_failed", `${why}, but the end of its question could not be written to the item's log, so its job here stays until it is: ${errorText(error)}`, refKey(job.item), thrownData(error));
     return "failed";
@@ -2120,7 +2120,7 @@ export async function caughtUpRewrite(ctx: Context, job: Job, item: WorkItem): P
   const asked = (item.openQuestions ?? []).filter((question) => !question.proposal && question.question === parked.reason).pop();
   const answer = `${said}: nothing is left to accept.`;
   try {
-    await ctx.deps.actions.appendLog(job.item, "answer", { answer, ...(asked ? { to: asked.at, toBy: asked.by, toQuestion: asked.question, ...(asked.set ? { toSet: asked.set } : {}) } : { toSet: parkSet(job) }) });
+    await ctx.deps.actions.appendLog(job.item, "answer", { answer, ...(asked ? naming(asked) : { toSet: parkSet(job) }) });
   } catch (error) {
     // The park stays as it is, and the next tick tries again.
     ctx.say("orchestrator.host_write_failed", `${said}, but the end of its question could not be written to the item's log: ${errorText(error)}`, key, thrownData(error));
