@@ -12,13 +12,13 @@
 // its host.
 
 import type { Client } from "../hosts/github/client.ts";
-import { cleanBody, cleanLabel, githubOnly, importKey, IMPORTED_FROM, oneLine, type SourceIssue, tokenLogin } from "./githubImport.ts";
+import { cleanBody, importKey, IMPORTED_FROM, oneLine, type SourceIssue, tokenLogin } from "./githubImport.ts";
 import { moveIssues } from "./githubMove.ts";
 import { splitBody, TODO_LABEL } from "../hosts/github/map.ts";
 import type { JiraThreadComment } from "../hosts/jira/adapter.ts";
 import type { BatchItem, BatchResult } from "../hosts/metaBranch/writer.ts";
 import type { LineWrite } from "../hosts/metaBranch/writer.ts";
-import { priorityFromLabels } from "../model/priority.ts";
+import { keptBack } from "./moveKeeps.ts";
 import type { Actor, Priority, Ref, WorkItem } from "../model/types.ts";
 import type { WorkPatch, WritePort } from "../ports/host.ts";
 import { inertMoved, rewriteIds } from "./moveToHost.ts";
@@ -62,6 +62,8 @@ export function fromGitHub(issues: readonly SourceIssue[], repo: string): Source
     const split = splitBody(cleanBody(issue.body));
     const oneLineVerification = split.verification !== undefined && !split.verification.includes("\n") ? oneLine(split.verification) : undefined;
     const link = (number: number | undefined): string | undefined => (number === undefined ? undefined : `#${number}`);
+    const { labels, priority } = keptBack("github", { id: `#${issue.number}`, labels: issue.labels });
+    const kept = { labels, ...(priority ? { priority } : {}) };
     return {
       name: `#${issue.number}`,
       aliases: [`${repo}#${issue.number}`],
@@ -71,8 +73,7 @@ export function fromGitHub(issues: readonly SourceIssue[], repo: string): Source
       title: oneLine(issue.title) || `Issue ${issue.number}`,
       body: oneLineVerification ? split.description : cleanBody(issue.body),
       ...(oneLineVerification ? { verification: oneLineVerification } : {}),
-      labels: [...new Set(issue.labels.filter((label) => !githubOnly(label)).map(cleanLabel).filter((label) => label !== ""))],
-      ...(priorityFromLabels(issue.labels) ? { priority: priorityFromLabels(issue.labels)! } : {}),
+      ...kept,
       ...(link(issue.parent?.number) ? { parent: link(issue.parent?.number)! } : {}),
       // Only open blockers, as the import keeps them.
       blockedBy: issue.blockedBy.filter((each) => each.open).map((each) => link(each.number)).filter((each): each is string => each !== undefined),
@@ -90,6 +91,8 @@ export function fromJira(works: readonly WorkItem[], comments: ReadonlyMap<strin
     const verification = cleanBody(work.verification ?? "").trim();
     const multi = verification.includes("\n");
     const body = cleanBody(work.body ?? "");
+    const { labels, priority } = keptBack("jira", { id: work.ref.id, labels: work.labels, priority: work.priority, unmappedPriority: work.unmappedPriority });
+    const kept = { labels, ...(priority ? { priority } : {}) };
     return {
       name: work.ref.id,
       aliases: [],
@@ -99,8 +102,7 @@ export function fromJira(works: readonly WorkItem[], comments: ReadonlyMap<strin
       title: oneLine(work.title) || work.ref.id,
       body: multi ? `${body.trim()}\n\n## Verification\n\n${verification}` : body,
       ...(verification && !multi ? { verification: oneLine(verification) } : {}),
-      labels: [...new Set(work.labels.map(cleanLabel).filter((label) => label !== ""))],
-      ...(work.priority ? { priority: work.priority } : {}),
+      ...kept,
       ...(work.parent ? { parent: work.parent.id } : {}),
       blockedBy: work.blockedBy.map((each) => each.id),
       url: `${site.replace(/\/+$/, "")}/browse/${work.ref.id}`,

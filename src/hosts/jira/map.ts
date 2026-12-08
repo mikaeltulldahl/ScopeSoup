@@ -138,6 +138,7 @@ export function issueToWork(scope: JiraScope, issue: JiraIssue): { item: WorkIte
   if (subtasks.length > 0) item.children = subtasks.length;
   const priority = priorityOf(scope, fields.priority?.name);
   if (priority) item.priority = priority;
+  else if (fields.priority?.name) item.unmappedPriority = fields.priority.name;
   if (fields.issuetype?.name) item.issueType = fields.issuetype.name;
   if (fields.parent?.key) item.parent = workRef(scope, fields.parent.key);
   const links = keptLinksOf(scope, issue);

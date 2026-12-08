@@ -120,6 +120,8 @@ export interface FakeWriteState {
   project: string;
   /** The components the project has; a name not among them is refused. Undefined: any name is taken. */
   components?: string[] | undefined;
+  /** The priority names the site has; a name not among them is refused. Undefined: `PRIORITIES`. */
+  priorities?: string[] | undefined;
   /** The issue types and their levels; Jira's standard ones when not given. */
   issueTypes?: Record<string, FakeIssueType> | undefined;
   issues: Map<string, JiraIssue>;
@@ -183,7 +185,7 @@ export function routeWrite(state: FakeWriteState, method: string, rest: string, 
     }
     if (fields.labels !== undefined && (!Array.isArray(fields.labels) || badLabels(fields.labels))) return refuse(400, "labels: The label must not contain spaces.");
     const priority = isObject(fields.priority) ? String(fields.priority.name) : undefined;
-    if (priority !== undefined && !PRIORITIES.includes(priority)) return refuse(400, "priority: valid priority is required");
+    if (priority !== undefined && !(state.priorities ?? PRIORITIES).includes(priority)) return refuse(400, "priority: valid priority is required");
     const components = Array.isArray(fields.components) ? fields.components.map((each) => (isObject(each) ? String(each.name) : "")) : [];
     for (const name of components) if (!name || (state.components && !state.components.includes(name))) return refuse(400, `components: Component name '${name}' is not valid.`);
     const parentKey = isObject(fields.parent) ? String(fields.parent.key) : undefined;
@@ -224,7 +226,7 @@ export function routeWrite(state: FakeWriteState, method: string, rest: string, 
       const problem = text(fields.description);
       if (problem) return refuse(400, `description: ${problem}`);
     }
-    if (fields.priority !== undefined && fields.priority !== null && !(isObject(fields.priority) && PRIORITIES.includes(String(fields.priority.name)))) return refuse(400, "priority: valid priority is required");
+    if (fields.priority !== undefined && fields.priority !== null && !(isObject(fields.priority) && (state.priorities ?? PRIORITIES).includes(String(fields.priority.name)))) return refuse(400, "priority: valid priority is required");
     if (fields.priority === null) return refuse(400, "priority: Priority is required.");
     const labelOps = Array.isArray(update.labels) ? update.labels : [];
     for (const op of labelOps) if (!isObject(op) || (op.add !== undefined && badLabels([op.add]))) return refuse(400, "labels: The label must not contain spaces.");
@@ -413,6 +415,8 @@ export function routeWrite(state: FakeWriteState, method: string, rest: string, 
     if (query.get("project") !== state.project) return refuse(404, "No project could be found with key.");
     return answer(200, state.assignable ?? state.people);
   }
+
+  if (method === "GET" && rest === "/priority") return answer(200, (state.priorities ?? PRIORITIES).map((name) => ({ name })));
 
   if (method === "GET" && rest.startsWith("/label") && state.deployment === "cloud") {
     const all = [...new Set([...state.issues.values()].flatMap((issue) => issue.fields.labels ?? []))].sort();

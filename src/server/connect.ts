@@ -19,6 +19,8 @@ import { fromGitHub, fromJira, githubOldHost, jiraOldHost, type OldHost, type So
 import type { Session, WorkItem } from "../model/types.ts";
 import type { Host } from "../ports/host.ts";
 import { plural } from "../model/plural.ts";
+import { type HeldIssue, keepLines } from "../items/moveKeeps.ts";
+import { priorityFromLabels } from "../model/priority.ts";
 
 export type ConnectKind = "github" | "jira";
 /** What the dialogs connect to: GitHub or Jira (#127), or back to the meta branch (#134). */
@@ -33,10 +35,10 @@ export interface ConnectDeps {
 }
 
 /** The new host with writes on, for moving Items: made with the token from the environment and the deps' `fetch`, and the records on the project's meta branch. */
-export function hostFor(kind: ConnectKind, connection: HostConnection, token: string, deps: ConnectDeps, records: Records | undefined, options: { onOutside?: (key: string, reason: string) => void; unfiltered?: boolean } = {}): Host {
+export function hostFor(kind: ConnectKind, connection: HostConnection, token: string, deps: ConnectDeps, records: Records | undefined, options: { onOutside?: (key: string, reason: string) => void; unfiltered?: boolean; onLabelCreated?: (name: string) => void } = {}): Host {
   const host = options.unfiltered ? Object.fromEntries(Object.entries(connection.host).filter(([key]) => key !== "filter")) : connection.host;
   const fetchImpl = deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {};
-  if (kind === "github") return createGitHubHost({ token, repo: String(host.repo), allowWrites: true, conventions: true, ...(records ? { records } : {}), ...fetchImpl, ...(deps.githubApi ? { apiUrl: deps.githubApi } : {}) });
+  if (kind === "github") return createGitHubHost({ token, repo: String(host.repo), allowWrites: true, conventions: true, ...(records ? { records } : {}), ...(options.onLabelCreated ? { onLabelCreated: options.onLabelCreated } : {}), ...fetchImpl, ...(deps.githubApi ? { apiUrl: deps.githubApi } : {}) });
   return createJiraHost({
     site: String(host.site), project: String(host.project), deployment: host.deployment === "datacenter" ? "datacenter" : "cloud", token, allowWrites: true, conventions: true,
     ...(connection.email ? { email: connection.email } : {}), ...(records ? { records } : {}), ...fetchImpl,
@@ -44,6 +46,25 @@ export function hostFor(kind: ConnectKind, connection: HostConnection, token: st
     log: () => undefined,
     ...(options.onOutside ? { onOutsideFilter: options.onOutside } : {}),
   });
+}
+
+/**
+ * What the preview says of the priority and labels of the Items that would move to the host (decision 189): what goes along, which labels
+ * are new there, and what is not kept. The host is read for its labels and priorities; one that cannot be read leaves that out, and says so.
+ */
+export async function keepPreview(kind: ConnectKind, connection: HostConnection, deps: ConnectDeps, records: Records | undefined, moving: readonly WorkItem[]): Promise<string[]> {
+  const token = deps.env[TOKEN_VARIABLE[kind]];
+  let holds: Awaited<ReturnType<NonNullable<NonNullable<Host["write"]>["holds"]>>> | undefined;
+  let unread: string | undefined;
+  if (token) {
+    try {
+      holds = await hostFor(kind, connection, token, deps, records).write?.holds?.();
+    } catch (error) {
+      unread = messageOf(error);
+    }
+  }
+  const lines = keepLines(kind, moving, holds);
+  return unread ? [...lines, `Which labels are new, and whether the priorities exist, could not be read (${unread}): a priority the host refuses is left off then, and said after.`] : lines;
 }
 
 /** What a new Jira filter would do, counted on Jira before it is saved (#141). */
@@ -239,7 +260,7 @@ export function hostWhere(host: { kind: string; repo?: string; project?: string 
 export interface MoveSource {
   /** Where the issues come from, as their `moved` lines name it (`SourceItem.source`). */
   source: string;
-  list(): Promise<{ id: string; title: string }[]>;
+  list(): Promise<{ id: string; title: string; held: HeldIssue }[]>;
   read(names: readonly string[]): Promise<SourceItem[]>;
   old: OldHost;
 }
@@ -254,7 +275,7 @@ export function sourceOf(host: Extract<HostConfig, { kind: "github" | "jira" }>,
     const client = createClient({ token, repo: host.repo, ...fetchImpl, ...(deps.githubApi ? { apiUrl: deps.githubApi } : {}) });
     return {
       source: `github:${host.repo.toLowerCase()}`,
-      list: async () => (await readIssues(client, "none", 0)).filter((issue) => issue.open).map((issue) => ({ id: `#${issue.number}`, title: issue.title })),
+      list: async () => (await readIssues(client, "none", 0)).filter((issue) => issue.open).map((issue) => ({ id: `#${issue.number}`, title: issue.title, held: { id: `#${issue.number}`, labels: issue.labels, priority: priorityFromLabels(issue.labels) } })),
       read: async (names) => fromGitHub((await readIssues(client, "none", ALL_COMMENTS)).filter((issue) => issue.open && names.includes(`#${issue.number}`)), host.repo),
       old: githubOldHost(client),
     };
@@ -264,7 +285,7 @@ export function sourceOf(host: Extract<HostConfig, { kind: "github" | "jira" }>,
   const jira = hostFor("jira", joined.connection, token, deps, records) as JiraHost;
   return {
     source: `jira:${siteHost(host.site)}/${host.project}`,
-    list: async () => (await jira.work.listWork()).items.filter((work) => work.state !== "done" && work.state !== "abandoned").map((work) => ({ id: work.ref.id, title: work.title })),
+    list: async () => (await jira.work.listWork()).items.filter((work) => work.state !== "done" && work.state !== "abandoned").map((work) => ({ id: work.ref.id, title: work.title, held: { id: work.ref.id, labels: work.labels, priority: work.priority, unmappedPriority: work.unmappedPriority } })),
     async read(names) {
       const works: WorkItem[] = [];
       const comments = new Map<string, JiraThreadComment[]>();

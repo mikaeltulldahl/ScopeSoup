@@ -751,12 +751,15 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
       await removeLabels(subject, remove);
       if (add.length > 0 || remove.length > 0) failIf(subject, notApplied(await reread(subject), { add, remove }));
     },
-    /** A new issue. The priority has no place on GitHub and is not kept; the caller says so. */
+    /** What a move's labels meet: the repository's labels. Any priority can be held, as a label. */
+    async holds() {
+      return { labels: await repoLabels() };
+    },
+    /** A new issue. The priority is the label `priority:<name>`, as everywhere on GitHub. */
     async createWork(input) {
-      for (const name of input.labels ?? []) await ensureLabel(name, true);
+      const labels = [...(input.labels ?? []), ...(input.priority ? [`priority:${input.priority}`] : []), ...(input.lane === "todo" ? [TODO_LABEL] : [])];
       // New Items land in Backlog (decision 121): only a person's pick of To do gives the issue the label.
-      if (input.lane === "todo") await ensureLabel(TODO_LABEL);
-      const labels = [...(input.labels ?? []), ...(input.lane === "todo" ? [TODO_LABEL] : [])];
+      for (const name of labels) await ensureLabel(name, true);
       const issue = await client.send<RestIssue>("POST", r("/issues"), {
         title: input.title,
         ...(input.body ? { body: input.body } : {}),

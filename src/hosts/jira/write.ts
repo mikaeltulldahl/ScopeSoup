@@ -396,6 +396,18 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
       return "refused" in written ? written.refused : null;
     },
 
+    /** The site's priority names, for the Scope Soup priorities `host.priorities` maps to one of them, and the labels in use (Cloud only: Data Center has no such list). */
+    async holds() {
+      const names = (await client.get<{ name: string }[]>(`${api}/priority`)).map((each) => each.name);
+      const priorities: Partial<Record<Priority, string>> = {};
+      for (const [jira, value] of Object.entries(scope.priorities)) {
+        const there = names.find((name) => same(name, jira));
+        if (there && priorities[value] === undefined) priorities[value] = there;
+      }
+      const labels = deployment === "cloud" ? await client.paged<string>(`${api}/label`, "values").catch(() => undefined) : undefined;
+      return { priorities, ...(labels ? { labels } : {}) };
+    },
+
     async createWork(input) {
       // A new Item lands in Backlog (decision 121): without that status it would be startable at once, so the create is refused.
       if ((input.state ?? "todo") === "todo" && (input.lane ?? "backlog") === "backlog") await checkBacklogStatus();
@@ -403,7 +415,8 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
       const markdown = input.verification !== undefined ? spliceBody(body, { verification: input.verification }) : body.trim();
       const labels = input.labels ?? [];
       checkLabels(labels);
-      const priority = input.priority ? priorityName(scope, input.priority) : undefined;
+      let priority = input.priority ? priorityName(scope, input.priority) : undefined;
+      let priorityNot = input.priority && !priority ? `host.priorities names no Jira priority for ${input.priority}` : undefined;
       // A split's child gets the type one level below its parent's; a parent with nothing below it gets a child of its own, unlinked.
       const below = input.parent ? await childTypeOf(input.parent) : undefined;
       const childType = below && "type" in below ? below.type : settings.childIssueType;
@@ -419,17 +432,28 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
       });
       let created: { key?: string } | null;
       let problem: string | undefined;
+      /** The issue is made; a priority the project's scheme does not have is left off, once, and said (the move goes on without it). */
+      const make = async <T>(send: () => Promise<T>): Promise<T> => {
+        try {
+          return await send();
+        } catch (error) {
+          if (!priority || !(error instanceof JiraError) || error.status !== 400 || !/priority/i.test(error.message)) throw error;
+          priorityNot = `Jira refused the priority ${priority}: ${errorWords(error)}`;
+          priority = undefined;
+          return send();
+        }
+      };
       try {
         if (input.parent && below && "none" in below) {
           problem = below.none;
-          created = await client.post<{ id: string; key: string }>(`${api}/issue`, { fields: fields(undefined) });
-        } else created = await client.post<{ id: string; key: string }>(`${api}/issue`, { fields: fields(input.parent) });
+          created = await make(() => client.post<{ id: string; key: string }>(`${api}/issue`, { fields: fields(undefined) }));
+        } else created = await make(() => client.post<{ id: string; key: string }>(`${api}/issue`, { fields: fields(input.parent) }));
       } catch (error) {
         // A hierarchy the project does not allow (a child type it lacks, a Story under a Story): the issue is made on its own, and its
         // parent kept in its record; when that fails too, the caller is told it is not under its parent (`linked: false`), as on GitHub.
         if (!input.parent || !(await cannotKeepParent(error, input.parent))) throw error;
         problem = errorWords(error);
-        created = await client.post<{ id: string; key: string }>(`${api}/issue`, { fields: fields(undefined) });
+        created = await make(() => client.post<{ id: string; key: string }>(`${api}/issue`, { fields: fields(undefined) }));
       }
       if (!created?.key) throw new Error("Jira created the issue but did not describe it.");
       const work = workRef(scope, created.key);
@@ -467,6 +491,7 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
       if (problem && !logged) Object.assign(outcome, { linked: false, problem: `Created ${work.id} but could not put it under ${input.parent?.id}: ${problem}` });
       else if (laneProblem) outcome.problem = laneProblem;
       if (problem && logged) outcome.parentInRecord = problem;
+      if (priorityNot) outcome.priorityNot = priorityNot;
       return outcome;
     },
 
