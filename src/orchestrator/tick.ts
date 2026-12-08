@@ -246,17 +246,21 @@ async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkIte
  */
 async function mergedMeanwhile(ctx: Context, key: string): Promise<void> {
   const { actions, runner } = ctx.deps;
-  const job = ctx.jobs[key];
-  if (!job?.head || !actions.closesItself || parkedOf(job) || job.at.kind === "merged") return;
-  const head = job.head;
+  const rebuilt = ctx.jobs[key];
+  if (!rebuilt?.head || !actions.closesItself || parkedOf(rebuilt) || rebuilt.at.kind === "merged") return;
+  const { head, branch } = rebuilt;
   let tip: string;
   try {
-    tip = (await runner.fetchMain(job.branch)).main;
-    if ((await runner.contains(job.branch, head, tip)) !== true) return;
+    tip = (await runner.fetchMain(branch)).main;
+    if ((await runner.contains(branch, head, tip)) !== true) return;
   } catch (error) {
-    ctx.say("orchestrator.main_unread", `Could not tell whether ${job.branch}, rebuilt from the item's log, is merged: ${errorText(error)}`, key);
+    ctx.say("orchestrator.main_unread", `Could not tell whether ${branch}, rebuilt from the item's log, is merged: ${errorText(error)}`, key);
     return;
   }
+  // Marked on the job as it is now, since only this tick looks: one a person changed meanwhile merged all the same (#451). Not one they
+  // start again: its work so far is set aside.
+  const job = jobNow(ctx.deps.store, ctx.jobs, key);
+  if (job?.head !== head || pickedFor(job, "todo") !== undefined) return;
   markMerged(job, head);
   ctx.commit("orchestrator.merged", `${job.branch} is on ${ctx.config.mainBranch} of ${ctx.config.remote} as ${head.slice(0, 7)}: it merged while no store here knew.`, key, { sha: head, main: tip, by: "recovered" });
   await logLine(ctx, job.item, "merged", { sha: head, target: ctx.config.mainBranch }, `${job.branch} merged to ${ctx.config.mainBranch} as ${head.slice(0, 7)}.`);
@@ -302,6 +306,8 @@ async function keepHold(ctx: Context, key: string, job: Job, item: WorkItem): Pr
       ctx.say("orchestrator.wrap_up_failed", `${item.ref.id}'s implementor could not be resumed to wrap up: ${errorText(error)}`, key, thrownData(error));
     }
   }
+  // The wrap-up did not start, and a person answered (or picked) while it was tried: the hold is over by their change.
+  if (!started && jobNow(store, ctx.jobs, key) !== job) return "changed";
   if (started) {
     setKeeps(job, { is: "wrapping", session: started });
     ctx.commit("orchestrator.wrap_up", `${restarted ? `Scope Soup restarted while ${item.ref.id} held for a quick answer` : `Nobody answered ${item.ref.id}'s question while its session's prompt cache stayed warm (until ${hold.until})`}: its implementor's session ${started} is resumed to commit its work and sum up.`, key, { session: started });
@@ -512,7 +518,7 @@ async function dropAsked(ctx: Context, jobs: Jobs, key: string, job: Job, item: 
   }
   // Moved to Backlog on a board that did not know the park (posted after the move): its questions end, as that move ends them (#290).
   const ended = by === undefined ? await endOpenQuestions(ctx, job, item, `${item?.ref.id ?? key} was put back in Backlog`) : 0;
-  if (ended === "failed") return;
+  if (ended === "failed" || jobNow(ctx.deps.store, jobs, key) !== job) return;
   delete jobs[key];
   forgetPush(ctx, key);
   ctx.commit("orchestrator.job_dropped", `${reason}${ended > 0 ? " Its open question is ended in the log." : ""}`, key, by !== undefined ? { by } : { backlog: true });
@@ -992,6 +998,7 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
   if (item && !over && item.backlog && job.othersAsked && !pickedFor(job, "triage") && waitingStep(phaseOf(job)) === "triage" && settledOf(job) === undefined) {
     // What is only here goes first, before its worktree (decision 139): a job these questions made may have built work since.
     await pushBeforeGoing(ctx, job, `${item.ref.id} is in Backlog`);
+    if (!still()) return "not-running";
     delete jobs[key];
     ctx.commit("orchestrator.job_closed", `A person answered what other Items' agents asked about ${item.ref.id}, which is in Backlog: nothing runs on it until a person moves it to To do, and its triage then has the answers.`, key);
     await ctx.act("remove the worktree", key, () => runner.releaseWorkspace(job.workspace));

@@ -699,6 +699,32 @@ export const RULES: Rule[] = [
       });
     },
   },
+  {
+    id: "B12",
+    why: "A session whose result was taken has its line in the Item's log, once: the tick that went on from the result wrote it or owes it, unless a person's restart or the host's refusal dropped it, with an event (#451).",
+    check(o, prev, memo) {
+      // Session ids start again with a new store: only the lines since count.
+      const from = (memo.from ??= {}) as Record<string, number>;
+      if (o.action.kind === "lose-store") for (const i of prev?.items ?? []) from[i.key] = Math.max(i.item.log?.length ?? 0, i.host?.log?.length ?? 0);
+      const ids = (i: ItemObs, log: ItemObs["item"]["log"]): unknown[] => (log ?? []).slice(from[i.key] ?? 0)
+        .filter((line) => line.kind === "session" && line.by.agent && (!o.machine || line.by.machine === o.machine) && line.fields.sessionId !== undefined).map((line) => line.fields.sessionId);
+      const twice = first(o.items, (i) => {
+        const written = ids(i, i.host?.log);
+        const again = written.find((id, index) => written.indexOf(id) !== index);
+        return again === undefined ? null : `${i.id}'s log has the line of session ${String(again)} twice`;
+      });
+      if (twice || !isTick(o)) return twice;
+      return first(o.items, (i) => {
+        const id = sessionIdOf(prevOf(prev, i.key)?.job);
+        if (id === undefined || sessionIdOf(i.job) === id || isClosed(i)) return null;
+        const events = o.events.filter((e) => e.subject === i.key);
+        const took = events.find((e) => ["step", "needs_decision", "not_ready", "escalated", "retry_scheduled", "limit", "interrupted", "back_to_implement"].includes(e.kind.replace("orchestrator.", "")));
+        // Not taken: a pick or a close ended it, the claim on the Item was lost, or the line went with its event.
+        if (!took || events.some((e) => ["result_dropped", "stopped", "claim_lost", "line_dropped", "host_write_failed"].includes(e.kind.replace("orchestrator.", "")))) return null;
+        return ids(i, i.item.log).includes(id) || ids(i, i.host?.log).includes(id) ? null : `the result of session ${id} on ${i.id} was taken (${took.kind}: ${String((took.data as Record<string, unknown>).reason)}), but its line is not in the Item's log`;
+      });
+    },
+  },
   // --- C. Closed Items ---
   {
     id: "C1",

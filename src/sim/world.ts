@@ -573,7 +573,7 @@ export class SimWorld {
         this.tickError = null;
         const seq = this.store.lastSeq();
         try {
-          this.lastTick = await tick({ store: this.store, runner: this.interrupted(this.runner), config: this.source, actions: this.interrupted(this.actions), now: () => this.now(), queue: this.queue, queueWaitMs: 0, drafts: { host: this.draftsHost.info.id, write: this.draftsHost.write!, read: (ref) => this.draftsHost.work!.getWork(ref) } });
+          this.lastTick = await tick({ store: this.store, runner: this.interrupted(this.runner), config: this.source, actions: this.interrupted(this.actions), now: () => this.now(), queue: this.queue, queueWaitMs: 0, drafts: { host: this.draftsHost.info.id, write: this.interrupted(this.draftsHost.write!), read: (ref) => this.draftsHost.work!.getWork(ref) } });
         } catch (error) {
           this.tickError = error instanceof Error ? error.message : String(error);
         }

@@ -26,7 +26,7 @@ import { readPacing } from "./pacing.ts";
 import type { MergeQueue } from "./mergeQueue.ts";
 import { createLoop } from "./loop.ts";
 import { workspaceKey } from "./paths.ts";
-import { WRAPPED_UP, LINKS_WRITING_MS, noteLinksWritten, startLinksWriting, keepsOf, answerQuestion, asImplement, asTriage, loadJobs, jobQuestions, releaseJob, resumesStep, saveJobs, settleRewrite, WRITING_WAIT_MS, stepAt, mergeApproved, owesHandOver, parkedOf, sessionIdOf, shouldRoundOf, writingOf, atStep, endSession, release, nextStep, toReview as pickReview, pick, pickedFor, askOf, rewriteOf, settledOf, rewritePosted, parkSet, pushFailing, answeredInLog } from "./jobs.ts";
+import { awaitText, WRAPPED_UP, LINKS_WRITING_MS, noteLinksWritten, startLinksWriting, keepsOf, answerQuestion, asImplement, asTriage, loadJobs, jobQuestions, releaseJob, resumesStep, saveJobs, settleRewrite, WRITING_WAIT_MS, stepAt, mergeApproved, owesHandOver, parkedOf, sessionIdOf, shouldRoundOf, writingOf, atStep, endSession, release, nextStep, toReview as pickReview, pick, pickedFor, askOf, rewriteOf, settledOf, rewritePosted, parkSet, pushFailing, answeredInLog } from "./jobs.ts";
 import { restructuringOf } from "./restructure.ts";
 import { readProposedRewrites } from "./aboutOthers.ts";
 import { loadOutbox, withOutbox } from "./outbox.ts";
@@ -3630,6 +3630,95 @@ test("claims across machines: a session that is slow to stop after its claim was
   assert.equal(w.job("1"), undefined);
   assert.equal(w.events("orchestrator.escalated").length, 0);
   assert.deepEqual(roles(w), ["triage"]);
+});
+
+/** A person accepted a rewrite another Item's triage proposed: the board writes the text, and the job waits until it is read back. */
+function textWritten(w: World, id: string): void {
+  const jobs = loadJobs(w.store);
+  awaitText(jobs[refKey(ref(id))]!, { from: "before", at: new Date(w.clock.ms).toISOString() });
+  w.store.tx(() => saveJobs(w.store, jobs));
+}
+
+test("a merge is not forgotten when a person changed the job since the tick's last save, also when the close then fails (#451)", async () => {
+  for (const change of ["text", "another"] as const) {
+    const w = world(config(QUEUE), [item("1")]);
+    const queue = fakeQueue();
+    w.queue = queue;
+    await toHandOver(w);
+    queue.drain = async (sink) => {
+      queue.drain = async () => {};
+      if (change === "text") textWritten(w, "1");
+      else {
+        const jobs = loadJobs(w.store);
+        jobs[refKey(ref("1"))]!.failures++;
+        w.store.tx(() => saveJobs(w.store, jobs));
+      }
+      await sink.deliver({ kind: "mark-merged", batch: 3, tested: SHA2, members: [{ change: ref("1"), sha: SHA2, head: SHA }] });
+    };
+    const deps = w.depsFor();
+    await tick({ ...deps, actions: { ...deps.actions, closeMerged: async () => {
+      throw new Error("the host is down");
+    } } });
+    const at = w.job("1")!.at;
+    assert.deepEqual(at.kind === "merged" ? [at.sha, at.closeOwed] : at, [SHA2, { sha: SHA2, batch: 3 }]);
+    // The next tick closes it.
+    await w.run();
+    assert.deepEqual(w.closes, [`1 ${SHA2} 3`]);
+  }
+});
+
+test("a job rebuilt from the log that merged is marked so also when a person changed it while main was read (#451)", async () => {
+  const by = { who: "scopesoup", machine: "laptop-a", agent: true };
+  const log = [
+    { at: "2026-11-18T09:00:00.000Z", by, kind: "session", fields: { role: "implement", outcome: "succeeded", next: "review" } },
+    { at: "2026-11-18T09:01:00.000Z", by, kind: "revision", fields: { sha: HEAD, branch: "scopesoup/1" } },
+  ];
+  for (const change of ["text", "todo"] as const) {
+    const w = world(config(), [item("1", { log })]);
+    w.closesItself = true;
+    w.runner.main = MAIN_MERGED;
+    const fetchMain = w.runner.fetchMain.bind(w.runner);
+    let changed = false;
+    w.runner.fetchMain = async (branch) => {
+      if (!changed && w.job("1")) {
+        changed = true;
+        if (change === "text") textWritten(w, "1");
+        else {
+          const jobs = loadJobs(w.store);
+          pick(jobs[refKey(ref("1"))]!, "Ada", "todo");
+          w.store.tx(() => saveJobs(w.store, jobs));
+        }
+      }
+      return fetchMain(branch);
+    };
+    await w.run();
+    assert.ok(changed);
+    assert.deepEqual(w.closes, change === "text" ? [`1 ${HEAD} -`] : [], change);
+    assert.equal(w.events("orchestrator.merged").length, change === "text" ? 1 : 0, change);
+  }
+});
+
+test("a hold a person answered while its wrap-up failed to start is not said to have had no answer (#451)", async () => {
+  const w = world(config(), [item("1")]);
+  const at = new Date(T0).toISOString();
+  saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", {
+    pick: undefined, head: undefined, implement: { done: false, summary: "Asked about metres." }, agentSession: "agent-s1",
+    at: { kind: "parked", step: "implement", parked: { as: "needs-decision", reason: "Metres?", at, byStep: true }, keeps: { is: "holding", until: new Date(T0 + 4 * 60_000).toISOString(), instance: "run-1" } },
+  }) });
+  w.clock.ms = T0 + 5 * 60_000;
+  const start = w.runner.start.bind(w.runner);
+  let tried = 0;
+  w.runner.start = async (request) => {
+    if (request.message !== WRAP_UP) return start(request);
+    tried++;
+    assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "Ada answered: metres"));
+    throw new Error("no such session");
+  };
+  await w.run();
+  assert.equal(tried, 1);
+  assert.deepEqual(w.reasons("orchestrator.hold_ended"), []);
+  assert.equal(parkedOf(w.job("1")), undefined);
+  assert.equal(w.job("1")?.agentSession, "agent-s1", "the answer goes on with the session that asked");
 });
 
 test("a store lost after the queue pushed an Item's change: the job rebuilt from the log is merged and the Item closed, not built again (decision 129)", async () => {

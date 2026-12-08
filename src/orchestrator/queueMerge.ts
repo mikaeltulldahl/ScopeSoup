@@ -17,7 +17,7 @@ import { closeMerged } from "./mergedClose.ts";
 import { giveLease, takeLease } from "./mergeQueueLease.ts";
 import { clearResumeRequest, recordFlakyTests, recordQueueNote, resumeRequestedBy, shortExcerpt } from "./queueHealth.ts";
 import { phaseOf } from "./phase.ts";
-import { markMerged, parkedOf, release, toReview } from "./jobs.ts";
+import { jobNow, markMerged, parkedOf, release, toReview } from "./jobs.ts";
 import { logLine } from "./outbox.ts";
 
 /** Hands a reviewed change to the queue and lets the item be parked as "queued". */
@@ -107,7 +107,8 @@ async function apply(ctx: Context, notice: Notice): Promise<void> {
     case "mark-merged":
       for (const member of notice.members) {
         const key = refKey(member.change);
-        const job = ctx.jobs[key];
+        // As it is now: the mark is saved with its event before anything else is awaited, so no change of a person's loses it (#451).
+        const job = jobNow(ctx.deps.store, ctx.jobs, key);
         if (!job) continue;
         // Applied only to the job that waits in the queue with this revision: one that moved on is not marked from an old notice. A
         // notice delivered again (a restart before the outbox let it go) finds the job merged as it says, and is carried out again
@@ -131,7 +132,7 @@ async function apply(ctx: Context, notice: Notice): Promise<void> {
       return;
     case "send-back": {
       const key = refKey(notice.change);
-      const job = ctx.jobs[key];
+      const job = jobNow(ctx.deps.store, ctx.jobs, key);
       if (!job || phaseOf(job).at !== "queued") return;
       const { finding, what } = sendBackText(ctx, notice.reason, command);
       // A red batch is a failed check on this change's commit; a conflict is not a check and has no line.
@@ -172,7 +173,7 @@ async function apply(ctx: Context, notice: Notice): Promise<void> {
     case "parked":
       // CI on GitHub did not finish in time, or never ran: the change parked for a person; an answer hands it over again.
       for (const change of notice.changes) {
-        const job = ctx.jobs[refKey(change)];
+        const job = jobNow(ctx.deps.store, ctx.jobs, refKey(change));
         if (!job || phaseOf(job).at !== "queued") continue;
         // A change that left the queue for a person's hold: the person may have changed it, so it is reviewed again, not handed over (#306).
         if (job.queued === undefined) {

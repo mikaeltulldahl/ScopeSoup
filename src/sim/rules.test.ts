@@ -346,6 +346,16 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     // Taken again after a person's answer (no triage_again event): theirs, not Scope Soup's choice.
     assert.equal(fires("B9", first, obs({ action: tick, ledger: settled, git: gitObs(g), items: [waiting()] }), again({ git: gitObs(g), events: [] })), null);
   });
+  it("B12", "a taken result's session line is missing, or written twice (#451)", () => {
+    const line = (sessionId: string) => ({ at: AT, by: { who: "scopesoup", agent: true, machine: "laptop-a" }, kind: "session", fields: { role: "triage", sessionId } });
+    const with_ = (log: ReturnType<typeof line>[], at: JobAt) => item("A-1", SLOT, { item: workItem("A-1", { log }), host: workItem("A-1", { log }), job: job("A-1", { at }) });
+    const ran = obs({ items: [with_([], { kind: "triage", run: { is: "running", session: "s1" } })] });
+    const taken = (log: ReturnType<typeof line>[], kinds: string[] = ["orchestrator.step"]) => obs({ action: tick, items: [with_(log, atStep("implement"))], events: kinds.map((kind) => event(key("A-1"), "orchestrator", kind)) });
+    assert.match(fires("B12", ran, taken([])) ?? "", /session s1 on A-1 was taken .* its line is not in the Item's log/);
+    assert.equal(fires("B12", ran, taken([line("s1")])), null);
+    assert.equal(fires("B12", ran, taken([], ["orchestrator.result_dropped", "orchestrator.step"])), null);
+    assert.match(fires("B12", ran, taken([line("s1"), line("s1")])) ?? "", /the line of session s1 twice/);
+  });
   it("B10", "Scope Soup takes more triages again on its own than its share allows (#217)", () => {
     const again = { ...event(key("A-1"), "orchestrator", "orchestrator.triage_again"), data: { background: true } };
     const sessions = Array.from({ length: 10 }, (_, n) => started(`A-${n}`, "implement"));

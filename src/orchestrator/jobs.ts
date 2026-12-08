@@ -1054,12 +1054,39 @@ export function adoptStored(store: Store, jobs: Jobs, key: string): Job | undefi
 }
 
 /**
+ * A person settled a rewrite proposed on an Item while the tick works on its job: the only change the board makes to a job that leaves
+ * where its work is (`triaged.also`, `awaitWritten`). It is put into the tick's own job, which goes on: taking the stored one instead
+ * would lose the result the tick is taking, or have it taken twice (#451). Null: another change, or a job one side does not have.
+ */
+function withTextWritten(base: string | undefined, stored: Job | undefined, mine: Job | undefined): Job | null {
+  if (base === undefined || !stored || !mine) return null;
+  const rest = (job: Job): string => {
+    const { triaged: _triaged, ...copy } = job;
+    awaitText(copy, undefined);
+    return JSON.stringify(copy);
+  };
+  const before = JSON.parse(base) as Job;
+  if (rest(before) !== rest(stored)) return null;
+  const also = [...new Set([...(mine.triaged?.also ?? []), ...(stored.triaged?.also ?? [])])].slice(-6);
+  if (mine.triaged && also.length > 0) mine.triaged = { ...mine.triaged, also };
+  awaitText(mine, writingOf(stored));
+  return mine;
+}
+
+/**
  * The job as it is now: the store's when someone else (a person's pick or answer) changed it since `jobs` was loaded or last saved, which
  * then is the map's, else the map's own. The tick takes each job so when it comes to it, and again after an await: another object than
- * the one it had, or none, is a person's change (or the job went), and what it read before does not count (#451).
+ * the one it had, or none, is a person's change (or the job went), and what it read before does not count (#451). Only a text written
+ * at a person's accept goes into the tick's own job (`withTextWritten`).
  */
 export function jobNow(store: Store, jobs: Jobs, key: string): Job | undefined {
-  return changedInStore(store, jobs, key) ? adoptStored(store, jobs, key) : jobs[key];
+  if (!changedInStore(store, jobs, key)) return jobs[key];
+  const mine = jobs[key];
+  const base = baselines.get(jobs)?.get(key);
+  const stored = adoptStored(store, jobs, key);
+  const folded = withTextWritten(base, stored, mine);
+  if (folded) jobs[key] = folded;
+  return jobs[key];
 }
 
 export function loadJobs(store: Store): Jobs {
@@ -1088,9 +1115,9 @@ export function saveJobs(store: Store, jobs: Jobs): void {
   const merged: Jobs = {};
   for (const key of new Set([...base.keys(), ...mine.keys(), ...storedText.keys()])) {
     const storedChanged = storedText.get(key) !== base.get(key);
-    // Someone else's change wins over the tick's: it is a person's word.
-    const from = storedChanged ? stored : jobs;
-    if (from[key]) merged[key] = from[key];
+    // Someone else's change wins over the tick's: it is a person's word. A text written at a person's accept goes into the tick's.
+    const job = storedChanged ? (withTextWritten(base.get(key), stored[key], jobs[key]) ?? stored[key]) : jobs[key];
+    if (job) merged[key] = job;
   }
   for (const key of Object.keys(jobs)) if (!(key in merged)) delete jobs[key];
   for (const [key, job] of Object.entries(merged)) if (jobs[key] !== job) jobs[key] = job;
