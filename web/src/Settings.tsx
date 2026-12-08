@@ -391,8 +391,14 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
     if (Object.keys(change).length === 0) return void mark(key, null);
     submit({ key, change });
   };
-  const saveRole = (name: string, patch: { model?: string | null; effort?: string }) => {
+  const saveRole = (name: string, patch: { model?: string; effort?: string }) => {
     submit({ key: `role:${name}:${Object.keys(patch)[0]}`, change: { roles: { [name]: patch } } });
+  };
+  /** The field is emptied too: a model left in it would be saved again when the field is next left. */
+  const backToDefault = (name: string) => {
+    const withModel = (model: string) => ({ roles: { ...draftRef.current!.roles, [name]: { effort: "", ...draftRef.current!.roles[name], model } } });
+    update(withModel(""));
+    submit({ key: `role:${name}:model`, change: { roles: { [name]: { model: null } } }, undo: (b) => withModel(b.roles[name]?.model ?? "") });
   };
   const saveHost = (patch: { filter?: string | null; components?: string[] | null }) => {
     submit({ key: `jira:${Object.keys(patch)[0]}`, change: { host: patch } });
@@ -786,7 +792,7 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
               {pinned.has(name) ? (
                 <span class="muted">
                   {" "}set for the project; the default is {defaultModels[name]}{" "}
-                  <button type="button" onClick={() => saveRole(name, { model: null })}>Use default</button>
+                  <button type="button" onClick={() => backToDefault(name)}>Use default</button>
                 </span>
               ) : (
                 <span class="muted"> the default: {defaultModels[name]} (type a model to set it)</span>
