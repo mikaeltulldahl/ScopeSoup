@@ -56,7 +56,7 @@ import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/abo
 import { applyMove, childPlan, isMove, MOVES, moveWhys, openDescendants, pickTarget, ROLE_WORDS, runningRole } from "./moves.ts";
 import { personScope, readScope, scopeInUse, scopeProposal } from "../core/scope.ts";
 import { freeingForSplit as freeing, heldForSplit } from "../orchestrator/cycle.ts";
-import { logOf } from "../orchestrator/scope.ts";
+import { asksForSplit, logOf } from "../orchestrator/scope.ts";
 import { nextStep, release as releasePark } from "../orchestrator/jobs.ts";
 import type { ChildPlan, Target } from "./moves.ts";
 import { voteToPlace } from "./place.ts";
@@ -2852,8 +2852,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   /**
    * A person's size and paths for an Item (#369): `{ ref, size, paths? }`. Written as a `scope` line in the Item's log, where triage's
    * answers are (the meta branch's log, or Scope Soup's records of a GitHub or Jira issue), so every machine reads it; from then on it is what
-   * Scope Soup uses, and a later triage that says otherwise only proposes. A size other than large ends triage's "too large" park here:
-   * its question is answered in the log, and the implement step goes next, as the level says.
+   * Scope Soup uses, and a later triage that says otherwise only proposes. A size other than large ends triage's "too large" park,
+   * whichever machine asked and whether or not its job is here (#437): its question is answered in the log, and the implement step goes
+   * next, as the level says.
    */
 
   async function scopeRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -2883,20 +2884,24 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     }
     await options.syncNow?.();
     const said = `${who} set ${work.ref.id}'s size to ${scope.size} and its paths to ${scope.paths.length > 0 ? scope.paths.join(", ") : "none"}.`;
-    // The park for a split here is over once a person says it is not large; the tick does the same on every other machine. A second
-    // request while the first answers it writes nothing more.
+    // The park for a split is over once a person says it is not large. Without its job here the question in the log is answered all the
+    // same, and a machine that reads the log goes on with the implement step. A second request while the first answers it writes nothing more.
     const key = refKey(work.ref);
     let freed = "";
-    if (scope.size !== "large" && heldForSplit(loadJobs(store)[key]) && !freeing.has(key)) {
+    const held = (): boolean => heldForSplit(loadJobs(store)[key]) || (workByKey(key)?.openQuestions ?? []).some((each) => each.by.agent && asksForSplit(each.question));
+    if (scope.size !== "large" && held() && !freeing.has(key)) {
       freeing.add(key);
       try {
         const fresh = workByKey(body.ref) ?? work;
-        const problem = heldForSplit(loadJobs(store)[key]) ? await answerByMove(fresh, `Size set to ${scope.size} by ${who}: no longer held for a split.`) : "";
+        const problem = held() ? await answerByMove(fresh, `Size set to ${scope.size} by ${who}: no longer held for a split.`) : "";
         if (problem) freed = ` It stays held for a split: its question could not be answered in its log (${problem}).`;
         else store.tx(() => {
           const jobs = loadJobs(store);
           const job = jobs[key];
-          if (!heldForSplit(job)) return;
+          if (!heldForSplit(job)) {
+            if (!job) freed = " It is no longer held for a split: its implement step is next, on the machine that takes it.";
+            return;
+          }
           releasePark(job!);
           nextStep(job!, "implement");
           delete job!.resumeWith;

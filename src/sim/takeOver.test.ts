@@ -1,0 +1,206 @@
+// Two whole machines of the multiplayer profile (`multi.ts`) played by hand: what a machine without the job does with an Item another
+// machine asked about and is off (#437). The machine that asked sleeps through the rest, or comes back late.
+
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { MultiWorld } from "./multi.ts";
+import type { Machine } from "./multi.ts";
+import { TOO_LARGE } from "../orchestrator/scope.ts";
+import { WRAP_UP } from "../orchestrator/tick.ts";
+import type { WorkItem } from "../model/types.ts";
+
+const ID = "A-1";
+const READY = { ready: true, size: "small", paths: ["src/a.ts"], hidesDecision: false };
+const LARGE = { ...READY, size: "large" };
+
+interface Play {
+  world: MultiWorld;
+  a: Machine;
+  b: Machine;
+  /** The machine fetches and ticks, a few seconds later. */
+  look(m: Machine): Promise<void>;
+  /** Ends the machine's session on the Item, and the machine looks. */
+  end(m: Machine, output: unknown, status?: "succeeded" | "failed"): Promise<void>;
+  /** The Item as the remote has it. */
+  item(): Promise<WorkItem>;
+  roles(m: Machine): string[];
+}
+
+/** Two machines and one Item in To do. `seenBefore`: laptop-b read the new Item before laptop-a took it, and was off until now. */
+async function play(seenBefore: boolean): Promise<Play> {
+  const world = new MultiWorld(1, { machines: 2, items: 1, level: 3, slots: 1, steps: 0, profile: "calm", long: false });
+  for (const m of world.machines) m.skew = 0;
+  await world.init(1);
+  const [a, b] = world.machines as [Machine, Machine];
+  const p: Play = {
+    world, a, b,
+    async look(m) {
+      world.setClock(world.ms + 5_000);
+      await world.fetch(m);
+      await m.world.apply({ kind: "tick" });
+      assert.equal(m.world.tickError, null);
+    },
+    async end(m, output, status = "succeeded") {
+      m.world.runner.end(m.world.liveFor(ID)!, status, output);
+      await p.look(m);
+    },
+    item: async () => (await b.world.host.work!.getWork(b.world.ref(ID)))!,
+    roles: (m) => m.world.runner.requests.map((each) => each.role),
+  };
+  if (seenBefore) {
+    // Paused on laptop-b: it reads the Item and starts nothing.
+    await b.world.apply({ kind: "switch", to: "pause" });
+    await p.look(b);
+    await b.world.apply({ kind: "switch", to: "resume" });
+    assert.deepEqual(p.roles(b), []);
+  }
+  await p.look(a);
+  return p;
+}
+
+describe("an Item another machine asked about, while that machine is off (#437)", () => {
+  for (const seenBefore of [false, true]) {
+    const when = seenBefore ? "that read the Item before" : "that never read the Item before";
+
+    it(`too large: a smaller size on the board of a machine without the job ${when} ends the question and the implement step is next`, async () => {
+      const p = await play(seenBefore);
+      await p.end(p.a, LARGE);
+      assert.deepEqual((await p.item()).openQuestions?.map((each) => each.question), [TOO_LARGE]);
+      await p.world.fetch(p.b);
+      assert.equal(p.b.world.jobs()[p.b.world.key(ID)], undefined);
+      const set = await p.b.world.request("POST", "/api/item/scope", { ref: p.b.world.key(ID), size: "small" }, ID);
+      assert.equal(set.status, 200);
+      assert.deepEqual((await p.item()).openQuestions ?? [], [], "nobody is asked any more");
+      await p.look(p.b);
+      await p.look(p.b);
+      assert.deepEqual(p.roles(p.b), ["implement"]);
+      // laptop-a is back: it leaves the Item to laptop-b.
+      await p.look(p.a);
+      await p.look(p.a);
+      assert.deepEqual(p.roles(p.a), ["triage"]);
+      assert.deepEqual((await p.item()).openQuestions ?? [], []);
+    });
+
+    it(`an answered escalation of the implement step goes on at implement on a machine ${when}, on the pushed branch`, async () => {
+      const p = await play(seenBefore);
+      await p.end(p.a, READY);
+      await p.look(p.a);
+      assert.deepEqual(p.roles(p.a), ["triage", "implement"]);
+      const branch = `scopesoup/${ID}`;
+      const { git } = p.a.world;
+      const work = git.commit([git.branches.get(branch)!], ["src/a.ts"], "half of it", "agent");
+      git.branches.set(branch, work);
+      for (let n = 0; n < 8 && !(await p.item()).openQuestions?.length; n++) {
+        if (p.a.world.liveFor(ID)) await p.end(p.a, undefined, "failed");
+        else {
+          p.world.setClock(p.world.ms + 10 * 60_000);
+          await p.look(p.a);
+        }
+      }
+      assert.match((await p.item()).openQuestions?.[0]?.question ?? "", /^The implement step failed/);
+      await p.look(p.a);
+      // Answered on laptop-b's board before its tick made a job of the wait.
+      await p.world.fetch(p.b);
+      assert.equal(p.b.world.jobs()[p.b.world.key(ID)], undefined);
+      const given = await p.b.world.request("POST", "/api/answer", { ref: p.b.world.key(ID), answer: "The disk was full. Go on." }, ID);
+      assert.equal(given.status, 200, JSON.stringify(given.json));
+      await p.look(p.b);
+      await p.look(p.b);
+      assert.deepEqual(p.roles(p.b), ["implement"]);
+      assert.equal(p.b.world.git.contains(work, p.b.world.git.branches.get(branch)!), true, "it starts on laptop-a's work");
+      await p.look(p.a);
+      await p.look(p.a);
+      assert.equal(p.a.world.liveFor(ID), undefined, "laptop-a leaves it to laptop-b");
+      assert.deepEqual((await p.item()).openQuestions ?? [], []);
+    });
+  }
+
+  // Found by M16 on seed 31 (150 steps): the job was dropped and the Item started as new in the same tick, before its log was read again.
+  it("a machine whose own job on the Item is out of date reads the log before it starts anything: an answered question goes on at implement", async () => {
+    const p = await play(false);
+    const { a, b } = p;
+    await p.end(a, READY);
+    await p.look(a);
+    a.world.runner.end(a.world.liveFor(ID)!, "failed");
+    // laptop-a tries again later, and is off from here. laptop-b takes the Item once the claim ran out, and asks.
+    await p.look(a);
+    p.world.setClock(p.world.ms + 121 * 60_000);
+    await p.look(b);
+    await p.look(b);
+    await p.end(b, { done: false, summary: "Could not finish." });
+    assert.deepEqual(p.roles(b), ["implement"]);
+    // Answered on laptop-a's board, which still has its old job; laptop-b is off now.
+    await p.world.fetch(a);
+    const before = p.roles(a).length;
+    assert.equal((await a.world.request("POST", "/api/answer", { ref: a.world.key(ID), answer: "Go on." }, ID)).status, 200);
+    for (let n = 0; n < 3; n++) await p.look(a);
+    assert.deepEqual(p.roles(a).slice(before), ["implement"]);
+  });
+
+  it("too large: the machine that asked, back first after a smaller size on another board, goes on with implement, not triage", async () => {
+    const p = await play(false);
+    await p.end(p.a, LARGE);
+    await p.world.fetch(p.b);
+    assert.equal((await p.b.world.request("POST", "/api/item/scope", { ref: p.b.world.key(ID), size: "small" }, ID)).status, 200);
+    await p.look(p.a);
+    await p.look(p.a);
+    assert.deepEqual(p.roles(p.a), ["triage", "implement"]);
+    await p.look(p.b);
+    await p.look(p.b);
+    assert.deepEqual(p.roles(p.b), [], "laptop-b leaves it to laptop-a");
+  });
+
+  it("too large: a size whose answer never reached the log is ended by the machine that can go on, once, and not by a paused one", async () => {
+    const p = await play(false);
+    await p.end(p.a, LARGE);
+    const { b } = p;
+    await b.world.host.write!.appendLog!(b.world.ref(ID), { kind: "scope", by: { who: "Ada", agent: false }, fields: { size: "medium", paths: [] } });
+    const ends = async (): Promise<number> => ((await p.item()).log ?? []).filter((line) => line.kind === "answer").length;
+    await b.world.apply({ kind: "switch", to: "pause" });
+    await p.look(b);
+    await p.look(b);
+    assert.deepEqual([await ends(), (await p.item()).holder], [0, undefined], "paused, it takes nothing from a machine that could go on");
+    await b.world.apply({ kind: "switch", to: "resume" });
+    for (let n = 0; n < 4; n++) await p.look(b);
+    assert.deepEqual([await ends(), p.roles(b)], [1, ["implement"]]);
+    assert.deepEqual((await p.item()).openQuestions ?? [], []);
+    await p.look(p.a);
+    await p.look(p.a);
+    assert.deepEqual(p.roles(p.a), ["triage"]);
+  });
+
+  it("work only on the machine that asked: another waits for its claim to run out, says what it goes on without, and the work is merged in later", async () => {
+    const p = await play(false);
+    await p.end(p.a, READY);
+    await p.look(p.a);
+    const branch = `scopesoup/${ID}`;
+    const { git } = p.a.world;
+    const work = git.commit([git.branches.get(branch)!], ["src/a.ts"], "half of it", "agent");
+    git.branches.set(branch, work);
+    // It asks, holds the Item for a quick answer (its work is not pushed), and is off from here.
+    await p.end(p.a, { done: false, summary: "Half done.", decision: { question: "Metres or feet?", options: ["Metres", "Feet"], recommendation: "Metres" } });
+    assert.equal(git.remoteBranches.get(branch), undefined);
+    await p.world.fetch(p.b);
+    assert.equal((await p.b.world.request("POST", "/api/answer", { ref: p.b.world.key(ID), answer: "Metres" }, ID)).status, 200);
+    await p.look(p.b);
+    await p.look(p.b);
+    assert.deepEqual(p.roles(p.b), [], "laptop-a holds it: its work is only there");
+    p.world.setClock(p.world.ms + 121 * 60_000);
+    await p.look(p.b);
+    await p.look(p.b);
+    assert.deepEqual(p.roles(p.b), ["implement"]);
+    const said = p.b.world.store.eventsAfter(0, 10_000).filter((each) => each.kind === "orchestrator.recovered").map((each) => String((each.data as { reason: string }).reason));
+    assert.match(said.at(-1) ?? "", /the implement step starts again, from what is pushed: the claim of .*laptop-a ran out, and work it has not pushed is merged into the branch once that machine is back/);
+    // laptop-a is back: its implementor wraps up what it had, and that goes to the pushed branch. It starts nothing more.
+    await p.look(p.a);
+    assert.equal(p.a.world.runner.requests.at(-1)?.message, WRAP_UP);
+    await p.end(p.a, { done: false, summary: "Half done: the other half is left." });
+    const ran = p.roles(p.a).length;
+    await p.look(p.a);
+    await p.look(p.a);
+    assert.deepEqual([p.roles(p.a).length, p.a.world.liveFor(ID), p.a.world.jobs()[p.a.world.key(ID)]], [ran, undefined, undefined]);
+    assert.deepEqual((await p.item()).openQuestions ?? [], []);
+    const pushed = git.remoteBranches.get(branch);
+    assert.ok(pushed && git.contains(work, pushed) === true, "laptop-a's work is on the remote");
+  });
+});

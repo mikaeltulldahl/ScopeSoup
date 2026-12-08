@@ -153,3 +153,9 @@ it("seed 161: a question answered on another machine's board is not asked again 
 it("seed 120: a link is planned on what the other machines shared, so two machines make no ring of waits (#390)", async () => {
   await holds150([120], ["H2", "K5", "H1"]);
 });
+
+// A smaller size set on a board without the parked job left the question open (seed 16), an answered question of the implement step
+// started again at triage on a machine without the job (17), and so did one whose out-of-date job was dropped in the same tick (31, #437).
+it("seeds 16, 17 and 31: a smaller size or an answered question is taken over by a machine without the job (#437)", async () => {
+  await holds150([16, 17, 31], ["M16"]);
+});

@@ -24,7 +24,7 @@ import type { ItemWrite } from "./metaHost.ts";
 import { metaHost } from "./metaHost.ts";
 import { SimWorld } from "./world.ts";
 import { atStep, saveJobs } from "../orchestrator/jobs.ts";
-import { TOO_LARGE } from "../orchestrator/cycle.ts";
+import { TOO_LARGE } from "../orchestrator/scope.ts";
 import { triagedText } from "../orchestrator/recheck.ts";
 
 const AT = "2026-11-18T10:00:00.000Z";

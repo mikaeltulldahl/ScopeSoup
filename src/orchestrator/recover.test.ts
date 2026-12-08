@@ -29,6 +29,7 @@ import { restructuringOf } from "./restructure.ts";
 import type { AgentRunner, SessionRequest } from "./ports.ts";
 import { jobFromLog, restartedSince, rewriteRounds } from "./recover.ts";
 import { sessionResultKey } from "./runner.ts";
+import { TOO_LARGE } from "./scope.ts";
 import { tick } from "./tick.ts";
 
 /** The one question a parked job asks, if it asks one. */
@@ -354,6 +355,34 @@ test("a log whose last review sent the change back to the implementor is read ba
   ]));
   assert.equal(stepAt(back!), "implement");
   assert.equal(back?.resumeWith, "The reviewer asked for these changes:\n- [must] src/a.ts: Off by one.\nFix them and commit.");
+});
+
+test("an answered question of the implement step, or a smaller size for a split, is read back at implement, as the machine that asked goes on (#437)", () => {
+  const set = "1@2026-11-18T10:05:00.000Z";
+  const b = { who: "scopesoup", machine: "laptop-b", agent: true };
+  const person = { who: "robin", agent: false };
+  const asked = line("question", { question: "The implement step failed 3 times.", parked: "escalated", set, step: "implement" });
+  const failed = line("session", { role: "implement", outcome: "failed", summary: "It crashed." });
+  const answer = { ...line("answer", { answer: "Go on.", toSet: set }), by: person };
+  const before = [line("session", { role: "triage", outcome: "succeeded", summary: "Ready.", ready: true, size: "small", next: "implement" })];
+  const stepOf = (log: LogRecord[]): string | undefined => { const job = jobFromLog(workItem(log)); return job ? stepAt(job) : undefined; };
+  assert.equal(stepOf([...before, asked, failed, answer]), "implement");
+  // Work went on since, a person closed and reopened it, or Scope Soup itself ended the question: not that answer's step.
+  assert.equal(stepOf([...before, asked, failed, answer, { ...line("session", { role: "implement", outcome: "succeeded", summary: "Done." }), by: b }]), undefined);
+  assert.equal(stepOf([...before, asked, failed, { ...line("edited", { state: "abandoned" }), by: person }, { ...line("edited", { state: "todo" }), by: person }]), undefined);
+  assert.equal(stepOf([...before, asked, failed, line("answer", { answer: "A-1 was put back in Backlog", toSet: set })]), undefined);
+  // Triage's own question: the answer is for triage.
+  assert.equal(stepOf([...before, line("question", { question: "Which one?", parked: "needs-decision", set }), line("session", { role: "triage", outcome: "succeeded", summary: "One question.", ready: true }), answer]), undefined);
+  // In a fix round the findings go with it.
+  const sha = "a".repeat(40);
+  const review = [line("revision", { sha, branch: "scopesoup/A-1" }), line("review", { sha, verdict: "fail", findings: ["[must] The tide is off by one."] }), line("session", { role: "review", outcome: "succeeded", summary: "changes", next: "implement" })];
+  assert.match(jobFromLog(workItem([...before, ...review, asked, failed, answer]))?.resumeWith ?? "", /The tide is off by one/);
+  // Held for a split: the size in use decides.
+  const split = [line("question", { question: TOO_LARGE, parked: "not-ready", set }), line("session", { role: "triage", outcome: "succeeded", summary: "Ready, large.", ready: true, size: "large" }), answer];
+  const sized = (size: string): LogRecord => ({ ...line("scope", { size, paths: [] }), by: person });
+  assert.equal(stepOf(split), undefined, "an answer asks triage again");
+  assert.equal(stepOf([...split, sized("small")]), "implement");
+  assert.equal(stepOf([...split, sized("large")]), undefined);
 });
 
 test("an approval the work was dropped after is not handed over again: a triage since starts it as new (#268)", () => {

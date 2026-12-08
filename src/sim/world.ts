@@ -9,7 +9,7 @@ import type { ProjectConfig } from "../config/types.ts";
 import { validateConfig } from "../config/validate.ts";
 import type { DecisionOption, Ref, SessionStatus, WorkItem } from "../model/types.ts";
 import { optionText, refKey } from "../model/types.ts";
-import { SET_LARGE } from "../orchestrator/cycle.ts";
+import { SET_LARGE } from "../orchestrator/scope.ts";
 import { restructuringDecided, restructuringNow } from "../core/restructure.ts";
 import { restructuringOf, workLeft } from "../orchestrator/restructure.ts";
 import { createHostActions } from "../orchestrator/hostActions.ts";
@@ -1435,7 +1435,7 @@ export class SimWorld {
     }
     // Large because a person set it so, and triage proposes no split: an answer only asks triage again. Under Fair the person takes the
     // other way out the park names, a smaller size.
-    // On any machine: one without the job reads it as the Item's open question. Once set, the machine that asked ends it at its tick.
+    // On any machine: one without the job reads it as the Item's open question, and setting the size ends it there too (#437).
     if (this.fair && (parked?.reason ?? page.questions?.[0]?.question)?.startsWith(SET_LARGE)) {
       if (personScope(this.items().find((each) => each.ref.id === id)?.log ?? [])?.size !== "large") return this.skip();
       const got = await this.request("POST", "/api/item/scope", { ref: key, size: "medium" }, id);

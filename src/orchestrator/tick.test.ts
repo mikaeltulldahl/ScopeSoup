@@ -17,7 +17,8 @@ import { loadSnapshot } from "../server/snapshot.ts";
 import { openStore } from "../store/store.ts";
 import type { Store } from "../store/store.ts";
 import { compareItems, readyItems } from "./candidates.ts";
-import { backoffMs, freeingForSplit, SET_LARGE, TOO_LARGE } from "./cycle.ts";
+import { backoffMs, freeingForSplit } from "./cycle.ts";
+import { SET_LARGE, TOO_LARGE } from "./scope.ts";
 import { draftId } from "./drafts.ts";
 import { MetaRemote, metaHost } from "../sim/metaHost.ts";
 import type { DraftRole } from "../model/types.ts";
@@ -3439,6 +3440,9 @@ describe("a restart and this machine's own session line (#277, #337 step 3)", ()
     assert.match(w.reasons("orchestrator.line_dropped").join(" "), /1's owed session line is not written: a person started the Item again since/);
     assert.deepEqual(owedSessions(w), []);
     assert.match(w.reasons("orchestrator.job_dropped").join(" "), /a person started it again on a board since its last session/);
+    // Its log is read again at the next tick, and it starts from there.
+    w.clock.ms += 1000;
+    await w.run();
     assert.deepEqual(roles(w), ["triage", "triage"]);
   });
 
@@ -3492,6 +3496,8 @@ describe("a restart and this machine's own session line (#277, #337 step 3)", ()
     w.clock.ms += 1000;
     await w.run();
     assert.equal(w.events("orchestrator.job_dropped").length, 1);
+    w.clock.ms += 1000;
+    await w.run();
     assert.deepEqual(roles(w), ["triage", "triage"]);
     await step(w, "1", "succeeded", TRIAGE_OK);
     assert.equal(parkedOf(w.job("1"))?.as, "escalated");
@@ -3697,10 +3703,11 @@ test("held for a split: a person's medium read from the log, set on another boar
   }
 });
 
-test("held for a split: while another machine's question about the park is open, the tick leaves it to that machine and does not churn (#369)", async () => {
+test("held for a split: another machine's question about the park is ended here only under the claim; without it nothing is written and the tick does not churn (#369, #437)", async () => {
   const w = world(config(), [item("1")]);
   w.claimant = "scopesoup@laptop-a";
   w.claims = true;
+  w.claim = { won: false, why: "scopesoup on laptop-b claimed it first" };
   const at = new Date(T0).toISOString();
   // Rebuilt from the log here; laptop-b's triage parked it and asked.
   const job: Job = { item: ref("1"), workspace: workspaceKey(ref("1")), branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: at, at: atStep("triage") };
@@ -3718,6 +3725,7 @@ test("held for a split: while another machine's question about the park is open,
     await w.run();
   }
   assert.equal(w.reasons("orchestrator.step").filter((reason) => /no longer held for a split/.test(reason)).length, 0);
+  assert.equal(w.calls.filter((call) => call.startsWith("appendLog 1 answer")).length, 0);
   assert.ok(w.events("orchestrator.job_dropped").length <= 1, "dropped at most once, not at every tick");
   assert.equal(w.events("orchestrator.recovered").length, 0);
 });

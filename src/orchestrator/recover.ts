@@ -19,7 +19,7 @@
 // from its question comments. `jobFromHost` reads those. Its answers stay on the host and are read from there, so none is restored into the store.
 
 import { restructuringNow } from "../core/restructure.ts";
-import { triageScope } from "../core/scope.ts";
+import { personScope, triageScope } from "../core/scope.ts";
 import type { LogRecord, OpenQuestion, RecordedAnswer, Session, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { linkAsked, rewriteAsks } from "../core/questions.ts";
@@ -30,6 +30,7 @@ import { plainText } from "./hostText.ts";
 import type { Ask, Decision, Finding, Job, JobStep, ParkedAs } from "./jobs.ts";
 import { formatFindings, atStep, editParked, owesHandOver, parkJob, parkedOf, proposing, stepAt, WRAPPED_UP } from "./jobs.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
+import { asksForSplit } from "./scope.ts";
 
 const SEEN_KEY = "orchestrator.logs_read";
 
@@ -68,6 +69,7 @@ export function jobFromLog(item: WorkItem): Job | null {
       job.at = atStep("implement");
       const wrapped = sessions.filter((each) => each.fields.role === "implement").pop();
       if (wrapped?.fields.wrapUp === true) job.resumeWith = `${WRAPPED_UP} ${str(wrapped.fields.summary) || "it said nothing"}`;
+      else openFindings(job);
     }
     parkJob(job, { as, reason: asked.question, at: fromSet(job, asked), ...(line?.fields.retry === "hand-over" ? { retry: "hand-over" as const } : {}), ...(byStep ? { byStep: true as const } : {}) }, as === "needs-decision" ? askedOne(job, item, asked) : undefined);
     return job;
@@ -77,7 +79,34 @@ export function jobFromLog(item: WorkItem): Job | null {
   if (restart?.to === "todo") return null;
   // As the Triage move makes it (`applyMove`): the work before is dropped, the branch stays, and the job starts at the move.
   if (restart?.to === "triage") return { item: job.item, workspace: job.workspace, branch: job.branch, at: atStep("triage"), failures: 0, fixRounds: 0, startedAt: restart.at };
-  return resumeFromLines(job, log, sessions, newest, review);
+  return resumeFromLines(job, log, sessions, newest, review, answeredToImplement(item));
+}
+
+/**
+ * Whether the Item's newest question is over in a way that the implement step is next, as on a machine that had the park (#437): the
+ * implement step asked it and a person answered (`releaseIn`), or it was held for a split and a person's size is not large now
+ * (`endHeldForSplit`). Not once work went on since: a session after the question other than the one that ended with it, a person's
+ * restart, a close or a reopen. Called with no question of Scope Soup's open. Pure.
+ */
+function answeredToImplement(item: WorkItem): boolean {
+  const log = item.log ?? [];
+  const at = log.findLastIndex((line) => line.kind === "question" && isScopeSoup(line) && line.fields.branch === undefined);
+  const asked = log[at];
+  if (!asked || log.slice(at + 1).some(resetsWork)) return false;
+  // The session that asked writes its line after its question, and names no next step.
+  const [own, ...since] = log.slice(at + 1).filter((line) => line.kind === "session" && isScopeSoup(line) && line.fields.wrapUp !== true);
+  if (since.length > 0 || (own && (own.by.machine !== asked.by.machine || own.fields.next !== undefined))) return false;
+  if (asksForSplit(asked.fields.question)) return (personScope(log)?.size ?? "large") !== "large";
+  // One Scope Soup itself ended (the Item went to Backlog) has no answer to go on with.
+  return asked.fields.step === "implement" && !log.some((line) => line.kind === "answer" && line.by.agent && line.fields.toSet === asked.fields.set);
+}
+
+/**
+ * Whether a line of an Item's log starts its work again, so a revision before it is not the work any more (#344): a person's restart (To
+ * do, Triage, Start over) or a state line (a close, or a reopen: an abandon clears the Item's branches). Pure.
+ */
+export function resetsWork(line: { kind: string; by: { agent: boolean }; fields: Record<string, unknown> }): boolean {
+  return line.kind === "edited" && (typeof line.fields.state === "string" || (!line.by.agent && (line.fields.restart === "todo" || line.fields.restart === "triage")));
 }
 
 /**
@@ -245,8 +274,17 @@ function askedOne(job: Job, item: WorkItem, asked: OpenQuestion): Ask | undefine
   return { is: "question", decision: decisionOf(asked) };
 }
 
-/** When the store has nothing parked: the step the last session named starts again, or a reviewed change that has not merged is handed over again. */
-function resumeFromLines(job: Job, log: readonly LogRecord[], sessions: readonly LogRecord[], newest: LogRecord | undefined, review: LogRecord | undefined): Job | null {
+/** A review that asked for changes and no revision since: a fresh implementor gets the findings. The log's findings already carry their severity and file. */
+function openFindings(job: Job): void {
+  if (job.review?.verdict !== "changes" || job.review.findings.length === 0 || (job.reviewedHead !== undefined && job.reviewedHead !== job.head)) return;
+  job.resumeWith = `The reviewer asked for these changes:\n${job.review.findings.map((finding) => `- ${finding.text}`).join("\n")}\nFix them and commit.`;
+}
+
+/**
+ * When the store has nothing parked: the step the last session named starts again, the implement step whose question is answered goes on
+ * (`answered`), or a reviewed change that has not merged is handed over again.
+ */
+function resumeFromLines(job: Job, log: readonly LogRecord[], sessions: readonly LogRecord[], newest: LogRecord | undefined, review: LogRecord | undefined, answered = false): Job | null {
   // 2. The last session was an implementor's wrap-up (#5) and its question is answered: a fresh implementor goes on with the pushed
   // branch, told where it stopped.
   const last = sessions[sessions.length - 1];
@@ -259,11 +297,15 @@ function resumeFromLines(job: Job, log: readonly LogRecord[], sessions: readonly
   const next = str(sessions[sessions.length - 1]?.fields.next);
   if (STEPS.includes(next)) {
     job.at = atStep(next as JobStep);
-    // A review that asked for changes sent the change back to the implementor: a fresh one gets the findings.
-    if (next === "implement" && sessions[sessions.length - 1]?.fields.role === "review" && job.review?.verdict === "changes" && job.review.findings.length > 0) {
-      // The log's findings already carry their severity and file.
-      job.resumeWith = `The reviewer asked for these changes:\n${job.review.findings.map((finding) => `- ${finding.text}`).join("\n")}\nFix them and commit.`;
-    }
+    // A review that asked for changes sent the change back to the implementor.
+    if (next === "implement" && sessions[sessions.length - 1]?.fields.role === "review") openFindings(job);
+    return job;
+  }
+
+  // Its question was answered before this machine made a job of the wait (#437): it goes on as the machine that asked would.
+  if (answered) {
+    job.at = atStep("implement");
+    openFindings(job);
     return job;
   }
 
@@ -296,12 +338,13 @@ function questionSet(open: readonly OpenQuestion[], lineOf: (question: OpenQuest
   return open.filter((question) => question.set === newest.set && !question.proposal && lineOf(question)?.fields.parked === "needs-decision" && question.question.trim() !== "");
 }
 
-function readSeen(store: Store): string[] {
+/** The Items whose log was read, by key: how many lines of other machines' work (`othersLines`) it had then. */
+function readSeen(store: Store): Record<string, number> {
   try {
-    const value: unknown = JSON.parse(store.getValue(SEEN_KEY) ?? "[]");
-    return Array.isArray(value) ? value.filter((each): each is string => typeof each === "string") : [];
+    const value: unknown = JSON.parse(store.getValue(SEEN_KEY) ?? "{}");
+    return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, number>) : {};
   } catch {
-    return [];
+    return {};
   }
 }
 
@@ -310,13 +353,30 @@ function readSeen(store: Store): string[] {
  * goes on with it (#271), so what this machine knew of it is old.
  */
 export function readAgain(store: Store, key: string): void {
+  const { [key]: read, ...seen } = readSeen(store);
+  if (read !== undefined) store.setValue(SEEN_KEY, JSON.stringify(seen));
+}
+
+/** Whether an Item's log was read for a job already: one whose job was dropped in this tick (`readAgain`) is read by the next, and not started as new before. */
+export function logsRead(store: Store): (item: WorkItem) => boolean {
   const seen = readSeen(store);
-  if (seen.includes(key)) store.setValue(SEEN_KEY, JSON.stringify(seen.filter((each) => each !== key)));
+  return (item) => seen[refKey(item.ref)] !== undefined;
 }
 
 /**
- * Rebuilds jobs for items seen for the first time in this store, or seen again after another machine's Scope Soup held them, and
- * returns their keys. Their answers are read from the logs on every read (`knownAnswers`).
+ * What is said when this machine goes on with an Item whose holder's claim ran out: a machine that lets its claim go pushed its work
+ * first, and one whose claim ran out (it is off) may not have.
+ */
+function unpushedElsewhere(item: WorkItem, claimant: string | undefined): string {
+  const holder = item.holder;
+  if (!claimant || !holder?.actor.bot || holder.actor.id === claimant) return "";
+  return `, from what is pushed: the claim of ${holder.actor.name} ran out, and work it has not pushed is merged into the branch once that machine is back`;
+}
+
+/**
+ * Rebuilds jobs for items seen for the first time in this store, or seen again after another machine's Scope Soup held them or worked on
+ * them while there was no job here (this machine was off and never read that claim, #437), and returns their keys. Their answers are
+ * read from the logs on every read (`knownAnswers`).
  */
 export function recoverFromLogs(ctx: Context, items: readonly WorkItem[]): string[] {
   const { store } = ctx.deps;
@@ -327,11 +387,19 @@ export function recoverFromLogs(ctx: Context, items: readonly WorkItem[]): strin
   const heldElsewhere = (item: WorkItem): boolean =>
     !!claimant && !!item.holder && item.holder.actor.id !== claimant && (item.holder.until === undefined || Date.parse(item.holder.until) > Date.parse(ctx.at));
   const takenElsewhere = new Set(items.filter((item) => heldElsewhere(item) && item.holder!.actor.bot === true && !ctx.jobs[refKey(item.ref)]).map((item) => refKey(item.ref)));
-  if (seen.some((key) => takenElsewhere.has(key))) store.setValue(SEEN_KEY, JSON.stringify(seen.filter((key) => !takenElsewhere.has(key))));
-  const known = new Set(seen.filter((key) => !takenElsewhere.has(key)));
-  const fresh = items.filter((item) => !known.has(refKey(item.ref)) && !heldElsewhere(item));
+  const known = Object.fromEntries(Object.entries(seen).filter(([key]) => !takenElsewhere.has(key)));
+  const fresh: WorkItem[] = [];
+  for (const item of items) {
+    const key = refKey(item.ref);
+    const read = known[key];
+    if (read === undefined && heldElsewhere(item)) continue;
+    const lines = othersLines(claimant, item);
+    // With a job here the tick itself looks at what other machines wrote (`outOfDate`).
+    if (read === undefined || (lines > read && !ctx.jobs[key] && !heldElsewhere(item))) fresh.push(item);
+    else if (!ctx.jobs[key]) continue;
+    known[key] = lines;
+  }
   const rebuilt: string[] = [];
-  if (fresh.length === 0) return rebuilt;
   for (const item of fresh) {
     const key = refKey(item.ref);
     if (ctx.jobs[key]) continue;
@@ -356,10 +424,11 @@ export function recoverFromLogs(ctx: Context, items: readonly WorkItem[]): strin
     ctx.jobs[key] = job;
     rebuilt.push(key);
     const parked = parkedOf(job);
-    const said = parked ? `parked as "${parked.as}": ${parked.reason}` : owesHandOver(job) ? "reviewed and not merged: the hand-over is done again" : `the ${stepAt(job)} step starts again`;
+    const said = parked ? `parked as "${parked.as}": ${parked.reason}` : owesHandOver(job) ? "reviewed and not merged: the hand-over is done again" : `the ${stepAt(job)} step starts again${unpushedElsewhere(item, claimant)}`;
     ctx.commit("orchestrator.recovered", `Rebuilt from the item's ${onHost ? `record and comments on ${item.ref.host}` : "log"}: ${said}`, key, { step: stepAt(job) });
   }
-  store.setValue(SEEN_KEY, JSON.stringify([...known, ...fresh.map((item) => refKey(item.ref))]));
+  const now = JSON.stringify(known);
+  if (now !== JSON.stringify(seen)) store.setValue(SEEN_KEY, now);
   return rebuilt;
 }
 
