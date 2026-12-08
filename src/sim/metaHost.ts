@@ -120,7 +120,10 @@ export function metaHost(options: MetaHostOptions): Host {
       const next = new Map(files);
       let target = id;
       if (target === null) {
-        const n = remote.next.get(idPrefix) ?? 1;
+        // Past an Item whose making was told as failed, though it was made (`cut`).
+        let n = remote.next.get(idPrefix) ?? 1;
+        while (files.has(`${idPrefix}-${n}`)) n++;
+        remote.next.set(idPrefix, n);
         target = `${idPrefix}-${n}`;
       }
       change(next, target);

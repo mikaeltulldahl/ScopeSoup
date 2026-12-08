@@ -38,6 +38,8 @@ class FakeHost {
   /** Called before each read of an Item: a person writing at that moment. */
   onRead?: (id: string) => void;
   hold?: Promise<void>;
+  /** A person's decision cannot be written to the log. */
+  failLog = false;
   readonly work: WorkPort = {
     listWork: async () => ({ items: structuredClone([...this.items.values()]), cursor: "" }),
     getWork: async (asked) => {
@@ -57,6 +59,7 @@ class FakeHost {
       return work.id;
     }),
     appendLog: async (work, line) => {
+      if (this.failLog && line.kind === "answer") throw new Error("The log cannot be written.");
       this.logs.push({ id: work.id, line });
       return { work, shared: "shared", conflict: false };
     },
@@ -292,6 +295,26 @@ describe("an accepted restructuring", { concurrency: 4 }, () => {
       assert.deepEqual(host.writes, ["create Read the old format", "edit 7 state"]);
       assert.deepEqual(host.logs.find(({ line }) => line.kind === "edited")?.line.fields, { changed: ["state"], state: "abandoned", via: "restructuring of 7" });
       assert.match(parkedOf(loadJobs(b.store)[KEY])?.reason ?? "", /^Restructured: Close #7 as replaced; New Item "Read the old format" \(101\)\.$/);
+    } finally {
+      await b.stop();
+    }
+  });
+
+  test("a decision the log does not take leaves the Item parked, whatever the decision; pressed again it is only written", async () => {
+    const host = hostWith();
+    host.failLog = true;
+    const b = await board(host, jobOn(MOVE));
+    try {
+      assert.equal((await b.post({ action: "reject" })).status, 400);
+      const unwritten = await b.post({ action: "accept" });
+      assert.equal(unwritten.status, 400);
+      assert.match(message(unwritten.body), /The log cannot be written\..* The restructuring is done: accept again to write the decision\.$/);
+      assert.deepEqual(restructuringOf(loadJobs(b.store)[KEY])?.done, [{ op: 0 }, { op: 1 }]);
+      assert.deepEqual(loadAnswers(b.store), []);
+      host.failLog = false;
+      assert.equal((await b.post({ action: "accept" })).status, 200);
+      assert.equal(host.writes.length, 2);
+      assert.equal(loadJobs(b.store)[KEY], undefined);
     } finally {
       await b.stop();
     }

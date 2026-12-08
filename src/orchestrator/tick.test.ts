@@ -4764,6 +4764,24 @@ test("a triage that proposes a restructuring parks it, with a person's recorded 
   assert.equal(restructuringOf(bare.job("1")), undefined);
 });
 
+test("a restructuring shown after its triage's questions are answered is on the texts the triage saw of other Items, and on the Item's own text now", async () => {
+  const w = world(config(), [item("1", { body: "Old." }), item("2", { backlog: true, body: "Its own work." })]);
+  await w.run();
+  const ops = [...RESTRUCTURE.ops, { op: "edit", item: "1", description: "The first half." }];
+  await step(w, "1", "succeeded", { ...TRIAGE_OK, rewrite: "New.", restructure: { ...RESTRUCTURE, ops } });
+  assert.ok(rewriteOf(w.job("1")));
+  const at = new Date(w.clock.ms).toISOString();
+  // Meanwhile a person writes item 2 anew, and accepts the rewrite of item 1.
+  w.store.put(item("2", { backlog: true, body: "A person's newer text." }), "sync", at);
+  w.store.put(item("1", { body: "New." }), "sync", at);
+  assert.deepEqual(w.store.tx(() => settleRewrite(w.store, ref("1"), [], "accept", "Ada", at, parkedOf(w.job("1"))!.at, ["New."], true)), { settled: "accepted" });
+  await w.run();
+  await w.run();
+  const seen = (id: string) => restructuringOf(w.job("1"))?.ops.flatMap((op) => (op.op === "edit" && op.item === id ? [op.seen] : []));
+  assert.deepEqual(seen("2"), [itemTextHash(item("2", { body: "Its own work." }))]);
+  assert.deepEqual(seen("1"), [itemTextHash(item("1", { body: "New." }))]);
+});
+
 // An answered question is not asked again after re-triage unless the item changed.
 const REWORDED = { ...TRIAGE_OK, hidesDecision: true, decision: { question: "Should amounts be rounded upward or downward?", options: ["down", "up"], recommendation: "down" } };
 

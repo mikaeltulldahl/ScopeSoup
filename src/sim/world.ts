@@ -964,7 +964,9 @@ export class SimWorld {
     if (broke && got.status !== 200) this.count("restructure-halfway");
     // What the person accepted is theirs: the texts, and the closes.
     for (const write of writes) {
-      if (write.before?.title !== write.after.title || write.before.body !== write.after.body) this.ledger.texts.set(this.key(write.id), { title: write.after.title, body: write.after.body.trim() });
+      const now = parseItem(this.remote.files.get(write.id)!.itemMd, write.id);
+      // Not one a person elsewhere wrote over since.
+      if ((write.before?.title !== write.after.title || write.before.body !== write.after.body) && now.ok && now.fields.body === write.after.body) this.ledger.texts.set(this.key(write.id), { title: write.after.title, body: write.after.body.trim() });
       if (write.after.state === "abandoned" && write.before?.state !== "abandoned") this.ledger.closesAsked.set(this.key(write.id), this.step);
     }
   }

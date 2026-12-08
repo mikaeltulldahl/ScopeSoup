@@ -791,19 +791,23 @@ async function ask(ctx: Context, job: Job, who: string, decision: Decision | und
   return parkByStep(ctx, job, "needs-decision", text, "decision", question ? { is: "question", decision: question } : undefined);
 }
 
+/** The operations with each edit `which` takes noting the text it replaces, as the store has it now, so a newer one is not overwritten. */
+function editsOn(ctx: Context, job: Job, ops: RestructureOp[], which: (op: Extract<RestructureOp, { op: "edit" }>) => boolean): RestructureOp[] {
+  return ops.map((op) => {
+    const item = op.op === "edit" && which(op) ? ctx.deps.store.get<WorkItem>({ host: job.item.host, kind: "work", id: op.item }) : null;
+    return item ? { ...op, seen: itemTextHash(item) } : op;
+  });
+}
+
 /**
- * Triage proposes to restructure the item: parked until a person accepts, edits or rejects it. Each edit notes the text it replaces, as
- * the store has it now, so a newer one is not overwritten. The answers recorded on the item so far are carried over into each new Item.
+ * Triage proposes to restructure the item: parked until a person accepts, edits or rejects it. The edit of the triaged Item itself is on its
+ * text now, with the triage's own rewrite if a person took it. The answers recorded on the item so far are carried over into each new Item.
  */
 function parkRestructure(ctx: Context, job: Job, proposed: NonNullable<TriageAnswer["restructure"]>, why: string | undefined): Promise<void> {
   // A person's decisions, not their verdicts on earlier proposals (a rejected restructuring or rewrite says nothing about a new Item).
   const answers = knownAnswers(ctx.deps.store).filter((answer) => !/^(Proposed (split|rewrite|restructuring): |Triage proposes to restructure the Item: |Triage rewrite, round )/.test(answer.question ?? ""));
   const carried = answersText(answers, refKey(job.item));
-  const ops = proposed.ops.map((op): RestructureOp => {
-    if (op.op !== "edit") return op;
-    const item = ctx.deps.store.get<WorkItem>({ host: job.item.host, kind: "work", id: op.item });
-    return { ...op, seen: item ? itemTextHash(item) : "" };
-  });
+  const ops = editsOn(ctx, job, proposed.ops, (op) => op.item === job.item.id);
   const reason = `Triage proposes to restructure the Item: ${opsWords(ops)}.${proposed.reason ? ` ${proposed.reason}` : ""}${why?.trim() ? ` ${why.trim()}` : ""}`;
   const proposal = { id: restructuringId(job.item, ops, ctx.at), reason, ops, ...(carried ? { carried } : {}) };
   return park(ctx, job, "needs-decision", `${reason} Accept, edit or reject it on the item page.`, "decision", undefined, { asks: { is: "restructuring", proposal } });
@@ -1500,6 +1504,8 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     pickDone(job, "triage");
     const answer = asTriage(record.output);
     if (!answer) return failed(ctx, job, `The triage answer does not have the expected shape, has tool-call markup inside a string, or gives no reason for "not ready" or no question for "needs decision". The answer was: ${JSON.stringify(record.output ?? null).slice(0, 4000)}`);
+    // The other Items' texts as this triage ended: a person may answer its questions days before the restructuring is shown.
+    if (answer.restructure) answer.restructure.ops = editsOn(ctx, job, answer.restructure.ops, (op) => op.item !== job.item.id);
     job.triage = answer;
     keepAboutOthers(ctx, job, "triage", answer.aboutOthers);
     await keepDrafts(ctx, job, "triage", answer.drafts);
