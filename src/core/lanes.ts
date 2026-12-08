@@ -106,9 +106,10 @@ function sessionFor(item: WorkItem, change: Change | undefined, index: Index): S
   return sessions[0]?.status === "limit" ? sessions[0] : undefined;
 }
 
-function batchFor(change: Change, index: Index): { batch: Batch; member: BatchMember } | undefined {
-  const key = refKey(change.ref);
-  const sha = change.revisions[change.revisions.length - 1]?.sha;
+/** The batch a change is in; for work with no pull request, the batch that names the work itself (the queue's member then is the work). */
+function batchFor(change: Change | undefined, index: Index, work?: Ref): { batch: Batch; member: BatchMember } | undefined {
+  const key = refKey(change ? change.ref : work!);
+  const sha = change?.revisions[change.revisions.length - 1]?.sha;
   const batches = [...(index.batchesByChange.get(key) ?? [])].sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""));
   const pick = (test: (batch: Batch, member: BatchMember) => boolean) => {
     for (const batch of batches) {
@@ -173,7 +174,7 @@ export function situate(item: WorkItem, index: Index): Situation {
   if (item.state === "done" || index.mergedWork.has(refKey(item.ref))) return { ...base, lane: "done" };
   const job = index.jobByWork.get(refKey(item.ref));
   if (job && change?.state !== "merged") {
-    const found = change && change.state === "open" ? batchFor(change, index) : undefined;
+    const found = change ? (change.state === "open" ? batchFor(change, index) : undefined) : job.stage === "queue" ? batchFor(undefined, index, item.ref) : undefined;
     const situation: Situation = { ...base, batch: found?.batch, member: found?.member, approved: change ? isApproved(change, index) : false };
     const lane = jobLane(job, situation, index);
     if (lane) return { ...situation, lane };

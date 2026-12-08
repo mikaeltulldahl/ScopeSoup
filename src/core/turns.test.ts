@@ -479,3 +479,20 @@ test("usage pacing that holds every start back is said on the card of an Item th
   // A switch that is off still says its own words, not pacing's.
   assert.equal(turnOf({ ...held({ window: "seven_day", resumeAt }), paused: true }, 1).reason, "ready, but agents are paused (press Resume all)");
 });
+
+test("a change in the queue held by Scope Soup's own claim says what it waits for, not that no session runs", () => {
+  const holder = { actor: { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true }, until: at(60) };
+  const approved = { verdicts: [verdict("review", "pass")] };
+  const job = (phase: "queued" | "merged") => [{ subject: ref("work", 1), stage: "queue" as const, step: "review" as const, phase: phase === "queued" ? { at: "queued" as const } : { at: "merged" as const, sha: "m", closeOwed: false } }];
+  const waiting = snapshot({ works: [work(1, { holder, state: "doing" })], changes: [change(10, [1], approved)], jobs: job("queued"), level: 4 });
+  assert.equal(turnOf(waiting, 1).reason, "approved; waiting in the queue (position 1 of 1)");
+  const testing = snapshot({ ...waiting, batches: [batch(7, [member(10)], { startedAt: at(-1) })], runs: [run("r1", { status: "running", startedAt: at(-4) }), passed("h", 8, at(-60))] });
+  assert.doesNotMatch(turnOf(testing, 1).reason, /held by|no session/);
+  // On GitHub the work may have no pull request: the queue's member is the work itself.
+  const bare = snapshot({ ...waiting, changes: [] });
+  assert.equal(turnOf(bare, 1).reason, "approved; waiting in the queue");
+  const bareTesting = snapshot({ ...bare, batches: [batch(7, [{ ...member(1), change: ref("work", 1) }], { startedAt: at(-1) })] });
+  const index = buildIndex(bareTesting);
+  assert.equal(situate(bareTesting.works[0]!, index).lane, "checking");
+  assert.match(turnOf(bareTesting, 1).reason, /^in batch 7, checking: /);
+});

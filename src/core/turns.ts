@@ -335,24 +335,27 @@ function belowReviewTurn(change: Change, level: number, ctx: TurnContext): Draft
   return { actor: "agent", tone: paused ? "blocked" : "waiting", since: change.updatedAt, reason: `its change is not merged; nobody reviews at level 2: its implementor merges it${paused}` };
 }
 
-function queueTurn(situation: Situation, change: Change, ctx: TurnContext): Draft {
+function queueTurn(situation: Situation, change: Change | undefined, ctx: TurnContext): Draft {
   const { batch, member } = situation;
-  if (change.mergeable === false) {
+  // An Item whose work has no pull request (a host with no change of its own) is in the queue under its own ref.
+  const changeRef = change?.ref ?? situation.item.ref;
+  const updatedAt = change?.updatedAt ?? situation.item.updatedAt;
+  if (change && change.mergeable === false) {
     const why = change.blockers && change.blockers.length > 0 ? `: ${change.blockers.join("; ")}` : "";
-    return { actor: "agent", tone: "blocked", since: change.updatedAt, reason: `approved, but it cannot merge${why}; the branch needs a rebase on main` };
+    return { actor: "agent", tone: "blocked", since: updatedAt, reason: `approved, but it cannot merge${why}; the branch needs a rebase on main` };
   }
-  if (batch && batch.status === "forming") return { actor: "queue", tone: "waiting", since: change.updatedAt, reason: `in ${batchName(batch.ref)}, which is being prepared for its check` };
+  if (batch && batch.status === "forming") return { actor: "queue", tone: "waiting", since: updatedAt, reason: `in ${batchName(batch.ref)}, which is being prepared for its check` };
   const again = batch && member?.state === "requeued" ? `back in the queue after ${batchName(batch.ref)} failed on another change` : "approved";
   // Below level 4 Scope Soup merges nothing and the merge queue's switch is not shown: the implementor (or a person) merges it.
   const level = ctx.index.snapshot.level;
   if (level !== undefined && level < 4 && !batch) {
     const merger = level >= 2 ? "its implementor or a person" : "a person";
-    return { actor: "nobody", tone: "waiting", since: change.updatedAt, reason: `${again}; at level ${level} Scope Soup merges nothing itself: ${merger} merges it` };
+    return { actor: "nobody", tone: "waiting", since: updatedAt, reason: `${again}; at level ${level} Scope Soup merges nothing itself: ${merger} merges it` };
   }
-  if (ctx.index.snapshot.paused) return { actor: "queue", tone: "blocked", since: change.updatedAt, reason: `${again}, but the queue is paused` };
-  const position = ctx.queue.indexOf(refKey(change.ref));
+  if (ctx.index.snapshot.paused) return { actor: "queue", tone: "blocked", since: updatedAt, reason: `${again}, but the queue is paused` };
+  const position = ctx.queue.indexOf(refKey(changeRef));
   const place = position >= 0 ? ` (position ${position + 1} of ${ctx.queue.length})` : "";
-  return { actor: "queue", tone: "waiting", since: change.updatedAt, reason: `${again}; waiting in the queue${place}` };
+  return { actor: "queue", tone: "waiting", since: updatedAt, reason: `${again}; waiting in the queue${place}` };
 }
 
 function testTurn(situation: Situation, ctx: TurnContext): Draft {
@@ -500,6 +503,9 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
   const sameFiles = ctx.index.snapshot.sameFiles?.find((each) => refKey(each.subject) === key);
   if (sameFiles) return { actor: "nobody", tone: "waiting", reason: sameFilesWords(sameFiles.waitsFor, sameFiles.mayConflict) };
   if (lane === "todo" || lane === "blocked") return todoTurn(situation, ctx);
+  // In the merge queue's hands, with or without a pull request: what it waits for is the queue's or the check's, not a claim's.
+  if (lane === "queued") return queueTurn(situation, change, ctx);
+  if (lane === "checking") return testTurn(situation, ctx);
   if (lane === "in-progress" || !change) return progressTurn(situation, ctx);
   if (lane === "in-review") return reviewTurn(situation, change, ctx);
   if (lane === "queued") return queueTurn(situation, change, ctx);
