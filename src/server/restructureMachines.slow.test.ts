@@ -8,7 +8,10 @@ import { itemTextHash } from "../core/answerReuse.ts";
 import type { ItemPage } from "../core/views.ts";
 import { createGitHubHost } from "../hosts/github/adapter.ts";
 import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
+import { DEFAULT_META_REF } from "../hosts/metaBranch/adapter.ts";
 import { writable } from "../hosts/jira/testHost.ts";
+import type { RunGit } from "../hosts/metaBranch/git.ts";
+import { gitIn } from "../hosts/metaBranch/git.ts";
 import { createMetaBranchHost } from "../hosts/metaBranch/index.ts";
 import { cloneTestRepo, createTestRepo } from "../hosts/metaBranch/testRepo.ts";
 import { memoryRecords } from "../hosts/memoryRecords.ts";
@@ -26,7 +29,9 @@ const ID = "abc12345";
 interface Site {
   clock: { ms: number };
   subject: Ref;
-  machine: (name: string) => { host: Host; online: (on: boolean) => void };
+  machine: (name: string) => { host: Host; online: (on: boolean) => void; fetch?: () => Promise<unknown> };
+  /** The meta branch only: from the push on that closes the subject, the machines get no answer from the remote while `on`. */
+  cut?: { on: boolean };
   stop: () => void;
 }
 
@@ -37,18 +42,24 @@ const SITES: Record<string, () => Promise<Site>> = {
     origin.commit("refs/heads/main", { "README.md": "The project.\n" }, "2026-11-17T08:00:00Z");
     origin.git(["symbolic-ref", "HEAD", "refs/heads/main"]);
     const clones: { cleanup: () => void }[] = [origin];
+    const cut = { on: false };
+    const closed = (): boolean => /^state: abandoned$/m.test(origin.git(["cat-file", "-p", `${DEFAULT_META_REF}:items/A-1/item.md`]));
     const machine: Site["machine"] = (name) => {
       const clone = cloneTestRepo(origin);
       clones.unshift(clone);
+      const network: RunGit = async (args, input, env) => {
+        const ran = await gitIn(clone.dir)(args, input, env);
+        return cut.on && closed() ? { code: 128, stdout: Buffer.alloc(0), stderr: "fatal: the connection was lost (test)" } : ran;
+      };
       const host = createMetaBranchHost({
-        repoDir: clone.dir, allowWrites: true, person: { name: "Ada", email: "ada@example.invalid" }, machine: name, idPrefix: name === "laptop-b" ? "B" : "A", now: () => new Date((clock.ms += 1000)).toISOString(),
+        network, repoDir: clone.dir, allowWrites: true, person: { name: "Ada", email: "ada@example.invalid" }, machine: name, idPrefix: name === "laptop-b" ? "B" : "A", now: () => new Date((clock.ms += 1000)).toISOString(),
       });
-      return { host, online: (on) => void clone.git(["remote", "set-url", "origin", on ? origin.dir : `${origin.dir}-gone`]) };
+      return { host, fetch: () => host.writer!.share(), online: (on) => void clone.git(["remote", "set-url", "origin", on ? origin.dir : `${origin.dir}-gone`]) };
     };
     const first = machine("laptop-c").host;
     const { work: subject } = await first.write!.createWork!({ title: "Show the tides", body: "Heights and times." });
     await first.write!.createWork!({ title: "Show the moon", body: "Its phases." });
-    return { clock, subject, machine, stop: () => clones.forEach((each) => each.cleanup()) };
+    return { clock, subject, machine, cut, stop: () => clones.forEach((each) => each.cleanup()) };
   },
   GitHub: async () => {
     const clock = { ms: Date.parse("2026-11-22T09:00:00Z") };
@@ -82,6 +93,8 @@ interface Board {
   /** The Items cannot be written, its lines still can. */
   failing: boolean;
   online: (on: boolean) => void;
+  /** The meta branch only: brings what the others have here, as each sync of the app does first. */
+  fetch?: () => Promise<unknown>;
   page: () => Promise<ItemPage>;
   post: (action: string, more?: Record<string, unknown>) => Promise<{ status: number; code: string; message: string }>;
   items: () => Promise<WorkItem[]>;
@@ -144,7 +157,7 @@ async function on(name: string, run: (board: (machine: string) => Promise<Board>
       const key = refKey(site.subject);
       const page = async (): Promise<ItemPage> => (await (await fetch(`${url}/api/item?ref=${key}`)).json()) as ItemPage;
       const b: Board = {
-        wrote: [], dead: false, failing: false, online: made.online, page,
+        wrote: [], dead: false, failing: false, online: made.online, ...(made.fetch ? { fetch: made.fetch } : {}), page,
         items: async () => {
           await sync();
           return store.list<WorkItem>("work");
@@ -327,4 +340,35 @@ test("on the meta branch, a machine that loses the remote halfway stops at the w
   // One Accept is one line of the Item's history, however often its machine told the others of it.
   const item = (await b.page()).history.filter((line) => line.kind === "restructuring");
   assert.deepEqual(item.map((line) => line.text), ["Began to decide on the proposed restructuring.", "Began to decide on the proposed restructuring."]);
+}));
+
+test("on the meta branch, a close of the Item itself that landed while its answer was lost: the person is told that it may be done (#390)", () => on("the meta branch", async (board, site) => {
+  const a = await board("laptop-a");
+  site.cut!.on = true;
+  const stopped = await a.post("edit", { ops: [{ op: "close", item: site.subject.id }] });
+  assert.deepEqual([stopped.status, stopped.code], [502, "RESTRUCTURE_INCOMPLETE"], stopped.message);
+  assert.match(stopped.message, /It may be done already: reload when the connection is back, and accept again only if the restructuring is still offered\.$/);
+  site.cut!.on = false;
+  // The next fetch brings the close, and the page offers nothing to press.
+  await a.fetch!();
+  const item = (await a.items()).find((each) => refKey(each.ref) === refKey(site.subject));
+  assert.equal(item?.state, "abandoned");
+  assert.equal((await a.page()).proposal ?? null, null);
+}));
+
+test("on the meta branch, a close of the Item itself that did not land is offered again, as the person was told (#390)", () => on("the meta branch", async (board, site) => {
+  const a = await board("laptop-a");
+  // The new Item is written; the connection is gone before the close.
+  a.afterWrite = () => {
+    a.afterWrite = undefined;
+    a.online(false);
+  };
+  const stopped = await a.post("edit", { ops: [{ op: "create", item: "new-1", title: "Instead", description: "Do it.", verification: "" }, { op: "close", item: site.subject.id }] });
+  assert.match(stopped.message, /accept again only if the restructuring is still offered\.$/);
+  a.online(true);
+  await a.fetch!();
+  await a.items();
+  const again = await a.post("accept");
+  assert.equal(again.status, 200, again.message);
+  assert.equal((await a.items()).find((each) => refKey(each.ref) === refKey(site.subject))?.state, "abandoned");
 }));

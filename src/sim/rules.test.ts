@@ -116,13 +116,16 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const asked = item("A-1", { kind: "person", why: "answer", n: 1 }, { job: job("A-1", { at: atStep("implement"), head: "1".repeat(40) }), card: card("A-1", { lane: "todo", actor: "anyone" }) });
     assert.match(fires("A1", obs({ items: [asked] })) ?? "", /its lane is in-progress/);
   });
-  it("A1", "a blocker in To do, unless another machine's Scope Soup asks a person about it and this one has no job (#282)", () => {
-    const blocked = (by: string, machine = "laptop-a") => {
+  it("A1", "a blocker in To do, unless another machine's Scope Soup asks a person about it and this one has no job, or one the next tick drops (#282, #390)", () => {
+    const blocked = (by: string, over: Partial<Observation> = {}, mine?: Job) => {
       const work = workItem("A-1", { needsDecision: true, openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true, machine: by }, question: "Which one?", options: [] }] });
-      return obs({ machine, items: [item("A-1", { kind: "blocker", on: [key("A-2")] }, { item: work, host: work, card: card("A-1", { lane: "todo", actor: "anyone" }) })] });
+      return obs({ machine: "laptop-a", ...over, items: [item("A-1", { kind: "blocker", on: [key("A-2")] }, { item: work, host: work, ...(mine ? { job: mine } : {}), card: card("A-1", { lane: "todo", actor: "anyone" }) })] });
     };
     assert.match(fires("A1", blocked("laptop-a")) ?? "", /not Blocked/, "this machine's own question");
     assert.equal(fires("A1", blocked("laptop-b")), null, "laptop-b's question: a wait for answers comes before a blocker (decision 3)");
+    const left = job("A-1", { at: atStep("implement") });
+    assert.equal(fires("A1", blocked("laptop-b", {}, left)), null, "a fetch read it, and no tick has dropped the job here yet");
+    assert.match(fires("A1", blocked("laptop-b", { action: tick }, left)) ?? "", /not Blocked/, "a tick left the job");
   });
   it("A1", "a blocked Item in Backlog anywhere but in Backlog until its work has begun, then anywhere but in Blocked (decision 121, #390)", () => {
     const at = (lane: "backlog" | "blocked" | "todo", over: Partial<Job> = {}, backlog = true) =>
@@ -417,6 +420,12 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
   });
   it("E3", "an answer the person never sent", () => {
     assert.match(fires("E3", obs({ answers: [{ subject: { host: "metaBranch", kind: "work", id: "A-1" }, answer: "feet", by: "Ada", at: AT }] })) ?? "", /never sent/);
+    // A refused request counts only when its write landed and the reply was lost.
+    const answers = [{ subject: { host: "metaBranch", kind: "work" as const, id: "A-1" }, answer: "Accepted the proposed restructuring.", by: "Ada", at: AT }];
+    const refused = (message: string, action = "accept") => obs({ answers, ledger: ledger({ requests: [{ step: 1, path: "/api/proposal", body: { action }, status: 400, response: { error: { code: "WRITE_REFUSED", message } }, item: "A-1" }] }) });
+    assert.equal(fires("E3", refused("the connection broke after the write Accept again.")), null);
+    assert.match(fires("E3", refused("the connection broke after the write Accept again.", "reject")) ?? "", /never sent/, "another decision than the one that lost its reply");
+    assert.match(fires("E3", refused("the connection broke Accept again.")) ?? "", /never sent/);
   });
   it("E4", "a session merged without being told, and nobody is told (decision 108)", () => {
     const g = new FakeGit();
@@ -515,6 +524,26 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const unanswered = obs({ items: [item("A-2", { kind: "person", why: "escalated" }, { job: escalated })] });
     assert.match(fires("G1", unanswered, { ...down, items: unanswered.items }, settled) ?? "", /was person\(escalated\) before the restart/);
   });
+  it("G1", "a blocker is gone after a restart, though it has not ended (#390)", () => {
+    const paused = { triage: "paused", implement: "paused", review: "paused", mergeQueue: "paused" };
+    const on = (...ids: string[]) => item("A-1", { kind: "blocker", on: ids.map(key) });
+    const before = obs({ items: [on("A-2", "A-3")] });
+    const restart = obs({ action: { kind: "restart" }, switches: paused, items: before.items });
+    const after = (state: "todo" | "done", w = on("A-3")) => obs({ action: tick, switches: paused, items: [w, item("A-2", NOTHING, { item: workItem("A-2", { state }) })] });
+    assert.equal(fires("G1", before, restart, after("done")), null);
+    assert.match(fires("G1", before, restart, after("todo")) ?? "", /was blocker.A-2,A-3. before the restart and is blocker.A-3./);
+    assert.match(fires("G1", before, restart, after("done", item("A-1", { kind: "not-started" }))) ?? "", /is not-started/, "A-3 is still open");
+    // With every blocker ended, the job is at the step it was at.
+    const under = job("A-1", { at: atStep("review"), head: "1".repeat(40) });
+    const held = obs({ items: [item("A-1", { kind: "blocker", on: [key("A-2")] }, { job: under })] });
+    const down = obs({ action: { kind: "restart" }, switches: paused, items: held.items });
+    const start = (role: "triage" | "review") => item("A-1", { kind: "start", role, cause: "switch" }, { job: job("A-1", { at: atStep(role) }) });
+    assert.equal(fires("G1", held, down, after("done", start("review"))), null);
+    assert.match(fires("G1", held, down, after("done", start("triage"))) ?? "", /A-1 was blocker.A-2. before the restart and is start/);
+    assert.match(fires("G1", held, down, after("done", item("A-1", { kind: "not-started" }))) ?? "", /is not-started/);
+    const jobless = obs({ items: [on("A-2")] });
+    assert.equal(fires("G1", jobless, obs({ ...down, items: jobless.items }), after("done", item("A-1", { kind: "not-started" }))), null);
+  });
   it("G2", "the tick threw", () => {
     assert.match(fires("G2", obs({ tickError: "boom" })) ?? "", /threw: boom/);
   });
@@ -587,6 +616,9 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("H6", ...ticks(later)) ?? "", /could be pushed since .* still not/);
     assert.equal(fires("H6", ...ticks(later, { down: true })), null);
     assert.equal(fires("H6", ...ticks(later, { refusing: ["scopesoup/A-1"] })), null);
+    const beside = ticks(later).map((each) => ({ ...each, items: each.items.map((i) => ({ ...i, live })) }));
+    assert.equal(fires("H6", ...beside), null, "a session runs on it (#390)");
+    assert.match(fires("H6", ...beside, ...ticks(later), ...ticks(new Date(Date.parse(later) + 11 * 60_000).toISOString())) ?? "", /still not/, "the session is over");
     assert.equal(fires("H6", ...ticks(AT)), null, "within the 10 minutes a try may not be due yet");
   });
   it("H6", "a job goes with work only here, neither pushed nor owed, unless a person abandoned the Item (#288)", () => {
@@ -609,6 +641,14 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     g.ensureWorktree("w-A-1", "scopesoup/A-1", key("A-1"));
     const o = obs({ action: tick, git: gitObs(g), items: [item("A-1", NOTHING, { item: workItem("A-1", { state: "done" }) })] });
     assert.match(fires("I2", o, o, o, o) ?? "", /worktree w-A-1 is still there/);
+    // Ended here only, its merged line owed to a host that was down: not counted until the host has it (#390).
+    const at = (state: "todo" | "done" | null) => ({ ...o, items: [item("A-1", NOTHING, { item: workItem("A-1", { state: "done" }), host: state && workItem("A-1", { state }) })] });
+    assert.equal(fires("I2", at("todo"), at(null), at(null), at(null), at("todo"), at("done"), at("done"), at("done")), null);
+    assert.match(fires("I2", at("todo"), at(null), at("done"), at("done"), at("done"), at("done")) ?? "", /still there/);
+    // A host that is up gets the line within a few ticks.
+    const down = { ...at(null), remote: { ...o.remote, down: true } };
+    assert.equal(fires("I2", at("todo"), ...Array.from({ length: 20 }, () => down), at("todo"), at("done")), null);
+    assert.match(fires("I2", ...Array.from({ length: 20 }, () => at("todo"))) ?? "", /the host shows it open, and .* after 6 ticks with the host up/);
     // A tag holding work found nowhere else may stay, once it was reported with its sha; not before.
     const h = new FakeGit();
     const sha = h.commit([h.main], ["src/a.ts"], "work on A-1", "agent");
@@ -876,6 +916,10 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("O1", restructured([madeAs("A-3")])), null, "halfway, the rest may come later");
     assert.match(fires("O1", restructured([madeAs("A-3"), madeAs("A-4")])) ?? "", /"create new-1" happened 2 times/);
     assert.match(fires("O1", restructured([madeAs("A-3"), EDITED, { ...EDITED, after: fields({ body: "New. New." }) }])) ?? "", /"edit A-2" happened 2 times/);
+    const over = { ...EDITED, before: fields({ body: "A person's newer text." }) };
+    const chosen = (seen: string) => ({ lists: [[{ op: "edit" as const, item: "A-2", seen: itemTextHash(EDITED.before!), description: "New." }], [{ op: "edit" as const, item: "A-2", seen, description: "New." }]], on: new Set([EDITED.before!, over.before].map((each) => `A-2 ${itemTextHash(each)}`)) });
+    assert.equal(fires("O1", restructured([EDITED, over], chosen(itemTextHash(over.before)))), null, "a person wrote over the edit, and accepted to replace that (#390)");
+    assert.match(fires("O1", restructured([EDITED, over], chosen(""))) ?? "", /replaced a text it was not made on/);
     assert.match(fires("O1", restructured([madeAs("A-3")], { over: "done" })) ?? "", /it is done, and "edit A-2" never happened/);
     assert.match(fires("O1", restructured([madeAs("A-3"), EDITED], { over: "done" }, [workItem("A-1"), workItem("A-2"), workItem("A-3")])) ?? "", /the link "new-1 parent A-1" is not there/);
     const unlinked = (since: Restructured["since"]) => fires("O1", restructured([madeAs("A-3"), EDITED], { over: "done", now: [EDITED], ...(since ? { since } : {}) }, [workItem("A-1"), workItem("A-2"), workItem("A-3")]));

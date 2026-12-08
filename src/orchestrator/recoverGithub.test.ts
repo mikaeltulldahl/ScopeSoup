@@ -18,7 +18,7 @@ import type { Context } from "./context.ts";
 import { createLog } from "./context.ts";
 import { createHostActions } from "./hostActions.ts";
 import type { Jobs } from "./jobs.ts";
-import { loadJobs, saveJobs, stepAt, parkedOf, rewriteOf, rewritePosted } from "./jobs.ts";
+import { loadJobs, saveJobs, settledOf, settleRewrite, stepAt, parkedOf, rewriteOf, rewritePosted } from "./jobs.ts";
 import { recoverFromLogs, rewriteRounds } from "./recover.ts";
 
 const at = "2026-11-22T09:00:00Z";
@@ -200,5 +200,18 @@ describe("recovery from GitHub", () => {
     await actions.askQuestions!(ref("4"), [{ ...question, parked: "needs-decision", step: "triage", rewrite: rewrite!.id }]);
     const { jobs } = await deletedStore();
     assert.deepEqual(rewriteOf(jobs[key("4")])?.questions.map((each) => each.link), [{ type: "blockedBy", item: ref("3"), reason: "Needs the units." }]);
+  });
+
+  test("a rebuilt rewrite's duplicate question still closes the Item: the answer settles the rewrite and triage does not run again (#390)", async () => {
+    const actions = actionsOn(openStore(":memory:"));
+    const rewrite = await actions.postRewrite!(ref("3"), { round: 1, text: "Show the tides by week." });
+    const close = "Close 3 as a duplicate of 2";
+    const question = { question: linkQuestion("3", "duplicateOf", "2", "Tide weeks"), options: [{ label: "Accept", description: "The link is kept." }, { label: close, description: "The link is kept, and 3 is closed." }, { label: "Reject", description: "No link." }], recommendation: "Accept" };
+    await actions.askQuestions!(ref("3"), [{ ...question, parked: "needs-decision", step: "triage", rewrite: rewrite!.id }]);
+    const { store, jobs } = await deletedStore();
+    saveJobs(store, jobs);
+    const settled = settleRewrite(store, ref("3"), [`${close}: The link is kept, and 3 is closed.`], "reject", "Ada", at, parkedOf(jobs[key("3")])!.at);
+    assert.deepEqual(settled, { settled: "rejected" });
+    assert.deepEqual(settledOf(loadJobs(store)[key("3")])?.stop, { answer: close, duplicateOf: ref("2") });
   });
 });

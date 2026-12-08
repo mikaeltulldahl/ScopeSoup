@@ -8,7 +8,7 @@ import { asOps } from "../model/restructure.ts";
 import { asOptions, refKey } from "../model/types.ts";
 import { asLabelChange } from "../model/labels.ts";
 import type { Store } from "../store/store.ts";
-import { itemTextHash } from "../core/answerReuse.ts";
+import { closeAnswer, itemTextHash } from "../core/answerReuse.ts";
 import type { DecidedOn } from "../core/restructure.ts";
 import { restructuringDecided } from "../core/restructure.ts";
 import { pushStuck } from "../core/turns.ts";
@@ -59,6 +59,10 @@ export interface ProposedLink {
 /** The answers to a triage's link proposal. */
 export const ACCEPT_LINK = "Accept";
 export const REJECT_LINK = "Reject";
+
+/** What the question about a proposed link carries: the link, and for a duplicate the answer that also closes `item`. */
+export const proposing = (item: Ref, link: ProposedLink): Pick<Decision, "link" | "stopsOn" | "duplicateOf"> =>
+  ({ link, ...(link.type === "duplicateOf" ? { stopsOn: closeAnswer(item.id, link.item.id), duplicateOf: link.item } : {}) });
 
 /** Whether an answer to a link proposal accepts it: Accept, or the answer that also closes the Item as a duplicate. */
 export const acceptsLink = (question: Decision, answer: string | undefined): boolean =>

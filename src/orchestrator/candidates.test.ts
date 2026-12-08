@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LogRecord, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
-import { busyElsewhere, readyItems } from "./candidates.ts";
+import { busyElsewhere, busyItems, readyItems, sameFilesWait } from "./candidates.ts";
 import type { Job, Jobs } from "./jobs.ts";
+import { jobFromLog } from "./recover.ts";
 
 const NOW = "2026-11-29T12:00:00.000Z";
 const triage: LogRecord = { at: "2026-11-29T10:00:00.000Z", by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "session", fields: { role: "triage", ready: true, paths: ["src/a.ts"] } };
@@ -45,6 +46,18 @@ test("busyElsewhere leaves out an Item that waits on an open blocker or child un
     item("A-5", { blockedBy: [open.ref], holder: { actor: { id: "helper[bot]", name: "helper[bot]", bot: true } } }),
   ];
   assert.deepEqual(busyElsewhere(items, {}, NOW, "scopesoup@laptop-a").map((each) => each.item.id), ["A-2", "A-3", "A-5"]);
+});
+
+test("a job rebuilt from the log before its first implement step holds nothing back, and waits for busy Items like any other (#390)", () => {
+  const ready = { ...triage, fields: { ...triage.fields, outcome: "succeeded", next: "implement" } };
+  const rebuilt = jobFromLog(item("A-1", { log: [ready] }))!;
+  assert.deepEqual(busyItems({ [refKey(rebuilt.item)]: rebuilt }), []);
+  const other = item("A-2").ref;
+  assert.deepEqual(sameFilesWait(rebuilt, [{ item: other, paths: [] }], [other], [ready]), { waitsFor: [], mayConflict: [other] });
+  // The files its triage named are in the log: it waits for an Item that works on them.
+  const runs: Job = { ...jobFromLog(item("A-2", { log: [ready] }))!, at: { kind: "implement", run: { is: "running", session: "s1" } } };
+  const busy = busyItems({ [refKey(rebuilt.item)]: rebuilt, [refKey(other)]: runs });
+  assert.deepEqual(sameFilesWait(rebuilt, busy, [], [ready])?.waitsFor, [other]);
 });
 
 test("busyElsewhere reads Scope Soup's log on an issue host, where the Item has no meta branch log (#369)", () => {

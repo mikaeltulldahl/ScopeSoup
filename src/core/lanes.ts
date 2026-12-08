@@ -100,7 +100,9 @@ function sessionFor(item: WorkItem, change: Change | undefined, index: Index): S
   sessions.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   const live = sessions.find(isLive);
   if (live) return live;
-  // Cut off by a usage limit: it resumes after the reset, unless something newer replaced it.
+  // Cut off by a usage limit: it resumes after the reset, unless something newer replaced it or, where Scope Soup runs, its job is gone
+  // (a person put the Item back in To do).
+  if (index.snapshot.level !== undefined && !index.jobByWork.has(refKey(item.ref))) return undefined;
   return sessions[0]?.status === "limit" ? sessions[0] : undefined;
 }
 

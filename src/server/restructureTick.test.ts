@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { RestructureOp } from "../model/restructure.ts";
+import type { WorkItem } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
 import { loadJobs, parkedOf, saveJobs } from "../orchestrator/jobs.ts";
 import { restructuringOf } from "../orchestrator/restructure.ts";
@@ -73,4 +74,30 @@ test("after a crash right after the answer line, the job is let go once the hold
   await tick();
   assert.equal(restructuringOf(job()), undefined);
   assert.ok(world.store.eventsAfter(0, 100_000).some((each) => each.kind === "orchestrator.job_released" && /^Ada decided on the restructuring of A-1/.test(String((each.data as { reason?: string }).reason))));
+});
+
+test("a list that closes its own Item, accepted where there is no job on it: wherever the connection breaks, it is over or the page offers it again (#390)", async () => {
+  const ops: RestructureOp[] = [{ op: "create", item: "new-1", title: "Instead", description: "Do it.", verification: "" }, { op: "close", item: "A-1" }];
+  for (const how of ["before", "lost"] as const) {
+    for (let after = 0; ; after++) {
+      const what = `write ${after + 1} broke (${how})`;
+      const world = new SimWorld({ items: 1, level: 3, slots: 1, restructures: true });
+      await world.init(1);
+      await world.host.write!.appendLog!(world.ref("A-1"), { kind: "question", by: { who: "scopesoup", agent: true }, fields: { question: REASON, parked: "needs-decision", proposal: { id: ID, reason: REASON, ops } } });
+      await world.sync();
+      const accept = async (): Promise<{ status: number; json: unknown }> => world.request("POST", "/api/proposal", { ref: world.key("A-1"), id: (await world.page("A-1"))!.proposal!.id, action: "accept" }, "A-1");
+      world.remote.cut = { after, how };
+      const first = await accept();
+      const broke = world.remote.cut === null;
+      world.remote.cut = null;
+      await world.sync();
+      if (first.status !== 200) {
+        assert.ok((await world.page("A-1"))?.proposal, `${what}: ${JSON.stringify(first.json)}, and the page offers nothing`);
+        assert.equal((await accept()).status, 200, what);
+      }
+      assert.equal(world.store.get<WorkItem>(world.ref("A-1"))?.state, "abandoned", what);
+      assert.equal(world.items().length, 2, what);
+      if (!broke) break;
+    }
+  }
 });

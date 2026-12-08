@@ -12,8 +12,8 @@ import { optionText, refKey } from "../model/types.ts";
 import type { RestructureOp } from "../model/restructure.ts";
 import { itemTextHash } from "../core/answerReuse.ts";
 import { opsWords, proposedOf } from "../model/restructure.ts";
-import { closeAnswer, duplicatePair, reusableAnswer } from "../core/answerReuse.ts";
-import { childMap, hasLink } from "../core/links.ts";
+import { duplicatePair, reusableAnswer } from "../core/answerReuse.ts";
+import { childMap, hasLink, linksOf } from "../core/links.ts";
 import { restructuringDecided } from "../core/restructure.ts";
 import { readLinks } from "../store/links.ts";
 import { linkQuestion, rewriteAsks } from "../core/questions.ts";
@@ -26,7 +26,7 @@ import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import type { Ask, AskedText, Decision, ItemLinkAnswer, LinkType, Job, JobParked, Keeps, Rewrite, SettledRewrite, JobStep, ParkedAs, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
-import { ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobQuestions, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, adoptWritten, rewritePosted, notePosted, sessionIdOf, WRAPPED_UP, keepsOf, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
+import { ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobQuestions, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, adoptWritten, rewritePosted, notePosted, sessionIdOf, WRAPPED_UP, keepsOf, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
@@ -1913,8 +1913,9 @@ function waitsOn(ctx: Context, from: WorkItem, target: Ref): boolean {
 /**
  * Every link the triage names is a proposal for a person (#368): a question on the rewrite with Accept and Reject (and, for Duplicate of,
  * the answer that also closes this Item as a duplicate). Nothing of it is written before a person accepts it. Left out: a link to an
- * Item not known here, to the Item itself, to one closed or Done, a link the Items have already, and a blocker that would make a ring
- * of waits (decision 106: the other Item waits on this one already), which is said in an event.
+ * Item not known here, to the Item itself, to one closed or Done, a link the Items have already, and, each said in an event, a
+ * blocker that would make a ring of waits (decision 106: the other Item waits on this one already) and a second Duplicate of, beside
+ * one of this answer or one the Item has: an Item has one, so accepting it would lose the first (decision 188).
  */
 function linkProposals(ctx: Context, job: Job, links: readonly ItemLinkAnswer[], item: WorkItem | null): Decision[] {
   const self = job.item.id;
@@ -1923,6 +1924,7 @@ function linkProposals(ctx: Context, job: Job, links: readonly ItemLinkAnswer[],
   const closes = ctx.deps.actions.closeDuplicate !== undefined;
   const questions: Decision[] = [];
   const seen = new Set<string>();
+  const has = item ? linksOf(item, works, stored).find((each) => each.side === "duplicateOf")?.other : undefined;
   for (const link of links) {
     const other = linkedItem(ctx, job.item, link.item);
     if (!other || other.ref.id === self || finishedItem(ctx, other) || seen.has(`${link.type} ${other.ref.id}`)) continue;
@@ -1934,7 +1936,15 @@ function linkProposals(ctx: Context, job: Job, links: readonly ItemLinkAnswer[],
       continue;
     }
     const that = other.ref.id;
-    const stop = link.type === "duplicateOf" ? closeAnswer(self, that) : undefined;
+    const first = link.type === "duplicateOf" ? (has ?? questions.find((each) => each.duplicateOf)?.duplicateOf) : undefined;
+    if (first) {
+      ctx.commit("orchestrator.duplicate_dropped", has
+        ? `The triage found ${self} a duplicate of ${that}, but it has the link to ${first.id}: an Item is a duplicate of one other at most, so ${that} is not proposed.`
+        : `The triage found ${self} a duplicate of ${first.id} and of ${that}: an Item is a duplicate of one other at most, so only ${first.id} is proposed.`, refKey(job.item), { duplicateOf: refKey(other.ref) });
+      continue;
+    }
+    const proposed = proposing(job.item, { type: link.type, item: other.ref, ...(link.reason ? { reason: link.reason } : {}) });
+    const stop = proposed.stopsOn;
     questions.push({
       question: linkQuestion(self, link.type, that, clipText(other.title.replace(/\s+/g, " ").trim(), 200)),
       options: [
@@ -1944,8 +1954,7 @@ function linkProposals(ctx: Context, job: Job, links: readonly ItemLinkAnswer[],
       ],
       recommendation: ACCEPT_LINK,
       ...(link.reason ? { context: link.reason } : {}),
-      ...(stop ? { stopsOn: stop, duplicateOf: other.ref } : {}),
-      link: { type: link.type, item: other.ref, ...(link.reason ? { reason: link.reason } : {}) },
+      ...proposed,
     });
   }
   return questions;
