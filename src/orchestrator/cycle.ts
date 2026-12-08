@@ -26,7 +26,7 @@ import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import type { Ask, AskedText, Decision, ItemLinkAnswer, LinkType, Job, JobParked, Keeps, Rewrite, SettledRewrite, JobStep, ParkedAs, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
-import { ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobQuestions, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, adoptWritten, rewritePosted, notePosted, sessionIdOf, WRAPPED_UP, keepsOf, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
+import { ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobQuestions, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, notePosted, sessionIdOf, WRAPPED_UP, keepsOf, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
@@ -665,14 +665,10 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
   if (!posted || posted.questions.length === 0 || !rewrite) return false;
   if (posted.askedAt && Date.parse(item.updatedAt) < Date.parse(posted.askedAt)) return false;
   const key = refKey(job.item);
-  // The rewrite itself was accepted, edited or rejected on the host (on another machine's board): the park is over here too (#432).
+  // The rewrite itself was decided on the host, by this board's request or another machine's. Whoever decided goes on with the settle
+  // (links, a stop); this one only sees to it once that has not happened for a while (#432).
   const decided = (item.answers ?? []).find((answer) => answer.to === posted.id);
-  if (decided) {
-    const was = releaseIn(ctx.jobs, key, ACTOR);
-    if (!was) return false;
-    ctx.commit("orchestrator.job_released", `${decided.by} decided the triage's rewrite (round ${rewrite.round}) on ${job.item.host}: ${decided.answer} (on another machine's board, read from ${job.item.host})`, key, { was });
-    return true;
-  }
+  if (decided) return followDecided(ctx, job, item, rewrite, posted.questions, decided);
   if (posted.answered) return false;
   const open = new Set((item.openQuestions ?? []).map((question) => question.id));
   const given = posted.questions.map((id) => (item.answers ?? []).find((answer) => answer.to === id));
@@ -700,6 +696,36 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
   job.failures = 0;
   ctx.commit("orchestrator.rewrite_answered", `Answered on ${job.item.host} otherwise than recommended in round ${rewrite.round} of the triage (${changed.map((each) => `${each.question.question} Answered: ${each.answer}`).join(" ")}); the triage runs again with the answers.`, key, { round: rewrite.round });
   if (settle) await ctx.act("remove the needs-decision label", key, () => settle(job.item));
+  return true;
+}
+
+/** How long a decision on the host is left to the board that took it, between its decision comment and its settle (seconds), or its tick's go-on. */
+export const DECIDED_WAIT_MS = 5 * 60_000;
+
+/**
+ * The rewrite parked here has its decision on the host (`decided`). Within `DECIDED_WAIT_MS` nothing is done: the board that took it
+ * settles its job right after the comment, and a machine that has it parked sees the other go on. After it: when a Scope Soup line
+ * newer than the decision is in the Item's record, someone went on, and this job is dropped; else the settle is made from what the host
+ * has (the answers and the decision, as `settleRewrite` would), so a stop or links are not lost with a board that stopped, and the
+ * claim in the tick decides which machine acts. True when the job left its parked state.
+ */
+async function followDecided(ctx: Context, job: Job, item: WorkItem, rewrite: Rewrite, ids: readonly string[], decided: RecordedAnswer): Promise<boolean> {
+  if (Date.parse(decided.at) + DECIDED_WAIT_MS > Date.parse(ctx.at)) return false;
+  const key = refKey(job.item);
+  const went = (item.hostRecord?.log ?? []).some((line) => line.by.agent && line.by.who === SCOPESOUP_WHO && Date.parse(line.at) > Date.parse(decided.at));
+  if (went) {
+    const was = releaseIn(ctx.jobs, key, ACTOR, true);
+    if (!was) return false;
+    ctx.commit("orchestrator.job_released", `The triage's rewrite (round ${rewrite.round}) was decided on ${job.item.host} and Scope Soup went on with ${job.item.id} since: nothing is left for this job.`, key, { was });
+    return true;
+  }
+  // The host has the answers made inert (a keyword broken by an invisible character), so they are read as the options they picked.
+  const answers = ids.map((id) => (item.answers ?? []).find((answer) => answer.to === id)?.answer.replaceAll("​", ""));
+  if (answers.some((answer) => answer === undefined)) return false;
+  const action = decided.proposal === "rejected" ? "reject" : decided.proposal === "edited" ? "edit" : "accept";
+  const settle = rewriteSettle(rewrite, answers as string[], action, ctx.at);
+  settleAsked(job, settle);
+  ctx.commit(`orchestrator.rewrite_${settle.as}`, `${decided.by} ${settle.as} the triage's rewrite (round ${rewrite.round}) on ${job.item.host}, and nothing went on from it: its settle is made from what ${job.item.host} has.${settle.stop ? ` Answered: ${settle.stop.answer}.` : ""}`, key, { round: rewrite.round });
   return true;
 }
 
@@ -2187,7 +2213,7 @@ export async function afterRewrite(ctx: Context, job: Job): Promise<void> {
   const links = settled?.links;
   if (links) {
     const why = "refused" in links ? links.refused : `the board that took the answer stopped before it wrote them (since ${links.writing}).`;
-    return park(ctx, job, "escalated", `A person accepted the triage's links for ${job.item.id}, but not all are written: ${why} Add them on the Item's page, then answer here: its triage runs again with the links there (without them, it may propose them again).`, "escalation");
+    return park(ctx, job, "escalated", `A person accepted the triage's links for ${job.item.id}, but not all are written: ${why}${stop ? ` Its answer "${stop.answer}" is not carried out either.` : ""} Add them on the Item's page, then answer here: its triage runs again with the links there (without them, it may propose them again).`, "escalation");
   }
   // A blocker a person accepted, written by the board that took the answer (`accepted` holds only those it wrote; the store may not
   // have read them back yet): the Item waits in Blocked.

@@ -403,7 +403,8 @@ function parkedTurn(parked: Parked, situation: Situation, now: Date): Draft {
     const open = (parked.questions ?? []).filter((question) => question.answer === undefined);
     if ((parked.questions ?? []).length > 0) return { ...base, waits: open.length === 0 && parked.rewrite ? "a rewrite to accept" : count(open.length), reason: `Answer ${open.length} of ${parked.questions!.length} questions: ${(open[0] ?? parked.questions![0]!).question}` };
     if (parked.decision && parked.decision.options.length > 0) return { ...base, waits: "1 question", reason: `Pick an option: ${parked.decision.question}` };
-    if (parked.rewrite?.answered) return { ...base, waits: "a rewrite to accept", reason: `Accept, edit or reject the rewrite of the description: its questions are answered (triage, round ${parked.rewrite.round})` };
+    if (parked.rewrite?.answered === "decided") return { actor: "nobody", tone: "waiting", since: parked.at, reason: `The triage's rewrite (round ${parked.rewrite.round}) was decided on ${situation.item.ref.host}; the machine that decided goes on with it, or this one does after a few minutes` };
+    if (parked.rewrite?.answered === "questions") return { ...base, waits: "a rewrite to accept", reason: `Accept, edit or reject the rewrite of the description: its questions are answered (triage, round ${parked.rewrite.round})` };
     return { ...base, waits: parked.rewrite ? "a rewrite to accept" : "1 question", reason: `Answer the question: ${parked.decision?.question ?? parked.reason}` };
   }
   if (parked.as === "handed-over") {

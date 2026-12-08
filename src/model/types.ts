@@ -539,8 +539,8 @@ export interface ParkedRewrite {
    * `stopsOn`: an answer that stops the Item (close it as a duplicate, hold for a conflict) and still keeps the rewrite.
    */
   questions: { index: number; question: string; options: DecisionOption[]; recommendation: string; context?: string; multiSelect?: true; stopsOn?: string; /** A link the triage proposed (#368): answered Accept or Reject. */ link?: { type: LinkType; item: Ref; reason?: string } }[];
-  /** Every question was answered (on the host, by whoever): what waits is Accept, Edit or Reject of the rewrite. */
-  answered?: true;
+  /** On the host: "questions": every question has its answer and the rewrite waits for Accept, Edit or Reject; "decided": the rewrite has its decision, and the machine that took it goes on. */
+  answered?: "questions" | "decided";
   /** The label changes proposed with the rewrite (existing labels only, never `scopesoup:*`), applied with it at Accept. */
   labels?: LabelChange;
   /** Labels the triage named that the repository does not have: dropped, and noted here. */
@@ -588,6 +588,8 @@ export interface RecordedAnswer {
   answer: string;
   by: string;
   at: string;
+  /** A person's decision on a triage rewrite (GitHub, Jira): which one, when this answers the rewrite's own comment. */
+  proposal?: "accepted" | "edited" | "rejected";
 }
 
 // --- Budget ---
