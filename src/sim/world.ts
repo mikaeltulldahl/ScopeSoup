@@ -298,7 +298,7 @@ export class SimWorld {
   rival: ((id: string, proposal: string, v: number) => Promise<Rival | null>) | null = null;
   /** This machine sleeps when the write of the restructuring that is under way is made, until this is over. */
   private asleep: (() => Promise<void>) | null = null;
-  /** New Items made without the remote: they reach it at the first sync that does, as the real host's unshared commits. */
+  /** A restructuring's new Items made without the remote: they reach it at the first sync that does, as the real host's unshared commits. */
   private unshared: NewWork[] = [];
   /** The tick threw: the rules read it (G2). */
   tickError: string | null = null;
@@ -436,12 +436,17 @@ export class SimWorld {
 
   async sync(): Promise<void> {
     if (this.remote.down > 0) return;
-    for (const input of this.unshared.splice(0)) await this.host.write!.createWork!(input);
+    if (this.unshared.length > 0) {
+      const { cut, watched } = this.remote;
+      Object.assign(this.remote, { cut: null, watched: null });
+      for (const input of this.unshared.splice(0)) await this.host.write!.createWork!(input);
+      Object.assign(this.remote, { cut, watched });
+    }
     await syncHost(this.store, this.host, { pipelines: [], recentLimit: 0, batchLimit: 0, full: true }, () => this.now());
     this.readBackOwed = false;
   }
 
-  /** The host's writes, after which this machine may sleep (`asleep`), and whose new Items are kept when the remote is gone, unless only a shared one is wanted. */
+  /** The host's writes, after which this machine may sleep (`asleep`), and which keep a restructuring's new Item when the remote is gone, unless only a shared one is wanted. */
   private restructureWrites(write: WritePort): WritePort {
     const thenSleep = async (done: WriteOutcome): Promise<WriteOutcome> => {
       const sleep = this.asleep;
@@ -452,7 +457,7 @@ export class SimWorld {
     return {
       ...write,
       createWork: async (input, options) => {
-        if (this.remote.down === 0 || options?.onlyShared) return thenSleep(await write.createWork!(input, options));
+        if (this.remote.down === 0 || options?.onlyShared || !/^Item \S+ of restructuring /m.test(input.body ?? "")) return thenSleep(await write.createWork!(input, options));
         this.unshared.push(input);
         return { work: this.ref(`unshared-${this.unshared.length}`), shared: "pending", conflict: false };
       },
