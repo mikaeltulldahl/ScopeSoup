@@ -155,6 +155,12 @@ interface LinkPlan {
 
 const sameRef = (a: Ref, b: Ref): boolean => refKey(a) === refKey(b);
 
+/** Whether a plan changes any link: one that only adds links that are there, or removes ones that are not, writes nothing. */
+function changesLinks(plan: LinkPlan): boolean {
+  const links = (kept: LinksKept): string => JSON.stringify([kept.header, kept.own, ...KEPT_LINK_TYPES.map((type) => kept.lists[type])].map((list) => list.map(refKey).sort()));
+  return plan.slots.some((slot) => links(slot.was) !== links(slot.now));
+}
+
 /** A parent link change a person asked for (decision 175): set `parent` as `child`'s parent, or take it away. */
 interface ParentChange {
   op: "add" | "remove";
@@ -2921,11 +2927,12 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     }
     // Planned and written in the server's one turn for links, read back before the next plan: two requests at once cannot both plan
     // against the same read and lose a link or make a ring.
-    const problem = await inLinkTurn(async (): Promise<LinkProblem | null> => {
+    const problem = await inLinkTurn(async (): Promise<LinkProblem | "unchanged" | null> => {
       const plan = planLinks(changes, parents);
       if (plan.refused[0]) return plan.refused[0].problem;
       const parentPlan = planParents(parents, plan);
       if ("problem" in parentPlan) return parentPlan.problem;
+      if (parentPlan.writes.length === 0 && !changesLinks(plan)) return "unchanged";
       const failed = await writeParents(parentPlan.writes, who, subject.ref);
       if (failed) return failed;
       // The links after the parents, which can be set back when the links are refused: a refused request leaves the old links in place.
@@ -2933,6 +2940,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return refusedLinks ? { ...refusedLinks, message: await undoParents(parentPlan.writes, refusedLinks.message) } : null;
     }).catch(linkFailure);
     options.onRefresh?.();
+    if (problem === "unchanged") return sendJson(response, 200, { ref: refKey(subject.ref), unchanged: true, message: `Nothing changed: the links of ${subject.ref.id} are like that already.` });
     if (problem) return sendError(response, problem.status, problem.code, problem.message);
     return sendJson(response, 200, { ref: refKey(subject.ref), message: `${said.join("; ")}.` });
   }
