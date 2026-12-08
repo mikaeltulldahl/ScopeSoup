@@ -63,7 +63,7 @@ import type { Resources } from "./orchestrator/resources.ts";
 import type { MergeQueue } from "./orchestrator/mergeQueue.ts";
 import { createMetaBranchHost, type MetaBranchHost } from "./hosts/metaBranch/index.ts";
 import { metaPartOf, type MetaPart } from "./config/edit.ts";
-import { draftsOnly, type DraftsHost } from "./orchestrator/drafts.ts";
+import { draftsOnly, isDraftRow, type DraftsHost } from "./orchestrator/drafts.ts";
 import type { DraftsPort, MoveTarget } from "./server/drafts.ts";
 import { describeMigration, migrateMetaFormat } from "./hosts/metaBranch/migrate.ts";
 import { createHostActions, loggedLinkTypes, SCOPESOUP } from "./orchestrator/hostActions.ts";
@@ -114,7 +114,7 @@ import { repositoryFromUrl } from "./server/project.ts";
 import { NEWER_STORE, STORE_VERSION } from "./store/schema.ts";
 import { openStore } from "./store/store.ts";
 import type { Store } from "./store/store.ts";
-import { createSync } from "./sync/index.ts";
+import { createSync, keepCurrentHosts, type HostScope } from "./sync/index.ts";
 import { homeOf, markInUse, revertFailedStart, unmarkInUse } from "./upgrade/home.ts";
 import { DEFAULT_REPO } from "./upgrade/releases.ts";
 import { createUpgrader } from "./upgrade/upgrader.ts";
@@ -245,6 +245,15 @@ async function main(): Promise<void> {
     await draftsAt?.writer?.share().catch(() => undefined);
     return (await draftsAt?.work.getWork(ref)) ?? null;
   };
+  // The store holds only the project's host as the settings now have it (decision 182): what an earlier host left is dropped here, on every
+  // machine at its start, and each host's Items are read again from it when it returns. Not while this machine lacks what the host needs: then
+  // no host is read, and the settings say nothing about which Items are the project's.
+  if (configured.length > 0 || beside) {
+    const readHosts = new Map<string, HostScope>(configured.map((host) => [host.info.id, "all" as const]));
+    if (beside) readHosts.set(beside.info.id, "drafts");
+    const left = keepCurrentHosts(store, readHosts, isDraftRow, iso());
+    if (left.rows > 0) console.log(`Dropped ${left.rows} Items and other rows of ${left.hosts.length > 0 ? left.hosts.join(", ") : "the meta branch's non-drafts"} from the board's cache: they are not the project's host's. Nothing was changed there.`);
+  }
   const sync = createSync({
     store,
     hosts: beside ? [...configured, draftsOnly(beside)] : configured,
