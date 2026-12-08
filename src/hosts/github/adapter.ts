@@ -108,7 +108,6 @@ const NEEDS_WORDS: Record<Needs, string> = {
   statuses: "The token cannot read commit statuses (the \"Commit statuses\" repository permission, read-only).",
   runners: "Runners are not shown: the token cannot list the repository's runners. Give it the \"Administration\" repository permission (read-only) to show them.",
 };
-/** Where a token is told what to give it, in the words of the permission. */
 /** How long a refused read is left alone before it is asked again. */
 const ASK_AGAIN_MS = 5 * 60_000;
 /** GitHub refuses for lack of a permission: a 403 that is not a rate limit (the runners list also answers 404 without admin rights). */
@@ -303,7 +302,6 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
   const listRuns = async (path: string, max: number): Promise<RestWorkflowRun[]> =>
     (await client.list<RestWorkflowRun>(r(path), { key: "workflow_runs", max })).data;
 
-  /** Runs `read` unless GitHub refused it lately; a refusal for lack of a permission becomes `NotPermitted`, which the sync shows as a note, not a failure. */
   /** `NotPermitted` when GitHub refuses `error` for lack of a permission (and the refusal is remembered), else the error as it is. */
   function refusal(needs: Needs, error: unknown): unknown {
     if (!noPermission(error, needs)) return error;
@@ -312,6 +310,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     return new NotPermitted(NEEDS_WORDS[needs]);
   }
 
+  /** Runs `read` unless GitHub refused it lately; a refusal for lack of a permission becomes `NotPermitted`. */
   async function permitted<T>(needs: Needs, read: () => Promise<T>): Promise<T> {
     const at = refused.get(needs);
     if (at !== undefined && now() - at < ASK_AGAIN_MS) throw new NotPermitted(NEEDS_WORDS[needs]);
