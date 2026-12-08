@@ -132,15 +132,14 @@ interface Ready {
 
 /**
  * A commit whose checks are waited for on GitHub: its branch, its pull request and when it was pushed. Kept after the
- * checks passed (`passed`), until its batch is over, so the pull request is tidied whether it merged or not.
+ * checks passed, until its batch is over, so the pull request is tidied whether it merged or not.
  */
 interface CiWait {
   branch: string;
   change: Ref;
   since: string;
-  /** The batch it belongs to. Absent in a wait stored earlier. */
-  batch?: number;
-  passed?: true;
+  /** The batch it belongs to. */
+  batch: number;
 }
 
 /** A batch's pull request to tidy: with `comment` it did not merge (comment, close, delete the branch); without, it merged (delete the branch). */
@@ -156,9 +155,9 @@ interface Stored {
   outbox: Notice[];
   ready: Ready[];
   /** By commit id. */
-  waits?: Record<string, CiWait>;
+  waits: Record<string, CiWait>;
   /** Oldest first; each is tried at every drain until it is done. */
-  cleanups?: Cleanup[];
+  cleanups: Cleanup[];
 }
 
 const NOTICE: readonly QueueEffect["kind"][] = ["mark-merged", "send-back", "file-flake", "suspect-order-dependence", "report-outside-write", "report-problem"];
@@ -255,13 +254,15 @@ export function createQueueDriver(deps: QueueDriverDeps): QueueDriver {
     if (text) {
       try {
         const stored = JSON.parse(text) as Stored;
-        if (stored.v === 1 && stored.state?.v === 1) return { v: 1, state: stored.state, outbox: stored.outbox ?? [], ready: stored.ready ?? [], ...(stored.waits ? { waits: stored.waits } : {}), ...(stored.cleanups ? { cleanups: stored.cleanups } : {}) };
+        if (stored.v === 1 && stored.state?.v === 1) return { v: 1, state: stored.state, outbox: stored.outbox ?? [], ready: stored.ready ?? [], waits: stored.waits ?? {}, cleanups: stored.cleanups ?? [] };
       } catch {
         // A damaged value starts the queue over: the changes are re-fed from the items' jobs.
       }
     }
-    return { v: 1, state: initialState(), outbox: [], ready: [] };
+    return { v: 1, state: initialState(), outbox: [], ready: [], waits: {}, cleanups: [] };
   }
+
+  const save = (stored: Stored): void => store.setValue(QUEUE_KEY, JSON.stringify(stored));
 
   /** One step: the input goes in, the new state, the batches for the board and the outbox are stored together. */
   function feed(input: QueueInput): QueueEffect[] {
@@ -270,7 +271,7 @@ export function createQueueDriver(deps: QueueDriverDeps): QueueDriver {
     const result = step(stored.state, input, engineConfig(), at);
     const outbox = [...stored.outbox, ...result.effects.filter(isNotice)];
     store.tx(() => {
-      store.setValue(QUEUE_KEY, JSON.stringify({ v: 1, state: result.state, outbox, ready: stored.ready, ...(stored.waits ? { waits: stored.waits } : {}), ...(stored.cleanups ? { cleanups: stored.cleanups } : {}) } satisfies Stored));
+      save({ ...stored, state: result.state, outbox });
       for (const batch of toBatch(result.state)) store.put(batch, ACTOR, at);
     });
     return result.effects;
@@ -309,8 +310,6 @@ export function createQueueDriver(deps: QueueDriverDeps): QueueDriver {
   }
 
   const queueRef = (change: Ref): string => `refs/scopesoup/queue/${refKey(change).replace(/[^A-Za-z0-9._-]/g, "-")}`;
-
-  const save = (stored: Stored): void => store.setValue(QUEUE_KEY, JSON.stringify(stored));
 
   /**
    * Tells the engine about the changes handed over since the last time. The engine builds a batch
@@ -538,23 +537,20 @@ export function createQueueDriver(deps: QueueDriverDeps): QueueDriver {
   /** The branch a commit is pushed to for its pull request: the batch and the commit, so a rebuilt batch or a fresh store never meets an old branch. */
   const batchBranch = (batch: number, sha: string): string => `scopesoup/batch-${batch}-${sha.slice(0, 7)}`;
 
-  function setWait(sha: string, wait: CiWait | null): void {
+  function setWait(sha: string, wait: CiWait): void {
     const stored = load();
-    const waits = { ...stored.waits };
-    if (wait) waits[sha] = wait;
-    else delete waits[sha];
-    save({ ...stored, waits });
+    save({ ...stored, waits: { ...stored.waits, [sha]: wait } });
   }
 
   /** The pull request of `sha` is over: its wait goes, and the tidying is kept until it is done. Text from elsewhere in `comment` is inert already. */
   function settle(sha: string, comment: string | undefined): void {
     const stored = load();
-    const wait = stored.waits?.[sha];
+    const wait = stored.waits[sha];
     if (!wait) return;
     const waits = { ...stored.waits };
     delete waits[sha];
     const cleanup: Cleanup = { change: wait.change, branch: wait.branch, ...(comment === undefined ? {} : { comment }) };
-    save({ ...stored, waits, cleanups: [...(stored.cleanups ?? []), cleanup] });
+    save({ ...stored, waits, cleanups: [...stored.cleanups, cleanup] });
   }
 
   /**
@@ -563,15 +559,12 @@ export function createQueueDriver(deps: QueueDriverDeps): QueueDriver {
    */
   async function settleEnded(repo: string): Promise<void> {
     const { state, waits } = load();
-    if (!waits) return;
     const config = deps.config();
-    const live = new Set(state.batches.filter((b) => b.status !== "done").flatMap((b) => b.probes.filter((p) => p.status === "queued" || p.status === "running").map((p) => p.sha)));
     for (const [sha, wait] of Object.entries(waits)) {
-      const batch = wait.batch === undefined ? undefined : state.batches.find((b) => b.id === wait.batch);
-      const over = batch ? batch.status === "done" : !live.has(sha);
-      if (!over) continue;
+      const batch = state.batches.find((b) => b.id === wait.batch);
+      if (batch && batch.status !== "done") continue;
       const merged = (await git(["merge-base", "--is-ancestor", sha, trackingOf(config)], repo)).code === 0;
-      settle(sha, merged ? undefined : `Not merged: batch ${wait.batch ?? "?"} ended${batch?.note ? ` (${inertText(batch.note)})` : ""}. Scope Soup closes this pull request and deletes its branch.`);
+      settle(sha, merged ? undefined : `Not merged: batch ${wait.batch} ended${batch?.note ? ` (${inertText(batch.note)})` : ""}. Scope Soup closes this pull request and deletes its branch.`);
     }
   }
 
@@ -579,7 +572,7 @@ export function createQueueDriver(deps: QueueDriverDeps): QueueDriver {
   async function runCleanups(sink: QueueSink): Promise<void> {
     const ci = deps.ci;
     if (!ci) return;
-    for (const job of [...(load().cleanups ?? [])]) {
+    for (const job of load().cleanups) {
       let done = true;
       try {
         await ci.cleanBatch(job);
@@ -594,7 +587,7 @@ export function createQueueDriver(deps: QueueDriverDeps): QueueDriver {
       }
       if (done) {
         const stored = load();
-        save({ ...stored, cleanups: (stored.cleanups ?? []).filter((each) => !(each.change.id === job.change.id && each.branch === job.branch)) });
+        save({ ...stored, cleanups: stored.cleanups.filter((each) => !(each.change.id === job.change.id && each.branch === job.branch)) });
       }
     }
   }
@@ -638,7 +631,7 @@ export function createQueueDriver(deps: QueueDriverDeps): QueueDriver {
     }
     const batch = load().state.batches.find((b) => b.id === effect.batch);
     if (!batch) return "wait";
-    let wait = load().waits?.[effect.sha];
+    let wait = load().waits[effect.sha];
     if (!wait) {
       if (!config.remoteUrl) return { kind: "pause", reason: "The project names no remoteUrl, so nothing is pushed.", by: "queue" };
       const wrong = await remoteMismatch(git, repo, config.remote, config.remoteUrl);
@@ -689,7 +682,6 @@ export function createQueueDriver(deps: QueueDriverDeps): QueueDriver {
       return { kind: "run-finished", run: effect.run, sha: effect.sha, outcome: "fail", report: { files: [], excerpt }, ref: wait.change, by: "queue" };
     }
     if (checks.length > 0 && checks.every((check) => check.state === "passed")) {
-      setWait(effect.sha, { ...wait, passed: true });
       sink.note("orchestrator.queue_check", `Checks on GitHub for ${where}: all ${checks.length} passed.`, { batch: effect.batch, sha: effect.sha, passed: true });
       return { kind: "run-finished", run: effect.run, sha: effect.sha, outcome: "pass", ref: wait.change, by: "queue" };
     }
@@ -720,7 +712,7 @@ export function createQueueDriver(deps: QueueDriverDeps): QueueDriver {
       if (repo) await cleanup(repo, next);
       await sink.deliver(next);
       const stored = load();
-      store.setValue(QUEUE_KEY, JSON.stringify({ ...stored, outbox: stored.outbox.slice(1) } satisfies Stored));
+      save({ ...stored, outbox: stored.outbox.slice(1) });
     }
   }
 
@@ -766,7 +758,7 @@ export function createQueueDriver(deps: QueueDriverDeps): QueueDriver {
     async drain(sink) {
       const first = load();
       const busy = first.state.entries.length > 0 || first.ready.length > 0 || first.state.batches.some((b) => b.status !== "done") || first.outbox.length > 0
-        || Object.keys(first.waits ?? {}).length > 0 || (first.cleanups ?? []).length > 0;
+        || Object.keys(first.waits).length > 0 || first.cleanups.length > 0;
       if (!busy) return;
       let repo: string | null = null;
       try {
