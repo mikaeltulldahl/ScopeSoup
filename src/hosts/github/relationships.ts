@@ -12,8 +12,8 @@ import { issueRefFromUrl, workRef } from "./map.ts";
 export const RELATIONSHIPS_MS = 60_000;
 
 // GitHub allows 50 blockers and 100 sub-issues on an issue.
-export const RELATIONSHIPS_QUERY = `query($owner: String!, $name: String!, $after: String) {
-  repository(owner: $owner, name: $name) {
+export const RELATIONSHIPS_QUERY = `query($account: String!, $name: String!, $after: String) {
+  repository(owner: $account, name: $name) {
     issues(first: 100, after: $after, states: OPEN, orderBy: { field: CREATED_AT, direction: ASC }) {
       pageInfo { hasNextPage endCursor }
       nodes {
@@ -44,7 +44,7 @@ export interface RelationshipsPage {
 /** Reads them at most once in `RELATIONSHIPS_MS`, a read that failed too; null in between. */
 export function relationshipsReader(client: Client, scope: Scope, now: () => number): () => Promise<Relationships[] | null> {
   let last = Number.NEGATIVE_INFINITY;
-  const [owner, name] = scope.repo.split("/");
+  const [account, name] = scope.repo.split("/");
   const refs = (list: (Linked | null)[]): Ref[] => list.flatMap((each) => issueRefFromUrl(scope, each?.url) ?? []);
   const open = (list: (Linked | null)[]): (Linked | null)[] => list.filter((each) => each?.state === "OPEN");
   return async () => {
@@ -52,7 +52,7 @@ export function relationshipsReader(client: Client, scope: Scope, now: () => num
     last = now();
     const all: Relationships[] = [];
     for (let after: string | null = null; ; ) {
-      const page: RelationshipsPage = await client.graphql<RelationshipsPage>(RELATIONSHIPS_QUERY, { owner, name, after });
+      const page: RelationshipsPage = await client.graphql<RelationshipsPage>(RELATIONSHIPS_QUERY, { account, name, after });
       if (!page.repository) throw new Error(`GitHub shows no repository ${scope.repo} in GraphQL.`);
       const { nodes, pageInfo } = page.repository.issues;
       for (const { number, parent, blockedBy, subIssues } of nodes) {
