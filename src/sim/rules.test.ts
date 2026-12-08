@@ -16,7 +16,11 @@ import type { Rule } from "./rules.ts";
 import { RULE_IDS, RULES } from "./rules.ts";
 import type { W } from "./waits.ts";
 import { wText } from "./waits.ts";
-import type { Action, Ledger } from "./world.ts";
+import type { Action, Ledger, Restructured } from "./world.ts";
+import type { ItemFields } from "../hosts/metaBranch/item.ts";
+import type { RestructureOp } from "../model/restructure.ts";
+import { itemTextHash } from "../core/answerReuse.ts";
+import type { ItemWrite } from "./metaHost.ts";
 import { metaHost } from "./metaHost.ts";
 import { SimWorld } from "./world.ts";
 import { atStep, saveJobs } from "../orchestrator/jobs.ts";
@@ -839,6 +843,36 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const by = (id: string) => ({ item: { host: "metaBranch", kind: "work" as const, id: "A-1" }, role: "reviewer" as const, id });
     assert.equal(fires("N3", obs({ items: [item("DA-1", NOTHING, { item: workItem("DA-1", { proposedBy: by("abc") }) }), item("DA-2", NOTHING, { item: workItem("DA-2", { proposedBy: by("def") }) })] })), null);
     assert.match(fires("N3", obs({ items: [item("DA-1", NOTHING, { item: workItem("DA-1", { proposedBy: by("abc") }) }), item("DA-2", NOTHING, { item: workItem("DA-2", { proposedBy: by("abc"), state: "abandoned" }) })] })) ?? "", /DA-1 and DA-2 are the same draft from A-1, made twice/);
+  });
+  // A restructuring of A-1 with a new Item under it and an edit of A-2, and the writes of it as the remote saw them.
+  const fields = (over: Partial<ItemFields> = {}): ItemFields => ({ title: "T", state: "todo", labels: [], blockedBy: [], body: "Old.", extra: [], ...over });
+  const OPS: RestructureOp[] = [
+    { op: "create", item: "new-1", title: "T", description: "", verification: "" }, { op: "link", item: "new-1", type: "parent", to: "A-1" },
+    { op: "edit", item: "A-2", seen: itemTextHash(fields()), description: "New." },
+  ];
+  const madeAs = (id: string): ItemWrite => ({ id, after: fields({ body: `Item new-1 of restructuring abc12345 of ${key("A-1")}.`, parent: "A-1" }) });
+  const EDITED: ItemWrite = { id: "A-2", before: fields(), after: fields({ body: "New." }) };
+  const restructured = (writes: ItemWrite[], over: Partial<Restructured> = {}, host = [workItem("A-1"), workItem("A-2"), workItem("A-3", { parent: workItem("A-1").ref })]) => obs({
+    ledger: ledger({ restructured: new Map([["abc12345", { item: key("A-1"), lists: [OPS], writes, now: writes, step: 1, ...over }]]) }),
+    hostRead: { version: 1, items: new Map(host.map((each) => [key(each.ref.id), each])) },
+  });
+  it("O1", "an operation of an accepted restructuring is done twice, not at all, over a newer text, or was never in the list (#395)", () => {
+    assert.equal(fires("O1", restructured([madeAs("A-3"), EDITED], { over: "done" })), null);
+    assert.equal(fires("O1", restructured([madeAs("A-3")])), null, "halfway, the rest may come later");
+    assert.match(fires("O1", restructured([madeAs("A-3"), madeAs("A-4")])) ?? "", /"create new-1" happened 2 times/);
+    assert.match(fires("O1", restructured([madeAs("A-3"), EDITED, { ...EDITED, after: fields({ body: "New. New." }) }])) ?? "", /"edit A-2" happened 2 times/);
+    assert.match(fires("O1", restructured([madeAs("A-3")], { over: "done" })) ?? "", /it is done, and "edit A-2" never happened/);
+    assert.match(fires("O1", restructured([madeAs("A-3"), EDITED], { over: "done" }, [workItem("A-1"), workItem("A-2"), workItem("A-3")])) ?? "", /the link "new-1 parent A-1" is not there/);
+    assert.match(fires("O1", restructured([{ ...EDITED, before: fields({ body: "A person's newer text." }) }])) ?? "", /replaced a text it was not made on: A person's newer text\./);
+    assert.match(fires("O1", restructured([{ id: "A-1", before: fields(), after: fields({ state: "abandoned" }) }])) ?? "", /"close A-1" was written, and no operation asks for it/);
+  });
+  it("O2", "a restructuring closes an Item with a session on it, or with commits that are not on main (#386)", () => {
+    const close: ItemWrite = { id: "A-2", before: fields(), after: fields({ state: "abandoned" }) };
+    assert.equal(fires("O2", obs({ items: [item("A-2", NOTHING)] }), restructured([close])), null);
+    assert.match(fires("O2", obs({ items: [item("A-2", NOTHING, { live: [{ id: "s1", role: "implement" }] })] }), restructured([close])) ?? "", /closed A-2 with a implement session on it/);
+    const g = new FakeGit();
+    g.branches.set("scopesoup/A-2", g.commit([g.main], ["a.ts"], "work", "agent"));
+    assert.match(fires("O2", obs({ items: [item("A-2", NOTHING)], git: gitObs(g) }), restructured([close])) ?? "", /whose branch has commits that are not on main/);
   });
   it("J4", "Scope Soup chooses to triage again an Item in Backlog (#217)", () => {
     const before = obs({ lanes: LANES, items: [item("A-1", NOTHING, { card: card("A-1", { lane: "backlog" }), job: job("A-1", { at: atStep("implement") }) })] });
