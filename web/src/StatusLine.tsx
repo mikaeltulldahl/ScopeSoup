@@ -89,6 +89,11 @@ export function StatusLine({ status, unshared }: { status: Status; unshared?: bo
         </div>
       )}
       {status.idle && <p class="status-idle muted">{status.idle}</p>}
+      {sync.unavailable?.map((words) => (
+        <p class="status-idle muted" key={words}>
+          {words}
+        </p>
+      ))}
       {status.alerts.length > 0 && (
         <ul class="alerts">
           {status.alerts.map((alert) => (

@@ -3,6 +3,7 @@
 
 import type { Host } from "../ports/host.ts";
 import type { Store } from "../store/store.ts";
+import type { SyncState } from "../core/snapshot.ts";
 import { KEYS } from "../store/keys.ts";
 import { ACTOR, lastOkKey, runnersKey, syncHost } from "./syncHost.ts";
 
@@ -63,7 +64,14 @@ export function createSync(options: SyncOptions): Sync {
   let running: Promise<void> | null = null;
   let queued: Promise<void> | null = null;
 
+  /** What the log last said about each failing part (host and part), and when: a part that keeps failing the same way is said again only after `maxBackoffMs`. Not stored: a restart says it once more. */
+  const said = new Map<string, { error: string; at: number }>();
+
   function fail(host: string, part: string, error: string): void {
+    const key = `${host}/${part}`;
+    const before = said.get(key);
+    if (before?.error === error && clock().getTime() - before.at < maxBackoffMs) return;
+    said.set(key, { error, at: clock().getTime() });
     try {
       store.appendEvent({ kind: "sync.failed", actor: ACTOR, data: { host, part, error } }, now());
     } catch {
@@ -72,7 +80,7 @@ export function createSync(options: SyncOptions): Sync {
   }
 
   /** Writes what the board reads: all hosts' runners as one list, and when the last cycle ran and how it went. */
-  function summarise(errors: string[]): void {
+  function summarise(errors: string[], unavailable: string[]): void {
     try {
       const runners = hosts.flatMap((host) => {
         try {
@@ -84,7 +92,8 @@ export function createSync(options: SyncOptions): Sync {
       });
       store.setValue(KEYS.runners, JSON.stringify(runners));
       const previous = errors.length > 0 ? lastGoodAt() : undefined;
-      const state = errors.length === 0 ? { lastAt: now() } : { ...(previous ? { lastAt: previous } : {}), error: errors.join("; ") };
+      const state: SyncState = errors.length === 0 ? { lastAt: now() } : { ...(previous ? { lastAt: previous } : {}), error: errors.join("; ") };
+      if (unavailable.length > 0) state.unavailable = unavailable;
       store.setValue(KEYS.sync, JSON.stringify(state));
     } catch {
       // The store itself is failing; the next cycle will show it again.
@@ -107,6 +116,8 @@ export function createSync(options: SyncOptions): Sync {
     cycles += 1;
     let clean = true;
     const errors: string[] = [];
+    const unavailable: string[] = [];
+    const failing = new Set<string>();
     for (const host of hosts) {
       try {
         const failures = await syncHost(
@@ -115,22 +126,27 @@ export function createSync(options: SyncOptions): Sync {
           { pipelines: options.pipelines ?? [], recentLimit: options.recentLimit ?? 20, batchLimit: options.batchLimit ?? 20, full: full || (first && (options.fullFirst ?? []).includes(host.info.id)) },
           now,
         );
-        for (const failure of failures) {
+        // A part the host does not permit (a token without Actions, say) is no failure: no event, no alarm, and the sync counts as good.
+        const failed = failures.flatMap((problem) => (problem.kind === "failed" ? [problem] : []));
+        for (const problem of failures) if (problem.kind === "unavailable") unavailable.push(problem.why);
+        for (const failure of failed) {
+          failing.add(`${host.info.id}/${failure.part}`);
           fail(host.info.id, failure.part, failure.error);
           errors.push(`${host.info.id} ${failure.part}: ${failure.error}`);
         }
-        if (failures.length === 0) store.setValue(lastOkKey(host.info.id), now());
-        // Only Items that cannot be listed slow the polls down: another part that keeps failing (a token without Actions, say) must not
-        // hold back the Items and the other machines' records (#413).
-        else if (!host.work || failures.some((failure) => failure.part === "work")) clean = false;
+        if (failed.length === 0) store.setValue(lastOkKey(host.info.id), now());
+        // Only Items that cannot be listed slow the polls down: another part that keeps failing must not hold back the Items and the other machines' records (#413).
+        else if (!host.work || failed.some((failure) => failure.part === "work")) clean = false;
       } catch (error) {
         clean = false;
         const message = error instanceof Error ? error.message : String(error);
+        failing.add(`${host.info.id}/host`);
         fail(host.info.id, "host", message);
         errors.push(`${host.info.id}: ${message}`);
       }
     }
-    summarise(errors);
+    for (const key of [...said.keys()]) if (!failing.has(key)) said.delete(key);
+    summarise(errors, unavailable);
     failedCycles = clean ? 0 : failedCycles + 1;
   }
 

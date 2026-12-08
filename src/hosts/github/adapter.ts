@@ -6,7 +6,7 @@ import { changeText } from "../../model/labels.ts";
 import type { Actor, Change, Ref, RepoLabel, Run, Runner, WorkItem } from "../../model/types.ts";
 import { refKey } from "../../model/types.ts";
 import type { AnswerWrite, Capability, ChangePort, CiPort, Cursor, ExternalCheck, Host, HostEvent, HostInfo, Page, QueueCiPort, RepositoryPort, WatchPort, WorkPort, WritePort } from "../../ports/host.ts";
-import { AlreadyAnswered, BodyChanged, COMMENT_LIMIT, NotScopeSoups, PartlyAssigned, TooLarge, WorkGone, WriteLater } from "../../ports/host.ts";
+import { AlreadyAnswered, BodyChanged, COMMENT_LIMIT, NotPermitted, NotScopeSoups, PartlyAssigned, TooLarge, WorkGone, WriteLater } from "../../ports/host.ts";
 import type { Client, FetchLike } from "./client.ts";
 import { GitHubError, createClient, transient } from "./client.ts";
 import type { Records } from "../records.ts";
@@ -100,6 +100,18 @@ const sha256 = (text: string): string => createHash("sha256").update(text).diges
 /** The head branch of a batch's pull request (`scopesoup/batch-<batch>-<commit>`), the only branch Scope Soup ever deletes. */
 export const BATCH_BRANCH = /^scopesoup\/batch-\d+-[0-9a-f]{7,40}$/;
 
+/** What a fine-grained token needs for the reads that fill a part of the board only (docs/RUNNING.md, "The token"). */
+type Needs = "actions" | "runners";
+const NEEDS_WORDS: Record<Needs, string> = {
+  actions: "CI runs are not shown: the token cannot read GitHub Actions. Give it the \"Actions\" repository permission (read-only) to show them.",
+  runners: "Runners are not shown: the token cannot list the repository's runners. Give it the \"Administration\" repository permission (read-only) to show them.",
+};
+/** How long a refused read is left alone before it is asked again. */
+const ASK_AGAIN_MS = 5 * 60_000;
+/** GitHub refuses for lack of a permission: a 403 that is not a rate limit (the runners list also answers 404 without admin rights). */
+const noPermission = (error: unknown, needs: Needs): boolean =>
+  error instanceof GitHubError && !error.rateLimited && (error.status === 403 || (needs === "runners" && error.status === 404));
+
 const notFound = (error: unknown): boolean => error instanceof GitHubError && error.status === 404;
 
 /** A failure that can change by itself becomes `WriteLater`, so the orchestrator tries the step again instead of escalating. */
@@ -126,7 +138,8 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
   const capabilities = new Set<Capability>(["work", "changes", "ci", "runners"]);
   /** Runner name -> the run it works on, from the last look at the active runs. */
   let runnerWork = new Map<string, Ref>();
-  let runnersForbidden = false;
+  /** The reads a token may lack the permission for, with when GitHub last refused each: it is asked again after `ASK_AGAIN_MS`, so a permission given while Scope Soup runs is noticed. */
+  const refused = new Map<Needs, number>();
   let me: Actor | null = null;
 
   const records = config.conventions ? config.records : undefined;
@@ -273,49 +286,60 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
   const listRuns = async (path: string, max: number): Promise<RestWorkflowRun[]> =>
     (await client.list<RestWorkflowRun>(r(path), { key: "workflow_runs", max })).data;
 
+  /** Runs `read` unless GitHub refused it lately; a refusal for lack of a permission becomes `NotPermitted`, which the sync shows as a note, not a failure. */
+  async function permitted<T>(needs: Needs, read: () => Promise<T>): Promise<T> {
+    const at = refused.get(needs);
+    if (at !== undefined && now() - at < ASK_AGAIN_MS) throw new NotPermitted(NEEDS_WORDS[needs]);
+    try {
+      const got = await read();
+      refused.delete(needs);
+      if (needs === "runners") capabilities.add("runners");
+      return got;
+    } catch (error) {
+      if (!noPermission(error, needs)) throw error;
+      refused.set(needs, now());
+      if (needs === "runners") capabilities.delete("runners");
+      throw new NotPermitted(NEEDS_WORDS[needs]);
+    }
+  }
+
   const ci: GitHubHost["ci"] = {
-    async runsFor(sha) {
-      const runs = await listRuns(`/actions/runs?head_sha=${encodeURIComponent(sha)}&per_page=100`, 100);
-      return toRuns(runs, jobDetail === "all");
-    },
+    runsFor: (sha) =>
+      permitted("actions", async () => {
+        const runs = await listRuns(`/actions/runs?head_sha=${encodeURIComponent(sha)}&per_page=100`, 100);
+        return toRuns(runs, jobDetail === "all");
+      }),
 
-    async recentRuns(pipeline, limit) {
-      const workflows = await client.list<RestWorkflow>(r("/actions/workflows?per_page=100"), { key: "workflows" });
-      const workflow = workflows.data.find((candidate) => candidate.name === pipeline);
-      if (!workflow || limit < 1) return [];
-      const runs = await listRuns(`/actions/workflows/${workflow.id}/runs?status=completed&per_page=${Math.min(100, limit)}`, limit);
-      return toRuns(runs, jobDetail === "all");
-    },
+    recentRuns: (pipeline, limit) =>
+      permitted("actions", async () => {
+        const workflows = await client.list<RestWorkflow>(r("/actions/workflows?per_page=100"), { key: "workflows" });
+        const workflow = workflows.data.find((candidate) => candidate.name === pipeline);
+        if (!workflow || limit < 1) return [];
+        const runs = await listRuns(`/actions/workflows/${workflow.id}/runs?status=completed&per_page=${Math.min(100, limit)}`, limit);
+        return toRuns(runs, jobDetail === "all");
+      }),
 
-    async activeRuns() {
-      const lists = await Promise.all(
-        ["queued", "in_progress"].map((status) => listRuns(`/actions/runs?status=${status}&per_page=100`, 300)),
-      );
-      // A run can move from one list to the other between the two requests.
-      const byId = new Map<number, RestWorkflowRun>();
-      for (const run of lists.flat()) if (run.status !== "completed") byId.set(run.id, run);
-      const runs = await toRuns([...byId.values()], jobDetail !== "none");
-      const working = new Map<string, Ref>();
-      for (const run of runs) if (run.runner && run.status === "running") working.set(run.runner, run.ref);
-      runnerWork = working;
-      return runs;
-    },
+    activeRuns: () =>
+      permitted("actions", async () => {
+        const lists = await Promise.all(
+          ["queued", "in_progress"].map((status) => listRuns(`/actions/runs?status=${status}&per_page=100`, 300)),
+        );
+        // A run can move from one list to the other between the two requests.
+        const byId = new Map<number, RestWorkflowRun>();
+        for (const run of lists.flat()) if (run.status !== "completed") byId.set(run.id, run);
+        const runs = await toRuns([...byId.values()], jobDetail !== "none");
+        const working = new Map<string, Ref>();
+        for (const run of runs) if (run.runner && run.status === "running") working.set(run.runner, run.ref);
+        runnerWork = working;
+        return runs;
+      }),
 
-    // Listing runners needs admin rights on the repository. Without them: no runners, and no more asking.
-    async runners() {
-      if (runnersForbidden) return [];
-      try {
+    // Listing runners needs the "Administration" permission (read) on the repository.
+    runners: () =>
+      permitted("runners", async () => {
         const list = await client.list<RestRunner>(r("/actions/runners?per_page=100"), { key: "runners" });
         return list.data.map((runner) => runnerToRunner(runner, runnerWork.get(runner.name)));
-      } catch (error) {
-        if (error instanceof GitHubError && (error.status === 403 || error.status === 404)) {
-          runnersForbidden = true;
-          capabilities.delete("runners");
-          return [];
-        }
-        throw error;
-      }
-    },
+      }),
   };
 
   // --- watch ---
@@ -353,7 +377,17 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
   async function probe(): Promise<HostEvent[]> {
     const events: HostEvent[] = [];
     for (const { path, hint, subject } of probes) {
-      const got = await client.get<unknown>(path);
+      // The runs probe is skipped while the token cannot read Actions: its refusal must not cost the changes found by the others.
+      const lately = refused.get("actions");
+      if (hint === "ci" && lately !== undefined && now() - lately < ASK_AGAIN_MS) continue;
+      let got: Awaited<ReturnType<typeof client.get<unknown>>>;
+      try {
+        got = await client.get<unknown>(path);
+      } catch (error) {
+        if (hint !== "ci" || !noPermission(error, "actions")) throw error;
+        refused.set("actions", now());
+        continue;
+      }
       // The first answer is the baseline, not a change.
       if (seen.has(path) && !got.unchanged) {
         const event: HostEvent = { at: new Date(now()).toISOString(), hint };

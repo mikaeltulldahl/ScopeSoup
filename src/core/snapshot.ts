@@ -27,6 +27,8 @@ export interface SyncState {
   lastAt?: string;
   /** The last sync error, in words. Cleared by a good sync. */
   error?: string;
+  /** Parts of the host the sync does not read because the token is not permitted, in words naming the permission. Not a failure; shown where the part's data would be. */
+  unavailable?: string[];
 }
 
 /** A flake or a problem the merge queue reported. */

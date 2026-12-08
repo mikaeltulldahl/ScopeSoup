@@ -75,6 +75,17 @@ export class WorkGone extends Error {
   }
 }
 
+/**
+ * The host refuses a part of what the sync reads because the token lacks a permission it could be given (GitHub's fine-grained
+ * "Actions", say). Nothing is wrong: that part stays empty and the board says why there. `message` is those words, naming the permission.
+ */
+export class NotPermitted extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "NotPermitted";
+  }
+}
+
 export interface ChangePort {
   listChanges(since?: Cursor): Promise<Page<Change>>;
   getChange(ref: Ref): Promise<Change | null>;
