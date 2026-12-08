@@ -401,6 +401,7 @@ How the file and the environment meet:
 - The file has `host`: the file wins. `SCOPESOUP_GITHUB_REPO`, `SCOPESOUP_WRITE` and `SCOPESOUP_META_*` are not read; Scope Soup names the ones that are set, at start.
 - The file has no `host`, or there is no file: the environment variables work. Writing needs the file's `machineName`, so without a file the hosts are only read.
 - The installation's own settings (`SCOPESOUP_DATA`, `SCOPESOUP_PORT` and the rest) and tokens always come from the environment.
+- What Scope Soup starts does not get its tokens (`SCOPESOUP_GITHUB_TOKEN`, `SCOPESOUP_JIRA_TOKEN`, `SCOPESOUP_UPDATE_TOKEN`): not git and its hooks, the check, the setup or the diff tool. One exception: on a GitHub or Jira project an agent session has that host's token, because its item commands (`item list`, `item show`) read the Items from the host itself. On the meta branch a session has none.
 - `pnpm meta:accept` reads the `SCOPESOUP_META_*` variables and takes the machine's name as `--machine <name>`.
 
 An example for one laptop. Your own clone is `C:\projects\shop`; the file is `C:\projects\shop-scopesoup\scopesoup.config.json`, outside any repository, and Scope Soup's own clone is `C:\projects\shop-scopesoup\repo`:

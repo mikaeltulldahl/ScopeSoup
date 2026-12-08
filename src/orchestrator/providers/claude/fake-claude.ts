@@ -35,7 +35,7 @@ const sessionId = resumeAt > 0 ? (process.argv[resumeAt + 1] ?? "fake-session") 
 
 emit({ type: "active_goal" });
 emit({ type: "system", subtype: "init", session_id: sessionId, model: "fake" });
-emit({ type: "system", subtype: "fake", args: process.argv.slice(2), cwd: process.cwd(), prompt, hasApiKey: process.env.ANTHROPIC_API_KEY !== undefined, ...(process.env.FAKE_CLAUDE_UNIT ? { unit: process.env.FAKE_CLAUDE_UNIT } : {}) });
+emit({ type: "system", subtype: "fake", args: process.argv.slice(2), cwd: process.cwd(), prompt, hasApiKey: process.env.ANTHROPIC_API_KEY !== undefined, scopesoupEnv: Object.keys(process.env).filter((name) => /^SCOPESOUP_(CONFIG$|\w*TOKEN$)/.test(name)).sort(), ...(process.env.FAKE_CLAUDE_UNIT ? { unit: process.env.FAKE_CLAUDE_UNIT } : {}) });
 
 // The readings are on the real clock while a test runs on its own: they show fresh windows (about one session's worth used), which
 // the pace lets one session at a time start in whatever the test's clock (decision 133).
