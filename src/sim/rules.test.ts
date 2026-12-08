@@ -523,6 +523,16 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const unanswered = obs({ items: [item("A-2", { kind: "person", why: "escalated" }, { job: escalated })] });
     assert.match(fires("G1", unanswered, { ...down, items: unanswered.items }, settled) ?? "", /was person\(escalated\) before the restart/);
   });
+  it("G1", "a blocker is gone after a restart, though it has not ended (#390)", () => {
+    const paused = { triage: "paused", implement: "paused", review: "paused", mergeQueue: "paused" };
+    const on = (...ids: string[]) => item("A-1", { kind: "blocker", on: ids.map(key) });
+    const before = obs({ items: [on("A-2", "A-3")] });
+    const restart = obs({ action: { kind: "restart" }, switches: paused, items: before.items });
+    const after = (state: "todo" | "done", w = on("A-3")) => obs({ action: tick, switches: paused, items: [w, item("A-2", NOTHING, { item: workItem("A-2", { state }) })] });
+    assert.equal(fires("G1", before, restart, after("done")), null);
+    assert.match(fires("G1", before, restart, after("todo")) ?? "", /was blocker.A-2,A-3. before the restart and is blocker.A-3./);
+    assert.match(fires("G1", before, restart, after("done", item("A-1", { kind: "not-started" }))) ?? "", /is not-started/, "A-3 is still open");
+  });
   it("G2", "the tick threw", () => {
     assert.match(fires("G2", obs({ tickError: "boom" })) ?? "", /threw: boom/);
   });
