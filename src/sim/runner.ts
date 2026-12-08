@@ -1,7 +1,8 @@
 // The simulator's runner: an AgentRunner whose sessions start when the tick asks and end when the simulator says, over the
 // fake git. Below it (processes, streams, worktrees on disk) is not simulated.
 
-import type { Ref, Session, SessionStatus } from "../model/types.ts";
+import { itemTextHash } from "../core/answerReuse.ts";
+import type { Ref, Session, SessionStatus, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { AgentRunner, SessionRequest } from "../orchestrator/ports.ts";
 import { sessionResultKey } from "../orchestrator/runner.ts";
@@ -18,6 +19,8 @@ export interface LiveSession {
   limitAtStart: number;
   /** The simulator's step when it started. */
   startedStep: number;
+  /** A triage: the text of every Item as the store had it when it started, by id (`itemTextHash` and the description). */
+  texts?: Map<string, { hash: string; body: string }>;
 }
 
 export interface SimRunner extends AgentRunner {
@@ -71,7 +74,7 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
       // the worktree up to it, #271): not while the remote cannot be read. It throws before anything is recorded.
       if (ctx.strict && ctx.failWrites?.()) throw new RemoteUnread("the remote could not be read");
       runner.requests.push(request);
-      live.set(session.ref.id, { session, request, limitAtStart: ctx.limit(), startedStep: ctx.step() });
+      live.set(session.ref.id, { session, request, limitAtStart: ctx.limit(), startedStep: ctx.step(), ...(request.role === "triage" ? { texts: new Map(store.list<WorkItem>("work").map((each) => [each.ref.id, { hash: itemTextHash(each), body: each.body ?? "" }])) } : {}) });
       git.ensureWorktree(request.workspace, request.branch, refKey(request.subject), !request.chat);
       session.mainAtStart = git.main;
       store.put(session, "orchestrator", now());

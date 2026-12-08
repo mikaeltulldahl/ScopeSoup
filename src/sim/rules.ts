@@ -1752,7 +1752,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "O2",
-    why: "A restructuring closes no Item with a session running on it, or with commits that are not on main (#386, decision 179).",
+    why: "A restructuring closes no Item with a session running on it, or with commits, here or pushed, that are not on main (#386, decision 179).",
     check(o, prev) {
       for (const each of o.ledger.restructured?.values() ?? []) {
         if (each.step !== o.step) continue;
@@ -1761,8 +1761,38 @@ export const RULES: Rule[] = [
           const was = prev?.items.find((item) => item.id === write.id);
           if (!was || isClosed(was)) continue;
           if (was.live.length > 0) return `it closed ${write.id} with a ${was.live[0]!.role} session on it`;
-          const head = prev!.git.branches.get(`scopesoup/${write.id}`);
-          if (head && prev!.git.contains(head, prev!.git.main) === false) return `it closed ${write.id}, whose branch has commits that are not on main`;
+          for (const [where, all] of [["branch", prev!.git.branches], ["pushed branch", prev!.git.pushed]] as const) {
+            const head = all.get(`scopesoup/${write.id}`);
+            if (head && prev!.git.contains(head, prev!.git.main) === false) return `it closed ${write.id}, whose ${where} has commits that are not on main`;
+          }
+        }
+      }
+      return null;
+    },
+  },
+  {
+    id: "O3",
+    why: "A restructuring shown without problems can be finished when nothing but the connection changes: the check passes nothing the writes refuse (#395).",
+    check(o) {
+      for (const [id, each] of o.ledger.restructured ?? []) if (each.step === o.step && each.stuck) return `the restructuring ${id} of ${each.item} was shown without problems and cannot be finished: ${each.stuck}`;
+      return null;
+    },
+  },
+  {
+    id: "O4",
+    why: "A restructuring that moves text never takes it from the Item that gives it while the Item that gets it lacks it (#395).",
+    check(o) {
+      const host = o.hostRead?.items;
+      const lines = (text: string | undefined): string[] => (text ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
+      for (const [id, each] of o.ledger.restructured ?? []) {
+        if (each.step !== o.step) continue;
+        for (const { id: giver, before, after } of each.writes) {
+          const kept = new Set(lines(after.body));
+          for (const line of lines(before?.body)) {
+            if (kept.has(line) || !each.lists.flat().some((op) => (op.op === "create" || op.op === "edit") && op.item !== giver && lines(op.description).includes(line))) continue;
+            const given = each.writes.some((write) => write.id !== giver && lines(write.after.body).includes(line)) || [...(host?.values() ?? [])].some((item) => item.ref.id !== giver && lines(item.body).includes(line));
+            if (!given) return `the restructuring ${id} of ${each.item} took "${line}" from ${giver}, and no Item it goes to has it`;
+          }
         }
       }
       return null;
@@ -1787,6 +1817,7 @@ function writtenWrong(o: Observation, id: string, restructured: Restructured): s
     else if (itemTextHash(before) !== itemTextHash(after)) {
       happened(`edit ${it}`);
       if (!listed.some((op) => op.op === "edit" && op.item === it && op.seen === itemTextHash(before))) return `its edit of ${item} replaced a text it was not made on: ${before.body}`;
+      if (`metaBranch:work:${item}` !== restructured.item && !restructured.on.has(`${item} ${itemTextHash(before)}`)) return `its edit of ${item} replaced a text that triage did not have when it started and nobody chose to replace: ${before.body}`;
     }
     const links = (fields: typeof after | undefined): Set<string> => new Set([
       ...(fields?.parent ? [linkWords(it, "parent", name(fields.parent))] : []), ...(fields?.blockedBy ?? []).map((to) => linkWords(it, "blockedBy", name(to))),

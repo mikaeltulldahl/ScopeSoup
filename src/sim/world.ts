@@ -145,6 +145,10 @@ export interface Restructured {
   item: string;
   lists: RestructureOp[][];
   writes: ItemWrite[];
+  /** The texts an edit of another Item may replace ("<id> <itemTextHash>"): what the triage could read when it started, and what the person was shown and chose to replace. */
+  on: Set<string>;
+  /** Why it could not be finished, though it was shown without problems and nothing but the connection changed. */
+  stuck?: string;
   /** Those of the step `step`. */
   now: ItemWrite[];
   /** Ended as carried out whole, or stopped halfway. */
@@ -275,6 +279,8 @@ export class SimWorld {
   lastTick: TickReport | null = null;
   readonly ageing: boolean;
   readonly restructures: boolean;
+  /** By the ref key of the Item: the texts its triage started with, when it proposed a restructuring. */
+  private readonly triagedOn = new Map<string, Map<string, { hash: string; body: string }>>();
   /** The tick threw: the rules read it (G2). */
   tickError: string | null = null;
   ledger: Ledger = { requests: [], closesAsked: new Map(), duplicatesClosed: new Map(), texts: new Map(), ended: [], answers: [], asksInFair: new Map(), skipped: 0, seen: new Map() };
@@ -852,7 +858,16 @@ export class SimWorld {
     }
     // From its own generator too, and only where the run is about it.
     if (this.restructures && !this.fair && role === "triage" && status === "succeeded" && !(output as { nonsense?: boolean }).nonsense) {
-      const ops = this.proposeOps(id, random(v * 17 + 3));
+      const texts = live.texts ?? new Map();
+      const ops = this.proposeOps(id, random(v * 17 + 3), texts);
+      if (ops) this.triagedOn.set(this.key(id), texts);
+      // A person wrote one of its other Items while it ran.
+      const wrote = random(v * 19 + 7);
+      const other = wrote.pick((ops ?? []).flatMap((op) => (op.op === "edit" && op.item !== id ? [op.item as string] : [])));
+      if (other && wrote.chance(0.2) && this.remote.down === 0) {
+        this.editElsewhere(other, wrote.int(1000));
+        await this.sync();
+      }
       if (ops) output = { ...(output as Record<string, unknown>), restructure: { reason: "It reads better so.", ops } };
     }
     this.runner.end(sessionId, status, output, extra);
@@ -886,23 +901,33 @@ export class SimWorld {
     return counted("assign", (await this.request("POST", "/api/item/assign", { id, to: "jonas" }, id)).status);
   }
 
-  /** Operations triage proposes on the Item and others: new Items, text moved, links, a close; now and then a list the check refuses. */
-  private proposeOps(id: string, r: Rng): Record<string, unknown>[] | null {
+  /**
+   * Operations triage proposes on the Item and others: new Items (now and then named as the id the host gives next), text moved from one
+   * Item into another in either direction or along a chain, links, a close (often of an Item with work on its branch, here or only pushed);
+   * now and then a list the check refuses.
+   */
+  private proposeOps(id: string, r: Rng, texts: ReadonlyMap<string, { body: string }>): Record<string, unknown>[] | null {
     if (!r.chance(0.8) || this.items().length > 12) return null;
     const open = this.items().filter((each) => !each.draft && each.state !== "done" && each.state !== "abandoned");
     const others = open.filter((each) => each.ref.id !== id).map((each) => each.ref.id);
     const n = r.int(1_000_000);
     const ops: Record<string, unknown>[] = [];
-    const made = Array.from({ length: r.int(3) }, (_, i) => `new-${i + 1}`);
+    const next = `A-${Math.max(0, ...this.items().map((each) => Number(/^A-(\d+)$/.exec(each.ref.id)?.[1] ?? 0))) + 1}`;
+    const made = Array.from({ length: r.int(3) }, (_, i) => (i === 1 && r.chance(0.3) ? next : `new-${i + 1}`));
     const parent = (item: string): string | undefined => open.find((each) => each.ref.id === item)?.parent?.id;
     for (const name of made) {
       ops.push({ op: "create", item: name, title: `Part ${name} of ${id}, ${n}`, description: `Do ${name} of ${n}.`, verification: "" });
       if (r.chance(0.6)) ops.push({ op: "link", item: name, type: "parent", to: r.chance(0.8) ? id : r.pick([...others, ...made]) });
       if (others.length > 0 && r.chance(0.3)) ops.push({ op: "link", item: name, type: r.pick(["blockedBy", "related", "conflictsWith"] as const), to: r.pick(others) });
     }
-    const other = r.pick(others);
-    if (other && r.chance(0.6)) {
-      ops.push({ op: "edit", item: other, description: `Moved here from ${id}, ${n}.` }, { op: "edit", item: id, description: `What is left of ${id}, ${n}.` });
+    if (others.length > 0 && r.chance(0.6)) {
+      // Each gives its text to the one after it; the last gives nothing away.
+      const chain = [...new Set([id, r.pick(others)!, ...(r.chance(0.4) ? [r.pick(others)!] : [])])].map((item) => ({ item, at: r.int(1000) })).sort((a, b) => a.at - b.at).map((each) => each.item);
+      const text = (item: string): string => texts.get(item)?.body.trim() ?? "";
+      for (const [index, item] of chain.entries()) {
+        const from = chain[index - 1];
+        ops.push({ op: "edit", item, description: [index === chain.length - 1 ? text(item) : `What is left of ${item}, ${n}.`, ...(from ? [text(from), `The above is from ${from}, ${n}.`] : [])].filter(Boolean).join("\n\n") });
+      }
     }
     const third = r.pick(others);
     if (third && r.chance(0.3)) {
@@ -910,8 +935,9 @@ export class SimWorld {
       if (had) ops.push({ op: "unlink", item: third, type: "parent", to: had });
       if (!had || r.chance(0.5)) ops.push({ op: "link", item: third, type: "parent", to: r.pick([...open.map((each) => each.ref.id), ...made]) });
     }
-    if (r.chance(0.25)) {
-      const closed = r.chance(0.5) ? id : r.pick(others);
+    if (r.chance(0.35)) {
+      const worked = others.filter((each) => [this.git.branches, this.git.remoteBranches].some((all) => all.has(`scopesoup/${each}`) && this.git.contains(all.get(`scopesoup/${each}`)!, this.git.main) !== true));
+      const closed = r.chance(0.35) ? id : worked.length > 0 && r.chance(0.7) ? r.pick(worked) : r.pick(others);
       const of = r.pick([...others, ...made].filter((each) => each !== closed));
       if (closed) ops.push({ op: "close", item: closed, ...(of && r.chance(0.5) ? { duplicateOf: of } : {}) });
     }
@@ -925,19 +951,26 @@ export class SimWorld {
    * The person decides on the restructuring the page shows: mostly Accept, sometimes their own version, Reject, or Stop here once it has
    * begun. Now and then the connection breaks at a write, or another machine's person edits one of its Items in the middle.
    */
-  private async restructuring(id: string, r: Rng, proposal: NonNullable<PageJson["proposal"]>): Promise<void> {
+  private async restructuring(id: string, r: Rng): Promise<void> {
     const key = this.key(id);
+    // The page as the remote stands, so that what is refused then is not refused for news.
+    await this.sync();
+    const proposal = (await this.page(id))?.proposal;
+    if (!proposal) return this.skip();
     const plan = restructuringOf(this.jobs()[key]) ?? this.store.get<WorkItem>(this.ref(id))?.openQuestions?.find((each) => each.proposal)?.proposal;
     if (!plan) return this.skip();
     const begun = proposal.done.length > 0;
     const stuck = proposal.problems.length > 0;
     const roll = this.fair ? (stuck ? 9 : 0) : r.int(10);
     const action = roll < 6 ? "accept" : begun ? "stop" : roll < 8 ? "edit" : "reject";
-    // Their own version: the last new Item, or what is not a new one, left out, and every edit on the text they see now.
+    // Their own version: the last new Item, or what is not a new one, left out, and now and then they also choose to replace newer texts than
+    // the list was made on, as they see them now.
+    const replace = r.chance(0.5);
     const own = plan.ops.filter((op, index) => plan.ops.length === 1 || index !== plan.ops.length - 1 || op.op === "create")
-      .map((op) => (op.op === "edit" && proposal.items[op.item] ? { ...op, seen: proposal.items[op.item]!.seen } : op));
+      .map((op) => (replace && op.op === "edit" && proposal.items[op.item] ? { ...op, seen: proposal.items[op.item]!.seen } : op));
     const all = (this.ledger.restructured ??= new Map());
-    const entry: Restructured = all.get(plan.id) ?? { item: key, lists: [], writes: [], now: [], step: this.step };
+    const entry: Restructured = all.get(plan.id) ?? { item: key, lists: [], writes: [], on: new Set([...(this.triagedOn.get(key) ?? [])].map(([item, { hash }]) => `${item} ${hash}`)), now: [], step: this.step };
+    if (action === "edit" && replace) for (const [item, { seen }] of Object.entries(proposal.items)) entry.on.add(`${item} ${seen}`);
     const writes: ItemWrite[] = [];
     if (!this.fair && (action === "accept" || action === "edit") && r.chance(0.7)) {
       const after = r.int(5);
@@ -945,15 +978,37 @@ export class SimWorld {
       if (edited && r.chance(0.3)) this.remote.cut = { after, then: () => this.editElsewhere(edited, r.int(1000)) };
       else this.remote.cut = { after, how: r.chance(0.5) ? "before" : "lost" };
     }
-    this.remote.watched = writes;
-    const got = await this.request("POST", "/api/proposal", { ref: key, action, ...(action === "edit" ? { ops: own } : {}), ...(proposal.at ? { to: proposal.at } : {}) }, id);
-    this.remote.watched = null;
-    const broke = this.remote.cut === null;
+    const cut = this.remote.cut;
+    const send = async (what: string, seen: typeof proposal): Promise<{ status: number; error?: { code?: string; message?: string } }> => {
+      this.remote.watched = writes;
+      const answer = await this.request("POST", "/api/proposal", { ref: key, action: what, ...(what === "edit" ? { ops: own } : {}), ...(seen.at ? { to: seen.at } : {}) }, id);
+      this.remote.watched = null;
+      return { status: answer.status, ...(answer.json as { error?: { code?: string; message?: string } } | null) };
+    };
+    let got = await send(action, proposal);
+    const broke = cut !== null && this.remote.cut === null;
     this.remote.cut = null;
-    const code = (got.json as { error?: { code?: string } } | null)?.error?.code;
-    this.count(got.status === 200 ? `restructure-${action}` : `restructure-${code ?? got.status}`);
-    if (got.status === 200 && begun && action === "accept") this.count("restructure-finished");
-    if (writes.length === 0 && got.status !== 200) return;
+    const counted = (as: string): void => this.count(got.status === 200 ? `restructure-${as}` : `restructure-${got.error?.code ?? got.status}`);
+    counted(action);
+    if (got.status !== 200 && /commits? over main/.test(got.error?.message ?? "")) this.count("restructure-close-with-commits");
+    if (got.status !== 200 && broke) this.count("restructure-halfway");
+    // Shown without problems, and only the connection broke: accepting (again, at once, now and then) finishes it.
+    const elsewhere = broke && cut !== null && "then" in cut;
+    if (got.status !== 200 && !elsewhere && this.remote.down === 0) {
+      let clean = action === "accept" && !stuck;
+      if (broke && r.chance(0.5)) {
+        await this.sync();
+        const again = (await this.page(id))?.proposal;
+        clean ||= action === "edit" && again?.problems.length === 0;
+        if (again) {
+          got = await send("accept", again);
+          counted("accept");
+          if (got.status === 200) this.count("restructure-finished");
+        }
+      } else if (broke) clean = false;
+      if (clean && got.status !== 200) entry.stuck = got.error?.message ?? String(got.status);
+    } else if (got.status === 200 && begun && action === "accept") this.count("restructure-finished");
+    if (writes.length === 0 && got.status !== 200 && !entry.stuck) return;
     if (action === "reject") return;
     all.set(plan.id, entry);
     entry.step = this.step;
@@ -961,7 +1016,6 @@ export class SimWorld {
     entry.writes.push(...writes);
     entry.now = writes;
     if (got.status === 200) entry.over = action === "stop" ? "stopped" : "done";
-    if (broke && got.status !== 200) this.count("restructure-halfway");
     // What the person accepted is theirs: the texts, and the closes.
     for (const write of writes) {
       const now = parseItem(this.remote.files.get(write.id)!.itemMd, write.id);
@@ -1176,7 +1230,7 @@ export class SimWorld {
     };
     if (page.proposal) {
       fairCount();
-      return this.restructuring(id, r, page.proposal);
+      return this.restructuring(id, r);
     }
     const parkedAt = stale ? "2026-01-01T00:00:00.000Z" : page.parked?.at;
     const parked = page.parked;
