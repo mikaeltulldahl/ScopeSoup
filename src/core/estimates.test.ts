@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { batchProgress, estimateFor, isLikelyStuck, progressFraction, runProgress } from "./estimates.ts";
 import { at, batch, member, passed, run, T0 } from "./testing.ts";
 import { refKey } from "../model/types.ts";
-import type { Run } from "../model/types.ts";
+import type { Batch, Run } from "../model/types.ts";
 
 const now = new Date(T0);
 const byKey = (runs: Run[]) => new Map(runs.map((each) => [refKey(each.ref), each]));
@@ -56,9 +56,27 @@ test("a queued run waits for a runner; it is not a slow run", () => {
   assert.equal(progress.words, "waiting for a runner (2 min)");
 });
 
+test("likely stuck needs an absolute minimum besides the factor: a check of seconds is not stuck in its first two minutes", () => {
+  assert.equal(isLikelyStuck(3_498, 246), false);
+  assert.equal(isLikelyStuck(25_000, 2_000), false);
+  assert.equal(isLikelyStuck(119_000, 2_000), false);
+  assert.equal(isLikelyStuck(121_000, 2_000), true);
+  // The factor still rules a long check: ten times half an hour.
+  assert.equal(isLikelyStuck(4 * 3_600_000, 30 * 60_000), false);
+  assert.equal(isLikelyStuck(5.1 * 3_600_000, 30 * 60_000), true);
+});
+
+test("an estimate under a second is never shown as ~0 s", () => {
+  const progress = runProgress(run(1, { status: "running", startedAt: new Date(now.getTime() - 3_500).toISOString() }), [run("h", { status: "passed", startedAt: T0, finishedAt: new Date(now.getTime() + 246).toISOString() })], now);
+  assert.equal(progress.estimateMs, 246);
+  assert.equal(progress.likelyStuck, false);
+  assert.equal(progress.words, "4 s of ~1 s, over by 3 s");
+});
+
 test("likely stuck beyond ten times the estimate, or a day without one", () => {
-  assert.equal(isLikelyStuck(60, 6), false);
-  assert.equal(isLikelyStuck(61, 6), true);
+  const minute = 60_000;
+  assert.equal(isLikelyStuck(60 * minute, 6 * minute), false);
+  assert.equal(isLikelyStuck(61 * minute, 6 * minute), true);
   assert.equal(isLikelyStuck(23 * 3_600_000, null), false);
   assert.equal(isLikelyStuck(25 * 3_600_000, null), true);
   const stuck = runProgress(run(1, { status: "running", startedAt: at(-61) }), [passed("h", 6, at(-100))], now);
@@ -103,21 +121,42 @@ test("a batch with no history is indeterminate and has no ETA; a bisecting batch
   assert.equal(batchProgress(batch(3, [], { status: "merged" }), new Map(), [], [], now).state, "finished");
 });
 
-test("a batch checked on this machine fills against the mean of the earlier local checks", () => {
-  // Merged batches of 60 s each, checked locally: no runs, only probes with their times.
-  const merged = [1, 2, 3].map((id) =>
-    batch(id, [member(id, "merged")], { status: "merged", startedAt: at(-30 + id), finishedAt: at(-29 + id), probes: [{ prefix: 1, status: "passed", startedAt: at(-30 + id), finishedAt: at(-29 + id) }] }),
-  );
-  // A reused result and a rerun do not count: nothing ran, or only the failed files ran.
-  merged.push(batch(4, [member(4, "merged")], { status: "merged", probes: [{ prefix: 1, status: "passed", startedAt: at(-10), finishedAt: at(-9.9), reused: true }, { prefix: 2, status: "passed", startedAt: at(-9), finishedAt: at(-8.9), rerun: true }] }));
-  const testing = batch(5, [member(5)], { startedAt: at(-1), probes: [{ prefix: 1, status: "running", startedAt: at(-0.5) }] });
+test("a batch checked on this machine is measured and estimated as a whole: from its start to its merge", () => {
+  // Merged batches of 6 s each (the check itself 0.25 s), checked locally: no runs, probes with their times.
+  const done = (id: number, over: Partial<Batch> = {}) =>
+    batch(id, [member(id, "merged")], { status: "merged", startedAt: at(-30 + id), finishedAt: new Date(Date.parse(at(-30 + id)) + 6_000).toISOString(), probes: [{ prefix: 1, status: "passed", startedAt: at(-30 + id), ms: 250 }], ...over });
+  const merged = [done(1), done(2), done(3)];
+  // A batch that bisected or reran, a reused result and one with host runs do not count.
+  merged.push(done(4, { finishedAt: at(-1), probes: [{ prefix: 1, status: "failed", startedAt: at(-20) }, { prefix: 1, status: "passed", startedAt: at(-19) }] }));
+  merged.push(done(5, { probes: [{ prefix: 1, status: "passed", reused: true }] }));
+  merged.push(done(6, { probes: [{ prefix: 1, status: "passed", rerun: true }] }));
+  const testing = batch(7, [member(7)], { startedAt: new Date(now.getTime() - 3_500).toISOString(), probes: [{ prefix: 1, status: "running", startedAt: new Date(now.getTime() - 3_000).toISOString() }] });
   const progress = batchProgress(testing, new Map(), [], [...merged, testing], now);
   assert.equal(progress.state, "running");
-  assert.equal(progress.estimateMs, 60_000);
-  assert.equal(progress.elapsedMs, 30_000);
-  assert.equal(progress.fraction, 0.5);
-  assert.match(progress.words, /of ~1 min/);
+  assert.equal(progress.estimateMs, 6_000);
+  // The clock is the batch's start, also once the check is over and the merge goes on: it does not jump.
+  assert.equal(progress.elapsedMs, 3_500);
+  assert.equal(progress.startedAt, testing.startedAt);
+  assert.equal(progress.likelyStuck, false);
+  assert.equal(progress.words, "4 s of ~6 s");
+  const checked = { ...testing, probes: [{ prefix: 1, status: "passed" as const, startedAt: testing.startedAt, finishedAt: now.toISOString(), ms: 250 }] };
+  assert.equal(batchProgress(checked, new Map(), [], [...merged, checked], now).startedAt, testing.startedAt);
 
   const alone = batchProgress(testing, new Map(), [], [testing], now);
   assert.equal(alone.state, "indeterminate");
+});
+
+test("what the bar says of batches of 6 s (a check of 0.3 s), 26 s (20 s) and 10 min on this machine", () => {
+  const words = (seconds: number, elapsedMs: number) => {
+    const history = [1, 2, 3].map((id) => batch(id, [member(id, "merged")], { status: "merged", startedAt: at(-30 + id), finishedAt: new Date(Date.parse(at(-30 + id)) + seconds * 1000).toISOString(), probes: [{ prefix: 1, status: "passed", ms: 100 }] }));
+    const testing = batch(9, [member(9)], { startedAt: new Date(now.getTime() - elapsedMs).toISOString() });
+    return batchProgress(testing, new Map(), [], [...history, testing], now);
+  };
+  assert.equal(words(6, 3_000).words, "3 s of ~6 s");
+  assert.equal(words(6, 3_000).likelyStuck, false);
+  assert.equal(words(26, 40_000).words, "40 s of ~26 s, over by 14 s");
+  assert.equal(words(26, 40_000).likelyStuck, false);
+  assert.equal(words(630, 15 * 60_000).words, "15 min of ~11 min, over by 5 min");
+  assert.equal(words(630, 15 * 60_000).likelyStuck, false);
+  assert.equal(words(630, 120 * 60_000).likelyStuck, true);
 });

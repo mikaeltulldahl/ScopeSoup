@@ -1,13 +1,15 @@
 // Estimates and progress, after Zuul (mean of the last 10 passed runs of the same job) and
 // Jenkins (bar capped at 99 %, "likely stuck" beyond 10 x the estimate).
 
-import type { Batch, BisectProbe, Ref, Run } from "../model/types.ts";
+import type { Batch, Ref, Run } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { durationWords, ms } from "./snapshot.ts";
 
 export const HISTORY_SIZE = 10;
 export const PROGRESS_CAP = 0.99;
 export const STUCK_FACTOR = 10;
+/** Never "likely stuck" within the first two minutes: the work around a check of a few seconds (git, the merge) takes that long on a slow day. */
+export const STUCK_MIN_MS = 2 * 60 * 1000;
 /** With no estimate, a run is likely stuck after a day (Jenkins). */
 export const STUCK_WITHOUT_ESTIMATE_MS = 24 * 60 * 60 * 1000;
 
@@ -56,30 +58,30 @@ export function estimateFor(pipeline: string, runs: readonly Run[]): number | nu
   return Math.round(durations.reduce((sum, value) => sum + value, 0) / durations.length);
 }
 
-function probeDuration(probe: BisectProbe): number | null {
-  if (probe.ms !== undefined) return probe.ms > 0 ? probe.ms : null;
-  const start = ms(probe.startedAt);
-  const end = ms(probe.finishedAt);
+/**
+ * How long a batch took, from its start to its end, when it ran on this machine (no host run) and went through at once: merged, and
+ * no probe failed, was reused or was a rerun. A batch that bisected or reran takes longer than the next one will, so it says nothing.
+ */
+function cleanBatchDuration(batch: Batch): number | null {
+  if (batch.status !== "merged" || batch.runs.length > 0 || batch.probes.length === 0) return null;
+  if (batch.probes.some((probe) => probe.status !== "passed" || probe.run !== undefined || probe.reused || probe.rerun)) return null;
+  const start = ms(batch.startedAt);
+  const end = ms(batch.finishedAt);
   if (start === null || end === null || end <= start) return null;
   return end - start;
 }
 
-/** A check the merge queue ran on this machine (no host run), of the whole chain: what a local batch waits for. */
-function isLocalCheck(probe: BisectProbe): boolean {
-  return probe.run === undefined && !probe.reused && !probe.rerun;
-}
-
 /**
- * Mean duration of the last up-to-10 passed checks the merge queue ran on this machine, over all batches. Null with no
- * history. A batch checked locally has no runs, so its estimate comes from here.
+ * Mean duration of the last up-to-10 batches that were checked on this machine and merged at once: the whole batch, from its start
+ * (building the chain) to its merge, which is also what the bar's clock counts. Null with no history. A batch checked locally has no
+ * runs, so its estimate comes from here.
  */
-export function localCheckEstimate(batches: readonly Batch[]): number | null {
+export function localBatchEstimate(batches: readonly Batch[]): number | null {
   const durations = batches
-    .flatMap((batch) => batch.probes)
-    .filter((probe) => probe.status === "passed" && isLocalCheck(probe) && probeDuration(probe) !== null)
+    .filter((batch) => cleanBatchDuration(batch) !== null)
     .sort((a, b) => (b.finishedAt ?? "").localeCompare(a.finishedAt ?? ""))
     .slice(0, HISTORY_SIZE)
-    .map((probe) => probeDuration(probe) as number);
+    .map((batch) => cleanBatchDuration(batch) as number);
   if (durations.length === 0) return null;
   return Math.round(durations.reduce((sum, value) => sum + value, 0) / durations.length);
 }
@@ -98,7 +100,7 @@ export function progressFraction(elapsedMs: number, estimateMs: number): number 
 
 export function isLikelyStuck(elapsedMs: number, estimateMs: number | null): boolean {
   if (estimateMs === null) return elapsedMs > STUCK_WITHOUT_ESTIMATE_MS;
-  return elapsedMs > STUCK_FACTOR * estimateMs;
+  return elapsedMs > Math.max(STUCK_FACTOR * estimateMs, STUCK_MIN_MS);
 }
 
 function running(startedAt: string | undefined, estimateMs: number | null, now: Date): Progress {
@@ -116,7 +118,7 @@ function running(startedAt: string | undefined, estimateMs: number | null, now: 
     estimateMs,
     fraction: progressFraction(elapsedMs, estimateMs),
     likelyStuck,
-    words: `${durationWords(elapsedMs)} of ~${durationWords(estimateMs)}${stuck}`,
+    words: `${durationWords(elapsedMs)} of ~${durationWords(Math.max(estimateMs, 1000))}${stuck}`,
   };
   if (left >= 0) {
     progress.remainingMs = left;
@@ -164,7 +166,7 @@ export function activeRuns(batch: Batch, runByKey: ReadonlyMap<string, Run>): Ru
 }
 
 /**
- * One bar for a batch. With no host runs (checked on this machine) it follows the local check, against the mean of the
+ * One bar for a batch. With no host runs (checked on this machine) it follows the whole batch, against the mean of the
  * earlier ones (`batches` is that history). Otherwise it follows the run that will finish last. The ETA is the largest
  * remaining time over the batch's runs, and is given only once all of them have started
  * and all have an estimate (Zuul's rule).
@@ -174,9 +176,9 @@ export function batchProgress(batch: Batch, runByKey: ReadonlyMap<string, Run>, 
   if (batch.status === "forming") return finished("forming");
   const active = activeRuns(batch, runByKey);
   if (active.length === 0) {
-    // Checked on this machine: the clock is the check that runs now, the estimate the earlier local checks.
-    const check = batch.probes.find((probe) => (probe.status === "queued" || probe.status === "running") && probe.run === undefined);
-    return running(check?.startedAt ?? batch.startedAt, localCheckEstimate(batches), now);
+    // Checked on this machine: the bar is the whole batch (its chain, the check, the merge): the clock from its start, the estimate
+    // the mean of the earlier batches measured the same way. Never the check alone: the time around it would count and not be estimated.
+    return running(batch.startedAt, localBatchEstimate(batches), now);
   }
   const started = active.filter((run) => run.status === "running");
   if (started.length === 0) {
