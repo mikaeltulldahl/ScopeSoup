@@ -1,5 +1,5 @@
 // The sync loop: pulls every configured host into the store on a timer. Host-agnostic.
-// It never throws: a failure becomes a `sync.failed` event and a longer wait.
+// It never throws: a failure becomes a `sync.failed` event, and one to list the Items a longer wait too.
 
 import type { Host } from "../ports/host.ts";
 import type { Store } from "../store/store.ts";
@@ -21,7 +21,7 @@ export interface SyncOptions {
   recentLimit?: number;
   /** Newest batches kept. Default 20. */
   batchLimit?: number;
-  /** The wait doubles per failed cycle up to this. Default 15 minutes. */
+  /** The wait doubles per cycle in which a host's Items could not be listed, up to this. Default 15 minutes. */
   maxBackoffMs?: number;
   /** Every this many cycles the cursors are ignored and everything is listed and reconciled. 0: never. Default 120. */
   fullEvery?: number;
@@ -120,7 +120,9 @@ export function createSync(options: SyncOptions): Sync {
           errors.push(`${host.info.id} ${failure.part}: ${failure.error}`);
         }
         if (failures.length === 0) store.setValue(lastOkKey(host.info.id), now());
-        else clean = false;
+        // Only Items that cannot be listed slow the polls down: another part that keeps failing (a token without Actions, say) must not
+        // hold back the Items and the other machines' records (#413).
+        else if (!host.work || failures.some((failure) => failure.part === "work")) clean = false;
       } catch (error) {
         clean = false;
         const message = error instanceof Error ? error.message : String(error);

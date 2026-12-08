@@ -5,7 +5,6 @@
 import type { Ref } from "../../model/types.ts";
 import type { Relationships } from "../../ports/host.ts";
 import type { Client } from "./client.ts";
-import { GitHubError } from "./client.ts";
 import type { Scope } from "./map.ts";
 import { issueRefFromUrl, workRef } from "./map.ts";
 
@@ -36,13 +35,13 @@ export interface RelationshipsPage {
   repository: {
     issues: {
       pageInfo: { hasNextPage: boolean; endCursor: string | null };
-      /** An issue the token may not read is null. */
+      /** A linked issue the token may not read is null. */
       nodes: { number: number; parent: { url: string } | null; blockedBy: { nodes: (Linked | null)[] }; subIssues: { nodes: (Linked | null)[] } }[];
     };
   } | null;
 }
 
-/** Reads them at most once in `RELATIONSHIPS_MS`; null in between, and while the GraphQL points are used up (the next try is as late). */
+/** Reads them at most once in `RELATIONSHIPS_MS`, a read that failed too; null in between. */
 export function relationshipsReader(client: Client, scope: Scope, now: () => number): () => Promise<Relationships[] | null> {
   let last = Number.NEGATIVE_INFINITY;
   const [owner, name] = scope.repo.split("/");
@@ -52,23 +51,18 @@ export function relationshipsReader(client: Client, scope: Scope, now: () => num
     if (now() - last < RELATIONSHIPS_MS) return null;
     last = now();
     const all: Relationships[] = [];
-    try {
-      for (let after: string | null = null; ; ) {
-        const page: RelationshipsPage = await client.graphql<RelationshipsPage>(RELATIONSHIPS_QUERY, { owner, name, after });
-        if (!page.repository) throw new Error(`GitHub shows no repository ${scope.repo} in GraphQL.`);
-        const { nodes, pageInfo } = page.repository.issues;
-        for (const { number, parent, blockedBy, subIssues } of nodes) {
-          all.push({
-            item: workRef(scope, number), parent: issueRefFromUrl(scope, parent?.url), blockedBy: refs(open(blockedBy.nodes)),
-            children: refs(subIssues.nodes), openChildren: open(subIssues.nodes).length,
-          });
-        }
-        if (!pageInfo.hasNextPage) return all;
-        after = pageInfo.endCursor;
+    for (let after: string | null = null; ; ) {
+      const page: RelationshipsPage = await client.graphql<RelationshipsPage>(RELATIONSHIPS_QUERY, { owner, name, after });
+      if (!page.repository) throw new Error(`GitHub shows no repository ${scope.repo} in GraphQL.`);
+      const { nodes, pageInfo } = page.repository.issues;
+      for (const { number, parent, blockedBy, subIssues } of nodes) {
+        all.push({
+          item: workRef(scope, number), parent: issueRefFromUrl(scope, parent?.url), blockedBy: refs(open(blockedBy.nodes)),
+          children: refs(subIssues.nodes), openChildren: open(subIssues.nodes).length,
+        });
       }
-    } catch (error) {
-      if (error instanceof GitHubError && error.rateLimited) return null;
-      throw error;
+      if (!pageInfo.hasNextPage) return all;
+      after = pageInfo.endCursor;
     }
   };
 }
