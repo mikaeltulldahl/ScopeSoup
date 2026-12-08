@@ -1445,7 +1445,7 @@ export class SimWorld {
       this.count(got.status === 200 ? "scope-set" : "scope-refused");
       return;
     }
-    if (parked?.canAnswer) {
+    if (parked?.answer === "open") {
       const choice = parked.decision ? choose(parked.decision) : { text: "Go on with it." };
       const text = choice.text;
       const got = await this.request("POST", "/api/answer", { ref: key, answer: text, ...(parkedAt ? { parkedAt } : {}) }, id);
@@ -1512,7 +1512,7 @@ export interface PageJson {
   item: { ref: Ref; title: string; state: string; body?: string };
   lane: string | null;
   parked?: {
-    as: string; reason: string; at: string; canAnswer: boolean; answered?: true; canStartOver?: boolean;
+    as: string; reason: string; at: string; answer: "open" | "elsewhere" | "none"; canStartOver?: boolean;
     decision?: { options: DecisionOption[]; recommendation: string };
     questions?: { options: DecisionOption[]; recommendation: string; answer?: string }[];
     rewrite?: { text: string; questions: { index: number; options: DecisionOption[]; recommendation: string }[] };

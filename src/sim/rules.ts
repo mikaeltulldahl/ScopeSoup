@@ -1215,7 +1215,7 @@ export const RULES: Rule[] = [
         if (i.w.kind !== "person" || i.w.why === "holds" || i.served === undefined || answeredThere(i, o.machine)) return null;
         const p = i.served;
         if (!p) return `${i.id} waits for a person (${wText(i.w)}) but its page cannot be read`;
-        const offered = !!(p.parked?.canAnswer || p.parked?.rewrite || p.parked?.questions?.some((q) => q.answer === undefined) || p.parked?.canStartOver || (p.questions ?? []).length > 0 || p.proposedRewrite || Object.values(p.moves ?? {}).some((m) => m && !m.why));
+        const offered = !!(p.parked?.answer === "open" || p.parked?.rewrite || p.parked?.questions?.some((q) => q.answer === undefined) || p.parked?.canStartOver || (p.questions ?? []).length > 0 || p.proposedRewrite || Object.values(p.moves ?? {}).some((m) => m && !m.why));
         return offered ? null : `${i.id} waits for a person (${wText(i.w)}) but its page offers nothing to do`;
       });
     },

@@ -384,7 +384,7 @@ test("POST /api/answer records the answer, picks a put-down item up again, and s
     },
   });
   const page = (await (await fetch(`${base}/api/item?ref=${key}`)).json()) as ItemPage;
-  assert.deepEqual([page.actor, page.parked?.as, page.parked?.canAnswer, page.parked?.decision?.options], ["anyone", "needs-decision", true, ["Old", "New"]]);
+  assert.deepEqual([page.actor, page.parked?.as, page.parked?.answer, page.parked?.decision?.options], ["anyone", "needs-decision", "open", ["Old", "New"]]);
   assert.match(page.reason, /^Pick an option: Old name or new name\?/);
   const board = (await (await fetch(`${base}/api/board`)).json()) as BoardView;
   assert.ok(board.yourTurn.some((card) => card.key === key));
@@ -430,7 +430,7 @@ test("POST /api/answer with two open questions: the page lists both, the first a
     ["Which currency?", ["SEK", "EUR"], "SEK", undefined],
   ]);
   assert.equal(page.parked?.questions?.[1]?.context, "Tickets are sold in both.");
-  assert.equal(page.parked?.canAnswer, true);
+  assert.equal(page.parked?.answer, "open");
 
   const post = (body: unknown) => fetch(`${base}/api/answer`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify(body) });
   // Which question is answered must be said, by index, and must exist.

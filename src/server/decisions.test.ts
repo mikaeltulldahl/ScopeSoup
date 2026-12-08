@@ -449,7 +449,7 @@ test("meta branch: a wait answered on another machine's board is nobody's turn h
       const shown = await pageOn(ref);
       assert.equal(shown.actor, "nobody", ask.is);
       assert.match(shown.parked!.reason, /^Ada answered on laptop-b: Her answer 1/);
-      assert.deepEqual([shown.parked!.canAnswer, shown.parked!.questions, shown.parked!.decision, shown.parked!.rewrite], [false, undefined, undefined, undefined], ask.is);
+      assert.deepEqual([shown.parked!.answer, shown.parked!.questions, shown.parked!.decision, shown.parked!.rewrite], ["elsewhere", undefined, undefined, undefined], ask.is);
       const [status, error] = await send(path, { ref, ...(body(at) as object) });
       assert.deepEqual([status, error.code], [409, "ALREADY_ANSWERED"], ask.is);
       assert.match(error.message!, /Ada answered on laptop-b: Her answer 1/);

@@ -556,7 +556,7 @@ function useHeld(itemKey: string, ids: readonly string[], start: () => Record<st
  */
 function QuestionsPanel({ page, questions, now, reload, primary, note }: { page: ItemPage; questions: PanelQuestion[]; now: number; reload: () => void; primary: boolean; note?: ComponentChildren }) {
   const parked = page.parked && !page.parked.rewrite && !page.proposal ? page.parked : undefined;
-  const canAnswer = parked ? parked.canAnswer : true;
+  const canAnswer = parked ? parked.answer === "open" : true;
   const ids = questions.map((question) => question.id);
   const [held, change, sent] = useHeld(page.item.key, ids);
   const { busy, error, send } = useSend();
@@ -573,8 +573,8 @@ function QuestionsPanel({ page, questions, now, reload, primary, note }: { page:
       reload();
     }));
   return (
-    <section class={parked?.as === "queued" || parked?.answered ? "panel" : "panel panel-yours"}>
-      <h3>{parked?.answered ? "Answered" : parked ? (parked.as === "queued" && page.item.state === "done" ? "Merged" : PARKED_TITLES[parked.as]) : questions.length > 1 ? "Questions" : "Question"}</h3>
+    <section class={parked?.as === "queued" || parked?.answer === "elsewhere" ? "panel" : "panel panel-yours"}>
+      <h3>{parked?.answer === "elsewhere" ? "Answered" : parked ? (parked.as === "queued" && page.item.state === "done" ? "Merged" : PARKED_TITLES[parked.as]) : questions.length > 1 ? "Questions" : "Question"}</h3>
       {note}
       {parked && (several ? (
         <p class="question">{parked.questions!.length} questions wait for your answers. The {itemNoun()} is picked up once all are answered.</p>
@@ -582,7 +582,7 @@ function QuestionsPanel({ page, questions, now, reload, primary, note }: { page:
         <p class="question">{parked.reason}</p>
       ) : null)}
       {parked && <p class="muted">{asks(parked) ? "Asked" : "Since"} {ago(parked.at, now)}.</p>}
-      {parked?.as === "not-ready" && !parked.answered && <OverruleTriage page={page} />}
+      {parked?.as === "not-ready" && parked.answer !== "elsewhere" && <OverruleTriage page={page} />}
       {questions.length > 0 && <QuestionSteps questions={questions} held={held} send="answer" canAnswer={canAnswer} busy={busy} change={change} />}
       {canAnswer && open.length > 0 && (
         <div class="answer">
@@ -630,7 +630,7 @@ function OverruleTriage({ page }: { page: ItemPage }) {
 }
 
 /** The parked state asks the person something (a decision, questions, or why it waits for an answer), so it says when it asked. */
-const asks = (parked: NonNullable<ItemPage["parked"]>): boolean => parked.canAnswer || !!parked.decision || (parked.questions?.length ?? 0) > 0;
+const asks = (parked: NonNullable<ItemPage["parked"]>): boolean => parked.answer === "open" || !!parked.decision || (parked.questions?.length ?? 0) > 0;
 
 /**
  * The item's open questions for the panel, in order: the parked state's (its several questions, its one decision, or why it waits
@@ -654,7 +654,7 @@ function panelQuestions(page: ItemPage, now: number): PanelQuestion[] {
       ...(parked.decision.context ? { context: parked.decision.context } : {}), ...(parked.decision.multiSelect ? { multiSelect: true } : {}),
       entry: line ? { to: line.at } : {},
     });
-  } else if (parked?.canAnswer) {
+  } else if (parked?.answer === "open") {
     const line = own(parked.reason);
     out.push({ id: `parked:${parked.at}`, question: parked.reason, options: [], entry: line ? { to: line.at } : {} });
   }
@@ -1574,7 +1574,7 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
   // What waits for the person, in page order; the first panel that has a button for it holds the page's one primary button.
   const questions = panelQuestions(page, now);
   const showQuestions = (page.parked && !page.proposal && !page.parked.rewrite) || questions.length > 0;
-  const questionsAsk = showQuestions && (page.parked ? page.parked.canAnswer : true) && questions.some((question) => question.answered === undefined);
+  const questionsAsk = showQuestions && (page.parked ? page.parked.answer === "open" : true) && questions.some((question) => question.answered === undefined);
   const openDecisions = page.assumptions.some((decision) => !decision.settled) && page.canSettle === true;
   const asking = [
     page.parked?.rewrite ? "rewrite" : "",
