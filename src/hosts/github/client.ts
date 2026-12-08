@@ -89,6 +89,8 @@ export interface Client {
   text(path: string): Promise<string>;
   /** A write: POST, PATCH, PUT or DELETE with a JSON body. Never cached. Returns the parsed answer, or null when there is none. */
   send<T>(method: "POST" | "PATCH" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T | null>;
+  /** A GraphQL query; its points are apart from `budget()`. Throws when GitHub answers with errors and no data. */
+  graphql<T>(query: string, variables: Record<string, unknown>): Promise<T>;
   /** The budget the last response reported, or null before any response. */
   budget(): Budget | null;
   /** Counts for tests and the status line: requests sent, and how many of them were free 304s. */
@@ -142,6 +144,8 @@ export function createClient(config: ClientConfig): Client {
     const remaining = Number(response.headers.get("x-ratelimit-remaining") ?? NaN);
     const reset = Number(response.headers.get("x-ratelimit-reset") ?? NaN);
     if (Number.isFinite(retryAfter)) blockedUntil = now() + retryAfter * 1000;
+    // Used-up GraphQL points leave the REST requests.
+    else if (remaining === 0 && response.headers.get("x-ratelimit-resource") === "graphql") return true;
     else if (remaining === 0 && Number.isFinite(reset)) blockedUntil = reset * 1000;
     else if (response.status === 429 || /rate limit/i.test(text)) blockedUntil = now() + 60_000;
     else return false;
@@ -254,6 +258,23 @@ export function createClient(config: ClientConfig): Client {
       } catch {
         return null;
       }
+    },
+
+    async graphql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
+      const path = "/graphql";
+      if (blockedUntil > now()) throw blocked(path);
+      counters.sent += 1;
+      const response = await fetchImpl(absolute(path), {
+        method: "POST",
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        headers: { Accept: "application/vnd.github+json", ...bearer, "User-Agent": "scopesoup", "Content-Type": "application/json" },
+        body: JSON.stringify({ query, variables }),
+      });
+      if (response.status < 200 || response.status >= 300) throw await failure(response, path, 400);
+      const { data, errors } = (await response.json()) as { data?: T | null; errors?: { type?: string; message?: string }[] };
+      // A linked issue the token may not read is an error beside the data.
+      if (data) return data;
+      throw new GitHubError(response.status, path, (errors ?? []).map((each) => each.message).join("; ").slice(0, 400), { rateLimited: (errors ?? []).some((each) => each.type === "RATE_LIMITED") });
     },
 
     budget: () => budget,

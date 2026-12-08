@@ -37,7 +37,7 @@ test("the board's code and the prompts never say owner", () => {
 
 test("Scope Soup's own texts never say owner; GitHub's repository owner stays", () => {
   const github = [
-    /owner\/name/i, /\{owner\}/, /\$\{owner\}/, /const owner = (config\.repo|repo)\.split/, /"OWNER"|OWNER,/, /an owner, member or collaborator/, /from owners, members and collaborators/,
+    /owner\/name/i, /\{owner\}/, /\$\{owner\}/, /const owner = (config\.repo|repo)\.split/, /"OWNER"|OWNER,/, /repository\(owner: /, /an owner, member or collaborator/, /from owners, members and collaborators/,
     // Not the word: a clone's owners (workspaces) and the id that owns a path (the writer).
     /\bowners\b|const owner = itemPath|\(owner\)|owner === undefined/,
   ];
