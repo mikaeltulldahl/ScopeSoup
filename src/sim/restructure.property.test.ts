@@ -34,5 +34,5 @@ it("an accepted restructuring happens exactly once, whatever breaks in the middl
     assert.fail(parts.join("\n\n"));
   }
   // The runs reach what the rule is about.
-  if (ONE === undefined) for (const what of ["accept", "edit", "reject", "stop", "halfway", "finished", "RESTRUCTURE_REFUSED", "edit-elsewhere"]) assert.ok(seen.get(`restructure-${what}`), `no restructure-${what} in the runs`);
+  if (ONE === undefined) for (const what of ["accept", "edit", "reject", "stop", "halfway", "finished", "RESTRUCTURE_REFUSED", "edit-elsewhere", "close-with-commits", "ring"]) assert.ok(seen.get(`restructure-${what}`), `no restructure-${what} in the runs`);
 });

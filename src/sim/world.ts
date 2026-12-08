@@ -859,7 +859,7 @@ export class SimWorld {
     // From its own generator too, and only where the run is about it.
     if (this.restructures && !this.fair && role === "triage" && status === "succeeded" && !(output as { nonsense?: boolean }).nonsense) {
       const texts = live.texts ?? new Map();
-      const ops = this.proposeOps(id, random(v * 17 + 3), texts);
+      const ops = (await this.proposeRing(id, random(v * 23 + 11))) ?? this.proposeOps(id, random(v * 17 + 3), texts);
       if (ops) this.triagedOn.set(this.key(id), texts);
       // A person wrote one of its other Items while it ran.
       const wrote = random(v * 19 + 7);
@@ -937,8 +937,7 @@ export class SimWorld {
     }
     if (r.chance(0.35)) {
       const worked = others.filter((each) => [this.git.branches, this.git.remoteBranches].some((all) => all.has(`scopesoup/${each}`) && this.git.contains(all.get(`scopesoup/${each}`)!, this.git.main) !== true));
-      const between = others.filter((each) => open.some((item) => item.ref.id === each && item.parent && (item.blockedBy.length > 0 || open.some((child) => child.parent?.id === each))));
-      const closed = between.length > 0 && r.chance(0.4) ? r.pick(between) : r.chance(0.35) ? id : worked.length > 0 && r.chance(0.7) ? r.pick(worked) : r.pick(others);
+      const closed = r.chance(0.35) ? id : worked.length > 0 && r.chance(0.7) ? r.pick(worked) : r.pick(others);
       const of = r.pick([...others, ...made].filter((each) => each !== closed));
       // Work that nothing else says is there: a branch left here by an earlier job, or pushed by a person from a clone of their own.
       const branch = `scopesoup/${closed}`;
@@ -947,17 +946,31 @@ export class SimWorld {
         (here ? this.git.branches : this.git.remoteBranches).set(branch, this.git.commit([this.git.main], [r.pick(PATHS)!], `work on ${closed}`, here ? "agent" : "person"));
         if (here) this.git.owners.set(`refs/heads/${branch}`, { item: this.key(closed), scopesoup: true });
       }
-      // What waited on it through its blockers and children waits the other way round: a ring through the Item it closes.
-      const gone = open.find((each) => each.ref.id === closed);
-      const above = open.filter((each) => gone && (gone.parent?.id === each.ref.id || each.blockedBy.some((to) => to.id === closed)));
-      const below = open.filter((each) => gone && (each.parent?.id === closed || gone.blockedBy.some((to) => to.id === each.ref.id)));
-      if (above.length > 0 && below.length > 0) ops.push({ op: "link", item: r.pick(below)!.ref.id, type: "blockedBy", to: r.pick(above)!.ref.id });
       if (closed) ops.push({ op: "close", item: closed, ...(of && r.chance(0.5) ? { duplicateOf: of } : {}) });
     }
     if (ops.length === 0) return null;
     this.count("restructure-proposed");
     // In any order: Scope Soup finds the order to write them in.
     return ops.map((op) => ({ op, at: r.int(1000) })).sort((a, b) => a.at - b.at).map((each) => each.op);
+  }
+
+  /** A list that closes the Item in the middle of a chain of waits a person made, and has the last wait on the first: a ring until the close is written. Often it takes the chain apart too. */
+  private async proposeRing(id: string, r: Rng): Promise<Record<string, unknown>[] | null> {
+    if (!r.chance(0.2) || this.remote.down > 0 || this.items().length > 12) return null;
+    const jobs = this.jobs();
+    const free = this.items().filter((each) => each.ref.id !== id && !each.draft && each.state === "todo" && !each.holder && !jobs[this.key(each.ref.id)]).map((each) => each.ref.id);
+    const [first, middle, last] = free.map((item) => ({ item, at: r.int(1000) })).sort((a, b) => a.at - b.at).map((each) => each.item);
+    if (!first || !middle || !last) return null;
+    for (const [item, on] of [[first, middle], [middle, last]] as const) await this.request("POST", "/api/item/link", { ref: this.key(item), add: { type: "blockedBy", item: on } }, item);
+    await this.sync();
+    this.count("restructure-proposed");
+    this.count("restructure-ring");
+    return [
+      { op: "create", item: "new-1", title: `Instead of ${middle}`, description: `Do what ${middle} did.`, verification: "" },
+      { op: "close", item: middle },
+      { op: "link", item: last, type: "blockedBy", to: first },
+      ...(r.chance(0.5) ? [{ op: "unlink", item: first, type: "blockedBy", to: middle }] : []),
+    ];
   }
 
   /**
