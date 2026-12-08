@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { MergeQueueSetup, LevelChoice } from "../../src/config/levels.ts";
 import type { ProjectConfig } from "../../src/config/types.ts";
 import type { ActivityView, BoardView, ChatView, FolderName, CommitView, DiffView, HistoryView, ItemBranchState, ItemListView, ItemPage, DropView, SessionDetailsView, UsageView } from "../../src/core/views.ts";
-import type { OriginalFate, ProposedPart } from "../../src/model/types.ts";
+import type { RestructureOp } from "../../src/model/restructure.ts";
 import { currentPerson, onPersonChange, personHeaders } from "./person.ts";
 import type { PickEntry } from "./heldDecisions.ts";
 
@@ -206,9 +206,9 @@ export async function postProposedRewrite(ref: string, at: string, action: "acce
 }
 
 /**
- * A person's decision on a proposed restructuring: accept it, accept it with a person's own `parts` and `original` (edit), or reject it.
+ * A person's decision on a proposed restructuring: accept it, accept it with a person's own `ops` (edit), reject it, or stop it with what is done.
  */
-export async function postProposal(ref: string, action: "accept" | "edit" | "reject" | "stop", fields: { parts?: ProposedPart[]; original?: OriginalFate; to?: string } = {}): Promise<{ released: boolean }> {
+export async function postProposal(ref: string, action: "accept" | "edit" | "reject" | "stop", fields: { ops?: RestructureOp[]; to?: string } = {}): Promise<{ released: boolean }> {
   const response = await call("/api/proposal", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref, action, ...fields }) });
   const body = (await response.json().catch(() => null)) as { released?: boolean; error?: { message?: string } } | null;
   if (!response.ok) throw new Error(body?.error?.message ?? `The server answered ${response.status}.`);

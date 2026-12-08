@@ -18,6 +18,7 @@ import type { PublicCode } from "./publicCode.ts";
 import type { Upgrader } from "../upgrade/upgrader.ts";
 import { readResourceState, resourcesView } from "../orchestrator/resources.ts";
 import type { Self } from "../core/holdings.ts";
+import { isSelfPerson } from "../core/holdings.ts";
 import { knownPeople, peopleNames, PERSON_HEADER, readPersonHeader } from "./person.ts";
 import { buildItemList, parseListQuery } from "../core/item-list.ts";
 import { buildItemPage, busyWords, itemStamp } from "../core/item-page.ts";

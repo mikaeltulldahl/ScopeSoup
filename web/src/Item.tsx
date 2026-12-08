@@ -1,7 +1,8 @@
 // The item page: the item with everything attached. The item is the one thing a person follows.
 
-import type { ConflictVersions, DecisionOption, OriginalFate, PartGoes, ProposedPart, ParkedRewrite } from "../../src/model/types.ts";
-import { ORIGINAL_FATES, PART_GOES, restructuringProblem } from "../../src/model/types.ts";
+import type { ConflictVersions, DecisionOption, ParkedRewrite } from "../../src/model/types.ts";
+import type { RestructureOp } from "../../src/model/restructure.ts";
+import { OP_LINK_TYPES, OP_LINK_WORDS, opName } from "../../src/model/restructure.ts";
 import type { BoardView, DiffFile, DiffView, ItemPage, RoundRow, SessionDetailsView } from "./api.ts";
 import { Fragment } from "preact";
 import type { ComponentChildren } from "preact";
@@ -688,105 +689,118 @@ function useSend(): { busy: boolean; error: string | null; send: (write: () => P
   return { busy, error, send };
 }
 
-/** Where a part goes, as the board says it. */
-const GOES_LABEL: Record<PartGoes, string> = { original: "Stays in this item", child: "New sub-item", related: "New related item", unlinked: "New item, not linked", into: "Into an existing item" };
-/** What becomes of this item, as the board says it. */
-const FATE_LABEL: Record<OriginalFate, string> = { keeps: "Keeps one part", umbrella: "Becomes the parent of the parts", replaced: "Is closed, replaced by the parts" };
+type OpOf<K extends RestructureOp["op"]> = Extract<RestructureOp, { op: K }>;
+type Proposed = NonNullable<ItemPage["proposal"]>;
 
-/** An existing Item a part goes into, as it stands. */
-type IntoTarget = { key: string; label: string; title: string; state: string; busy?: string };
+/** An Item as an operation names it: an existing one as a link with its title, a new one by its title, and once it is made as a link too. */
+function OpItem({ name, proposal }: { name: string; proposal: Proposed }) {
+  const made = proposal.done.find((each) => proposal.ops[each.op]?.item === name && each.made)?.made;
+  const known = made ?? proposal.items[name];
+  if (!known) return <>{opName(proposal.ops, name)}</>;
+  return <a href={itemHref(known.key)}>{known.label} "{known.title}"</a>;
+}
 
-/** Where a part goes as one chip: "New sub-item", or "Into #82 · its title" with a warning when that Item is closed or busy. */
-function GoesChip({ part, target }: { part: ProposedPart; target: IntoTarget | null | undefined }) {
-  if (part.goes !== "into") return <span class="tag">{GOES_LABEL[part.goes]}</span>;
-  const id = `${/^\d+$/.test(part.into ?? "") ? "#" : ""}${part.into ?? "?"}`;
-  const closed = target ? target.state === "done" || target.state === "abandoned" : false;
+/** One operation in words, with its Items as links. */
+function OpLine({ op, proposal }: { op: RestructureOp; proposal: Proposed }) {
+  const item = (name: string) => <OpItem name={name} proposal={proposal} />;
+  switch (op.op) {
+    case "create": return <>New item: {item(op.item)}</>;
+    case "edit": return <>Edit {item(op.item)}</>;
+    case "link": return <>Add link: {item(op.item)} <strong>{OP_LINK_WORDS[op.type]}</strong> {item(op.to)}</>;
+    case "unlink": return <>Remove link: {item(op.item)} <strong>{OP_LINK_WORDS[op.type]}</strong> {item(op.to)}</>;
+    case "close": return <>Close {item(op.item)} {op.duplicateOf ? <>as a duplicate of {item(op.duplicateOf)}</> : "as replaced"}</>;
+  }
+}
+
+/** What an edit changes, each field against the text as it stands. */
+function EditDiff({ op, now, done }: { op: OpOf<"edit">; now: Proposed["items"][string] | undefined; done: boolean }) {
+  const fields = [["Title", now?.title, op.title], ["Description", now?.description, op.description], ["Verification", now?.verification, op.verification]] as const;
   return (
     <>
-      <span class="tag tag-into">Into{target ? <a href={itemHref(target.key)}>{id} · {target.title}</a> : ` ${id}`}</span>
-      {target === null && <span class="error"> no such item here</span>}
-      {closed && <span class="error"> ({target!.state}: Accept refuses it)</span>}
-      {!closed && target?.busy && <span class="muted"> ({target.busy})</span>}
+      {fields.map(([label, before, after]) => after !== undefined && (
+        <div key={label}>
+          <p class="muted">{label}</p>
+          {done || now === undefined ? <Markdown text={after} /> : <RewriteDiff before={before ?? ""} after={after} />}
+        </div>
+      ))}
     </>
   );
 }
 
-/** The existing Items typed into Edit, looked up as they are typed: id to the target, null when there is none, absent while unknown. */
-function useTargets(host: string, ids: readonly string[]): Map<string, IntoTarget | null> {
-  const [found, setFound] = useState<Map<string, IntoTarget | null>>(new Map());
-  const wanted = [...new Set(ids.filter(Boolean))];
-  useEffect(() => {
-    const missing = wanted.filter((id) => !found.has(id));
-    if (missing.length === 0) return;
-    let live = true;
-    const timer = setTimeout(() => {
-      void Promise.all(missing.map(async (id) => {
-        try {
-          const page = await fetchItem(`${host}:work:${id}`);
-          const target: IntoTarget = { key: page.item.key, label: page.item.label, title: page.item.title, state: page.item.state };
-          return [id, target] as [string, IntoTarget | null];
-        } catch {
-          return [id, null] as [string, IntoTarget | null];
-        }
-      })).then((pairs) => {
-        if (live) setFound((before) => new Map<string, IntoTarget | null>([...before, ...pairs]));
-      });
-    }, 400);
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [host, wanted.join(",")]);
-  return found;
+/** The operations' fields, as a person edits them. An edit's empty field keeps the text as it stands. */
+function OpFields({ op, change }: { op: RestructureOp; change: (patch: Record<string, string>) => void }) {
+  const text = (label: string, field: string, value: string, rows?: number) => (
+    <label class={rows ? "restructure-field" : "restructure-field restructure-wide"}>
+      {label}
+      {rows
+        ? <textarea rows={rows} value={value} onInput={(event) => change({ [field]: event.currentTarget.value })} />
+        : <input value={value} onInput={(event) => change({ [field]: event.currentTarget.value })} />}
+    </label>
+  );
+  if (op.op === "create" || op.op === "edit") return <>{text("Title", "title", op.title ?? "")}{text("Description", "description", op.description ?? "", 6)}{text("Verification", "verification", op.verification ?? "", 6)}</>;
+  if (op.op === "close") return <>{text("Item", "item", op.item)}{text('Duplicate of (empty: "replaced")', "duplicateOf", op.duplicateOf ?? "")}</>;
+  return (
+    <>
+      {text("Item", "item", op.item)}
+      <label class="restructure-field restructure-wide">
+        Is
+        <select value={op.type} onChange={(event) => change({ type: event.currentTarget.value })}>
+          {OP_LINK_TYPES.map((type) => <option key={type} value={type}>{OP_LINK_WORDS[type]}</option>)}
+        </select>
+      </label>
+      {text("Item", "to", op.to)}
+    </>
+  );
 }
 
+const OP_LABEL: Record<RestructureOp["op"], string> = { create: "New item", edit: "Edit", link: "Add link", unlink: "Remove link", close: "Close" };
+
 /**
- * Triage proposes to restructure the item: each part's text and where it goes, what becomes of this item, and Accept, Edit and
- * Reject. Edit changes the parts' text, where each goes, and this item's fate. Where the host can be written here, accepting makes
- * the parts; otherwise it is text for a person to carry out by hand.
+ * Triage proposes to restructure Items (decision 179): the operations as a list, each edit as a diff of the text as it stands, why it cannot
+ * be accepted when something stands in the way, and Accept, Edit and Reject of the whole. Where the host can be written here, accepting
+ * carries it out; otherwise it is text for a person to carry out by hand.
  */
-function RestructureProposal({ page, proposal, now, reload, primary }: { page: ItemPage; proposal: NonNullable<ItemPage["proposal"]>; now: number; reload: () => void; primary: boolean }) {
+function RestructureProposal({ page, proposal, now, reload, primary }: { page: ItemPage; proposal: Proposed; now: number; reload: () => void; primary: boolean }) {
   const main = primary ? "primary" : undefined;
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState<ProposedPart[]>(proposal.parts);
-  const [fate, setFate] = useState<OriginalFate>(proposal.original);
+  const [draft, setDraft] = useState<RestructureOp[] | null>(null);
   const { busy, error, send } = useSend();
-  const created = proposal.created ?? [];
-  const madeFor = (index: number) => created.find((made) => made.part === index);
-  const host = page.item.key.split(":")[0] ?? "";
-  const typed = useTargets(host, editing ? draft.flatMap((part) => (part.goes === "into" && part.into ? [part.into] : [])) : []);
-  const shownTarget = (part: ProposedPart, index: number): IntoTarget | null | undefined => {
-    if (part.goes !== "into" || !part.into) return undefined;
-    const known = proposal.targets?.[index];
-    if (known && proposal.parts[index]?.into === part.into) return known;
-    return typed.has(part.into) ? typed.get(part.into)! : undefined;
-  };
-  const problem = editing ? restructuringProblem(fate, draft) ?? (draft.some((part) => !part.title.trim()) ? "Each part needs a title." : undefined) : undefined;
+  const begun = proposal.done.length > 0;
+  const isDone = (index: number): boolean => proposal.done.some((each) => each.op === index);
   const decide = (action: "accept" | "edit" | "reject" | "stop") =>
-    send(() => postProposal(page.item.key, action, { ...(action === "edit" ? { parts: draft, original: fate } : {}), ...(proposal.at ? { to: proposal.at } : {}) }).then(reload));
-  const change = (index: number, patch: Partial<ProposedPart>) => setDraft(draft.map((part, at) => (at === index ? { ...part, ...patch } : part)));
-  const value = (event: Event) => (event.target as HTMLInputElement).value;
+    send(() => postProposal(page.item.key, action, { ...(action === "edit" && draft ? { ops: draft } : {}), ...(proposal.at ? { to: proposal.at } : {}) }).then(reload));
+  // An edit starts from the text as it stands on this page: what the person saved it over.
+  const edit = () => setDraft(proposal.ops.map((op) => {
+    const text = op.op === "edit" ? proposal.items[op.item] : undefined;
+    return op.op === "edit" && text ? { ...op, seen: text.seen } : op;
+  }));
+  const add = (kind: string): void => {
+    const ops = draft ?? [];
+    const free = Array.from({ length: ops.length + 1 }, (_, index) => `new-${index + 1}`).find((name) => !ops.some((op) => op.item === name))!;
+    const item = page.item.key.split(":").slice(2).join(":");
+    setDraft([...ops, kind === "create" ? { op: "create", item: free, title: "", description: "", verification: "" } : kind === "close" ? { op: "close", item } : { op: kind === "link" ? "link" : "unlink", item, type: "related", to: "" }]);
+  };
   return (
     <section class="panel panel-yours">
       <h3>Proposed restructuring</h3>
       <p class="question">{proposal.reason}</p>
       {proposal.at && <p class="muted">Proposed {ago(proposal.at, now)}.</p>}
-      {created.length > 0 && (
-        <p class="muted">
-          Already made: {created.map((made, index) => <span key={made.key}>{index > 0 ? ", " : ""}<a href={itemHref(made.key)}>{made.label}</a></span>)}. Accept again to make the rest.
-        </p>
-      )}
-      {!editing && (
-        <>
-          <p><strong>This item:</strong> {FATE_LABEL[proposal.original].toLowerCase()}.</p>
-          {proposal.parts.map((part, index) => (
-            <div class="version" key={index}>
-              <p class="num">{index + 1}. {part.title} <GoesChip part={part} target={shownTarget(part, index)} />{madeFor(index) && part.goes !== "into" && <> <a href={itemHref(madeFor(index)!.key)}>{madeFor(index)!.label}</a></>}</p>
-              {part.description ? <Markdown text={part.description} /> : <p class="empty">No description.</p>}
-              <p class="muted">Verification: {part.verification || "none given"}</p>
-            </div>
+      {!draft && (
+        <ol class="restructure-ops">
+          {proposal.ops.map((op, index) => (
+            <li key={index}>
+              <OpLine op={op} proposal={proposal} />{isDone(index) && <span class="muted"> (done)</span>}
+              {proposal.problems.filter((each) => each.op === index).map((each) => <p class="error" key={each.why}>{each.why[0]!.toUpperCase()}{each.why.slice(1)}</p>)}
+              {op.op === "create" && (
+                <details>
+                  <summary>Its text</summary>
+                  {op.description ? <Markdown text={op.description} /> : <p class="empty">No description.</p>}
+                  <p class="muted">Verification: {op.verification || "none given"}</p>
+                </details>
+              )}
+              {op.op === "edit" && <details open={!isDone(index)}><summary>What changes</summary><EditDiff op={op} now={proposal.items[op.item]} done={isDone(index)} /></details>}
+            </li>
           ))}
-        </>
+        </ol>
       )}
       {proposal.carried && (
         <div class="version">
@@ -794,94 +808,51 @@ function RestructureProposal({ page, proposal, now, reload, primary }: { page: I
           <pre class="diff-text">{proposal.carried}</pre>
         </div>
       )}
-      {editing && (
+      {draft && (
         <div class="answer restructure-edit">
-          <label class="restructure-field">
-            This item
-            <select value={fate} onChange={(event) => setFate(value(event) as OriginalFate)} disabled={busy}>
-              {ORIGINAL_FATES.map((each) => <option key={each} value={each}>{FATE_LABEL[each]}</option>)}
-            </select>
-          </label>
-          {draft.map((part, index) => (
+          {draft.map((op, index) => (
             <fieldset key={index} class="restructure-part" disabled={busy}>
               <legend>
-                Part {index + 1}
+                {index + 1}. {OP_LABEL[op.op]}{op.op === "create" || op.op === "edit" ? ` "${op.item}"` : ""}
                 {draft.length > 1 && (
-                  <button type="button" class="restructure-remove" onClick={() => setDraft(draft.filter((_, at) => at !== index))} aria-label={`Remove part ${index + 1}`}>
+                  <button type="button" class="restructure-remove" onClick={() => setDraft(draft.filter((_, at) => at !== index))} aria-label={`Remove operation ${index + 1}`}>
                     Remove
                   </button>
                 )}
               </legend>
-              <label class="restructure-field restructure-wide">
-                Title
-                <input value={part.title} onInput={(event) => change(index, { title: value(event) })} />
-              </label>
-              <label class="restructure-field">
-                Goes
-                <select value={part.goes} onChange={(event) => change(index, { goes: value(event) as PartGoes })}>
-                  {PART_GOES.map((each) => <option key={each} value={each}>{GOES_LABEL[each]}</option>)}
-                </select>
-              </label>
-              {part.goes === "into" ? (
-                <label class="restructure-field">
-                  Into item (number or id)
-                  <input value={part.into ?? ""} onInput={(event) => change(index, { into: value(event).trim().replace(/^#/, "") })} />
-                  {part.into && <span><GoesChip part={part} target={shownTarget(part, index)} /></span>}
-                </label>
-              ) : <span />}
-              <label class="restructure-field">
-                Description
-                <textarea rows={3} value={part.description} onInput={(event) => change(index, { description: value(event) })} />
-              </label>
-              <label class="restructure-field">
-                Verification
-                <textarea rows={3} value={part.verification} onInput={(event) => change(index, { verification: value(event) })} />
-              </label>
+              <OpFields op={op} change={(patch) => setDraft(draft.map((each, at) => (at === index ? { ...each, ...patch } as RestructureOp : each)))} />
             </fieldset>
           ))}
           <p>
-            <button type="button" onClick={() => setDraft([...draft, { title: "", description: "", verification: "", goes: "child" }])} disabled={busy}>
-              Add a part
-            </button>
+            {(["create", "link", "unlink", "close"] as const).map((kind) => <Fragment key={kind}><button type="button" onClick={() => add(kind)} disabled={busy}>{OP_LABEL[kind]}</button>{" "}</Fragment>)}
           </p>
-          {problem && <p class="error">{problem}</p>}
+          <p class="muted">Name an existing item by its number or id, and a new one by the name above its fields. In an edit, an empty field stays as it is.</p>
           <div class="form-actions">
-            <button type="button" class={main} onClick={() => decide("edit")} disabled={busy || problem !== undefined}>
+            <button type="button" class={main} onClick={() => decide("edit")} disabled={busy}>
               {busy ? "Saving…" : "Accept my version"}
             </button>
-            <button type="button" onClick={() => setEditing(false)} disabled={busy}>
+            <button type="button" onClick={() => setDraft(null)} disabled={busy}>
               Cancel
             </button>
           </div>
         </div>
       )}
-      {!editing && (
+      {!draft && (
         <p>
-          <button type="button" class={main} onClick={() => decide("accept")} disabled={busy}>
+          <button type="button" class={main} onClick={() => decide("accept")} disabled={busy || proposal.problems.length > 0}>
             {busy ? "Working…" : "Accept"}
           </button>{" "}
-          {created.length === 0 && (
-            <button type="button" onClick={() => setEditing(true)} disabled={busy}>
-              Edit
-            </button>
-          )}{" "}
-          {created.length === 0 && (
-            <button type="button" onClick={() => decide("reject")} disabled={busy}>
-              Reject
-            </button>
-          )}
-          {created.length > 0 && (
-            <button type="button" onClick={() => decide("stop")} disabled={busy}>
-              Stop here
-            </button>
-          )}
+          {!begun && <button type="button" onClick={edit} disabled={busy}>Edit</button>}{" "}
+          {!begun && <button type="button" onClick={() => decide("reject")} disabled={busy}>Reject</button>}
+          {begun && <button type="button" onClick={() => decide("stop")} disabled={busy}>Stop here</button>}
         </p>
       )}
+      {!draft && proposal.problems.length > 0 && <p class="error">It cannot be accepted as it stands: see the list above.{begun ? "" : " Edit it, wait, or reject it."}</p>}
       <p class="muted">
         {proposal.canCreate
-          ? "Accept makes the parts, each with the decisions above, then changes this item."
-          : "Scope Soup cannot write items on this host. Accept records your decision; carry it out by hand from the text above."}{" "}
-        {created.length === 0 ? "Reject sends it back to triage, which will not propose this again." : "Some parts exist already, so it can no longer be edited or rejected: Accept finishes it, and Stop here ends it with what exists, leaving the rest as text on this item for a person."}
+          ? "Accept carries out the whole list."
+          : "Scope Soup cannot write items on this host. Accept records your decision; carry it out by hand from the list above."}{" "}
+        {begun ? "Some of it is done already, so it can no longer be edited or rejected: Accept finishes it, and Stop here ends it with what is done, leaving the rest as text on this item for a person." : "Reject sends it back to triage, which will not propose this again."}
       </p>
       {error && <p class="error">{error}</p>}
     </section>
@@ -919,9 +890,9 @@ function DiffLine({ row }: { row: DiffRow }) {
 function RewriteDiff({ before, after }: { before: string; after: string }) {
   const [opened, setOpened] = useState<Record<number, boolean>>({});
   const rows = diffLines(before, after);
-  if (!hasChanges(rows)) return <p class="muted">The rewrite keeps the description as it is.</p>;
+  if (!hasChanges(rows)) return <p class="muted">The text stays as it is.</p>;
   return (
-    <div class="diff-unified" role="group" aria-label="Description changed to the rewrite">
+    <div class="diff-unified" role="group" aria-label="The text as it stands, changed to the new one">
       {collapse(rows).map((entry, index) =>
         "row" in entry ? <DiffLine key={index} row={entry.row} /> : opened[index]
           ? entry.skipped.map((row, at) => <DiffLine key={`${index}.${at}`} row={row} />)
