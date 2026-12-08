@@ -153,15 +153,16 @@ test("an old proposed rewrite in an item's log is read without error, kept in th
   assert.equal(shown.item.body?.trim(), "Paint the fence white.");
   const work = store.list<WorkItem>("work").find((each) => each.ref.id === ref.split(":")[2]);
   assert.ok(work?.log?.some((line) => line.kind === "question" && typeof line.fields.proposal === "object"), "the line is still in the log");
-  assert.equal((await post("/api/proposal", { ref, action: "accept" })).status, 404);
+  assert.equal((await post("/api/proposal", { ref, id: "abc12345-0", action: "accept" })).status, 404);
 });
 
 test("a decision on a proposal is refused for a bad action and when none is waiting", async () => {
   const made = await post("/api/items", { title: "Nothing proposed" });
   const ref = made.body.ref as string;
-  assert.equal((await post("/api/proposal", { ref, action: "accept" })).status, 404);
-  assert.equal((await post("/api/proposal", { ref, action: "maybe" })).status, 400);
-  assert.equal((await post("/api/proposal", { ref: "metaBranch:work:nope", action: "reject" })).status, 404);
+  assert.equal((await post("/api/proposal", { ref, id: "abc12345-0", action: "accept" })).status, 404);
+  assert.equal((await post("/api/proposal", { ref, id: "abc12345-0", action: "maybe" })).status, 400);
+  assert.equal((await post("/api/proposal", { ref, action: "accept" })).status, 400, "a decision names the list it is on");
+  assert.equal((await post("/api/proposal", { ref: "metaBranch:work:nope", id: "abc12345-0", action: "reject" })).status, 404);
 });
 
 test("a triage's rewrite: keeping the recommendation accepts it in one action, the description changes and the old text stays in the history", async () => {

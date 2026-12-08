@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { after, before, describe, test } from "node:test";
 import { validateConfig } from "../config/validate.ts";
+import type { ItemPage } from "../core/views.ts";
 import { createGitHubHost } from "../hosts/github/adapter.ts";
 import { readMarker } from "../hosts/github/conventions.ts";
 import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
@@ -94,6 +95,11 @@ async function rewriteParked(id: string): Promise<{ rewrite: string; question: s
 }
 
 const post = (url: string, body: Record<string, unknown>, where = base) => fetch(`${where}${url}`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify(body) });
+/** A person's decision on the restructuring the Item's page shows. */
+const decide = async (id: string, action: string, where = base) => {
+  const shown = (await (await fetch(`${where}/api/item?ref=${key(id)}`)).json()) as ItemPage;
+  return post("/api/proposal", { ref: key(id), id: shown.proposal?.id, action }, where);
+};
 const writes = (): string[] => fake.calls.filter((call) => !call.startsWith("GET"));
 const lastMarker = (id: string) => readMarker(fake.comments.get(id)!.at(-1)!.body)!;
 const errorCode = async (response: Response): Promise<string> => ((await response.json()) as { error: { code: string } }).error.code;
@@ -179,7 +185,7 @@ describe("triage rewrites and restructurings as comments", () => {
     fake.onCall = (call) => {
       if (call === `POST ${R}/4/sub_issues` && ++links === 1) fake.refusesSubIssues = true;
     };
-    const first = await post("/api/proposal", { ref: key("4"), action: "accept" });
+    const first = await decide("4", "accept");
     fake.onCall = undefined;
     fake.refusesSubIssues = false;
     assert.equal(first.status, 502);
@@ -196,7 +202,7 @@ describe("triage rewrites and restructurings as comments", () => {
     const url = (await second.start()).url;
     try {
       fake.clear();
-      const done = await post("/api/proposal", { ref: key("4"), action: "accept" }, url);
+      const done = await decide("4", "accept", url);
       assert.equal(done.status, 200, await done.clone().text());
       assert.deepEqual(((await done.json()) as { created: string[] }).created, [key("6"), key("7"), key("8")]);
       // #7 and #8 are linked; nothing is made.
@@ -220,7 +226,7 @@ describe("triage rewrites and restructurings as comments", () => {
     const ops = opsUnder("5");
     const asked = await actions.askQuestions!(ref("5"), [{ question: `Proposed restructuring: ${REASON}`, options: [], parked: "needs-decision", step: "triage", proposal: { id: "abc12345", reason: REASON, ops } }]);
     saveJobs(store, { ...loadJobs(store), [key("5")]: jobFor("5", ({ at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: REASON, at, questions: asked!.ids, askedAt: asked!.at }, ask: { is: "restructuring", proposal: { id: "abc12345", reason: REASON, ops } } } })) });
-    const response = await post("/api/proposal", { ref: key("5"), action: "reject" });
+    const response = await decide("5", "reject");
     assert.equal(response.status, 200, await response.clone().text());
     assert.deepEqual(await response.json(), { recorded: true, released: true });
     assert.deepEqual([lastMarker("5").data.to, lastMarker("5").data.proposal], [Number(asked!.ids[0]), "rejected"]);

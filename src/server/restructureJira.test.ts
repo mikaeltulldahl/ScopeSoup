@@ -56,7 +56,8 @@ async function board(deployment: "cloud" | "datacenter"): Promise<Board> {
     },
     page: async () => (await (await fetch(`${base}/api/item?ref=${key}`)).json()) as ItemPage,
     accept: async () => {
-      const response = await fetch(`${base}/api/proposal`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify({ ref: key, action: "accept" }) });
+      const shown = (await (await fetch(`${base}/api/item?ref=${key}`)).json()) as ItemPage;
+      const response = await fetch(`${base}/api/proposal`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify({ ref: key, id: shown.proposal?.id, action: "accept" }) });
       const answer = (await response.json()) as { error?: { message: string } };
       return { status: response.status, message: answer.error?.message ?? JSON.stringify(answer) };
     },

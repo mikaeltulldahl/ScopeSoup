@@ -132,13 +132,15 @@ async function board(host: FakeHost, job: Job, extra: Partial<ServerOptions> = {
     restructure: [{ host: "fake", write: host.write, read: (asked) => host.work.getWork(asked) }], syncNow: sync, ...extra,
   });
   const url = (await server.start()).url;
+  const page = async (): Promise<ItemPage> => (await (await fetch(`${url}/api/item?ref=${KEY}`, { headers: { "X-ScopeSoup-Person": "Ada" } })).json()) as ItemPage;
   return {
-    store,
+    store, page,
     post: async (body) => {
-      const response = await fetch(`${url}/api/proposal`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify({ ref: KEY, ...body }) });
+      // On the list as the page shows it now, unless the test names one.
+      const id = body.id ?? (await page()).proposal?.id ?? "none";
+      const response = await fetch(`${url}/api/proposal`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify({ ref: KEY, id, ...body }) });
       return { status: response.status, body: (await response.json()) as Record<string, unknown> };
     },
-    page: async () => (await (await fetch(`${url}/api/item?ref=${KEY}`, { headers: { "X-ScopeSoup-Person": "Ada" } })).json()) as ItemPage,
     stop: async () => {
       await server.stop();
       store.close();
@@ -176,7 +178,7 @@ function shape(host: FakeHost): unknown {
 }
 
 describe("an accepted restructuring", { concurrency: 4 }, () => {
-  test("moves a paragraph into an existing Item as one edit of each, the Item that gives it away last, and closes nothing", async () => {
+  test("moves a paragraph into an existing Item as one edit of each, the Item that gets it first, and closes nothing", async () => {
     const host = hostWith();
     const b = await board(host, jobOn(MOVE));
     try {
@@ -366,14 +368,101 @@ describe("the check before a restructuring is shown and before it is carried out
     const host = hostWith();
     const b = await board(host, jobOn(MOVE));
     try {
+      let reads = 0;
       host.onRead = (id) => {
-        if (id === "9") host.put("9", { body: "Written by a person just now." });
+        // The first read is the one before anything is written.
+        if (id === "9" && ++reads === 2) host.put("9", { body: "Written by a person just now." });
       };
       const stopped = await b.post({ action: "accept" });
       assert.equal(stopped.status, 502);
       assert.match(message(stopped.body), /the text of 9 changed meanwhile, and the newer text is not overwritten/);
       assert.equal(host.items.get("9")!.body, "Written by a person just now.");
       assert.equal(host.items.get("7")!.body, TEXT_7.body);
+    } finally {
+      await b.stop();
+    }
+  });
+
+  test("text moved into the triaged Item, with any Item changed before the first write or before its own: the text is never in neither", async () => {
+    const moved = "Old files open.";
+    const into: RestructureOp[] = [
+      { op: "edit", item: "9", seen: itemTextHash(TEXT_9), description: "See 7." },
+      { op: "edit", item: "7", seen: itemTextHash(TEXT_7), description: `${TEXT_7.body}\n\n${moved}` },
+      create("new-a", "Read the old format"),
+    ];
+    const whole = hostWith();
+    const first = await board(whole, jobOn(into));
+    assert.equal((await first.post({ action: "accept" })).status, 200);
+    assert.deepEqual(whole.writes, ["create Read the old format", "edit 7 body", "edit 9 body"]);
+    await first.stop();
+    for (const who of ["7", "9"]) {
+      for (const at of [1, 2]) {
+        const host = hostWith();
+        const b = await board(host, jobOn(into));
+        try {
+          let reads = 0;
+          host.onRead = (id) => {
+            if (id === who && ++reads === at) host.put(who, { body: `A person's newer text of ${who}.` });
+          };
+          const stopped = await b.post({ action: "accept" });
+          assert.equal(stopped.status, at === 1 ? 409 : 502);
+          if (at === 1) assert.deepEqual(host.writes, [], "nothing is written when one text is not the one it was made on");
+          assert.equal(host.items.get(who)!.body, `A person's newer text of ${who}.`);
+          if (who === "7") assert.equal(host.items.get("9")!.body, moved, "the Item that gives it keeps it");
+          else if (at === 2) assert.match(host.items.get("7")!.body ?? "", /Old files open\./);
+        } finally {
+          await b.stop();
+        }
+      }
+    }
+  });
+
+  test("a link that would be refused when it is written is refused before anything is: a ring through an Item the list closes", async () => {
+    const host = hostWith();
+    host.put("11", { blockedBy: [ref("12")] });
+    host.put("12", { blockedBy: [ref("9")] });
+    const ops: RestructureOp[] = [create("new-a", "A new one"), { op: "close", item: "12" }, { op: "link", item: "9", type: "blockedBy", to: "11" }];
+    const b = await board(host, jobOn(ops));
+    try {
+      const why = /#11 already waits on #9, directly or through other Items \(one this list closes: that is done last, so remove its link here too\)/;
+      assert.match((await b.page()).proposal?.problems[0]?.why ?? "", why);
+      const refused = await b.post({ action: "accept" });
+      assert.equal(refused.status, 409);
+      assert.match(message(refused.body), why);
+      assert.deepEqual(host.writes, []);
+      const accepted = await b.post({ action: "edit", ops: [...ops, { op: "unlink", item: "11", type: "blockedBy", to: "12" }] });
+      assert.equal(accepted.status, 200, message(accepted.body));
+      assert.deepEqual(host.items.get("9")!.blockedBy.map((each) => each.id), ["11"]);
+    } finally {
+      await b.stop();
+    }
+  });
+
+  test("a new Item named as the id the host gives the one before it is made on the second try", async () => {
+    const host = hostWith();
+    host.fail = { at: 1, how: "before" };
+    const b = await board(host, jobOn([create("new-a", "First"), create("101", "Second"), { op: "link", item: "101", type: "blockedBy", to: "new-a" }]));
+    try {
+      assert.equal((await b.post({ action: "accept" })).status, 502);
+      const half = await b.page();
+      assert.deepEqual(half.proposal?.problems, []);
+      assert.deepEqual(Object.keys(half.proposal!.items), [], "101 is the new Item's name here, not #101");
+      const finished = await b.post({ action: "accept" });
+      assert.equal(finished.status, 200, message(finished.body));
+      assert.deepEqual(host.made.map((each) => each.title), ["First", "Second"]);
+      assert.deepEqual(host.items.get("102")!.blockedBy.map((each) => each.id), ["101"]);
+    } finally {
+      await b.stop();
+    }
+  });
+
+  test("an edit that differs only in punctuation is not taken for made when another field changed", async () => {
+    const host = hostWith();
+    const b = await board(host, jobOn([{ op: "edit", item: "9", seen: itemTextHash(TEXT_9), description: "Old files: open?" }]));
+    try {
+      host.put("9", { title: "Read old files, all of them" });
+      assert.equal((await b.post({ action: "accept" })).status, 409);
+      assert.deepEqual(host.writes, []);
     } finally {
       await b.stop();
     }
@@ -432,6 +521,26 @@ describe("the check before a restructuring is shown and before it is carried out
 });
 
 describe("a person's decision on a restructuring", { concurrency: 4 }, () => {
+  test("on a page that shows another list than the one that waits, every decision is refused and nothing is done", async () => {
+    const host = hostWith();
+    host.fail = { at: 0, how: "before" };
+    const b = await board(host, jobOn([{ op: "close", item: "9" }]));
+    try {
+      const old = (await b.page()).proposal!.id;
+      // A person's own version on another page, which failed before anything was done: it is what waits now.
+      assert.equal((await b.post({ action: "edit", ops: [create("new-q", "My own")] })).status, 502);
+      for (const action of ["accept", "edit", "reject", "stop"]) {
+        const refused = await b.post({ action, id: old, ops: MOVE });
+        assert.equal(refused.status, 409);
+        assert.match(message(refused.body), /is not the one this page shows any more, so nothing was done\. Reload the item/);
+      }
+      assert.equal((await b.post({ action: "accept" })).status, 200);
+      assert.deepEqual([host.made.map((each) => each.title), host.items.get("9")!.state], [["My own"], "todo"]);
+    } finally {
+      await b.stop();
+    }
+  });
+
   test("Edit carries out the person's own list; one that is not operations is refused with what is wrong", async () => {
     const host = hostWith();
     const b = await board(host, jobOn([create("new-a", "Read the old format")]));

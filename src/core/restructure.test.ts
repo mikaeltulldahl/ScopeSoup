@@ -49,10 +49,10 @@ describe("the check of a restructuring", () => {
     refused([link("2", "parent", "4")], /^0: .*has a parent already, .*1/, { works: under });
     refused([link("2", "blockedBy", "3")], /^0: .*wait on each other for good/, { works: under });
     refused([create("a"), create("b"), link("a", "blockedBy", "b"), link("b", "blockedBy", "a")], /^3: .*wait on each other for good/);
-    refused([link("3", "parent", "4"), link("3", "blockedBy", "4")], /^1: .*wait on each other for good/);
+    refused([link("3", "parent", "4"), link("3", "blockedBy", "4")], /^0: .*wait on each other for good/);
     refused([link("3", "parent", "2")], /^0: .*a parent waits on its children/, { works: under });
     // What the list itself takes away is no problem, whatever its order: the parent turned around, the dependency turned around.
-    assert.deepEqual(plan([link("1", "parent", "2"), link("2", "parent", "1", "unlink")], { works: under }).links, [0, 1]);
+    assert.deepEqual(plan([link("1", "parent", "2"), link("2", "parent", "1", "unlink")], { works: under }).links, [1, 0], "removed before added");
     plan([link("2", "blockedBy", "3"), link("3", "blockedBy", "2", "unlink")], { works: under });
   });
 
@@ -73,9 +73,21 @@ describe("the check of a restructuring", () => {
     plan([create("new-1"), { op: "close", item: "2", duplicateOf: "new-1" }]);
   });
 
-  test("the order of the list does not matter: parents before their children, and the triaged Item last", () => {
+  test("the order of the list does not matter: parents before their children, and the triaged Item closed last", () => {
     const made = plan([{ op: "close", item: "1" }, { op: "close", item: "2" }, create("leaf"), create("top"), link("leaf", "parent", "top"), link("top", "parent", "4"), { op: "edit", item: "1", seen: seen("1"), title: "T" }, { op: "edit", item: "3", seen: seen("3"), title: "T" }]);
-    assert.deepEqual(made, { creates: [{ op: 3, parent: "4" }, { op: 2, parent: "top" }], edits: [7, 6], links: [4, 5], closes: [1, 0] });
+    assert.deepEqual(made, { creates: [{ op: 3, parent: "4" }, { op: 2, parent: "top" }], edits: [6, 7], links: [4, 5], closes: [1, 0] });
+  });
+});
+
+describe("the order of edits that move text", () => {
+  const edit = (item: string, description: string): RestructureOp => ({ op: "edit", item, seen: seen(item), description });
+  test("an Item that gets text is written before the one that gives it, along a chain and whichever was triaged; reworded, the one that loses less goes first", () => {
+    assert.deepEqual(plan([edit("2", "See 1."), edit("1", "Text 1.\nText 2.")]).edits, [1, 0]);
+    assert.deepEqual(plan([edit("1", "See 2."), edit("2", "Text 1.\nText 2.")]).edits, [1, 0]);
+    // 1 gives to 2, which gives to 3.
+    assert.deepEqual(plan([edit("2", "Text 1."), edit("1", "Moved on, to 2."), edit("3", "Text 3.\nText 2.")]).edits, [2, 0, 1]);
+    assert.deepEqual(plan([edit("2", "Less."), edit("3", "Text 3.\n\nWhat 2 said, in other words.")]).edits, [1, 0]);
+    assert.equal(plan([edit("2", "Text 3."), edit("3", "Text 2.")]).edits.length, 2, "a swap still has an order");
   });
 });
 
@@ -103,6 +115,14 @@ describe("what is done already", () => {
     assert.deepEqual(found([marked("9", newMarker(ref("1"), "abc12345", "new-2", true))]), [{ op: 2, made: ref("9") }]);
     assert.deepEqual(found([marked("9", newMarker(ref("1"), "ffffffff", "new-1")), marked("10", newMarker(ref("3"), "abc12345", "new-1")), marked("11", `"${newMarker(ref("1"), "abc12345", "new-1")}"`)]), []);
     assert.deepEqual(found([marked("9", newMarker(ref("1"), "abc12345", "new-1"))], [{ op: 0, made: ref("8") }]), [{ op: 0, made: ref("8") }], "what was recorded stands");
+  });
+
+  test("an edit is found by its text as a host's format gives it back; another sign, case or word is another text", () => {
+    const made = (body: string, description: string): boolean => doneOps([work("2", { body })], ref("1"), { id: "abc12345", reason: "", ops: [{ op: "edit", item: "2", seen: seen("2"), description }] }).length === 1;
+    assert.ok(made("* one\r\n* **two** `x_y`\n\nMore, f\u200bixed.", "- one\n- __two__ x_y\n\n\nMore, fixed."));
+    assert.ok(made("Head\n\n1. a", "## Head\n1. a"));
+    for (const other of ["More: fixed", "More, fixed?", "more, fixed", "More, not fixed"]) assert.equal(made("More, fixed", other), false, other);
+    assert.equal(made("Use a-b and x_y.", "Use a b and xy."), false);
   });
 
   test("what is done is not checked or planned again, and a link names the Item that was made", () => {

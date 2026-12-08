@@ -52,7 +52,7 @@ test("on a meta branch host, accepting carries out every operation and closes th
     assert.deepEqual(shown.proposal?.problems, []);
     assert.match(shown.decision.words, /proposed restructuring/);
 
-    const response = await fetch(`${url}/api/proposal`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify({ ref: `metaBranch:work:${item.id}`, action: "accept", to: shown.proposal!.at }) });
+    const response = await fetch(`${url}/api/proposal`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify({ ref: `metaBranch:work:${item.id}`, id: shown.proposal!.id, action: "accept" }) });
     const body = (await response.json()) as Record<string, unknown>;
     assert.equal(response.status, 200, JSON.stringify(body));
     assert.equal(body.logged, true);
