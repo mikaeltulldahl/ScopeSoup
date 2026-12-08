@@ -396,7 +396,7 @@ export class SimWorld {
       items: { host: this.host.info.id, write: this.host.write!, work: this.host.work! }, machine: this.machine, ...(this.requests ? { requests: this.requests } : {}),
       drafts: { host: this.draftsHost.info.id, write: this.draftsHost.write!, read: (ref) => this.draftsHost.work!.getWork(ref), machine: this.machine },
       planning: () => ({ bugLabels: ["bug"], plannedSessions: this.configNow.settings.maxParallelSessions.value, level: this.configNow.level }),
-      ...(this.restructures ? { restructure: [{ host: this.host.info.id, write: this.host.write!, read: (ref: Ref) => this.host.work!.getWork(ref), machine: this.machine }], workLeft: (ref: Ref) => workLeft(this.store, this.runner, ref) } : {}),
+      ...(this.restructures ? { restructure: [{ host: this.host.info.id, write: this.host.write!, read: async (ref: Ref) => (this.remote.down > 0 ? this.store.get<WorkItem>(ref) ?? null : this.host.work!.getWork(ref)), machine: this.machine }], workLeft: (ref: Ref) => workLeft(this.store, this.runner, ref) } : {}),
       syncNow: () => (this.lagRead ? Promise.resolve(void (this.readBackOwed = true)) : this.sync()),
     });
   }
@@ -954,7 +954,7 @@ export class SimWorld {
     const n = r.int(1_000_000);
     const ops: Record<string, unknown>[] = [];
     const next = `A-${Math.max(0, ...this.items().map((each) => Number(/^A-(\d+)$/.exec(each.ref.id)?.[1] ?? 0))) + 1}`;
-    const made = Array.from({ length: r.int(3) }, (_, i) => (i === 1 && r.chance(0.3) ? next : `new-${i + 1}`));
+    const made = Array.from({ length: this.rival && r.chance(0.6) ? 2 : r.int(3) }, (_, i) => (i === 1 && r.chance(0.3) ? next : `new-${i + 1}`));
     const parent = (item: string): string | undefined => open.find((each) => each.ref.id === item)?.parent?.id;
     for (const name of made) {
       ops.push({ op: "create", item: name, title: `Part ${name} of ${id}, ${n}`, description: `Do ${name} of ${n}.`, verification: "" });
@@ -1049,7 +1049,7 @@ export class SimWorld {
       else this.remote.cut = { after, how: r.chance(0.5) ? "before" : "lost" };
     }
     // Another machine's person accepts the same restructuring at the same moment, or while this machine carries it out.
-    const rival = this.rival && !this.fair && r.chance(0.5) ? await this.rival(id, plan.id, r.int(1_000_000)) : null;
+    const rival = this.rival && !this.fair && r.chance(0.7) ? await this.rival(id, plan.id, r.int(1_000_000)) : null;
     if (rival && r.chance(0.6)) this.remote.cut = null;
     const pressed: Promise<number>[] = [];
     this.remote.watched = writes;
@@ -1067,20 +1067,24 @@ export class SimWorld {
         this.remote.cut = null;
       };
     }
+    // Or it loses its connection for a while in the middle, and the other goes on once the hold ran out (`send`).
+    else if (rival && r.chance(0.5)) {
+      this.remote.cut = { after: r.int(5), then: () => {
+        this.remote.down = 3 + r.int(15);
+      } };
+    }
     // Either may be the first by a moment.
     else if (rival && (this.remote.cut || r.chance(0.5))) pressed.push(r.chance(0.5) ? rival.press() : Promise.resolve().then(rival.press));
     else if (rival) this.remote.cut = { after: r.int(5), then: () => void pressed.push(Promise.resolve().then(rival.press)) };
-    // This machine loses its connection for a while in the middle: another one may finish it.
-    else if (this.rival && !this.fair && !this.remote.cut && r.chance(0.4)) {
-      this.remote.cut = { after: r.int(5), then: () => {
-        this.remote.down = 3 + r.int(15);
-        this.count("restructure-offline");
-      } };
-    }
     const cut = this.remote.cut;
     const send = async (what: string, seen: typeof proposal): Promise<{ status: number; error?: { code?: string; message?: string } }> => {
       this.remote.watched = writes;
       const answer = await this.request("POST", "/api/proposal", { ref: key, id: seen.id, action: what, ...(what === "edit" ? { ops: own } : {}) }, id);
+      if (rival && this.remote.down > 0) {
+        this.count("restructure-offline");
+        rival.wait(HOLD_MS + 5 * 60_000);
+        pressed.push(rival.again());
+      }
       const rivals = await Promise.all(pressed);
       rivalWon ||= rivals.includes(200);
       rivalBegan ||= rivals.some((status) => status !== 409);
@@ -1125,7 +1129,7 @@ export class SimWorld {
     entry.step = this.step;
     // Not the list of the one who was refused.
     if (rival && rivalBegan && !rivalWon) entry.lists.push(rival.ops);
-    if ((action === "accept" || action === "edit") && !(pressed.length > 0 && !slept && got.status === 409)) entry.lists.push(action === "edit" ? own : plan.ops);
+    if ((action === "accept" || action === "edit") && !(pressed.length > 0 && !slept && this.remote.down === 0 && got.status === 409)) entry.lists.push(action === "edit" ? own : plan.ops);
     if (rival && rivalWon) entry.lists.push(rival.ops);
     if (retried) entry.lists.push(retried);
     // They want back the Item they closed before such a list was to (`proposeRing`).
