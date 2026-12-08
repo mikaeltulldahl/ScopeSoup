@@ -245,7 +245,7 @@ export interface RecordWritesDeps {
 }
 
 /** The writes both hosts keep in the records. */
-export function recordWrites({ records, now, assignee }: RecordWritesDeps): Required<Pick<WritePort, "logLine" | "logLinks" | "claim" | "releaseClaim">> {
+export function recordWrites({ records, now, assignee }: RecordWritesDeps): Required<Pick<WritePort, "logLine" | "logLinks" | "carryOver" | "claim" | "releaseClaim">> {
   const release = (item: Ref): Promise<unknown> => records.append([{ item, kind: "released", by: SCOPESOUP }]);
   return {
     async logLine(item, line) {
@@ -265,6 +265,22 @@ export function recordWrites({ records, now, assignee }: RecordWritesDeps): Requ
       // Nothing is written when the record says so already (#377); one that could not be fetched may not be the newest.
       if (view.problem || said(before) !== said(after)) await records.append([{ item, kind: "links", by: SCOPESOUP, fields }]);
       return before.parent ?? null;
+    },
+    async carryOver(item, facts) {
+      const what = `what moved with ${item.id}`;
+      const view = await records.read("now");
+      if (view.problem) throw unshared(what, view.problem);
+      const lines = view.of(item);
+      // One line says it is done. A vote or a size already in the record is a person's choice on the new issue and stays.
+      if (lines.some((line) => line.kind === "carried")) return { vote: false, scope: false };
+      const vote = facts.vote !== undefined && !lines.some((line) => line.kind === "vote");
+      const scope = facts.scope !== undefined && !lines.some((line) => line.kind === "scope");
+      await records.append([
+        ...(vote ? [{ item, kind: "vote", by: { who: facts.vote!.by, agent: false }, fields: { vote: facts.vote!.value } }] : []),
+        ...(scope ? [{ item, kind: "scope", by: SCOPESOUP, fields: { size: facts.scope!.size, paths: facts.scope!.paths, person: facts.scope!.person } }] : []),
+        { item, kind: "carried", by: SCOPESOUP, fields: { from: facts.from, ...(vote ? { vote: facts.vote!.value } : {}), ...(scope ? { size: facts.scope!.size } : {}) } },
+      ]);
+      return { vote, scope };
     },
     async claim(item, { until }) {
       const person = await assignee(item);
