@@ -1343,12 +1343,15 @@ function goesOnWords(job: Job): string {
 /**
  * What a park that asks nothing any more says, when its answers are in here before the tick has gone on and `answeredElsewhere` does not
  * apply: every one of several questions answered (`answers`, as the card shows them), a restructuring decided in the log on this board
- * (the meta branch), or a rewrite decided on the host (GitHub, Jira). Nothing when something is still asked. Derived each time, never stored.
+ * (the meta branch), a rewrite decided on the host (GitHub, Jira), or anything else the log says is answered or ended (`answeredInLog`: a
+ * question, a not-ready or an escalation answered here while its work waits to be pushed, say). Nothing when something is still asked: a
+ * rewrite answered on this board too, whose own request settles it, or is pressed again when a write of it failed. Derived each time,
+ * never stored.
  */
 export function settledWords(job: Job, item: Pick<WorkItem, "log" | "openQuestions" | "answers">, answers: readonly (string | undefined)[]): string | undefined {
   const ask = askOf(job);
-  if (ask?.is === "questions") {
-    return answers.length > 0 && answers.every((each) => each !== undefined) ? `Every question is answered: ${answers.join(" | ").replace(/[.\s]+$/, "")}. ${goesOnWords(job)}` : undefined;
+  if (ask?.is === "questions" && answers.length > 0 && answers.every((each) => each !== undefined)) {
+    return `Every question is answered: ${answers.join(" | ").replace(/[.\s]+$/, "")}. ${goesOnWords(job)}`;
   }
   if (ask?.is === "restructuring" && !parkedOf(job)?.questions) {
     const decided = restructuringDecided(item, ask.proposal.id);
@@ -1357,7 +1360,10 @@ export function settledWords(job: Job, item: Pick<WorkItem, "log" | "openQuestio
     return line && !line.by.agent ? `${line.by.who || "A person"} answered: ${String(line.fields.answer).replace(/[.\s]+$/, "")}. ${goesOnWords(job)}` : `The restructuring is decided. ${goesOnWords(job)}`;
   }
   if (ask?.is === "rewrite" && rewriteLeft(job, item) === "nothing") return `The triage's rewrite (round ${ask.rewrite.round}) was decided on ${job.item.host}; the machine that decided goes on with it, or this one does after a few minutes`;
-  return undefined;
+  if (!answeredInLog(job, item)) return undefined;
+  const given = (askedInLog(job, item) ?? []).flatMap((each) => (each.answer ? [each.answer] : []));
+  if (given.length === 0) return `What it asked is answered or ended in the item's log. ${goesOnWords(job)}`;
+  return ask?.is === "rewrite" ? undefined : `${given.at(-1)!.by || "A person"} answered: ${given.map((each) => each.text).join(" | ").replace(/[.\s]+$/, "")}. ${goesOnWords(job)}`;
 }
 
 /**

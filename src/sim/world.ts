@@ -1402,12 +1402,18 @@ export class SimWorld {
       // The questions this machine's job asks, by index, where it has the job: a duplicate question's `stopsOn` closes the Item.
       const decisions = rewriteOf(loadJobs(this.store)[key])?.questions ?? [];
       const roll = this.fair ? 0 : r.int(10);
-      const action = roll < 5 ? "accept" : roll < 7 ? "edit" : "reject";
+      let action = roll < 5 ? "accept" : roll < 7 ? "edit" : "reject";
       const text = `Edited by a person, ${v % 1000}.`;
       fairCount();
       // Now and then the read-back after the description is written does not come, as when a fetch fails after the write (from `v`, so
       // the draws stay as they were; single machine only).
-      const got = await this.lagging(!this.fair && ((v >> 4) & 1) === 1, () => this.request("POST", "/api/rewrite", { ref: key, parkedAt, answers, action, ...(action === "edit" ? { text } : {}) }, id));
+      const decide = () => this.request("POST", "/api/rewrite", { ref: key, parkedAt, answers, action, ...(action === "edit" ? { text } : {}) }, id);
+      let got = await this.lagging(!this.fair && ((v >> 4) & 1) === 1, decide);
+      // The description was edited since: Accept is refused, and the message says to edit or reject it.
+      if (this.fair && (got.json as { error?: { code?: string } } | null)?.error?.code === "BODY_CHANGED") {
+        action = "reject";
+        got = await decide();
+      }
       if (got.status === 200) {
         this.count(`rewrite-${action}`);
         const settled = (got.json as { settled?: string }).settled;

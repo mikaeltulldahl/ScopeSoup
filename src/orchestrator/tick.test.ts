@@ -3063,16 +3063,35 @@ test("merging by queue: an item that is not waiting any more leaves the queue; t
   const queue = fakeQueue();
   w.queue = queue;
   await toHandOver(w);
+  const { drain } = queue;
+  let driven = 0;
+  queue.drain = async (sink) => {
+    driven++;
+    await drain(sink);
+  };
   press(w, "mergeQueue.pause");
-  queue.notices.push({ kind: "report-problem", message: "x" });
   await w.run();
-  assert.equal(queue.notices.length, 1, "a notice stays while merging is paused");
+  assert.equal(driven, 0, "nothing is built, checked or pushed while merging is paused");
   press(w, "mergeQueue.start");
   await w.run();
-  assert.equal(queue.notices.length, 0);
+  assert.equal(driven, 1);
   w.store.put(item("1", { state: "done" }), "sync", new Date(w.clock.ms).toISOString());
   await w.run();
   assert.deepEqual(queue.kept.at(-1), []);
+});
+
+test("merging by queue: a merge decided before a restart is applied while the queue is paused, and not after Stop (#450, long seed 57)", async () => {
+  for (const [command, sha] of [["mergeQueue.pause", SHA2], ["stop", undefined]] as const) {
+    const w = world(config(QUEUE), [item("1")]);
+    const queue = fakeQueue();
+    w.queue = queue;
+    await toHandOver(w);
+    press(w, command);
+    queue.notices.push({ kind: "mark-merged", batch: 3, tested: SHA2, members: [{ change: ref("1"), sha: SHA2, head: SHA }] });
+    await w.run();
+    assert.equal(shaOf(w.job("1")), sha, command);
+    assert.equal(queue.notices.length, sha ? 0 : 1, command);
+  }
 });
 
 test("merging by queue: a person's claim takes the change out of the queue; once let go, it is reviewed again and queued (#306)", async () => {

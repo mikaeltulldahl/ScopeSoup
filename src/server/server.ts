@@ -1637,7 +1637,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         // The board shows the Item as the host has it now.
         if (options.syncNow) await options.syncNow();
         else options.onRefresh?.();
-        return sendError(response, 409, "BODY_CHANGED", `The description of ${subject.id} changed since the rewrite was written (on another board, or by an edit): reload the item, then accept, edit or reject it again.`);
+        return sendError(response, 409, "BODY_CHANGED", `The description of ${subject.id} changed since the rewrite was written (on another board, or by an edit), so it cannot be accepted as it is: edit or reject it with the new text in view.`);
       }
       if (newText !== undefined && newText !== body) patch.body = newText;
       if (!isEmptyChange(labelChange)) {
@@ -1887,7 +1887,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       options.onRefresh?.();
       const reason = error instanceof Error ? error.message : String(error);
       const already = `${written ? " The description was written already." : ""}${labelsDone ? " The labels were changed already." : ""}`;
-      if (error instanceof BodyChanged) return sendError(response, 409, "BODY_CHANGED", `${reason} Read the new description next to the rewrite, then accept, edit or reject it again.`);
+      if (error instanceof BodyChanged) return sendError(response, 409, "BODY_CHANGED", `${reason} Read the new description next to the rewrite, then edit or reject it.`);
       if (error instanceof AlreadyAnswered) return sendError(response, 409, "ALREADY_ANSWERED", `${reason}${already}`);
       store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: by().who, data: { reason: `Could not settle the triage's rewrite of ${subject.id} on ${subject.host}: ${reason}` } }, at);
       return sendError(response, 400, "WRITE_REFUSED", `${reason}${already}`);

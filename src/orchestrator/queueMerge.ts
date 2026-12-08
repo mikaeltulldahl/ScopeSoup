@@ -201,8 +201,8 @@ function backToReview(ctx: Context): void {
 /**
  * One tick of the queue: changes that are no longer waiting leave it, a queue the engine paused goes on when a person
  * resumed it on the Queue page, then the queue is driven until it waits for nothing. While merging is paused (Pause
- * merging, Stop, start-up) nothing is driven. Resuming the merge queue switch does not resume a queue the engine paused itself: that is
- * the queue's own health pause, with its own Resume.
+ * merging, Stop, start-up) nothing is driven; what the queue decided before is still applied, unless Stop is on (#450). Resuming the
+ * merge queue switch does not resume a queue the engine paused itself: that is the queue's own health pause, with its own Resume.
  */
 export async function driveQueue(ctx: Context, items: readonly WorkItem[]): Promise<void> {
   const { queue, store } = ctx.deps;
@@ -237,9 +237,10 @@ export async function driveQueue(ctx: Context, items: readonly WorkItem[]): Prom
     runs.delete(queue);
   }
   const waiting = leave();
-  // No drain runs: what the queue decided is applied, then the changes that left it for a hold go back to review. While a drain runs, a
-  // merge it decided may still wait in its outbox; after Stop nothing is applied, so they wait, out of the queue.
-  if (leftForHold(ctx).length > 0 && !mergeQueueStopped(store)) {
+  // No drain runs: what the queue decided is applied (a drain started below does it itself; while merging is paused none starts, and a
+  // change merged before a restart would stay open until a person resumed), then the changes that left it for a hold go back to review.
+  // While a drain runs, a merge it decided may still wait in its outbox; after Stop nothing is applied, so they wait, out of the queue.
+  if ((leftForHold(ctx).length > 0 || !mergeQueueOn(store)) && !mergeQueueStopped(store)) {
     try {
       await queue.deliverDecided({ note: (kind, reason, data) => ctx.commit(kind, reason, undefined, data), deliver: (notice) => apply(ctx, notice) });
       backToReview(ctx);

@@ -15,6 +15,8 @@ export type W =
   | { kind: "not-started" }
   | { kind: "session"; role: Role; settling?: true }
   | { kind: "person"; why: PersonWait; n?: number }
+  /** Parked for a person, and nothing it asked is open any more (`settledInLog`): no person is waited for, the next tick goes on. */
+  | { kind: "answered" }
   | { kind: "blocker"; on: string[] }
   | { kind: "queue" }
   | { kind: "start"; role: Role; cause: StartCause };
@@ -98,6 +100,32 @@ export function unreadChild(item: WorkItem, items: readonly WorkItem[]): boolean
 /** How W names a child the store does not have as one: no Item's key. */
 export const unreadChildKey = (parent: string): string => `${parent}'s unread child`;
 
+/**
+ * Nothing the parked job asked is open any more in the Item's log as this store has it (decision 197): its question lines (those of its
+ * park's set; for a job rebuilt from the log, the set of the line of its time) are all answered or ended. Before they are read back, an
+ * answer to the whole set, or one to each question. Not a rewrite answered on this machine's board: its own request settles it, and a write
+ * of it that failed leaves it to be pressed again. The checker's own reading, apart from the product's (`answeredInLog`).
+ */
+export function settledInLog(item: WorkItem, job: Job, claimant: string): boolean {
+  const parked = parkedOf(job);
+  if (!parked || parked.as === "queued" || parked.as === "handed-over" || parked.retry === "post") return false;
+  const log = item.log ?? [];
+  const ask = askOf(job);
+  // Only lines that ask what this park asks: a park that took another's place in the same instant (a stopped restructuring) has its set.
+  const texts = [parked.reason, ...(ask?.is === "question" ? [ask.decision.question] : ask?.is === "questions" ? ask.list.map((each) => each.question) : ask?.is === "rewrite" ? ask.rewrite.questions.map((each) => each.question) : [])];
+  const questions = log.filter((line) => line.kind === "question" && line.by.agent && texts.includes(String(line.fields.question)));
+  const own = `${job.parks ?? 0}@${parked.at}`;
+  const rebuilt = job.parks === undefined ? questions.find((line) => Date.parse(line.at) === Date.parse(parked.at))?.fields.set : undefined;
+  const set = questions.some((line) => line.fields.set === own) ? own : rebuilt ?? own;
+  const asked = questions.filter((line) => line.fields.set === set);
+  const here = log.some((line) => line.kind === "answer" && !line.by.agent && `scopesoup@${line.by.machine}` === claimant && (line.fields.toSet === set || asked.some((each) => line.fields.toSet === undefined && Date.parse(String(line.fields.to)) === Date.parse(each.at))));
+  if (ask?.is === "rewrite" && here) return false;
+  if (asked.length > 0) return !(item.openQuestions ?? []).some((q) => asked.some((line) => line.fields.question === q.question && Date.parse(line.at) === Date.parse(q.at)));
+  const answers = log.filter((line) => line.kind === "answer" && !line.by.agent && line.fields.toSet === set);
+  if (ask?.is === "rewrite" || ask?.is === "restructuring") return false;
+  return answers.some((line) => line.fields.toQuestion === undefined) || (ask?.is === "questions" && ask.list.every((each) => answers.some((line) => line.fields.toQuestion === each.question)));
+}
+
 export function waitsFor(input: WaitInput): W {
   const { item, job } = input;
   if (closed(item) || job?.at.kind === "merged") return { kind: "nothing" };
@@ -112,6 +140,7 @@ export function waitsFor(input: WaitInput): W {
   if (job && parked) {
     if (parked.as === "queued") return { kind: "queue" };
     if (parked.as === "handed-over") return { kind: "person", why: "merge" };
+    if (settledInLog(item, job, input.claimant)) return { kind: "answered" };
     if (parked.as === "not-ready") return { kind: "person", why: "not-ready" };
     if (parked.as === "escalated") return { kind: "person", why: "escalated" };
     const ask = askOf(job);

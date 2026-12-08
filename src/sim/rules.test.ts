@@ -203,6 +203,20 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("A6", obs({ items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { job: job("A-1", { at: atStep("implement") }) })] }), idle), null);
     assert.match(fires("A6", obs({ items: [owed] }), idle) ?? "", /waits only for a slot/);
   });
+  it("A7", "everything asked is answered, but the card or the page still asks, or the tick does not go on (decision 197, #450)", () => {
+    const parkedAt = (as: string): JobAt => ({ kind: "parked", step: "triage", parked: { as, reason: "Which?", at: AT } }) as JobAt;
+    const done = (over: Partial<ItemObs> = {}): ItemObs => item("A-1", { kind: "answered" }, { job: job("A-1", { at: parkedAt("not-ready") }), card: card("A-1", { actor: "nobody" }), ...over });
+    assert.equal(fires("A7", obs({ items: [done()] })), null);
+    assert.match(fires("A7", obs({ items: [done({ card: card("A-1", { actor: "anyone", reason: "Answer it" }) })] })) ?? "", /it is a person's turn/);
+    assert.equal(fires("A7", obs({ items: [done({ card: card("A-1", { actor: "anyone", waits: "a push that fails" }) })] })), null);
+    // The first tick that starts so goes on, unless the push is owed.
+    assert.match(fires("A7", obs({ items: [done()] }), obs({ action: tick, items: [done()] })) ?? "", /did not go on from it/);
+    const unpushed = { job: job("A-1", { at: parkedAt("not-ready"), unpushed: { owed: true } }) } as Partial<ItemObs>;
+    assert.equal(fires("A7", obs({ items: [done(unpushed)] }), obs({ action: tick, items: [done(unpushed)] })), null);
+    // With something open it is a person's turn.
+    const open = item("A-1", { kind: "person", why: "answer", n: 1 }, { job: job("A-1", { at: parkedAt("needs-decision") }), card: card("A-1", { actor: "nobody", lane: "todo" }) });
+    assert.match(fires("A2", obs({ items: [open] })) ?? "", /but the card's actor is nobody/);
+  });
   it("B1", "an accepted answer missing from the next session's prompt", () => {
     const answers: RecordedAnswer[] = [{ subject: { host: "metaBranch", kind: "work", id: "A-1" }, answer: "metres", by: "Ada", at: AT }];
     const o = obs({ step: 5, answers, ledger: ledger({ answers: [{ step: 2, item: key("A-1"), text: "metres" }] }), started: [started("A-1", "triage")] });
@@ -358,6 +372,11 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     g.mergeToMain(head, "session told", key("A-1"));
     const o = obs({ action: tick, git: gitObs(g), items: [item("A-1", SLOT, { job: job("A-1", { head }) })] });
     assert.match(fires("C2", o, o, o, o) ?? "", /still todo after 3 ticks/);
+    // Merged against its instructions (decision 108): a person is asked to look at it, so it stays open (long seed 108, #450).
+    const reason = "The implementor merged scopesoup/A-1 to main (origin/main contains 0000000) although its instructions said to commit and stop, not to merge.";
+    const asks = (as: string, why: string): Observation => obs({ action: tick, git: gitObs(g), items: [item("A-1", { kind: "person", why: "escalated" }, { job: job("A-1", { head, at: { kind: "parked", step: "implement", parked: { as, reason: why, at: AT } } as JobAt }) })] });
+    assert.equal(fires("C2", ...Array.from({ length: 4 }, () => asks("escalated", reason))), null);
+    assert.match(fires("C2", ...Array.from({ length: 4 }, () => asks("escalated", "The check failed."))) ?? "", /still todo after 3 ticks/);
   });
   it("C3", "a closed Item keeps its job and a live session (decision 5)", () => {
     const o = obs({ action: tick, items: [item("A-1", NOTHING, { item: workItem("A-1", { state: "abandoned" }), job: job("A-1"), live: [{ id: "s1", role: "triage" }] })] });
@@ -1097,6 +1116,14 @@ async function holdsOn(id: string, options: Shrunk, actions: Action[]): Promise<
   const result = await play(1, options as RunOptions, actions, RULES.filter((each) => each.id === id));
   assert.deepEqual(result.failures.filter((f) => f.rule === id).map((f) => f.message), []);
 }
+
+describe("long seeds that broke rules (#450)", { concurrency: 1 }, () => {
+  test("A3: long seed 53, shrunk: a lost store's job is not rebuilt while another machine's claim stands, and is at the first tick after", async () => {
+    const steps: Action[] = [{ kind: "tick" }, { kind: "end", item: "A-1", v: 795664 }, { kind: "foreign-claim", item: "A-1" }, { kind: "tick" }, { kind: "lose-store" }, { kind: "tick" }];
+    await holdsOn("A3", { items: 6, level: 3, slots: 3, steps: 600, profile: "normal", ageing: true }, steps);
+    await holdsOn("A3", { items: 6, level: 3, slots: 3, steps: 600, profile: "normal", ageing: true }, [...steps, { kind: "clock", ms: 10800000 }, { kind: "sync" }, { kind: "tick" }, { kind: "tick" }]);
+  });
+});
 
 describe("the checker reads what holds a first implement step back as the product does (#390)", { concurrency: 1 }, () => {
   /** A world where A-1 waits at its first implement step on src/a.ts, and `setUp` made what holds it. */
