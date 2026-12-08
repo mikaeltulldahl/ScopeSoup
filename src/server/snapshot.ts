@@ -5,7 +5,7 @@ import { loadOutbox, withOutbox } from "../orchestrator/outbox.ts";
 import type { JobStage, Snapshot, RunnerState, SyncState } from "../core/snapshot.ts";
 import type { Batch, Change, Ref, Parked, ParkedAsk, Run, Session, WorkItem } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
-import { loadJobs, resumesStep, parkedOf, stepAt, askOf, answeredOf, answeredElsewhere, askedInLog, rewriteLeft, pushNotice, keepsOf } from "../orchestrator/jobs.ts";
+import { loadJobs, resumesStep, parkedOf, stepAt, askOf, answeredOf, answeredElsewhere, settledWords, askedInLog, rewriteLeft, pushNotice, keepsOf } from "../orchestrator/jobs.ts";
 import { phaseOf, pickOf } from "../orchestrator/phase.ts";
 import { readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { busyElsewhere, busyItems, sameFilesWait } from "../orchestrator/candidates.ts";
@@ -103,7 +103,11 @@ function parkedView(job: Job, item: WorkItem | null, self: string | undefined): 
   const elsewhere = item ? answeredElsewhere(job, item, self) : undefined;
   if (elsewhere) return { subject: job.item, as, reason: elsewhere, at, ask: { is: "answered-elsewhere" } };
   const base = { subject: job.item, reason, at, ...(resumesStep(job) ? { canStartOver: true } : {}) };
-  return as === "needs-decision" ? { ...base, as, ask: parkedAsk(job, item) } : { ...base, as, ask: { is: "text" } };
+  if (as !== "needs-decision") return { ...base, as, ask: { is: "text" } };
+  const ask = parkedAsk(job, item);
+  // Answered here before the tick goes on: it asks nothing, as when another machine's board answered it.
+  const settled = item ? settledWords(job, item, ask.is === "questions" ? ask.list.map((each) => each.answer) : []) : undefined;
+  return settled ? { subject: job.item, as, reason: settled, at, ask: { is: "answered-elsewhere" } } : { ...base, as, ask };
 }
 
 /** What a job parked on a decision asks, with the answers known here. */
@@ -133,7 +137,7 @@ function parkedAsk(job: Job, item: WorkItem | null): ParkedAsk {
     case "rewrite": {
       const { original, text, round, questions, labels, droppedLabels } = ask.rewrite;
       return {
-        is: "rewrite", left: rewriteLeft(job, item),
+        is: "rewrite", left: rewriteLeft(job, item) === "rewrite" ? "rewrite" : "all",
         rewrite: {
           original, text, round,
           questions: questions.map(({ question, options, recommendation, context, multiSelect, stopsOn, link }, index) => ({ index, question, options, recommendation, ...(context ? { context } : {}), ...(multiSelect ? { multiSelect } : {}), ...(stopsOn ? { stopsOn } : {}), ...(link ? { link } : {}) })),

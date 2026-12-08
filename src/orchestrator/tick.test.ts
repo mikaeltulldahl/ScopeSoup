@@ -8312,7 +8312,7 @@ describe("a rewrite's questions answered on one machine (#432)", () => {
         const { a, b, boardB } = boards;
         const before = await boardB();
         assert.deepEqual(before.asks, UNITS.map((each) => each.question));
-        assert.match(before.reason, /^Answer the question/);
+        assert.match(before.reason, /^Accept, edit or reject the rewrite of the description \(triage, round 1\); another answer to its questions? runs the triage again$/);
         const recommended = UNITS.map((each) => each.recommendation);
         if (via === "POST /api/rewrite") {
           boards.claims();
@@ -8559,7 +8559,7 @@ test("Jira: a rewrite decided on one machine ends the park on another, as on Git
   };
   await tickB();
   assert.equal(parkedOf(loadJobs(b.store)[key])?.as, "needs-decision");
-  assert.match(cardJira(b, key).reason, /^Answer the question/);
+  assert.match(cardJira(b, key).reason, /^Accept, edit or reject the rewrite of the description \(triage, round 1\); another answer to its questions? runs the triage again$/);
 
   // The question answered with the recommendation, then the rewrite accepted, both on A's board.
   await jira.write.answerQuestion!(made.work, posted.questions[0]!, { answer: "Metric", by: "Ada" });

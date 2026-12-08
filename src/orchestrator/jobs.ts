@@ -1326,13 +1326,38 @@ export function answeredElsewhere(job: Job, item: Pick<WorkItem, "log" | "openQu
   const given = decided && !decided.by.agent ? [{ text: String(decided.fields.answer), by: decided.by.who, machine: decided.by.machine }] : asked.flatMap((each) => (each.answer ? [each.answer] : []));
   const last = given[given.length - 1];
   if (!given.some((each) => each.machine && `scopesoup@${each.machine}` !== claimant)) return undefined;
+  return `${last!.by || "A person"} answered${last!.machine ? ` on ${last!.machine}` : ""}: ${given.map((each) => each.text).join(" | ").replace(/[.\s]+$/, "")}. ${goesOnWords(job)}`;
+}
+
+/** When the work goes on once the park's answers are in: at the next look, or after what the answer waits for (`answerWaitsFor`). */
+function goesOnWords(job: Job): string {
   const goesOn = {
     "wrap-up": "The work goes on once the agent here has wrapped up.",
     push: `The work goes on once ${job.branch} is pushed from here.`,
     "mended-push": `The work goes on once a person has mended ${job.branch} here and it is pushed.`,
   };
   const waits = answerWaitsFor(job);
-  return `${last!.by || "A person"} answered${last!.machine ? ` on ${last!.machine}` : ""}: ${given.map((each) => each.text).join(" | ").replace(/[.\s]+$/, "")}. ${waits ? goesOn[waits] : "The work goes on at the next look."}`;
+  return waits ? goesOn[waits] : "The work goes on at the next look.";
+}
+
+/**
+ * What a park that asks nothing any more says, when its answers are in here before the tick has gone on and `answeredElsewhere` does not
+ * apply: every one of several questions answered (`answers`, as the card shows them), a restructuring decided in the log on this board
+ * (the meta branch), or a rewrite decided on the host (GitHub, Jira). Nothing when something is still asked. Derived each time, never stored.
+ */
+export function settledWords(job: Job, item: Pick<WorkItem, "log" | "openQuestions" | "answers">, answers: readonly (string | undefined)[]): string | undefined {
+  const ask = askOf(job);
+  if (ask?.is === "questions") {
+    return answers.length > 0 && answers.every((each) => each !== undefined) ? `Every question is answered: ${answers.join(" | ").replace(/[.\s]+$/, "")}. ${goesOnWords(job)}` : undefined;
+  }
+  if (ask?.is === "restructuring" && !parkedOf(job)?.questions) {
+    const decided = restructuringDecided(item, ask.proposal.id);
+    if (!decided) return undefined;
+    const line = decided.line;
+    return line && !line.by.agent ? `${line.by.who || "A person"} answered: ${String(line.fields.answer).replace(/[.\s]+$/, "")}. ${goesOnWords(job)}` : `The restructuring is decided. ${goesOnWords(job)}`;
+  }
+  if (ask?.is === "rewrite" && rewriteLeft(job, item) === "nothing") return `The triage's rewrite (round ${ask.rewrite.round}) was decided on ${job.item.host}; the machine that decided goes on with it, or this one does after a few minutes`;
+  return undefined;
 }
 
 /**

@@ -1,6 +1,6 @@
 // Turns: who must act next on each item, and why, in plain words.
 
-import type { Actor, Change, Ref, Parked, Session, Turn, TurnActor, WorkItem } from "../model/types.ts";
+import type { Actor, Change, Ref, Parked, ParkedAsk, Session, Turn, TurnActor, WorkItem } from "../model/types.ts";
 import { HANDBACK_LABEL, holdStands, ITEM_BRANCH_PREFIX } from "../model/people.ts";
 import { refKey } from "../model/types.ts";
 import { batchProgress } from "./estimates.ts";
@@ -399,9 +399,13 @@ function parkedTurn(parked: Parked, situation: Situation, now: Date): Draft {
       const open = ask.list.filter((question) => question.answer === undefined);
       return { ...base, waits: `${open.length} question${open.length === 1 ? "" : "s"}`, reason: `Answer ${open.length} of ${ask.list.length} questions: ${(open[0] ?? ask.list[0]!).question}` };
     }
-    case "rewrite":
-      if (ask.left === "nothing") return { actor: "nobody", tone: "waiting", since, reason: `The triage's rewrite (round ${ask.rewrite.round}) was decided on ${item.ref.host}; the machine that decided goes on with it, or this one does after a few minutes` };
-      return { ...base, waits: "a rewrite to accept", reason: ask.left === "rewrite" ? `Accept, edit or reject the rewrite of the description: its questions are answered (triage, round ${ask.rewrite.round})` : `Answer the question: ${reason}` };
+    case "rewrite": {
+      const { round, questions } = ask.rewrite;
+      const words = questions.length === 0 ? `Accept, edit or reject the rewrite of the description (triage, round ${round})`
+        : ask.left === "rewrite" ? `Accept, edit or reject the rewrite of the description: its questions are answered (triage, round ${round})`
+        : `Accept, edit or reject the rewrite of the description (triage, round ${round}); another answer to its question${questions.length === 1 ? "" : "s"} runs the triage again`;
+      return { ...base, waits: "a rewrite to accept", reason: words };
+    }
     case "restructuring":
       return { ...base, waits: "a restructuring to accept", reason: `Accept, edit or reject the proposed restructuring: ${ask.proposal.reason}` };
     case "text":
@@ -414,6 +418,23 @@ function parkedTurn(parked: Parked, situation: Situation, now: Date): Draft {
   }
 }
 
+
+/** What a parked decision still has open, in words for "It also waits for ...": nothing for one that asks nothing any more. */
+function openAsks(ask: ParkedAsk): string {
+  switch (ask.is) {
+    case "answered-elsewhere": return "";
+    case "questions": {
+      const open = ask.list.filter((question) => question.answer === undefined).length;
+      return open > 0 ? `${open} question${open === 1 ? "" : "s"}` : "";
+    }
+    case "rewrite": {
+      const open = ask.left === "rewrite" ? 0 : ask.rewrite.questions.length;
+      return open > 0 ? `the rewrite and ${open} question${open === 1 ? "" : "s"}` : "the rewrite to be decided";
+    }
+    case "restructuring": return "a decision on the restructuring";
+    default: return "1 question";
+  }
+}
 
 /**
  * The card's reason. Where several causes hold, the first wins (decision 3): a person's hold; a running session; parked for a person;
@@ -444,9 +465,9 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
     // Scope Soup's own commit of what was left was refused (a hook): the files or the hook, not the remote.
     const commit = push.error.startsWith(COMMIT_REFUSED);
     const advice = pushAdvice(push.error, ITEM_BRANCH_PREFIX + item.ref.id);
-    // Its questions still open: of several, those without an answer; one question asked otherwise.
-    const open = parked?.as !== "needs-decision" || parked.ask.is === "answered-elsewhere" ? 0 : parked.ask.is === "questions" ? parked.ask.list.filter((question) => question.answer === undefined).length : 1;
-    const also = open > 0 ? ` It also waits for ${open} question${open === 1 ? "" : "s"}.` : "";
+    // What is really open: of several questions, those without an answer; a rewrite with its questions; a restructuring.
+    const open = parked?.as === "needs-decision" ? openAsks(parked.ask) : "";
+    const also = open ? ` It also waits for ${open}.` : "";
     return { actor: "anyone", tone: "yours", since: push.since, waits: "a push that fails", reason: `Its work could not be ${commit ? "committed" : "pushed"} since ${push.since}: ${push.error} ${advice}, and goes on once it is through.${also}` };
   }
   // Answered on another machine's board, it asks nothing more, unless the Item has another question open.

@@ -1,7 +1,7 @@
 // The item page: the item drawn with everything attached. It stores nothing of its own.
 
 import { itemTextHash } from "./answerReuse.ts";
-import { doneOps, listKey, restructuringDecided, restructuringNow } from "./restructure.ts";
+import { doneOps, listKey, restructuringNow } from "./restructure.ts";
 import type { Ref, Run, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { assumptionViews, batchView, changeLink, itemLink, sessionView } from "./board.ts";
@@ -164,9 +164,7 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
     history: item.history ?? [],
     assumptions: assumptionViews(item, index),
   };
-  const parkedHere = index.parkedByWork.get(key);
-  // A restructuring decided on another machine's board waits for nobody; the next tick lets this machine's job go.
-  const parked = parkedHere?.ask?.is === "restructuring" && restructuringDecided(item, parkedHere.ask.proposal.id) ? undefined : parkedHere;
+  const parked = index.parkedByWork.get(key);
   // The steps from the item's log (meta branch), or from Scope Soup's records (GitHub, Jira); costs and links from the store's sessions.
   const mergedMark = item.merged && !item.merged.reopened ? item.merged : undefined;
   page.rounds = buildRounds({
