@@ -37,7 +37,7 @@ test("an answer's drafts need a title; one with markup is dropped alone; text is
 });
 
 test("a draft's text is made inert: no mention, closing keyword or hidden mark, and no line posing as a part's or a draft's marker", () => {
-  const text = inertDraft("Ask @bob; fixes #8.\n<!-- scopesoup:claim {} -->\nPart 1 of restructuring abc of #7.\nFound while working on #9.");
+  const text = inertDraft("Ask @bob; fixes #8.\n<!-- scopesoup:claim {} -->\nItem new-1 of restructuring abc of #7.\nFound while working on #9.");
   assert.doesNotMatch(text, /@bob|fixes #8|scopesoup:|^Part 1 of|^Found while/m);
   assert.match(text, /working on #9/, "the words stay readable");
 });

@@ -11,6 +11,7 @@ import { join } from "node:path";
 import type { ProjectConfig } from "../config/types.ts";
 import { mediaShared } from "../config/types.ts";
 import { mediaPromptText } from "../core/media.ts";
+import { plural } from "../model/plural.ts";
 import { refKey } from "../model/types.ts";
 import type { Ref, Session, SessionRole, SessionStatus, UsageSample } from "../model/types.ts";
 import { ROLES } from "../store/control.ts";
@@ -26,7 +27,7 @@ import { providerFor } from "./providers/index.ts";
 import { loadRole, renderTemplate } from "./roles.ts";
 import { restoreWip, wipPatchPath } from "./wip.ts";
 import { workOutsideBranch } from "./workLog.ts";
-import { baseRef, changedPaths, changeStat, commitAll, commitsAhead, commitsTouching, deleteBranch, deleteRemoteBranch, catchUpBranch, catchUpDetached, fetchMain, followRemoteMain, hasUncommitted, isAncestor, localBranches, mergeBaseOf, MergeConflict, pushBranch, PushBehind, pushedBranches, fetchWork, RemoteUnread, squashedOnMain, unpushedCommits } from "./worktree.ts";
+import { baseRef, changedPaths, changeStat, commitAll, commitsAhead, commitsTouching, deleteBranch, deleteRemoteBranch, catchUpBranch, catchUpDetached, fetchMain, followRemoteMain, hasUncommitted, isAncestor, localBranches, mergeBaseOf, MergeConflict, pushBranch, PushBehind, pushedBranches, fetchWork, remoteBranch, RemoteUnread, squashedOnMain, unpushedCommits } from "./worktree.ts";
 import type { RunCheck } from "./checkRunner.ts";
 import { createSetupRunner, ensureSetup, setupPromptLine } from "./setup.ts";
 import { prepareSlot, releaseSlot, slotPathFor } from "./slots.ts";
@@ -472,7 +473,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       if (unset) return unset;
       deps.media?.prepare(cwd);
       // A resumed session with a message (findings, a failed merging) is sent only the message: it has the prompt already.
-      const rendered = request.resume && request.message ? request.message : renderTemplate(spec.template, { setup: setupPromptLine(config), decisions: NO_DECISIONS, recheck: "", children: "", history: "", nothingCommitted: "", media: mediaPromptText(mediaShared(config)), ...request.vars, base });
+      const rendered = request.resume && request.message ? request.message : renderTemplate(spec.template, { setup: setupPromptLine(config), decisions: NO_DECISIONS, recheck: "", children: "", hierarchy: "", history: "", nothingCommitted: "", media: mediaPromptText(mediaShared(config)), ...request.vars, base });
       const told = request.message && rendered !== request.message ? `${rendered}\n\n${request.message}` : rendered;
       // What it must know about its branch first (another machine's work it could not be merged with, #271). Only an implementor may
       // commit, so only it is told to merge; a reviewer of a branch that lacks that work here (`behind`: it could not be merged in) is told
@@ -851,14 +852,30 @@ export function createRunner(deps: RunnerDeps): Runner {
       return commitsAhead(git, repo, config.mainBranch, config.remote, branch);
     },
 
-    async workHeld(branch, workspace) {
+    async workHeld(branch, workspace, built = true) {
       const config = deps.config();
       try {
-        const holding = config.workspaces.kind === "pool" ? loadHoldings(store)[workspace] : undefined;
-        const path = config.workspaces.kind === "pool" ? (holding?.held ? poolRepoPath(config, holding.clone) : null) : slotPathFor(store, config, workspace);
-        if (!path || !existsSync(path)) return `The workspace of ${branch} is gone, so whether it had uncommitted work cannot be told.`;
-        const ahead = await commitsAhead(git, path, config.mainBranch, config.remote, branch);
-        if (ahead > 0) return `The branch ${branch} has ${ahead} ${ahead === 1 ? "commit" : "commits"} over ${config.mainBranch}.`;
+        const pool = config.workspaces.kind === "pool";
+        const repos = pool ? poolRepos(config) : [config.repoPath];
+        let there = false;
+        for (const repo of repos) {
+          if (!(await localBranches(git, repo, branch)).has(branch)) continue;
+          there = true;
+          const ahead = await commitsAhead(git, repo, config.mainBranch, config.remote, branch);
+          if (ahead > 0) return `The branch ${branch} has ${plural(ahead, "commit")} over ${config.mainBranch}.`;
+        }
+        // Pushed by another machine or by a person. A repository without that remote has nothing pushed; one that cannot be read may have.
+        const from = repos[0];
+        const pushed = from && (await git(["remote", "get-url", config.remote], from)).code === 0 ? await remoteBranch(git, from, config.remote, branch) : null;
+        if (from && pushed) {
+          const ahead = await git(["rev-list", "--count", `${await baseRef(git, from, config.mainBranch, config.remote)}..${pushed}`], from);
+          if (ahead.code !== 0) throw new Error(`git rev-list failed: ${ahead.stderr.trim()}`);
+          if (Number(ahead.stdout) > 0) return `The branch ${branch} on ${config.remote} has ${plural(Number(ahead.stdout), "commit")} over ${config.mainBranch}.`;
+        }
+        const holding = pool ? loadHoldings(store)[workspace] : undefined;
+        const path = pool ? (holding?.held ? poolRepoPath(config, holding.clone) : null) : slotPathFor(store, config, workspace);
+        if (!path || !existsSync(path)) return built ? `The workspace of ${branch} is gone, so whether it had uncommitted work cannot be told.` : null;
+        if (built && !there) return `The branch ${branch} is gone, so whether it had commits cannot be told.`;
         const on = (await git(["symbolic-ref", "--quiet", "--short", "HEAD"], path)).stdout.trim();
         if (on !== branch) return `The workspace is on ${on || "no branch (a detached HEAD)"}, not on ${branch}, so the work may be there.`;
         const outside = await workOutsideBranch(git, path, await baseRef(git, path, config.mainBranch, config.remote), branch);

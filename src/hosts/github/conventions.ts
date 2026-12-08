@@ -3,8 +3,10 @@
 
 import { branchAsked } from "../../model/branchQuestion.ts";
 import { asLabelChange, changeText, isEmptyChange } from "../../model/labels.ts";
-import type { Actor, Assumption, DecisionOption, HostRewrite, LabelChange, HostRecord, OpenQuestion, OriginalFate, PartGoes, RecordedAnswer, ProposedPart, Ref, WorkItem } from "../../model/types.ts";
-import { asOptions, asRestructuringRecord, optionText } from "../../model/types.ts";
+import type { Actor, Assumption, DecisionOption, HostRewrite, LabelChange, HostRecord, OpenQuestion, RecordedAnswer, Ref, WorkItem } from "../../model/types.ts";
+import type { ProposedRestructuring } from "../../model/restructure.ts";
+import { asProposedRestructuring, opWords, proposedOf } from "../../model/restructure.ts";
+import { asOptions, optionText } from "../../model/types.ts";
 import type { WorkPort } from "../../ports/host.ts";
 import { WorkGone } from "../../ports/host.ts";
 import type { ItemRecord, Records, RecordsView } from "../records.ts";
@@ -170,12 +172,8 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
         const context = str(data.context);
         if (context) question.context = context;
         if (data.multiSelect === true) question.multiSelect = true;
-        if (typeof data.proposal === "object" && data.proposal !== null && !Array.isArray(data.proposal)) {
-          const proposal = data.proposal as Record<string, unknown>;
-          const carried = str(proposal.carried);
-          const restructuring = asRestructuringRecord(proposal);
-          if (restructuring) question.proposal = { reason: str(proposal.reason), ...restructuring, ...(carried ? { carried } : {}) };
-        }
+        const proposal = asProposedRestructuring(data.proposal);
+        if (proposal) question.proposal = proposal;
         const n = typeof data.n === "number" && Number.isInteger(data.n) && data.n > 0 ? data.n : undefined;
         const rewrite = typeof data.rewrite === "number" ? data.rewrite : undefined;
         questions.push({ id: comment.id, ...(n ? { n } : {}), question, optionTexts: question.options.map(optionText), answered: false, ...(rewrite !== undefined ? { rewrite } : {}) });
@@ -350,7 +348,7 @@ export function questionNumber(comment: RestComment | undefined): number | undef
 }
 
 /** What a question comment says: `**Qn: question**`, the context, the options, how to answer; then its marker. The text is inert already. */
-export function questionBody(n: number, ask: { question: string; options: DecisionOption[]; recommendation?: string; context?: string; multiSelect?: true; parked: string; step: string; rewrite?: string; proposal?: { id: string; reason: string; original: OriginalFate; parts: ProposedPart[]; carried?: string } }): string {
+export function questionBody(n: number, ask: { question: string; options: DecisionOption[]; recommendation?: string; context?: string; multiSelect?: true; parked: string; step: string; rewrite?: string; proposal?: ProposedRestructuring }): string {
   const option = (each: DecisionOption): string => {
     const label = typeof each === "string" ? each : each.label;
     const description = typeof each === "string" ? "" : each.description;
@@ -361,8 +359,8 @@ export function questionBody(n: number, ask: { question: string; options: Decisi
     `**Q${n}: ${ask.question.trim()}**`,
     ...(ask.context?.trim() ? [ask.context.trim()] : []),
     ...(ask.options.length > 0 ? [`${ask.multiSelect ? "Pick one or more.\n\n" : ""}${ask.options.map(option).join("\n")}`] : []),
-    // A proposed restructuring lists its parts and where each goes; it is decided on Scope Soup's board.
-    ...(ask.proposal ? [ask.proposal.parts.map((part, index) => `${index + 1}. **${part.title.trim()}** (${GOES_WORDS[part.goes]}${part.goes === "into" ? ` #${part.into}` : ""})${part.description.trim() ? `: ${part.description.trim()}` : ""}`).join("\n"), `This Item ${FATE_WORDS[ask.proposal.original]}.`] : []),
+    // A proposed restructuring lists its operations, with the texts of new Items; it is decided on Scope Soup's board, which shows the edits as diffs.
+    ...(ask.proposal ? [ask.proposal.ops.map((op, index) => `${index + 1}. ${opWords(ask.proposal!.ops, op)}${op.op === "create" && op.description ? `: ${op.description}` : ""}`).join("\n")] : []),
     ask.proposal ? "Accept, edit or reject the restructuring on Scope Soup's board." : `Answer on Scope Soup's board, or reply here with \`A${n}: <your answer>\`.`,
   ].join("\n\n");
   return withMarker(visible, "question", {
@@ -370,14 +368,9 @@ export function questionBody(n: number, ask: { question: string; options: Decisi
     ...(ask.recommendation ? { recommendation: ask.recommendation } : {}), ...(ask.context?.trim() ? { context: ask.context.trim() } : {}), ...(ask.multiSelect ? { multiSelect: true } : {}),
     parked: ask.parked, step: ask.step,
     ...(ask.rewrite ? { rewrite: Number(ask.rewrite) } : {}),
-    ...(ask.proposal ? { proposal: { id: ask.proposal.id, reason: ask.proposal.reason, original: ask.proposal.original, parts: ask.proposal.parts, ...(ask.proposal.carried ? { carried: ask.proposal.carried } : {}) } } : {}),
+    ...(ask.proposal ? { proposal: proposedOf(ask.proposal) } : {}),
   });
 }
-
-/** Where a part goes, as a question comment says it. */
-const GOES_WORDS: Record<PartGoes, string> = { original: "stays in this Item", child: "new sub-issue", related: "new related issue", unlinked: "new issue", into: "added to" };
-/** What becomes of the Item, as a question comment says it. */
-const FATE_WORDS: Record<OriginalFate, string> = { keeps: "keeps the part that stays in it", umbrella: "becomes the parent of its sub-issues", replaced: "is closed as replaced by the parts" };
 
 /** A question comment withdrawn by Scope Soup: one line saying so, then its marker with `withdrawn`, which keeps its number used. */
 export function withdrawnBody(data: Record<string, unknown>): string {

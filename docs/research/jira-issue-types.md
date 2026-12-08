@@ -31,7 +31,7 @@ A site with a custom level (Story above Task) reports Epic 2, Story 1, Task and 
 ## What Scope Soup does
 
 - Keeps `issuetype.name` on the Item as read (`issueType`), refreshed with every sync; shown as a tag.
-- A split's child gets a type one level below the parent's, from the project's types as read when the child is made. Cloud: the types with `hierarchyLevel` one below. Data Center: a Sub-task, unless the parent is a Sub-task or an Epic (the Epic Link field is not written). Where several types qualify: `childIssueType`, then `issueType`, then the first listed. Where none qualifies, or Jira refuses the link (a Bug that takes no children), the part is made on its own and linked as related (#364). If the project's types cannot be read, `childIssueType` is tried as before.
+- A split's child gets a type one level below the parent's, from the project's types as read when the child is made. Cloud: the types with `hierarchyLevel` one below. Data Center: a Sub-task, unless the parent is a Sub-task or an Epic (the Epic Link field is not written). Where several types qualify: `childIssueType`, then `issueType`, then the first listed. Where none qualifies, or Jira refuses the link (a Bug that takes no children), the Item is made on its own with its parent in Scope Soup's record (decision 175); a restructuring that asks for a parent no type allows is refused (decision 179). If the project's types cannot be read, `childIssueType` is tried as before.
 - The type of an existing issue is not edited: Jira usually needs its Move wizard.
 
 ## Sources

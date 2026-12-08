@@ -35,6 +35,12 @@ export function triagedText(item: Pick<WorkItem, "title" | "body" | "verificatio
   };
 }
 
+/** The texts as a triage of `item` that starts now finds them (`Job.triaging`). */
+export function triagingOn(item: WorkItem, items: readonly WorkItem[]): NonNullable<Job["triaging"]> {
+  const others = items.filter((each) => each.ref.host === item.ref.host && each.ref.id !== item.ref.id && isOpen(each));
+  return { text: triagedText(item), others: Object.fromEntries(others.map((each) => [each.ref.id, itemTextHash(each)])) };
+}
+
 const isOpen = (item: WorkItem | undefined): boolean => item === undefined || (item.state !== "done" && item.state !== "abandoned");
 
 /** The ref keys of the Item's blockers that are open (an unknown one counts as open, as `readyItems` counts it). */

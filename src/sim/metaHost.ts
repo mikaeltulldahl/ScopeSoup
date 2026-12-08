@@ -18,6 +18,19 @@ export interface MetaFiles {
   log: string;
 }
 
+/** A write of an Item's file: `before` is missing when it made the Item. */
+export interface ItemWrite {
+  id: string;
+  before?: ItemFields;
+  after: ItemFields;
+}
+
+const fieldsIn = (id: string, itemMd: string): ItemFields => {
+  const parsed = parseItem(itemMd, id);
+  if (!parsed.ok) throw new Error(`The item ${id} cannot be read: ${parsed.problems.join("; ")}`);
+  return parsed.fields;
+};
+
 /** The shared remote. Several hosts (machines) may write to it; each write is a compare-and-swap on `version`. */
 export class MetaRemote {
   version = 0;
@@ -30,6 +43,10 @@ export class MetaRemote {
   refusedRewrites: string[] = [];
   /** How many swaps lost the race and were decided again. */
   retries = 0;
+  /** While set, each write that changes an Item's file is noted here (an accepted restructuring, decision 179). */
+  watched: ItemWrite[] | null = null;
+  /** The connection breaks at a write, `after` more: before it is made, after it (the answer is lost), or `then` runs after it and the write stands. */
+  cut: { after: number; how: "before" | "lost" } | { after: number; then: () => void } | null = null;
 
   /** Swaps in `next` if the remote is still at `expected`. Throws on a write that is not append-only. */
   swap(expected: number, next: ReadonlyMap<string, MetaFiles>): boolean {
@@ -43,8 +60,17 @@ export class MetaRemote {
         throw new WriteLater(`The remote refused it: ${why}.`);
       }
     }
+    const cut = this.cut && this.cut.after-- === 0 ? this.cut : null;
+    if (cut) this.cut = null;
+    if (cut && "how" in cut && cut.how === "before") throw new WriteLater("the connection broke");
+    for (const [id, file] of next) {
+      const had = this.files.get(id)?.itemMd;
+      if (this.watched && had !== file.itemMd) this.watched.push({ id, ...(had === undefined ? {} : { before: fieldsIn(id, had) }), after: fieldsIn(id, file.itemMd) });
+    }
     this.files = next;
     this.version++;
+    if (cut && "then" in cut) cut.then();
+    else if (cut) throw new WriteLater("the connection broke after the write");
     return true;
   }
 
@@ -94,7 +120,10 @@ export function metaHost(options: MetaHostOptions): Host {
       const next = new Map(files);
       let target = id;
       if (target === null) {
-        const n = remote.next.get(idPrefix) ?? 1;
+        // Past an Item whose making was told as failed, though it was made (`cut`).
+        let n = remote.next.get(idPrefix) ?? 1;
+        while (files.has(`${idPrefix}-${n}`)) n++;
+        remote.next.set(idPrefix, n);
         target = `${idPrefix}-${n}`;
       }
       change(next, target);
@@ -119,7 +148,7 @@ export function metaHost(options: MetaHostOptions): Host {
     async createWork(input: NewWork) {
       const fields = canonicalItem({
         title: input.title, ...(input.body !== undefined ? { body: input.body } : {}), ...(input.state ? { state: input.state } : {}),
-        ...(input.labels ? { labels: input.labels } : {}), ...(input.blockedBy ? { blockedBy: input.blockedBy.map(idOf) } : {}),
+        ...(input.labels ? { labels: input.labels } : {}), ...(input.blockedBy ? { blockedBy: input.blockedBy.map(idOf) } : {}), ...(input.parent ? { parent: idOf(input.parent) } : {}),
         ...(input.verification ? { verification: input.verification } : {}), ...(input.priority ? { priority: input.priority } : {}),
         // As the real adapter: new Items land in Backlog (decision 121).
         ...(input.lane !== "todo" && (input.state ?? "todo") === "todo" ? { lane: "backlog" as const } : {}),
