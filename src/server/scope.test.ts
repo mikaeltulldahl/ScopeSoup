@@ -92,6 +92,16 @@ describe("an Item's size and paths on its page (#369)", { concurrency: 3 }, () =
       assert.equal((await post(b, { ref: key, size: "large", paths: ["src/channel"] }, "jonas")).status, 200);
       assert.deepEqual(await scopeOf(b, key), { size: "large", paths: ["src/channel"], from: "person", by: "jonas", canEdit: true });
 
+      // Held for a split with no job here, and a question of someone else's is open too: a smaller size ends only the question about the split.
+      saveJobs(store, {});
+      const ask = (who: string, question: string, set?: string) => host.write!.appendLog!(ref, { kind: "question", by: { who, agent: true }, fields: { question, ...(set ? { set, parked: "not-ready" } : {}) } });
+      await ask("helper", "Which buoy is it?");
+      await ask("scopesoup", TOO_LARGE, "1@2026-12-01T09:30:00.000Z");
+      await sync.refreshNow();
+      assert.equal((await host.work.getWork(ref))!.openQuestions?.length, 2);
+      assert.equal((await post(b, { ref: key, size: "small" })).status, 200);
+      assert.deepEqual((await host.work.getWork(ref))!.openQuestions?.map((each) => each.question), ["Which buoy is it?"]);
+
       // Held for a split again, and two people set it smaller at once: one answer in the log, not two.
       const again: Job = { ...job, at: atStep("triage") };
       parkJob(again, { as: "not-ready", reason: TOO_LARGE, at: clock() });

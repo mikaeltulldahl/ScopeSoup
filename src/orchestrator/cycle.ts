@@ -27,7 +27,7 @@ import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import type { Ask, AskedText, Decision, ItemLinkAnswer, LinkType, Job, JobParked, Keeps, Rewrite, SettledRewrite, JobStep, ParkedAs, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
-import { ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobQuestions, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, notePosted, sessionIdOf, WRAPPED_UP, keepsOf, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
+import { ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobQuestions, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, keepsOf, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
@@ -56,7 +56,7 @@ import { plural } from "../model/plural.ts";
 import { branchAnswer, branchQuestion } from "../model/branchQuestion.ts";
 import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
-import { othersLines, readAgain, resetsWork, restartedSince, rewriteRounds } from "./recover.ts";
+import { othersLines, readAgain, headInLog, restartedSince, rewriteRounds } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 import { countedBlocked, loadOutbox, logLine, owesQuestion, withOutbox, writeLine } from "./outbox.ts";
 
@@ -479,6 +479,11 @@ async function tellPeople(ctx: Context, job: Job, as: ParkedAs, reason: string, 
     if (parkedOf(job)?.byStep && stepAt(job) === "implement") {
       fields.step = "implement";
       for (const line of lines) line.step = "implement";
+    }
+    // It asked while it merged approved work, or the hand-over of that failed: the machine that goes on merges it too (#437).
+    if (mergeApproved(job)) {
+      fields.merge = true;
+      for (const line of lines) line.merge = true;
     }
     if (rewriting) fields.rewrite = rewriting.round;
     if (rewriting && rewriting.questions.length > 0) fields.asks = rewriting.questions.map((each) => each.question);
@@ -1037,9 +1042,6 @@ async function fenced(ctx: Context, job: Job): Promise<boolean> {
   return true;
 }
 
-/** Level 3: the reviewer approved, so the implementor merges it, in its own session when that can be resumed. */
-const APPROVED = "Approved. Merge now as CLAUDE.md says.";
-
 /**
  * The change is built (level 2), approved and merged (level 3), or reviewed (level 4). Below level 4 Scope Soup merges nothing: the
  * implementing session merged it (or opened a pull request), and the hand-over checks what it did. At level 4 it goes
@@ -1397,6 +1399,8 @@ async function writeSession(ctx: Context, job: Job, session: Session, record: Se
   const paths = triage && Array.isArray(output.paths) ? output.paths.filter((path): path is string => typeof path === "string" && path.trim() !== "").slice(0, 50).map((path) => clipText(path, 300)) : [];
   if (paths.length > 0) fields.paths = paths;
   if (after && stepOf(phaseOf(after)) !== null) fields.next = stepAt(after);
+  // The implementor is to merge what the review approved: a machine that goes on from the log merges it too (#437).
+  if (after && fields.next === "implement" && mergeApproved(after)) fields.merge = true;
   if (output.size === "small" || output.size === "medium" || output.size === "large") fields.size = output.size;
   // A person's restart before it holds until a session line follows it (#277). Where Scope Soup keeps the log (meta branch) the line goes
   // through the outbox: owed until it is read back, and counted meanwhile, so the restart does not drop the job; a restart that came after
@@ -2459,9 +2463,7 @@ export async function workHere(ctx: Context, job: Job, bring: boolean): Promise<
   const { runner, actions, store } = ctx.deps;
   const head = job.head;
   if (!actions.claims || !runner.fetchWork || head === undefined) return null;
-  const log = store.get<WorkItem>(job.item)?.log ?? [];
-  const named = log.findLastIndex((line) => (line.kind === "revision" || line.kind === "review") && line.fields.sha === head);
-  if (named < 0 || log.slice(named + 1).some(resetsWork)) return null;
+  if (!headInLog(job, store.get<WorkItem>(job.item)?.log ?? [])) return null;
   const key = refKey(job.item);
   let found: "here" | "remote" | "missing";
   try {

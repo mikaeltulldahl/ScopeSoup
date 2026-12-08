@@ -191,7 +191,7 @@ describe("an Item another machine asked about, while that machine is off (#437)"
     await p.look(p.b);
     assert.deepEqual(p.roles(p.b), ["implement"]);
     const said = p.b.world.store.eventsAfter(0, 10_000).filter((each) => each.kind === "orchestrator.recovered").map((each) => String((each.data as { reason: string }).reason));
-    assert.match(said.at(-1) ?? "", /the implement step starts again, from what is pushed: the claim of .*laptop-a ran out, and work it has not pushed is merged into the branch once that machine is back/);
+    assert.match(said.at(-1) ?? "", /the implement step is next, from what is pushed: the claim of .*laptop-a ran out, and work it has not pushed is merged into the branch once that machine is back/);
     // laptop-a is back: its implementor wraps up what it had, and that goes to the pushed branch. It starts nothing more.
     await p.look(p.a);
     assert.equal(p.a.world.runner.requests.at(-1)?.message, WRAP_UP);
@@ -295,4 +295,135 @@ it("a failed hand-over answered after a person's Triage move: a machine without 
   for (let n = 0; n < 4; n++) await p.look(b);
   assert.equal(((await p.item()).log ?? []).filter((line) => line.kind === "question").length, 1, "nothing is asked again");
   assert.deepEqual(p.roles(b), ["triage"]);
+});
+
+describe("approved or finished work goes on as on the machine that did it (#437)", () => {
+  const branch = `scopesoup/${ID}`;
+  const commit = (m: Machine, subject: string): string => {
+    const { git } = m.world;
+    const sha = git.commit([git.branches.get(branch)!], ["src/a.ts"], subject, "agent");
+    git.branches.set(branch, sha);
+    return sha;
+  };
+  const answer = async (p: Play, m: Machine, said: string): Promise<void> => {
+    await p.world.fetch(m);
+    const given = await m.world.request("POST", "/api/answer", { ref: m.world.key(ID), answer: said }, ID);
+    assert.equal(given.status, 200, JSON.stringify(given.json));
+  };
+  /** laptop-a built it, and its reviewer approved. */
+  const approved = async (level: number): Promise<Play> => {
+    const p = await play(false, level);
+    const { a } = p;
+    await p.end(a, READY);
+    await p.look(a);
+    commit(a, "all of it");
+    await p.end(a, { done: true, summary: "Did it." });
+    await p.look(a);
+    assert.deepEqual(p.roles(a), ["triage", "implement", "review"]);
+    a.world.git.push(branch);
+    await p.end(a, { verdict: "approve", findings: [] });
+    return p;
+  };
+
+  for (const how of ["asks", "asks and wraps up", "asks, and the wait is read while open", "is off before it starts"] as const) {
+    it(`level 3, the implementor that merges approved work ${how}: the other machine's merges it, with no second review`, async () => {
+      const p = await approved(3);
+      const { a, b } = p;
+      if (how === "is off before it starts") p.world.setClock(p.world.ms + 121 * 60_000);
+      else {
+        await p.look(a);
+        assert.equal(p.roles(a).at(-1), "implement");
+        await p.end(a, { done: false, summary: "Main is frozen.", decision: { question: "Merge now or wait?", options: ["Now", "Wait"], recommendation: "Now" } });
+        if (how === "asks and wraps up") {
+          p.world.setClock(p.world.ms + 61 * 60_000);
+          await p.look(a);
+          await p.end(a, { done: false, summary: "Not merged yet." });
+          await p.look(a);
+        }
+        p.world.setClock(p.world.ms + 121 * 60_000);
+        if (how === "asks, and the wait is read while open") await p.look(b);
+        await answer(p, b, "Now");
+      }
+      await p.look(b);
+      await p.look(b);
+      assert.deepEqual(p.roles(b), ["implement"]);
+      assert.match(b.world.runner.requests[0]!.message ?? "", /a reviewer approved it\. Merge it now/);
+      b.world.git.mergeToMain(b.world.git.branches.get(branch)!, "session told", b.world.key(ID));
+      await p.end(b, { done: true, summary: "Merged." });
+      await p.look(b);
+      assert.deepEqual([p.roles(b), (await p.item()).state], [["implement"], "done"]);
+    });
+  }
+
+  it("level 2, a failed hand-over answered before the other machine made a job of the wait: it looks again and its implementor merges, with no triage", async () => {
+    const p = await play(false, 2);
+    const { a, b } = p;
+    await p.end(a, READY);
+    await p.look(a);
+    commit(a, "all of it");
+    await p.end(a, { done: true, summary: "Did it." });
+    await p.look(a);
+    assert.match((await p.item()).openQuestions?.[0]?.question ?? "", /^The implementor said the work is done, but /);
+    await answer(p, b, "Merge it now.");
+    for (let n = 0; n < 3; n++) await p.look(b);
+    assert.deepEqual(p.roles(b), ["implement"]);
+    assert.match(b.world.runner.requests[0]!.message ?? "", /A person answered your question about merging/);
+    assert.equal(((await p.item()).log ?? []).filter((line) => line.kind === "question").length, 1);
+  });
+
+  it("a revision that only the machine that is off has: the event says what the step waits for, not that it starts", async () => {
+    const p = await play(false);
+    const { a, b } = p;
+    await p.end(a, READY);
+    await p.look(a);
+    const sha = commit(a, "all of it");
+    await p.end(a, { done: true, summary: "Did it." });
+    await p.look(a);
+    await p.end(a, { verdict: "changes", findings: [{ severity: "must", text: "Wrong unit." }] });
+    await p.look(a);
+    await p.end(a, { done: false, summary: "Which?", decision: { question: "Metres or feet?", options: ["Metres", "Feet"], recommendation: "Metres" } });
+    await answer(p, b, "Metres");
+    p.world.setClock(p.world.ms + 121 * 60_000);
+    await p.look(b);
+    await p.look(b);
+    const said = (kind: string): string[] => b.world.store.eventsAfter(0, 10_000).filter((each) => each.kind === kind).map((each) => String((each.data as { reason: string }).reason));
+    assert.equal(said("orchestrator.work_elsewhere").length, 1);
+    assert.deepEqual(p.roles(b), []);
+    assert.match(said("orchestrator.recovered").at(-1) ?? "", new RegExp(`the implement step is next, once revision ${sha.slice(0, 7)} is here or on the remote: the claim of .*laptop-a ran out`));
+  });
+
+  // The close judges every head, here and pushed, against main and what merged (`keptDone`).
+  it("level 4, a late wrap-up pushes a commit onto the branch of a queued change: the merge keeps the branch with it, and says so", async () => {
+    const p = await play(false, 4);
+    const { a, b } = p;
+    await p.end(a, READY);
+    await p.look(a);
+    const late = commit(a, "half of it");
+    await p.end(a, { done: false, summary: "Half done.", decision: { question: "Metres or feet?", options: ["Metres", "Feet"], recommendation: "Metres" } });
+    await answer(p, b, "Metres");
+    p.world.setClock(p.world.ms + 121 * 60_000);
+    await p.look(b);
+    await p.look(b);
+    commit(b, "all of it");
+    await p.end(b, { done: true, summary: "Did it." });
+    await p.look(b);
+    await p.end(b, { verdict: "approve", findings: [] });
+    await p.look(b);
+    assert.equal(b.world.queue.waiting.size, 1, "queued");
+    await p.look(a);
+    assert.equal(a.world.runner.requests.at(-1)?.message, WRAP_UP);
+    await p.end(a, { done: false, summary: "Half done: the other half is left." });
+    await p.look(a);
+    await b.world.apply({ kind: "queue", item: ID, merge: true });
+    for (let n = 0; n < 3; n++) await p.look(b);
+    assert.equal((await p.item()).state, "done");
+    for (const m of [a, b]) {
+      p.world.setClock(p.world.ms + 31 * 60_000);
+      await p.look(m);
+    }
+    const pushed = b.world.git.remoteBranches.get(branch);
+    assert.ok(pushed && b.world.git.contains(late, pushed) === true, "the late commit is on the remote's branch");
+    const kept = b.world.store.eventsAfter(0, 10_000).filter((each) => each.kind === "orchestrator.branch_kept");
+    assert.match(String((kept[0]?.data as { reason?: string } | undefined)?.reason), /A-1 is done, and scopesoup\/A-1 is kept: it holds work that is not on main/);
+  });
 });

@@ -28,7 +28,7 @@ import type { Context } from "./context.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 import { plainText } from "./hostText.ts";
 import type { Ask, Decision, Finding, Job, JobStep, ParkedAs } from "./jobs.ts";
-import { formatFindings, atStep, editParked, owesHandOver, parkJob, parkedOf, proposing, stepAt, WRAPPED_UP } from "./jobs.ts";
+import { formatFindings, atStep, editParked, owesHandOver, parkJob, parkedOf, pick, proposing, stepAt, APPROVED, WRAPPED_UP } from "./jobs.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 import { asksForSplit } from "./scope.ts";
 
@@ -44,7 +44,7 @@ const str = (value: unknown): string => (typeof value === "string" ? value : "")
 export function jobFromLog(item: WorkItem): Job | null {
   const log = (item.log ?? []).filter(isScopeSoup);
   if (log.length === 0 || item.state === "done" || item.state === "abandoned") return null;
-  const { job, of, sessions, newest, review } = fromLines(item, log, log[0]!.at);
+  const { job, of, sessions, approved } = fromLines(item, log, log[0]!.at);
 
   // 1. Waits for the answer.
   const open = (item.openQuestions ?? []).filter(isScopeSoup);
@@ -66,14 +66,16 @@ export function jobFromLog(item: WorkItem): Job | null {
     // implementor stopped when it wrapped up (#271).
     const byStep = str(line?.fields.step) === "implement";
     if (byStep) {
-      job.at = atStep("implement");
+      toImplement(job, line, approved);
       const wrapped = sessions.filter((each) => each.fields.role === "implement").pop();
       if (wrapped?.fields.wrapUp === true) job.resumeWith = `${WRAPPED_UP} ${str(wrapped.fields.summary) || "it said nothing"}`;
-      else openFindings(job);
     }
     // A failed hand-over is past triage: it waits at the step whose work is handed over, as where it failed. At triage a person's restart
     // since would not end it (`outOfDate`), and it would ask them again (#437).
-    if (line?.fields.retry === "hand-over") job.at = atStep(sessions[sessions.length - 1]?.fields.role === "review" ? "review" : "implement");
+    if (line?.fields.retry === "hand-over") {
+      if (sessions[sessions.length - 1]?.fields.role === "review") job.at = atStep("review");
+      else toImplement(job, line, approved);
+    }
     parkJob(job, { as, reason: asked.question, at: fromSet(job, asked), ...(line?.fields.retry === "hand-over" ? { retry: "hand-over" as const } : {}), ...(byStep ? { byStep: true as const } : {}) }, as === "needs-decision" ? askedOne(job, item, asked) : undefined);
     return job;
   }
@@ -82,26 +84,52 @@ export function jobFromLog(item: WorkItem): Job | null {
   if (restart?.to === "todo") return null;
   // As the Triage move makes it (`applyMove`): the work before is dropped, the branch stays, and the job starts at the move.
   if (restart?.to === "triage") return { item: job.item, workspace: job.workspace, branch: job.branch, at: atStep("triage"), failures: 0, fixRounds: 0, startedAt: restart.at };
-  return resumeFromLines(job, log, sessions, newest, review, answeredToImplement(item));
+  return resumeFromLines(job, log, sessions, approved, answeredPastTriage(item));
 }
 
 /**
- * Whether the Item's newest question is over in a way that the implement step is next, as on a machine that had the park (#437): the
- * implement step asked it and a person answered (`releaseIn`), or it was held for a split and a person's size is not large now
- * (`endHeldForSplit`). Not once work went on since: a session after the question other than the one that ended with it, a person's
+ * The job is at the implement step as `line` (a question, or the session line that names it next) left it: to merge what the review
+ * approved, when the line says so and the newest revision is the approved one, as on the machine that wrote it (#437); else with a
+ * review's open findings, if any.
+ */
+function toImplement(job: Job, line: LogRecord | undefined, approved: boolean): void {
+  const merge = line?.fields.merge === true && approved;
+  job.at = { kind: "implement", run: { is: "waiting" }, ...(merge ? { merge } : {}) };
+  if (merge) job.resumeWith = APPROVED;
+  else openFindings(job);
+}
+
+/** Whether the job's revision is named in the Item's log and no later restart, close or reopen set it aside: only then is it waited for (`workHere`). Pure. */
+export function headInLog(job: Pick<Job, "head">, log: readonly LogRecord[]): boolean {
+  const named = log.findLastIndex((line) => (line.kind === "revision" || line.kind === "review") && job.head !== undefined && line.fields.sha === job.head);
+  return named >= 0 && !log.slice(named + 1).some(resetsWork);
+}
+
+/** A question that is over in a way that its Item goes on past triage (`answeredPastTriage`), and who answered it. */
+interface Answered {
+  line: LogRecord;
+  by: string;
+}
+
+/**
+ * The Item's newest question, when it is over in a way that the Item goes on past triage, as on a machine that had the park (#437): the
+ * implement step asked it, or a hand-over failed, and a person answered (`releaseIn`), or it was held for a split and a person's size is
+ * not large now (`endHeldForSplit`). Not once work went on since: a session after the question other than the one that ended with it, a person's
  * restart, a close or a reopen. Called with no question of Scope Soup's open. Pure.
  */
-function answeredToImplement(item: WorkItem): boolean {
+function answeredPastTriage(item: WorkItem): Answered | undefined {
   const log = item.log ?? [];
   const at = log.findLastIndex((line) => line.kind === "question" && isScopeSoup(line) && line.fields.branch === undefined);
   const asked = log[at];
-  if (!asked || log.slice(at + 1).some(resetsWork)) return false;
+  if (!asked || log.slice(at + 1).some(resetsWork)) return undefined;
   // The session that asked writes its line after its question, and names no next step.
   const [own, ...since] = log.slice(at + 1).filter((line) => line.kind === "session" && isScopeSoup(line) && line.fields.wrapUp !== true);
-  if (since.length > 0 || (own && (own.by.machine !== asked.by.machine || own.fields.next !== undefined))) return false;
-  if (asksForSplit(asked.fields.question)) return (personScope(log)?.size ?? "large") !== "large";
+  if (since.length > 0 || (own && (own.by.machine !== asked.by.machine || own.fields.next !== undefined))) return undefined;
+  const answers = log.filter((line) => line.kind === "answer" && line.fields.toSet === asked.fields.set);
+  const answered: Answered = { line: asked, by: answers.find((line) => !line.by.agent)?.by.who ?? "A person" };
+  if (asksForSplit(asked.fields.question)) return (personScope(log)?.size ?? "large") !== "large" ? answered : undefined;
   // One Scope Soup itself ended (the Item went to Backlog) has no answer to go on with.
-  return asked.fields.step === "implement" && !log.some((line) => line.kind === "answer" && line.by.agent && line.fields.toSet === asked.fields.set);
+  return (asked.fields.step === "implement" || asked.fields.retry === "hand-over") && !answers.some((line) => line.by.agent) ? answered : undefined;
 }
 
 /**
@@ -188,7 +216,7 @@ export function jobFromHost(item: WorkItem): Job | null {
   const rewrite = record?.rewrite;
   const startedAt = log[0]?.at ?? rewrite?.at ?? open[0]?.at;
   if (startedAt === undefined) return null;
-  const { job, sessions, newest, review } = fromLines(item, log, startedAt);
+  const { job, sessions, approved } = fromLines(item, log, startedAt);
 
   if (rewrite) {
     const questions = rewrite.questions.map((each): Decision => {
@@ -219,7 +247,7 @@ export function jobFromHost(item: WorkItem): Job | null {
     editParked(job, { ...parkedOf(job)!, questions: ids, askedAt: asked.at });
     return job;
   }
-  return resumeFromLines(job, log, sessions, newest, review);
+  return resumeFromLines(job, log, sessions, approved);
 }
 
 /** The job's start from Scope Soup's log lines: branch, head, review rounds, and what the sessions answered as far as the cycle reads it. */
@@ -261,7 +289,9 @@ function fromLines(item: WorkItem, log: readonly LogRecord[], startedAt: string)
     // No revision line (a host outage lost it): the revision the review read is the newest known (#268).
     if (!newest && str(review.fields.sha)) job.head = str(review.fields.sha);
   }
-  return { job, of, sessions, newest, review };
+  // The newest revision has a passing review. A revision line a host outage lost: the review names the revision it read (#268).
+  const approved = review?.fields.verdict === "pass" && (newest ? review.fields.sha === newest.fields.sha : str(review.fields.sha) !== "");
+  return { job, of, sessions, approved };
 }
 
 /** Several questions wait again, in order, so the first answer does not release the item. The parked state's time is the first one's (`parkedAt`). */
@@ -289,40 +319,43 @@ function openFindings(job: Job): void {
 }
 
 /**
- * When the store has nothing parked: the step the last session named starts again, the implement step whose question is answered goes on
- * (`answered`), or a reviewed change that has not merged is handed over again.
+ * When the store has nothing parked: the step the last session named starts again, the implement step or the failed hand-over whose
+ * question is answered goes on (`answered`), or a reviewed change that has not merged (`approved`) is handed over again.
  */
-function resumeFromLines(job: Job, log: readonly LogRecord[], sessions: readonly LogRecord[], newest: LogRecord | undefined, review: LogRecord | undefined, answered = false): Job | null {
+function resumeFromLines(job: Job, log: readonly LogRecord[], sessions: readonly LogRecord[], approved: boolean, answered?: Answered): Job | null {
   // 2. The last session was an implementor's wrap-up (#5) and its question is answered: a fresh implementor goes on with the pushed
   // branch, told where it stopped.
   const last = sessions[sessions.length - 1];
   if (last?.fields.wrapUp === true) {
-    job.at = atStep("implement");
+    toImplement(job, answered?.line, approved);
     job.resumeWith = `${WRAPPED_UP} ${str(last.fields.summary) || "it said nothing"}`;
     return job;
   }
   // The last session said which step comes next: that step starts again.
-  const next = str(sessions[sessions.length - 1]?.fields.next);
+  const next = str(last?.fields.next);
   if (STEPS.includes(next)) {
-    job.at = atStep(next as JobStep);
-    // A review that asked for changes sent the change back to the implementor.
-    if (next === "implement" && sessions[sessions.length - 1]?.fields.role === "review") openFindings(job);
+    // A review sent the change back to the implementor with its findings, or it is to be merged.
+    if (next === "implement" && (last?.fields.role === "review" || last?.fields.merge === true)) toImplement(job, last, approved);
+    else job.at = atStep(next as JobStep);
     return job;
   }
 
   // Its question was answered before this machine made a job of the wait (#437): it goes on as the machine that asked would.
+  if (answered?.line.fields.retry === "hand-over") {
+    // The hand-over is done again as that person asked, with their answer for the implementor when it is still not merged.
+    job.at = { kind: "hand-over", step: last?.fields.role === "review" ? "review" : "implement", ...(answered.line.fields.merge === true && approved ? { merge: true as const } : {}) };
+    pick(job, answered.by, "hand-over");
+    return job;
+  }
   if (answered) {
-    job.at = atStep("implement");
-    openFindings(job);
+    toImplement(job, answered.line, approved);
     return job;
   }
 
   // 3. Reviewed and not merged: the hand-over (merging) is done again, without a session. Not when a triage ran after that review:
   // the work was dropped and started again from triage (a person's To do or Triage pick), so the old approval hands nothing over.
-  const triagedSince = review !== undefined && sessions.some((line) => line.fields.role === "triage" && log.indexOf(line) > log.indexOf(review));
-  // A revision line a host outage lost: the review names the revision it read (#268).
-  const reviewedNewest = review !== undefined && (newest ? review.fields.sha === newest.fields.sha : str(review.fields.sha) !== "");
-  if (reviewedNewest && review.fields.verdict === "pass" && !triagedSince) {
+  const reviewed = log.findLastIndex((line) => line.kind === "review");
+  if (approved && !sessions.some((line) => line.fields.role === "triage" && log.indexOf(line) > reviewed)) {
     job.at = { kind: "hand-over", step: "review" };
     return job;
   }
@@ -372,13 +405,15 @@ export function logsRead(store: Store): (item: WorkItem) => boolean {
 }
 
 /**
- * What is said when this machine goes on with an Item whose holder's claim ran out: a machine that lets its claim go pushed its work
- * first, and one whose claim ran out (it is off) may not have.
+ * What is said when this machine takes on an Item whose holder's claim ran out: a machine that lets its claim go pushed its work first,
+ * and one whose claim ran out (it is off) may not have. A revision the log names is looked for before the step starts (`workHere`), so
+ * the step may wait for it.
  */
-function unpushedElsewhere(item: WorkItem, claimant: string | undefined): string {
+function unpushedElsewhere(job: Job, item: WorkItem, claimant: string | undefined): string {
   const holder = item.holder;
   if (!claimant || !holder?.actor.bot || holder.actor.id === claimant) return "";
-  return `, from what is pushed: the claim of ${holder.actor.name} ran out, and work it has not pushed is merged into the branch once that machine is back`;
+  const from = headInLog(job, item.log ?? []) ? `once revision ${job.head!.slice(0, 7)} is here or on the remote` : "from what is pushed";
+  return `, ${from}: the claim of ${holder.actor.name} ran out, and work it has not pushed is merged into the branch once that machine is back`;
 }
 
 /**
@@ -432,7 +467,8 @@ export function recoverFromLogs(ctx: Context, items: readonly WorkItem[]): strin
     ctx.jobs[key] = job;
     rebuilt.push(key);
     const parked = parkedOf(job);
-    const said = parked ? `parked as "${parked.as}": ${parked.reason}` : owesHandOver(job) ? "reviewed and not merged: the hand-over is done again" : `the ${stepAt(job)} step starts again${unpushedElsewhere(item, claimant)}`;
+    const elsewhere = unpushedElsewhere(job, item, claimant);
+    const said = parked ? `parked as "${parked.as}": ${parked.reason}` : `${owesHandOver(job) ? `${job.pick ? "a person answered its failed hand-over" : "reviewed and not merged"}: the hand-over is done again` : `the ${stepAt(job)} step ${elsewhere ? "is next" : "starts again"}`}${elsewhere}`;
     ctx.commit("orchestrator.recovered", `Rebuilt from the item's ${onHost ? `record and comments on ${item.ref.host}` : "log"}: ${said}`, key, { step: stepAt(job) });
   }
   const now = JSON.stringify(known);
