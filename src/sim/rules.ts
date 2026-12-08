@@ -194,8 +194,8 @@ export const RULES: Rule[] = [
         const behind = !!answered[i.key] && i.item.needsDecision === true && !!i.host && i.host.needsDecision !== true && lane === stageLane(i.item, i.job);
         // No job here, and another machine's Scope Soup asks a person about it (the multiplayer profile): a wait for answers belongs to no
         // machine (decision 139) and comes before a blocker (decision 3), so the board keeps it in its stage's lane. The checker's W reads
-        // only this machine's job, and has the blocker (#282).
-        const askedElsewhere = !i.job && !!o.machine && i.item.needsDecision === true && lane === stageLane(i.item, undefined)
+        // only this machine's job, and has the blocker (#282). A job left here is out of date, and goes at the next tick (`othersAsk`, #390).
+        const askedElsewhere = (!i.job || !isTick(o)) && !!o.machine && i.item.needsDecision === true && lane === stageLane(i.item, undefined)
           && (i.item.openQuestions ?? []).some((q) => q.by.agent && !!q.by.machine && q.by.machine !== o.machine);
         // The same after this machine lost its store, until a tick rebuilds the job from the host's open question.
         const askedBeforeLoss = !!rebuild[i.key] && !i.job && i.item.needsDecision === true && lane === stageLane(i.item, undefined);

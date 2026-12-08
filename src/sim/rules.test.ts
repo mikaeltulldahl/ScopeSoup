@@ -116,13 +116,16 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const asked = item("A-1", { kind: "person", why: "answer", n: 1 }, { job: job("A-1", { at: atStep("implement"), head: "1".repeat(40) }), card: card("A-1", { lane: "todo", actor: "anyone" }) });
     assert.match(fires("A1", obs({ items: [asked] })) ?? "", /its lane is in-progress/);
   });
-  it("A1", "a blocker in To do, unless another machine's Scope Soup asks a person about it and this one has no job (#282)", () => {
-    const blocked = (by: string, machine = "laptop-a") => {
+  it("A1", "a blocker in To do, unless another machine's Scope Soup asks a person about it and this one has no job, or one the next tick drops (#282, #390)", () => {
+    const blocked = (by: string, over: Partial<Observation> = {}, mine?: Job) => {
       const work = workItem("A-1", { needsDecision: true, openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true, machine: by }, question: "Which one?", options: [] }] });
-      return obs({ machine, items: [item("A-1", { kind: "blocker", on: [key("A-2")] }, { item: work, host: work, card: card("A-1", { lane: "todo", actor: "anyone" }) })] });
+      return obs({ machine: "laptop-a", ...over, items: [item("A-1", { kind: "blocker", on: [key("A-2")] }, { item: work, host: work, ...(mine ? { job: mine } : {}), card: card("A-1", { lane: "todo", actor: "anyone" }) })] });
     };
     assert.match(fires("A1", blocked("laptop-a")) ?? "", /not Blocked/, "this machine's own question");
     assert.equal(fires("A1", blocked("laptop-b")), null, "laptop-b's question: a wait for answers comes before a blocker (decision 3)");
+    const left = job("A-1", { at: atStep("implement") });
+    assert.equal(fires("A1", blocked("laptop-b", {}, left)), null, "a fetch read it, and no tick has dropped the job here yet");
+    assert.match(fires("A1", blocked("laptop-b", { action: tick }, left)) ?? "", /not Blocked/, "a tick left the job");
   });
   it("A1", "a blocked Item in Backlog anywhere but in Backlog until its work has begun, then anywhere but in Blocked (decision 121, #390)", () => {
     const at = (lane: "backlog" | "blocked" | "todo", over: Partial<Job> = {}, backlog = true) =>
