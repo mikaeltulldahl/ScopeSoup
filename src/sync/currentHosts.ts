@@ -1,4 +1,4 @@
-// The store is a cache of the project's host (decision 183): what it holds of any other host is not the project's Items. Made from the
+// The store is a cache of the project's host (decision 182): what it holds of any other host is not the project's Items. Made from the
 // settings as they are at start, so a machine that was off while the host changed, and one that made the change, end the same.
 
 import type { RefKind, WorkItem } from "../model/types.ts";

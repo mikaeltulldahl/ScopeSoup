@@ -245,7 +245,7 @@ async function main(): Promise<void> {
     await draftsAt?.writer?.share().catch(() => undefined);
     return (await draftsAt?.work.getWork(ref)) ?? null;
   };
-  // The store holds only the project's host as the settings now have it (decision 183): what an earlier host left is dropped here, on every
+  // The store holds only the project's host as the settings now have it (decision 182): what an earlier host left is dropped here, on every
   // machine at its start, and each host's Items are read again from it when it returns. Not while this machine lacks what the host needs: then
   // no host is read, and the settings say nothing about which Items are the project's.
   if (configured.length > 0 || beside) {
