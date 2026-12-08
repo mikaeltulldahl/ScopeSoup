@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { MultiWorld } from "./multi.ts";
 import type { Machine } from "./multi.ts";
+import { workLines } from "../orchestrator/recover.ts";
 import { TOO_LARGE } from "../orchestrator/scope.ts";
 import { WRAP_UP } from "../orchestrator/tick.ts";
 import type { WorkItem } from "../model/types.ts";
@@ -27,8 +28,8 @@ interface Play {
 }
 
 /** Two machines and one Item in To do. `seenBefore`: laptop-b read the new Item before laptop-a took it, and was off until now. */
-async function play(seenBefore: boolean): Promise<Play> {
-  const world = new MultiWorld(1, { machines: 2, items: 1, level: 3, slots: 1, steps: 0, profile: "calm", long: false });
+async function play(seenBefore: boolean, level = 3): Promise<Play> {
+  const world = new MultiWorld(1, { machines: 2, items: 1, level, slots: 1, steps: 0, profile: "calm", long: false });
   for (const m of world.machines) m.skew = 0;
   await world.init(1);
   const [a, b] = world.machines as [Machine, Machine];
@@ -203,4 +204,95 @@ describe("an Item another machine asked about, while that machine is off (#437)"
     const pushed = git.remoteBranches.get(branch);
     assert.ok(pushed && git.contains(work, pushed) === true, "laptop-a's work is on the remote");
   });
+});
+
+describe("a machine whose claim ran out while another took the Item over (#437)", () => {
+  const branch = `scopesoup/${ID}`;
+
+  // Seed 81 (A2), and seed 225 (A2, H6) with no session running: it asked a person to check which machine holds the Item.
+  for (const runs of [true, false]) {
+    it(`asks nobody: it leaves the Item to the other machine, ${runs ? "its session stopped and its work pushed" : "its next step not started"}`, async () => {
+      const p = await play(false);
+      const { a, b } = p;
+      let work: string | undefined;
+      if (!runs) await a.world.apply({ kind: "switch", to: "pause" });
+      await p.end(a, READY);
+      await p.look(a);
+      if (runs) {
+        const { git } = a.world;
+        work = git.commit([git.branches.get(branch)!], ["src/a.ts"], "half of it", "agent");
+        git.branches.set(branch, work);
+      }
+      assert.deepEqual(p.roles(a), runs ? ["triage", "implement"] : ["triage"]);
+      p.world.setClock(p.world.ms + 121 * 60_000);
+      await p.look(b);
+      await p.look(b);
+      assert.deepEqual(p.roles(b), ["implement"]);
+      // Without a fetch: the renewal finds that the claim is gone. The session's claim is read at the fetch.
+      if (runs) await p.world.fetch(a);
+      await a.world.apply({ kind: "tick" });
+      await a.world.apply({ kind: "tick" });
+      assert.deepEqual([a.world.tickError, a.world.liveFor(ID), a.world.jobs()[a.world.key(ID)]], [null, undefined, undefined]);
+      assert.equal(a.world.store.eventsAfter(0, 10_000).some((each) => each.kind === "orchestrator.escalated"), false);
+      if (work) {
+        const pushed = a.world.git.remoteBranches.get(branch);
+        assert.ok(pushed && a.world.git.contains(work, pushed) === true, "its work is on the remote");
+      }
+      assert.ok(b.world.liveFor(ID), "the other machine's session goes on");
+    });
+  }
+
+  // Seed 64 (M9): the late wrap-up read as the first machine going on with the Item.
+  it("writes its wrap-up late: the machine that took over keeps its job, and goes on from its own work", async () => {
+    const p = await play(false);
+    const { a, b } = p;
+    await p.end(a, READY);
+    await p.look(a);
+    await p.end(a, { done: false, summary: "Half done.", decision: { question: "Metres or feet?", options: ["Metres", "Feet"], recommendation: "Metres" } });
+    p.world.setClock(p.world.ms + 121 * 60_000);
+    await p.look(b);
+    assert.equal((await b.world.request("POST", "/api/answer", { ref: b.world.key(ID), answer: "Metres" }, ID)).status, 200);
+    await p.look(b);
+    await p.look(b);
+    assert.deepEqual(p.roles(b), ["implement"]);
+    // laptop-b waits for its reviewer when laptop-a's wrap-up comes.
+    const { git } = b.world;
+    git.branches.set(branch, git.commit([git.branches.get(branch)!], ["src/a.ts"], "all of it", "agent"));
+    await b.world.apply({ kind: "switch", to: "pause" });
+    await p.end(b, { done: true, summary: "Did it." });
+    await p.look(a);
+    assert.equal(a.world.runner.requests.at(-1)?.message, WRAP_UP);
+    await p.end(a, { done: false, summary: "Half done: the other half is left." });
+    assert.ok(((await p.item()).log ?? []).some((line) => line.fields.wrapUp === true && line.by.machine === a.name));
+    await p.look(b);
+    await p.look(b);
+    assert.equal(b.world.store.eventsAfter(0, 10_000).some((each) => each.kind === "orchestrator.job_dropped"), false, "laptop-b keeps its job");
+    await b.world.apply({ kind: "switch", to: "resume" });
+    await p.look(b);
+    assert.deepEqual(p.roles(b), ["implement", "review"]);
+  });
+});
+
+// Seed 133: the wait laptop-b rebuilt from the log stood at triage, so it did not see the person's Triage move, tried the hand-over of a
+// branch it does not have, and asked again after each answer.
+it("a failed hand-over answered after a person's Triage move: a machine without the branch starts the triage, and asks nothing again (#437)", async () => {
+  const p = await play(false, 2);
+  const { a, b } = p;
+  await p.end(a, READY);
+  await p.look(a);
+  const branch = `scopesoup/${ID}`;
+  const { git } = a.world;
+  git.branches.set(branch, git.commit([git.branches.get(branch)!], ["src/a.ts"], "all of it", "agent"));
+  await p.end(a, { done: true, summary: "Did it." });
+  await p.look(a);
+  assert.match((await p.item()).openQuestions?.[0]?.question ?? "", /^The implementor said the work is done, but /);
+  // A Triage move on laptop-b's board, which has not read the question; then the question is answered, and laptop-a is off.
+  await b.world.host.write!.appendLog!(b.world.ref(ID), { kind: "edited", by: { who: "Ada", agent: false }, fields: { changed: ["work"], restart: "triage", via: "Triage again", after: workLines((await p.item()).log ?? []) } });
+  await p.look(b);
+  await p.look(b);
+  await p.world.fetch(a);
+  assert.equal((await a.world.request("POST", "/api/answer", { ref: a.world.key(ID), answer: "Go on." }, ID)).status, 200);
+  for (let n = 0; n < 4; n++) await p.look(b);
+  assert.equal(((await p.item()).log ?? []).filter((line) => line.kind === "question").length, 1, "nothing is asked again");
+  assert.deepEqual(p.roles(b), ["triage"]);
 });

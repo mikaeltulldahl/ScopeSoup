@@ -385,6 +385,30 @@ test("an answered question of the implement step, or a smaller size for a split,
   assert.equal(stepOf([...split, sized("large")]), undefined);
 });
 
+test("a wrap-up another machine wrote late does not say where the Item is: the machine that took over had gone on (#437)", () => {
+  const b = { who: "scopesoup", machine: "laptop-b", agent: true };
+  const sha = "a".repeat(40);
+  const asked = line("session", { role: "implement", outcome: "succeeded", summary: "Need to ask." });
+  const wrapUp = line("session", { role: "implement", outcome: "succeeded", summary: "Half of it.", wrapUp: true });
+  const since = [line("session", { role: "implement", outcome: "succeeded", summary: "All of it.", next: "review" }), line("revision", { sha, branch: "scopesoup/A-1" }), line("review", { sha, verdict: "pass" }), line("session", { role: "review", outcome: "succeeded", summary: "approve" })].map((each) => ({ ...each, by: b }));
+  assert.equal(owesHandOver(jobFromLog(workItem([asked, ...since, wrapUp]))!), true, "approved work is handed over, not built again");
+  // Its own wrap-up, also with another machine's triage between by the clocks (seed 41).
+  const triaged = { ...line("session", { role: "triage", outcome: "succeeded", summary: "Blocked." }), by: b };
+  for (const log of [[asked, wrapUp], [asked, triaged, wrapUp]]) {
+    const own = jobFromLog(workItem(log));
+    assert.deepEqual([own && stepAt(own), /Half of it/.test(own?.resumeWith ?? "")], ["implement", true]);
+  }
+});
+
+test("a failed hand-over is read back at the step whose work it hands over, not at triage (#437)", () => {
+  const stuck = line("question", { question: "Could not hand it over.", parked: "escalated", set: "1@2026-11-18T10:05:00.000Z", retry: "hand-over" });
+  for (const role of ["implement", "review"]) {
+    const read = workItem([line("session", { role: "triage", outcome: "succeeded", summary: "Ready.", next: "implement" }), stuck, line("session", { role, outcome: "succeeded", summary: "Done." })]);
+    const job = jobFromLog({ ...read, openQuestions: [{ question: "Could not hand it over.", options: [], at: stuck.at, by: stuck.by, set: "1@2026-11-18T10:05:00.000Z" }] });
+    assert.deepEqual([job && stepAt(job), parkedOf(job)?.retry], [role, "hand-over"]);
+  }
+});
+
 test("an approval the work was dropped after is not handed over again: a triage since starts it as new (#268)", () => {
   const reviewed = [
     line("session", { role: "implement", outcome: "succeeded", summary: "Added it.", next: "review" }),

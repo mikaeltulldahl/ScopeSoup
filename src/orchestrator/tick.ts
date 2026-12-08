@@ -556,8 +556,10 @@ async function dropAsked(ctx: Context, jobs: Jobs, key: string, job: Job, item: 
  * is not renewed: it holds no claim (#271).
  *
  * A claim that is lost (the renewal is not won, or another machine's live claim holds the Item while work runs here: two machines
- * both took it) stops this machine's work on the Item: its session is stopped and the job parked as escalated, for a person to look
- * at, so two machines never build and merge the same Item. A parked job, and a reviewed change that owes its hand-over (no session runs
+ * both took it) stops this machine's work on the Item, so two machines never build and merge the same Item. Another machine's Scope Soup
+ * that holds it goes on with it, so nobody is asked: the session is stopped, and the job goes with its work pushed (`goesOnElsewhere`),
+ * at the next tick when the session is not over yet (#437). Lost otherwise (a person holds it, the claim could not be shared), the job
+ * is parked as escalated, for a person to look at. A parked job, and a reviewed change that owes its hand-over (no session runs
  * on it), are only reported.
  */
 async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Promise<number> {
@@ -575,7 +577,15 @@ async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Prom
     const id = sessionIdOf(job);
     const stopped = runner.stopFor?.(job.item, reason) ?? 0;
     const after = id ? sessionNamed(store, id) : undefined;
-    if (after && (OVER.includes(after.status) || after.finishedAt)) freed++;
+    const over = !after || OVER.includes(after.status) || !!after.finishedAt;
+    if (after && over) freed++;
+    const held = store.get<WorkItem>(job.item)?.holder;
+    if (held?.actor.bot && held.actor.id !== actions.claimant && (held.until === undefined || Date.parse(held.until) > Date.parse(ctx.at))) {
+      ctx.say("orchestrator.claim_lost", `${reason}${stopped > 0 ? " Its session here is stopped." : ""} ${held.actor.name} goes on with it.`, key);
+      // A session not over yet: step 1b of the next tick finds the claim lost and drops the job then.
+      if (over) await goesOnElsewhere(ctx, job);
+      return;
+    }
     ctx.say("orchestrator.claim_lost", `${reason} ${stopped > 0 ? "Its session here is stopped and the" : "The"} work here is parked for a person: another machine may be working on it.`, key);
     await park(ctx, job, "escalated", `${reason} Another machine may be working on it, so the work here stopped. Check which machine holds it before answering.`);
   };

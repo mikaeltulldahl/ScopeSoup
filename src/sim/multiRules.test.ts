@@ -175,6 +175,20 @@ describe("M10: no work lost across machines (#271)", () => {
   });
 });
 
+// Found on seed 171: a machine let the Item go and claimed it again within one second, and was then off until that claim ran out.
+it("M10 reads a release and a claim of the same second in the file's order (#437)", () => {
+  const contains = (a: string, d: string): boolean => a === d;
+  const run = { step: 5, request: { role: "implement" as const, subject: ref, attempt: 1, workspace: "w", branch: "scopesoup/A-1", vars: {} } };
+  const check = (log: string[]): string | null => firesOf("M10", {
+    ...obs([machine("laptop-a", { contains, main: "main" }), machine("laptop-b", { contains, main: "main", started: [run], branches: new Map([["scopesoup/A-1", "b1"]]) })], log),
+    newestWork: new Map([["scopesoup/A-1", "a1"]]), newestOn: new Map([["scopesoup/A-1", "laptop-a"]]), remoteBranches: new Map(),
+  });
+  const released = line(0, "laptop-a", "released");
+  assert.equal(check([released, claimed(0, "laptop-a"), claimed(121, "laptop-b")]), null, "its claim ran out with the work under way");
+  assert.match(check([claimed(0, "laptop-a"), released, claimed(121, "laptop-b")]) ?? "", /does not hold a1/, "it let go, so it had to push first");
+  assert.match(check([claimed(0, "laptop-a"), claimed(119, "laptop-b")]) ?? "", /does not hold a1/, "its claim still stood");
+});
+
 describe("M6: answers travel", () => {
   const rule = MULTI_RULES.find((each) => each.id === "M6")!;
   const answered = ledger({ answers: [{ step: 2, item: KEY, text: "This one." }] });

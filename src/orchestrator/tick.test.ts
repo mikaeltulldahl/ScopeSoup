@@ -3557,11 +3557,11 @@ test("claims across machines: a slot freed by a lost claim's stopped session is 
   // than the tick saying the slot is in use.
   w.store.put(item("1", { holder: { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until: new Date(w.clock.ms + 60 * 60_000).toISOString() } }), "sync", new Date(w.clock.ms).toISOString());
   await w.run();
-  assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+  assert.equal(w.job("1"), undefined);
   assert.deepEqual(w.runner.requests.map((request) => `${request.role} ${request.subject.id}`), ["triage 1", "triage 2"]);
 });
 
-test("claims across machines: a claim lost at renewal stops the Item's session and parks it, and so does another machine's live claim while work runs here", async () => {
+test("claims across machines: a claim lost at renewal stops the Item's session and parks it when nobody is known to go on; another machine's live claim stops it, and its job goes without asking (#437)", async () => {
   const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
   for (const how of ["renewal", "holder"] as const) {
     const w = world(config(), [item("1")]);
@@ -3571,20 +3571,43 @@ test("claims across machines: a claim lost at renewal stops the Item's session a
     assert.deepEqual(roles(w), ["triage"]);
     if (how === "renewal") {
       w.store.put(item("1", { holder: { actor: mine, until: new Date(w.clock.ms + 50 * 60_000).toISOString() } }), "sync", new Date(w.clock.ms).toISOString());
-      w.claim = { won: false, why: "scopesoup on laptop-b claimed it first" };
+      w.claim = { won: false, why: "the claim could not be shared" };
     } else {
       w.store.put(item("1", { holder: { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until: new Date(w.clock.ms + 60 * 60_000).toISOString() } }), "sync", new Date(w.clock.ms).toISOString());
     }
     await w.run();
-    assert.equal(parkedOf(w.job("1"))?.as, "escalated", how);
-    assert.match(parkedOf(w.job("1"))?.reason ?? "", /^The claim on 1 was lost: (scopesoup on laptop-b claimed it first|scopesoup on laptop-b holds it)\./);
+    if (how === "renewal") {
+      assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+      assert.match(parkedOf(w.job("1"))?.reason ?? "", /^The claim on 1 was lost: the claim could not be shared\./);
+    } else {
+      assert.equal(w.job("1"), undefined);
+      assert.equal(w.events("orchestrator.escalated").length, 0);
+      assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /^scopesoup on laptop-b holds 1 and goes on with it/);
+    }
     assert.equal(w.runner.stops.length, 1, how);
     assert.match(w.reasons("orchestrator.claim_lost")[0] ?? "", /Its session here is stopped/);
-    // Nothing starts again on its own: the Item waits for a person.
+    // Nothing starts again on its own: the Item waits for a person, or is the other machine's.
     w.clock.ms += 60_000;
     await w.run();
     assert.deepEqual(roles(w), ["triage"]);
   }
+});
+
+test("claims across machines: a session that is slow to stop after its claim was lost keeps its job until it is over, then the job goes without its result taken (#437)", async () => {
+  const w = world(config(), [item("1")]);
+  w.claimant = "scopesoup@laptop-a";
+  w.claims = true;
+  await w.run();
+  w.runner.stopFor = () => 1;
+  w.store.put(item("1", { holder: { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until: new Date(w.clock.ms + 60 * 60_000).toISOString() } }), "sync", new Date(w.clock.ms).toISOString());
+  w.claim = { won: false, why: "held by scopesoup on laptop-b" };
+  await w.run();
+  assert.equal(parkedOf(w.job("1")), undefined);
+  assert.ok(w.job("1"), "its session still runs");
+  await step(w, "1", "cancelled");
+  assert.equal(w.job("1"), undefined);
+  assert.equal(w.events("orchestrator.escalated").length, 0);
+  assert.deepEqual(roles(w), ["triage"]);
 });
 
 test("a store lost after the queue pushed an Item's change: the job rebuilt from the log is merged and the Item closed, not built again (decision 129)", async () => {
@@ -6122,7 +6145,7 @@ test("on GitHub, with the records on a real meta branch: a claim that runs out w
     a.clone.git(["remote", "set-url", "origin", url]);
     await round();
     assert.match(w.runner.stops.at(-1) ?? "", /The claim on 1 was lost: scopesoup on laptop-b holds it\./);
-    assert.equal(parkedOf(loadJobs(w.store)[ghKey("1")])?.as, "escalated");
+    assert.equal(loadJobs(w.store)[ghKey("1")], undefined);
     assert.equal(w.runner.running(), 0);
   } finally {
     await Promise.all([a.meta.stop(), b.meta.stop()]);

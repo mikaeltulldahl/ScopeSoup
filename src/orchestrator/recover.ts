@@ -71,6 +71,9 @@ export function jobFromLog(item: WorkItem): Job | null {
       if (wrapped?.fields.wrapUp === true) job.resumeWith = `${WRAPPED_UP} ${str(wrapped.fields.summary) || "it said nothing"}`;
       else openFindings(job);
     }
+    // A failed hand-over is past triage: it waits at the step whose work is handed over, as where it failed. At triage a person's restart
+    // since would not end it (`outOfDate`), and it would ask them again (#437).
+    if (line?.fields.retry === "hand-over") job.at = atStep(sessions[sessions.length - 1]?.fields.role === "review" ? "review" : "implement");
     parkJob(job, { as, reason: asked.question, at: fromSet(job, asked), ...(line?.fields.retry === "hand-over" ? { retry: "hand-over" as const } : {}), ...(byStep ? { byStep: true as const } : {}) }, as === "needs-decision" ? askedOne(job, item, asked) : undefined);
     return job;
   }
@@ -135,12 +138,13 @@ export function workLines(log: readonly { kind: string; by: { who: string; agent
  * How many `session` and `blocked` lines other machines' Scope Soup wrote in the Item's log: a line is another machine's when its writer
  * and machine are not `claimant` (this machine's, as its claims name it). A job keeps the count it took the Item on with (`Job.epoch`):
  * lines are only ever added, a merge of two machines' logs too, so a greater count means another machine went on with the Item since,
- * wherever the clocks put its lines in the fold (#337 step 2). This machine's own lines, read back or not yet, never count. 0 without
- * claims (one machine). Pure.
+ * wherever the clocks put its lines in the fold (#337 step 2). This machine's own lines, read back or not yet, never count. Nor does a
+ * wrap-up: the session that asked has its own line, and a wrap-up only sums it up, perhaps long after another machine took the Item over
+ * (#437). 0 without claims (one machine). Pure.
  */
 export function othersLines(claimant: string | undefined, item: WorkItem | null | undefined): number {
   if (!claimant || !item) return 0;
-  return (item.log ?? []).filter((line) => (line.kind === "session" || line.kind === "blocked") && isScopeSoup(line) && line.by.machine !== undefined && `${line.by.who}@${line.by.machine}` !== claimant).length;
+  return (item.log ?? []).filter((line) => ((line.kind === "session" && line.fields.wrapUp !== true) || line.kind === "blocked") && isScopeSoup(line) && line.by.machine !== undefined && `${line.by.who}@${line.by.machine}` !== claimant).length;
 }
 
 /**
@@ -234,7 +238,11 @@ function fromLines(item: WorkItem, log: readonly LogRecord[], startedAt: string)
   };
   if (newest) job.head = str(newest.fields.sha);
 
-  const sessions = of("session");
+  // A wrap-up written after another machine built or reviewed says nothing of where the Item is: that machine had gone on with it (#437). A
+  // triage there does not count: the implementor's question may be newer, with the clocks putting its lines before that triage (seed 41).
+  const ended = of("session");
+  const builtBefore = (index: number): LogRecord | undefined => ended.slice(0, index).findLast((each) => each.fields.wrapUp !== true && each.fields.role !== "triage");
+  const sessions = ended.filter((line, index) => line.fields.wrapUp !== true || (builtBefore(index)?.by.machine ?? line.by.machine) === line.by.machine);
   const lastOf = (role: string): LogRecord | undefined => sessions.filter((line) => line.fields.role === role).pop();
   const triage = lastOf("triage");
   if (triage) {
