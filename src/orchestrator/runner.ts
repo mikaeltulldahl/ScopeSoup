@@ -862,28 +862,41 @@ export function createRunner(deps: RunnerDeps): Runner {
           if (!(await localBranches(git, repo, branch)).has(branch)) continue;
           there = true;
           const ahead = await commitsAhead(git, repo, config.mainBranch, config.remote, branch);
-          if (ahead > 0) return `The branch ${branch} has ${plural(ahead, "commit")} over ${config.mainBranch}.`;
-        }
-        // Pushed by another machine or by a person. A repository without that remote has nothing pushed; one that cannot be read may have.
-        const from = repos[0];
-        const pushed = from && (await git(["remote", "get-url", config.remote], from)).code === 0 ? await remoteBranch(git, from, config.remote, branch) : null;
-        if (from && pushed) {
-          const ahead = await git(["rev-list", "--count", `${await baseRef(git, from, config.mainBranch, config.remote)}..${pushed}`], from);
-          if (ahead.code !== 0) throw new Error(`git rev-list failed: ${ahead.stderr.trim()}`);
-          if (Number(ahead.stdout) > 0) return `The branch ${branch} on ${config.remote} has ${plural(Number(ahead.stdout), "commit")} over ${config.mainBranch}.`;
+          if (ahead > 0) return `The branch ${branch} in ${repo} has ${plural(ahead, "commit")} over ${config.mainBranch}.`;
         }
         const holding = pool ? loadHoldings(store)[workspace] : undefined;
         const path = pool ? (holding?.held ? poolRepoPath(config, holding.clone) : null) : slotPathFor(store, config, workspace);
-        if (!path || !existsSync(path)) return built ? `The workspace of ${branch} is gone, so whether it had uncommitted work cannot be told.` : null;
-        if (built && !there) return `The branch ${branch} is gone, so whether it had commits cannot be told.`;
-        const on = (await git(["symbolic-ref", "--quiet", "--short", "HEAD"], path)).stdout.trim();
-        if (on !== branch) return `The workspace is on ${on || "no branch (a detached HEAD)"}, not on ${branch}, so the work may be there.`;
-        const outside = await workOutsideBranch(git, path, await baseRef(git, path, config.mainBranch, config.remote), branch);
-        if (outside) return outside;
-        const dirt = await uncommitted(git, path, config.workspaces.kind === "pool" ? config.workspaces.keep ?? [] : []);
-        if (dirt.length > 0) return `The workspace has uncommitted changes (${dirt.slice(0, 5).map((line) => line.slice(3)).join(", ")}${dirt.length > 5 ? `, and ${dirt.length - 5} more` : ""}).`;
+        const here = async (): Promise<string | null> => {
+          if (!path || !existsSync(path)) return built ? `The workspace of ${branch} is gone, so whether it had uncommitted work cannot be told.` : null;
+          if (built && !there) return `The branch ${branch} is gone, so whether it had commits cannot be told.`;
+          const on = (await git(["symbolic-ref", "--quiet", "--short", "HEAD"], path)).stdout.trim();
+          if (on !== branch) return `The workspace is on ${on || "no branch (a detached HEAD)"}, not on ${branch}, so the work may be there.`;
+          const outside = await workOutsideBranch(git, path, await baseRef(git, path, config.mainBranch, config.remote), branch);
+          if (outside) return outside;
+          const dirt = await uncommitted(git, path, config.workspaces.kind === "pool" ? config.workspaces.keep ?? [] : []);
+          if (dirt.length > 0) return `The workspace has uncommitted changes (${dirt.slice(0, 5).map((line) => line.slice(3)).join(", ")}${dirt.length > 5 ? `, and ${dirt.length - 5} more` : ""}).`;
+          return null;
+        };
+        const local = await here();
+        if (local) return local;
+        // Last, since only this needs the remote, and a person has to look at anything above however it answers. Pushed by another
+        // machine or by a person, compared with the remote's main as it is now: this machine's may be older than the one the branch was
+        // made from. A repository without that remote has nothing pushed; one that cannot be read may have (`RemoteUnread`, where work is shared).
+        const from = repos[0];
+        if (from && (await git(["remote", "get-url", config.remote], from)).code === 0) {
+          const pushed = await remoteBranch(git, from, config.remote, branch, deps.sharedWork?.() === true);
+          if (pushed) {
+            const main = await fetchMain(git, from, config.mainBranch, config.remote).catch((error: unknown) => {
+              throw new RemoteUnread(`${config.remote}'s ${config.mainBranch} could not be fetched: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300));
+            });
+            const ahead = await git(["rev-list", "--count", `${main}..${pushed}`], from);
+            if (ahead.code !== 0) throw new Error(`git rev-list failed: ${ahead.stderr.trim()}`);
+            if (Number(ahead.stdout) > 0) return `The branch ${branch} on ${config.remote} has ${plural(Number(ahead.stdout), "commit")} over ${config.mainBranch}.`;
+          }
+        }
         return null;
       } catch (error) {
+        if (error instanceof RemoteUnread) throw error;
         return `The branch ${branch} or its workspace could not be read (${error instanceof Error ? error.message : String(error)}).`;
       }
     },
