@@ -172,7 +172,7 @@ const tail = (text: string, chars: number): string => {
 
 const slashed = (path: string): string => path.replace(/\\/g, "/");
 
-/** The test files a failed check names: node's `test at <file>:<line>:<column>` and lines that start with FAIL, not ok or a cross. Never empty. */
+/** The test files a failed check names: node's `test at <file>:<line>:<column>`, a file on a line that starts with FAIL or not ok, and one right after a cross (a cross also starts a test's name, which may mention any file). Never empty. */
 export function failedFiles(output: string, cwd = ""): string[] {
   const files: string[] = [];
   const add = (raw: string): void => {
@@ -190,8 +190,7 @@ export function failedFiles(output: string, cwd = ""): string[] {
   };
   for (const match of output.matchAll(/^\s*test at (\S+?):\d+:\d+\s*$/gm)) add(match[1] ?? "");
   for (const line of output.split(/\r?\n/)) {
-    if (!/^\s*(?:FAIL|not ok|✖|×)\b/.test(line)) continue;
-    const match = line.match(/([\w@.:/\\-]+\.[cm]?[jt]sx?)\b/);
+    const match = /^\s*(?:FAIL|not ok)\b/.test(line) ? line.match(/([\w@.:/\\-]+\.[cm]?[jt]sx?)\b/) : line.match(/^\s*[✖×]\s+([\w@.:/\\-]+\.[cm]?[jt]sx?)(?=\s*(?:[(>:]|$))/);
     if (match) add(match[1] ?? "");
   }
   // A runner's `N failed:` block: indented `<path>:<line>  <name>` lines, each with the detail lines indented deeper below it.

@@ -151,6 +151,11 @@ test("failedFiles reads node's report and FAIL lines, and names the whole check 
   assert.deepEqual(failedFiles("Segmentation fault"), [WHOLE_CHECK]);
 });
 
+test("failedFiles reads a file right after a cross, not one a test's name mentions", () => {
+  assert.deepEqual(failedFiles(" \u2716 src/a.test.ts (2 tests | 1 failed) 8ms\n \u00d7 ./src/b.test.ts > thing\n"), ["src/a.test.ts", "src/b.test.ts"]);
+  assert.deepEqual(failedFiles("\u2716 reads main.ts again (1ms)\n"), [WHOLE_CHECK]);
+});
+
 test("failedFiles reads the N failed: block of Scope Soup's own runner", () => {
   const out = [
     "100 passed",
