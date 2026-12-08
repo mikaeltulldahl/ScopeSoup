@@ -31,7 +31,7 @@ import type { Rule } from "./rules.ts";
 import { RULES } from "./rules.ts";
 import type { SessionRequest } from "../orchestrator/ports.ts";
 import { wText } from "./waits.ts";
-import type { Action } from "./world.ts";
+import type { Action, Rival } from "./world.ts";
 import { PERSON, SimWorld, T0 } from "./world.ts";
 
 /**
@@ -74,11 +74,32 @@ export class RemoteLink {
     this.shared.retries = n;
   }
 
+  // A restructuring's writes and the break in the middle of them are noted on the remote, whichever machine writes.
+  get watched(): MetaRemote["watched"] {
+    return this.shared.watched;
+  }
+
+  set watched(writes: MetaRemote["watched"]) {
+    this.shared.watched = writes;
+  }
+
+  get cut(): MetaRemote["cut"] {
+    return this.shared.cut;
+  }
+
+  set cut(cut: MetaRemote["cut"]) {
+    this.shared.cut = cut;
+  }
+
   swap(expected: number, next: ReadonlyMap<string, MetaFiles>): boolean {
     if (this.down > 0) throw new WriteLater("the remote did not answer");
     if (this.races > 0 && this.racer) {
       this.races--;
+      // Not a write of the restructuring this machine carries out.
+      const { watched, cut } = this;
+      Object.assign(this, { watched: null, cut: null });
       this.racer();
+      Object.assign(this, { watched, cut });
     }
     return this.shared.swap(expected, next);
   }
@@ -212,6 +233,8 @@ export class MultiWorld {
   closesAsked: Map<string, number> = new KeptMap();
   /** Items a person closed as a duplicate by their answer, on any machine's board (I4). */
   duplicatesClosed: Map<string, number> = new KeptMap();
+  private restructured: NonNullable<SimWorld["ledger"]["restructured"]> = new Map();
+  private triagedOn: SimWorld["triagedOn"] = new Map();
   private sharedJ3: Record<string, unknown> = {};
   private rnd: Rng;
   private options: MultiOptions;
@@ -236,6 +259,12 @@ export class MultiWorld {
       // A person's close is the project's, whichever board it was made on (C1, A5, I4 read it).
       machine.world.ledger.closesAsked = this.closesAsked;
       machine.world.ledger.duplicatesClosed = this.duplicatesClosed;
+      if (options.restructures) {
+        // A restructuring proposed on one machine is decided on any.
+        machine.world.ledger.restructured = this.restructured;
+        machine.world.triagedOn = this.triagedOn;
+        machine.world.rival = (id, proposal, v) => this.rival(machine, id, proposal, v);
+      }
       // J3's "new" is new to the run, not to this machine: an Item filed and moved to To do on one board is not new where it is fetched.
       machine.memo = new Map(machine.rules.map((rule) => [rule.id, rule.id === "J3" ? this.sharedJ3 : {}]));
       link.racer = () => this.race(machine);
@@ -307,6 +336,28 @@ export class MultiWorld {
       return;
     }
     this.remote.swap(this.remote.version, this.remote.files);
+  }
+
+  /** Another machine whose person has the restructuring on their page, and how they accept it (`SimWorld.rival`). */
+  private async rival(m: Machine, id: string, proposal: string, v: number): Promise<Rival | null> {
+    const other = random(v).pick(this.machines.filter((each) => each !== m && each.link.down === 0));
+    if (!other) return null;
+    other.world.step = this.step;
+    await other.world.sync();
+    const shown = (await other.world.page(id))?.proposal;
+    if (!shown?.id.startsWith(`${proposal}-`) || shown.elsewhere) return null;
+    const press = async (list = shown.id): Promise<number> => (await other.world.request("POST", "/api/proposal", { ref: other.world.key(id), id: list, action: "accept" }, id)).status;
+    const rival: Rival = {
+      ops: shown.ops, press,
+      again: async () => {
+        await other.world.sync();
+        const now = (await other.world.page(id))?.proposal;
+        rival.ops = now?.ops ?? rival.ops;
+        return press(now?.id);
+      },
+      wait: (ms) => this.setClock(this.ms + ms),
+    };
+    return rival;
   }
 
   /** Fetches the meta remote into the machine's store, then carries out the picks asked of it. */
@@ -538,7 +589,7 @@ export async function playMulti(seed: number, options: MultiOptions, multiRules:
     m.link.races = 0;
     await run({ m: m.index, kind: "act", a: { kind: "fair" } });
   }
-  const rounds = 20 + 12 * options.items;
+  const rounds = 20 + 12 * (options.restructures ? world.remote.files.size : options.items);
   for (let round = 0; round < rounds; round++) {
     for (const m of world.machines) {
       await run({ m: m.index, kind: "fetch" });

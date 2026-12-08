@@ -18,6 +18,7 @@
 // A GitHub or Jira Item is read from its record on the meta branch and the comments with its waiting triage rewrite (`hostRecord`), and
 // from its question comments. `jobFromHost` reads those. Its answers stay on the host and are read from there, so none is restored into the store.
 
+import { restructuringNow } from "../core/restructure.ts";
 import type { LogRecord, OpenQuestion, RecordedAnswer, Session, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { linkAsked, rewriteAsks } from "../core/questions.ts";
@@ -66,7 +67,7 @@ export function jobFromLog(item: WorkItem): Job | null {
       const wrapped = sessions.filter((each) => each.fields.role === "implement").pop();
       if (wrapped?.fields.wrapUp === true) job.resumeWith = `${WRAPPED_UP} ${str(wrapped.fields.summary) || "it said nothing"}`;
     }
-    parkJob(job, { as, reason: asked.question, at: fromSet(job, asked), ...(line?.fields.retry === "hand-over" ? { retry: "hand-over" as const } : {}), ...(byStep ? { byStep: true as const } : {}) }, as === "needs-decision" ? askedOne(job, asked) : undefined);
+    parkJob(job, { as, reason: asked.question, at: fromSet(job, asked), ...(line?.fields.retry === "hand-over" ? { retry: "hand-over" as const } : {}), ...(byStep ? { byStep: true as const } : {}) }, as === "needs-decision" ? askedOne(job, item, asked) : undefined);
     return job;
   }
   // A person started it again since the last session (To do, Triage, Start over; #271, #277): from there, not from what that session named.
@@ -178,7 +179,7 @@ export function jobFromHost(item: WorkItem): Job | null {
   if (asked) {
     const set = asked.proposal ? [] : open.filter((question) => !question.proposal && question.question.trim() !== "");
     if (set.length > 1) parkOnDecisions(job, set);
-    else parkJob(job, { as: "needs-decision", reason: asked.question, at: asked.at }, askedOne(job, asked));
+    else parkJob(job, { as: "needs-decision", reason: asked.question, at: asked.at }, askedOne(job, item, asked));
     const ids = (set.length > 1 ? set : [asked]).flatMap((question) => (question.id ? [question.id] : []));
     editParked(job, { ...parkedOf(job)!, questions: ids, askedAt: asked.at });
     return job;
@@ -234,9 +235,9 @@ function parkOnDecisions(job: Job, set: readonly OpenQuestion[]): Job {
 }
 
 /** What one waiting question asks: a proposed restructuring, a decision with options, or (none) its text alone. */
-function askedOne(job: Job, asked: OpenQuestion): Ask | undefined {
+function askedOne(job: Job, item: WorkItem, asked: OpenQuestion): Ask | undefined {
   // A proposed restructuring is still waiting for a person.
-  if (asked.proposal) return { is: "restructuring", proposal: { ...asked.proposal } };
+  if (asked.proposal) return { is: "restructuring", proposal: { ...restructuringNow(item, asked.proposal)! } };
   if (asked.options.length === 0) return undefined;
   job.triage ??= { ready: true, size: "medium", paths: [], hidesDecision: true };
   return { is: "question", decision: decisionOf(asked) };

@@ -1,7 +1,7 @@
 // The item page: the item drawn with everything attached. It stores nothing of its own.
 
 import { itemTextHash } from "./answerReuse.ts";
-import { doneOps, listKey } from "./restructure.ts";
+import { doneOps, listKey, restructuringDecided, restructuringNow } from "./restructure.ts";
 import type { Ref, Run, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { assumptionViews, batchView, changeLink, itemLink, sessionView } from "./board.ts";
@@ -164,7 +164,9 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
     history: item.history ?? [],
     assumptions: assumptionViews(item, index),
   };
-  const parked = index.parkedByWork.get(key);
+  const parkedHere = index.parkedByWork.get(key);
+  // A restructuring decided on another machine's board waits for nobody; the next tick lets this machine's job go.
+  const parked = parkedHere?.proposal && restructuringDecided(item, parkedHere.proposal.id) ? undefined : parkedHere;
   // The steps from the item's log (meta branch), or from Scope Soup's records (GitHub, Jira); costs and links from the store's sessions.
   const mergedMark = item.merged && !item.merged.reopened ? item.merged : undefined;
   page.rounds = buildRounds({
@@ -176,8 +178,7 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
   const proposed = (item.openQuestions ?? []).filter((question) => question.proposal).pop();
   const proposal = proposed?.proposal ?? parked?.proposal;
   if (proposal) {
-    // The stored version is a person's edit, and knows what is done; the log's line keeps triage's.
-    const chosen = parked?.proposal ?? proposal;
+    const chosen = restructuringNow(item, parked?.proposal) ?? proposal;
     const created = new Set(chosen.ops.flatMap((op) => (op.op === "create" ? [op.item] : [])));
     const named = [...new Set(chosen.ops.flatMap((op) => [op.item, ..."to" in op ? [op.to] : [], ..."duplicateOf" in op && op.duplicateOf ? [op.duplicateOf] : []]))].filter((name) => !created.has(name));
     page.proposal = {

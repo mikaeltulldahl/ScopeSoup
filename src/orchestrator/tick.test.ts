@@ -4741,6 +4741,21 @@ const RESTRUCTURE = { reason: "Two changes; the second belongs to item 2.", ops:
 const opsOn = (two: WorkItem | null): RestructureOp[] => [CREATE, { op: "link", item: "new-1", type: "parent", to: "1" }, { op: "edit", item: "2", seen: two ? itemTextHash(two) : "", description: "Its own work, and the second half." }];
 const RESTRUCTURE_REASON = "Triage proposes to restructure the Item: 1 new Item, 1 edit, 1 link change. Two changes; the second belongs to item 2.";
 
+test("a restructuring that the log says was decided on another machine's board lets this machine's job go (decision 183)", async () => {
+  const w = world(config(), [item("1")]);
+  const at = new Date(T0).toISOString();
+  const proposal = { id: "abc12345", reason: RESTRUCTURE_REASON, ops: [{ op: "close" as const, item: "1" }] };
+  saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: RESTRUCTURE_REASON, at }, ask: { is: "restructuring", proposal } } }) });
+  const question: LogRecord = { at, by: { who: "scopesoup", agent: true }, kind: "question", fields: { question: RESTRUCTURE_REASON, proposal, parked: "needs-decision" } };
+  w.store.put(item("1", { log: [question], openQuestions: [{ question: RESTRUCTURE_REASON, options: [], at, by: question.by, proposal }] }), "sync", at);
+  await w.run();
+  assert.equal(restructuringOf(w.job("1"))?.id, "abc12345", "it waits while the question is open");
+  w.store.put(item("1", { log: [question, { at, by: { who: "Ada", agent: false }, kind: "answer", fields: { answer: "Rejected.", proposal: "rejected", to: at } }] }), "sync", at);
+  await w.run();
+  assert.equal(restructuringOf(w.job("1")), undefined);
+  assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /^Ada decided on the restructuring of 1 \(read from the item's log\)$/);
+});
+
 test("a triage that proposes a restructuring parks it, with a person's recorded answers carried over; one that does not hold together is left out", async () => {
   const w = world(config(), [item("1"), item("2", { backlog: true, body: "Its own work." })]);
   const OPS = opsOn(item("2", { body: "Its own work." }));

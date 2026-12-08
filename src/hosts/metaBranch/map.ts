@@ -87,6 +87,8 @@ export function describeLine(entry: LogEntry): string {
       return typeof d.to === "string" ? `Made ${words(d.to)} for the draft on the project's host.` : "Began approving the draft: it moves to the project's host.";
     case "approved":
       return "Approved the draft.";
+    case "restructuring":
+      return "Began to decide on the proposed restructuring.";
     case "edited":
       // A description replaced by an accepted triage rewrite keeps the text it replaced in its line.
       return `${words(d.changed) ? `Changed ${words(d.changed).replace(/; /g, ", ")}` : "Edited the item"}${words(d.via) ? ` (${words(d.via)})` : ""}.${typeof d.was === "string" ? ` Before: ${d.was.trim() || "(no description)"}` : ""}`;
@@ -133,7 +135,8 @@ export function describeLine(entry: LogEntry): string {
 }
 
 function history(picture: LogPicture): HistoryLine[] {
-  return picture.lines.map((entry) => {
+  // A restructuring is begun once; the lines that keep it, note what is done or let it go are for the machines (decision 183).
+  return picture.lines.filter((entry) => entry.kind !== "restructuring" || entry.data.follows === undefined).map((entry) => {
     const text = describeLine(entry);
     return { at: entry.at, by: actorOf(entry.by), kind: entry.kind, text: text.length <= MAX_HISTORY_TEXT ? text : `${text.slice(0, MAX_HISTORY_TEXT - 1)}…` };
   });
@@ -191,6 +194,7 @@ export function toWork(scope: MetaScope, read: ReadItem, openChildren: number): 
     // Shown, not dropped: a person must see it to fix it, and "waiting" keeps agents off it.
     work = itemFacts({ ref: workRef(scope, read.id), title: `${read.id}: item.md cannot be read`, state: "waiting", hostState: clip(`${MALFORMED}${read.item.problems.join("; ")}`), labels: [], blockedBy: [], openChildren, updatedAt }, picture);
   }
+  if (picture.restructurings.length > 0) work.restructurings = picture.restructurings;
   if (read.conflicts.length > 0) {
     // Both versions are kept; a person picks or merges them. Agents leave the item alone meanwhile.
     work.needsDecision = true;

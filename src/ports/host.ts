@@ -275,6 +275,11 @@ export interface WriteOutcome {
   parentInRecord?: string;
 }
 
+/** `onlyShared`: a write that cannot be shared with the other machines is taken back (`WriteLater`), where the host can; else its outcome says `pending`. */
+export interface SharedWrite {
+  onlyShared?: true;
+}
+
 /** One question Scope Soup asks on an item's host (GitHub: a question comment). Its text is already inert. */
 export interface QuestionWrite {
   question: string;
@@ -393,14 +398,14 @@ export interface WritePort {
   /** Why `editWork` would refuse any new description of the Item (Jira: a panel or a mention in it), read now; null when it would not. */
   descriptionFixed?(work: Ref): Promise<string | null>;
   /** Creates an item; on a host that keeps items itself. */
-  createWork?(input: NewWork): Promise<WriteOutcome>;
+  createWork?(input: NewWork, options?: SharedWrite): Promise<WriteOutcome>;
   /**
    * Changes an item's fields. An item whose text was changed in two places at once is in conflict
    * and is refused, unless `resolveConflict` names the versions put aside that this edit settles
    * (as the host shows them, e.g. blob ids). Only those are removed: a version the person did not
    * see stays, and the outcome says the item is still in conflict.
    */
-  editWork?(work: Ref, patch: WorkPatch, options?: { resolveConflict?: { supersedes: string[] } }): Promise<WriteOutcome>;
+  editWork?(work: Ref, patch: WorkPatch, options?: { resolveConflict?: { supersedes: string[] } } & SharedWrite): Promise<WriteOutcome>;
   /**
    * Adds blockers to an item and never removes one (a triage's blockers, on a host whose items are issues). Only the
    * missing ones are written; a re-read must show them. Throws when the host refuses or did not apply it.
@@ -421,7 +426,7 @@ export interface WritePort {
    */
   linkRelated?(item: Ref, related: Ref): Promise<void>;
   /** Adds a line to an item's log. A log is append-only: lines are never changed or removed. */
-  appendLog?(work: Ref, line: LogLineInput): Promise<WriteOutcome>;
+  appendLog?(work: Ref, line: LogLineInput, options?: SharedWrite): Promise<WriteOutcome>;
   /** Several lines added to an item's log in one write (the answers of one Send). */
   appendLogs?(work: Ref, lines: LogLineInput[]): Promise<WriteOutcome>;
   comment?(subject: Ref, markdown: string): Promise<void>;
@@ -458,8 +463,8 @@ export interface WritePort {
    * when the rewrite has an answer, and an error when the rewrite comment is gone.
    */
   checkRewrite?(work: Ref, rewrite: string): Promise<void>;
-  /** Adds a line to the log Scope Soup keeps of the item beside its host (GitHub, Jira: src/hosts/records.ts). Throws when it was not written. */
-  logLine?(work: Ref, line: { kind: string; fields: Record<string, unknown> }): Promise<void>;
+  /** Adds a line to the log Scope Soup keeps of the item beside its host (GitHub, Jira: src/hosts/records.ts), as Scope Soup's own unless `by` says whose. Throws when it was not written. */
+  logLine?(work: Ref, line: { kind: string; by?: LogLineInput["by"]; fields: Record<string, unknown> }): Promise<Pick<WriteOutcome, "shared" | "problem">>;
   /** Changes the links, and the parent by its id (null: none), that are kept there because the host cannot keep them. Returns the parent named there before. */
   logLinks?(work: Ref, change: { links?: LinkDelta; parent?: string | null }): Promise<string | null>;
   /**

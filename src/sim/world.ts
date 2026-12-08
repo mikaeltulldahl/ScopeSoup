@@ -10,6 +10,7 @@ import { validateConfig } from "../config/validate.ts";
 import type { DecisionOption, Ref, SessionStatus, WorkItem } from "../model/types.ts";
 import { optionText, refKey } from "../model/types.ts";
 import { SET_LARGE } from "../orchestrator/cycle.ts";
+import { restructuringDecided, restructuringNow } from "../core/restructure.ts";
 import { restructuringOf, workLeft } from "../orchestrator/restructure.ts";
 import { createHostActions } from "../orchestrator/hostActions.ts";
 import { closeAnswer } from "../core/answerReuse.ts";
@@ -20,13 +21,14 @@ import type { TickReport } from "../orchestrator/tick.ts";
 import { tick, WRAP_UP } from "../orchestrator/tick.ts";
 import { initialState } from "../queue/state.ts";
 import type { PickRequestPort, ScopeSoupServer } from "../server/server.ts";
+import { HOLD_MS } from "../server/restructureHold.ts";
 import { createServer } from "../server/server.ts";
 import { applyControl, mergeQueueOn, mergeQueueStopped, pauseAtStartup, setRolesForTest } from "../store/control.ts";
 import { KEYS } from "../store/keys.ts";
 import type { Store } from "../store/store.ts";
 import { openStore } from "../store/store.ts";
 import { syncHost } from "../sync/syncHost.ts";
-import type { Host } from "../ports/host.ts";
+import type { Host, NewWork, WriteOutcome, WritePort } from "../ports/host.ts";
 import { FakeGit, PATHS } from "./git.ts";
 import type { StashEntry } from "./git.ts";
 import { parseItem } from "../hosts/metaBranch/item.ts";
@@ -140,6 +142,15 @@ export interface WorldOptions {
   restructures?: true;
 }
 
+/** Another machine's person with the same restructuring on their page: the list they see, their Accept of it, and time that passes for every machine. */
+export interface Rival {
+  ops: RestructureOp[];
+  press: () => Promise<number>;
+  /** Accept of the list as their page shows it by then. */
+  again: () => Promise<number>;
+  wait: (ms: number) => void;
+}
+
 /** A restructuring a person accepted: the lists they sent or saw (their own version too), and every write made for it, in order. */
 export interface Restructured {
   item: string;
@@ -151,6 +162,8 @@ export interface Restructured {
   stuck?: string;
   /** Those of the step `step`. */
   now: ItemWrite[];
+  /** What other requests of a person wrote since, on any board, each with how many of `writes` were made before it. */
+  since?: { after: number; writes: ItemWrite[] }[];
   /** Ended as carried out whole, or stopped halfway. */
   over?: "done" | "stopped";
   /** The last step that touched it. */
@@ -282,7 +295,15 @@ export class SimWorld {
   /** An Item the person closed and opens again soon (`restructuring`). */
   wantedBack: string | undefined;
   /** By the ref key of the Item: the texts its triage started with, when it proposed a restructuring. */
-  private readonly triagedOn = new Map<string, Map<string, { hash: string; body: string }>>();
+  triagedOn = new Map<string, Map<string, { hash: string; body: string }>>();
+  /** Set by `multi.ts`. */
+  rival: ((id: string, proposal: string, v: number) => Promise<Rival | null>) | null = null;
+  /** This machine sleeps when the write of the restructuring that is under way is made, until this is over. */
+  private asleep: (() => Promise<void>) | null = null;
+  /** The writes of the person's requests that are under way (`request`), and how many those are. */
+  private asked = { open: 0, writes: [] as ItemWrite[] };
+  /** A restructuring's new Items made without the remote: they reach it at the first sync that does, as the real host's unshared commits. */
+  private unshared: NewWork[] = [];
   /** The tick threw: the rules read it (G2). */
   tickError: string | null = null;
   ledger: Ledger = { requests: [], closesAsked: new Map(), duplicatesClosed: new Map(), texts: new Map(), ended: [], answers: [], asksInFair: new Map(), skipped: 0, seen: new Map() };
@@ -315,6 +336,7 @@ export class SimWorld {
     this.configNow = makeConfig(options.level, options.slots, this.machine);
     this.source = { load: () => ({ config: this.configNow, changed: false }) };
     this.host = metaHost({ remote: this.remote, machine: this.machine, idPrefix: machine?.idPrefix ?? "A", now: () => this.now() });
+    if (this.restructures) this.host = { ...this.host, write: this.restructureWrites(this.host.write!) };
     // Agents' drafts (decision 173) on the same meta branch, under their own prefix, so the ids of the Items people file stay as they were.
     this.draftsHost = metaHost({ remote: this.remote, machine: this.machine, idPrefix: `D${machine?.idPrefix ?? "A"}`, now: () => this.now() });
     this.actions = createHostActions({ host: this.host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => this.configNow, store: this.store });
@@ -378,7 +400,7 @@ export class SimWorld {
       items: { host: this.host.info.id, write: this.host.write!, work: this.host.work! }, machine: this.machine, ...(this.requests ? { requests: this.requests } : {}),
       drafts: { host: this.draftsHost.info.id, write: this.draftsHost.write!, read: (ref) => this.draftsHost.work!.getWork(ref), machine: this.machine },
       planning: () => ({ bugLabels: ["bug"], plannedSessions: this.configNow.settings.maxParallelSessions.value, level: this.configNow.level }),
-      ...(this.restructures ? { restructure: [{ host: this.host.info.id, write: this.host.write!, read: (ref: Ref) => this.host.work!.getWork(ref) }], workLeft: (ref: Ref) => workLeft(this.store, this.runner, ref) } : {}),
+      ...(this.restructures ? { restructure: [{ host: this.host.info.id, write: this.host.write!, read: async (ref: Ref) => (this.remote.down > 0 ? this.store.get<WorkItem>(ref) ?? null : this.host.work!.getWork(ref)), machine: this.machine }], workLeft: (ref: Ref) => workLeft(this.store, this.runner, ref) } : {}),
       syncNow: () => (this.lagRead ? Promise.resolve(void (this.readBackOwed = true)) : this.sync()),
     });
   }
@@ -418,12 +440,46 @@ export class SimWorld {
 
   async sync(): Promise<void> {
     if (this.remote.down > 0) return;
+    if (this.unshared.length > 0) {
+      const { cut, watched } = this.remote;
+      Object.assign(this.remote, { cut: null, watched: null });
+      for (const input of this.unshared.splice(0)) await this.host.write!.createWork!(input);
+      Object.assign(this.remote, { cut, watched });
+    }
     await syncHost(this.store, this.host, { pipelines: [], recentLimit: 0, batchLimit: 0, full: true }, () => this.now());
     this.readBackOwed = false;
   }
 
+  /** The host's writes, after which this machine may sleep (`asleep`), and which keep a restructuring's new Item when the remote is gone, unless only a shared one is wanted. */
+  private restructureWrites(write: WritePort): WritePort {
+    const thenSleep = async (done: WriteOutcome): Promise<WriteOutcome> => {
+      const sleep = this.asleep;
+      this.asleep = null;
+      await sleep?.();
+      return done;
+    };
+    return {
+      ...write,
+      createWork: async (input, options) => {
+        if (this.remote.down === 0 || options?.onlyShared || !/^Item \S+ of restructuring /m.test(input.body ?? "")) return thenSleep(await write.createWork!(input, options));
+        this.unshared.push(input);
+        return { work: this.ref(`unshared-${this.unshared.length}`), shared: "pending", conflict: false };
+      },
+      editWork: async (ref, patch, options) => thenSleep(await write.editWork!(ref, patch, options)),
+    };
+  }
+
+  /** A person's request made these writes: the restructurings of before it, but for its own, may look otherwise now (O1). */
+  private noteSince(writes: ItemWrite[], own?: Restructured): void {
+    if (writes.length > 0) for (const each of this.ledger.restructured?.values() ?? []) if (each !== own) (each.since ??= []).push({ after: each.writes.length, writes });
+  }
+
   /** One request to the server, in the process, as the board's person. */
   async request(method: "GET" | "POST", path: string, body?: Record<string, unknown>, item?: string): Promise<{ status: number; json: unknown }> {
+    if (method === "POST" && this.restructures) {
+      if (this.asked.open++ === 0) this.asked.writes = [];
+      this.remote.watched ??= this.asked.writes;
+    }
     const text = body === undefined ? "" : JSON.stringify(body);
     const req = Object.assign(Readable.from(text === "" ? [] : [Buffer.from(text)]), {
       url: path, method, headers: { host: "127.0.0.1", "content-type": "application/json", "x-scopesoup-person": PERSON },
@@ -449,6 +505,10 @@ export class SimWorld {
       json = out ? JSON.parse(out) : null;
     } catch {
       json = out;
+    }
+    if (method === "POST" && this.restructures && --this.asked.open === 0 && this.remote.watched === this.asked.writes) {
+      this.remote.watched = null;
+      this.noteSince(this.asked.writes);
     }
     if (method === "POST") {
       this.ledger.requests.push({ step: this.step, path, body: body ?? {}, status, response: json, ...(item ? { item } : {}) });
@@ -916,7 +976,7 @@ export class SimWorld {
     const n = r.int(1_000_000);
     const ops: Record<string, unknown>[] = [];
     const next = `A-${Math.max(0, ...this.items().map((each) => Number(/^A-(\d+)$/.exec(each.ref.id)?.[1] ?? 0))) + 1}`;
-    const made = Array.from({ length: r.int(3) }, (_, i) => (i === 1 && r.chance(0.3) ? next : `new-${i + 1}`));
+    const made = Array.from({ length: this.rival && r.chance(0.6) ? 2 : r.int(3) }, (_, i) => (i === 1 && r.chance(0.3) ? next : `new-${i + 1}`));
     const parent = (item: string): string | undefined => open.find((each) => each.ref.id === item)?.parent?.id;
     for (const name of made) {
       ops.push({ op: "create", item: name, title: `Part ${name} of ${id}, ${n}`, description: `Do ${name} of ${n}.`, verification: "" });
@@ -988,7 +1048,7 @@ export class SimWorld {
     await this.sync();
     const proposal = (await this.page(id))?.proposal;
     if (!proposal) return this.skip();
-    const plan = restructuringOf(this.jobs()[key]) ?? this.store.get<WorkItem>(this.ref(id))?.openQuestions?.find((each) => each.proposal)?.proposal;
+    const plan = restructuringNow(this.store.get<WorkItem>(this.ref(id))!, restructuringOf(this.jobs()[key]));
     if (!plan) return this.skip();
     const begun = proposal.done.length > 0;
     const stuck = proposal.problems.length > 0;
@@ -1010,14 +1070,57 @@ export class SimWorld {
       if (edited && r.chance(0.3)) this.remote.cut = { after, then: () => this.editElsewhere(edited, r.int(1000)) };
       else this.remote.cut = { after, how: r.chance(0.5) ? "before" : "lost" };
     }
+    // Another machine's person accepts the same restructuring at the same moment, or while this machine carries it out.
+    const rival = this.rival && !this.fair && r.chance(0.7) ? await this.rival(id, plan.id, r.int(1_000_000)) : null;
+    if (rival && r.chance(0.6)) this.remote.cut = null;
+    const pressed: Promise<number>[] = [];
+    this.remote.watched = writes;
+    // Or this machine sleeps after a write until its hold ran out, and the other goes on, breaks at some write itself or finishes.
+    let slept = false;
+    if (rival && r.chance(0.4)) {
+      const breaks = r.chance(0.7) ? { after: 1 + r.int(5), how: r.chance(0.5) ? "before" as const : "lost" as const } : null;
+      this.remote.cut = null;
+      this.asleep = async () => {
+        slept = true;
+        rival.wait(HOLD_MS + 5 * 60_000);
+        this.remote.cut = breaks;
+        pressed.push(rival.again());
+        await pressed[0];
+        this.remote.cut = null;
+      };
+    }
+    // Or it loses its connection for a while in the middle, and the other goes on once the hold ran out (`send`).
+    else if (rival && r.chance(0.5)) {
+      this.remote.cut = { after: r.int(5), then: () => {
+        this.remote.down = 3 + r.int(15);
+      } };
+    }
+    // Either may be the first by a moment.
+    else if (rival && (this.remote.cut || r.chance(0.5))) pressed.push(r.chance(0.5) ? rival.press() : Promise.resolve().then(rival.press));
+    else if (rival) this.remote.cut = { after: r.int(5), then: () => void pressed.push(Promise.resolve().then(rival.press)) };
     const cut = this.remote.cut;
     const send = async (what: string, seen: typeof proposal): Promise<{ status: number; error?: { code?: string; message?: string } }> => {
       this.remote.watched = writes;
       const answer = await this.request("POST", "/api/proposal", { ref: key, id: seen.id, action: what, ...(what === "edit" ? { ops: own } : {}) }, id);
+      if (rival && this.remote.down > 0) {
+        this.count("restructure-offline");
+        rival.wait(HOLD_MS + 5 * 60_000);
+        pressed.push(rival.again());
+      }
+      const rivals = await Promise.all(pressed);
+      rivalWon ||= rivals.includes(200);
+      rivalBegan ||= rivals.some((status) => status !== 409);
       this.remote.watched = null;
+      this.asleep = null;
       return { status: answer.status, ...(answer.json as { error?: { code?: string; message?: string } } | null) };
     };
+    let rivalWon = false;
+    let rivalBegan = false;
     let got = await send(action, proposal);
+    if (pressed.length > 0) this.count("restructure-both");
+    if (rivalWon) this.count("restructure-by-rival");
+    if (slept && rivalBegan && !rivalWon) this.count("restructure-slept");
+    let retried: RestructureOp[] | undefined;
     const broke = cut !== null && this.remote.cut === null;
     this.remote.cut = null;
     const counted = (as: string): void => this.count(got.status === 200 ? `restructure-${as}` : `restructure-${got.error?.code ?? got.status}`);
@@ -1025,34 +1128,40 @@ export class SimWorld {
     if (got.status !== 200 && /commits? over main/.test(got.error?.message ?? "")) this.count("restructure-close-with-commits");
     if (got.status !== 200 && broke) this.count("restructure-halfway");
     // Shown without problems, and only the connection broke: accepting (again, at once, now and then) finishes it.
-    const elsewhere = broke && cut !== null && "then" in cut;
+    const elsewhere = pressed.length > 0 || (broke && cut !== null && "then" in cut);
     if (got.status !== 200 && !elsewhere && this.remote.down === 0) {
-      // After a lost store the question is there and its job is not (yet): the server says so, and this machine's triage starts afresh.
-      const parked = restructuringOf(this.jobs()[key]) !== undefined;
-      let clean = action === "accept" && !stuck && parked;
+      let clean = action === "accept" && !stuck && !proposal.elsewhere;
       if (broke && r.chance(0.5)) {
         await this.sync();
         const again = (await this.page(id))?.proposal;
-        clean ||= action === "edit" && parked && again?.problems.length === 0;
+        clean ||= action === "edit" && again?.problems.length === 0;
         if (again) {
+          // Triage's own again, when the connection broke before their version was shared.
+          retried = again.ops;
           got = await send("accept", again);
           counted("accept");
           if (got.status === 200) this.count("restructure-finished");
-        }
+        } else if (restructuringDecided(this.store.get<WorkItem>(this.ref(id))!, plan.id)) clean = false; // The decision landed, its answer was lost: nothing waits.
       } else if (broke) clean = false;
       if (clean && got.status !== 200) entry.stuck = got.error?.message ?? String(got.status);
     } else if (got.status === 200 && begun && action === "accept") this.count("restructure-finished");
-    if (writes.length === 0 && got.status !== 200 && !entry.stuck) return;
-    if (action === "reject") return;
+    if (writes.length === 0 && got.status !== 200 && !rivalWon && !entry.stuck) return;
+    if (action === "reject" && pressed.length === 0) return;
     all.set(plan.id, entry);
     entry.step = this.step;
+    // Not the list of the one who was refused.
+    if (rival && rivalBegan && !rivalWon) entry.lists.push(rival.ops);
+    if ((action === "accept" || action === "edit") && !(pressed.length > 0 && !slept && this.remote.down === 0 && got.status === 409)) entry.lists.push(action === "edit" ? own : plan.ops);
+    if (rival && rivalWon) entry.lists.push(rival.ops);
+    if (retried) entry.lists.push(retried);
     // They want back the Item they closed before such a list was to (`proposeRing`).
     const closed = plan.ops.find((op) => op.op === "close")?.item;
     if (got.status === 200 && closed && plan.ops.some((op) => op.op === "link" && op.type === "blockedBy") && !writes.some((write) => write.id === closed)) this.wantedBack = closed;
-    if (action !== "stop") entry.lists.push(action === "edit" ? own : plan.ops);
     entry.writes.push(...writes);
     entry.now = writes;
-    if (got.status === 200) entry.over = action === "stop" ? "stopped" : "done";
+    this.noteSince(writes, entry);
+    if (got.status === 200 && action !== "reject") entry.over = action === "stop" ? "stopped" : "done";
+    if (rivalWon) entry.over = "done";
     // What the person accepted is theirs: the texts, and the closes.
     for (const write of writes) {
       const now = parseItem(this.remote.files.get(write.id)!.itemMd, write.id);
@@ -1068,9 +1177,9 @@ export class SimWorld {
     this.remote.watched = null;
     const file = this.remote.files.get(id);
     const parsed = file && parseItem(file.itemMd, id);
-    if (parsed?.ok) {
-      const body = `Written elsewhere, ${v}.`;
-      this.remote.swap(this.remote.version, new Map(this.remote.files).set(id, { itemMd: serializeItem(id, { ...parsed.fields, body }), log: file!.log }));
+    const body = `Written elsewhere, ${v}.`;
+    // Not made when another machine's write came first.
+    if (parsed?.ok && this.remote.swap(this.remote.version, new Map(this.remote.files).set(id, { itemMd: serializeItem(id, { ...parsed.fields, body }), log: file!.log }))) {
       this.ledger.texts.set(this.key(id), { title: parsed.fields.title, body });
       this.count("restructure-edit-elsewhere");
     }
@@ -1391,6 +1500,6 @@ export interface PageJson {
   };
   questions?: { at: string; options: DecisionOption[]; recommendation?: string }[];
   proposedRewrite?: { at: string; text: string };
-  proposal?: { id: string; done: { op: number }[]; problems: { op: number; why: string }[]; items: Record<string, { seen: string }> };
+  proposal?: { id: string; ops: RestructureOp[]; elsewhere?: { machine: string }; done: { op: number }[]; problems: { op: number; why: string }[]; items: Record<string, { seen: string }> };
   moves?: Record<string, { why?: string } | undefined>;
 }

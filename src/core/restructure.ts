@@ -3,7 +3,7 @@
 // same check is made for the page and again before anything is written. Pure.
 
 import type { DoneOp, Hierarchy, Restructuring, RestructureOp } from "../model/restructure.ts";
-import { OP_LINK_WORDS, opName } from "../model/restructure.ts";
+import { joinDone, OP_LINK_WORDS, opName } from "../model/restructure.ts";
 import type { Ref, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { itemTextHash } from "./answerReuse.ts";
@@ -46,7 +46,7 @@ export interface OpsPlan {
 
 type EditOp = Extract<RestructureOp, { op: "edit" }>;
 
-const closed = (item: WorkItem): boolean => item.state === "done" || item.state === "abandoned";
+const closed = (item: Partial<Pick<WorkItem, "state">>): boolean => item.state === "done" || item.state === "abandoned";
 /** Text without what making it inert changes. */
 const inertless = (text: string): string => hostImageText(text).replaceAll("\u200b", "");
 /** The words alone. */
@@ -129,6 +129,39 @@ ${work.verification ?? ""}`.matchAll(MARKER)) {
     if (item && editStands(item, op as EditOp) === "made") done.set(index, { op: index });
   }
   return [...done.values()].sort((a, b) => a.op - b.op);
+}
+
+/**
+ * The restructuring that waits on the Item, as it stands: `kept` by the job parked on it, else the newest open question's, with what its
+ * log says was begun (decision 183): a person's own version wins, whichever machine it was made on.
+ */
+export function restructuringNow(item: Pick<WorkItem, "openQuestions" | "restructurings">, kept?: Restructuring): Restructuring | undefined {
+  const base = kept ?? (item.openQuestions ?? []).filter((question) => question.proposal).at(-1)?.proposal;
+  const begun = item.restructurings?.find((each) => each.id === base?.id);
+  if (!base || !begun) return base;
+  const ops = begun.ops ?? base.ops;
+  // What this machine knows as done is of the list it has.
+  return { ...base, ops, done: JSON.stringify(ops) === JSON.stringify(base.ops) ? joinDone(base.done ?? [], begun.done) : begun.done };
+}
+
+/** What of an Item says whether a question to a person was decided. */
+export type DecidedOn = Pick<WorkItem, "log" | "openQuestions" | "answers"> & Partial<Pick<WorkItem, "state">>;
+
+/**
+ * Whether the restructuring was decided, as the Item's host says, and by whom: its question was asked there (`comment`: as this comment,
+ * on GitHub and Jira) and is open no more. A close ends the questions of a meta branch Item; a list that closes its own Item then only
+ * lacks its decision, so a close alone does not count there.
+ */
+export function restructuringDecided(item: DecidedOn, id: string, comment?: string): { by?: string; as?: unknown } | undefined {
+  if ((item.openQuestions ?? []).some((question) => question.proposal?.id === id || (comment !== undefined && question.id === comment))) return undefined;
+  if (comment !== undefined) {
+    const by = item.answers?.find((answer) => answer.to === comment)?.by;
+    return by ? { by } : {};
+  }
+  const asked = item.log?.filter((line) => line.kind === "question" && (line.fields.proposal as { id?: unknown } | undefined)?.id === id).at(-1);
+  if (!asked) return undefined;
+  const answer = item.log!.find((line) => line.kind === "answer" && typeof line.fields.to === "string" && Date.parse(line.fields.to) === Date.parse(asked.at) && line.fields.proposal !== undefined);
+  return answer ? { by: answer.by.who, as: answer.fields.proposal } : closed(item) ? undefined : {};
 }
 
 /** What stands in for a new Item until it is made. No host has an id with a space: the id one hands out may be the name of another new Item. */

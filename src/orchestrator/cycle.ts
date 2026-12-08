@@ -14,6 +14,7 @@ import { itemTextHash } from "../core/answerReuse.ts";
 import { opsWords, proposedOf } from "../model/restructure.ts";
 import { closeAnswer, duplicatePair, reusableAnswer } from "../core/answerReuse.ts";
 import { childMap, hasLink } from "../core/links.ts";
+import { restructuringDecided } from "../core/restructure.ts";
 import { readLinks } from "../store/links.ts";
 import { linkQuestion, rewriteAsks } from "../core/questions.ts";
 import { answersText, knownAnswers } from "../store/answers.ts";
@@ -41,7 +42,7 @@ import type { PendingOverturn } from "./overturns.ts";
 import { dropOverturns, overturnMessage, overturnsFor } from "./overturns.ts";
 import type { ChangedFile } from "../core/fence.ts";
 import { FENCE_OUTSIDE_FILES, fenceBreach, proposedSplit } from "../core/fence.ts";
-import { restructuringId } from "./restructure.ts";
+import { restructuringId, restructuringOf } from "./restructure.ts";
 import { findingKey, noProgress, shouldDraft } from "./progress.ts";
 import type { ProposedDraft, ProposedResult } from "./drafts.ts";
 import { proposeDrafts } from "./drafts.ts";
@@ -706,13 +707,20 @@ export function followLog(ctx: Context, job: Job, item: WorkItem): boolean {
   const asked = askedInLog(job, item);
   const key = refKey(job.item);
   if (!asked) {
-    // Its question not read back yet (posted late, after a failed post), but already answered by its set: on this board while its
-    // work could not be pushed or its implementor wrapped up, which the answer could not release then (#271, #337).
+    // A restructuring decided on another machine's board (decision 183), which starts the Item afresh as it does there. Or its question not
+    // read back yet (posted late, after a failed post), but already answered by its set: on this board while its work could not be pushed or
+    // its implementor wrapped up, which the answer could not release then (#271, #337).
     if (!answeredInLog(job, item)) return false;
-    const line = (item.log ?? []).filter((each) => each.kind === "answer" && !each.by.agent && each.fields.toSet === parkSet(job)).pop()!;
-    const was = releaseIn(ctx.jobs, key, line.by.who);
+    const proposal = restructuringOf(job);
+    // Decided on this board: the request that wrote the answer settles the job. Once its hold ran out that request is gone (a crash).
+    const { claimant } = ctx.deps.actions;
+    const begun = item.restructurings?.find((each) => each.id === proposal?.id);
+    if (begun && Date.parse(begun.until) > Date.parse(ctx.at) && (claimant === undefined || `${SCOPESOUP_WHO}@${begun.machine}` === claimant)) return false;
+    const line = (item.log ?? []).filter((each) => each.kind === "answer" && !each.by.agent && each.fields.toSet === parkSet(job)).pop();
+    const who = proposal ? restructuringDecided(item, proposal.id)?.by : line?.by.who;
+    const was = releaseIn(ctx.jobs, key, who ?? ACTOR);
     if (!was) return false;
-    ctx.commit("orchestrator.job_released", `${line.by.who} answered: ${String(line.fields.answer ?? "")} (read from the item's log)`, key, { was });
+    ctx.commit("orchestrator.job_released", `${who ?? "A person"} ${proposal ? `decided on the restructuring of ${job.item.id}` : `answered: ${String(line?.fields.answer ?? "")}`} (read from the item's log)`, key, { was });
     return true;
   }
   const several = jobQuestions(job);

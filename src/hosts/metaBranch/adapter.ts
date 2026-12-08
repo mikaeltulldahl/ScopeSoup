@@ -292,7 +292,7 @@ export function createMetaBranchHost(config: MetaBranchConfig): MetaBranchHost {
     writer === null
       ? null
       : {
-          async createWork(input) {
+          async createWork(input, options) {
             const created = await (writer as Writer).createItem({
               title: input.title,
               ...(input.body === undefined ? {} : { body: input.body }),
@@ -304,12 +304,12 @@ export function createMetaBranchHost(config: MetaBranchConfig): MetaBranchHost {
               ...(input.blockedBy === undefined ? {} : { blockedBy: input.blockedBy.map(idOf) }),
               ...(input.verification === undefined ? {} : { verification: input.verification }),
               ...(input.priority === undefined ? {} : { priority: input.priority }),
-            }, input.log);
+            }, input.log, options);
             return outcome(created);
           },
           async editWork(target, patch, options) {
             const supersedes = options?.resolveConflict?.supersedes;
-            return outcome(await (writer as Writer).editItem(idOf(target), (current) => patched(current, patch, idOf), supersedes ? { resolveConflict: { supersedes } } : {}));
+            return outcome(await (writer as Writer).editItem(idOf(target), (current) => patched(current, patch, idOf), { ...(supersedes ? { resolveConflict: { supersedes } } : {}), ...(options?.onlyShared ? { onlyShared: true } : {}) }));
           },
           async conflictVersions(target) {
             const got = await (writer as Writer).versions(idOf(target));
@@ -322,8 +322,8 @@ export function createMetaBranchHost(config: MetaBranchConfig): MetaBranchHost {
             if (!parsed.ok) throw new RefusedWrite(`The result cannot be read as item.md: ${parsed.problems.join("; ")}.`);
             return outcome(await (writer as Writer).editItem(id, parsed.fields, { resolveConflict: { supersedes } }));
           },
-          async appendLog(target, line) {
-            return outcome(await (writer as Writer).appendLog(idOf(target), line));
+          async appendLog(target, line, options) {
+            return outcome(await (writer as Writer).appendLog(idOf(target), line, options));
           },
           async appendLogs(target, lines) {
             return outcome(await (writer as Writer).appendLog(idOf(target), lines));
