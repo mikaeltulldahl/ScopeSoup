@@ -1011,11 +1011,13 @@ function snapshotOf(jobs: Jobs): Map<string, string> {
  * minutes while the server may release, accept or edit jobs; the save merges against this.
  */
 const baselines = new WeakMap<Jobs, Map<string, string>>();
+/** The stored text each loaded map was last read from or saved as: while the store still has it, nobody else changed a job. */
+const storedAs = new WeakMap<Jobs, string | null>();
 
 /** Whether someone else (the server: a person's pick, an answer) changed the job in the store since `jobs` was loaded or last saved. */
 export function changedInStore(store: Store, jobs: Jobs, key: string): boolean {
   const base = baselines.get(jobs);
-  if (!base) return false;
+  if (!base || store.getValue(KEY) === storedAs.get(jobs)) return false;
   const stored = readStored(store)[key];
   return (stored === undefined ? undefined : JSON.stringify(stored)) !== base.get(key);
 }
@@ -1023,12 +1025,12 @@ export function changedInStore(store: Store, jobs: Jobs, key: string): boolean {
 /**
  * What someone else did to the job in the store since `jobs` was loaded or last saved: nothing, a person's pick (decision 104: it
  * asks for an interrupt or a drop, or changes the step, the kind of case or what the job is parked on), or another change (an answer, a
- * hold).
+ * hold). A job someone made meanwhile for an Item that had none (`starting` undefined) is a pick too.
  */
-export function changedMeanwhile(store: Store, jobs: Jobs, key: string, starting?: Job): "none" | "picked" | "changed" {
+export function changedMeanwhile(store: Store, jobs: Jobs, key: string, starting: Job | undefined): "none" | "picked" | "changed" {
   // A save since the tick took the job it is `starting` (another Item's start) may have read someone else's change into the map and
   // its baseline: the map then holds another job than that one, and the change is told against the job the tick took.
-  const folded = starting !== undefined && jobs[key] !== starting;
+  const folded = jobs[key] !== starting;
   if (!folded && !changedInStore(store, jobs, key)) return "none";
   const stored = readStored(store)[key];
   const text = baselines.get(jobs)?.get(key);
@@ -1051,8 +1053,19 @@ export function adoptStored(store: Store, jobs: Jobs, key: string): Job | undefi
   return stored;
 }
 
+/**
+ * The job as it is now: the store's when someone else (a person's pick or answer) changed it since `jobs` was loaded or last saved, which
+ * then is the map's, else the map's own. The tick takes each job so when it comes to it, and again after an await: another object than
+ * the one it had, or none, is a person's change (or the job went), and what it read before does not count (#451).
+ */
+export function jobNow(store: Store, jobs: Jobs, key: string): Job | undefined {
+  return changedInStore(store, jobs, key) ? adoptStored(store, jobs, key) : jobs[key];
+}
+
 export function loadJobs(store: Store): Jobs {
+  const text = store.getValue(KEY);
   const jobs = readStored(store);
+  storedAs.set(jobs, text);
   baselines.set(jobs, snapshotOf(jobs));
   return jobs;
 }
@@ -1084,7 +1097,9 @@ export function saveJobs(store: Store, jobs: Jobs): void {
   // A job of an older shape stays as it is until the tick drops it with its event (`dropUnreadable`).
   const raw = readRaw(store);
   const kept = Object.fromEntries(unreadable(store).filter((key) => !(key in merged)).map((key) => [key, raw[key]]));
-  store.setValue(KEY, JSON.stringify({ ...kept, ...merged }));
+  const text = JSON.stringify({ ...kept, ...merged });
+  store.setValue(KEY, text);
+  storedAs.set(jobs, text);
   baselines.set(jobs, snapshotOf(merged));
 }
 

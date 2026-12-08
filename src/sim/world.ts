@@ -78,7 +78,11 @@ export type Action =
   | { kind: "caps"; triage: number; work: number }
   | { kind: "restart" }
   | { kind: "lose-store" }
-  | { kind: "inside-tick"; inner: Action }
+  /**
+   * A person acts during a tick: while a session starts, or with `after`, once that many of the tick's other awaited calls (the runner's and
+   * the host actions', #451) have returned, before the tick goes on.
+   */
+  | { kind: "inside-tick"; inner: Action; after?: number }
   | { kind: "queue"; item: string; merge: boolean }
   | { kind: "person-merge"; item: string }
   /**
@@ -318,6 +322,8 @@ export class SimWorld {
   wasDown = false;
   /** A request to make while the tick awaits the runner (the "inside a tick" step). */
   private pendingInside: Action | null = null;
+  /** How many of the tick's awaited calls return before the person acts; absent: they act while a session starts. */
+  private insideAfter: number | undefined;
   /** One machine of several (`multi.ts`): the steps only the single-machine profile takes are left out, so its runs stay as they were. */
   readonly shared: boolean;
   /** The read-back the server asks for after it wrote a description does not come (a fetch that failed): the store reads the old text until a sync. */
@@ -381,12 +387,37 @@ export class SimWorld {
       refusePush: (branch) => this.refusesPush(branch),
       strict: this.shared,
       during: async () => {
-        const inner = this.pendingInside;
-        if (!inner) return;
-        this.pendingInside = null;
-        await this.apply(inner);
+        if (this.insideAfter === undefined) await this.applyInside();
       },
     }, firstId);
+  }
+
+  private async applyInside(): Promise<void> {
+    const inner = this.pendingInside;
+    if (!inner) return;
+    this.pendingInside = null;
+    await this.apply(inner);
+  }
+
+  /** The tick's port `of`, whose awaited calls count down `insideAfter`: the person acts once it is at 0, before the tick has the answer. */
+  private interrupted<T extends object>(of: T): T {
+    if (this.insideAfter === undefined) return of;
+    return new Proxy(of, {
+      get: (target, name) => {
+        const value: unknown = Reflect.get(target, name, target);
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]): unknown => {
+          const given: unknown = value.apply(target, args);
+          if (!(given instanceof Promise)) return given;
+          return given.finally(async () => {
+            if (this.insideAfter === undefined || this.insideAfter-- > 0 || !this.pendingInside) return;
+            this.count(`meanwhile-${this.pendingInside.kind}`);
+            this.count(`meanwhile-in-${String(name)}`);
+            await this.applyInside();
+          });
+        };
+      },
+    });
   }
 
   private makeQueue(): SimQueue {
@@ -542,7 +573,7 @@ export class SimWorld {
         this.tickError = null;
         const seq = this.store.lastSeq();
         try {
-          this.lastTick = await tick({ store: this.store, runner: this.runner, config: this.source, actions: this.actions, now: () => this.now(), queue: this.queue, queueWaitMs: 0, drafts: { host: this.draftsHost.info.id, write: this.draftsHost.write!, read: (ref) => this.draftsHost.work!.getWork(ref) } });
+          this.lastTick = await tick({ store: this.store, runner: this.interrupted(this.runner), config: this.source, actions: this.interrupted(this.actions), now: () => this.now(), queue: this.queue, queueWaitMs: 0, drafts: { host: this.draftsHost.info.id, write: this.draftsHost.write!, read: (ref) => this.draftsHost.work!.getWork(ref) } });
         } catch (error) {
           this.tickError = error instanceof Error ? error.message : String(error);
         }
@@ -769,8 +800,10 @@ export class SimWorld {
         return this.loseStore();
       case "inside-tick":
         this.pendingInside = action.inner;
+        this.insideAfter = action.after;
         await this.apply({ kind: "tick" });
         this.pendingInside = null;
+        this.insideAfter = undefined;
         return;
       case "queue": {
         const entry = this.queue.waiting.get(this.key(action.item));

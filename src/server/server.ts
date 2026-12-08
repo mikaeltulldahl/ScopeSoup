@@ -3412,7 +3412,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       });
       if (closing) return sendError(response, 409, "RING", `${after}${closing}`);
       // Reopened: a question still open from before the close asks nothing now (a new triage asks again if it still applies; #230).
-      if (patch.state === "todo" && (current.state === "done" || current.state === "abandoned")) await answerByMove(current, "Reopened");
+      // Read again first: a closed Item shows none, and a close whose log line was lost (the connection broke after the state) ended none.
+      if (patch.state === "todo" && (current.state === "done" || current.state === "abandoned")) {
+        await options.syncNow?.();
+        await answerByMove(store.get<WorkItem>(current.ref) ?? current, "Reopened");
+      }
       return written(response, logged!);
     } catch (error) {
       return sendError(response, 400, "WRITE_REFUSED", `${after}${error instanceof Error ? error.message : String(error)}`);

@@ -70,6 +70,18 @@ function toRebuild(o: Observation, prev: Observation | undefined, memo: Record<s
   return rebuild;
 }
 
+/** The action is a tick with a person acting at one of its awaits other than a session start (#451). */
+const meanwhile = (o: Observation): boolean => o.action.kind === "inside-tick" && o.action.after !== undefined;
+/**
+ * A person's request on this Item was taken inside the tick: what its W was before the tick does not say what the tick was to do. The
+ * next tick, which such a request asks for at once, is checked against W as it is then.
+ */
+const actedOn = (o: Observation, key: string): boolean => meanwhile(o) && o.requests.some((r) => r.status === 200 && r.item !== undefined && key.endsWith(`:${r.item}`));
+/** The role's switch as the tick may have read it: a person who started it inside the tick let it start sessions from then on. */
+const switchedOn = (o: Observation, prev: Observation, role: "triage" | "implement" | "review"): boolean => prev.switches[role] === "started" || (meanwhile(o) && o.switches[role] === "started");
+/** The level, as the tick may have read it, that allows most. */
+const levelIn = (o: Observation, prev: Observation): number => (meanwhile(o) ? Math.max(prev.level, o.level) : prev.level);
+
 /** Counts ticks since a condition first held for a key; returns the count (0 on the first). Clears when it stops holding. */
 function ticksSince(memo: Record<string, unknown>, key: string, holds: boolean, o: Observation, counts = isTick(o)): number {
   const table = (memo.since ??= {}) as Record<string, number>;
@@ -303,6 +315,7 @@ export const RULES: Rule[] = [
         if (!before) return null;
         const w = before.w;
         if (w.kind === "not-started" || (w.kind === "start" && w.cause === "slot")) return null;
+        if (actedOn(o, s.item) || (w.kind === "start" && ((w.cause === "switch" && prev.switches[s.role] !== "started" && switchedOn(o, prev, s.role)) || (w.cause === "level" && levelIn(o, prev) > prev.level)))) return null;
         // A session that ended is settled by the tick first, and what follows may start in the same tick.
         if (w.kind === "session" && w.settling) return null;
         // A person's pick ended the running session (decision 104): once it is gone the picked step may start in the same tick.
@@ -327,7 +340,7 @@ export const RULES: Rule[] = [
         // starts afresh at triage, which only reads (#344).
         if (w.kind === "start" && w.cause === "elsewhere" && s.role === "triage" && o.events.some((e) => e.subject === s.item && e.kind === "orchestrator.job_dropped")) return null;
         // A re-triage may run at any moment on an Item that waits at implement (decision 9).
-        if (s.role === "triage" && w.kind === "start" && w.role === "implement" && prev.switches.triage === "started") return null;
+        if (s.role === "triage" && w.kind === "start" && w.role === "implement" && switchedOn(o, prev, "triage")) return null;
         if (w.kind === "answered" || (w.kind === "person" && w.why !== "holds")) return null; // a pick or an answer may carry it on
         return `${s.role} started on ${before.id} while W was ${wText(w)}`;
       });
@@ -361,7 +374,7 @@ export const RULES: Rule[] = [
       // An owed hand-over needs no session and so no slot (the product's W says start(hand-over, next)): one this tick's own settle left
       // owed (an answer read from another board's line, say; it owed none before the tick) is made by the next tick (#282).
       const leftOwed = (i: ItemObs): boolean => i.job?.at.kind === "hand-over" && prevOf(prev, i.key)?.job?.at.kind !== "hand-over";
-      const slot = o.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !leftOwed(i) && !o.tick!.idle!.includes(`${i.id} is not started here`));
+      const slot = o.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !leftOwed(i) && !actedOn(o, i.key) && !o.tick!.idle!.includes(`${i.id} is not started here`));
       return slot ? `the tick says "${o.tick.idle.slice(0, 80)}", yet ${slot.id} waits only for a slot` : null;
     },
   },
@@ -478,9 +491,19 @@ export const RULES: Rule[] = [
   },
   {
     id: "B5",
-    why: "A person's action is never overwritten by the program: a close or an edit accepted inside a tick's await still holds after it.",
+    why: "A person's action is never overwritten by the program: a close or an edit accepted inside a tick's await still holds after it, and the tick takes no result and asks nothing from an Item's old job after a move to To do or Backlog on it (#451).",
     check(o) {
       if (o.action.kind !== "inside-tick") return null;
+      const dropped = new Set<string>();
+      for (const e of o.events) {
+        if (!e.subject) continue;
+        if (e.kind === "person.moved" && ["todo", "backlog"].includes(String((e.data as Record<string, unknown>).to))) dropped.add(e.subject);
+        // The old job is gone: what comes after it (another Item's question, say) is a new one's.
+        else if (e.kind === "orchestrator.job_dropped") dropped.delete(e.subject);
+        else if (dropped.has(e.subject) && ["orchestrator.step", "orchestrator.needs_decision", "orchestrator.not_ready", "orchestrator.escalated"].includes(e.kind)) {
+          return `${e.subject.split(":").pop()} was moved to To do or Backlog inside the tick, which then still went on from its old job (${e.kind}: ${String((e.data as Record<string, unknown>).reason)})`;
+        }
+      }
       return first(o.requests, (r) => {
         if (r.status !== 200 || !r.item) return null;
         const i = o.items.find((each) => each.id === r.item);
@@ -782,9 +805,9 @@ export const RULES: Rule[] = [
       const level: Record<string, number> = { triage: 1, implement: 2, review: 3 };
       return first(o.started, (s) => {
         const job = prevOf(prev, s.item)?.job;
-        const picked = stepPicked(job, s.role);
-        if (prev.switches[s.role] !== "started" && (!picked || prev.level >= level[s.role]!)) return `a ${s.role} session started on ${s.item.split(":").pop()} while that switch was ${prev.switches[s.role]}`;
-        if (!picked && level[s.role]! > prev.level) return `a ${s.role} session started on ${s.item.split(":").pop()} at level ${prev.level}`;
+        const picked = stepPicked(job, s.role) || (actedOn(o, s.item) && o.requests.some((r) => r.status === 200 && r.path === "/api/item/move" && r.body.to === (s.role === "review" ? "in-review" : s.role)));
+        if (!switchedOn(o, prev, s.role) && (!picked || prev.level >= level[s.role]!)) return `a ${s.role} session started on ${s.item.split(":").pop()} while that switch was ${prev.switches[s.role]}`;
+        if (!picked && level[s.role]! > levelIn(o, prev)) return `a ${s.role} session started on ${s.item.split(":").pop()} at level ${prev.level}`;
         return null;
       });
     },
@@ -999,7 +1022,10 @@ export const RULES: Rule[] = [
       // A Child link is written on the child, the other Item (decision 175): that Item's line names the person.
       const childOf = (r: { body: Record<string, unknown> }): string[] => [r.body.add, r.body.remove].flatMap((each) => { const link = each as { type?: unknown; item?: unknown } | null | undefined; return link?.type === "child" && typeof link.item === "string" ? [link.item.split(":").pop()!.replace(/^#/, "")] : []; });
       const its = (r: { item?: string; body: Record<string, unknown> }) => o.events.filter((e) => !(r.item && e.subject && /^(work|change)\./.test(e.kind) && ![r.item, ...childOf(r)].some((id) => e.subject!.endsWith(`:${id}`))));
-      const quiet = o.requests.find((r) => r.status === 200 && switched(r) && !(r.response as { unchanged?: boolean } | null)?.unchanged && its(r).length > 0 && !its(r).some((e) => e.actor === "Ada" || JSON.stringify(e.data).includes("Ada")));
+      // Inside a tick the tick's own events stand beside the request's: it wrote nothing when the Item's log has no new line of a person's.
+      const said = (from: Observation | undefined, id: string | undefined): number => (from?.items.find((i) => i.id === id)?.item.log ?? []).filter((line) => !line.by.agent).length;
+      const wroteNothing = (r: { item?: string }): boolean => meanwhile(o) && r.item !== undefined && said(o, r.item) === said(prev, r.item);
+      const quiet = o.requests.find((r) => r.status === 200 && switched(r) && !wroteNothing(r) && !(r.response as { unchanged?: boolean } | null)?.unchanged && its(r).length > 0 && !its(r).some((e) => e.actor === "Ada" || JSON.stringify(e.data).includes("Ada")));
       return quiet ? `${quiet.path} on ${quiet.item ?? "-"} was accepted with no event naming the person` : null;
     },
   },
@@ -1110,7 +1136,7 @@ export const RULES: Rule[] = [
       delete memo.before;
       return first(o.items, (i) => {
         const w = before[i.key];
-        if (!w) return null;
+        if (!w || actedOn(o, i.key)) return null;
         if (w.kind === "session" && w.settling) return null;
         if (((memo.reposts as string[] | undefined) ?? []).includes(i.key)) return null;
         if (((memo.dropped as string[] | undefined) ?? []).includes(i.key) && i.w.kind === "not-started") return null;
@@ -1269,7 +1295,7 @@ export const RULES: Rule[] = [
         const release = (host?.log ?? []).filter((line) => line.kind === "released").at(-1);
         return !!o.machine && !host?.holder && !!release && !!release.by.machine && release.by.machine !== o.machine && Date.parse(release.at) > Date.parse(o.at);
       };
-      const waiting = prev.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !overlaps(i) && !releasedLater(i) && !o.started.some((s) => s.item === i.key) && (() => { const now = o.items.find((each) => each.key === i.key)?.w; return now?.kind === "start" && now.cause === "slot"; })());
+      const waiting = prev.items.find((i) => i.w.kind === "start" && i.w.cause === "slot" && !actedOn(o, i.key) && !overlaps(i) && !releasedLater(i) && !o.started.some((s) => s.item === i.key) && (() => { const now = o.items.find((each) => each.key === i.key)?.w; return now?.kind === "start" && now.cause === "slot"; })());
       return waiting ? `${waiting.id} waited only for a slot, a slot was free, and the tick did not start it (now ${wText(o.items.find((each) => each.key === waiting.key)!.w)})` : null;
     },
   },

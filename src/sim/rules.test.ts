@@ -23,6 +23,7 @@ import { itemTextHash } from "../core/answerReuse.ts";
 import type { ItemWrite } from "./metaHost.ts";
 import { metaHost } from "./metaHost.ts";
 import { SimWorld } from "./world.ts";
+import { refKey } from "../model/types.ts";
 import { atStep, saveJobs } from "../orchestrator/jobs.ts";
 import { TOO_LARGE } from "../orchestrator/scope.ts";
 import { triagedText } from "../orchestrator/recheck.ts";
@@ -266,6 +267,14 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
   it("B5", "a close accepted inside a tick is undone by it", () => {
     const o = obs({ action: { kind: "inside-tick", inner: { kind: "close", item: "A-1", state: "done" } }, requests: [{ step: 1, path: "/api/item/edit", body: { state: "done" }, status: 200, response: {}, item: "A-1" }], items: [item("A-1", SLOT)] });
     assert.match(fires("B5", o) ?? "", /closed inside the tick/);
+  });
+  it("B5", "a result taken after the Item was moved to Backlog inside the tick (#451)", () => {
+    const event = (kind: string, data: object): ScopeSoupEvent => ({ seq: 1, at: AT, kind, subject: key("A-1"), actor: "x", data }) as ScopeSoupEvent;
+    const moved = event("person.moved", { to: "backlog" });
+    const step = event("orchestrator.step", { reason: "Triage: ready, small. Next: implement." });
+    const inside = (events: ScopeSoupEvent[]): Observation => obs({ action: { kind: "inside-tick", inner: { kind: "lane", item: "A-1", to: "backlog" }, after: 2 }, events });
+    assert.match(fires("B5", inside([moved, step])) ?? "", /still went on from its old job/);
+    assert.equal(fires("B5", inside([step, moved])), null);
   });
   it("B6", "a session starts on an Item a person holds", () => {
     const held = workItem("A-1", { holder: { actor: { id: "Ada@laptop-a", name: "Ada on laptop-a" } } });
@@ -1122,6 +1131,65 @@ describe("long seeds that broke rules (#450)", { concurrency: 1 }, () => {
     const steps: Action[] = [{ kind: "tick" }, { kind: "end", item: "A-1", v: 795664 }, { kind: "foreign-claim", item: "A-1" }, { kind: "tick" }, { kind: "lose-store" }, { kind: "tick" }];
     await holdsOn("A3", { items: 6, level: 3, slots: 3, steps: 600, profile: "normal", ageing: true }, steps);
     await holdsOn("A3", { items: 6, level: 3, slots: 3, steps: 600, profile: "normal", ageing: true }, [...steps, { kind: "clock", ms: 10800000 }, { kind: "sync" }, { kind: "tick" }, { kind: "tick" }]);
+  });
+});
+
+describe("a person's change at an await of the tick (#451)", { concurrency: 1 }, () => {
+  test("A3: restructuring seed 57, shrunk: an Item closed by a restructuring whose log line was lost is reopened with no question left open", async () => {
+    await holdsOn("A3", { items: 3, level: 4, slots: 1, steps: 300, profile: "calm", ageing: true, restructures: true }, [
+      { kind: "tick" }, { kind: "end", item: "A-1", v: 497317 }, { kind: "tick" }, { kind: "end", item: "A-2", v: 759935 }, { kind: "tick" },
+      { kind: "answer", item: "A-1", v: 229364 }, { kind: "tick" }, { kind: "reopen", item: "A-2" },
+    ]);
+  });
+
+  /** Two triages have ended; a person acts on A-2 after `after` of the awaited calls of the tick that settles them. Null: it made fewer. */
+  async function settling(inner: Action, after: number): Promise<SimWorld | null> {
+    const world = new SimWorld({ items: 2, level: 3, slots: 2 });
+    await world.init(2);
+    for (const action of [{ kind: "tick" }, { kind: "end", item: "A-1", v: 5 }, { kind: "end", item: "A-2", v: 5 }, { kind: "inside-tick", inner, after }] as Action[]) await world.apply(action);
+    return world.ledger.seen.get(`meanwhile-${inner.kind}`) ? world : null;
+  }
+  const eventsOn = (world: SimWorld): string[] => world.store.eventsAfter(0, 10_000).filter((e) => e.subject === key("A-2") && (e.kind.startsWith("orchestrator.") || e.kind === "person.moved")).map((e) => e.kind);
+
+  test("a triage's result is not taken once its Item is moved to Backlog, while the tick is on another Item or on this one", async () => {
+    const taken: boolean[] = [];
+    for (let after = 0; after < 30; after++) {
+      const world = await settling({ kind: "lane", item: "A-2", to: "backlog" }, after);
+      if (!world) break;
+      const events = eventsOn(world);
+      const step = events.indexOf("orchestrator.step");
+      // Taken before the move, or never: the next tick drops it.
+      assert.ok(step < events.indexOf("person.moved"), `after ${after}: ${events.join(", ")}`);
+      await world.apply({ kind: "tick" });
+      assert.equal(world.jobs()[key("A-2")], undefined, `after ${after}`);
+      const log = world.items().find((each) => each.ref.id === "A-2")!.log ?? [];
+      assert.equal(log.some((line) => line.kind === "session"), step >= 0, `after ${after}: its session is in the log only when its result was taken`);
+      taken.push(step >= 0);
+    }
+    assert.ok(taken.includes(false) && taken.includes(true), "the move came before the result was taken, and after");
+  });
+
+  test("every live session is the one its job knows, whenever a person picks Triage during the tick that starts it", async () => {
+    let acted = 0;
+    for (let after = 0; after < 40; after++) {
+      const world = new SimWorld({ items: 2, level: 3, slots: 2 });
+      await world.init(2);
+      world.store.tx(() => saveJobs(world.store, { [key("A-1")]: job("A-1", { at: atStep("implement"), seenInTodo: true, triaged: { at: AT, ...triagedText(world.items()[0]!), blockers: [] }, triage: { ready: true, size: "small", paths: ["src/a.ts"] } }) }));
+      let picked: number | undefined;
+      const { apply } = world;
+      world.apply = async (action: Action): Promise<void> => {
+        if (action.kind !== "start-over") return apply.call(world, action);
+        picked = (await world.request("POST", "/api/item/move", { ref: key("A-1"), to: "triage" }, "A-1")).status;
+      };
+      await world.apply({ kind: "inside-tick", inner: { kind: "start-over", item: "A-1" }, after });
+      if (picked === undefined) break;
+      if (picked === 200) acted++;
+      for (const { session } of world.runner.live.values()) {
+        const at = world.jobs()[refKey(session.subject)]?.at as { run?: { session?: string } } | undefined;
+        assert.equal(at?.run?.session, session.ref.id, `after ${after}: a ${session.role} session runs on ${session.subject.id} that its job does not know`);
+      }
+    }
+    assert.ok(acted > 3, `the pick was taken ${acted} times`);
   });
 });
 

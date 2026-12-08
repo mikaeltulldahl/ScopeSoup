@@ -27,7 +27,7 @@ import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import type { Ask, AskedText, Decision, ItemLinkAnswer, Job, JobParked, Keeps, Rewrite, SettledRewrite, JobStep, ParkedAs, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
-import { ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobQuestions, naming, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
+import { ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobNow, jobQuestions, naming, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
@@ -104,7 +104,8 @@ const LIST: Record<Exclude<ParkedAs, "queued">, Parameters<Actions["answerTurn"]
 
 /**
  * Ends the cycle for now, and tells a person (`LIST`) unless it is queued or `silent`. `asks` is what a park on a decision asks (none:
- * its reason is the question).
+ * its reason is the question). Nothing is parked or asked when a person changed the job since the tick took it: their change stands, and
+ * what led here is looked at again from it (#451).
  */
 export async function park(ctx: Context, job: Job, as: ParkedAs, reason: string, marks: { retry?: "hand-over"; byStep?: true; verdict?: true; asks?: Ask; hold?: string; silent?: true } = {}): Promise<void> {
   const key = refKey(job.item);
@@ -115,6 +116,7 @@ export async function park(ctx: Context, job: Job, as: ParkedAs, reason: string,
     ? { is: "holding", until: holdUntil(ctx.config, marks.hold), ...(ctx.deps.runner.instance ? { instance: ctx.deps.runner.instance } : {}) }
     : undefined;
   if (!keeps && !job.unpushed && as !== "queued" && as !== "handed-over" && (await hasLocalWork(ctx, job))) job.unpushed = { owed: true };
+  if (jobNow(ctx.deps.store, ctx.jobs, key) !== job) return;
   parkJob(job, { as, reason, at: ctx.at, ...(marks.retry ? { retry: marks.retry } : {}), ...(marks.byStep ? { byStep: true } : {}), ...(marks.verdict ? { verdict: true } : {}) }, marks.asks, keeps);
   job.parks = nextPark(job, ctx.deps.store.get<WorkItem>(job.item)?.log);
   // A person's ask was for the step that ended here (decision 104). One whose session is still to be ended (a lost claim parks the job
@@ -862,6 +864,8 @@ type Told = { merge?: true; shouldRound?: true };
  */
 function backToImplementor(ctx: Context, job: Job, message: string, reason: string, told: Told = {}): void {
   const key = refKey(job.item);
+  // A person changed the job meanwhile (`next`): the overturns stay in the list for the work that goes on.
+  if (jobNow(ctx.deps.store, ctx.jobs, key) !== job) return;
   // A person's overturns kept for the work go with it, and are taken out of the list in the same transaction.
   const overturns = handable(ctx, job);
   ctx.deps.store.tx(() => {
@@ -899,8 +903,9 @@ export function overturnsBack(ctx: Context, job: Job): boolean {
   return true;
 }
 
-/** The step succeeded; the next one starts after the short continuation delay. */
+/** The step succeeded; the next one starts after the short continuation delay. Not when a person changed the job meanwhile, as `park`. */
 function next(ctx: Context, job: Job, step: JobStep, reason: string, told: Told = {}): void {
+  if (jobNow(ctx.deps.store, ctx.jobs, refKey(job.item)) !== job) return;
   job.failures = 0;
   nextStep(job, step, later(ctx.at, CONTINUE_MS), told);
   ctx.commit("orchestrator.step", reason, refKey(job.item), { next: step });
@@ -1459,7 +1464,9 @@ function setupHostText(ctx: Context, session: Session): string {
 /** Called once for a job whose session is over. `main`: where the remote's main is, read right after the session. */
 export async function settle(ctx: Context, job: Job, session: Session | null, record: SessionResultRecord, item: WorkItem | null, main?: string | null): Promise<void> {
   await settleStep(ctx, job, session, record, item, main);
-  if (session) await writeSession(ctx, job, session, record);
+  // A person changed the job meanwhile: the result is not taken now, and the tick that takes it writes the session (#451).
+  const now = jobNow(ctx.deps.store, ctx.jobs, refKey(job.item));
+  if (session && (now === undefined || now === job)) await writeSession(ctx, job, session, record);
 }
 
 async function settleStep(ctx: Context, job: Job, session: Session | null, record: SessionResultRecord, item: WorkItem | null, main?: string | null): Promise<void> {
@@ -2528,7 +2535,7 @@ export async function writeAboutOthers(ctx: Context): Promise<void> {
       return kept;
     });
     if (entries.length === 0) continue;
-    const existing = ctx.jobs[key];
+    const existing = jobNow(store, ctx.jobs, key);
     const busy = busyWhy(ctx, item, existing);
     if (busy) {
       ctx.say("orchestrator.about_other_wait", `Questions from ${[...new Set(entries.map((each) => each.askedBy))].join(" and ")} wait for ${item.ref.id}: ${busy}.`, key);
@@ -2561,6 +2568,8 @@ export async function writeAboutOthers(ctx: Context): Promise<void> {
         continue;
       }
     }
+    // A person changed its job, or made one, meanwhile: the questions still wait, and the next tick looks whether it is free (#451).
+    if (jobNow(store, ctx.jobs, key) !== existing) continue;
     ctx.forget("orchestrator.about_other_wait", key);
     const askedBy = [...new Set(entries.map((each) => each.askedBy))];
     const questions = entries.flatMap((each) => each.questions);

@@ -5424,7 +5424,8 @@ const heldHere = (w: World, id: string, over: Partial<WorkItem> = {}) =>
   w.store.put({ ...w.store.get<WorkItem>(ref(id))!, holder: { actor: MINE, until: new Date(w.clock.ms + 100 * 60_000).toISOString() }, ...over }, "sync", new Date(w.clock.ms).toISOString());
 
 test("an Item closed by another Item's answer while its triage runs on built work pushes the work only here first, or owes it (#288), and asks about its branch (#342)", async () => {
-  for (const close of ["abandoned", "abandoned, push fails", "duplicate", "duplicate, push fails"] as const) {
+  // Closed before the tick comes to item 2, which then reads it as closed (#451), or while the tick takes item 2's own result.
+  for (const when of ["before", "during"] as const) for (const close of ["abandoned", "abandoned, push fails", "duplicate", "duplicate, push fails"] as const) {
     const fails = close.endsWith("push fails");
     const duplicate = close.startsWith("duplicate");
     const w = world(config({ settings: { maxParallelSessions: { value: 2, reason: "test" } } }), [item("1", { title: "Tide units" }), item("2", { body: "Tide units too." })]);
@@ -5440,16 +5441,22 @@ test("an Item closed by another Item's answer while its triage runs on built wor
     const jobs = loadJobs(w.store);
     jobs[refKey(ref("2"))]!.head = "a".repeat(40);
     saveJobs(w.store, jobs);
+    const closes = (): unknown => w.store.put({ ...w.store.get<WorkItem>(ref("2"))!, state: "abandoned", ...(duplicate ? { duplicateOf: ref("1") } : {}) }, "sync", new Date(w.clock.ms).toISOString());
     // Item 1's answer, settled first in the tick, closes item 2 (read back after its session line).
-    w.readBack = async (target) => {
-      if (target.id === "1") w.store.put({ ...w.store.get<WorkItem>(ref("2"))!, state: "abandoned", ...(duplicate ? { duplicateOf: ref("1") } : {}) }, "sync", new Date(w.clock.ms).toISOString());
+    if (when === "before") w.readBack = async (target) => {
+      if (target.id === "1") closes();
+    };
+    const fetchMain = w.runner.fetchMain.bind(w.runner);
+    if (when === "during") w.runner.fetchMain = async (branch) => {
+      if (branch === "scopesoup/2") closes();
+      return fetchMain(branch);
     };
     w.runner.saveFails = fails;
     w.runner.end("1", "succeeded", TRIAGE_OK);
     w.runner.end("2", "succeeded", TRIAGE_OK);
     await w.run();
     assert.equal(w.job("2"), undefined, close);
-    assert.match(w.reasons("orchestrator.result_dropped")[0] ?? "", duplicate ? /^2 was closed as a duplicate of 1 while its triage ran/ : /^2 was abandoned while its triage ran/, close);
+    assert.match(w.reasons("orchestrator.result_dropped")[0] ?? "", when === "before" ? /^2 is abandoned: the result of its triage session \S+ is not taken/ : duplicate ? /^2 was closed as a duplicate of 1 while its triage ran/ : /^2 was abandoned while its triage ran/, close);
     // Abandoned or a duplicate alike (decision 162): the work is pushed first, and its branch kept.
     assert.deepEqual(w.runner.deleted, [], `${close}: the branch is kept`);
     const asked = w.lines.filter((line) => line.startsWith("2 question ") && line.includes('"branch":"scopesoup/2"'));
