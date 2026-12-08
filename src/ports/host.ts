@@ -357,6 +357,8 @@ export interface WritePort {
   keepsLinks?: readonly ("related" | "duplicateOf")[];
   /** What the project's issue types allow as parents (Jira), read now. Absent: any Item may be under any. */
   hierarchy?(): Promise<Hierarchy>;
+  /** Why `editWork` would refuse any new description of the Item (Jira: a panel or a mention in it), read now; null when it would not. */
+  descriptionFixed?(work: Ref): Promise<string | null>;
   /** Creates an item; on a host that keeps items itself. */
   createWork?(input: NewWork): Promise<WriteOutcome>;
   /**

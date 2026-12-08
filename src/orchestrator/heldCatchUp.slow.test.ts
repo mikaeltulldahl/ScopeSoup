@@ -291,4 +291,11 @@ test("whether the Item's workspace holds work (decision 175): null only for an e
   git(path, "branch", "-q", "-D", BRANCH);
   assert.notEqual(await held(), null);
   assert.match((await runner.workHeld!(BRANCH, "fake_work_2")) ?? "", /is gone/);
+  // Asked of an Item no session built on (decision 179): nothing there is nothing held, and a branch left from before still counts.
+  assert.equal(await runner.workHeld!("scopesoup/2", "fake_work_2", false), null);
+  git(path, "checkout", "-q", "-b", "scopesoup/2");
+  git(path, "commit", "-q", "--allow-empty", "-m", "left over");
+  assert.match((await runner.workHeld!("scopesoup/2", "fake_work_2", false)) ?? "", /The branch scopesoup\/2 has \d+ commits? over main/);
+  writeFileSync(join(path, "new.txt"), "work\n");
+  assert.match((await runner.workHeld!("scopesoup/3", "fake_work_1", false)) ?? "", /uncommitted changes \(new\.txt\)/);
 });

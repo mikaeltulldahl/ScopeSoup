@@ -1,0 +1,120 @@
+// The check of a restructuring's operations (decision 179): what is refused and why, and the order of what is written. Names are synthetic.
+
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import type { DoneOp, Hierarchy, RestructureOp } from "../model/restructure.ts";
+import { asOps, opsWords } from "../model/restructure.ts";
+import type { Ref, WorkItem } from "../model/types.ts";
+import { itemTextHash } from "./answerReuse.ts";
+import type { StructureNow } from "./restructure.ts";
+import { checkOps, doneOps, newMarker } from "./restructure.ts";
+
+const ref = (id: string): Ref => ({ host: "h", kind: "work", id });
+const work = (id: string, over: Partial<WorkItem> = {}): WorkItem => ({ ref: ref(id), title: `Item ${id}`, body: `Text ${id}.`, state: "todo", hostState: "open", labels: [], blockedBy: [], openChildren: 0, updatedAt: "2026-11-18T09:00:00Z", ...over });
+const seen = (id: string): string => itemTextHash(work(id));
+const create = (item: string): RestructureOp => ({ op: "create", item, title: `New ${item}`, description: "", verification: "" });
+const link = (item: string, type: "parent" | "blockedBy" | "related", to: string, op: "link" | "unlink" = "link"): RestructureOp => ({ op, item, type, to });
+const WORKS = ["1", "2", "3", "4"].map((id) => work(id));
+const check = (ops: RestructureOp[], over: Partial<StructureNow> = {}) => checkOps(ops, { subject: ref("1"), works: WORKS, done: [], ...over });
+const whys = (ops: RestructureOp[], over: Partial<StructureNow> = {}): string[] => {
+  const result = check(ops, over);
+  return "problems" in result ? result.problems.map((each) => `${each.op}: ${each.why}`) : [];
+};
+const plan = (ops: RestructureOp[], over: Partial<StructureNow> = {}) => {
+  const result = check(ops, over);
+  if ("problems" in result) assert.fail(JSON.stringify(result.problems));
+  return result.plan;
+};
+const refused = (ops: RestructureOp[], why: RegExp, over: Partial<StructureNow> = {}): void => {
+  const said = whys(ops, over);
+  assert.equal(said.length, 1, JSON.stringify(said));
+  assert.match(said[0]!, why);
+};
+
+describe("the check of a restructuring", () => {
+  test("every Item it names must be there, and each has at most one operation of a kind; every reason is given at once", () => {
+    const said = whys([{ op: "edit", item: "99", seen: "x", title: "T" }, link("new-1", "parent", "98"), create("new-1"), create("new-1"), { op: "close", item: "97" }]);
+    assert.deepEqual(said.map((each) => each.split(":")[0]), ["0", "1", "3", "4"]);
+    refused([create("2")], /^0: "2" is an existing Item/);
+    refused([{ op: "close", item: "2" }, { op: "close", item: "2" }], /^1: .*two operations of this kind/);
+    refused([link("2", "related", "2")], /linked to itself/);
+    refused([link("2", "related", "3"), link("3", "related", "2", "unlink")], /^1: .*both added and removed/);
+    refused([create("new-1"), { op: "close", item: "new-1" }], /leave it out/);
+    refused([create("new-1"), { op: "edit", item: "new-1", seen: "", title: "T" }], /its text goes in the operation that makes it/);
+  });
+
+  test("no loop of parents, no ring of waiting, and one parent each, also through Items outside the list (decision 106)", () => {
+    const under = [work("1"), work("2", { parent: ref("1") }), work("3", { blockedBy: [ref("2")] }), work("4")];
+    refused([link("1", "parent", "2")], /^0: .*under .* already/, { works: under });
+    refused([link("2", "parent", "4")], /^0: .*has a parent already, .*1/, { works: under });
+    refused([link("2", "blockedBy", "3")], /^0: .*wait on each other for good/, { works: under });
+    refused([create("a"), create("b"), link("a", "blockedBy", "b"), link("b", "blockedBy", "a")], /^3: .*wait on each other for good/);
+    refused([link("3", "parent", "4"), link("3", "blockedBy", "4")], /^1: .*wait on each other for good/);
+    refused([link("3", "parent", "2")], /^0: .*a parent waits on its children/, { works: under });
+    // What the list itself takes away is no problem, whatever its order: the parent turned around, the dependency turned around.
+    assert.deepEqual(plan([link("1", "parent", "2"), link("2", "parent", "1", "unlink")], { works: under }).links, [0, 1]);
+    plan([link("2", "blockedBy", "3"), link("3", "blockedBy", "2", "unlink")], { works: under });
+  });
+
+  test("a closed Item, a newer text and an Item someone works on are not changed; links to them are fine", () => {
+    refused([{ op: "edit", item: "2", seen: seen("2"), title: "T" }], /is closed \(done\)/, { works: [work("1"), work("2", { state: "done" })] });
+    refused([{ op: "edit", item: "2", seen: "older", title: "T" }], /changed after this was proposed/);
+    const held = (item: WorkItem): string | undefined => (item.ref.id === "2" ? "it is held by Grace" : undefined);
+    refused([{ op: "edit", item: "2", seen: seen("2"), title: "T" }], /cannot be edited now: it is held by Grace\.$/, { held });
+    refused([{ op: "close", item: "2" }], /cannot be closed now: it is held by Grace\.$/, { held });
+    plan([link("2", "blockedBy", "3"), link("3", "parent", "2")].slice(0, 1), { held });
+    // Closed already: nothing is left to do.
+    assert.deepEqual(plan([{ op: "close", item: "2" }], { works: [work("1"), work("2", { state: "abandoned" })], held }).closes, []);
+  });
+
+  test("a duplicate is of an Item that stays", () => {
+    refused([{ op: "close", item: "2", duplicateOf: "2" }], /duplicate of itself/);
+    refused([{ op: "close", item: "2", duplicateOf: "3" }, { op: "close", item: "3" }], /^0: .*is closed itself/);
+    plan([create("new-1"), { op: "close", item: "2", duplicateOf: "new-1" }]);
+  });
+
+  test("the order of the list does not matter: parents before their children, and the triaged Item last", () => {
+    const made = plan([{ op: "close", item: "1" }, { op: "close", item: "2" }, create("leaf"), create("top"), link("leaf", "parent", "top"), link("top", "parent", "4"), { op: "edit", item: "1", seen: seen("1"), title: "T" }, { op: "edit", item: "3", seen: seen("3"), title: "T" }]);
+    assert.deepEqual(made, { creates: [{ op: 3, parent: "4" }, { op: 2, parent: "top" }], edits: [7, 6], links: [4, 5], closes: [1, 0] });
+  });
+});
+
+describe("what a host's issue types allow", () => {
+  const hierarchy: Hierarchy = { of: "Jira project DEMO", top: "Task", below: { Epic: ["Task", "Story"], Story: ["Sub-task"], Task: ["Sub-task"], "Sub-task": [] }, needsParent: ["Sub-task"] };
+  const typed = { hierarchy, works: [work("1", { issueType: "Task" }), work("2", { issueType: "Sub-task", parent: ref("1") }), work("3", { issueType: "Epic" }), work("4", { issueType: "Story" })] };
+  test("a parent that does not fit is refused with the host's reason; one that fits is taken, for new Items too", () => {
+    refused([create("new-1"), link("new-1", "parent", "2")], /^1: .*2 is a Sub-task, and Jira project DEMO has no issue type below Sub-task\.$/, typed);
+    refused([link("1", "parent", "4")], /is a Task, which cannot be under .*, a Story: in Jira project DEMO only Sub-task can\.$/, typed);
+    refused([link("2", "parent", "1", "unlink")], /is a Sub-task, which always has a parent/, typed);
+    // Two levels of new Items under a Task: the first is a Sub-task then, and nothing goes below it.
+    refused([create("a"), create("b"), link("a", "parent", "1"), link("b", "parent", "a")], /^3: "New a" is a Sub-task/, typed);
+    plan([create("a"), create("b"), link("a", "parent", "3"), link("b", "parent", "a"), link("2", "parent", "1", "unlink"), link("2", "parent", "4")], typed);
+  });
+});
+
+describe("what is done already", () => {
+  const ops: RestructureOp[] = [create("new-1"), { op: "edit", item: "2", seen: seen("2"), description: "Newer." }, create("new-2"), link("new-1", "parent", "2")];
+  test("new Items are found by their marker line, whatever became of them, and edits by their text; only with this restructuring's id and Item", () => {
+    const proposal = { id: "abc12345", reason: "", ops };
+    const marked = (id: string, line: string, over: Partial<WorkItem> = {}): WorkItem => work(id, { body: `Text.\n\n${line}`, ...over });
+    const found = (works: WorkItem[], done?: DoneOp[]): DoneOp[] => doneOps(works, ref("1"), { ...proposal, ...(done ? { done } : {}) });
+    assert.deepEqual(found(WORKS), []);
+    assert.deepEqual(found([...WORKS.filter((each) => each.ref.id !== "2"), work("2", { body: "Newer." }), marked("9", newMarker(ref("1"), "abc12345", "new-1"), { title: "Renamed", state: "abandoned" })]), [{ op: 0, made: ref("9") }, { op: 1 }]);
+    assert.deepEqual(found([marked("9", newMarker(ref("1"), "abc12345", "new-2", true))]), [{ op: 2, made: ref("9") }]);
+    assert.deepEqual(found([marked("9", newMarker(ref("1"), "ffffffff", "new-1")), marked("10", newMarker(ref("3"), "abc12345", "new-1")), marked("11", `"${newMarker(ref("1"), "abc12345", "new-1")}"`)]), []);
+    assert.deepEqual(found([marked("9", newMarker(ref("1"), "abc12345", "new-1"))], [{ op: 0, made: ref("8") }]), [{ op: 0, made: ref("8") }], "what was recorded stands");
+  });
+
+  test("what is done is not checked or planned again, and a link names the Item that was made", () => {
+    const works = [...WORKS.filter((each) => each.ref.id !== "2"), work("2", { body: "Changed again by a person." }), work("9")];
+    assert.deepEqual(plan(ops, { works, done: [{ op: 0, made: ref("9") }, { op: 1 }] }), { creates: [{ op: 2 }], edits: [], links: [3], closes: [] });
+  });
+});
+
+test("a list from triage or a person is read whole or named as wrong; `#` before an id is taken off", () => {
+  const read = asOps([{ op: "edit", item: "#2", description: " New. " }, { op: "link", item: "#2", type: "parent", to: "#1" }, { op: "close", item: "3", duplicateOf: "#2" }]);
+  assert.ok("ops" in read);
+  assert.deepEqual(read.ops.map((op) => op.item), ["2", "2", "3"]);
+  assert.equal(opsWords(read.ops), "1 edit, 1 link change, 1 close");
+  for (const bad of [undefined, [], [{ op: "edit", item: "2" }], [{ op: "close" }], [{ op: "link", item: "2", type: "blocks-ish", to: "1" }]]) assert.ok("problem" in asOps(bad), JSON.stringify(bad));
+});

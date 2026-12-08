@@ -1879,7 +1879,14 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const why = await options.workLeft?.(item);
       if (why) left.set(refKey(item), why.replace(/\.$/, ""));
     }
-    const hierarchy = await restructureHost(subject)?.write.hierarchy?.();
+    const write = restructureHost(subject)?.write;
+    const fixed = new Map<string, string>();
+    for (const [index, op] of ops.entries()) {
+      const item = op.op === "edit" && op.description !== undefined && !done.some((each) => each.op === index) ? store.get<WorkItem>({ host: subject.host, kind: "work", id: op.item }) : null;
+      const why = item ? await write?.descriptionFixed?.(item.ref) : null;
+      if (item && why) fixed.set(refKey(item.ref), why);
+    }
+    const hierarchy = await write?.hierarchy?.();
     return {
       subject, works: snapshot.works, done, ...(hierarchy ? { hierarchy } : {}),
       held: (item, op) => {
@@ -1888,7 +1895,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (working) return working;
         // The person who accepts may hold it themselves.
         const { holder, ...rest } = item;
-        return workingWhy({ claimant: ownClaimant, at: now().toISOString() }, holder && isSelfPerson(holder.actor, self()) ? rest : item, jobs[key]) ?? (op === "close" ? left.get(key) : undefined);
+        return workingWhy({ claimant: ownClaimant, at: now().toISOString() }, holder && isSelfPerson(holder.actor, self()) ? rest : item, jobs[key]) ?? (op === "close" ? left : fixed).get(key);
       },
     };
   }
@@ -2124,6 +2131,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const op = ops[index]!;
       if (op.op !== "close") continue;
       try {
+        // Asked again: work may have started on it while the rest was written.
+        const item = store.get<WorkItem>(refOf(op.item));
+        const held = item && (await structureNow(subject, [op], plan.done ?? [])).held?.(item, "close");
+        if (held) return stopped(index, held);
         await writeFields(refOf(op.item), { state: "abandoned", ...(op.duplicateOf ? { duplicateOf: refOf(op.duplicateOf) } : {}) }, ["state", ...(op.duplicateOf ? ["duplicate of"] : [])], via);
         record([{ op: index }]);
       } catch (error) {

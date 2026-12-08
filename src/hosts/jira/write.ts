@@ -390,6 +390,12 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
   const write: WritePort = {
     keepsLinks: ["related", "duplicateOf"],
     hierarchy,
+
+    async descriptionFixed(subject) {
+      const written = writeDescription(deployment, (await issueOf(subject)).fields.description ?? null, { description: "" });
+      return "refused" in written ? written.refused : null;
+    },
+
     async createWork(input) {
       // A new Item lands in Backlog (decision 121): without that status it would be startable at once, so the create is refused.
       if ((input.state ?? "todo") === "todo" && (input.lane ?? "backlog") === "backlog") await checkBacklogStatus();
