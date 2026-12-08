@@ -11,7 +11,8 @@ import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
 import type { Ref, WorkItem } from "../model/types.ts";
 import { createHostActions } from "../orchestrator/hostActions.ts";
 import type { Decision, Job } from "../orchestrator/jobs.ts";
-import { loadJobs, saveJobs, parkedOf } from "../orchestrator/jobs.ts";
+import { loadJobs, postingReason, saveJobs, parkedOf } from "../orchestrator/jobs.ts";
+import type { ItemPage } from "../core/views.ts";
 import { knownAnswers } from "../store/answers.ts";
 import type { Store } from "../store/store.ts";
 import { openStore } from "../store/store.ts";
@@ -131,6 +132,25 @@ describe("questions and answers as comments", () => {
     assert.match(((await last.json()) as { error: { message: string } }).error.message, /label scopesoup:needs-decision not removed/);
     assert.equal(store.eventsAfter(0, 10_000).filter((event) => event.kind === "orchestrator.host_write_failed" && event.subject === key("3")).length, 1);
     assert.equal(parkedOf(loadJobs(store)[key("3")])?.as, "needs-decision");
+  });
+
+  test("questions not posted yet (the host failed for a reason that can change) are nobody's turn, and an answer to one is refused as before (#452)", async () => {
+    const job: Job = {
+      item: ref("1"), workspace: "/srv/clone-1", branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: at,
+      triage: { ready: true, size: "small", paths: [], decisions: DECISIONS },
+      at: { kind: "parked", step: "triage", parked: { as: "escalated", reason: postingReason("github", "GitHub 502 Bad Gateway.", "The questions were: Round up or down? Which unit?"), at, retry: "post", posting: "Two questions." }, ask: { is: "questions", list: DECISIONS } },
+    };
+    saveJobs(store, { ...loadJobs(store), [key("1")]: job });
+    const shown = (await (await fetch(`${base}/api/item?ref=${key("1")}`)).json()) as ItemPage;
+    assert.equal(shown.actor, "nobody");
+    assert.equal(shown.parked?.ask?.is, "posting");
+    assert.match(shown.reason, /^The questions could not be posted on github yet; Scope Soup tries again at each tick by itself\. The last failure: GitHub 502 Bad Gateway\.$/);
+    // This is what a button would have sent; the page offers none.
+    const first = await answer({ ref: key("1"), answer: "down", question: 0, parkedAt: at });
+    assert.deepEqual([first.status, ((await first.json()) as { error: { code: string } }).error.code], [409, "NO_OPEN_QUESTIONS"]);
+    const rewrite = await fetch(`${base}/api/rewrite`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify({ ref: key("1"), parkedAt: at, answers: [], action: "accept" }) });
+    assert.equal(rewrite.status, 409);
+    saveJobs(store, Object.fromEntries(Object.entries(loadJobs(store)).filter(([each]) => each !== key("1"))));
   });
 
   test("deleting the store and syncing brings back the open questions and every answer", async () => {

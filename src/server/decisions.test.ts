@@ -15,6 +15,7 @@ import { openStore } from "../store/store.ts";
 import { createSync } from "../sync/index.ts";
 import { knownAnswers, loadAnswers } from "../store/answers.ts";
 import { reusableAnswer } from "../core/answerReuse.ts";
+import { descriptionChanged } from "../core/rewriteBody.ts";
 import { askOfParked } from "../core/testing.ts";
 import type { Ask, Job } from "../orchestrator/jobs.ts";
 import { loadJobs, saveJobs, stepAt, parkedOf, parkSet, writingOf, rewriteOf, settledOf } from "../orchestrator/jobs.ts";
@@ -458,4 +459,47 @@ test("meta branch: a wait answered on another machine's board is nobody's turn h
   } finally {
     await board.stop();
   }
+});
+
+/** A meta-branch Item whose description a person edited after its triage wrote a rewrite; this board has read the edit (#452). */
+async function editedRewrite(title: string): Promise<{ ref: string; at: string; subject: { host: string; kind: "work"; id: string } }> {
+  const made = await post("/api/items", { title, body: `${title}.` });
+  const ref = made.body.ref as string;
+  const subject = { host: "metaBranch", kind: "work" as const, id: ref.split(":").pop()! };
+  const at = clock();
+  store.tx(() => saveJobs(store, { ...loadJobs(store), [ref]: {
+    item: subject, workspace: "w", branch: `scopesoup/${subject.id}`, failures: 0, fixRounds: 0, startedAt: at,
+    triage: { ready: true, size: "small", paths: [], rewrite: `${title}, clearly.` },
+    at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage, round 1.", at }, ask: { is: "rewrite", rewrite: { original: `${title}.`, text: `${title}, clearly.`, questions: [], round: 1 } } }
+  } }));
+  await host.write!.editWork!(subject, { body: `${title}, as a person wrote it.` });
+  await refresh();
+  return { ref, at, subject };
+}
+
+test("a description edited since the rewrite: the page says to edit or reject, Accept is refused as the page's rule says, Edit and Reject work (#452)", async () => {
+  const { ref, at } = await editedRewrite("Tide gauges");
+  const shown = await page(ref);
+  assert.equal(shown.item.body?.trim(), "Tide gauges, as a person wrote it.");
+  assert.equal(descriptionChanged(askOfParked(shown.parked, "rewrite").rewrite, shown.item.body), true);
+  assert.equal(shown.reason, "Edit or reject the rewrite of the description (triage, round 1); the description changed since the rewrite was written");
+  // The server refuses what the page does not offer, and records nothing.
+  const refused = await post("/api/rewrite", { ref, parkedAt: at, answers: [], action: "accept" });
+  assert.deepEqual([refused.status, (refused.body.error as { code: string }).code], [409, "BODY_CHANGED"]);
+  assert.ok(parkedOf(loadJobs(store)[ref]));
+  // Edit decides it with the new text in view.
+  const edited = await post("/api/rewrite", { ref, parkedAt: at, answers: [], action: "edit", text: "Tide gauges, as both of us wrote it." });
+  assert.equal(edited.status, 200, JSON.stringify(edited.body));
+  assert.equal(edited.body.settled, "edited");
+  await refresh();
+  assert.equal((await page(ref)).item.body?.trim(), "Tide gauges, as both of us wrote it.");
+});
+
+test("a description edited since the rewrite: Reject keeps the person's text (#452)", async () => {
+  const { ref, at } = await editedRewrite("Tide clocks");
+  const rejected = await post("/api/rewrite", { ref, parkedAt: at, answers: [], action: "reject" });
+  assert.equal(rejected.status, 200, JSON.stringify(rejected.body));
+  assert.equal(rejected.body.settled, "rejected");
+  await refresh();
+  assert.equal((await page(ref)).item.body?.trim(), "Tide clocks, as a person wrote it.");
 });

@@ -490,7 +490,13 @@ export type ParkedAsk =
    * Nothing any more: the answers are in, and the next tick goes on. A person on another machine's board answered it, or here: every one
    * of several questions, a restructuring decided on this board, a rewrite decided on the host. `reason` says who and what.
    */
-  | { is: "answered-elsewhere" };
+  | { is: "answered-elsewhere" }
+  /**
+   * On an issue host (GitHub, Jira) the questions, or the rewrite with its questions, could not be posted for a reason that can change
+   * (`retry: "post"`), and the next ticks post them again. `of` is what they ask. Nobody's turn: there is nothing to answer on the host
+   * yet, and a failure only a person can mend is an escalation, not this.
+   */
+  | { is: "posting"; of: Exclude<ParkedAsk, { is: "answered-elsewhere" | "posting" }> };
 
 /** An item the orchestrator has put down, and why. Most parked wait for a person. */
 export type Parked = {

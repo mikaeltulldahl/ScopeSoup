@@ -50,6 +50,7 @@ import { cleanVote } from "../model/vote.ts";
 import { isSha } from "../orchestrator/history.ts";
 import { readMergeQueueNote } from "../orchestrator/mergeQueueLease.ts";
 import { letGoOwedClaim, readOwedPushes } from "../orchestrator/owedPushes.ts";
+import { descriptionChanged } from "../core/rewriteBody.ts";
 import { acceptedLinks, REJECT_LINK, LINK_TYPES, naming, parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, noteLinksWritten, startLinksWriting, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
 import { restartedSince, workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
@@ -1633,7 +1634,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const current = (await items!.work?.getWork(subject).catch(() => null)) ?? item;
       const body = (current.body ?? "").trim();
       // Accept never writes over a description changed since the rewrite was made from it. An Edit is a person's own text.
-      if (action === "accept" && newText !== undefined && !sameText(newText, body) && !sameText(body, rewrite.original)) {
+      if (action === "accept" && newText !== undefined && descriptionChanged(rewrite, body)) {
         // The board shows the Item as the host has it now.
         if (options.syncNow) await options.syncNow();
         else options.onRefresh?.();
@@ -1850,6 +1851,13 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const at = now().toISOString();
     let written = false;
     let labelsDone: { added: string[]; removed: string[] } | undefined;
+    // The page does not offer an Accept for a description that changed since the rewrite (`descriptionChanged`); a press of one is refused alike,
+    // unless an earlier press wrote the rewrite already (the issue reads it, made inert).
+    if (action === "accept" && newText !== undefined && descriptionChanged(rewrite, item.body) && !sameText(inertText(newText), item.body ?? "")) {
+      await options.syncNow?.();
+      options.onRefresh?.();
+      return sendError(response, 409, "BODY_CHANGED", `The description of ${subject.id} changed since the rewrite was written, so it cannot be accepted as it is: edit or reject it with the new text in view.`);
+    }
     try {
       // The issue reads so already (an earlier press wrote it): nothing to check or send.
       if (newText !== undefined && newText !== (item.body ?? "").trim() && inertText(newText) !== (item.body ?? "").trim()) {

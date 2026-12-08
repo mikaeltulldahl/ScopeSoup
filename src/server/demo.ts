@@ -32,7 +32,7 @@ import { refKey } from "../model/types.ts";
 import type { Chat, ChatRunner, ChatTurn } from "../orchestrator/chat.ts";
 import { chatKey, createChat } from "../orchestrator/chat.ts";
 import type { Decision, Job, Jobs } from "../orchestrator/jobs.ts";
-import { atStep, loadJobs, saveJobs } from "../orchestrator/jobs.ts";
+import { atStep, postingReason, loadJobs, saveJobs } from "../orchestrator/jobs.ts";
 import { draftId, draftMarker } from "../orchestrator/drafts.ts";
 import { workspaceKey } from "../orchestrator/paths.ts";
 import { allowancePlans } from "../orchestrator/allowance.ts";
@@ -335,6 +335,20 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
     step("t-53", 53, "triage", "opus", 20, 4);
     job(53, {
       at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: `${DEMO_RESTRUCTURING.reason} Accept, edit or reject it on the item page.`, at: at(-16) }, ask: { is: "restructuring", proposal: DEMO_RESTRUCTURING } },
+    });
+    // Item 88: its two questions could not be posted yet (the host answered 502); nobody's turn, tried again at each tick (#452).
+    item(88, "Show the tide at the nearest harbour first", { backlog: true, body: "Open the app on the harbour closest to the phone." });
+    step("t-88", 88, "triage", "opus", 14, 3);
+    job(88, {
+      triage: { ready: true, size: "small", paths: [], decisions: DEMO_QUESTIONS },
+      at: { kind: "parked", step: "triage", parked: { as: "escalated", reason: postingReason("demo", "GitHub 502 Bad Gateway.", "The questions were: a few."), at: at(-7), retry: "post", posting: `The triage asks ${DEMO_QUESTIONS.length} questions.` }, ask: { is: "questions", list: DEMO_QUESTIONS } },
+    });
+    // Item 89: a rewrite whose description a person edited since; Accept is not offered, Edit and Reject are (#452).
+    item(89, "Name the harbours in the language of the coast", { backlog: true, body: `${REWRITE_ORIGINAL} A person added: use the local spelling.` });
+    step("t-89", 89, "triage", "opus", 11, 3);
+    job(89, {
+      triage: { ready: true, size: "small", paths: ["src/week"], rewrite: REWRITE_TEXT },
+      at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage, round 1: a rewrite of the description waits for a person to accept, edit or reject.", at: at(-6) }, ask: { is: "rewrite", rewrite: { original: REWRITE_ORIGINAL, text: REWRITE_TEXT, questions: [], round: 1 } } },
     });
     // Triage found item 46 too large and proposed no split: a person may split it, or press Implement anyway (decision 105).
     item(46, "Tide alerts for every harbour", { body: "Push an alert before each high tide, for any harbour, with per-harbour thresholds and quiet hours." });
