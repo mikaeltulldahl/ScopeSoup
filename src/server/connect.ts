@@ -11,6 +11,7 @@ import type { Records } from "../hosts/records.ts";
 import type { HostConnection, MetaPart } from "../config/edit.ts";
 import { isIdPrefix } from "../hosts/metaBranch/ids.ts";
 import type { HostConfig } from "../config/types.ts";
+import { holdStands } from "../model/people.ts";
 import { createGitHubHost } from "../hosts/github/index.ts";
 import { createJiraHost, type JiraHost, type JiraThreadComment } from "../hosts/jira/index.ts";
 import { filterChange } from "../hosts/jira/adapter.ts";
@@ -110,7 +111,7 @@ export function busyMachines(works: readonly WorkItem[], sessions: readonly Sess
   for (const work of works) {
     const holder = work.holder;
     if (!holder?.actor.bot || work.state === "done" || work.state === "abandoned") continue;
-    if (holder.until && Date.parse(holder.until) <= now.getTime()) continue;
+    if (!holdStands(holder, now.getTime())) continue;
     const at = holder.actor.id.lastIndexOf("@");
     busy.add(at >= 0 ? holder.actor.id.slice(at + 1) : holder.actor.name);
   }

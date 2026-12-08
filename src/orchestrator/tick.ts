@@ -16,6 +16,7 @@ import type { Change, LogRecord, RecordedAnswer, Ref, RepoLabel, Session, Sessio
 import { labelsPromptText } from "../model/labels.ts";
 import type { Hierarchy } from "../model/restructure.ts";
 import { refKey } from "../model/types.ts";
+import { holdStands } from "../model/people.ts";
 import { providerFor } from "./providers/index.ts";
 import { BACKLOG_REASON, busyElsewhere, busyItems, compareItems, foreignChanges, readyItems, sameFilesWait } from "./candidates.ts";
 import { sameFilesWords, waitsOn } from "../core/sameFiles.ts";
@@ -407,7 +408,7 @@ function claimLapsed(ctx: Context, job: Job): boolean {
   const { actions, store } = ctx.deps;
   if (!actions.claims || !actions.claimant) return false;
   const held = store.get<WorkItem>(job.item)?.holder;
-  const live = !!held && (held.until === undefined || Date.parse(held.until) > Date.parse(ctx.at));
+  const live = holdStands(held, Date.parse(ctx.at));
   return !live || (held!.actor.bot === true && held!.actor.id !== actions.claimant);
 }
 
@@ -572,7 +573,7 @@ async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Prom
     const over = !after || !isLive(after);
     if (after && over) freed++;
     const held = store.get<WorkItem>(job.item)?.holder;
-    if (held?.actor.bot && held.actor.id !== actions.claimant && (held.until === undefined || Date.parse(held.until) > Date.parse(ctx.at))) {
+    if (held?.actor.bot && held.actor.id !== actions.claimant && holdStands(held, Date.parse(ctx.at))) {
       ctx.say("orchestrator.claim_lost", `${reason}${stopped > 0 ? " Its session here is stopped." : ""} ${held.actor.name} goes on with it.`, key);
       // A session not over yet: step 1b of the next tick finds the claim lost and drops the job then.
       if (over) await goesOnElsewhere(ctx, job);
@@ -590,7 +591,7 @@ async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Prom
     const owed = owedJobLine(store, job.item);
     if (job.at.kind === "merged" || (waitsForAnswer(job) && owed === undefined)) continue;
     const holder = item.holder;
-    const free = !holder || (holder.actor.id !== actions.claimant && holder.actor.bot && holder.until !== undefined && Date.parse(holder.until) <= Date.parse(ctx.at));
+    const free = !holder || (holder.actor.id !== actions.claimant && holder.actor.bot === true && !holdStands(holder, Date.parse(ctx.at)));
     const mine = holder?.actor.id === actions.claimant;
     if (owed !== undefined && (free || (mine && (claimedAt(item, actions.claimant, ctx.at) ?? Number.NEGATIVE_INFINITY) < owed))) {
       try {
@@ -603,7 +604,7 @@ async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Prom
     }
     // A job waiting to start its next step (a slot, a timer, a paused switch) keeps its claim too (#243): let go between steps, another
     // machine could take the Item and work on it beside this one.
-    if (holder && holder.actor.id !== actions.claimant && holder.actor.id.startsWith(`${actions.claimant.split("@")[0]}@`) && !parkedOf(job) && sessionIdOf(job) && (!holder.until || Date.parse(holder.until) > Date.parse(ctx.at))) {
+    if (holder && holder.actor.id !== actions.claimant && holder.actor.id.startsWith(`${actions.claimant.split("@")[0]}@`) && !parkedOf(job) && sessionIdOf(job) && holdStands(holder, Date.parse(ctx.at))) {
       await lost(job, item, key, `${holder.actor.name} holds it`);
       continue;
     }
@@ -931,7 +932,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   const claimHere = async (job: Job): Promise<boolean> => {
     if (await holdFor(ctx, job)) return true;
     const held = store.get<WorkItem>(job.item)?.holder;
-    const person = !!held && !held.actor.bot && (held.until === undefined || Date.parse(held.until) > Date.parse(ctx.at));
+    const person = !!held && !held.actor.bot && holdStands(held, Date.parse(ctx.at));
     if (jobs[refKey(job.item)]) unclaimed.push(`${job.item.id} is not started here: ${person ? `held by ${held!.actor.name}` : "it waits for its claim"}`);
     return false;
   };
@@ -1329,7 +1330,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       continue;
     }
     // A person took the item (docs/PEOPLE.md): Scope Soup leaves it alone until it is handed back or released.
-    if (item.holder && !item.holder.actor.bot && (item.holder.until === undefined || Date.parse(item.holder.until) > Date.parse(at))) {
+    if (item.holder && !item.holder.actor.bot && holdStands(item.holder, Date.parse(at))) {
       reasons.push(`${item.ref.id} is held by ${item.holder.actor.name}`);
       // Implement anyway meant "now": a person who took the Item since has it, and after their release the level decides again.
       const asker = pickedFor(job, "implement");

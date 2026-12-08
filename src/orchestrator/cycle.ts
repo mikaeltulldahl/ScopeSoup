@@ -10,6 +10,7 @@ import { asksForSplit, jobScope, logOf, SET_LARGE, TOO_LARGE } from "./scope.ts"
 import type { Change, DraftRole, LabelChange, RecordedAnswer, Ref, RepoLabel, Session, WorkItem } from "../model/types.ts";
 import { changeText, isEmptyChange, keepProposal } from "../model/labels.ts";
 import { optionText, refKey } from "../model/types.ts";
+import { holdStands } from "../model/people.ts";
 import { itemTextHash } from "../core/answerReuse.ts";
 import { opsWords, proposedOf } from "../model/restructure.ts";
 import { duplicatePair, reusableAnswer } from "../core/answerReuse.ts";
@@ -274,7 +275,7 @@ export async function holdFor(ctx: Context, job: Job): Promise<boolean> {
   if (!actions.claims || !actions.claimant) return true;
   const key = refKey(job.item);
   const held = store.get<WorkItem>(job.item)?.holder;
-  const live = !!held && (held.until === undefined || Date.parse(held.until) > Date.parse(ctx.at));
+  const live = holdStands(held, Date.parse(ctx.at));
   if (live && held!.actor.id === actions.claimant) return true;
   // A person's hold as the store read it last: Scope Soup leaves the Item alone until it is let go. Another machine's claim may have
   // been let go since the store read it: the claim reads the host.
@@ -308,7 +309,7 @@ export async function holdFor(ctx: Context, job: Job): Promise<boolean> {
 export async function goesOnElsewhere(ctx: Context, job: Job): Promise<boolean> {
   const { actions, store } = ctx.deps;
   const holder = store.get<WorkItem>(job.item)?.holder;
-  if (!holder?.actor.bot || holder.actor.id === actions.claimant || (holder.until !== undefined && Date.parse(holder.until) <= Date.parse(ctx.at))) return false;
+  if (!holder?.actor.bot || holder.actor.id === actions.claimant || !holdStands(holder, Date.parse(ctx.at))) return false;
   return dropForOther(ctx, job, `${holder.actor.name} holds ${job.item.id} and goes on with it`, { holder: holder.actor.id });
 }
 
@@ -657,8 +658,9 @@ async function questionsDeleted(ctx: Context, item: Ref, deleted: AskedText[]): 
  * The rewrite's question comments answered on the host by trusted `An:` / `A:` replies, as answers on the board count. All
  * the recommendations: the rewrite waits for Accept, Edit or Reject on the board, and the needs-decision label stays until
  * then. Any other answer:
- * the triage runs again with the answers, a new round. A deleted question comment un-parks the Item, and the Item starts
- * again at its triage. True when the job left its parked state.
+ * the triage runs again with the answers, a new round. A deleted question comment that was not answered un-parks the Item, and the
+ * Item starts again at its triage; once all the questions were answered with the recommendations (`posted.answered`), a deletion
+ * after that changes nothing: the rewrite keeps waiting for a person. True when the job left its parked state.
  */
 export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Promise<boolean> {
   const posted = rewritePosted(job);

@@ -3770,6 +3770,20 @@ test("claims across machines: a job waiting at a step while another machine's qu
   assert.equal(w.calls.filter((call) => call.startsWith("claim")).length, 0, "nothing is claimed for it");
 });
 
+test("a person's hold never runs out: a passed `until` on an Item whose job waits at implement starts no session and claims nothing (#443)", async () => {
+  const w = world(config(), [item("1")]);
+  w.claimant = "scopesoup@laptop-a";
+  w.claims = true;
+  w.store.addUsageSample(usage(0.1, 0.1));
+  const at = new Date(T0).toISOString();
+  saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, head: undefined, triage: { ready: true, size: "small", paths: [] }, at: atStep("implement") }) });
+  w.store.put(item("1", { holder: { actor: { id: "a", name: "Ada" }, until: new Date(T0 - 60 * 60_000).toISOString() } }), "sync", at);
+  await w.run();
+  await w.run();
+  assert.deepEqual(roles(w), []);
+  assert.equal(w.calls.filter((call) => call.startsWith("claim")).length, 0, "nothing is claimed over a person's hold");
+});
+
 // A question that could not be posted (the remote down) never reached the log, so another machine took the Item once the claim here ran
 // out, went on and asked a person itself; posting this one now would act a second time on the same input (#284, multiplayer seed 107).
 test("claims across machines: a park whose question is still to be posted is out of date once another machine's questions are open (#284)", async () => {
