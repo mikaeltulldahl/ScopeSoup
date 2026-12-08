@@ -446,6 +446,12 @@ export async function retryPost(ctx: Context, job: Job): Promise<void> {
   }
 }
 
+/** A question's own part of its log line or its comment, without the fields it does not use. */
+const questionFields = (each: Decision): Pick<QuestionWrite, "question" | "options" | "recommendation" | "context" | "multiSelect"> => ({
+  question: each.question, options: each.options,
+  ...(each.recommendation ? { recommendation: each.recommendation } : {}), ...(each.context ? { context: each.context } : {}), ...(each.multiSelect ? { multiSelect: true as const } : {}),
+});
+
 /** `park`'s word to a person: the questions, rewrite or split on the item's host (GitHub), else a person's list and the item's log. */
 async function tellPeople(ctx: Context, job: Job, as: Exclude<ParkedAs, "queued">, reason: string, retry?: "hand-over"): Promise<void> {
   const key = refKey(job.item);
@@ -455,43 +461,31 @@ async function tellPeople(ctx: Context, job: Job, as: Exclude<ParkedAs, "queued"
   // A rewrite is one line naming the parked Item; its questions are answered with the rewrite on the item page.
   const asking = as === "needs-decision" ? askOf(job) : undefined;
   const rewriting = asking?.is === "rewrite" ? asking.rewrite : undefined;
-  const decision = asking?.is === "question" ? asking.decision : asking?.is === "questions" ? asking.list[0] : undefined;
   const proposal = asking?.is === "restructuring" ? asking.proposal : undefined;
-  // Triage found several decisions: each is its own question in the log.
-  const questions = asking?.is === "questions" ? asking.list : [];
+  // Triage may find several decisions: each is its own question in the log.
+  const questions = asking?.is === "question" ? [asking.decision] : asking?.is === "questions" ? asking.list : [];
   // On GitHub the questions are comments, which tell a person too. So are each triage round's rewrite and a proposed restructuring.
   const posted = as === "needs-decision" && (rewriting
     ? actions.postRewrite !== undefined && (await rewriteOnHost(ctx, job, rewriting))
     : actions.askQuestions !== undefined && (await askOnHost(ctx, job, proposal
       ? [{ question: `Proposed restructuring: ${proposal.reason}`, options: [], recommendation: "", proposal: proposedOf(proposal) }]
-      : questions.length > 0 ? questions : [decision ?? { question: reason, options: [], recommendation: "" }])));
+      : questions.length > 0 ? questions : [{ question: reason, options: [], recommendation: "" }])));
   if (!posted) {
     // The questions of one park are one set: a later park's set replaces it in the log (decision 1 of #211).
     const set = parkSet(job);
     await ctx.act("put the item on a person's list", key, () => actions.answerTurn(job.item, LIST[as], reason));
-    const lines: Record<string, unknown>[] = questions.map((each) => ({ question: each.question, options: each.options, ...(each.recommendation ? { recommendation: each.recommendation } : {}), ...(each.context ? { context: each.context } : {}), ...(each.multiSelect ? { multiSelect: true } : {}), parked: as, set }));
     // What has been done of a restructuring stays in the store: the log line keeps what a person decides on.
-    const fields: Record<string, unknown> = proposal
-      ? { question: reason, proposal: proposedOf(proposal) }
-      : decision
-        ? { question: decision.question, options: decision.options, ...(decision.recommendation ? { recommendation: decision.recommendation } : {}), ...(decision.context ? { context: decision.context } : {}), ...(decision.multiSelect ? { multiSelect: true } : {}) }
-        : { question: reason };
-    fields.parked = as;
-    fields.set = set;
-    // The implement step asked (or stopped): a machine that rebuilds the wait from the log goes on at that step (#271).
-    if (parkedOf(job)?.byStep && stepAt(job) === "implement") {
-      fields.step = "implement";
-      for (const line of lines) line.step = "implement";
-    }
-    // It asked while it merged approved work, or the hand-over of that failed: the machine that goes on merges it too (#437).
-    if (mergeApproved(job)) {
-      fields.merge = true;
-      for (const line of lines) line.merge = true;
-    }
-    if (rewriting) fields.rewrite = rewriting.round;
-    if (rewriting && rewriting.questions.length > 0) fields.asks = rewriting.questions.map((each) => each.question);
-    if (retry) fields.retry = retry;
-    if (questions.length === 0) lines.push(fields);
+    const asked = proposal ? [{ question: reason, proposal: proposedOf(proposal) }] : questions.length > 0 ? questions.map(questionFields) : [{ question: reason }];
+    const lines = asked.map((each): Record<string, unknown> => ({
+      ...each, parked: as, set,
+      // The implement step asked (or stopped): a machine that rebuilds the wait from the log goes on at that step (#271).
+      ...(parkedOf(job)?.byStep && stepAt(job) === "implement" ? { step: "implement" } : {}),
+      // It asked while it merged approved work, or the hand-over of that failed: the machine that goes on merges it too (#437).
+      ...(mergeApproved(job) ? { merge: true } : {}),
+      ...(rewriting ? { rewrite: rewriting.round } : {}),
+      ...(rewriting && rewriting.questions.length > 0 ? { asks: rewriting.questions.map((question) => question.question) } : {}),
+      ...(retry ? { retry } : {}),
+    }));
     // Where Scope Soup keeps the log (meta branch) each line goes through the outbox: owed until it is read back, and asked meanwhile, for
     // every reader here (decision 163). One the log refuses for good parks the job as an escalation that says so.
     for (const line of lines) {
@@ -529,8 +523,7 @@ async function askOnHost(ctx: Context, job: Job, questions: readonly (Decision &
   const key = refKey(job.item);
   const { actions } = ctx.deps;
   const asking = questions.map((each): QuestionWrite => ({
-    question: each.question, options: each.options, ...(each.recommendation ? { recommendation: each.recommendation } : {}), ...(each.context ? { context: each.context } : {}), ...(each.multiSelect ? { multiSelect: true as const } : {}),
-    parked: "needs-decision", step: stepAt(job), ...(each.proposal ? { proposal: each.proposal } : {}),
+    ...questionFields(each), parked: "needs-decision", step: stepAt(job), ...(each.proposal ? { proposal: each.proposal } : {}),
   }));
   let asked: { ids: string[]; at: string; numbers?: number[] } | null;
   try {
@@ -604,7 +597,7 @@ async function rewriteOnHost(ctx: Context, job: Job, rewrite: Rewrite): Promise<
   if (rewrite.questions.length > 0) {
     try {
       const asked = await actions.askQuestions!(job.item, rewrite.questions.map((each): QuestionWrite => ({
-        question: each.question, options: each.options, ...(each.recommendation ? { recommendation: each.recommendation } : {}), ...(each.context ? { context: each.context } : {}), ...(each.multiSelect ? { multiSelect: true as const } : {}),
+        ...questionFields(each),
         parked: "needs-decision", step: stepAt(job), rewrite: id,
       })));
       ids = asked?.ids ?? [];
