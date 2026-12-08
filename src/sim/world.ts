@@ -988,7 +988,11 @@ export class SimWorld {
     const begun = proposal.done.length > 0;
     const stuck = proposal.problems.length > 0;
     const roll = this.fair ? (stuck ? 9 : 0) : r.int(10);
-    const action = roll < 6 ? "accept" : begun ? "stop" : roll < 8 ? "edit" : "reject";
+    // Its middle Item was closed meanwhile, so the ring of `proposeRing` is none now, and one again if a person opens that Item. A person's own
+    // link makes the same one (a gap of its own, not of the restructuring), so the person does not take this list.
+    const passed = plan.ops.some((op) => op.op === "close" && !proposal.done.some((each) => plan.ops[each.op] === op) && this.store.get<WorkItem>(this.ref(op.item))?.state !== "todo")
+      && plan.ops.some((op) => op.op === "link" && op.type === "blockedBy");
+    const action = passed ? (begun ? "stop" : "reject") : roll < 6 ? "accept" : begun ? "stop" : roll < 8 ? "edit" : "reject";
     // Their own version: what stands in the way left out, else the last operation unless it makes an Item; now and then they also choose to replace newer texts than
     // the list was made on, as they see them now.
     const replace = r.chance(0.5);
@@ -1314,8 +1318,9 @@ export class SimWorld {
     if (parked?.canAnswer) {
       const choice = parked.decision ? choose(parked.decision) : { text: "Go on with it." };
       const text = choice.text;
-      fairCount();
       const got = await this.request("POST", "/api/answer", { ref: key, answer: text, ...(parkedAt ? { parkedAt } : {}) }, id);
+      // One they answered before, shown until the next tick takes the answer, is not asked again.
+      if (!(got.json as { already?: boolean } | null)?.already) fairCount();
       if (got.status === 200) {
         this.count("answered");
         noteClose([choice.label]);
