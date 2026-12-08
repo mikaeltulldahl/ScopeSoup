@@ -357,6 +357,13 @@ export class SimWorld {
   readonly github: SimGithub | null;
   /** The poll loop over GitHub, as the server runs it. */
   private polls: Sync | null = null;
+  /** The step of the last poll. */
+  private polledAt = -1;
+  /** A poll in this step brought everything GitHub has here (`full`: every open issue read again). */
+  get polled(): "none" | "all" | "full" {
+    const clean = !!this.github && this.polledAt === this.step && !this.github.disturbed && this.store.getValue(KEYS.sync)?.includes('"error"') === false && this.github.records.online;
+    return !clean ? "none" : this.github!.listedAll ? "full" : "all";
+  }
   /** The poll the server asked for without waiting for it (`onRefresh`). */
   private refreshing: Promise<void> | null = null;
   /** Whether this machine's Scope Soup claims the Items it works on (the host's actions say). */
@@ -536,7 +543,14 @@ export class SimWorld {
   }
 
   async sync(): Promise<void> {
-    if (this.polls) return this.polls.refreshNow();
+    if (this.github && this.polls) {
+      this.github.settle();
+      this.github.disturbed = false;
+      this.github.listedAll = false;
+      await this.polls.refreshNow();
+      this.polledAt = this.step;
+      return;
+    }
     if (this.remote.down > 0) return;
     if (this.unshared.length > 0) {
       const { cut, watched } = this.remote;
@@ -579,6 +593,7 @@ export class SimWorld {
       this.remote.watched ??= this.asked.writes;
     }
     const text = body === undefined ? "" : JSON.stringify(body);
+    const landed = method === "POST" && this.github && item ? this.landing(item) : null;
     const req = Object.assign(Readable.from(text === "" ? [] : [Buffer.from(text)]), {
       url: path, method, headers: { host: "127.0.0.1", "content-type": "application/json", "x-scopesoup-person": PERSON },
     }) as unknown as IncomingMessage;
@@ -612,6 +627,7 @@ export class SimWorld {
       this.remote.watched = null;
       this.noteSince(this.asked.writes);
     }
+    if (status >= 400) landed?.();
     if (method === "POST") {
       this.ledger.requests.push({ step: this.step, path, body: body ?? {}, status, response: json, ...(item ? { item } : {}) });
     }
@@ -943,6 +959,25 @@ export class SimWorld {
     }
   }
 
+  /**
+   * A request the server refused because the connection broke may have reached GitHub: what it changed of the issue is the person's all the
+   * same. Called before the request; what it returns, after it.
+   */
+  private landing(id: string): () => void {
+    const github = this.github!;
+    const was = structuredClone(github.issue(id));
+    const had = new Set(github.comments(id).map((each) => each.id));
+    return () => {
+      const now = github.issue(id);
+      if (!was || !now) return;
+      if (now.state === "closed" && was.state === "open") this.ledger.closesAsked.set(this.key(id), this.step);
+      if (now.state === "open" && was.state === "closed") this.ledger.closesAsked.delete(this.key(id));
+      if (now.body !== was.body) this.ledger.texts.set(this.key(id), { title: now.title, body: (now.body ?? "").trim() });
+      for (const { answer } of github.answered(id)) if (answer && !had.has(answer.comment)) this.ledger.answers.push({ step: this.step, item: this.key(id), text: answer.text });
+      this.count("refused-but-landed");
+    };
+  }
+
   /** What a person did on GitHub, as the request that does the same on the board, so the rules count it as a person's. */
   private did(id: string, path: string, body: Record<string, unknown>): void {
     this.ledger.requests.push({ step: this.step, path, body: { ref: this.key(id), ...body }, status: 200, response: null, item: id, onGithub: true });
@@ -963,7 +998,7 @@ export class SimWorld {
     await this.github!.person("POST", "", { title, body, ...(v % 2 === 0 ? { labels: [TODO] } : {}) });
     const id = [...this.github!.fake.issues.keys()].at(-1)!;
     this.ledger.texts.set(this.key(id), { title, body });
-    this.ledger.requests.push({ step: this.step, path: "/api/items", body: { title, body }, status: 200, response: { ref: this.key(id) }, onGithub: true });
+    this.ledger.requests.push({ step: this.step, path: "/api/items", body: { title, body, todo: v % 2 === 0 }, status: 200, response: { ref: this.key(id) }, onGithub: true });
     this.count("new-item");
   }
 
@@ -1040,12 +1075,15 @@ export class SimWorld {
         const to = github.issue(other)!;
         if (r.chance(0.5)) {
           const has = github.fake.blockedBy.get(id)?.has(to.id!) === true;
+          // A person makes no ring of waits: nobody but they could end it.
+          if (!has && github.reaches(other, id)) return this.skip();
           if (has) await github.person("DELETE", `/${id}/dependencies/blocked_by/${to.id}`);
           else await github.person("POST", `/${id}/dependencies/blocked_by`, { issue_id: to.id });
           this.did(id, "/api/item/link", { [has ? "remove" : "add"]: { type: "blockedBy", item: other } });
           return done("link-blocker");
         }
         const had = /\/(\d+)$/.exec(issue.parent_issue_url ?? "")?.[1];
+        if (!had && github.reaches(other, id)) return this.skip();
         if (had) await github.person("DELETE", `/${had}/sub_issue`, { sub_issue_id: issue.id });
         else await github.person("POST", `/${other}/sub_issues`, { sub_issue_id: issue.id });
         this.did(id, "/api/item/link", { [had ? "remove" : "add"]: { type: "parent", item: had ?? other } });

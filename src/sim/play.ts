@@ -3,6 +3,7 @@
 
 import type { Rule } from "./rules.ts";
 import { RULES } from "./rules.ts";
+import { GITHUB_RULES } from "./githubRules.ts";
 import type { Observation } from "./observe.ts";
 import { observe } from "./observe.ts";
 import type { Rng } from "./random.ts";
@@ -244,8 +245,8 @@ export function fairRound(world: SimWorld, round: number): Action[] {
       else if (round >= 6) out.push({ kind: "draft", item: id, v: round, decide: deny ? "deny" : "approve" });
       continue;
     }
-    // Backlog and To do (#221): under Fair a person pulls every Item into To do.
-    if (round === 0) out.push({ kind: "lane", item: id, to: "todo" });
+    // Backlog and To do (#221): under Fair a person pulls every Item into To do, again where GitHub still refuses requests at first.
+    if (round === 0 || (world.github && item.backlog)) out.push({ kind: "lane", item: id, to: "todo" });
     if (world.liveFor(id)) out.push({ kind: "end", item: id, v: round * 31 + numberOf(id) });
     if (parkedOf(job)?.as === "handed-over") out.push({ kind: "person-merge", item: id });
     // An answer given already waits in the log while the work is pushed (#271): the person does not answer it again.
@@ -263,11 +264,14 @@ export interface Played {
   observations?: Observation[];
 }
 
+/** The rules of the world the options make. */
+export const rulesFor = (options: Pick<RunOptions, "on">): Rule[] => (options.on === "github" ? GITHUB_RULES : RULES);
+
 /**
  * Plays a run. With `given`, the actions are replayed as they are (the fair tail included), and an action whose target is
  * gone does nothing; without, they are drawn from the seed. `stopAt` ends the run after that step (shrinking).
  */
-export async function play(seed: number, options: RunOptions, given?: Action[], rules: Rule[] = RULES, stopAt = Infinity): Promise<RunResult> {
+export async function play(seed: number, options: RunOptions, given?: Action[], rules: Rule[] = rulesFor(options), stopAt = Infinity): Promise<RunResult> {
   const world = new SimWorld(options);
   await world.init(options.items);
   const rnd = random(seed);
@@ -370,7 +374,7 @@ function report(seed: number, o: Observation, rule: string, message: string, rec
  * removal when the rule still fails. At most 200 replays or 5 s.
  */
 export async function shrink(result: RunResult, rule: string): Promise<Action[]> {
-  const rules = RULES.filter((r) => r.id === rule);
+  const rules = rulesFor(result.options).filter((r) => r.id === rule);
   const failing = result.failures.find((f) => f.rule === rule);
   if (!failing) return result.actions;
   let list = result.actions.slice(0, failing.step + 1);

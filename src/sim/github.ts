@@ -87,8 +87,10 @@ export class SimGithub {
   readonly touched: string[] = [];
   /** Ticks the records' remote (git) still cannot be reached while GitHub can. */
   recordsDown = 0;
-  /** A request of Scope Soup's failed or was answered late since this was last set to false. */
+  /** Since the last poll began: a request of Scope Soup's failed or was answered from before a write, or a person changed something here. */
   disturbed = false;
+  /** Since the last poll began: every open issue was listed. */
+  listedAll = false;
 
   constructor(ctx: GithubContext, items: number) {
     this.ctx = ctx;
@@ -168,6 +170,7 @@ export class SimGithub {
       return this.limited();
     }
     if (reads) {
+      if (url.includes("/issues?state=open")) this.listedAll = true;
       if (how === "behind" && this.before && this.ctx.ms() - this.before.at < BEHIND_MS) {
         this.ctx.count("net-read-behind");
         this.fake.behind = structuredClone(this.before.state);
@@ -218,10 +221,12 @@ export class SimGithub {
 
   /** A person's own change, through GitHub's page. */
   async person(method: string, path: string, body?: unknown): Promise<void> {
+    this.disturbed = true;
     await this.write(`${ISSUES_API}${ISSUES}${path}`, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
   }
 
   reply(id: string, login: string, body: string): RestComment {
+    this.disturbed = true;
     this.ctx.pass(300);
     this.before = { at: this.ctx.ms(), state: this.fake.state() };
     const comment = this.fake.reply(Number(id), login, login === MEMBER ? "COLLABORATOR" : "NONE", body);
@@ -229,7 +234,19 @@ export class SimGithub {
     return comment;
   }
 
+  /** Whether `from` waits for `to`, or is below it, through any number of blockers, sub-issues and parents. */
+  reaches(from: string, to: string, seen = new Set<string>()): boolean {
+    if (from === to) return true;
+    if (seen.has(from)) return false;
+    seen.add(from);
+    const parentOf = (id: string): string | undefined => /\/(\d+)$/.exec(this.issue(id)?.parent_issue_url ?? "")?.[1];
+    const blockers = [...this.fake.issues].filter(([, issue]) => this.fake.blockedBy.get(from)?.has(issue.id!)).map(([id]) => id);
+    const near = [...blockers, ...[parentOf(from)].filter((id) => id !== undefined), ...[...this.fake.issues.keys()].filter((id) => parentOf(id) === from)];
+    return near.some((id) => this.reaches(id, to, seen));
+  }
+
   deleteComment(id: number): void {
+    this.disturbed = true;
     this.ctx.pass(300);
     this.before = { at: this.ctx.ms(), state: this.fake.state() };
     this.fake.deleteComment(id);

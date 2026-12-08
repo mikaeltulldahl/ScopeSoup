@@ -2,9 +2,9 @@
 // issue #211). It shares no code with the product's views on purpose: when the two disagree, rule A1 says so.
 
 import type { Job } from "../orchestrator/jobs.ts";
-import type { WorkItem } from "../model/types.ts";
+import type { LogRecord, WorkItem } from "../model/types.ts";
 import { itemTextHash } from "../core/answerReuse.ts";
-import { askOf, mergeApproved, parkedOf, pickedFor, sessionIdOf, stepAt, STEP_PICK, waitingOf, writingOf } from "../orchestrator/jobs.ts";
+import { askOf, mergeApproved, parkedOf, pickedFor, rewritePosted, sessionIdOf, stepAt, STEP_PICK, waitingOf, writingOf } from "../orchestrator/jobs.ts";
 
 export type Role = "triage" | "implement" | "review";
 export type PersonWait = "answer" | "rewrite" | "restructuring" | "not-ready" | "escalated" | "merge" | "holds";
@@ -57,12 +57,15 @@ const STEP_LEVEL: Record<Role, number> = { triage: 1, implement: 2, review: 3 };
 
 const closed = (item: WorkItem): boolean => item.state === "done" || item.state === "abandoned";
 
+/** An Item's log: its own on the meta branch, the one in Scope Soup's records for an issue of GitHub's. */
+export const recordOf = (item: WorkItem | undefined): LogRecord[] => item?.log ?? item?.hostRecord?.log ?? [];
+
 /**
  * The paths an Item's work is known by (#369): a person's, as the newest `scope` line in its log names them, else what its triage named.
  * The checker's own reading of the log, apart from the product's (`jobScope`).
  */
 export function pathsInUse(item: WorkItem | undefined, job: Job | undefined): string[] {
-  const log = item?.log ?? [];
+  const log = recordOf(item);
   for (let at = log.length - 1; at >= 0; at--) {
     const line = log[at]!;
     if (line.kind === "scope" && ["small", "medium", "large"].includes(line.fields.size as string)) {
@@ -74,7 +77,7 @@ export function pathsInUse(item: WorkItem | undefined, job: Job | undefined): st
 
 /** The size in use (#369): a person's newest `scope` line's, else the triage's. */
 export function sizeInUse(item: WorkItem | undefined, job: Job | undefined): string | undefined {
-  const log = item?.log ?? [];
+  const log = recordOf(item);
   for (let at = log.length - 1; at >= 0; at--) {
     const line = log[at]!;
     if (line.kind === "scope" && ["small", "medium", "large"].includes(line.fields.size as string)) return line.fields.size as string;
@@ -126,6 +129,19 @@ export function settledInLog(item: WorkItem, job: Job, claimant: string): boolea
   return answers.some((line) => line.fields.toQuestion === undefined) || (ask?.is === "questions" && ask.list.every((each) => answers.some((line) => line.fields.toQuestion === each.question)));
 }
 
+/**
+ * On GitHub a question is a comment, and so is its answer: nothing the job asked there is open any more once each question it waits on has an
+ * answer in the Item as this store has it, or the rewrite it waits on has its decision. A read older than the questions says nothing.
+ */
+export function settledInComments(item: WorkItem, job: Job): boolean {
+  const parked = parkedOf(job);
+  const given = (id: string): boolean => (item.answers ?? []).some((answer) => answer.to === id);
+  const rewrite = rewritePosted(job);
+  if (rewrite) return given(rewrite.id);
+  const ids = parked?.questions ?? [];
+  return ids.length > 0 && !(parked?.askedAt && Date.parse(item.updatedAt) < Date.parse(parked.askedAt)) && ids.every((id) => given(id) && !(item.openQuestions ?? []).some((q) => q.id === id));
+}
+
 export function waitsFor(input: WaitInput): W {
   const { item, job } = input;
   if (closed(item) || job?.at.kind === "merged") return { kind: "nothing" };
@@ -140,7 +156,7 @@ export function waitsFor(input: WaitInput): W {
   if (job && parked) {
     if (parked.as === "queued") return { kind: "queue" };
     if (parked.as === "handed-over") return { kind: "person", why: "merge" };
-    if (settledInLog(item, job, input.claimant)) return { kind: "answered" };
+    if (settledInLog(item, job, input.claimant) || settledInComments(item, job)) return { kind: "answered" };
     if (parked.as === "not-ready") return { kind: "person", why: "not-ready" };
     if (parked.as === "escalated") return { kind: "person", why: "escalated" };
     const ask = askOf(job);
