@@ -6,7 +6,7 @@
 // Every other end parks the Item with a reason: needs a decision, not ready, escalated.
 
 import { plainText } from "./hostText.ts";
-import { jobScope, logOf } from "./scope.ts";
+import { asksForSplit, jobScope, logOf, SET_LARGE, TOO_LARGE } from "./scope.ts";
 import type { Change, DraftRole, LabelChange, RecordedAnswer, Ref, RepoLabel, Session, WorkItem } from "../model/types.ts";
 import { changeText, isEmptyChange, keepProposal } from "../model/labels.ts";
 import { optionText, refKey } from "../model/types.ts";
@@ -27,13 +27,13 @@ import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import type { Ask, AskedText, Decision, ItemLinkAnswer, LinkType, Job, JobParked, Keeps, Rewrite, SettledRewrite, JobStep, ParkedAs, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
-import { ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobQuestions, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, notePosted, sessionIdOf, WRAPPED_UP, keepsOf, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
+import { ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobQuestions, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, keepsOf, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import type { QuestionWrite } from "../ports/host.ts";
 import { COMMENT_LIMIT, TooLarge, WriteLater } from "../ports/host.ts";
-import { mergeQueueOn } from "../store/control.ts";
+import { mergeQueueOn, switchState } from "../store/control.ts";
 import { handOverToQueue } from "./queueMerge.ts";
 import { closeMerged } from "./mergedClose.ts";
 import { itemRepository } from "./workspaces.ts";
@@ -56,7 +56,7 @@ import { plural } from "../model/plural.ts";
 import { branchAnswer, branchQuestion } from "../model/branchQuestion.ts";
 import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
-import { othersLines, readAgain, restartedSince, rewriteRounds } from "./recover.ts";
+import { othersLines, readAgain, headInLog, restartedSince, rewriteRounds } from "./recover.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 import { countedBlocked, loadOutbox, logLine, owesQuestion, withOutbox, writeLine } from "./outbox.ts";
 
@@ -349,12 +349,12 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | unde
  * answer line of Scope Soup's own naming each, as the move on that board answers the questions it knows, so none stays open for a job
  * that is gone. The number ended, or `failed` when a write failed (said in an event): the job stays, and the next tick tries again.
  */
-export async function endOpenQuestions(ctx: Context, job: Job, item: WorkItem | null, why: string): Promise<number | "failed"> {
+export async function endOpenQuestions(ctx: Context, job: Job, item: WorkItem | null, why: string, anyMachine = false): Promise<number | "failed"> {
   if (!item || !parkedOf(job)) return 0;
   const set = parkSet(job);
   const claimant = ctx.deps.actions.claimant;
   const own = (by: { who: string; machine?: string }): boolean => by.machine !== undefined && (claimant === undefined || `${by.who}@${by.machine}` === claimant);
-  const open = (item.openQuestions ?? []).filter((question) => !question.proposal && question.set === set && own(question.by));
+  const open = (item.openQuestions ?? []).filter((question) => !question.proposal && question.set === set && (anyMachine || own(question.by)));
   if (open.length === 0) return 0;
   try {
     for (const asked of open) await ctx.deps.actions.appendLog(job.item, "answer", { answer: why, to: asked.at, toBy: asked.by, toQuestion: asked.question, toSet: set });
@@ -479,6 +479,11 @@ async function tellPeople(ctx: Context, job: Job, as: ParkedAs, reason: string, 
     if (parkedOf(job)?.byStep && stepAt(job) === "implement") {
       fields.step = "implement";
       for (const line of lines) line.step = "implement";
+    }
+    // It asked while it merged approved work, or the hand-over of that failed: the machine that goes on merges it too (#437).
+    if (mergeApproved(job)) {
+      fields.merge = true;
+      for (const line of lines) line.merge = true;
     }
     if (rewriting) fields.rewrite = rewriting.round;
     if (rewriting && rewriting.questions.length > 0) fields.asks = rewriting.questions.map((each) => each.question);
@@ -1037,9 +1042,6 @@ async function fenced(ctx: Context, job: Job): Promise<boolean> {
   return true;
 }
 
-/** Level 3: the reviewer approved, so the implementor merges it, in its own session when that can be resumed. */
-const APPROVED = "Approved. Merge now as CLAUDE.md says.";
-
 /**
  * The change is built (level 2), approved and merged (level 3), or reviewed (level 4). Below level 4 Scope Soup merges nothing: the
  * implementing session merged it (or opened a pull request), and the hand-over checks what it did. At level 4 it goes
@@ -1397,6 +1399,8 @@ async function writeSession(ctx: Context, job: Job, session: Session, record: Se
   const paths = triage && Array.isArray(output.paths) ? output.paths.filter((path): path is string => typeof path === "string" && path.trim() !== "").slice(0, 50).map((path) => clipText(path, 300)) : [];
   if (paths.length > 0) fields.paths = paths;
   if (after && stepOf(phaseOf(after)) !== null) fields.next = stepAt(after);
+  // The implementor is to merge what the review approved: a machine that goes on from the log merges it too (#437).
+  if (after && fields.next === "implement" && mergeApproved(after)) fields.merge = true;
   if (output.size === "small" || output.size === "medium" || output.size === "large") fields.size = output.size;
   // A person's restart before it holds until a session line follows it (#277). Where Scope Soup keeps the log (meta branch) the line goes
   // through the outbox: owed until it is read back, and counted meanwhile, so the restart does not drop the job; a restart that came after
@@ -1876,34 +1880,39 @@ async function afterTriage(ctx: Context, job: Job, answer: TriageAnswer, settled
   return next(ctx, job, "implement", `Triage: ready, ${size}.${blockers}${settled} Next: implement.`);
 }
 
-/** Triage's "too large" verdict, which a person's smaller size ends (#369). */
-export const TOO_LARGE = "Triage: too large for one change (large means a story), and it proposed no split. Split it into smaller Items first, or answer here to have triage propose the split.";
-/** The same park when the large size is a person's, not triage's (#369). */
-export const SET_LARGE = "Size set to large by a person: too large for one change (large means a story), and triage proposed no split. Split it into smaller Items first, set a smaller size, or answer here to have triage propose the split.";
-
 /** Items whose park for a split a person's request on this board is ending now: the tick leaves them to it, so one answer is written (#369). */
 export const freeingForSplit = new Set<string>();
 
 /** The job is held for a split: parked not ready because the size in use was large (#369). */
 export function heldForSplit(job: Job | undefined): boolean {
   const parked = job ? parkedOf(job) : undefined;
-  return parked?.as === "not-ready" && (parked.reason === TOO_LARGE || parked.reason === SET_LARGE);
+  return parked?.as === "not-ready" && asksForSplit(parked.reason);
 }
 
 /**
  * A job held for a split goes on once the size in use is not large (#369): a person set small or medium, on any machine's board, before
- * or after the park, and whether or not the job here was rebuilt from the log. This machine's questions of the park are ended in the
- * log, and the implement step is next. True when it went on; a write that failed is said, and the next tick tries again.
+ * or after the park, and whether or not the job here was rebuilt from the log. The park's questions still open are ended in the log, and
+ * the implement step is next. A question another machine asked is ended only here, by a machine that can start the implement step and won
+ * the claim, so one machine ends it and goes on (#437: the machine that asked may be off). True when it went on; a write that failed is
+ * said, and the next tick tries again.
  */
 export async function endHeldForSplit(ctx: Context, job: Job, item: WorkItem): Promise<boolean> {
   if (!heldForSplit(job) || freeingForSplit.has(refKey(job.item))) return false;
-  // Another machine asked about the park: its tick ends its own question and goes on (a job here, rebuilt from the log, would only be
-  // dropped again for that machine's question).
-  if (othersAsk(ctx, item)) return false;
   const used = jobScope(job, logOf(item));
-  if (!used.size || used.size === "large") return false;
-  const why = `Size set to ${used.size}${used.by ? ` by ${used.by}` : ""}: no longer held for a split.`;
-  if ((await endOpenQuestions(ctx, job, item, why)) === "failed") return false;
+  // Only a person's size: a job made from the log may have another machine's older triage's, when their clocks differ.
+  if (!used.by || used.size === "large") return false;
+  const why = `Size set to ${used.size} by ${used.by}: no longer held for a split.`;
+  const { store, actions } = ctx.deps;
+  const others = othersAsk(ctx, item) !== undefined;
+  if (others && (ctx.config.level < 2 || switchState(store, "implement") !== "started" || !(await holdFor(ctx, job)))) return false;
+  // The claim read the Item from the host: the machine that asked may have ended its question meanwhile.
+  const read = others ? store.get<WorkItem>(job.item) ?? item : item;
+  if ((await endOpenQuestions(ctx, job, read, why, others)) === "failed") return false;
+  // Read back before the job goes on: one that waits at a step beside another machine's open question is out of date (`outOfDate`).
+  if (others) {
+    await actions.readBack?.(job.item).catch(() => undefined);
+    if (othersAsk(ctx, store.get<WorkItem>(job.item) ?? read)) return false;
+  }
   release(job);
   delete job.resumeWith;
   next(ctx, job, "implement", `${why} Next: implement.`);
@@ -2443,14 +2452,6 @@ export async function askAboutBranch(ctx: Context, item: WorkItem, branch: strin
 }
 
 /**
- * Whether a line of an Item's log starts its work again, so a revision before it is not the work any more (#344): a person's restart (To
- * do, Triage, Start over) or a state line (a close, or a reopen: an abandon clears the Item's branches). Pure.
- */
-export function resetsWork(line: { kind: string; by: { agent: boolean }; fields: Record<string, unknown> }): boolean {
-  return line.kind === "edited" && (typeof line.fields.state === "string" || (!line.by.agent && (line.fields.restart === "todo" || line.fields.restart === "triage")));
-}
-
-/**
  * Why the job's work is not where this machine can go on with it (#344), or null when it is. Where claims are shared, the revision its
  * log names (`head`) must be on the branch here, on the remote's branch, or on main: one that only another machine has is on that machine,
  * not pushed yet. Not here, the remote is read (`runner.fetchWork`); a hand-over (`bring`) reads the branch here, so the branch here is
@@ -2462,9 +2463,7 @@ export async function workHere(ctx: Context, job: Job, bring: boolean): Promise<
   const { runner, actions, store } = ctx.deps;
   const head = job.head;
   if (!actions.claims || !runner.fetchWork || head === undefined) return null;
-  const log = store.get<WorkItem>(job.item)?.log ?? [];
-  const named = log.findLastIndex((line) => (line.kind === "revision" || line.kind === "review") && line.fields.sha === head);
-  if (named < 0 || log.slice(named + 1).some(resetsWork)) return null;
+  if (!headInLog(job, store.get<WorkItem>(job.item)?.log ?? [])) return null;
   const key = refKey(job.item);
   let found: "here" | "remote" | "missing";
   try {

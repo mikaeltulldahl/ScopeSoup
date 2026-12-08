@@ -6,6 +6,14 @@ import type { Size } from "../core/scope.ts";
 import { personScope } from "../core/scope.ts";
 import type { Job } from "./jobs.ts";
 
+/** Triage's "too large" verdict, which a person's smaller size ends (#369). */
+export const TOO_LARGE = "Triage: too large for one change (large means a story), and it proposed no split. Split it into smaller Items first, or answer here to have triage propose the split.";
+/** The same park when the large size is a person's, not triage's (#369). */
+export const SET_LARGE = "Size set to large by a person: too large for one change (large means a story), and triage proposed no split. Split it into smaller Items first, set a smaller size, or answer here to have triage propose the split.";
+
+/** The question of a park for a split: triage's "too large" verdict, or a person's large size. */
+export const asksForSplit = (question: unknown): boolean => question === TOO_LARGE || question === SET_LARGE;
+
 /** An Item's log on any host: the meta branch's, or the record of a GitHub or Jira issue. */
 export const logOf = (item: Pick<WorkItem, "log" | "hostRecord"> | null | undefined): readonly LogRecord[] => item?.log ?? item?.hostRecord?.log ?? [];
 

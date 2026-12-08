@@ -175,6 +175,20 @@ describe("M10: no work lost across machines (#271)", () => {
   });
 });
 
+// Found on seed 171: a machine let the Item go and claimed it again within one second, and was then off until that claim ran out.
+it("M10 reads a release and a claim of the same second in the file's order (#437)", () => {
+  const contains = (a: string, d: string): boolean => a === d;
+  const run = { step: 5, request: { role: "implement" as const, subject: ref, attempt: 1, workspace: "w", branch: "scopesoup/A-1", vars: {} } };
+  const check = (log: string[]): string | null => firesOf("M10", {
+    ...obs([machine("laptop-a", { contains, main: "main" }), machine("laptop-b", { contains, main: "main", started: [run], branches: new Map([["scopesoup/A-1", "b1"]]) })], log),
+    newestWork: new Map([["scopesoup/A-1", "a1"]]), newestOn: new Map([["scopesoup/A-1", "laptop-a"]]), remoteBranches: new Map(),
+  });
+  const released = line(0, "laptop-a", "released");
+  assert.equal(check([released, claimed(0, "laptop-a"), claimed(121, "laptop-b")]), null, "its claim ran out with the work under way");
+  assert.match(check([claimed(0, "laptop-a"), released, claimed(121, "laptop-b")]) ?? "", /does not hold a1/, "it let go, so it had to push first");
+  assert.match(check([claimed(0, "laptop-a"), claimed(119, "laptop-b")]) ?? "", /does not hold a1/, "its claim still stood");
+});
+
 describe("M6: answers travel", () => {
   const rule = MULTI_RULES.find((each) => each.id === "M6")!;
   const answered = ledger({ answers: [{ step: 2, item: KEY, text: "This one." }] });
@@ -282,5 +296,38 @@ describe("M14: every machine reads the same blockers (#298)", () => {
     assert.match(firesOf("M14", at([synced(["A-2"])], [], false)) ?? "", /meta remote says \[\]/, "a blocker kept only here");
     assert.equal(firesOf("M14", at([machine("laptop-b", { syncedAt: 2, blockers: { [KEY]: ["A-2"] } })], [])), null, "not just synced");
     assert.match(firesOf("M14", at([machine("laptop-b", { owing: [KEY] })], [], true)) ?? "", /laptop-b still owes the meta remote lines of A-1 at the end/);
+  });
+});
+
+describe("M16: what a person answered is over on every machine (#437)", () => {
+  const set = "1@x";
+  const person = (minutes: number, kind: string, fields: Record<string, unknown>): string => JSON.stringify({ at: iso(minutes), by: { who: "Ada", machine: "laptop-b", agent: false }, kind, ...fields });
+  const asked = line(1, "laptop-a", "question", { question: "The implementer stopped.", step: "implement", set });
+  const ended = line(1, "laptop-a", "session", { role: "implement", outcome: "failed" });
+  const answer = person(2, "answer", { answer: "Go on.", toSet: set });
+  const split = line(1, "laptop-a", "question", { question: "Triage: too large for one change.", set });
+  const size = (value: string): string => person(2, "scope", { size: value, paths: [] });
+  const triages = (log: string[], job?: Job) => firesOf("M16", obs([machine("laptop-a"), machine("laptop-b", { started: [started(3)], ...(job ? { jobs: { [KEY]: job } } : {}) })], log, 3));
+
+  it("fires on a triage after the implement step's question was answered, or a smaller size was set for a split", () => {
+    assert.match(triages([asked, ended, answer]) ?? "", /laptop-b started a triage .* a person answered the implement step's question/);
+    assert.match(triages([split, ended, size("small")]) ?? "", /laptop-b started a triage .* a person set its size to small/);
+  });
+
+  it("holds when the answer is for triage, the Item was restarted or closed, a session ran since, or an old triage is taken again", () => {
+    assert.equal(triages([line(1, "laptop-a", "question", { question: "Which one?", set }), ended, answer]), null);
+    assert.equal(triages([split, ended, answer]), null);
+    assert.equal(triages([split, ended, size("large")]), null);
+    assert.equal(triages([asked, ended, answer, person(3, "edited", { restart: "triage" })]), null);
+    assert.equal(triages([asked, ended, person(3, "edited", { state: "abandoned" }), person(4, "edited", { state: "todo" }), answer]), null);
+    assert.equal(triages([asked, ended, answer, line(3, "laptop-a", "session", { role: "implement" })]), null);
+    assert.equal(triages([asked, ended, answer], { ...waiting, at: { kind: "triage", run: { is: "running", session: "s1" }, recheck: {} } } as unknown as Job), null);
+  });
+
+  it("fires when a smaller size leaves the question open, unless the board said so", () => {
+    const set = (message: string, log: string[]) => firesOf("M16", obs([machine("laptop-a"), machine("laptop-b", { ledger: ledger({ requests: [{ step: 2, path: "/api/item/scope", body: { size: "small" }, status: 200, response: { message }, item: "A-1" }] }) })], log, 2));
+    assert.match(set("Ada set it.", [split, size("small")]) ?? "", /the question laptop-a asked, whether to split it, is still open/);
+    assert.equal(set("Ada set it. It stays held for a split: the remote did not answer.", [split, size("small")]), null);
+    assert.equal(set("Ada set it.", [split, size("small"), person(2, "answer", { answer: "Size set to small.", toSet: "1@x" })]), null);
   });
 });

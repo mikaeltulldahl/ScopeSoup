@@ -41,7 +41,7 @@ import { workBranch, workspaceKey } from "./paths.ts";
 import { RemoteUnread } from "./worktree.ts";
 import { readOwedPushes } from "./owedPushes.ts";
 import { adoptHandbacks } from "./handback.ts";
-import { othersLines, recoverFromLogs } from "./recover.ts";
+import { logsRead, othersLines, recoverFromLogs } from "./recover.ts";
 import { forkPoint, watchMain } from "./mainGuard.ts";
 import { closeMerged } from "./mergedClose.ts";
 import { readSessionResult } from "./runner.ts";
@@ -556,8 +556,10 @@ async function dropAsked(ctx: Context, jobs: Jobs, key: string, job: Job, item: 
  * is not renewed: it holds no claim (#271).
  *
  * A claim that is lost (the renewal is not won, or another machine's live claim holds the Item while work runs here: two machines
- * both took it) stops this machine's work on the Item: its session is stopped and the job parked as escalated, for a person to look
- * at, so two machines never build and merge the same Item. A parked job, and a reviewed change that owes its hand-over (no session runs
+ * both took it) stops this machine's work on the Item, so two machines never build and merge the same Item. Another machine's Scope Soup
+ * that holds it goes on with it, so nobody is asked: the session is stopped, and the job goes with its work pushed (`goesOnElsewhere`),
+ * at the next tick when the session is not over yet (#437). Lost otherwise (a person holds it, the claim could not be shared), the job
+ * is parked as escalated, for a person to look at. A parked job, and a reviewed change that owes its hand-over (no session runs
  * on it), are only reported.
  */
 async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Promise<number> {
@@ -575,7 +577,15 @@ async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Prom
     const id = sessionIdOf(job);
     const stopped = runner.stopFor?.(job.item, reason) ?? 0;
     const after = id ? sessionNamed(store, id) : undefined;
-    if (after && (OVER.includes(after.status) || after.finishedAt)) freed++;
+    const over = !after || OVER.includes(after.status) || !!after.finishedAt;
+    if (after && over) freed++;
+    const held = store.get<WorkItem>(job.item)?.holder;
+    if (held?.actor.bot && held.actor.id !== actions.claimant && (held.until === undefined || Date.parse(held.until) > Date.parse(ctx.at))) {
+      ctx.say("orchestrator.claim_lost", `${reason}${stopped > 0 ? " Its session here is stopped." : ""} ${held.actor.name} goes on with it.`, key);
+      // A session not over yet: step 1b of the next tick finds the claim lost and drops the job then.
+      if (over) await goesOnElsewhere(ctx, job);
+      return;
+    }
     ctx.say("orchestrator.claim_lost", `${reason} ${stopped > 0 ? "Its session here is stopped and the" : "The"} work here is parked for a person: another machine may be working on it.`, key);
     await park(ctx, job, "escalated", `${reason} Another machine may be working on it, so the work here stopped. Check which machine holds it before answering.`);
   };
@@ -1105,10 +1115,12 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // The rewrite's question comments were answered by replies, or deleted.
     if (rewritePosted(job) && item && (await followRewrite(ctx, job, item))) continue;
     if (!jobs[key]) continue;
+    // A person's size in use is not large: the park for a split is over here too, whichever board it was set on (#369). Before its question
+    // is read as answered, which would start it again at triage.
+    if (parkedOf(job) && parkedOf(job) === parkedBefore && !sessionIdOf(job) && item && !over && (await endHeldForSplit(ctx, job, item))) continue;
+    if (!jobs[key]) continue;
     // The questions it is parked on in the item's log were answered on another machine's board (#248).
     if (parkedOf(job) && parkedOf(job) === parkedBefore && !sessionIdOf(job) && item && !over && followLog(ctx, job, item)) continue;
-    // A person's size in use is not large: the park for a split is over here too, whichever board it was set on (#369).
-    if (parkedOf(job) && parkedOf(job) === parkedBefore && !sessionIdOf(job) && item && !over && (await endHeldForSplit(ctx, job, item))) continue;
     // A person merged the branch handed over to them, and nothing but Scope Soup closes an Item here: done once main holds the head.
     // So too a hand-over a person's answer asked for again while it cannot run (the implement switch is off, or the level below 2), and
     // finished work whose hand-over failed and waits for a person (escalated): their merge is the answer (#268).
@@ -1413,7 +1425,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // after the dependency was written, so the store's items are read again.
   const readiness = readyItems(withOutbox(store.list<WorkItem>("work"), loadOutbox(store), jobs), others, jobs, at);
   // An item a person handed back that is not taken on yet (its branch is not here, agents are not started) is not started as new.
-  const fresh = level === 0 ? [] : readiness.ready.filter((each) => !handbacksWaiting.has(refKey(each.ref))).sort(compare);
+  // Nor is one whose job here was dropped in this tick, as another machine went on with it: the next tick reads in its log where it stands (#437).
+  const logRead = logsRead(store);
+  const fresh = level === 0 ? [] : readiness.ready.filter((each) => !handbacksWaiting.has(refKey(each.ref)) && logRead(each)).sort(compare);
   // Agents start only from To do (decision 121): with it empty they are idle, and the status line says so.
   const heldInTodo = readiness.held.filter((held) => !held.item.backlog);
   if (waiting.length + fresh.length === 0 && readiness.ready.length === 0 && heldInTodo.length === 0) {

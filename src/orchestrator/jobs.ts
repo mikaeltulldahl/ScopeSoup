@@ -1118,6 +1118,9 @@ export function releaseJob(store: Store, item: Ref, actor: string, at: string, r
   });
 }
 
+/** What the implementor is told once its reviewer approved, where it merges the change itself (level 3). */
+export const APPROVED = "Approved. Merge now as CLAUDE.md says.";
+
 /** What a fresh implementor is told of the work a wrapped-up one left (#5, #271), before its summary. */
 export const WRAPPED_UP = "The implementor before you stopped to ask a person a question and wrapped up when no answer came in time; the answer is in your prompt. Where it stopped, in its own words:";
 

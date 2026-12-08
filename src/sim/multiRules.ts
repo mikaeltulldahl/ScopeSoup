@@ -91,23 +91,23 @@ function itemFace(item: WorkItem): Record<string, unknown> {
 
 /**
  * Whether `holder` lost the Item with its work under way (M3 allows a claim to lapse): its newest claim ran out unrenewed before
- * `taker`'s newest claim was written, it wrote no release after that claim (a release means it let go, and pushed first), and the
+ * `taker`'s newest claim was written, it wrote no release after that claim in the file (a release means it let go, and pushed first), and the
  * remote's branch does not hold the work (so it was never pushed, and nothing a start could have read had it).
  */
 function lapsedFor(o: MultiObs, m: MachineObs, id: string, holder: string, taker: string, branch: string, sha: string): boolean {
   const entries = parseLog(o.remote.get(id)?.log ?? "").entries;
-  const newest = (machine: string): { at: number; until: number } | undefined => {
-    let found: { at: number; until: number } | undefined;
+  const newest = (machine: string): { at: number; until: number; line: number } | undefined => {
+    let found: { at: number; until: number; line: number } | undefined;
     for (const entry of entries) {
       const until = entry.data.until;
-      if (entry.kind === "claimed" && entry.by.agent && entry.by.machine === machine && typeof until === "string" && (!found || Date.parse(entry.at) >= found.at)) found = { at: Date.parse(entry.at), until: Date.parse(until) };
+      if (entry.kind === "claimed" && entry.by.agent && entry.by.machine === machine && typeof until === "string" && (!found || Date.parse(entry.at) >= found.at)) found = { at: Date.parse(entry.at), until: Date.parse(until), line: entry.line };
     }
     return found;
   };
   const theirs = newest(holder);
   const mine = newest(taker);
   if (!theirs || !mine || mine.at < theirs.until) return false;
-  if (entries.some((entry) => entry.kind === "released" && entry.by.agent && entry.by.machine === holder && Date.parse(entry.at) >= theirs.at)) return false;
+  if (entries.some((entry) => entry.kind === "released" && entry.by.agent && entry.by.machine === holder && entry.line > theirs.line)) return false;
   const pushed = o.remoteBranches?.get(branch);
   return pushed === undefined || m.contains(sha, pushed) !== true;
 }
@@ -601,6 +601,47 @@ export const MULTI_RULES: MultiRule[] = [
           const head = m.branches.get(s.request.branch);
           if (head !== undefined && m.contains(named, head) === true) continue;
           return `${s.request.subject.id}: the ${s.request.role} session on ${m.name} at step ${s.step} starts on ${s.request.branch} at ${head?.slice(-7) ?? "nothing"}, which does not hold ${named.slice(-7)}, the revision the Item's log names`;
+        }
+      }
+      return null;
+    },
+  },
+  {
+    id: "M16",
+    why: "What a person answered is over on every machine, also while the machine that asked is off (#437): a smaller size set on any board ends the question of an Item held for a split at once, unless that board said it could not; and once the implement step's question is answered, or a smaller size is set for a split, no machine starts a triage on the Item before its implement step, unless a person restarted, closed or reopened it, a session ran since, or a triage that went out of date is taken again.",
+    check(o, memo) {
+      const done = (memo.started ??= {}) as Record<string, number>;
+      const read = (memo.requests ??= {}) as Record<string, number>;
+      const forSplit = (question: unknown): boolean => /too large for one change/.test(String(question));
+      for (const m of o.machines) {
+        const requests = m.ledger.requests.slice(read[m.name] ?? 0);
+        read[m.name] = m.ledger.requests.length;
+        for (const r of requests) {
+          if (r.path !== "/api/item/scope" || r.status !== 200 || !r.item || r.body.size === "large" || /stays held/.test(String((r.response as { message?: unknown } | null)?.message ?? ""))) continue;
+          const open = foldLog(parseLog(o.remote.get(r.item)?.log ?? "")).openQuestions.find((each) => forSplit(each.question));
+          if (open) return `${r.item}: a person set its size to ${String(r.body.size)} on ${m.name}'s board at step ${r.step}, and the question ${open.by.machine} asked, whether to split it, is still open`;
+        }
+        const starts = m.started.slice(done[m.name] ?? 0);
+        done[m.name] = m.started.length;
+        for (const s of starts) {
+          if (s.request.role !== "triage") continue;
+          const at = m.jobs[refKey(s.request.subject)]?.at;
+          if (at?.kind === "triage" && at.recheck) continue;
+          // In the file's order: the order the lines reached the remote, whatever the clocks say.
+          const entries = parseLog(o.remote.get(s.request.subject.id)?.log ?? "").entries;
+          const last = entries.findLastIndex((each) => each.kind === "question" && each.by.agent && each.data.branch === undefined);
+          const asked = entries[last];
+          if (!asked) continue;
+          const since = entries.slice(last + 1);
+          if (since.some((each) => each.kind === "edited" && (typeof each.data.state === "string" || each.data.restart !== undefined))) continue;
+          // The session that asked writes its own line after its question.
+          const [own, ...more] = since.filter((each) => each.kind === "session" && each.data.wrapUp !== true);
+          if (more.length > 0 || (own && (own.by.machine !== asked.by.machine || own.data.next !== undefined))) continue;
+          const size = entries.findLast((each) => each.kind === "scope")?.data.size;
+          const answered = asked.data.step === "implement" && since.some((each) => each.kind === "answer" && !each.by.agent && each.data.toSet === asked.data.set);
+          if (answered || (forSplit(asked.data.question) && size !== undefined && size !== "large")) {
+            return `${s.request.subject.id}: ${m.name} started a triage at step ${s.step}, though ${answered ? `a person answered the implement step's question ("${String(asked.data.question).slice(0, 60)}")` : `a person set its size to ${String(size)}`} and its implement step is next`;
+          }
         }
       }
       return null;
