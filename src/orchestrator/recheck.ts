@@ -14,7 +14,7 @@ import { watchMain } from "./mainGuard.ts";
 import type { Triaged, TriagedText, Job, Recheck, TriageAnswer } from "./jobs.ts";
 import { plural } from "../model/plural.ts";
 import { pastFloor, staleness, stalest } from "../core/retriage.ts";
-import { pickedFor, stepAt, toTriage } from "./jobs.ts";
+import { pickedFor, toTriage } from "./jobs.ts";
 
 /** The most commits a triage that runs again is shown; it is told how many there were in all. */
 export const MAX_COMMITS = 20;

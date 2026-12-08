@@ -20,11 +20,6 @@ export function providerFor(config: ProjectConfig, role: SessionRole): AgentProv
   return spec ? providerNamed(roleProvider(spec)) : defaultProvider;
 }
 
-/** Every provider Scope Soup knows. */
-export function allProviders(): readonly AgentProvider[] {
-  return PROVIDERS;
-}
-
 /** The provider that ran a stored session (`Session.provider`); a session stored without one ran on the default. */
 export function providerNamed(name: string | undefined): AgentProvider {
   return PROVIDERS.find((provider) => provider.name === name) ?? defaultProvider;

@@ -13,7 +13,7 @@ import type { ProjectConfig } from "../config/types.ts";
 import type { FetchLike } from "../hosts/github/client.ts";
 import { createClient } from "../hosts/github/client.ts";
 import type { MetaBranchHost } from "../hosts/metaBranch/index.ts";
-import { createMetaBranchHost, DEFAULT_META_REF } from "../hosts/metaBranch/index.ts";
+import { DEFAULT_META_REF } from "../hosts/metaBranch/index.ts";
 import { createHosts, hostSettings, metaBeside } from "../hostSetup.ts";
 import type { HostSettings } from "../hostSetup.ts";
 import { FROM_CLAUDE_CODE } from "../model/people.ts";

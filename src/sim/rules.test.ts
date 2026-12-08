@@ -383,7 +383,7 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
   });
   it("D3", "an implement step starts while a busy Item has the same paths (#187)", () => {
     const before = obs({ items: [
-      item("A-1", SLOT, { job: job("A-1", { at: atStep("implement"), triage: { ready: true, size: "small", paths: ["src/a.ts"], hidesDecision: false } }), paths: ["src/a.ts"] }),
+      item("A-1", SLOT, { job: job("A-1", { at: atStep("implement"), triage: { ready: true, size: "small", paths: ["src/a.ts"] } }), paths: ["src/a.ts"] }),
       item("A-2", { kind: "session", role: "implement" }, { job: job("A-2", { at: atStep("implement", { is: "running", session: "s2" }) }), paths: ["src/a.ts"] }),
     ] });
     assert.match(fires("D3", before, obs({ items: before.items, started: [started("A-1", "implement")] })) ?? "", /busy on the same paths/);
@@ -1103,7 +1103,7 @@ describe("the checker reads what holds a first implement step back as the produc
   async function waiting(setUp: (world: SimWorld) => Promise<void>): Promise<SimWorld> {
     const world = new SimWorld({ items: 3, level: 3, slots: 2 });
     await world.init(3);
-    world.store.tx(() => saveJobs(world.store, { [key("A-1")]: job("A-1", { at: atStep("implement"), seenInTodo: true, triaged: { at: AT, ...triagedText(world.items()[0]!), blockers: [] }, triage: { ready: true, size: "small", paths: ["src/a.ts"], hidesDecision: false } }) }));
+    world.store.tx(() => saveJobs(world.store, { [key("A-1")]: job("A-1", { at: atStep("implement"), seenInTodo: true, triaged: { at: AT, ...triagedText(world.items()[0]!), blockers: [] }, triage: { ready: true, size: "small", paths: ["src/a.ts"] } }) }));
     await setUp(world);
     return world;
   }

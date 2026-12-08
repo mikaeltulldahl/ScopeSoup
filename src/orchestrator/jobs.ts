@@ -2,7 +2,7 @@
 // resumed with the findings -> review)* -> hand over. Kept in the store so a restart resumes instead of forgetting.
 
 import type { FenceSeen } from "../core/fence.ts";
-import type { DecisionOption, ItemLinkAnswer, LabelChange, LinkType, LogRecord, Ref, WorkItem } from "../model/types.ts";
+import type { DecisionOption, ItemLinkAnswer, LabelChange, LinkType, LogRecord, OpenQuestion, Ref, WorkItem } from "../model/types.ts";
 import type { Restructuring, RestructureOp } from "../model/restructure.ts";
 import { asOps } from "../model/restructure.ts";
 import { asOptions, refKey } from "../model/types.ts";
@@ -178,8 +178,7 @@ export interface AboutOther {
 }
 
 /**
- * The triage's answer. The prompt asks for `questions`; `hidesDecision` is true when there is at least one, and the
- * questions are kept as `decisions`. Older stored answers may also carry `risk` and `riskReason`, which nothing reads.
+ * The triage's answer. The prompt asks for `questions`, kept as `decisions`.
  */
 export interface TriageAnswer {
   ready: boolean;
@@ -188,10 +187,7 @@ export interface TriageAnswer {
   paths: string[];
   /** Other Items or missing facts that stand in the way. */
   blockers?: string[];
-  hidesDecision: boolean;
-  /** The first of `decisions` (what the rest of the program reads when it wants one question). */
-  decision?: Decision;
-  /** Every open decision triage found, in the order it gave them. */
+  /** Every open decision triage found, in the order it gave them: each has a question. Absent when there is none. */
   decisions?: Decision[];
   /** A restructuring triage proposes, with why (decision 179). */
   restructure?: { reason: string; ops: RestructureOp[] };
@@ -1104,13 +1100,13 @@ export function resumesStep(job: Job): boolean {
 /**
  * Picks a parked job up again: a person answered the decision, or says "try again". An implement step that
  * asked goes on at that step with the answer in its prompt; everything else forgets the job, so the item starts at
- * triage. `startOver` forces the latter. Returns false when there is no parked job for the item.
+ * triage (`"start-over"` always does the latter). Returns false when there is no parked job for the item.
  */
-export function releaseJob(store: Store, item: Ref, actor: string, at: string, reason: string, startOver = false): boolean {
+export function releaseJob(store: Store, item: Ref, actor: string, at: string, reason: string, then: "go-on" | "start-over" = "go-on"): boolean {
   return store.tx(() => {
     const jobs = loadJobs(store);
     const key = refKey(item);
-    const was = releaseIn(jobs, key, actor, startOver);
+    const was = releaseIn(jobs, key, actor, then);
     if (!was) return false;
     saveJobs(store, jobs);
     store.appendEvent({ kind: "orchestrator.job_released", subject: key, actor, data: { reason, was } }, at);
@@ -1147,21 +1143,21 @@ export function pushNotice(job: Job, at: string): { since: string; error: string
  * lose what it owes. So does an answer while the push cannot go through by trying again (the branch here conflicts with the remote's, or
  * is checked out elsewhere): no implementor goes on with a branch a person must mend first.
  */
-export function answerWaitsFor(job: Job, startOver = false): "wrap-up" | "push" | "mended-push" | undefined {
+export function answerWaitsFor(job: Job, then: "go-on" | "start-over" = "go-on"): "wrap-up" | "push" | "mended-push" | undefined {
   if (keepsOf(job)?.is === "wrapping") return "wrap-up";
   if (!job.unpushed) return undefined;
   const failing = pushFailing(job);
   if (failing && pushStuck(failing.lastError)) return "mended-push";
-  return parkedOf(job)?.retry === "hand-over" || startOver || !resumesStep(job) ? "push" : undefined;
+  return parkedOf(job)?.retry === "hand-over" || then === "start-over" || !resumesStep(job) ? "push" : undefined;
 }
 
 /** `releaseJob` on a map of jobs the caller saves (the tick's). Returns the parked state it was released from, or null when there was none. */
-export function releaseIn(jobs: Jobs, key: string, actor: string, startOver = false): JobParked | null {
+export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" | "start-over" = "go-on"): JobParked | null {
   const job = jobs[key];
   const was = parkedOf(job);
-  if (!job || !was || answerWaitsFor(job, startOver)) return null;
+  if (!job || !was || answerWaitsFor(job, then)) return null;
   const keeps = keepsOf(job);
-  const resumes = !startOver && resumesStep(job);
+  const resumes = then === "go-on" && resumesStep(job);
   if (was.retry === "hand-over") {
     // The work is done and reviewed: keep it, and let the next tick repeat only the hand-over.
     release(job, "hand-over");
@@ -1461,6 +1457,11 @@ export function parkSet(job: Job): string {
   return `${job.parks ?? 0}@${parkedOf(job)?.at ?? ""}`;
 }
 
+/** How an answer line in the Item's log names the question it answers, which the log's fold and `askedInLog` match it by. */
+export function naming(asked: Pick<OpenQuestion, "at" | "by" | "question" | "set">): Record<string, unknown> {
+  return { to: asked.at, toBy: asked.by, toQuestion: asked.question, ...(asked.set ? { toSet: asked.set } : {}) };
+}
+
 /**
  * The number of the job's next park: one past both its own count and every park number in the Item's log, its questions' sets and the
  * sets answers name. A job made again on the Item (an answer released the one before, a person's move) counts on from the parks before
@@ -1631,14 +1632,11 @@ export function asTriage(value: unknown): TriageAnswer | null {
   // An older answer that said it hides a decision and named none is not one a person can act on.
   if (value.hidesDecision === true && decisions.length === 0) return null;
   if (value.size !== "small" && value.size !== "medium" && value.size !== "large") return null;
-  const answer: TriageAnswer = { ready: value.ready, size: value.size, paths: strings(value.paths) ? value.paths : [], hidesDecision: decisions.length > 0 };
+  const answer: TriageAnswer = { ready: value.ready, size: value.size, paths: strings(value.paths) ? value.paths : [] };
   if (typeof value.notReadyReason === "string") answer.notReadyReason = value.notReadyReason;
   const blockers = strings(value.blockers) ? value.blockers.filter((each) => each.trim()) : [];
   if (blockers.length > 0) answer.blockers = blockers;
-  if (decisions.length > 0) {
-    answer.decision = decisions[0];
-    answer.decisions = decisions;
-  }
+  if (decisions.length > 0) answer.decisions = decisions;
   // A restructuring whose operations are not ones is left out; whether they can be carried out is checked when it is shown.
   if (isObj(value.restructure)) {
     const { reason, ops } = value.restructure;

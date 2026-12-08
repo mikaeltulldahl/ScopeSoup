@@ -76,7 +76,7 @@ function parkedJob(id: string, hostId = "github"): string {
   store.put({ ref, title: `Tide table ${id}`, body: "Tide table units.", state: "todo", hostState: "open", labels: [], blockedBy: [], openChildren: 0, updatedAt: at }, "sync", at);
   const job: Job = {
     item: ref, workspace: "w", branch: `scopesoup/${id}`, failures: 0, fixRounds: 0, startedAt: at,
-    triage: { ready: true, size: "small", paths: [], hidesDecision: true, decisions: [question], rewrite: "Show the tide table in metres." },
+    triage: { ready: true, size: "small", paths: [], decisions: [question], rewrite: "Show the tide table in metres." },
     at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage, round 1.", at }, ask: { is: "rewrite", rewrite: { original: "Tide table units.", text: "Show the tide table in metres.", questions: [question], round: 1 } } }
 };
   store.tx(() => saveJobs(store, { ...loadJobs(store), [key]: job }));

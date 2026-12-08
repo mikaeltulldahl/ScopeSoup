@@ -3,7 +3,7 @@
 // Jira account the picked name is: the holder when it is their account id, else the one assignable user it names (`JiraBoard.resolve`).
 
 import type { JiraHost } from "../hosts/jira/index.ts";
-import type { Actor, Ref, WorkItem } from "../model/types.ts";
+import type { Actor, WorkItem } from "../model/types.ts";
 import type { Backend } from "./service.ts";
 
 type Readable = Pick<JiraHost, "info" | "work" | "write" | "agentClaim">;

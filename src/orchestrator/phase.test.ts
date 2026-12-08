@@ -57,7 +57,7 @@ describe("phaseOf: where the job is, read as one phase", { concurrency: 4 }, () 
 
   it("a settled rewrite or a recheck is a triage of its own kind", () => {
     assert.equal(why(job({ kind: "triage", run: { is: "waiting" }, settled: { rewrite: { original: "o", text: "t", questions: [], round: 1 }, as: "accepted" } })), "settled");
-    assert.equal(why(job({ kind: "triage", run: { is: "waiting" }, recheck: { reasons: [], previous: { ready: true, size: "small", paths: [], hidesDecision: false }, previousAt: "t", commits: [], commitCount: 0, finished: [] } })), "again");
+    assert.equal(why(job({ kind: "triage", run: { is: "waiting" }, recheck: { reasons: [], previous: { ready: true, size: "small", paths: [] }, previousAt: "t", commits: [], commitCount: 0, finished: [] } })), "again");
   });
 });
 

@@ -22,7 +22,7 @@ import { slotPathFor } from "./slots.ts";
 import { discardLeftovers, listLeftovers, recordLeftovers, TooLargeToRecord } from "./leftovers.ts";
 import type { Discarded, Leftovers, Recorded } from "./leftovers.ts";
 import type { Git, ProcessControl } from "./process.ts";
-import { baseRef, catchUpBranch, catchUpHeld, operationInProgress, startOf } from "./worktree.ts";
+import { catchUpBranch, catchUpHeld, operationInProgress, startOf } from "./worktree.ts";
 
 export const HOLDINGS_KEY = "orchestrator.workspaces";
 const ACTOR = "orchestrator";

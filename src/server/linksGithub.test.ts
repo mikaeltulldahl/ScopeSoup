@@ -117,7 +117,7 @@ test("an accepted blocker joins a blocker GitHub already has: the existing one s
     const question = { question: "Triage proposes a link: 1 blocked by 3.", options: [{ label: "Accept", description: "Add it." }, { label: "Reject", description: "Leave it." }], recommendation: "Accept", link: { type: "blockedBy" as const, item: ref("3") } };
     const job = {
       item: ref("1"), workspace: "w", branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: at,
-      triage: { ready: true, size: "small", paths: [], hidesDecision: false, decision: question, decisions: [question], rewrite: "" },
+      triage: { ready: true, size: "small", paths: [], decisions: [question], rewrite: "" },
       at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage, round 1.", at }, ask: { is: "rewrite", rewrite: { original: "", text: "", questions: [question], round: 1 } } },
     } as unknown as Job;
     a.store.tx(() => saveJobs(a.store, { ...loadJobs(a.store), ["github:work:1"]: job }));

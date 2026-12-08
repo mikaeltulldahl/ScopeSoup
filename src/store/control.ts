@@ -34,12 +34,6 @@ export const SWITCH_WORDS: Record<SwitchName, string> = { triage: "triage", impl
 
 export type ControlAction = `${SwitchName}.start` | `${SwitchName}.pause` | "agents.start" | "agents.pause" | "stop" | "pause" | "resume";
 
-export function isControlAction(value: string): value is ControlAction {
-  const [name, verb] = value.split(".");
-  if (verb === undefined) return value === "stop" || value === "pause" || value === "resume";
-  return (verb === "start" || verb === "pause") && (name === "agents" || (SWITCHES as readonly string[]).includes(name ?? ""));
-}
-
 export interface ControlState {
   triage: SwitchState;
   implement: SwitchState;

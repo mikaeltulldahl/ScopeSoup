@@ -28,7 +28,7 @@ import type { SharingReport } from "../hosts/metaBranch/writer.ts";
 import { toStatusView } from "../core/status.ts";
 import { PRIORITIES, isPriority } from "../model/priority.ts";
 import type { CommitView, DiffView, DropView, HistoryView, ItemBranchState, ItemPage } from "../core/views.ts";
-import type { Assumption, LabelChange, LogWriter, OpenQuestion, Priority, Ref, Parked, ParkedQuestion, RecordedAnswer, Session, UsageWindowKind, WorkItem, WorkState } from "../model/types.ts";
+import type { Assumption, LabelChange, OpenQuestion, Priority, Ref, Parked, ParkedQuestion, RecordedAnswer, Session, UsageWindowKind, WorkItem, WorkState } from "../model/types.ts";
 import { isLive } from "../core/lanes.ts";
 import type { DoneOp, Restructuring, RestructureOp } from "../model/restructure.ts";
 import { asOps, opsWords, opWords, proposedOf } from "../model/restructure.ts";
@@ -50,7 +50,7 @@ import { cleanVote } from "../model/vote.ts";
 import { isSha } from "../orchestrator/history.ts";
 import { readMergeQueueNote } from "../orchestrator/mergeQueueLease.ts";
 import { letGoOwedClaim, readOwedPushes } from "../orchestrator/owedPushes.ts";
-import { acceptedLinks, REJECT_LINK, answeredInLog, LINK_TYPES, parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, noteLinksWritten, startLinksWriting, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
+import { acceptedLinks, REJECT_LINK, LINK_TYPES, naming, parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, noteLinksWritten, startLinksWriting, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
 import { restartedSince, workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { applyMove, childPlan, isMove, MOVES, moveWhys, openDescendants, pickTarget, ROLE_WORDS, runningRole } from "./moves.ts";
@@ -600,7 +600,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
     }
     if (typeof body.ref !== "string" || (body.direction !== "up" && body.direction !== "down")) return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "direction": "up" or "down" }.');
-    const current = loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === body.ref);
+    const current = workByKey(body.ref);
     if (!current || current.state === "done" || current.state === "abandoned") return sendError(response, 404, "ITEM_NOT_FOUND", `No open item ${body.ref}.`);
     const unordered = orderOff(current);
     if (unordered) return sendError(response, 409, "REFUSED", unordered);
@@ -894,7 +894,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       // The question as the store records it, when the line does not name it otherwise, so every machine reads the same answer back.
       const lines = resolved.map((each) => {
         const named = each.asked?.question ?? (set ? each.target?.question : undefined);
-        return { kind: "answer", by: by(), fields: { answer: each.text, ...basis(each), ...(each.asked ? { to: each.asked.at, toBy: each.asked.by, toQuestion: each.asked.question, ...(each.asked.set ? { toSet: each.asked.set } : {}) } : set ? { toSet: set, ...(each.target ? { toQuestion: each.target.question } : {}) } : {}), ...(each.question && each.question !== named ? { question: each.question } : {}) } };
+        return { kind: "answer", by: by(), fields: { answer: each.text, ...basis(each), ...(each.asked ? naming(each.asked) : set ? { toSet: set, ...(each.target ? { toQuestion: each.target.question } : {}) } : {}), ...(each.question && each.question !== named ? { question: each.question } : {}) } };
       });
       let written = 0;
       try {
@@ -1036,10 +1036,6 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     return sendJson(response, 200, { recorded: true, released, ...(waits.length > 1 ? { open: left } : {}) });
   }
 
-  /**
-   * A person starts an item over that is parked on a question or escalation of its implement step: `{ ref }`. The job is
-   * dropped (branch, review round and findings with it) and the item starts at triage. An answer would go on with the step instead.
-   */
   /** One message of a person to a session of the Item; 202 once the turn is started, the reply follows on `GET /api/chat`. */
   async function chatSend(request: IncomingMessage, response: ServerResponse): Promise<void> {
     let body: Record<string, unknown>;
@@ -1053,16 +1049,16 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "session": "the agent session id", "message": "text" }.');
     }
     if (!options.chat) return sendError(response, 409, "CHAT_REFUSED", "This server has no project configuration, so it runs no sessions.");
-    if (!loadSnapshot(store, snapshotNow(), ownClaimant).works.some((work) => refKey(work.ref) === ref)) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
+    if (!workByKey(ref)) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const sent = await options.chat.send(ref, session, message, by().who);
     if (!sent.ok) return sendError(response, sent.status, sent.code, sent.message);
     return sendJson(response, 202, { turn: sent.turn.id });
   }
 
-  /** What a move is decided from, for an Item as the store has it now. */
   /** When this process first read each pick request: a request lapses from then, whatever the clock of the machine that wrote it. */
   const firstSeen = new Map<string, number>();
 
+  /** What a move is decided from, for an Item as the store has it now. */
   function moveInput(work: WorkItem, lane: ItemPage["lane"]): MoveInput {
     const key = refKey(work.ref);
     const live = store.list<Session>("session").find((session) => refKey(session.subject) === key && !session.chat && isLive(session));
@@ -1202,22 +1198,22 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   /**
    * A person's move replaces what the Item waited for (Implement anyway overrules the not-ready question; the others drop or replace the
    * step): the questions the log still holds open are answered there with the move's words, so none is left open (#230). With
-   * `splitOnly` (a size that is not large) only the one about the split is. Returns why the write failed, if it did.
+   * `which` "split" (a size that is not large) only the one about the split is. Returns why the write failed, if it did.
    */
-  async function answerByMove(work: WorkItem, said: string, splitOnly = false): Promise<string | undefined> {
+  async function answerByMove(work: WorkItem, said: string, which: "all" | "split" = "all"): Promise<string | undefined> {
     const write = metaOf(work.ref)?.write;
     const onLog = !!write?.appendLog && !(options.questions && work.ref.host === options.questions.host);
-    const open = onLog ? (work.openQuestions ?? []).filter((each) => !splitOnly || (each.by.agent && asksForSplit(each.question))) : [];
+    const open = onLog ? (work.openQuestions ?? []).filter((each) => which === "all" || (each.by.agent && asksForSplit(each.question))) : [];
     // A question the job parked on and the store has not read back yet: an answer without `to` takes the newest open one. So too when
     // the store still reads only questions of earlier parks (a read-back after an answer was lost, #268).
     const parkedJob = loadJobs(store)[refKey(work.ref)];
     const parked = parkedOf(parkedJob);
     const set = parked ? parkSet(parkedJob!) : "";
-    const unread = onLog && !!parkedJob && (!splitOnly || heldForSplit(parkedJob)) && parkedForAnswer(phaseOf(parkedJob)) && open.every((question) => earlierPark(question, parkedJob.parks));
+    const unread = onLog && !!parkedJob && (which === "all" || heldForSplit(parkedJob)) && parkedForAnswer(phaseOf(parkedJob)) && open.every((question) => earlierPark(question, parkedJob.parks));
     const asked: (Pick<OpenQuestion, "at" | "by" | "question" | "set"> | null)[] = unread ? [...open, null] : open;
     for (const question of asked) {
       try {
-        await write!.appendLog!(work.ref, { kind: "answer", by: by(), fields: { answer: said, ...(question ? { to: question.at, toBy: question.by, toQuestion: question.question, ...(question?.set ? { toSet: question.set } : {}) } : { toSet: set }) } });
+        await write!.appendLog!(work.ref, { kind: "answer", by: by(), fields: { answer: said, ...(question ? naming(question) : { toSet: set }) } });
       } catch (error) {
         return error instanceof Error ? error.message : String(error);
       }
@@ -1480,6 +1476,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     return requestState(request, at, firstSeen.get(request.id));
   }
 
+  /**
+   * A person starts an item over that is parked on a question or escalation of its implement step: `{ ref }`. The job is
+   * dropped (branch, review round and findings with it) and the item starts at triage. An answer would go on with the step instead.
+   */
   async function startOver(request: IncomingMessage, response: ServerResponse): Promise<void> {
     let body: Record<string, unknown>;
     try {
@@ -1489,7 +1489,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     }
     const { ref } = body;
     if (typeof ref !== "string") return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id" }.');
-    const item = loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === ref);
+    const item = workByKey(ref);
     if (!item) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     if (item.draft) return sendError(response, 409, "REFUSED", `${item.ref.id} is a draft: approve it first.`);
     const parked = loadJobs(store)[refKey(item.ref)];
@@ -1507,7 +1507,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const at = now().toISOString();
     const started = store.tx(() => {
       const job = loadJobs(store)[refKey(item.ref)];
-      return !!job && resumesStep(job) && releaseJob(store, item.ref, by().who, at, `${by().who} started the item over from triage.`, true);
+      return !!job && resumesStep(job) && releaseJob(store, item.ref, by().who, at, `${by().who} started the item over from triage.`, "start-over");
     });
     if (!started) return sendError(response, 409, "NOT_PARKED", `${ref} is not parked on a question or escalation of an implement step.`);
     options.onRefresh?.();
@@ -1672,7 +1672,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const asked = (item.openQuestions ?? []).filter((question) => !question.proposal && question.question === parkedReason).pop();
       const said = !keeps ? `Answered the triage's questions: ${answers.join(" | ")}` : `${action === "reject" ? "Rejected" : action === "edit" ? "Edited and accepted" : "Accepted"} the triage's rewrite${answers.length > 0 ? `, keeping the recommendations: ${answers.join(" | ")}` : ""}.`;
       try {
-        await write!.appendLog!(subject, { kind: "answer", by: by(), fields: { answer: said, answers: recorded(loggedDecision), ...(asked ? { to: asked.at, toBy: asked.by, toQuestion: asked.question, ...(asked.set ? { toSet: asked.set } : {}) } : { toSet: parkSet(job!) }) } });
+        await write!.appendLog!(subject, { kind: "answer", by: by(), fields: { answer: said, answers: recorded(loggedDecision), ...(asked ? naming(asked) : { toSet: parkSet(job!) }) } });
       } catch (error) {
         return sendError(response, 502, "WRITE_REFUSED", `The answer is not recorded: it could not be written to ${subject.id}'s log (${error instanceof Error ? error.message : String(error)}). Try again.`);
       }
@@ -1772,7 +1772,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "at": "when the proposed rewrite was made", "action": "accept" | "edit" | "reject", "text"?: "with edit" }.');
     }
     if (action === "edit" && (typeof text !== "string" || text.trim() === "")) return sendError(response, 400, "BAD_FIELD", "Edit gives the description as text that is not empty.");
-    const item = loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === ref);
+    const item = workByKey(ref);
     if (!item) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const subject = item.ref;
     const proposal = readProposedRewrites(store)[ref];
@@ -2893,7 +2893,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       freeing.add(key);
       try {
         const fresh = workByKey(body.ref) ?? work;
-        const problem = held() ? await answerByMove(fresh, `Size set to ${scope.size} by ${who}: no longer held for a split.`, true) : "";
+        const problem = held() ? await answerByMove(fresh, `Size set to ${scope.size} by ${who}: no longer held for a split.`, "split") : "";
         if (problem) freed = ` It stays held for a split: its question could not be answered in its log (${problem}).`;
         else store.tx(() => {
           const jobs = loadJobs(store);
@@ -3135,7 +3135,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (picks.some((pick) => pick.id === id)) return sendError(response, 400, "DUPLICATE_DECISION", "Give one pick for each decision.");
       picks.push({ id, action, ...(action === "overturn" ? { answer: (answer as string).trim() } : {}) });
     }
-    const item = loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === ref);
+    const item = workByKey(ref);
     if (!item) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const decisions: Assumption[] = [];
     for (const pick of picks) {
@@ -3226,7 +3226,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
     }
     if (typeof body.ref !== "string") return sendError(response, 400, "REF_MISSING", 'Give { "ref": "host:work:id", ... }.');
-    const current: WorkItem | undefined = loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === body.ref);
+    const current: WorkItem | undefined = workByKey(body.ref);
     const write = current ? metaOf(current.ref)?.write : undefined;
     const onItems = !!write?.editWork;
     const onHost = !onItems && hostEdit !== undefined && current?.ref.host === hostEdit.host;
@@ -3433,7 +3433,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (typeof body.ref !== "string" || typeof body.text !== "string" || body.text.trim() === "" || supersedes === null || supersedes.length === 0) {
       return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "text": "the item\'s text", "supersedes": ["version ids"] }.');
     }
-    const current = loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === body.ref);
+    const current = workByKey(body.ref);
     const write = current ? metaOf(current.ref)?.write : undefined;
     if (!current || !write?.resolveConflict) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${body.ref} that can be edited here.`);
     try {
@@ -4089,7 +4089,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (path === "/api/chat") {
         const ref = url.searchParams.get("ref");
         if (!ref) return sendError(response, 400, "REF_MISSING", "Give the item as ?ref=host:work:id.");
-        if (!loadSnapshot(store, snapshotNow(), ownClaimant).works.some((work) => refKey(work.ref) === ref)) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
+        if (!workByKey(ref)) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
         if (!options.chat) return sendJson(response, 200, { now: now().toISOString(), sessions: [], blocked: "This server has no project configuration, so it runs no sessions." });
         return sendJson(response, 200, options.chat.view(ref));
       }

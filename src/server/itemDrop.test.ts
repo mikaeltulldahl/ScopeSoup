@@ -17,7 +17,7 @@ import { THEMES } from "../../web/src/theme.ts";
 
 const item = work(7, { title: "Tidy the dock" });
 const key = refKey(item.ref);
-const triage = { ready: true, size: "small" as const, paths: ["src/a.ts"], hidesDecision: false };
+const triage = { ready: true, size: "small" as const, paths: ["src/a.ts"] };
 const job = (fields: Partial<Job> = {}): Job => ({ item: item.ref, workspace: "w7", branch: "scopesoup/7", failures: 0, fixRounds: 0, startedAt: T0, triage, at: atStep("implement"), ...fields });
 
 let store: Store;

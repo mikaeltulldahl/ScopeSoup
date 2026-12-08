@@ -1,10 +1,9 @@
 // The board's view-model: lanes of cards, batches as boxes, the your-turn list, the status line.
 
-import type { Batch, Change, Ref, Parked, Session, WorkItem } from "../model/types.ts";
+import type { Batch, Change, Ref, Session, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { bisectState } from "./bisect.ts";
 import { batchProgress, runProgress } from "./estimates.ts";
-import type { Lane } from "./lanes.ts";
 import { isLive, LANES, LANE_TITLES } from "./lanes.ts";
 import type { Index, Snapshot } from "./snapshot.ts";
 import { buildIndex, refLabel } from "./snapshot.ts";
@@ -60,7 +59,7 @@ function personCard(card: CardView, assessment: Assessment, self: Self | undefin
   return { ...card, person: { name: actorParts(turn.person).who, mine: isSelfPerson(turn.person, self) }, ...(mine ? {} : { tone: card.tone === "yours" ? "waiting" : card.tone }) };
 }
 
-export function cardView(assessment: Assessment, parkedFor?: Map<string, Parked>): CardView {
+export function cardView(assessment: Assessment): CardView {
   const { situation, turn, tone } = assessment;
   const { item, change, session, batch } = situation;
   const card: CardView = {
@@ -204,7 +203,7 @@ function planBacklog(cards: CardView[], planned: string[]): CardView[] {
  */
 export function buildBoard(snapshot: Snapshot, now: Date, planned?: string[], self?: Self, notTriaged?: Set<string>): BoardView {
   const index = buildIndex(snapshot);
-  const cards = assessAll(index, now, notTriaged).map((assessment) => ({ ...personCard(cardView(assessment, index.parkedByWork), assessment, self), turn: assessment.turn }));
+  const cards = assessAll(index, now, notTriaged).map((assessment) => ({ ...personCard(cardView(assessment), assessment, self), turn: assessment.turn }));
   const queue = buildQueue(index, now);
   const unshared = unsharedNotice(snapshot.share, now);
   const strip = ({ turn: _turn, ...card }: (typeof cards)[number]): CardView => card;

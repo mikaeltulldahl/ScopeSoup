@@ -380,11 +380,11 @@ test("POST /api/answer records the answer, picks a put-down item up again, and s
   saveJobs(store, {
     [key]: {
       item: item.ref, workspace: "w3", branch: "scopesoup/3", failures: 0, fixRounds: 0, startedAt: T0,
-      triage: { ready: true, size: "small", paths: [], hidesDecision: true, decision }, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: decision.question, at: T0 }, ask: { is: "question", decision } }
+      triage: { ready: true, size: "small", paths: [], decisions: [decision] }, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: decision.question, at: T0 }, ask: { is: "question", decision } }
     },
   });
   const page = (await (await fetch(`${base}/api/item?ref=${key}`)).json()) as ItemPage;
-  assert.deepEqual([page.actor, page.parked?.as, page.parked?.canAnswer, page.parked?.decision?.options], ["anyone", "needs-decision", true, ["Old", "New"]]);
+  assert.deepEqual([page.actor, page.parked?.as, page.parked?.answer, page.parked?.decision?.options], ["anyone", "needs-decision", "open", ["Old", "New"]]);
   assert.match(page.reason, /^Pick an option: Old name or new name\?/);
   const board = (await (await fetch(`${base}/api/board`)).json()) as BoardView;
   assert.ok(board.yourTurn.some((card) => card.key === key));
@@ -420,7 +420,7 @@ test("POST /api/answer with two open questions: the page lists both, the first a
   saveJobs(store, {
     [key]: {
       item: item.ref, workspace: "w5", branch: "scopesoup/5", failures: 0, fixRounds: 0, startedAt: T0,
-      triage: { ready: true, size: "small", paths: [], hidesDecision: true, decision: decisions[0], decisions }, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage found 2 decisions for a person before the work can start.", at: T0 }, ask: { is: "questions", list: decisions } }
+      triage: { ready: true, size: "small", paths: [], decisions }, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage found 2 decisions for a person before the work can start.", at: T0 }, ask: { is: "questions", list: decisions } }
     },
   });
   const pageOf = async () => (await (await fetch(`${base}/api/item?ref=${key}`)).json()) as ItemPage;
@@ -430,7 +430,7 @@ test("POST /api/answer with two open questions: the page lists both, the first a
     ["Which currency?", ["SEK", "EUR"], "SEK", undefined],
   ]);
   assert.equal(page.parked?.questions?.[1]?.context, "Tickets are sold in both.");
-  assert.equal(page.parked?.canAnswer, true);
+  assert.equal(page.parked?.answer, "open");
 
   const post = (body: unknown) => fetch(`${base}/api/answer`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify(body) });
   // Which question is answered must be said, by index, and must exist.
@@ -480,7 +480,7 @@ test("POST /api/answer: an old index after a re-triage, and an index on a single
   const parkAt = (when: string, list: typeof decisions) => saveJobs(store, {
     [key]: {
       item: item.ref, workspace: "w6", branch: "scopesoup/6", failures: 0, fixRounds: 0, startedAt: T0,
-      triage: { ready: true, size: "small", paths: [], hidesDecision: true, decision: list[0], decisions: list }, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "asks", at: when }, ask: list.length > 1 ? { is: "questions", list } : { is: "question", decision: list[0]! } }
+      triage: { ready: true, size: "small", paths: [], decisions: list }, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "asks", at: when }, ask: list.length > 1 ? { is: "questions", list } : { is: "question", decision: list[0]! } }
     },
   });
   const post = (body: unknown) => fetch(`${base}/api/answer`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify(body) });
@@ -519,7 +519,7 @@ test("POST /api/answer: a to naming the log line of one of several questions ans
   saveJobs(store, {
     [key]: {
       item: item.ref, workspace: "w7", branch: "scopesoup/7", failures: 0, fixRounds: 0, startedAt: T0,
-      triage: { ready: true, size: "small", paths: [], hidesDecision: true, decision: decisions[0], decisions }, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "asks", at: T0 }, ask: { is: "questions", list: decisions } }
+      triage: { ready: true, size: "small", paths: [], decisions }, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "asks", at: T0 }, ask: { is: "questions", list: decisions } }
     },
   });
   const post = (body: unknown) => fetch(`${base}/api/answer`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify(body) });

@@ -9,7 +9,7 @@ import { asProposedRestructuring, opsWords } from "../model/restructure.ts";
 import type { Batch, Change, LogRecord, ScopeSoupEvent, Session, WorkItem } from "../model/types.ts";
 import { asOptions, optionText, refKey } from "../model/types.ts";
 import { type SettingChangeLike, settingsWords } from "./settingsWords.ts";
-import type { ActivityItem, ActivityKind, ActivityRow, ActivityView, FoldedActivityRow } from "./views.ts";
+import type { ActivityItem, ActivityRow, ActivityView, FoldedActivityRow } from "./views.ts";
 
 /** One save of the shared settings, as their log has it. */
 export interface SettingsSave {
@@ -470,6 +470,3 @@ function foldRun(run: ActivityRow[]): FoldedActivityRow {
 function andList(names: string[]): string {
   return names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
-
-/** The kinds of rows, for the filter, in the order the page lists them. */
-export const ACTIVITY_KINDS: readonly ActivityKind[] = ["item", "draft", "triage", "question", "decision", "session", "merge", "batch", "switch", "upgrade", "settings"];

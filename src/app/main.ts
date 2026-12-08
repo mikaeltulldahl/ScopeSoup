@@ -14,7 +14,6 @@ import { makeShortcuts, manifestConfigs, removeStartup, startupFile } from "../s
 import { homeOf, markInUse, unmarkInUse } from "../upgrade/home.ts";
 import { versionOf } from "../upgrade/version.ts";
 import { listedProjects, projectEntry, roundEntries } from "./projects.ts";
-import type { ProjectEntry } from "./projects.ts";
 import { createAppServer, learnNames } from "./server.ts";
 import type { StartupPort } from "./server.ts";
 import { createSupervisor } from "./supervisor.ts";
