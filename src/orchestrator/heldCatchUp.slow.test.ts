@@ -13,6 +13,7 @@ import type { Ref, Session } from "../model/types.ts";
 import { openStore } from "../store/store.ts";
 import type { Store } from "../store/store.ts";
 import type { SessionRequest } from "./ports.ts";
+import { RemoteUnread } from "./worktree.ts";
 import { createRunner } from "./runner.ts";
 import { slotPathFor } from "./slots.ts";
 import type { Runner } from "./runner.ts";
@@ -401,19 +402,70 @@ for (const pooled of [false, true]) {
     git(repo, "checkout", "-q", OTHER);
     git(repo, "commit", "-q", "--allow-empty", "-m", "left over");
     git(repo, "checkout", "-q", "main");
-    assert.match((await held()) ?? "", /The branch scopesoup\/2 has 1 commit over main/);
+    assert.match((await held()) ?? "", /The branch scopesoup\/2 in .*(two|repo) has 1 commit over main/);
     // Only on the remote, pushed by a person or another machine.
     git(repo, "push", "-q", "origin", `${OTHER}:${OTHER}`);
     git(repo, "branch", "-q", "-D", OTHER);
     assert.match((await held()) ?? "", /The branch scopesoup\/2 on origin has 1 commit over main/);
     git(repo, "push", "-q", "origin", "--delete", OTHER);
     assert.equal(await held(), null);
-    // A remote that cannot be read may have it; a repository without one has not.
+    // A remote that cannot be read may have it where work is shared, and has not where it is not; a repository without one has not.
     const reader = pooled ? join(w.dir, "pool", "one") : w.config.repoPath;
     git(reader, "remote", "set-url", "origin", join(w.dir, "nowhere.git"));
-    assert.match((await held()) ?? "", /could not be read/);
+    const shared = w.runner("", true);
+    await assert.rejects(shared.workHeld!(OTHER, "fake_work_2", false), RemoteUnread);
+    assert.equal(await held(), null, "work not shared: nothing is pushed for it");
+    // It answers again: the same question is answered, with no memory of the failure.
+    git(reader, "remote", "set-url", "origin", w.remote);
+    assert.equal(await shared.workHeld!(OTHER, "fake_work_2", false), null);
+    git(reader, "remote", "set-url", "origin", join(w.dir, "nowhere.git"));
     git(reader, "remote", "remove", "origin");
     assert.equal(await held(), null);
+    await assert.doesNotReject(shared.workHeld!(OTHER, "fake_work_2", false));
+  });
+
+  test(`a remote that cannot be read is asked about only once nothing here holds work (#424), in ${kind}`, async () => {
+    const w = world(pooled);
+    const shared = w.runner("", true);
+    await run(shared, request());
+    const path = place(w);
+    git(path, "remote", "set-url", "origin", join(w.dir, "nowhere.git"));
+    await assert.rejects(shared.workHeld!(BRANCH, "fake_work_1"), RemoteUnread);
+    writeFileSync(join(path, "new.txt"), "work\n");
+    assert.match((await shared.workHeld!(BRANCH, "fake_work_1")) ?? "", /uncommitted changes \(new\.txt\)/, "what a person must look at comes first");
+  });
+
+  test(`a pushed branch with no commit of its own is compared with the remote's main as it is now (#424), in ${kind}`, async () => {
+    const w = world(pooled);
+    const runner = w.runner();
+    const reader = pooled ? join(w.dir, "pool", "one") : w.config.repoPath;
+    // Main moves on and a branch is made from the new main, pushed with nothing on it; this machine has not fetched since.
+    const other = join(w.dir, "someone");
+    git(w.dir, "clone", "-q", w.remote, other);
+    writeFileSync(join(other, "later.txt"), "later\n");
+    git(other, "add", ".");
+    git(other, "commit", "-q", "-m", "later");
+    git(other, "push", "-q", "origin", "main");
+    git(other, "push", "-q", "origin", `main:refs/heads/${OTHER}`);
+    assert.equal(git(reader, "rev-list", "--count", "origin/main..main"), "0");
+    assert.equal(await runner.workHeld!(OTHER, "fake_work_2", false), null, "the branch is main itself");
+    // With a commit of its own it is still work.
+    writeFileSync(join(other, "own.txt"), "own\n");
+    git(other, "add", ".");
+    git(other, "commit", "-q", "-m", "own");
+    git(other, "push", "-q", "origin", `main:refs/heads/${OTHER}`, "--force");
+    assert.match((await runner.workHeld!(OTHER, "fake_work_2", false)) ?? "", /on origin has 1 commit over main/);
+  });
+
+  test(`an old local branch of the Item in a clone names the folder and the branch (#424), in ${kind}`, async () => {
+    const w = world(pooled);
+    const runner = w.runner();
+    const repo = pooled ? join(w.dir, "pool", "two") : w.config.repoPath;
+    git(repo, "checkout", "-q", "-b", OTHER);
+    git(repo, "commit", "-q", "--allow-empty", "-m", "old");
+    git(repo, "checkout", "-q", "main");
+    const why = (await runner.workHeld!(OTHER, "fake_work_2", false)) ?? "";
+    assert.ok(why.includes(OTHER) && why.includes(repo), why);
   });
 
   test(`a workspace the Item has is looked at whole though no session built on it, in ${kind}`, async () => {

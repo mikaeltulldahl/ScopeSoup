@@ -147,6 +147,7 @@ export interface AgentRunner {
    * pushed, the workspace has it checked out and has no uncommitted changes, and nothing was left outside the branch (decision 175). Else
    * what is there, or why that cannot be told, as a sentence. Absent: never taken as nothing. `built` says what a missing workspace or
    * branch means: false, that no implement step ran on it here, so there never was one; true (the default), that its work cannot be read.
+   * Throws `RemoteUnread` when nothing here holds work but the remote, which a pushed branch may be on, cannot be read (where work is shared).
    */
   workHeld?(branch: string, workspace: string, built?: boolean): Promise<string | null>;
   /** The full commit id the branch points at, for the item's log (`revision`, `review`) and to see a merge by the session. */

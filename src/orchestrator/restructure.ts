@@ -13,6 +13,7 @@ import type { Job } from "./jobs.ts";
 import { askOf, loadJobs, parkedOf, parkJob, releaseIn, saveJobs, stepAt } from "./jobs.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 import type { AgentRunner } from "./ports.ts";
+import { RemoteUnread } from "./worktree.ts";
 
 type CreateOp = Extract<RestructureOp, { op: "create" }>;
 
@@ -136,5 +137,12 @@ export function restructuringText(subject: Ref, proposal: Restructuring, done: r
 export async function workLeft(store: Store, runner: Pick<AgentRunner, "workHeld">, item: Ref): Promise<string | null> {
   const job = loadJobs(store)[refKey(item)];
   const built = job !== undefined && (job.implement !== undefined || job.head !== undefined || stepAt(job) !== "triage");
-  return runner.workHeld ? runner.workHeld(job?.branch ?? workBranch(item), job?.workspace ?? workspaceKey(item), built) : "Whether its workspace holds work cannot be told here.";
+  if (!runner.workHeld) return "Whether its workspace holds work cannot be told here.";
+  try {
+    return await runner.workHeld(job?.branch ?? workBranch(item), job?.workspace ?? workspaceKey(item), built);
+  } catch (error) {
+    // A person's close, which is asked again: the reason says that the remote could not be read.
+    if (error instanceof RemoteUnread) return `Whether the pushed branch holds work cannot be told: ${error.message}`;
+    throw error;
+  }
 }
