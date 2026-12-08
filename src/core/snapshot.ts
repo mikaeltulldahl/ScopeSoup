@@ -7,6 +7,7 @@ import { childMap } from "./links.ts";
 import type { Batch, Change, RecordedAnswer, Ref, Parked, Run, Runner, Session, UsageSample, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Phase, Step } from "./phase.ts";
+import type { PaceHold } from "./forecast.ts";
 
 /** A runner plus when it entered its current online/busy state, when the sync knows. */
 export interface RunnerState extends Runner {
@@ -61,6 +62,8 @@ export interface Snapshot {
   usage: UsageSample | null;
   /** Recent readings, for the forecast. Absent when only the latest is known. */
   usageHistory?: UsageSample[];
+  /** Usage pacing holds the next session back (the orchestrator's last tick, decision 133). */
+  paced?: PaceHold;
   /** No agent role is started (paused or stopped): no new session starts. */
   paused: boolean;
   /** The three agent roles together: "started" while any is (store/control.ts). */

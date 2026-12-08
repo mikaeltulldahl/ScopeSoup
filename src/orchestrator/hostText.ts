@@ -21,6 +21,11 @@ export function inertText(text: string): string {
     .replace(/@(?=[\p{L}\p{N}])/gu, `@${ZWSP}`);
 }
 
+/** Text a host gives back that `inertText` made inert, as it was meant: without the invisible characters that break a keyword or a mention. */
+export function plainText(text: string): string {
+  return text.replaceAll(ZWSP, "");
+}
+
 /** A file name for use inside a code span: no backticks, no live mention. */
 export function inertFile(file: string): string {
   return inertText(file.replaceAll("`", ""));

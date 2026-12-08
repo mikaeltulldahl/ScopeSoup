@@ -1331,6 +1331,25 @@ export function answeredInLog(job: Job, item: DecidedOn): boolean {
   return questions.length > 0 && questions.every((question) => named.some((line) => line.fields.toQuestion === question));
 }
 
+/**
+ * What the host says of the rewrite the job is parked on, from the answers read back: "decided" when the rewrite comment has its answer
+ * (Accept, Edit or Reject, on any board), "questions" when only each question comment has one.
+ */
+export function rewriteAnswered(job: Job, item: Pick<WorkItem, "answers"> | null | undefined): "questions" | "decided" | undefined {
+  const posted = rewritePosted(job);
+  if (!posted) return undefined;
+  const given = (id: string): boolean => (item?.answers ?? []).some((answer) => answer.to === id);
+  if (given(posted.id)) return "decided";
+  return posted.questions.length > 0 && posted.questions.every(given) ? "questions" : undefined;
+}
+
+/** The settle of a rewrite whose questions kept the recommendations, by the person's `action`: its stop, and the links to write. */
+export function rewriteSettle(rewrite: Rewrite, answers: readonly string[], action: "accept" | "edit" | "reject", at: string): SettledRewrite {
+  const stop = rewrite.questions.find((question, index) => question.stopsOn !== undefined && picks(answers[index], question.stopsOn));
+  const accepted = acceptedLinks(rewrite, answers);
+  return { rewrite, as: action === "accept" ? "accepted" : action === "edit" ? "edited" : "rejected", ...(stop?.stopsOn ? { stop: { answer: stop.stopsOn, ...(stop.duplicateOf ? { duplicateOf: stop.duplicateOf } : {}) } } : {}), ...(accepted.length > 0 ? { accepted, links: { writing: at } } : {}) };
+}
+
 /** Why an answer to a rewrite is refused: no rewrite parked on the item (any more), the page read another parked state, or the answers do not fit its questions. */
 export type RewriteRefusal = "no-rewrite" | "parked-changed" | "answers";
 
@@ -1391,15 +1410,15 @@ export function settleRewrite(store: Store, item: Ref, answers: readonly string[
     store.appendEvent({ kind: "orchestrator.rewrite_answered", subject: key, actor, data: { reason: `A person answered round ${rewrite.round} of the triage otherwise than recommended (${changed.map((each) => `${each.question.question} Answered: ${each.answer}`).join(" ")}); the triage runs again with the answers.`, round: rewrite.round } }, at);
     return { rerun: true };
   }
-  const settled = action === "accept" ? "accepted" : action === "edit" ? "edited" : "rejected";
-  const stop = rewrite.questions.find((question, index) => question.stopsOn !== undefined && picks(answers[index], question.stopsOn));
-  const accepted = acceptedLinks(rewrite, answers);
-  settleAsked(job, { rewrite, as: settled, ...(stop?.stopsOn ? { stop: { answer: stop.stopsOn, ...(stop.duplicateOf ? { duplicateOf: stop.duplicateOf } : {}) } } : {}), ...(accepted.length > 0 ? { accepted, links: { writing: at } } : {}) });
+  const settle = rewriteSettle(rewrite, answers, action, at);
+  const settled = settle.as;
+  const stop = settle.stop;
+  settleAsked(job, settle);
   if (settled !== "rejected" && written.length > 0) {
     if (job.triaged) job.triaged = adoptWritten(job.triaged, written);
     if (onHost) awaitWritten(store, job, item, written, at);
   }
-  const said = stop?.stopsOn ?? "";
+  const said = stop?.answer ?? "";
   saveJobs(store, jobs);
   store.appendEvent({ kind: `orchestrator.rewrite_${settled}`, subject: key, actor, data: { reason: `A person ${settled} the triage's rewrite (round ${rewrite.round}).${said ? ` Answered: ${said}.` : ""}`, round: rewrite.round, original: rewrite.original, text: rewrite.text } }, at);
   return { settled };

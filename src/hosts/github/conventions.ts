@@ -138,7 +138,7 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
   const rewrites: ThreadRewrite[] = [];
   let merged: Merged | null = null;
   const assumptions: Assumption[] = [];
-  const answer = (comment: RestComment, text: string, target: (typeof questions)[number] | undefined, extra: { textHash?: string; options?: string[]; by?: string; question?: string; at?: string } = {}): void => {
+  const answer = (comment: RestComment, text: string, target: (typeof questions)[number] | undefined, extra: { textHash?: string; options?: string[]; by?: string; question?: string; at?: string; proposal?: string } = {}): void => {
     if (target) {
       target.answered = true;
       target.answer = text;
@@ -152,6 +152,7 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
     const options = extra.options ?? target?.optionTexts ?? [];
     if (options.length > 0) record.options = options;
     if (extra.textHash) record.textHash = extra.textHash;
+    if (extra.proposal === "accepted" || extra.proposal === "edited" || extra.proposal === "rejected") record.proposal = extra.proposal;
     answers.push(record);
   };
 
@@ -191,6 +192,7 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
           const extra = {
             textHash: str(entry.textHash),
             by: str(entry.by),
+            proposal: str(entry.proposal),
             ...(migratedAt ? { at: migratedAt } : {}),
             ...(Array.isArray(entry.options) ? { options: entry.options.filter((each): each is string => typeof each === "string") } : {}),
           };

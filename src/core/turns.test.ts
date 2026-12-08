@@ -460,3 +460,18 @@ test("a picked triage that waits for its retry is not held in Blocked by the Ite
   assert.equal(laneOf(held.snapshot.works[1]!, held), "blocked");
   assert.equal(turnOf(triage(false), 2).reason, "blocked by #1");
 });
+
+test("usage pacing that holds every start back is said on the card of an Item that waits for a session, with when it goes on", () => {
+  const snap = snapshot({ works: [work(1)] });
+  const held = (paced: Snapshot["paced"]) => ({ ...snap, paced });
+  const resumeAt = at(150);
+  assert.equal(turnOf(held({ window: "seven_day", resumeAt }), 1).reason, "ready; held back by usage pacing (weekly window); goes on in 2 h 30 min");
+  // Sessions running: no time told.
+  assert.equal(turnOf(held({ window: "five_hour" }), 1).reason, "ready; held back by usage pacing (5-hour window)");
+  // The time has passed: the next tick starts it, so the card says what it said before.
+  assert.equal(turnOf(held({ window: "seven_day", resumeAt: at(-1) }), 1).reason, "ready; waiting for a free agent slot");
+  // A free slot missing (nothing held): as before.
+  assert.equal(turnOf(snap, 1).reason, "ready; waiting for a free agent slot");
+  // A switch that is off still says its own words, not pacing's.
+  assert.equal(turnOf({ ...held({ window: "seven_day", resumeAt }), paused: true }, 1).reason, "ready, but agents are paused (press Resume all)");
+});
