@@ -5,11 +5,13 @@
 // and reopened events) and a close as a duplicate, which needs the target's database id. Also transferred (301) and deleted
 // (410) issues, and answers put in by a test (a 502 after GitHub took the post, a 429 with `retry-after`). Also the
 // repository's label list. Also the labels' descriptions. Also `state` and `direction` on the issues list, and
-// `/user`. Records every call. Never touches the network.
+// `/user`, and the GraphQL query of the open issues' relationships. As on GitHub (decision 180), a parent or blocker added or removed moves
+// no issue's `updated_at`, nor does a close or reopen move another issue's. Records every call. Never touches the network.
 
 import type { MemoryRemote } from "../memoryRecords.ts";
 import { memoryRecords } from "../memoryRecords.ts";
 import type { FetchLike } from "./client.ts";
+import type { RelationshipsPage } from "./relationships.ts";
 import type { RestComment, RestIssue, RestTimelineEvent } from "./rest.ts";
 
 export const ISSUES_API = "https://api.github.test";
@@ -122,6 +124,21 @@ export function fakeIssues(repo: string, numbers: number[], others: { repo: stri
     fake.comments.delete(String(number));
   };
 
+  /** The answer to `RELATIONSHIPS_QUERY`: 100 open issues by number, after the one `after` names. */
+  const relationshipsPage = ({ after }: { after: string | null }): RelationshipsPage => {
+    const open = [...issues.values()].filter((issue) => issue.state === "open").sort((a, b) => a.number - b.number);
+    const left = open.filter((issue) => issue.number > Number(after ?? 0));
+    const page = left.slice(0, 100);
+    const linked = (issue: RestIssue) => ({ url: issue.html_url!, state: issue.state === "open" ? ("OPEN" as const) : ("CLOSED" as const) });
+    const nodes = page.map((issue) => ({
+      number: issue.number,
+      parent: issue.parent_issue_url ? { url: issue.parent_issue_url } : null,
+      blockedBy: { nodes: [...(fake.blockedBy.get(String(issue.number)) ?? [])].flatMap((id) => byId(id) ?? []).map(linked) },
+      subIssues: { nodes: [...byPath.values()].filter((each) => each.parent_issue_url === `${ISSUES_API}${R}${issue.number}`).map(linked) },
+    }));
+    return { repository: { issues: { pageInfo: { hasNextPage: left.length > page.length, endCursor: String(page.at(-1)?.number ?? "") || null }, nodes } } };
+  };
+
   const event = (number: number, name: string): void => {
     fake.timeline.set(String(number), [...(fake.timeline.get(String(number)) ?? []), { event: name, created_at: fake.clock }]);
   };
@@ -172,6 +189,7 @@ export function fakeIssues(repo: string, numbers: number[], others: { repo: stri
       const headers = new Map<string, string>(Object.entries(left?.headers ?? failure?.headers ?? {}));
       if (left) answer = [left.status, left.body];
       else if (failure && !failure.applied) answer = [failure.status, { message: `Synthetic ${failure.status}` }];
+      else if (method === "POST" && path === "/graphql") answer = [200, { data: relationshipsPage(body?.variables as { after: string | null }) }];
       else if (method === "GET" && path === "/user") answer = [200, { login: fake.login, type: "User" }];
       else if (method === "GET" && byPath.has(path)) {
         const issue = structuredClone(byPath.get(path)!);
@@ -258,14 +276,12 @@ export function fakeIssues(repo: string, numbers: number[], others: { repo: stri
         else if (child?.parent_issue_url && child.parent_issue_url !== `${ISSUES_API}${R}${own.number}` && body?.replace_parent !== true) answer = [422, { message: "Validation Failed: the issue already has a parent" }];
         else if (child) {
           child.parent_issue_url = `${ISSUES_API}${R}${own.number}`;
-          child.updated_at = tick();
           answer = [201, structuredClone(own)];
         }
       } else if (method === "DELETE" && own && rest[1] === "sub_issue" && rest.length === 2) {
         const child = byId(Number(body?.sub_issue_id));
         if (child && child.parent_issue_url === `${ISSUES_API}${R}${own.number}`) {
           child.parent_issue_url = null;
-          child.updated_at = tick();
           answer = [200, structuredClone(own)];
         }
       } else if (dependency && issues.has(dependency[1]!)) {

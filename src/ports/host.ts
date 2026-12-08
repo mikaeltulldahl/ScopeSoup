@@ -45,10 +45,23 @@ export interface HostInfo {
   apiBudget?(): Promise<{ remaining: number; resetAt: string } | null>;
 }
 
+/** An open item's relationships as the host has them. */
+export interface Relationships {
+  item: Ref;
+  parent: Ref | null;
+  /** Open ones only, as `WorkItem.blockedBy`. */
+  blockedBy: Ref[];
+  /** Open and closed. */
+  children: Ref[];
+  openChildren: number;
+}
+
 export interface WorkPort {
   listWork(since?: Cursor): Promise<Page<WorkItem>>;
   /** Null when the host does not know the item. Throws `WorkGone` when it was moved elsewhere or deleted. */
   getWork(ref: Ref): Promise<WorkItem | null>;
+  /** Of every open item, where a change of them does not bring the item into `listWork` (GitHub). Null: not read this time. */
+  relationships?(): Promise<Relationships[] | null>;
   /** The labels the repository has, with their descriptions, where the host keeps a list of them (GitHub). */
   labels?(): Promise<RepoLabel[]>;
 }
@@ -348,6 +361,15 @@ export class TooLarge extends Error {
   }
 }
 
+/** What a move carries into the new issue's record (`WritePort.carryOver`). `from` is the old Item's id. */
+export interface CarriedFacts {
+  from: string;
+  /** The vote, a score offset in points, and who gave it. */
+  vote?: { value: number; by: string };
+  /** A person's size and paths, and who set them. */
+  scope?: { size: string; paths: string[]; person: string };
+}
+
 /** Every method is optional: a host implements what it can. */
 export interface WritePort {
   /**
@@ -429,6 +451,12 @@ export interface WritePort {
   logLine?(work: Ref, line: { kind: string; fields: Record<string, unknown> }): Promise<void>;
   /** Changes the links, and the parent by its id (null: none), that are kept there because the host cannot keep them. Returns the parent named there before. */
   logLinks?(work: Ref, change: { links?: LinkDelta; parent?: string | null }): Promise<string | null>;
+  /**
+   * Keeps in the issue's record what Scope Soup kept of an Item that moved here and the host has no field for: a vote and a person's size
+   * and paths (decision 177). One commit; a `carried` line in it says it is done, so a second call writes nothing, and a vote or size a
+   * person set on the issue meanwhile is never overwritten. Returns what it wrote. Throws when it was not written.
+   */
+  carryOver?(work: Ref, facts: CarriedFacts): Promise<{ vote: boolean; scope: boolean }>;
   /** The item stops waiting for an answer (the label goes) when no question is open on it any more, and no triage rewrite waits. */
   settleQuestions?(work: Ref): Promise<void>;
   /**

@@ -3,7 +3,7 @@
 import { childMap } from "../core/links.ts";
 import type { Batch, Change, Ref, Run, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
-import type { Host } from "../ports/host.ts";
+import type { Host, Relationships } from "../ports/host.ts";
 import { WorkGone } from "../ports/host.ts";
 import type { Store } from "../store/store.ts";
 
@@ -31,6 +31,29 @@ export interface PartFailure {
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+/** The stored items, open and closed, whose relationships are others than the host's `now`. A parent kept in the records is not the host's. */
+export function outdated(works: readonly WorkItem[], now: readonly Relationships[]): Ref[] {
+  const stored = new Map(works.map((work) => [work.ref.id, work]));
+  const children = childMap(works.filter((work) => !work.parentInLog));
+  const parentOf = (work: WorkItem): string | undefined => (work.parentInLog ? undefined : work.parent?.id);
+  const ids = (refs: readonly Ref[]): string => refs.map((ref) => ref.id).sort().join(" ");
+  const stale = new Map<string, Ref>();
+  const add = (work: WorkItem | undefined): void => void (work && stale.set(work.ref.id, work.ref));
+  for (const { item, parent, blockedBy, children: listed, openChildren } of now) {
+    const work = stored.get(item.id);
+    if (!work) continue;
+    if (parentOf(work) !== parent?.id || ids(work.blockedBy) !== ids(blockedBy) || (work.children ?? 0) !== listed.length || work.openChildren !== openChildren) add(work);
+    // A closed child is not among `now`: its parent says whether it still is one.
+    const has = new Set(listed.map((child) => child.id));
+    for (const child of children.get(refKey(item)) ?? []) if (!has.has(child.ref.id)) add(child);
+    for (const id of has) {
+      const child = stored.get(id);
+      if (child && parentOf(child) !== item.id) add(child);
+    }
+  }
+  return [...stale.values()];
+}
+
 /** Returns the failures, one per part that threw. Never throws. */
 export async function syncHost(store: Store, host: Host, options: HostSyncOptions, now: () => string): Promise<PartFailure[]> {
   const hostId = host.info.id;
@@ -41,6 +64,27 @@ export async function syncHost(store: Store, host: Host, options: HostSyncOption
     } catch (error) {
       failures.push({ part: name, error: errorText(error) });
     }
+  };
+
+  interface Again<T> {
+    ref: Ref;
+    object: T | null;
+    gone?: WorkGone;
+  }
+  async function readAgain<T>(ref: Ref, get: (ref: Ref) => Promise<T | null>): Promise<Again<T>> {
+    try {
+      return { ref, object: await get(ref) };
+    } catch (error) {
+      // Moved elsewhere or deleted on the host: it leaves the store, and the event says why.
+      if (!(error instanceof WorkGone)) throw error;
+      return { ref, object: null, gone: error };
+    }
+  }
+  const why = (ref: Ref, movedTo: string | undefined, message?: string): Record<string, unknown> | undefined =>
+    movedTo ? { reason: `${ref.id} was moved to ${movedTo} on ${hostId}; it leaves the board.`, movedTo } : message ? { reason: message } : undefined;
+  const keep = <T extends { ref: Ref }>({ ref, object, gone }: Again<T>, at: string): void => {
+    if (object) store.put(object, ACTOR, at);
+    else store.remove(ref, ACTOR, at, why(ref, gone?.movedTo, gone?.message));
   };
 
   /** A cursor listing, and on a full pass a check of the open objects the listing did not return. */
@@ -54,30 +98,19 @@ export async function syncHost(store: Store, host: Host, options: HostSyncOption
   ): Promise<void> {
     const cursor = options.full ? undefined : (store.getValue(key) ?? undefined);
     const page = await list(cursor);
-    const refetched: { ref: Ref; object: T | null; gone?: WorkGone }[] = [];
+    const refetched: Again<T>[] = [];
     const seen = new Set(page.items.map((item) => item.ref.id));
     const again = cursor === undefined ? store.list<T>(kind, hostId).filter(isOpen).map((stored) => stored.ref) : alsoStale(page.items);
     for (const ref of again) {
       if (seen.has(ref.id)) continue;
       seen.add(ref.id);
-      try {
-        refetched.push({ ref, object: await get(ref) });
-      } catch (error) {
-        // Moved elsewhere or deleted on the host: it leaves the store, and the event says why.
-        if (!(error instanceof WorkGone)) throw error;
-        refetched.push({ ref, object: null, gone: error });
-      }
+      refetched.push(await readAgain(ref, get));
     }
-    const why = (ref: Ref, movedTo: string | undefined, message?: string): Record<string, unknown> | undefined =>
-      movedTo ? { reason: `${ref.id} was moved to ${movedTo} on ${hostId}; it leaves the board.`, movedTo } : message ? { reason: message } : undefined;
     const at = now();
     store.tx(() => {
       for (const item of page.items) store.put(item, ACTOR, at);
       for (const ref of page.removed ?? []) store.remove(ref, ACTOR, at, why(ref, page.movedTo?.[refKey(ref)]));
-      for (const { ref, object, gone } of refetched) {
-        if (object) store.put(object, ACTOR, at);
-        else store.remove(ref, ACTOR, at, why(ref, gone?.movedTo, gone?.message));
-      }
+      for (const each of refetched) keep(each, at);
       store.setValue(key, page.cursor);
     });
   }
@@ -110,6 +143,15 @@ export async function syncHost(store: Store, host: Host, options: HostSyncOption
     await part("work", () =>
       listed<WorkItem>("work", cursorKey(hostId, "work"), (since) => work.listWork(since), (ref) => work.getWork(ref), (item) => item.state !== "done" && item.state !== "abandoned", countingParents),
     );
+  }
+
+  const relationships = work?.relationships?.bind(work);
+  if (work && relationships) {
+    await part("relationships", async () => {
+      const read = await relationships();
+      if (!read) return;
+      for (const ref of outdated(store.list<WorkItem>("work", hostId), read)) keep(await readAgain(ref, (each) => work.getWork(each)), now());
+    });
   }
 
   if (changes) {

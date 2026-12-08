@@ -125,3 +125,15 @@ test("a 301 asked not to be followed is an error with where it points", async ()
     return true;
   });
 });
+
+test("GraphQL: data beside an error is the answer, errors alone throw, and its used-up points hold no REST request", async () => {
+  const fake = fakeGitHub({ "/user": { body: { login: "robin" } }, "/graphql": { body: { data: { a: 1 }, errors: [{ type: "FORBIDDEN", message: "not yours" }] } } });
+  const client = make(fake);
+  assert.deepEqual(await client.graphql("query { a }", {}), { a: 1 });
+  assert.equal(client.budget(), null);
+  fake.set("/graphql", { body: { errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] } });
+  await assert.rejects(client.graphql("query { a }", {}), (error) => error instanceof GitHubError && error.rateLimited && transient(error));
+  fake.set("/graphql", { status: 403, body: { message: "API rate limit exceeded" }, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-resource": "graphql" } });
+  await assert.rejects(client.graphql("query { a }", {}), /403/);
+  assert.deepEqual((await client.get("/user")).data, { login: "robin" });
+});

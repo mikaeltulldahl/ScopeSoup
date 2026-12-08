@@ -14,6 +14,7 @@ import { besideHost, checkVerdicts, keepDeleted, recordIn, recordWrites, withRec
 import { answersBody, assumptionBody, batchBody, rewriteBody, mergedBody, nextQuestionNumber, questionBody, questionNumber, readMarker, readThread, waitsForAnswer, withConventions, withdrawnBody } from "./conventions.ts";
 import type { Scope } from "./map.ts";
 import { actorOf, ASSUMPTION_LABEL, changeRef, CHECK_GREEN, hasLabel, issueRefFromUrl, issueToWork, labelNames, NEEDS_DECISION_LABEL, pullToChange, runToRun, runnerToRunner, spliceBody, TODO_LABEL, workRef } from "./map.ts";
+import { relationshipsReader } from "./relationships.ts";
 import type { RestCheckRun, RestCombinedStatus, RestComment, RestIssue, RestJob, RestLabel, RestPull, RestReview, RestRunner, RestUser, RestWorkflow, RestWorkflowRun } from "./rest.ts";
 import type { SetTimer } from "./watch.ts";
 import { pollingWatch } from "./watch.ts";
@@ -944,7 +945,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
   return {
     info,
     // The repository's labels, which the triage may propose.
-    work: Object.assign(work, { labels: labelInfo }),
+    work: Object.assign(work, { labels: labelInfo, relationships: relationshipsReader(client, scope, now) }),
     changes,
     ci,
     ...(config.allowWrites ? { write, queueCi } : {}),

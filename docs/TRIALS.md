@@ -289,3 +289,19 @@ Run by hand on the owner's Windows laptop from branch `scopesoup/311` (on ce6202
 - With Node and git on the PATH: "Scope Soup demo (synthetic data) on http://127.0.0.1:4320", its configuration in a `scopesoup-demo-*` folder under TEMP. 4320 answered 200 and `/api/status` gave the demo's board (level 4); 4310 did not answer. Stopped by ending its process.
 
 Not shown: the launcher in a home (`scopesoup demo` after `setup-home`), the .exe, a laptop with a real board running on 4310 at the same time, a stop with Ctrl-C (which deletes the demo's folder).
+
+## 2026-12-08: relationships changed on GitHub (#413)
+
+Run on a private repository with 13 made-up issues, put back afterwards. First GitHub alone: what each change does to both issues is in decision 180. Then two syncs (the GitHub adapter and the sync loop with a store each, read-only, the default poll of 20 seconds, no watch and no full pass) while issues were changed by REST:
+
+| Changed | On both stores after |
+|---|---|
+| A parent and a blocker added | 64 s |
+| The parent changed, the blocker swapped for another | 67 s |
+| The blocker and another child of the parent closed | 66 s |
+| Both reopened | 66 s |
+| The parent and the blocker removed | 67 s |
+
+No part of the sync failed. Each sync sent 135 requests in about six minutes, 93 of them answered 304.
+
+Not shown: the board and the records on a real meta branch (the two syncs had theirs in memory), more than one page of issues, a blocker in another repository, a fine-grained token.
