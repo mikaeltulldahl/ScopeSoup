@@ -14,7 +14,7 @@
 // Singleplayer (`multiplayer: false`, decision 93) touches no remote: with `media.push` on the images still go on the local ref,
 // kept pending, and the first retry in multiplayer pushes them; a delete or an expiry waits the same way. The remote is left alone.
 
-import { copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, closeSync, realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, closeSync, realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { recordInManifest } from "../config/manifest.ts";
 import type { ProjectConfig } from "../config/types.ts";

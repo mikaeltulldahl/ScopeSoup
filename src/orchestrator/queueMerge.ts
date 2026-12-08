@@ -24,7 +24,6 @@ import { logLine } from "./outbox.ts";
 export async function handOverToQueue(ctx: Context, job: Job): Promise<void> {
   const { queue, store, runner } = ctx.deps;
   const config = ctx.config;
-  const key = refKey(job.item);
   const github = mergeQueueCi(config) === "github";
   // With CI on GitHub only the queue knows whether it was given a GitHub host to write to.
   const missing = github ? (queue?.checkMissing() ?? null) : config.checkCommand ? null : "the project names no checkCommand";

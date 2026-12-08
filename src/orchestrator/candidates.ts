@@ -1,6 +1,6 @@
 // Which work items are ready to start, and in what order. Pure.
 
-import type { Change, LogRecord, RecordedAnswer, Ref, WorkItem } from "../model/types.ts";
+import type { Change, LogRecord, Ref, WorkItem } from "../model/types.ts";
 import { holdStands } from "../model/people.ts";
 import { refKey } from "../model/types.ts";
 import type { Job, Jobs } from "./jobs.ts";

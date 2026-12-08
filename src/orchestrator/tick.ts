@@ -12,7 +12,7 @@ import { KEYS } from "../store/keys.ts";
 import type { ProjectConfig } from "../config/types.ts";
 import { levelName, mediaShared } from "../config/types.ts";
 import { mediaPromptText } from "../core/media.ts";
-import type { Change, LinkType, LogRecord, RecordedAnswer, Ref, RepoLabel, Session, SessionRole, WorkItem } from "../model/types.ts";
+import type { Change, LogRecord, RecordedAnswer, Ref, RepoLabel, Session, SessionRole, WorkItem } from "../model/types.ts";
 import { labelsPromptText } from "../model/labels.ts";
 import type { Hierarchy } from "../model/restructure.ts";
 import { refKey } from "../model/types.ts";
@@ -20,10 +20,9 @@ import { providerFor } from "./providers/index.ts";
 import { BACKLOG_REASON, busyElsewhere, busyItems, compareItems, foreignChanges, readyItems, sameFilesWait } from "./candidates.ts";
 import { sameFilesWords, waitsOn } from "../core/sameFiles.ts";
 import { earlierText } from "../core/earlier.ts";
-import { childMap, childrenOf, conflictsOf, linksOf, openChildrenOf, openChildrenWords } from "../core/links.ts";
+import { childMap, childrenOf, conflictsOf, openChildrenOf, openChildrenWords } from "../core/links.ts";
 import { readLinks } from "../store/links.ts";
 import { inertTags } from "../core/inert.ts";
-import { linkedItem } from "./aboutOthers.ts";
 import type { Context, TickDeps } from "./context.ts";
 import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
@@ -1455,7 +1454,6 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   queuedCount = queue.length;
   // The waits for resources are said again by this dispatch, for the Items that still wait.
   deps.resources?.clearSessionWaits();
-  const allAnswers = knownAnswers(store);
   for (const entry of queue) {
     const key = refKey(entry.item.ref);
     // Started earlier in this tick (an Item chosen to triage again comes up twice in the line).

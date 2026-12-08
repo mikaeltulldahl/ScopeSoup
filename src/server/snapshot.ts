@@ -4,7 +4,6 @@ import { logOf } from "../orchestrator/scope.ts";
 import { loadOutbox, withOutbox } from "../orchestrator/outbox.ts";
 import type { JobStage, Snapshot, RunnerState, SyncState } from "../core/snapshot.ts";
 import type { Batch, Change, Ref, Parked, ParkedQuestion, Run, Session, WorkItem } from "../model/types.ts";
-import { refKey } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
 import { loadJobs, jobQuestions, resumesStep, parkedOf, stepAt, askOf, answeredOf, answeredElsewhere, askedInLog, rewriteAnswered, pushNotice, keepsOf } from "../orchestrator/jobs.ts";
 import { phaseOf, pickOf } from "../orchestrator/phase.ts";

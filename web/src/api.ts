@@ -159,20 +159,10 @@ export async function postQueueResume(): Promise<void> {
 }
 
 /**
- * The answer on an item. `to` names a question in the item's log; `question` the index of one of several open
- * questions the item parked on; `parkedAt` the time of the parked state the answer was read from (the server refuses it with 409
- * once the item parked elsewhere). Resolves with whether the item was picked up again.
- */
-export async function postAnswer(ref: string, answer: string, to?: string, question?: number, parkedAt?: string): Promise<{ released: boolean }> {
-  const response = await call("/api/answer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref, answer, ...(to ? { to } : {}), ...(question !== undefined ? { question } : {}), ...(parkedAt ? { parkedAt } : {}) }) });
-  const body = (await response.json().catch(() => null)) as { released?: boolean; error?: { message?: string } } | null;
-  if (!response.ok) throw new Error(body?.error?.message ?? `The server answered ${response.status}.`);
-  return { released: body?.released === true };
-}
-
-/**
- * The answers to several of an item's questions, sent together (one write on the host). Each names its question
- * as `postAnswer` does (`to` or `question`). Questions left out stay open. Resolves with whether the item was picked up again.
+ * The answers to an item's questions, sent together (one write on the host). Each names its question: `to` one in the item's log,
+ * `question` the index of one of several the item parked on. Questions left out stay open. `parkedAt` is the time of the parked state
+ * the answers were read from (the server refuses them with 409 once the item parked elsewhere). Resolves with whether the item was
+ * picked up again.
  */
 export async function postAnswers(ref: string, answers: { answer: string; to?: string; question?: number }[], parkedAt?: string): Promise<{ released: boolean }> {
   const response = await call("/api/answers", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref, answers, ...(parkedAt ? { parkedAt } : {}) }) });

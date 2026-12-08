@@ -37,7 +37,6 @@ import {
   isAncestor,
   isRemoteName,
   itemFileNames,
-  mergeBase,
   moveRef,
   networkEnvironment,
   pushRef,

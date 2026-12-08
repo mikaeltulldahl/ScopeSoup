@@ -20,7 +20,7 @@
 
 import { restructuringNow } from "../core/restructure.ts";
 import { personScope, triageScope } from "../core/scope.ts";
-import type { LogRecord, OpenQuestion, RecordedAnswer, Session, WorkItem } from "../model/types.ts";
+import type { LogRecord, OpenQuestion, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { linkAsked, rewriteAsks } from "../core/questions.ts";
 import type { Store } from "../store/store.ts";
@@ -28,7 +28,7 @@ import type { Context } from "./context.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 import { plainText } from "./hostText.ts";
 import type { Ask, Decision, Finding, Job, JobStep, ParkedAs } from "./jobs.ts";
-import { formatFindings, atStep, editParked, owesHandOver, parkJob, parkedOf, pick, proposing, stepAt, APPROVED, WRAPPED_UP } from "./jobs.ts";
+import { atStep, editParked, owesHandOver, parkJob, parkedOf, pick, proposing, stepAt, APPROVED, WRAPPED_UP } from "./jobs.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 import { asksForSplit } from "./scope.ts";
 
