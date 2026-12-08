@@ -901,6 +901,10 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("O1", restructured([madeAs("A-3")])), null, "halfway, the rest may come later");
     assert.match(fires("O1", restructured([madeAs("A-3"), madeAs("A-4")])) ?? "", /"create new-1" happened 2 times/);
     assert.match(fires("O1", restructured([madeAs("A-3"), EDITED, { ...EDITED, after: fields({ body: "New. New." }) }])) ?? "", /"edit A-2" happened 2 times/);
+    const over = { ...EDITED, before: fields({ body: "A person's newer text." }) };
+    const chosen = (seen: string) => ({ lists: [[{ op: "edit" as const, item: "A-2", seen: itemTextHash(EDITED.before!), description: "New." }], [{ op: "edit" as const, item: "A-2", seen, description: "New." }]], on: new Set([EDITED.before!, over.before].map((each) => `A-2 ${itemTextHash(each)}`)) });
+    assert.equal(fires("O1", restructured([EDITED, over], chosen(itemTextHash(over.before)))), null, "a person wrote over the edit, and accepted to replace that (#390)");
+    assert.match(fires("O1", restructured([EDITED, over], chosen(""))) ?? "", /replaced a text it was not made on/);
     assert.match(fires("O1", restructured([madeAs("A-3")], { over: "done" })) ?? "", /it is done, and "edit A-2" never happened/);
     assert.match(fires("O1", restructured([madeAs("A-3"), EDITED], { over: "done" }, [workItem("A-1"), workItem("A-2"), workItem("A-3")])) ?? "", /the link "new-1 parent A-1" is not there/);
     const unlinked = (since: Restructured["since"]) => fires("O1", restructured([madeAs("A-3"), EDITED], { over: "done", now: [EDITED], ...(since ? { since } : {}) }, [workItem("A-1"), workItem("A-2"), workItem("A-3")]));

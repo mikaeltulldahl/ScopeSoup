@@ -1864,7 +1864,10 @@ function writtenWrong(o: Observation, id: string, restructured: Restructured): s
     };
     if (!before) happened(`create ${it}`);
     else if (itemTextHash(before) !== itemTextHash(after)) {
-      happened(`edit ${it}`);
+      // Not a second time when a person wrote over the first one, and whoever accepted again chose to replace that newer text (checked below).
+      const earlier = restructured.writes.slice(0, place).filter((each) => each.id === item && each.before && itemTextHash(each.before) !== itemTextHash(each.after));
+      const newer = earlier.length > 0 && earlier.every((each) => itemTextHash(each.before!) !== itemTextHash(before) && itemTextHash(each.after) !== itemTextHash(before));
+      if (!newer) happened(`edit ${it}`);
       if (!listed.some((op) => op.op === "edit" && op.item === it && op.seen === itemTextHash(before))) return `its edit of ${item} replaced a text it was not made on: ${before.body}`;
       if (`metaBranch:work:${item}` !== restructured.item && !restructured.on.has(`${item} ${itemTextHash(before)}`)) return `its edit of ${item} replaced a text that triage did not have when it started and nobody chose to replace: ${before.body}`;
     }
