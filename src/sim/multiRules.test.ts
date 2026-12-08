@@ -94,6 +94,15 @@ describe("M9: a wait for answers belongs to no machine, and one machine goes on 
     assert.match(fires(first, merged) ?? "", /laptop-a went on after the last person's input on it \(step 2\), and laptop-b wrote a merged line on it too/);
   });
 
+  it("does not count an answer line that ends a question of that machine's as going on (#390)", () => {
+    const log = [line(2, "laptop-a", "answer", { answer: "Size set to medium: no longer held for a split." })];
+    const first = obs([machine("laptop-a", { jobs: { [KEY]: waiting } }), machine("laptop-b")], log, 2);
+    const then = (lines: string[]) => obs([machine("laptop-a", { jobs: { [KEY]: waiting } }), machine("laptop-b", { started: [started(3)], jobs: { [KEY]: waiting } })], lines, 3);
+    assert.equal(fires(first, then(log)), null);
+    const revision = [line(2, "laptop-a", "revision", { sha: "a".repeat(40) })];
+    assert.match(fires(obs([machine("laptop-a", { jobs: { [KEY]: waiting } }), machine("laptop-b")], revision, 2), then(revision)) ?? "", /laptop-a went on .* laptop-b started/);
+  });
+
   it("holds when a person's input comes between, the first machine's claim ran out, or it let the Item go", () => {
     const once = ledger({ answers: [{ step: 2, item: KEY, text: "This one." }] });
     const twice = ledger({ answers: [...once.answers, { step: 4, item: KEY, text: "That one." }] });

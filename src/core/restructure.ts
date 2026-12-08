@@ -4,7 +4,7 @@
 
 import type { DoneOp, Hierarchy, Restructuring, RestructureOp } from "../model/restructure.ts";
 import { joinDone, OP_LINK_WORDS, opName } from "../model/restructure.ts";
-import type { Ref, WorkItem } from "../model/types.ts";
+import type { LogRecord, Ref, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { itemTextHash } from "./answerReuse.ts";
 import { parentLoops, waitsThrough } from "./links.ts";
@@ -150,9 +150,9 @@ export type DecidedOn = Pick<WorkItem, "log" | "openQuestions" | "answers"> & Pa
 /**
  * Whether the restructuring was decided, as the Item's host says, and by whom: its question was asked there (`comment`: as this comment,
  * on GitHub and Jira) and is open no more. A close ends the questions of a meta branch Item; a list that closes its own Item then only
- * lacks its decision, so a close alone does not count there.
+ * lacks its decision, so a close alone does not count there. `line`: the answer in the log that ended it.
  */
-export function restructuringDecided(item: DecidedOn, id: string, comment?: string): { by?: string; as?: unknown } | undefined {
+export function restructuringDecided(item: DecidedOn, id: string, comment?: string): { by?: string; as?: unknown; line?: LogRecord } | undefined {
   if ((item.openQuestions ?? []).some((question) => question.proposal?.id === id || (comment !== undefined && question.id === comment))) return undefined;
   if (comment !== undefined) {
     const by = item.answers?.find((answer) => answer.to === comment)?.by;
@@ -160,8 +160,11 @@ export function restructuringDecided(item: DecidedOn, id: string, comment?: stri
   }
   const asked = item.log?.filter((line) => line.kind === "question" && (line.fields.proposal as { id?: unknown } | undefined)?.id === id).at(-1);
   if (!asked) return undefined;
-  const answer = item.log!.find((line) => line.kind === "answer" && typeof line.fields.to === "string" && Date.parse(line.fields.to) === Date.parse(asked.at) && line.fields.proposal !== undefined);
-  return answer ? { by: answer.by.who, as: answer.fields.proposal } : closed(item) ? undefined : {};
+  const answers = item.log!.filter((line) => line.kind === "answer" && typeof line.fields.to === "string" && Date.parse(line.fields.to) === Date.parse(asked.at));
+  const answer = answers.find((line) => line.fields.proposal !== undefined);
+  if (answer) return { by: answer.by.who, as: answer.fields.proposal, line: answer };
+  // Ended by something else a person did (a move), which is no decision on it.
+  return closed(item) ? undefined : answers[0] ? { line: answers[0] } : {};
 }
 
 /** What stands in for a new Item until it is made. No host has an id with a space: the id one hands out may be the name of another new Item. */

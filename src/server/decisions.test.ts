@@ -13,9 +13,10 @@ import { createTestRepo, itemMd } from "../hosts/metaBranch/testRepo.ts";
 import type { Store } from "../store/store.ts";
 import { openStore } from "../store/store.ts";
 import { createSync } from "../sync/index.ts";
-import { loadAnswers } from "../store/answers.ts";
-import type { Job } from "../orchestrator/jobs.ts";
-import { loadJobs, saveJobs, stepAt, parkedOf, writingOf, rewriteOf, settledOf } from "../orchestrator/jobs.ts";
+import { knownAnswers, loadAnswers } from "../store/answers.ts";
+import { reusableAnswer } from "../core/answerReuse.ts";
+import type { Ask, Job } from "../orchestrator/jobs.ts";
+import { loadJobs, saveJobs, stepAt, parkedOf, parkSet, writingOf, rewriteOf, settledOf } from "../orchestrator/jobs.ts";
 import type { ScopeSoupServer } from "./server.ts";
 import { createServer } from "./server.ts";
 
@@ -385,4 +386,75 @@ test("an answer sent again after it was recorded is not refused, and one the Ite
   }
   assert.ok(loadAnswers(store).some((answer) => answer.subject.id === subject.id && answer.answer === "Slate after all."));
   assert.ok(parkedOf(loadJobs(store)[ref]), "the job is left as it is");
+});
+
+test("meta branch: an answer is reused on every machine that reads the log, a rewrite's answers too, while the Item's text is the same (#390)", async () => {
+  const made = await post("/api/items", { title: "Tide units", body: "Show heights." });
+  const ref = made.body.ref as string;
+  const subject = { host: "metaBranch", kind: "work" as const, id: ref.split(":").pop()! };
+  const options = [{ label: "metres", description: "SI" }, { label: "feet", description: "old charts" }];
+  await other.write!.appendLog!(subject, { kind: "question", by: { who: "scopesoup", agent: true }, fields: { question: "Which unit?", options, recommendation: "metres", parked: "needs-decision" } });
+  await refresh();
+  assert.equal((await post("/api/answer", { ref, answer: "metres: SI", to: (await page(ref)).questions[0]!.at })).status, 200);
+  const at = clock();
+  const question = { question: "Round the heights?", options: ["up", "down"], recommendation: "up" };
+  store.tx(() => saveJobs(store, { ...loadJobs(store), [ref]: {
+    item: subject, workspace: "w", branch: `scopesoup/${subject.id}`, failures: 0, fixRounds: 0, startedAt: at,
+    at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage, round 1.", at }, ask: { is: "rewrite", rewrite: { original: "Show heights.", text: "Show heights.", questions: [question], round: 1 } } },
+  } }));
+  assert.equal((await post("/api/rewrite", { ref, parkedAt: at, answers: ["up"], action: "accept" })).status, 200);
+  // Another machine's store has the Item as its sync read it, and no answers of its own.
+  const there = openStore(":memory:");
+  const read = (await other.work!.getWork(subject))!;
+  there.put(read, "sync", at);
+  assert.equal(reusableAnswer(knownAnswers(there), read, { question: "In what unit are they shown?", options })?.answer, "metres: SI");
+  assert.equal(reusableAnswer(knownAnswers(there), read, question)?.answer, "up");
+  assert.equal(reusableAnswer(knownAnswers(there), { ...read, body: "Show other heights." }, question), undefined);
+  there.close();
+});
+
+test("meta branch: a wait answered on another machine's board is nobody's turn here before the tick, and takes no second answer (#390)", async () => {
+  const board = createServer({ store, port: 0, machine: "laptop-a", items: { host: "metaBranch", write: host.write!, work: host.work! }, syncNow: refresh });
+  const url = (await board.start()).url;
+  const send = async (path: string, body: unknown): Promise<[number, { code?: string; message?: string }]> => {
+    const response = await fetch(url + path, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Bo" }, body: JSON.stringify(body) });
+    return [response.status, ((await response.json()) as { error?: { code: string; message: string } }).error ?? {}];
+  };
+  const pageOn = async (ref: string): Promise<ItemPage> => (await (await fetch(`${url}/api/item?ref=${ref}`)).json()) as ItemPage;
+  const one = { question: "Which unit?", options: ["metres", "feet"], recommendation: "metres" };
+  const two = { question: "Round the heights?", options: ["up", "down"], recommendation: "up" };
+  const reason = "Triage, round 1.";
+  const asks: [Ask, string[], string, (at: string) => unknown][] = [
+    [{ is: "question", decision: one }, [one.question], "/api/answer", (at) => ({ parkedAt: at, answer: "feet" })],
+    [{ is: "questions", list: [one, two] }, [one.question, two.question], "/api/answers", (at) => ({ parkedAt: at, answers: [{ question: 1, answer: "down" }] })],
+    [{ is: "rewrite", rewrite: { original: "Show heights.", text: "Show the heights.", questions: [], round: 1 } }, [reason], "/api/rewrite", (at) => ({ parkedAt: at, answers: [], action: "accept" })],
+  ];
+  try {
+    for (const [ask, questions, path, body] of asks) {
+      const made = await post("/api/items", { title: `Tide ${ask.is}`, body: "Show heights." });
+      const ref = made.body.ref as string;
+      const subject = { host: "metaBranch", kind: "work" as const, id: ref.split(":").pop()! };
+      const at = clock();
+      const job: Job = { item: subject, workspace: "w", branch: `scopesoup/${subject.id}`, failures: 0, fixRounds: 0, startedAt: at, parks: 1, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: ask.is === "question" ? "It asked." : reason, at }, ask } };
+      store.tx(() => saveJobs(store, { ...loadJobs(store), [ref]: job }));
+      for (const question of questions) await host.write!.appendLog!(subject, { kind: "question", by: { who: "scopesoup", agent: true }, fields: { question, options: [], parked: "needs-decision", set: parkSet(job) } });
+      await refresh();
+      assert.equal((await pageOn(ref)).actor, "anyone", ask.is);
+      for (const [index, question] of questions.entries()) {
+        await other.write!.appendLog!(subject, { kind: "answer", by: { who: "Ada", agent: false }, fields: { answer: `Her answer ${index + 1}`, toSet: parkSet(job), toQuestion: question } });
+        await refresh();
+        // One of two answered there is shown as answered, and the other is still asked.
+        if (index < questions.length - 1) assert.deepEqual((await pageOn(ref)).parked?.questions?.map((each) => each.answer), ["Her answer 1", undefined]);
+      }
+      const shown = await pageOn(ref);
+      assert.equal(shown.actor, "nobody", ask.is);
+      assert.match(shown.parked!.reason, /^Ada answered on laptop-b: Her answer 1/);
+      assert.deepEqual([shown.parked!.canAnswer, shown.parked!.questions, shown.parked!.decision, shown.parked!.rewrite], [false, undefined, undefined, undefined], ask.is);
+      const [status, error] = await send(path, { ref, ...(body(at) as object) });
+      assert.deepEqual([status, error.code], [409, "ALREADY_ANSWERED"], ask.is);
+      assert.match(error.message!, /Ada answered on laptop-b: Her answer 1/);
+    }
+  } finally {
+    await board.stop();
+  }
 });

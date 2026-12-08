@@ -150,6 +150,22 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
   it("A2", "a person's turn while a session works on it (#194)", () => {
     assert.match(fires("A2", obs({ items: [item("A-1", { kind: "session", role: "implement" }, { card: card("A-1", { lane: "in-progress", actor: "anyone" }) })] })) ?? "", /person's turn/);
   });
+  it("A2", "a person's turn on a question a person answered on another machine's board (#390)", () => {
+    const set = `1@${AT}`;
+    const bot = { who: "scopesoup", agent: true, machine: "laptop-a" };
+    const open = { at: AT, by: bot, question: "Metres?", options: [], set };
+    const asked = { at: AT, by: bot, kind: "question", fields: { question: "Metres?", set } };
+    const answer = { at: AT, by: { who: "Ada", agent: false, machine: "laptop-b" }, kind: "answer", fields: { answer: "Yes", to: AT, toSet: set } };
+    const parked = job("A-1", { parks: 1, at: { kind: "parked", step: "implement", parked: { as: "needs-decision", reason: "Metres?", at: AT, byStep: true } } });
+    const at = (actor: "anyone" | "nobody", answered: boolean) => {
+      const work = workItem("A-1", { log: answered ? [asked, answer] : [asked], ...(answered ? {} : { openQuestions: [open], needsDecision: true }) });
+      return obs({ machine: "laptop-a", items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { item: work, job: parked, card: card("A-1", { lane: "in-progress", actor }) })] });
+    };
+    assert.match(fires("A2", at("anyone", true)) ?? "", /though a person on another machine's board answered it/);
+    assert.equal(fires("A2", at("nobody", true)), null);
+    assert.equal(fires("A2", at("anyone", false)), null);
+    assert.match(fires("A2", at("nobody", false)) ?? "", /waits for a person/);
+  });
   it("A3", "an open question line on the host while nothing asks (#209)", () => {
     const host = workItem("A-1", { openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true }, question: "Close it?", options: [] }] });
     assert.match(fires("A3", obs({ items: [item("A-1", { kind: "not-started" }, { host })] })) ?? "", /open question/);

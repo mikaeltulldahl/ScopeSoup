@@ -105,6 +105,13 @@ function parkAnswered(i: ItemObs): boolean {
   return log.some((line) => line.kind === "answer" && !line.by.agent && (line.fields.toSet === set || (typeof line.fields.to === "string" && asked.includes(Date.parse(line.fields.to)))));
 }
 
+/** Whether a person on another machine's board answered every question of the set this machine's job is parked on, as its store reads the log. */
+function answeredThere(i: ItemObs, machine: string | undefined): boolean {
+  const parked = parkedOf(i.job);
+  const set = parked ? `${i.job!.parks ?? 0}@${parked.at}` : undefined;
+  return parked !== undefined && answersElsewhere(i.item, machine, i.job).length > 0 && !(i.item.openQuestions ?? []).some((q) => q.set === set || Date.parse(q.at) === Date.parse(parked.at));
+}
+
 /** The session a held implementor's wrap-up runs as (#5), if one does. */
 function wrapUpOf(job: Job | undefined): string | undefined {
   const keeps = keepsOf(job);
@@ -217,13 +224,15 @@ export const RULES: Rule[] = [
   },
   {
     id: "A2",
-    why: "Your turn is exactly what a person can act on: never while a session works on it, never missing when a person is waited for (#194).",
+    why: "Your turn is exactly what a person can act on: never while a session works on it, never missing when a person is waited for (#194), and not for questions a person answered on another machine's board, from when this one read it (#390).",
     check(o) {
       return first(o.items, (i) => {
         if (!i.card) return null;
         const personTurn = i.card.actor === "anyone" || i.card.actor === "person";
         if (i.w.kind === "session" && !i.w.settling && personTurn) return `${i.id} is a person's turn while a ${i.w.role} session works on it`;
-        if (i.w.kind === "person" && i.w.why !== "holds" && !personTurn) return `${i.id} waits for a person (${wText(i.w)}) but the card's actor is ${i.card.actor}`;
+        const answered = i.w.kind === "person" && i.w.why !== "holds" && answeredThere(i, o.machine);
+        if (answered && personTurn && i.card.waits !== "a push that fails" && !i.item.needsDecision) return `${i.id} is a person's turn ("${i.card.reason}"), though a person on another machine's board answered it`;
+        if (i.w.kind === "person" && i.w.why !== "holds" && !personTurn && !answered) return `${i.id} waits for a person (${wText(i.w)}) but the card's actor is ${i.card.actor}`;
         return null;
       });
     },
@@ -1199,10 +1208,10 @@ export const RULES: Rule[] = [
   },
   {
     id: "H4",
-    why: "No dead end: an Item that waits for a person offers that person something to do (#183).",
+    why: "No dead end: an Item that waits for a person offers that person something to do (#183), unless one answered it on another machine's board.",
     check(o) {
       return first(o.items, (i) => {
-        if (i.w.kind !== "person" || i.w.why === "holds" || i.served === undefined) return null;
+        if (i.w.kind !== "person" || i.w.why === "holds" || i.served === undefined || answeredThere(i, o.machine)) return null;
         const p = i.served;
         if (!p) return `${i.id} waits for a person (${wText(i.w)}) but its page cannot be read`;
         const offered = !!(p.parked?.canAnswer || p.parked?.rewrite || p.parked?.questions?.some((q) => q.answer === undefined) || p.parked?.canStartOver || (p.questions ?? []).length > 0 || p.proposedRewrite || Object.values(p.moves ?? {}).some((m) => m && !m.why));

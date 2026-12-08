@@ -172,16 +172,16 @@ test("a parked job's questions in the log: open until an answer names them, by i
   const one = question(decisions[0]!.question, set);
   assert.deepEqual(askedInLog(parkedJob(false), { log: [one], openQuestions: [open(one)] }), [{ question: decisions[0]!.question, open: true }]);
   const named = answer("yes", { to: ASKED_AT, toBy: B, toQuestion: decisions[0]!.question });
-  assert.deepEqual(askedInLog(parkedJob(false), { log: [one, named], openQuestions: [] }), [{ question: decisions[0]!.question, open: false, answer: { text: "yes", by: "Ada" } }]);
+  assert.deepEqual(askedInLog(parkedJob(false), { log: [one, named], openQuestions: [] }), [{ question: decisions[0]!.question, open: false, answer: { text: "yes", by: "Ada", machine: "laptop-a" } }]);
   const bySet = answer("no", { toSet: set });
-  assert.deepEqual(askedInLog(parkedJob(false), { log: [one, bySet], openQuestions: [] })?.[0]?.answer, { text: "no", by: "Ada" });
+  assert.deepEqual(askedInLog(parkedJob(false), { log: [one, bySet], openQuestions: [] })?.[0]?.answer, { text: "no", by: "Ada", machine: "laptop-a" });
 });
 
 test("of several questions each is read on its own; another park's lines and other questions do not count", () => {
   const set = `2@${ASKED_AT}`;
   const [first, second] = decisions.map((each) => question(each.question, set));
   const asked = askedInLog(parkedJob(true), { log: [first!, second!, answer("no", { to: ASKED_AT, toQuestion: decisions[1]!.question })], openQuestions: [open(first!)] });
-  assert.deepEqual(asked, [{ question: decisions[0]!.question, open: true }, { question: decisions[1]!.question, open: false, answer: { text: "no", by: "Ada" } }]);
+  assert.deepEqual(asked, [{ question: decisions[0]!.question, open: true }, { question: decisions[1]!.question, open: false, answer: { text: "no", by: "Ada", machine: "laptop-a" } }]);
   // An earlier park with the same set (a job made again) that asked something else is not this park's.
   assert.equal(askedInLog(parkedJob(false), { log: [question("Something else?", set), answer("yes", { toSet: set })], openQuestions: [] }), null);
   // Nothing in the log (a GitHub Item, or a post tried again): nothing to read.

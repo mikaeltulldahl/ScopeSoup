@@ -14,6 +14,7 @@ import { restructuringDecided, restructuringNow } from "../core/restructure.ts";
 import { restructuringOf, workLeft } from "../orchestrator/restructure.ts";
 import { createHostActions } from "../orchestrator/hostActions.ts";
 import { closeAnswer } from "../core/answerReuse.ts";
+import { personScope } from "../core/scope.ts";
 import { draftAction, draftQuestion } from "../core/draftQuestion.ts";
 import { keepsOf, loadJobs, owesHandOver, parkedOf, rewriteOf, sessionIdOf, stepAt } from "../orchestrator/jobs.ts";
 import type { QueueDriver, Notice, QueueSink } from "../orchestrator/queueDriver.ts";
@@ -285,6 +286,9 @@ export class SimWorld {
   fair = false;
   /** Items whose implementor asked once under Fair, and whose wrap-up failed once under Fair. */
   private fairAsked = new Set<string>();
+  /** When Fair began, and the rewrites proposed before it that the person decided on since. */
+  private fairSince = Infinity;
+  private fairOld = new Set<string>();
   /** The Items whose implementor found nothing to change under Fair. */
   private fairNothing = new Set<string>();
   private fairWrapFailed = new Set<string>();
@@ -795,6 +799,7 @@ export class SimWorld {
       }
       case "fair":
         this.fair = true;
+        this.fairSince = Math.min(this.fairSince, this.ms);
         this.remote.down = 0;
         this.usage(false);
         applyControl(this.store, "resume", this.now(), "simulator", PERSON);
@@ -1430,7 +1435,9 @@ export class SimWorld {
     }
     // Large because a person set it so, and triage proposes no split: an answer only asks triage again. Under Fair the person takes the
     // other way out the park names, a smaller size.
-    if (this.fair && parked?.reason.startsWith(SET_LARGE)) {
+    // On any machine: one without the job reads it as the Item's open question. Once set, the machine that asked ends it at its tick.
+    if (this.fair && (parked?.reason ?? page.questions?.[0]?.question)?.startsWith(SET_LARGE)) {
+      if (personScope(this.items().find((each) => each.ref.id === id)?.log ?? [])?.size !== "large") return this.skip();
       const got = await this.request("POST", "/api/item/scope", { ref: key, size: "medium" }, id);
       this.count(got.status === 200 ? "scope-set" : "scope-refused");
       return;
@@ -1466,9 +1473,18 @@ export class SimWorld {
       return;
     }
     if (page.proposedRewrite) {
-      const action = this.fair ? "accept" : r.pick(["accept", "reject"] as const)!;
-      fairCount();
-      const got = await this.request("POST", "/api/proposed-rewrite", { ref: key, at: page.proposedRewrite.at, action }, id);
+      let action = this.fair ? "accept" : r.pick(["accept", "reject"] as const)!;
+      // One proposed before Fair waited all along: only being asked about it again counts.
+      const { at } = page.proposedRewrite;
+      if (Date.parse(at) >= this.fairSince || this.fairOld.has(`${key}|${at}`)) fairCount();
+      this.fairOld.add(`${key}|${at}`);
+      const decide = () => this.request("POST", "/api/proposed-rewrite", { ref: key, at, action }, id);
+      let got = await decide();
+      // The description was edited since: Accept is refused, and the message says to edit or reject it.
+      if (this.fair && (got.json as { error?: { code?: string } } | null)?.error?.code === "BODY_CHANGED") {
+        action = "reject";
+        got = await decide();
+      }
       if (got.status === 200) {
         this.count(`proposed-${action}`);
         if (action === "accept") this.ledger.texts.set(key, { title: page.item.title, body: page.proposedRewrite.text.trim() });
@@ -1493,12 +1509,12 @@ export interface PageJson {
   item: { ref: Ref; title: string; state: string; body?: string };
   lane: string | null;
   parked?: {
-    as: string; reason: string; at: string; canAnswer: boolean; canStartOver?: boolean;
+    as: string; reason: string; at: string; canAnswer: boolean; answered?: true; canStartOver?: boolean;
     decision?: { options: DecisionOption[]; recommendation: string };
     questions?: { options: DecisionOption[]; recommendation: string; answer?: string }[];
     rewrite?: { text: string; questions: { index: number; options: DecisionOption[]; recommendation: string }[] };
   };
-  questions?: { at: string; options: DecisionOption[]; recommendation?: string }[];
+  questions?: { at: string; question: string; options: DecisionOption[]; recommendation?: string }[];
   proposedRewrite?: { at: string; text: string };
   proposal?: { id: string; ops: RestructureOp[]; elsewhere?: { machine: string }; done: { op: number }[]; problems: { op: number; why: string }[]; items: Record<string, { seen: string }> };
   moves?: Record<string, { why?: string } | undefined>;

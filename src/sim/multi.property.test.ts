@@ -141,3 +141,10 @@ it("seed 299: a failed hand-over answered while its push is owed waits for the p
 it("seed 107: a session line owed for longer than a claim lasts is dropped, not written late over another machine's work (#337)", async () => {
   await holds150([107], ["B8"]);
 });
+
+// An implementor's question answered on laptop-c was asked again by laptop-a, which had the answer from the log without the Item's text
+// it was given on, so it did not reuse it; and boards asked what they had read as answered elsewhere until their next tick (#390). B7
+// failed on seed 161.
+it("seed 161: a question answered on another machine's board is not asked again (#390)", async () => {
+  await holds150([161], ["B7", "A2"]);
+});

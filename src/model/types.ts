@@ -489,6 +489,8 @@ export interface Parked {
   rewrite?: ParkedRewrite;
   /** An implementor that asked holds the Item for a quick answer until then (#5, #338): an answer before it resumes its session. */
   holdUntil?: string;
+  /** A person on another machine's board answered it: nothing is asked any more, and the next tick goes on. `reason` says who and what. */
+  answered?: true;
 }
 
 /** How the triage says an Item relates to another, and the links a person keeps (#368). */

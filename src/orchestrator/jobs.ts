@@ -1261,7 +1261,7 @@ export function answerIn(jobs: Jobs, key: string, index: number, answer: string,
 export interface LogQuestion {
   question: string;
   open: boolean;
-  answer?: { text: string; by: string };
+  answer?: { text: string; by: string; machine?: string };
 }
 
 const sameWriter = (a: { who: string; machine?: string }, b: { who: string; machine?: string }): boolean => a.who === b.who && (a.machine ?? "") === (b.machine ?? "");
@@ -1303,8 +1303,23 @@ export function askedInLog(job: Job, item: Pick<WorkItem, "log" | "openQuestions
     const question = line.fields.question as string;
     const isOpen = open.some((each) => !each.proposal && each.question === question && sameWriter(each.by, line.by) && asked.some((one) => one.fields.question === question && Date.parse(one.at) === Date.parse(each.at)));
     const answer = isOpen ? undefined : log.find((each) => each.kind === "answer" && !each.by.agent && typeof each.fields.answer === "string" && each.fields.answer.trim() !== "" && asked.some((one) => one.fields.question === question && names(each, one)));
-    return { question, open: isOpen, ...(answer ? { answer: { text: answer.fields.answer as string, by: answer.by.who } } : {}) };
+    return { question, open: isOpen, ...(answer ? { answer: { text: answer.fields.answer as string, by: answer.by.who, ...(answer.by.machine ? { machine: answer.by.machine } : {}) } } : {}) };
   });
+}
+
+/**
+ * Who answered the whole park on another machine's board, and what, in words, as the log read here says; nothing when a question is still
+ * open, or it was answered on this machine (`claimant`), whose own request goes on. The next tick goes on with it (`followLog`).
+ */
+export function answeredElsewhere(job: Job, item: Pick<WorkItem, "log" | "openQuestions">, claimant: string | undefined): string | undefined {
+  const asked = askedInLog(job, item) ?? [];
+  if (claimant === undefined || asked.some((each) => each.open)) return undefined;
+  const ask = askOf(job);
+  const decided = ask?.is === "restructuring" && !parkedOf(job)?.questions ? restructuringDecided(item, ask.proposal.id)?.line : undefined;
+  const given = decided ? [{ text: String(decided.fields.answer), by: decided.by.who, machine: decided.by.machine }] : asked.flatMap((each) => (each.answer ? [each.answer] : []));
+  const last = given[given.length - 1];
+  if (!given.some((each) => each.machine && `scopesoup@${each.machine}` !== claimant)) return undefined;
+  return `${last!.by || "A person"} answered${last!.machine ? ` on ${last!.machine}` : ""}: ${given.map((each) => each.text).join(" | ")}`;
 }
 
 /**

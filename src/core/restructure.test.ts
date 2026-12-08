@@ -171,7 +171,7 @@ describe("a restructuring begun on some machine (decision 183)", () => {
     const open = { question: "", options: [], at: at(0), by: { who: "scopesoup", agent: true }, proposal: { id: "abc12345", reason: "", ops: OPS } };
     assert.equal(restructuringDecided(work("1"), "abc12345"), undefined, "never asked there");
     assert.equal(restructuringDecided(work("1", { log: [question], openQuestions: [open] }), "abc12345"), undefined);
-    assert.deepEqual(restructuringDecided(work("1", { log: [question, answer] }), "abc12345"), { by: "ada", as: "rejected" });
+    assert.deepEqual(restructuringDecided(work("1", { log: [question, answer] }), "abc12345"), { by: "ada", as: "rejected", line: answer });
     assert.deepEqual(restructuringDecided(work("1", { log: [question] }), "abc12345"), {}, "started over");
     assert.equal(restructuringDecided(work("1", { log: [question], state: "abandoned" }), "abc12345"), undefined);
     assert.deepEqual(restructuringDecided(work("1", { answers: [{ subject: ref("1"), answer: "Accepted.", by: "ada", at: at(1), to: "77" }] }), "abc12345", "77"), { by: "ada" });

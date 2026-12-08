@@ -571,8 +571,8 @@ function QuestionsPanel({ page, questions, now, reload, primary, note }: { page:
       reload();
     }));
   return (
-    <section class={parked?.as === "queued" ? "panel" : "panel panel-yours"}>
-      <h3>{parked ? (parked.as === "queued" && page.item.state === "done" ? "Merged" : PARKED_TITLES[parked.as]) : questions.length > 1 ? "Questions" : "Question"}</h3>
+    <section class={parked?.as === "queued" || parked?.answered ? "panel" : "panel panel-yours"}>
+      <h3>{parked?.answered ? "Answered" : parked ? (parked.as === "queued" && page.item.state === "done" ? "Merged" : PARKED_TITLES[parked.as]) : questions.length > 1 ? "Questions" : "Question"}</h3>
       {note}
       {parked && (several ? (
         <p class="question">{parked.questions!.length} questions wait for your answers. The {itemNoun()} is picked up once all are answered.</p>
@@ -580,7 +580,7 @@ function QuestionsPanel({ page, questions, now, reload, primary, note }: { page:
         <p class="question">{parked.reason}</p>
       ) : null)}
       {parked && <p class="muted">{asks(parked) ? "Asked" : "Since"} {ago(parked.at, now)}.</p>}
-      {parked?.as === "not-ready" && <OverruleTriage page={page} />}
+      {parked?.as === "not-ready" && !parked.answered && <OverruleTriage page={page} />}
       {questions.length > 0 && <QuestionSteps questions={questions} held={held} send="answer" canAnswer={canAnswer} busy={busy} change={change} />}
       {canAnswer && open.length > 0 && (
         <div class="answer">
