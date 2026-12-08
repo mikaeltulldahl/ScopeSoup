@@ -119,29 +119,78 @@ export function hasLink(item: WorkItem, type: LinkType, other: Ref, works: reado
 
 const isOpen = (work: WorkItem | undefined): boolean => !!work && work.state !== "done" && work.state !== "abandoned";
 
+/** One wait between two Items: `item` is blocked by `on`, or has `on` as an open child (decision 175). */
+export interface WaitLink {
+  item: Ref;
+  as: "blockedBy" | "child";
+  on: Ref;
+}
+
+/** What the waits are read from: the Items by key, and each parent's children (`childMap`). */
+export interface WaitGraph {
+  work: ReadonlyMap<string, WorkItem>;
+  children: ReadonlyMap<string, readonly WorkItem[]>;
+}
+
+const waitGraph = (works: readonly WorkItem[]): WaitGraph => ({ work: new Map(works.map((work) => [refKey(work.ref), work])), children: childMap(works) });
+
+/**
+ * The shortest way in which `from` waits on `target`, directly or through other open Items' blockers and open children; null when it
+ * does not. `from` and `target` count when they are closed too: opened again they would wait and be waited on.
+ */
+function waitPath(from: WorkItem, target: Ref, { work, children }: WaitGraph): WaitLink[] | null {
+  const goal = refKey(target);
+  const seen = new Set<string>([refKey(from.ref)]);
+  const queue: { at: WorkItem; path: WaitLink[] }[] = [{ at: from, path: [] }];
+  while (queue.length > 0) {
+    const { at, path } = queue.shift()!;
+    const waits: WaitLink[] = [
+      ...at.blockedBy.map((on) => ({ item: at.ref, as: "blockedBy" as const, on })),
+      ...(children.get(refKey(at.ref)) ?? []).map((child) => ({ item: at.ref, as: "child" as const, on: child.ref })),
+    ];
+    for (const wait of waits) {
+      const key = refKey(wait.on);
+      if (key === goal) return [...path, wait];
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const next = work.get(key);
+      if (isOpen(next)) queue.push({ at: next!, path: [...path, wait] });
+    }
+  }
+  return null;
+}
+
 /**
  * Whether `from` already waits on `target`, directly or through other open Items' blockers and open children (decision 106; a parent
  * waits on its open children, decision 175). A blocker of `target` on `from`, or `from` made a child of `target`, would then make a
- * ring of waits. `target` itself counts closed too: opened again it would be waited on.
+ * ring of waits.
  */
 export function waitsThrough(from: WorkItem, target: Ref, works: readonly WorkItem[]): boolean {
-  const byKey = new Map(works.map((work) => [refKey(work.ref), work]));
-  const children = childMap(works);
-  const goal = refKey(target);
-  const seen = new Set<string>([refKey(from.ref)]);
-  const queue: WorkItem[] = [from];
-  while (queue.length > 0) {
-    const at = queue.shift()!;
-    for (const ref of [...at.blockedBy, ...(children.get(refKey(at.ref)) ?? []).map((child) => child.ref)]) {
-      const key = refKey(ref);
-      if (key === goal) return true;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const next = byKey.get(key);
-      if (isOpen(next)) queue.push(next!);
-    }
-  }
-  return false;
+  return waitPath(from, target, waitGraph(works)) !== null;
+}
+
+/**
+ * The ring of waits `item` is in, or would be in once opened (decision 184); null when there is none. It starts at the ring's first
+ * Item by id, so every Item of a ring is told the same.
+ */
+export function ringOf(item: WorkItem, waits: WaitGraph | readonly WorkItem[]): WaitLink[] | null {
+  const ring = waitPath(item, item.ref, "work" in waits ? waits : waitGraph(waits));
+  if (!ring) return null;
+  const byId = (a: WaitLink, b: WaitLink): number => refKey(a.item).localeCompare(refKey(b.item), "en", { numeric: true });
+  const start = ring.indexOf([...ring].sort(byId)[0]!);
+  return [...ring.slice(start), ...ring.slice(0, start)];
+}
+
+/**
+ * A ring in words: its Items, its links, and one to remove. Any of them ends it; the one named is a blocker where there is one, as a
+ * parent says more than a wait.
+ */
+export function ringWords(ring: readonly WaitLink[], would: boolean, label: (ref: Ref) => string = (ref) => ref.id): string {
+  const names = ring.map((each) => label(each.item));
+  const link = (each: WaitLink): string => `${label(each.item)} ${each.as === "blockedBy" ? LINK_WORDS.blockedBy : PARENT_WORDS.child} ${label(each.on)}`;
+  const remove = [...ring].reverse().find((each) => each.as === "blockedBy") ?? ring.at(-1)!;
+  const who = names.length === 1 ? `${names[0]} ${would ? "would wait" : "waits"} on itself` : `${names.slice(0, -1).join(", ")} and ${names.at(-1)} ${would ? "would wait" : "wait"} on each other`;
+  return `${who} for good (${ring.map(link).join(", ")}). Remove one of these links, such as "${link(remove)}"`;
 }
 
 /** Whether making `parent` the parent of `item` would make a loop: `parent` is the Item itself, or one of its descendants. */

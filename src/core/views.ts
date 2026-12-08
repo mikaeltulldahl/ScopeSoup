@@ -572,6 +572,8 @@ export interface ItemPage {
    * Reject (`close`: the answer that also closes this Item as a duplicate). Only on the Item triage ran on. Text from an agent: data.
    */
   proposals: { index: number; type: LinkType; item: OtherItem; reason?: string; close?: string }[];
+  /** The open Item is in a ring of waits (decision 184): its Items, its links, and one to remove, in words. */
+  ring?: string;
   /** Set by the server: links can be added, changed and removed here, and the parent set; `keeps` the link types the host keeps. */
   canLink?: { keeps: LinkType[] };
   /** What a person has answered on this item, oldest first. */

@@ -153,6 +153,46 @@ test("rings through a parent are refused: a new child blocked by its parent or b
   assert.equal((await post("/api/item/link", { ref: child, add: { type: "blockedBy", item: idOf(top) } })).status, 409);
 });
 
+test("a reopen that would close a ring of waits is refused, naming the Items and a link to remove; without the link it goes through (decision 184)", async () => {
+  const a = await make("Chart index");
+  const b = await make("Chart borders", { todo: true });
+  const c = await make("Chart colours");
+  const [idA, idB, idC] = [a, b, c].map(idOf);
+  assert.equal((await post("/api/item/link", { ref: a, add: { type: "blockedBy", item: idB } })).status, 200);
+  // A parent waits on its children: "B parent of C" is a wait of the ring as a blocker is.
+  assert.equal((await post("/api/item/link", { ref: b, add: { type: "child", item: idC } })).status, 200);
+  assert.equal((await post("/api/item/edit", { ref: b, state: "done" })).status, 200);
+  assert.equal((await post("/api/item/link", { ref: c, add: { type: "blockedBy", item: idA } })).status, 200);
+  const before = repo.git(["rev-parse", META]);
+  for (const body of [{ ref: b, state: "todo" }, { ref: b, state: "todo", lane: "backlog" }, { ref: b, state: "doing" }]) {
+    const refused = await post("/api/item/edit", body);
+    assert.equal(refused.status, 409, JSON.stringify(refused.body));
+    assert.deepEqual(refused.body.error, {
+      code: "RING",
+      message: `${idB} is not reopened: ${idA}, ${idB} and ${idC} would wait on each other for good (${idA} blocked by ${idB}, ${idB} parent of ${idC}, ${idC} blocked by ${idA}). Remove one of these links, such as "${idC} blocked by ${idA}", then reopen it.`,
+    });
+  }
+  assert.equal(repo.git(["rev-parse", META]), before);
+  // The State menu's pick says the same.
+  const pick = await post("/api/item/pick", { ref: b, seen: (await page(b)).item.stamp, steps: [{ kind: "state", state: "todo" }, { kind: "lane", lane: "todo" }] });
+  assert.equal(pick.status, 409);
+  assert.match(String((pick.body.error as { message: string }).message), /would wait on each other for good/);
+  assert.equal((await post("/api/item/link", { ref: c, remove: { type: "blockedBy", item: idA } })).status, 200);
+  assert.equal((await post("/api/item/edit", { ref: b, state: "todo" })).status, 200);
+});
+
+test("a reopen and the link that would close the ring with it, sent at once, are not both written (decision 184)", async () => {
+  for (let round = 0; round < 3; round++) {
+    const a = await make(`Buoy list ${round}`);
+    const b = await make(`Buoy icons ${round}`, { blockedBy: [idOf(a)] });
+    const c = await make(`Buoy names ${round}`, { blockedBy: [idOf(b)] });
+    assert.equal((await post("/api/item/edit", { ref: b, state: "done" })).status, 200);
+    const requests = [() => post("/api/item/link", { ref: a, add: { type: "blockedBy", item: idOf(c) } }), () => post("/api/item/edit", { ref: b, state: "todo" })];
+    const got = await Promise.all((round % 2 ? requests.reverse() : requests).map((send) => send()));
+    assert.deepEqual(got.map((each) => each.status).sort(), [200, 409]);
+  }
+});
+
 test("a Parent link is edited into Blocked by the same Item, and back, in one request each", async () => {
   const top = await make("Lock times");
   const child = await make("Lock colours", { parent: idOf(top) });

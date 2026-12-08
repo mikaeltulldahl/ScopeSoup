@@ -1150,6 +1150,7 @@ function Relationships({ page, reload }: { page: ItemPage; reload: () => void })
           {can && page.canEdit && !finished && <>{" "}<button type="button" onClick={() => newChild(id)}>New child {itemNoun()}</button></>}
         </span>
       </div>
+      {page.ring && <p class="error">{page.ring}</p>}
       {adding && <LinkForm start={{ type: "blockedBy", item: "" }} parents={parents} busy={busy} words="Add" onSave={(link) => write(() => postLink(page.item.key, { add: link }))} onCancel={() => setAdding(false)} />}
       {page.links.length === 0 && page.proposals.length === 0 && !adding && <p class="empty">No links to other {itemNoun(true)}.</p>}
       <ul class="rows">

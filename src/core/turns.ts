@@ -8,7 +8,7 @@ import type { Self } from "./holdings.ts";
 import { actorParts, holdDetails, isSelfPerson } from "./holdings.ts";
 import type { Situation } from "./lanes.ts";
 import { currentVerdicts, isApproved, isLive, openBlockers, openChildren, parkedForPerson, pickedTriage, situate } from "./lanes.ts";
-import { childMap, openChildrenWords } from "./links.ts";
+import { childMap, openChildrenWords, ringOf, ringWords } from "./links.ts";
 import type { Index } from "./snapshot.ts";
 import { durationWords, ms, refLabel } from "./snapshot.ts";
 import { sameFilesWords } from "./sameFiles.ts";
@@ -446,6 +446,9 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
   const blockers = picked ? [] : openBlockers(item, ctx.index);
   const children = picked ? { known: [], count: 0 } : openChildren(item, ctx.index);
   if ((blockers.length > 0 || children.count > 0) && (lane === "blocked" || lane === "todo" || (lane === "in-progress" && !change && !session))) {
+    // Opened again on the host, or linked on two machines at once, it can be in a ring of waits (decision 184): only a person ends that.
+    const ring = ringOf(item, ctx.index);
+    if (ring) return { actor: "anyone", tone: "yours", waits: "a link to remove", reason: `${ringWords(ring, false, refLabel)}.` };
     const words = blockers.map((blocker) => `${refLabel(blocker.ref)}${blocker.needsDecision ? " (needs your decision)" : ""}`);
     const waits = [...(words.length > 0 ? [`blocked by ${list(words)}`] : []), ...(children.count > 0 ? [`waits for its ${openChildrenWords(children, refLabel)}`] : [])];
     return { actor: "nobody", tone: "blocked", reason: waits.join("; ") };
