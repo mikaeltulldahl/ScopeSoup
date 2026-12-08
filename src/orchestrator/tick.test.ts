@@ -1315,7 +1315,7 @@ test("triage that finds a decision, or an item that is not ready, goes to a pers
   const w = world(config({ settings: { maxParallelSessions: { value: 3, reason: "test" } } }), [item("1"), item("2"), item("3")]);
   w.store.addUsageSample(usage(0.1, 0.1));
   await w.run();
-  w.runner.end("1", "succeeded", { ...TRIAGE_OK, hidesDecision: true, decision: { question: "Round up or down?", options: ["up", "down"], recommendation: "down" } });
+  w.runner.end("1", "succeeded", { ...TRIAGE_OK, questions: [{ question: "Round up or down?", options: ["up", "down"], recommendation: "down" }] });
   w.runner.end("2", "succeeded", { ...TRIAGE_OK, ready: false, notReadyReason: "No acceptance criteria." });
   w.runner.end("3", "succeeded", { ...TRIAGE_OK, size: "large" });
   await w.run();
@@ -1327,6 +1327,8 @@ test("triage that finds a decision, or an item that is not ready, goes to a pers
   // In the item's log: the question with its options and why the item parked, then the session, with no next step.
   assert.equal(w.lines[0], '1 question {"question":"Round up or down?","options":["up","down"],"recommendation":"down","parked":"needs-decision","set":"1@2026-11-18T10:00:00.000Z"}');
   assert.match(w.lines[1] ?? "", /^1 session \{"role":"triage","model":"model-of-triage","outcome":"succeeded",/);
+  // The session line says how many questions it asked.
+  assert.match(w.lines[1] ?? "", /"summary":"Ready, small\. 1 question for a person\."/);
   assert.doesNotMatch(w.lines[1] ?? "", /"next"/);
   assert.match(w.lines[2] ?? "", /^2 question \{"question":"Triage: not ready\. No acceptance criteria\.","parked":"not-ready","set":"1@[^"]+"\}$/);
   // The triage's verdict in words, `ready`, and the session's id, which links the step to its cost, stream and chat.
@@ -1352,7 +1354,7 @@ test("triage that finds three decisions keeps all three, writes one question eac
   w.store.addUsageSample(usage(0.1, 0.1));
   await w.run();
   const decisions = ["Round up or down?", "Which currency?", "Keep the old format?"].map((question) => ({ question, options: ["a", "b"], recommendation: "a" }));
-  w.runner.end("1", "succeeded", { ...TRIAGE_OK, hidesDecision: true, decisions });
+  w.runner.end("1", "succeeded", { ...TRIAGE_OK, questions: decisions });
   await w.run();
   assert.equal(w.job("1")?.triage?.decisions?.length, 3);
   assert.deepEqual(w.job("1")?.triage?.decisions?.map((d) => d.question), decisions.map((d) => d.question));
@@ -1367,7 +1369,7 @@ test("decisions with a blank question are not counted: not in the reason, the lo
   await w.run();
   const blank = { question: "  ", options: ["a"], recommendation: "a" };
   const two = [blank, { question: "Round up or down?", options: ["a", "b"], recommendation: "a" }, blank, { question: "Which currency?", options: ["a", "b"], recommendation: "a" }];
-  w.runner.end("1", "succeeded", { ...TRIAGE_OK, hidesDecision: true, decisions: two });
+  w.runner.end("1", "succeeded", { ...TRIAGE_OK, questions: two });
   await w.run();
   assert.equal(w.job("1")?.triage?.decisions?.length, 2);
   assert.equal(w.job("1")?.triage?.decisions?.[0]?.question, "Round up or down?");
@@ -1376,7 +1378,7 @@ test("decisions with a blank question are not counted: not in the reason, the lo
   assert.equal(w.lines.filter((line) => line.startsWith("1 question ")).length, 2);
   // One real question among blanks is a single question, asked as before.
   if (!w.runner.requests.some((request) => request.vars.itemId === "2")) await w.run();
-  w.runner.end("2", "succeeded", { ...TRIAGE_OK, hidesDecision: true, decisions: [blank, { question: "Keep the old format?", options: ["a", "b"], recommendation: "a" }] });
+  w.runner.end("2", "succeeded", { ...TRIAGE_OK, questions: [blank, { question: "Keep the old format?", options: ["a", "b"], recommendation: "a" }] });
   await w.run();
   assert.deepEqual(jobQuestions(w.job("2")!), []);
   assert.equal(w.job("2")?.triage?.decisions?.[0]?.question, "Keep the old format?");
@@ -1388,7 +1390,7 @@ test("two open questions from triage: the first answer leaves the item parked, t
   w.store.addUsageSample(usage(0.1, 0.1));
   await w.run();
   const decisions = ["Round up or down?", "Which currency?"].map((question) => ({ question, options: ["a", "b"], recommendation: "a" }));
-  w.runner.end("1", "succeeded", { ...TRIAGE_OK, hidesDecision: true, decisions });
+  w.runner.end("1", "succeeded", { ...TRIAGE_OK, questions: decisions });
   await w.run();
   assert.equal(jobQuestions(w.job("1")!).length, 2);
   const answer = (index: number, text: string) => {
@@ -2280,7 +2282,7 @@ test("any other item gets the full triage with the role's turns, whatever an old
   }
 });
 
-const ASKS = { ...TRIAGE_OK, hidesDecision: true, decision: { question: "Round up or down?", options: ["up", "down"], recommendation: "down" } };
+const ASKS = { ...TRIAGE_OK, questions: [{ question: "Round up or down?", options: ["up", "down"], recommendation: "down" }] };
 
 async function asksRun(settings: Record<string, unknown>, triage: unknown) {
   const w = world(config({ settings }), [item("1")]);
@@ -2304,7 +2306,7 @@ test("a recommended answer on a low-risk item still parked for a person, and no 
 
 test("a set of several decisions from triage is not reused; a person is asked all of them", async () => {
   const decisions = ["Round up or down?", "Which currency?", "Keep the old format?"].map((question) => ({ question, options: ["a", "b"], recommendation: "a" }));
-  const w = await asksRun({}, { ...TRIAGE_OK, risk: "low", hidesDecision: true, decisions });
+  const w = await asksRun({}, { ...TRIAGE_OK, risk: "low", questions: decisions });
   assert.deepEqual(w.runner.requests.map((request) => request.role), ["triage"]);
   assert.equal(parkedOf(w.job("1"))?.as, "needs-decision");
   assert.equal(w.reasons("orchestrator.answer_reused").length, 0);
@@ -3641,7 +3643,7 @@ test("claims across machines: a wait for a person's answers holds no claim; the 
     w.claims = true;
     const at = new Date(T0).toISOString();
     // Parked on the implementor's question, which is in the Item's log; this machine still holds the claim it worked under.
-    saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, triage: { ready: true, size: "small", paths: [], hidesDecision: false }, at: { kind: "parked", step: "implement", parked: { as: "needs-decision", reason: "Metres or feet?", at, byStep: true } } }) });
+    saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, triage: { ready: true, size: "small", paths: [] }, at: { kind: "parked", step: "implement", parked: { as: "needs-decision", reason: "Metres or feet?", at, byStep: true } } }) });
     w.store.put(item("1", { holder: { actor: mine, until: new Date(w.clock.ms + 50 * 60_000).toISOString() } }), "sync", at);
     await w.run();
     // Let go, not renewed (50 minutes left would renew a claim of work under way).
@@ -3680,7 +3682,7 @@ test("an escalation answered in the log by its set while its work could not be p
   w.claims = true;
   const at = new Date(T0).toISOString();
   // Parked on an escalation whose question line never reached the log (its writes failed), with work only this clone has.
-  const job = pickedReview("1", { pick: undefined, triage: { ready: true, size: "small", paths: [], hidesDecision: false }, at: { kind: "parked", step: "implement", parked: { as: "escalated", reason: "Writes to the log fail.", at } }, unpushed: { since: at, lastError: "the remote did not answer" } });
+  const job = pickedReview("1", { pick: undefined, triage: { ready: true, size: "small", paths: [] }, at: { kind: "parked", step: "implement", parked: { as: "escalated", reason: "Writes to the log fail.", at } }, unpushed: { since: at, lastError: "the remote did not answer" } });
   saveJobs(w.store, { [refKey(ref("1"))]: job });
   // A person answered on this board: the answer names the park's set, as its question was not read back.
   const answer: LogRecord = { at, by: { who: "Ada", agent: false }, kind: "answer", fields: { answer: "Fixed the credential: go on.", toSet: parkSet(job as Job) } };
@@ -3758,7 +3760,7 @@ test("claims across machines: a job waiting at a step while another machine's qu
   w.claimant = "scopesoup@laptop-a";
   w.claims = true;
   const at = new Date(T0).toISOString();
-  saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, head: undefined, triage: { ready: true, size: "small", paths: [], hidesDecision: false }, at: atStep("implement") }) });
+  saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, head: undefined, triage: { ready: true, size: "small", paths: [] }, at: atStep("implement") }) });
   const asked = { at, by: { who: "scopesoup", machine: "laptop-b", agent: true }, question: "Metres or feet?", options: [], set: `1@${at}` };
   w.store.put(item("1", { openQuestions: [asked], needsDecision: true }), "sync", at);
   await w.run();
@@ -3766,6 +3768,20 @@ test("claims across machines: a job waiting at a step while another machine's qu
   assert.equal(w.job("1"), undefined);
   assert.match(w.reasons("orchestrator.job_dropped")[0] ?? "", /^1 is out of date here: another machine's Scope Soup went on with it and asks a person about it now/);
   assert.equal(w.calls.filter((call) => call.startsWith("claim")).length, 0, "nothing is claimed for it");
+});
+
+test("a person's hold never runs out: a passed `until` on an Item whose job waits at implement starts no session and claims nothing (#443)", async () => {
+  const w = world(config(), [item("1")]);
+  w.claimant = "scopesoup@laptop-a";
+  w.claims = true;
+  w.store.addUsageSample(usage(0.1, 0.1));
+  const at = new Date(T0).toISOString();
+  saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, head: undefined, triage: { ready: true, size: "small", paths: [] }, at: atStep("implement") }) });
+  w.store.put(item("1", { holder: { actor: { id: "a", name: "Ada" }, until: new Date(T0 - 60 * 60_000).toISOString() } }), "sync", at);
+  await w.run();
+  await w.run();
+  assert.deepEqual(roles(w), []);
+  assert.equal(w.calls.filter((call) => call.startsWith("claim")).length, 0, "nothing is claimed over a person's hold");
 });
 
 // A question that could not be posted (the remote down) never reached the log, so another machine took the Item once the claim here ran
@@ -3776,7 +3792,7 @@ test("claims across machines: a park whose question is still to be posted is out
   w.claims = true;
   const at = new Date(T0).toISOString();
   const parked = { as: "escalated" as const, reason: "metaBranch could not be written.", at, byStep: true as const, retry: "post" as const, posting: "Nothing to change?" };
-  saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, head: undefined, triage: { ready: true, size: "small", paths: [], hidesDecision: false }, at: { kind: "parked", step: "implement", parked } }) });
+  saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, head: undefined, triage: { ready: true, size: "small", paths: [] }, at: { kind: "parked", step: "implement", parked } }) });
   const asked = { at, by: { who: "scopesoup", machine: "laptop-b", agent: true }, question: "Nothing to change?", options: [], set: `1@${at}` };
   w.store.put(item("1", { openQuestions: [asked], needsDecision: true }), "sync", at);
   await w.run();
@@ -3823,7 +3839,7 @@ test("claims across machines: work under way whose claim read-back finds a block
     w.claims = true;
     const job = picked
       ? { ...pickedReview("1", { pick: { by: "Ada", to: "triage" }, head: undefined, at: atStep("triage") }), epoch: 0 }
-      : { ...pickedReview("1", { pick: undefined, head: undefined, triage: { ready: true, size: "small", paths: [], hidesDecision: false }, at: atStep("implement") }), epoch: 0 };
+      : { ...pickedReview("1", { pick: undefined, head: undefined, triage: { ready: true, size: "small", paths: [] }, at: atStep("implement") }), epoch: 0 };
     saveJobs(w.store, { [refKey(ref("1"))]: job });
     w.onClaim = () => {
       w.store.put(item("1", { blockedBy: [ref("2")] }), "sync", new Date(w.clock.ms).toISOString());
@@ -3853,7 +3869,7 @@ test("claims across machines: a job waiting at a step is out of date once anothe
       w.claimant = "scopesoup@laptop-a";
       w.claims = true;
       const before: LogRecord = { at, by: { who: "scopesoup", machine: "laptop-b", agent: true }, kind: "session", fields: { role: "triage", outcome: "failed", sessionId: "b0" } };
-      saveJobs(w.store, { [refKey(ref("1"))]: { ...pickedReview("1", { pick: undefined, head: undefined, triage: { ready: true, size: "small", paths: [], hidesDecision: false }, at: atStep("implement") }), epoch: 1 } });
+      saveJobs(w.store, { [refKey(ref("1"))]: { ...pickedReview("1", { pick: undefined, head: undefined, triage: { ready: true, size: "small", paths: [] }, at: atStep("implement") }), epoch: 1 } });
       const line: LogRecord = { at, by: { who: "scopesoup", machine: by, agent: true }, kind, fields: kind === "session" ? { role: "triage", outcome: "succeeded", sessionId: "s9" } : { on: [], after: 0 } };
       w.store.put(item("1", { log: [before, line] }), "sync", at);
       await w.run();
@@ -4195,7 +4211,7 @@ test("a hold's end without a wrap-up (#5): no session to resume, or a restart, k
     const at = new Date(T0).toISOString();
     const parked = { as: "needs-decision" as const, reason: "Metres?", at, byStep: true as const };
     const keeps = { is: "holding" as const, until: new Date(T0 + 4 * 60_000).toISOString(), instance: how === "restart" ? "run-0" : "run-1" };
-    saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, head: undefined, implement: { done: false, summary: "Asked about metres." }, ...(how === "no session" ? {} : { agentSession: "agent-s1" }), triage: { ready: true, size: "small", paths: [], hidesDecision: false }, at: { kind: "parked", step: "implement", parked, keeps } }) });
+    saveJobs(w.store, { [refKey(ref("1"))]: pickedReview("1", { pick: undefined, head: undefined, implement: { done: false, summary: "Asked about metres." }, ...(how === "no session" ? {} : { agentSession: "agent-s1" }), triage: { ready: true, size: "small", paths: [] }, at: { kind: "parked", step: "implement", parked, keeps } }) });
     if (how === "push fails") {
       w.runner.saveFails = true;
       w.clock.ms = T0 + 5 * 60_000;
@@ -4238,7 +4254,7 @@ test("an answer given while a wrap-up ran goes on here at the first tick after a
     const at = new Date(T0).toISOString();
     // The wrap-up session s9 was this machine's earlier run: no session of it is left.
     const parked = { as: "needs-decision" as const, reason: "Metres?", at, byStep: true as const };
-    const job = pickedReview("1", { pick: undefined, head: undefined, implement: { done: false, summary: "Asked about metres." }, triage: { ready: true, size: "small", paths: [], hidesDecision: false }, at: { kind: "parked", step: "implement", parked, keeps: { is: "wrapping", session: "s9" } } });
+    const job = pickedReview("1", { pick: undefined, head: undefined, implement: { done: false, summary: "Asked about metres." }, triage: { ready: true, size: "small", paths: [] }, at: { kind: "parked", step: "implement", parked, keeps: { is: "wrapping", session: "s9" } } });
     saveJobs(w.store, { [refKey(ref("1"))]: job });
     const answer: LogRecord = { at, by: { who: "Ada", agent: false }, kind: "answer", fields: { answer: "Metres.", toSet: parkSet(job as Job) } };
     w.store.put(item("1", { log: [answer], holder: { actor: mine, until: new Date(w.clock.ms + 50 * 60_000).toISOString() } }), "sync", at);
@@ -4866,7 +4882,7 @@ test("a restructuring shown after its triage's questions are answered is on the 
 });
 
 // An answered question is not asked again after re-triage unless the item changed.
-const REWORDED = { ...TRIAGE_OK, hidesDecision: true, decision: { question: "Should amounts be rounded upward or downward?", options: ["down", "up"], recommendation: "down" } };
+const REWORDED = { ...TRIAGE_OK, questions: [{ question: "Should amounts be rounded upward or downward?", options: ["down", "up"], recommendation: "down" }] };
 
 async function answeredRun(changeText: boolean) {
   const w = world(config(), [item("1", { body: "Round the amounts." })]);
@@ -5823,7 +5839,7 @@ test("a rewrite that keeps the description and asks nothing goes on at once; an 
 
 // --- on GitHub the questions an Item parked on are comments, and their answers are read from GitHub ---
 
-const TWO_QUESTIONS = { ...TRIAGE_OK, hidesDecision: true, decisions: [{ question: "Round up or down?", options: ["up", "down"], recommendation: "down" }, { question: "Which unit?", options: ["metres", "feet"], recommendation: "metres" }] };
+const TWO_QUESTIONS = { ...TRIAGE_OK, questions: [{ question: "Round up or down?", options: ["up", "down"], recommendation: "down" }, { question: "Which unit?", options: ["metres", "feet"], recommendation: "metres" }] };
 
 /** Item 1 gets a triage session on a fake GitHub; asking, settling and the re-reads are the real ones. `clocked`: the host reads the world's clock. */
 async function questionWorld(clocked = false, numbers: number[] = [1]) {
@@ -5889,7 +5905,7 @@ test("an Item parked on two questions posts two question comments and the label;
 
 test("a deleted question comment un-parks the Item, and it starts again at its triage; a quiet poll costs nothing", async () => {
   const { w, fake, host, deps } = await questionWorld();
-  w.runner.end("1", "succeeded", { ...TRIAGE_OK, hidesDecision: true, decision: { question: "Round up or down?", options: ["up", "down"], recommendation: "down" } });
+  w.runner.end("1", "succeeded", { ...TRIAGE_OK, questions: [{ question: "Round up or down?", options: ["up", "down"], recommendation: "down" }] });
   await tick(deps);
   const id = parkedOf(loadJobs(w.store)[ghKey("1")])?.questions?.[0];
   assert.ok(id);
@@ -6159,7 +6175,7 @@ test("on GitHub, with the records on a real meta branch: a claim that runs out w
 test("a deleted question is kept as it was asked, once, whatever words it has", async () => {
   const { w, fake, deps, sync } = await questionWorld();
   const question = "Fixes #2, or ask @kim?";
-  w.runner.end("1", "succeeded", { ...TRIAGE_OK, hidesDecision: true, decision: { question, options: ["fix", "ask"], recommendation: "fix" } });
+  w.runner.end("1", "succeeded", { ...TRIAGE_OK, questions: [{ question, options: ["fix", "ask"], recommendation: "fix" }] });
   await tick(deps);
   const [id] = parkedOf(loadJobs(w.store)[ghKey("1")])!.questions!;
   assert.doesNotMatch(fake.comments.get("1")!.find((comment) => String(comment.id) === id)!.body!, /Fixes #2/, "made inert on GitHub");
@@ -6184,7 +6200,7 @@ test("after Q2 is deleted unanswered the next question is Q3: the record keeps t
   assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /was deleted on github: the Item is no longer parked/);
   assert.deepEqual(fake.records.of({ host: "github", id: "1" }).filter((line) => line.kind === "withdrawn").map((line) => line.fields.questions), [[{ question: "Which unit?", n: 2 }]]);
   assert.deepEqual(roles(w), ["triage", "triage"]);
-  w.runner.end("1", "succeeded", { ...TRIAGE_OK, hidesDecision: true, decision: { question: "Which tide datum?", options: ["chart datum", "mean sea level"], recommendation: "chart datum" } });
+  w.runner.end("1", "succeeded", { ...TRIAGE_OK, questions: [{ question: "Which tide datum?", options: ["chart datum", "mean sea level"], recommendation: "chart datum" }] });
   await tick(deps);
   const asked = questionsOn(fake).at(-1)!;
   assert.match(asked.body!, /^\*\*Q3: Which tide datum\?\*\*/);
@@ -6216,7 +6232,7 @@ test("deleting Q1 while Q2 is open withdraws Q2: edited to say so, and no longer
 
 test("after Q1 (\"Which unit?\") is deleted, the next triage's prompt names it and says not to ask it again; later prompts too", async () => {
   const { w, fake, deps, sync } = await questionWorld();
-  w.runner.end("1", "succeeded", { ...TRIAGE_OK, hidesDecision: true, decision: { question: "Which unit?", options: ["metres", "feet"], recommendation: "metres" } });
+  w.runner.end("1", "succeeded", { ...TRIAGE_OK, questions: [{ question: "Which unit?", options: ["metres", "feet"], recommendation: "metres" }] });
   await tick(deps);
   fake.deleteComment(Number(parkedOf(loadJobs(w.store)[ghKey("1")])!.questions![0]));
   await sync();
@@ -6903,7 +6919,7 @@ test("Jira at level 2: claimed in the records, a question comment answered by a 
   assert.equal(w.store.get<WorkItem>(made.work)?.holder?.actor.id, "scopesoup@laptop-a");
 
   // The triage asks: one question comment with its property, and the needs-decision label.
-  w.runner.end(made.work.id, "succeeded", { ...TRIAGE_OK, hidesDecision: true, decision: { question: "Round up or down?", options: ["up", "down"], recommendation: "down" } });
+  w.runner.end(made.work.id, "succeeded", { ...TRIAGE_OK, questions: [{ question: "Round up or down?", options: ["up", "down"], recommendation: "down" }] });
   await tick(deps);
   assert.equal(parkedOf(loadJobs(w.store)[key])?.as, "needs-decision");
   const comments = jira.fake.comments[made.work.id] ?? [];
@@ -7175,7 +7191,7 @@ test("Backlog (decision 121): a question another Item's triage asked about an It
 /** A job parked by triage's verdict and overruled by a person (src/server/moves.ts): at the implement step, with Ada's ask. */
 const overruled = (id: string, over: Record<string, unknown> = {}) => ({
   item: ref(id), workspace: workspaceKey(ref(id)), branch: `scopesoup/${id}`, failures: 0, fixRounds: 0,
-  startedAt: new Date(T0).toISOString(), triage: { ready: false, notReadyReason: "Vague.", size: "large" as const, paths: ["src/a.ts"], hidesDecision: false }, pick: { by: "Ada", to: "implement" as const }, at: atStep("implement"), ...over
+  startedAt: new Date(T0).toISOString(), triage: { ready: false, notReadyReason: "Vague.", size: "large" as const, paths: ["src/a.ts"] }, pick: { by: "Ada", to: "implement" as const }, at: atStep("implement"), ...over
 });
 
 test("Implement anyway runs the implement step below level 2, even at level 0, with triage's notes as they are; its settling clears the ask", async () => {
@@ -7201,7 +7217,7 @@ test("Backlog (decision 121): work a person put under way never stalls there; Im
   // The board moves the Item to To do at Implement anyway; this is the safety net if that edit has not been read back yet.
   const w = world(config({ level: 3 }), [item("1", { backlog: true })]);
   w.store.addUsageSample(usage(0.1, 0.1));
-  saveJobs(w.store, { [refKey(ref("1"))]: overruled("1", { triage: { ...TRIAGE_OK, hidesDecision: false } }) });
+  saveJobs(w.store, { [refKey(ref("1"))]: overruled("1", { triage: { ...TRIAGE_OK } }) });
   await w.run();
   assert.deepEqual(roles(w), ["implement"]);
   await step(w, "1", "succeeded", IMPLEMENT_OK);
@@ -7215,7 +7231,7 @@ test("Backlog (decision 121): work a person put under way never stalls there; Im
 test("Backlog (decision 121): a job with a revision (a person's hand-back sent back by review) goes on to implement", async () => {
   const w = world(config({ level: 3 }), [item("1", { backlog: true })]);
   w.store.addUsageSample(usage(0.1, 0.1));
-  saveJobs(w.store, { [refKey(ref("1"))]: overruled("1", { pick: undefined, head: "a".repeat(40), triage: { ...TRIAGE_OK, hidesDecision: false } }) });
+  saveJobs(w.store, { [refKey(ref("1"))]: overruled("1", { pick: undefined, head: "a".repeat(40), triage: { ...TRIAGE_OK } }) });
   await w.run();
   assert.deepEqual(roles(w), ["implement"]);
 });
@@ -7225,14 +7241,14 @@ test("the implementor's model by triage's size, and one step stronger after two 
   const started = async (over: Record<string, unknown>, cfg: Record<string, unknown> = { roles }) => {
     const w = world(config({ level: 3, ...cfg }), [item("1")]);
     w.store.addUsageSample(usage(0.1, 0.1));
-    saveJobs(w.store, { [refKey(ref("1"))]: overruled("1", { pick: undefined, triage: { ...TRIAGE_OK, hidesDecision: false }, ...over }) });
+    saveJobs(w.store, { [refKey(ref("1"))]: overruled("1", { pick: undefined, triage: { ...TRIAGE_OK }, ...over }) });
     await w.run();
     return { model: w.runner.requests[0]?.model, line: w.reasons("orchestrator.started")[0] ?? "" };
   };
   assert.equal((await started({})).model, "haiku", "small");
-  assert.equal((await started({ triage: { ...TRIAGE_OK, size: "medium", hidesDecision: false } })).model, undefined, "a size left out takes the role's model");
+  assert.equal((await started({ triage: { ...TRIAGE_OK, size: "medium" } })).model, undefined, "a size left out takes the role's model");
   assert.equal((await started({ triage: undefined })).model, undefined, "no size counts as medium");
-  assert.equal((await started({ triage: { ...TRIAGE_OK, size: "large", hidesDecision: false } })).model, "opus");
+  assert.equal((await started({ triage: { ...TRIAGE_OK, size: "large" } })).model, "opus");
   // One send-back: no step-up yet. Two: haiku steps up to sonnet for the round that answers the review, and the start line says so.
   const changes = { review: { verdict: "changes" as const, findings: [] }, resumeWith: "Fix it." };
   assert.equal((await started({ ...changes, reviewSendBacks: 1, fixRounds: 1 })).model, "haiku");
@@ -7247,7 +7263,7 @@ test("the implementor's model by triage's size, and one step stronger after two 
   assert.deepEqual([(await started({ ...changes, reviewSendBacks: 2, at: { kind: "implement", run: { is: "waiting" }, merge: true } })).model, (await started({ review: { verdict: "approve", findings: [] }, resumeWith: "Merge.", reviewSendBacks: 2, at: { kind: "implement", run: { is: "waiting" }, merge: true } })).model], ["haiku", "haiku"]);
   assert.equal((await started({ ...changes, reviewSendBacks: 2, at: { kind: "implement", run: { is: "waiting" }, shouldRound: true } })).model, "haiku");
   // The strongest has nothing above it, and an unknown name has no order: no step-up.
-  assert.doesNotMatch((await started({ ...changes, reviewSendBacks: 2, triage: { ...TRIAGE_OK, size: "large", hidesDecision: false } })).line, /Stepped up/);
+  assert.doesNotMatch((await started({ ...changes, reviewSendBacks: 2, triage: { ...TRIAGE_OK, size: "large" } })).line, /Stepped up/);
   const odd = await started({ ...changes, reviewSendBacks: 2 }, { roles: { implement: { model: "sonnet", modelBySize: { small: "house-model" } } } });
   assert.deepEqual([odd.model, /Stepped up/.test(odd.line)], ["house-model", false]);
   // Without modelBySize every size runs on the role's model, as before, and nothing steps up.
@@ -7661,7 +7677,7 @@ test("on GitHub a failing push posts no question: nothing to answer, the board s
   w.claims = true;
   w.claimant = "scopesoup@laptop-a";
   w.runner.saveFails = true;
-  w.runner.end("1", "succeeded", { ...TRIAGE_OK, hidesDecision: true, decision: { question: "Round up or down?", options: ["up", "down"], recommendation: "down" } });
+  w.runner.end("1", "succeeded", { ...TRIAGE_OK, questions: [{ question: "Round up or down?", options: ["up", "down"], recommendation: "down" }] });
   await tick(deps);
   const comments = fake.comments.get("1")!.length;
   w.clock.ms += 11 * 60_000;

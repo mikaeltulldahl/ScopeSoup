@@ -22,6 +22,7 @@ import { restructuringNow } from "../core/restructure.ts";
 import { personScope, triageScope } from "../core/scope.ts";
 import type { LogRecord, OpenQuestion, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
+import { holdStands } from "../model/people.ts";
 import { linkAsked, rewriteAsks } from "../core/questions.ts";
 import type { Store } from "../store/store.ts";
 import type { Context } from "./context.ts";
@@ -426,7 +427,7 @@ export function recoverFromLogs(ctx: Context, items: readonly WorkItem[]): strin
   // for a person's answers that machine posted (it holds no claim, #271) is a wait here too, and the claim decides who goes on.
   const claimant = ctx.deps.actions.claimant;
   const heldElsewhere = (item: WorkItem): boolean =>
-    !!claimant && !!item.holder && item.holder.actor.id !== claimant && (item.holder.until === undefined || Date.parse(item.holder.until) > Date.parse(ctx.at));
+    !!claimant && !!item.holder && item.holder.actor.id !== claimant && holdStands(item.holder, Date.parse(ctx.at));
   const takenElsewhere = new Set(items.filter((item) => heldElsewhere(item) && item.holder!.actor.bot === true && !ctx.jobs[refKey(item.ref)]).map((item) => refKey(item.ref)));
   const known = Object.fromEntries(Object.entries(seen).filter(([key]) => !takenElsewhere.has(key)));
   const fresh: WorkItem[] = [];

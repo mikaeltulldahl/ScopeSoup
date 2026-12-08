@@ -52,7 +52,7 @@ const CONFIG: ProjectConfig = (() => {
 })();
 
 const SHA1 = "1111111111111111111111111111111111111111";
-const TRIAGE_OK = { ready: true, size: "small", paths: ["src/a.ts"], hidesDecision: false, risk: "low", riskReason: "plain code" };
+const TRIAGE_OK = { ready: true, size: "small", paths: ["src/a.ts"], risk: "low", riskReason: "plain code" };
 const IMPLEMENT_OK = { done: true, summary: "Added the parser.", risk: "low", riskReason: "plain code" };
 const REVIEW_OK = { verdict: "approve", findings: [], risk: "low", riskReason: "plain code" };
 
@@ -183,7 +183,7 @@ test("a pending question and its later answer both survive the deleted local sto
   const key = refKey(item);
   const first = start(host);
   await first.run();
-  await first.end("succeeded", { ...TRIAGE_OK, hidesDecision: true, decision: { question: "Letters or digits in ids?", options: ["letters", "digits"], recommendation: "letters" } });
+  await first.end("succeeded", { ...TRIAGE_OK, questions: [{ question: "Letters or digits in ids?", options: ["letters", "digits"], recommendation: "letters" }] });
   assert.equal(parkedOf(loadJobs(first.store)[key])?.as, "needs-decision");
 
   // Deleted: the item still waits, with its question, and nothing is started.
@@ -228,7 +228,7 @@ test("an answer given after the store was lost and before the read-back does not
   const { host, item } = await project();
   const first = start(host);
   await first.run();
-  await first.end("succeeded", { ...TRIAGE_OK, hidesDecision: true, decision: { question: "Letters or digits in ids?", options: ["letters", "digits"], recommendation: "letters" } });
+  await first.end("succeeded", { ...TRIAGE_OK, questions: [{ question: "Letters or digits in ids?", options: ["letters", "digits"], recommendation: "letters" }] });
   const asked = first.store.get<WorkItem>(item)?.openQuestions?.[0];
   await host.write!.appendLog!(item, { kind: "answer", by: { who: "Ada", agent: false }, fields: { answer: "letters", to: asked!.at } });
 
@@ -251,7 +251,7 @@ test("an answer a person gave on one machine's board is an answer on every machi
   const { host, item } = await project();
   const first = start(host);
   await first.run();
-  await first.end("succeeded", { ...TRIAGE_OK, hidesDecision: true, decision: { question: "Letters or digits in ids?", options: ["letters", "digits"], recommendation: "letters" } });
+  await first.end("succeeded", { ...TRIAGE_OK, questions: [{ question: "Letters or digits in ids?", options: ["letters", "digits"], recommendation: "letters" }] });
 
   // Another machine on the same meta branch, with its own store: the person answers on its board.
   const second = start(host);
@@ -282,7 +282,7 @@ test("three open triage questions all wait again after a deleted store; the firs
     { question: "Keep the old parser?", options: ["keep", "drop"], recommendation: "drop" },
     { question: "Log parse errors?", options: ["yes", "no"], recommendation: "yes" },
   ];
-  await first.end("succeeded", { ...TRIAGE_OK, hidesDecision: true, decisions });
+  await first.end("succeeded", { ...TRIAGE_OK, questions: decisions });
   assert.equal(parkedOf(loadJobs(first.store)[key])?.as, "needs-decision");
   await first.sync();
   assert.equal(first.store.get<WorkItem>(item)?.openQuestions?.length, 3);

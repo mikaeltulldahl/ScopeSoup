@@ -116,7 +116,7 @@ function poolConfig(r: Repos, raw: Record<string, unknown> = {}): ProjectConfig 
   return result.config;
 }
 
-const ANSWER = { ready: true, size: "small", paths: ["work.txt"], hidesDecision: false, risk: "low", riskReason: "synthetic", done: true, summary: "Did it." };
+const ANSWER = { ready: true, size: "small", paths: ["work.txt"], risk: "low", riskReason: "synthetic", done: true, summary: "Did it." };
 
 function makeRunner(store: Store, config: ProjectConfig, clock: { ms: number }, env: Record<string, string> = {}): Runner {
   const runner = createRunner({
