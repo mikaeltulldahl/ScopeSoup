@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { inertFile, inertText } from "./hostText.ts";
+import { inertFile, inertText, inertTextKeepingCode, splitCode, withoutIssueLinks } from "./hostText.ts";
 
 const Z = "\u200b";
 
@@ -54,4 +54,48 @@ test("no image reaches a host: an attached one is named, any other becomes its a
   assert.match(out, /pixel \(image: https:\/\/tracker\.example\/pixel\.gif\) \(image: x\)/);
   // Nothing a host would draw as a picture is left.
   assert.doesNotMatch(out, /!\[|<img|media\//i);
+});
+
+test("code is kept as it is, the text around it is made inert", () => {
+  const text = "ping @bob and `@name closes #3` then\n\n```ts\nconst a = \"@x\"; // fixes #1\n```\n\nmore @carol";
+  assert.equal(inertTextKeepingCode(text), `ping @${Z}bob and \`@name closes #3\` then\n\n\`\`\`ts\nconst a = "@x"; // fixes #1\n\`\`\`\n\nmore @${Z}carol`);
+  assert.equal(inertTextKeepingCode(text, { issueLinks: false }).includes("`@name closes #3`"), true);
+});
+
+test("a malformed or unclosed code span or fence is not code: no mention gets through", () => {
+  const cases = [
+    "`unclosed @bob",
+    "``two`one @bob ``` @bob",
+    "``` \n@bob\nno closing fence",
+    "~~~\n@bob\n```\n@carol",
+    "`a | @bob`",
+    "<a title=\"`\">@bob `",
+    "\\`@bob\\`",
+    "line one `starts\n@bob ends` here",
+    "> ```\n> @bob\n> ```",
+    "- item\n\n    ```\n    @bob\n    ```",
+    "<div>\n```\n@bob\n```\n</div>",
+    "<pre>\n\n```\n@bob\n```",
+    "```a`b\n@bob\n```",
+  ];
+  for (const text of cases) assert.doesNotMatch(inertTextKeepingCode(text), /@(?=[a-z])/, text);
+});
+
+test("a fence closes only with the same kind of fence, at least as long", () => {
+  const out = inertTextKeepingCode("````\n```\n@bob\n```\n````\n@carol");
+  assert.match(out, /````\n```\n@bob\n```\n````\n@​carol/);
+  assert.match(inertTextKeepingCode("~~~\n```\n@bob\n~~~\n@carol"), /@bob\n~~~\n@​carol/);
+});
+
+test("the pieces put together are the text", () => {
+  for (const text of ["", "a", "`a` b `c", "```\nx", "x\r\n```\r\ny\r\n```\r\nz", "``a`b`` `"]) assert.equal(splitCode(text).map((piece) => piece.text).join(""), text);
+});
+
+test("a bare #12 and GH-12 link to nothing, outside code, and read the same", () => {
+  const out = withoutIssueLinks("see #12, (#7) and GH-3; `#4`; owner/name#5; &#39; [a](#top) https://x.example/p#9\n```\n#8\n```");
+  assert.equal(out.replaceAll(Z, ""), "see #12, (#7) and GH-3; `#4`; owner/name#5; &#39; [a](#top) https://x.example/p#9\n```\n#8\n```");
+  assert.equal(out, `see #${Z}12, (#${Z}7) and GH-${Z}3; \`#4\`; owner/name#5; &#39; [a](#top) https://x.example/p#9
+\`\`\`
+#8
+\`\`\``);
 });

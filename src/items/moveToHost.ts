@@ -10,6 +10,9 @@
 // Relationships (decision 177) go with them: a child is made under its parent's new issue (parents first), and once every issue exists
 // each Item's parent is checked by reading it back, its blockers and other links are written, and Jira's "relates to" is added to a
 // parent it could only keep in Scope Soup's record. What points to an Item that is not moved is left out and named in the report.
+// What Scope Soup kept of an Item and the host has no field for (its vote, a person's size and paths) goes in the new issue's record in one commit
+// with a `carried` line (`carryOver`); a rerun writes nothing, and no vote or size already there is overwritten. Moved text keeps code as it is,
+// and on GitHub a bare `#12` links to nothing (`movedText`).
 // A history comment can be posted twice if a run stops between it and its `moved` line.
 // (`githubMove.ts` is the other way: GitHub issues imported into the meta branch.)
 
