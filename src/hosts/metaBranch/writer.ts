@@ -307,6 +307,13 @@ interface ReadState {
   text(path: string): Promise<string | null>;
 }
 
+/** What a write outside the items may change, and what it is called when it tried to change more. */
+const AREAS = {
+  settings: { owns: isSettingsPath, what: "A save of the settings" },
+  requests: { owns: isRequestsLog, what: "A request" },
+  records: { owns: (path: string): boolean => Boolean(recordOf(path)), what: "A record" },
+};
+
 interface Plan {
   /** The item written: every changed path must be in its directory. */
   id: string;
@@ -314,12 +321,8 @@ interface Plan {
   ids?: string[];
   message: string;
   changes: Map<string, PathChange>;
-  /** A save of the settings: every changed path must be the settings' file or log. */
-  settings?: true;
-  /** A line of the picks' requests: the only changed path is a month's requests file. */
-  requests?: true;
-  /** Lines of issues' records: every changed path is one. */
-  records?: true;
+  /** A write outside the items: every changed path must be of this area (`AREAS`). */
+  area?: keyof typeof AREAS;
   /** The commit's author, when it is not the writer's person (the committer stays the writer's). */
   author?: Person;
 }
@@ -536,16 +539,9 @@ export function createWriter(config: WriterConfig): Writer {
       // Nothing from a title or an id gets out of the item's own directory; a save of the settings changes only their files.
       const allowed = new Set(planned.ids ?? [id]);
       for (const path of planned.changes.keys()) {
-        if (planned.settings) {
-          if (!isSettingsPath(path)) throw new Error(`A save of the settings tried to change ${path}; nothing was written.`);
-          continue;
-        }
-        if (planned.requests) {
-          if (!isRequestsLog(path)) throw new Error(`A request tried to change ${path}; nothing was written.`);
-          continue;
-        }
-        if (planned.records) {
-          if (!recordOf(path)) throw new Error(`A record tried to change ${path}; nothing was written.`);
+        if (planned.area) {
+          const { owns, what } = AREAS[planned.area];
+          if (!owns(path)) throw new Error(`${what} tried to change ${path}; nothing was written.`);
           continue;
         }
         const owner = itemPath(path)?.id;
@@ -965,16 +961,15 @@ export function createWriter(config: WriterConfig): Writer {
     }
   }
 
-  async function shareNow(fetchFirst: boolean, quick?: RunGit): Promise<SharingReport> {
+  /** `push`: what is here is pushed. `share`: the remote is fetched first. `fetch`: it is only fetched, with the quick git. */
+  async function shareNow(round: "push" | "share" | "fetch"): Promise<SharingReport> {
     const report = newReport();
     try {
       if (!(await sharing())) return (last = report);
       report.state = "pending";
       await staleLocks(report);
-      if (fetchFirst) {
-        await integrate(report, await fetchRemote(undefined, quick));
-      }
-      if (config.fetchOnly || quick) {
+      if (round !== "push") await integrate(report, await fetchRemote(undefined, round === "fetch" ? config.quick ?? network : undefined));
+      if (config.fetchOnly || round === "fetch") {
         const { local, seen } = await heads();
         if (local === seen) report.state = "shared";
       } else await push(report);
@@ -998,7 +993,7 @@ export function createWriter(config: WriterConfig): Writer {
   async function write(plan: (state: ReadState) => Promise<Plan>, options: SharedWrite = {}): Promise<WriteResult> {
     const done = await commitWrite(plan);
     // A write that changed nothing still pushes what an earlier round left behind.
-    const sharing = await shareNow(false);
+    const sharing = await shareNow("push");
     // Taken back while nothing is on top of it. Should the push have landed after all, the next fetch brings the commit here again.
     if (options.onlyShared && sharing.state === "pending" && done.changed && done.commit && done.parent && (await moveMeta(done.parent, done.commit))) {
       tipCache = null;
@@ -1045,7 +1040,7 @@ export function createWriter(config: WriterConfig): Writer {
     report.renamed = done.renamed;
     report.conflicts = done.conflicts;
     // ...and this machine's own commits on top of it are pushed.
-    report.sharing = await shareNow(false);
+    report.sharing = await shareNow("push");
     return report;
   }
 
@@ -1053,7 +1048,7 @@ export function createWriter(config: WriterConfig): Writer {
   async function migrateNow(): Promise<MigrationResult> {
     // On top of what the others have: fetch and share first. A problem with that leaves the migration for later.
     if (await sharing()) {
-      const first = await shareNow(true);
+      const first = await shareNow("share");
       if (first.state !== "shared") return { state: "waiting", why: `${ref} could not be brought up to the remote's first: ${first.problem ?? "the remote kept moving"}` };
     }
     const parent = (await heads()).local;
@@ -1080,7 +1075,7 @@ export function createWriter(config: WriterConfig): Writer {
       return { state: "waiting", why: `${ref} was moved by another writer while the migration was made; it is tried again` };
     }
     tipCache = { commit, tree: made.tree };
-    return { state: "migrated", from: found.format, to: META_FORMAT, commit, sharing: await shareNow(false) };
+    return { state: "migrated", from: found.format, to: META_FORMAT, commit, sharing: await shareNow("push") };
   }
 
   return {
@@ -1098,7 +1093,7 @@ export function createWriter(config: WriterConfig): Writer {
           const current = await state.text(SETTINGS_FILE);
           const next = update(current);
           made = [];
-          if (next === null || next.text === current) return { id: "settings", settings: true, message: "", changes: new Map() };
+          if (next === null || next.text === current) return { id: "settings", area: "settings", message: "", changes: new Map() };
           const line = serializeLogLine({ at, by: { who: by.who, machine, agent: false }, kind: "settings", fields: { changes: next.changes } });
           const old = (await state.text(SETTINGS_LOG)) ?? "";
           const log = appendLines(old, [line]);
@@ -1107,13 +1102,13 @@ export function createWriter(config: WriterConfig): Writer {
           const keys = [...new Set(next.changes.map((change) => change.key))];
           return {
             id: "settings",
-            settings: true,
+            area: "settings",
             author,
             message: `Settings: ${keys.join(", ").slice(0, 200)}\n\nSaved by ${by.who} on ${machine}.`,
             changes: new Map<string, PathChange>([[SETTINGS_FILE, { text: next.text }], [SETTINGS_LOG, { text: log }]]),
           };
         });
-        const sharing = await shareNow(false);
+        const sharing = await shareNow("push");
         return { commit: done.commit, changed: done.changed, changes: done.changed ? made : [], sharing };
       });
     },
@@ -1126,9 +1121,9 @@ export function createWriter(config: WriterConfig): Writer {
           const file = requestsFile(at);
           const log = appendLines((await state.text(file)) ?? "", [line]);
           if (Buffer.byteLength(log, "utf8") > Math.min(maxAppend, MAX_FILE_BYTES)) throw new RefusedWrite(`This month's requests (${file}) would be over ${Math.min(maxAppend, MAX_FILE_BYTES)} bytes; nothing more is written until next month.`);
-          return { id: "requests", requests: true, message: `Requests: ${input.kind} by ${input.by.who} on ${machine}`, changes: new Map<string, PathChange>([[file, { text: log }]]) };
+          return { id: "requests", area: "requests", message: `Requests: ${input.kind} by ${input.by.who} on ${machine}`, changes: new Map<string, PathChange>([[file, { text: log }]]) };
         });
-        return { commit: done.commit, sharing: await shareNow(false) };
+        return { commit: done.commit, sharing: await shareNow("push") };
       });
     },
 
@@ -1151,9 +1146,9 @@ export function createWriter(config: WriterConfig): Writer {
             logs.set(path, next);
           }
           const said = `Records: ${[...new Set(writes.map((write) => write.kind))].join(", ")} on ${[...new Set(writes.map((write) => write.item.id))].join(", ")}`;
-          return { id: "records", records: true, message: said.slice(0, 200), changes: new Map<string, PathChange>([...logs].map(([path, text]) => [path, { text }])) };
+          return { id: "records", area: "records", message: said.slice(0, 200), changes: new Map<string, PathChange>([...logs].map(([path, text]) => [path, { text }])) };
         });
-        return { commit: done.commit, sharing: await shareNow(false) };
+        return { commit: done.commit, sharing: await shareNow("push") };
       });
     },
 
@@ -1256,7 +1251,7 @@ export function createWriter(config: WriterConfig): Writer {
       }
       return serial(async () => {
         const done = await commitWrite(plan);
-        const sharing = await shareNow(false);
+        const sharing = await shareNow("push");
         // An item this batch made whose id another machine had taken meanwhile moved while it was shared.
         const moves = new Map(sharing.renamed.map((rename) => [rename.from, rename.to]));
         const items = new Map([...planned].map(([key, item]) => [key, item.created && moves.has(item.id) ? { ...item, id: moves.get(item.id) as string } : item]));
@@ -1326,9 +1321,9 @@ export function createWriter(config: WriterConfig): Writer {
       });
     },
 
-    share: () => serial(() => shareNow(true)),
+    share: () => serial(() => shareNow("share")),
 
-    fetch: () => serial(() => shareNow(true, config.quick ?? network)),
+    fetch: () => serial(() => shareNow("fetch")),
 
     accept: () => serial(() => acceptIncoming()),
 
