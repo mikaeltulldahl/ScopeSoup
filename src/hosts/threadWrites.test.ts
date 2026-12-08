@@ -81,6 +81,22 @@ export const SITUATIONS: Situation[] = [
     ],
   },
   {
+    name: "two questions answered on two lines of one reply",
+    async play(w) {
+      const posted = await w.did("rewrite", () => w.a.postRewrite(w.ref, REWRITE));
+      await w.did("ask", () => w.a.askQuestions(w.ref, [{ ...QUESTION, rewrite: posted!.id }, { ...UNIT, rewrite: posted!.id }]));
+      await w.says("robin", "A1: down\nA2: metres");
+      await w.shows();
+    },
+    gives: [
+      "rewrite: {\"id\":\"c1\"}",
+      "  label on, read comments, post",
+      "ask: {\"ids\":[\"c2\",\"c3\"],\"numbers\":[1,2]}",
+      "  read comments, post, post",
+      "shows 4 comments, labelled, waits; c2 = \"down\" by <robin>; c3 = \"metres\" by <robin>; rewrite c1, round 1",
+    ],
+  },
+  {
     name: "two questions answered together; one of two answered already refuses both",
     async play(w) {
       const ids = (await w.did("ask", () => w.a.askQuestions(w.ref, [QUESTION, UNIT, { ...UNIT, question: "Which harbour?" }])))!.ids;

@@ -117,8 +117,11 @@ export function readJiraThread(subject: Ref, thread: readonly JiraThreadComment[
       comments.push({ id: Number(comment.id), body: `${visible}\n\n${writeMarker(kind as MarkerKind, rest)}`, user, created_at: comment.created, author_association: association });
       continue;
     }
-    // A plain comment: its text, for `A1:` replies. Read from ADF or wiki text, it cannot hold a marker line, but make sure.
-    const body = readMarker(comment.markdown) ? `${comment.markdown}\n` + "​" : comment.markdown;
+    // A plain comment: its text, for `A1:` replies. A line break inside a Jira paragraph is read as Markdown's, a backslash at the line's
+    // end: before the next answer (`A2:`) that backslash would end the one above.
+    const markdown = comment.markdown.replace(/(?<!\\)((?:\\\\)*)\\\n(?=A\d+:)/g, "$1\n");
+    // Read from ADF or wiki text, it cannot hold a marker line, but make sure.
+    const body = readMarker(markdown) ? `${markdown}\n` + "​" : markdown;
     comments.push({ id: Number(comment.id), body, user, created_at: comment.created, author_association: association });
   }
   return { thread: readThread(subject, comments, self), comments, data, handbacks };
