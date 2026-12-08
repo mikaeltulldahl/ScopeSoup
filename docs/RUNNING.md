@@ -58,7 +58,7 @@ Closing the app's window quits nothing: the work goes on. **Quit Scope Soup** in
 **Upgrade to X.Y.Z** (a button on the Settings page while a newer release is known, after a yes):
 
 1. The folder of the version before the current one is deleted (at most two versions on disk).
-2. The release zip is downloaded and checked (size, SHA-256, its contents, its version), then put in place through a temporary folder. The running version's folder is never touched.
+2. The release zip is downloaded and checked (size, SHA-256, its contents, its version), then put in place through a temporary folder. The running version's folder is never touched. A release that gives no SHA-256 (neither GitHub's own nor a `.sha256` file) is not installed, and Get latest says so.
 3. The four switches (triage, implementors, review, the merge queue) are paused, and Scope Soup waits until no session and no queue batch runs. Nothing is cut off. The panel says what it waits for; Cancel stops the wait (the four stay paused).
 4. The database (`VACUUM INTO`) and this machine's `scopesoup.config.json` are copied to `<home>/backups/before-scopesoup-<version>/`, replacing the copy of the upgrade before.
 5. The pointer is switched and Scope Soup exits with code 75. The launcher starts the new version, which migrates what it must, comes up paused as after every start, and the board reloads on it.
