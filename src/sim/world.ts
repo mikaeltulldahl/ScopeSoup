@@ -155,6 +155,8 @@ export interface Rival {
 /** A restructuring a person accepted: the lists they sent or saw (their own version too), and every write made for it, in order. */
 export interface Restructured {
   item: string;
+  /** The list as triage proposed it; a list of `lists` that is another one was edited by a person, and the page warned of what it loses (`lostText`). */
+  proposed?: RestructureOp[];
   lists: RestructureOp[][];
   writes: ItemWrite[];
   /** The texts an edit of another Item may replace ("<id> <itemTextHash>"): what the triage could read when it started, and what the person was shown and chose to replace. */
@@ -1153,6 +1155,7 @@ export class SimWorld {
     if (writes.length === 0 && got.status !== 200 && !rivalWon && !entry.stuck) return;
     if (action === "reject" && pressed.length === 0) return;
     all.set(plan.id, entry);
+    entry.proposed = plan.ops;
     entry.step = this.step;
     // Not the list of the one who was refused.
     if (rival && rivalBegan && !rivalWon) entry.lists.push(rival.ops);
