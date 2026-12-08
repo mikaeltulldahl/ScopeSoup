@@ -10,6 +10,7 @@ import { existsSync } from "node:fs";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { createServer, get, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
+import { isLoopbackHost, sameOrigin } from "../server/local.ts";
 import { serveStatic } from "../server/static.ts";
 import { ICON_SVG, iconPng } from "./icon.ts";
 import type { ProjectEntry } from "./projects.ts";
@@ -89,22 +90,6 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(fetch(event.request).catch(() => new Response(DOWN, { headers: { "Content-Type": "text/html; charset=utf-8" } })));
 });
 `;
-
-export function isLoopbackHost(hostHeader: string | undefined): boolean {
-  if (!hostHeader) return false;
-  const name = hostHeader.toLowerCase().replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
-  return name === "localhost" || name === "::1" || /^127(\.\d{1,3}){3}$/.test(name);
-}
-
-function sameOrigin(request: IncomingMessage): boolean {
-  const origin = request.headers.origin;
-  if (!origin) return true;
-  try {
-    return new URL(origin).host === request.headers.host;
-  } catch {
-    return false;
-  }
-}
 
 function sendJson(response: ServerResponse, status: number, body: unknown): void {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });

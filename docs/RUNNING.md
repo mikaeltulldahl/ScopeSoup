@@ -110,7 +110,7 @@ From a release, `scopesoup start` in the project's repository does the same with
 | `SCOPESOUP_HOST`, `SCOPESOUP_PORT` | Where `scopesoup start` listens. Default `127.0.0.1` and a port the system picks (the address is printed, and written to `scopesoup.server.json` in the data folder for the item and offboard commands). The app gives each project the same. |
 | `SCOPESOUP_TRAY` | `off`: the app makes no tray icon (tests). |
 | `SCOPESOUP_APP_PORT` | The app's port, for tests and trials only (default 4310); a person never sets it. |
-| `SCOPESOUP_ALLOW_LAN` | `1` allows another address. There is no login, so only on a network you trust. |
+| `SCOPESOUP_ALLOW_LAN` | `1` allows another address to listen on, and any name or address in the browser. There is no login, so only on a network you trust. Without it the board answers only where it is opened as `localhost`, `127.0.0.1` or `[::1]`, so a proxy on this machine that passes on its own name needs it too; an SSH tunnel opened on `localhost` does not. |
 | `SCOPESOUP_POLL_SECONDS` | How often the host is polled. Default 20. |
 | `SCOPESOUP_PERSON` | Read by the item commands only, as the person's name when `--as` is not given. The board's person is the one picked at its top, remembered in that browser. |
 | `SCOPESOUP_UPDATE_CHECK` | `off`: never ask GitHub for new releases. Default: once a day. |

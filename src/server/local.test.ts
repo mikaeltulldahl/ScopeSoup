@@ -1,0 +1,102 @@
+// Which requests the server of a project answers at all: by the name they were sent to, on every kind of path, directly and
+// through the app.
+
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
+import type { IncomingHttpHeaders } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, describe, test } from "node:test";
+import { createAppServer } from "../app/server.ts";
+import type { AppServer } from "../app/server.ts";
+import type { Supervisor } from "../app/supervisor.ts";
+import { openStore } from "../store/store.ts";
+import type { Store } from "../store/store.ts";
+import { isLoopbackHost } from "./local.ts";
+import { createServer } from "./server.ts";
+import type { ScopeSoupServer } from "./server.ts";
+
+let store: Store;
+let dir: string;
+let project: ScopeSoupServer;
+let lan: ScopeSoupServer;
+let app: AppServer;
+let projectPort = 0;
+let lanPort = 0;
+let appPort = 0;
+let refreshes = 0;
+
+before(async () => {
+  dir = mkdtempSync(join(tmpdir(), "scopesoup-local-"));
+  mkdirSync(join(dir, "assets"));
+  writeFileSync(join(dir, "index.html"), "<!doctype html><title>board</title>");
+  writeFileSync(join(dir, "app.html"), "<!doctype html><title>app</title>");
+  writeFileSync(join(dir, "assets", "app-abc.js"), "console.log(1)");
+  store = openStore(":memory:");
+  project = createServer({ store, staticDir: dir, port: 0, onRefresh: () => refreshes++ });
+  projectPort = (await project.start()).port;
+  lan = createServer({ store, staticDir: dir, port: 0, allowLan: true });
+  lanPort = (await lan.start()).port;
+  const supervisor: Supervisor = {
+    sync: () => undefined, start: () => true, portOf: (slug) => (slug === "one-aaaaaa" ? projectPort : null), setName: () => undefined, quit: async () => undefined, quitAll: async () => undefined,
+    list: () => [{ slug: "one-aaaaaa", configFile: "/s/one/c.json", name: "one", state: "running", port: projectPort, pid: 1, logFile: "/s/one/data/scopesoup.log" }],
+  };
+  app = createAppServer({
+    supervisor, version: "9.9.9", port: 0, staticDir: dir, refresh: () => undefined, onQuit: () => undefined,
+    startup: { unavailable: () => "not here", isOn: () => false, set: () => ({ ok: true }) },
+    addProject: (configFile) => ({ slug: "one-aaaaaa", configFile, folderName: "one" }),
+  });
+  appPort = (await app.start()).port;
+});
+
+after(async () => {
+  await Promise.all([app.stop(), project.stop(), lan.stop()]);
+  store.close();
+  rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+});
+
+/** One request to 127.0.0.1:`port`; resolves when the headers are in, so an event stream does not hold it. */
+function ask(port: number, path: string, headers: Record<string, string>, method = "GET"): Promise<{ status: number; headers: IncomingHttpHeaders }> {
+  return new Promise((resolve, reject) => {
+    const sent = request({ host: "127.0.0.1", port, path, method, headers, agent: false }, (response) => {
+      resolve({ status: response.statusCode ?? 0, headers: response.headers });
+      response.destroy();
+    });
+    sent.on("error", reject);
+    sent.end();
+  });
+}
+
+const PATHS = ["/", "/queue", "/assets/app-abc.js", "/media/demo:work:1/a.png", "/api/board", "/api/health", "/api/events"];
+
+describe("which Host a server answers", { concurrency: 4 }, () => {
+  test("the names of this machine's own address, with and without a port", () => {
+    for (const name of ["localhost", "LOCALHOST:4310", "127.0.0.1", "127.0.0.1:4310", "[::1]", "[::1]:4310"]) assert.equal(isLoopbackHost(name), true, name);
+    for (const name of [undefined, "", "elsewhere.example", "elsewhere.example:4310", "127.0.0.1.elsewhere.example", "localhost.elsewhere.example", "192.0.2.7:4310", "0.0.0.0"]) assert.equal(isLoopbackHost(name), false, String(name));
+  });
+
+  test("a project's server refuses any other name on every path, before anything is done", async () => {
+    const port = projectPort;
+    for (const path of PATHS) assert.equal((await ask(port, path, { Host: `elsewhere.example:${port}` })).status, 403, path);
+    const origin = { Host: `elsewhere.example:${port}`, Origin: `http://elsewhere.example:${port}` };
+    assert.equal((await ask(port, "/api/refresh", origin, "POST")).status, 403);
+    assert.equal(refreshes, 0);
+  });
+
+  test("it answers on localhost, 127.0.0.1 and [::1], and through the app on each", async () => {
+    for (const name of ["localhost", "127.0.0.1", "[::1]"]) {
+      for (const path of ["/", "/api/board", "/api/events"]) {
+        assert.equal((await ask(projectPort, path, { Host: `${name}:${projectPort}` })).status, 200, `${name} ${path}`);
+        assert.equal((await ask(appPort, `/p/one-aaaaaa${path}`, { Host: `${name}:${appPort}` })).status, 200, `the app, ${name} ${path}`);
+      }
+      const at = `${name}:${appPort}`;
+      assert.equal((await ask(appPort, "/p/one-aaaaaa/api/refresh", { Host: at, Origin: `http://${at}` }, "POST")).status, 202, at);
+    }
+  });
+
+  test("with allowLan any name is answered, and a POST from another origin is still refused", async () => {
+    assert.equal((await ask(lanPort, "/api/board", { Host: "desk.example:4310" })).status, 200);
+    assert.equal((await ask(lanPort, "/api/refresh", { Host: "desk.example:4310", Origin: "http://elsewhere.example" }, "POST")).status, 403);
+  });
+});
