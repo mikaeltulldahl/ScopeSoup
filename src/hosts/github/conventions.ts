@@ -287,7 +287,7 @@ export function assumptionBody(decisions: readonly AssumptionEntry[]): string {
 }
 
 /** The proposed description inside a rewrite comment's `<details>`, or the visible part as it is. */
-function rewriteText(body: string | null | undefined): string {
+export function rewriteText(body: string | null | undefined): string {
   const lines = (body ?? "").trimEnd().split(/\r?\n/);
   const visible = lines.slice(0, -1).join("\n").trim();
   const match = /^<details><summary>[^\n]*<\/summary>\n\n([\s\S]*)\n\n<\/details>(?:\n\nLabels: [^\n]*)?$/.exec(visible);
@@ -463,7 +463,7 @@ const issueNumberOf = (url: string | undefined): string | null => /\/issues\/(\d
 export interface ConventionsDeps {
   client: Client;
   scope: Scope;
-  /** The token's own login, lower case; null when the token cannot say it. Throws when that can change by itself. */
+  /** The token's own login; null when the token cannot say it. Throws when that can change by itself. */
   ownLogin(): Promise<string | null>;
   /** Milliseconds since the epoch. */
   now(): number;
@@ -487,7 +487,7 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
 
   /** Asked before anything is read: a read that fails later would not list the same issues again. */
   async function selfLogin(): Promise<string | null> {
-    if (self === undefined) self = await deps.ownLogin();
+    if (self === undefined) self = (await deps.ownLogin())?.toLowerCase() ?? null;
     return self;
   }
 

@@ -6,15 +6,16 @@
 // API details marked "unconfirmed" are from docs/research/jira.md's [known] marks: from memory, not yet checked on a real site.
 
 import { createHash } from "node:crypto";
-import { changeText } from "../../model/labels.ts";
 import type { Hierarchy } from "../../model/restructure.ts";
 import type { Priority, Ref } from "../../model/types.ts";
-import type { AnswerWrite, LinkDelta, WriteOutcome, WritePort } from "../../ports/host.ts";
-import { AlreadyAnswered, BodyChanged, TooLarge, WriteLater } from "../../ports/host.ts";
-import { answersBody, assumptionBody, rewriteBody, mergedBody, nextQuestionNumber, questionBody, questionNumber, waitsForAnswer, withdrawnBody } from "../github/conventions.ts";
+import type { LinkDelta, WriteOutcome, WritePort } from "../../ports/host.ts";
+import { BodyChanged, TooLarge } from "../../ports/host.ts";
+import { assumptionBody, mergedBody } from "../github/conventions.ts";
 import { spliceBody } from "../github/map.ts";
 import type { Records } from "../records.ts";
-import { checkVerdicts, keepDeleted, recordIn, recordWrites, writeVerdicts } from "../records.ts";
+import { checkVerdicts, recordWrites, writeVerdicts } from "../records.ts";
+import type { ThreadHost, ThreadRead } from "../threadWrites.ts";
+import { threadWrites } from "../threadWrites.ts";
 import type { JiraClient } from "./client.ts";
 import { JiraError, transient } from "./client.ts";
 import type { JiraRead } from "./conventions.ts";
@@ -85,9 +86,7 @@ const sha256 = (text: string): string => createHash("sha256").update(text).diges
 /** The hash of a description as Jira stores it (ADF as JSON, or wiki text): what a rewrite names as the body it read. */
 export const descriptionSha = (description: unknown): string => sha256(typeof description === "string" ? description : JSON.stringify(description ?? null));
 
-/** A failure that can change by itself becomes `WriteLater`, so the orchestrator tries the step again. */
 const errorWords = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-const later = (error: unknown): unknown => (transient(error) ? new WriteLater(error instanceof Error ? error.message : String(error)) : error);
 
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
@@ -137,8 +136,7 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
     if (!labelOn(await issueOf(ref), NEEDS_DECISION_LABEL)) await changeIssueLabels(ref, [NEEDS_DECISION_LABEL], []);
   }
 
-  async function settle(ref: Ref, read: JiraRead): Promise<void> {
-    if (waitsForAnswer(read.thread)) return;
+  async function removeNeedsDecision(ref: Ref): Promise<void> {
     const label = labelOn(await issueOf(ref), NEEDS_DECISION_LABEL);
     if (label) await changeIssueLabels(ref, [], [label]);
   }
@@ -170,11 +168,6 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
       }
     }
     return posted;
-  }
-
-  async function editComment(ref: Ref, id: string, markdown: string, property: Record<string, unknown>): Promise<void> {
-    await client.put(`${path(ref)}/comment/${encodeURIComponent(id)}`, { body: toJiraText(deployment, markdown) });
-    await client.put(`${api}/comment/${encodeURIComponent(id)}/properties/${COMMENT_PROPERTY}`, property);
   }
 
   const recorded = deps.records ? recordWrites({
@@ -269,37 +262,33 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
    * The thread as a write needs it. The token's own account is read first, and a failure there goes on: without it Scope Soup's own questions and
    * rewrites read as nobody's, so they would be posted again, or the label taken off.
    */
-  async function readOwn(ref: Ref): Promise<JiraRead> {
-    await deps.self();
-    return deps.read(ref);
+  async function readOwn(ref: Ref): Promise<ThreadRead> {
+    const self = await deps.self();
+    return { ...(await deps.read(ref)), self };
   }
 
-  async function answerQuestions(subject: Ref, entries: readonly { to: string | null; answer: AnswerWrite }[]): Promise<{ open: number }> {
-    if (entries.length === 0) throw new Error(`No answer to post on ${subject.id}.`);
-    const read = await readOwn(subject);
-    const { thread } = read;
-    const numbered = entries.map(({ to, answer: given }) => {
-      if (to === null) return { to: null, given };
-      if (thread.answers.some((answer) => answer.to === to)) throw new AlreadyAnswered(`Question ${to} on ${subject.id} has an answer already.`);
-      const rewrite = given.proposal !== undefined && thread.rewrites.some((each) => each.id === to && !each.answered);
-      if (!rewrite && !thread.openQuestions.some((question) => question.id === to)) throw new Error(`There is no open question ${to} on ${subject.id} (it may have been deleted).`);
-      const n = questionNumber(read.comments.find((comment) => String(comment.id) === to));
-      return { to: Number(to), ...(n ? { n } : {}), given };
-    });
-    const by = entries.find((each) => each.answer.by)?.answer.by ?? (await deps.self());
-    const { markdown, property } = splitMarked(answersBody(numbered, by));
-    checkSize(subject, "The answer", markdown, property);
-    await postComment(subject, markdown, property);
-    const after = await readOwn(subject);
-    for (const { to, answer: given } of entries) {
-      if (to === null) continue;
-      const counted = after.thread.answers.find((answer) => answer.to === to);
-      if (!counted) throw new Error(`Jira took the answer to question ${to} on ${subject.id}, but it does not show as the answer.`);
-      if (counted.answer !== given.answer.trim()) throw new AlreadyAnswered(`Question ${to} on ${subject.id} was answered by someone else meanwhile: ${counted.answer}`);
-    }
-    await settle(subject, after);
-    return { open: after.thread.openQuestions.length };
-  }
+  const thread: ThreadHost = {
+    name: "Jira",
+    nameOf: (subject) => subject.id,
+    read: readOwn,
+    descriptionSha: async (subject) => descriptionSha((await issueOf(subject)).fields.description),
+    checkSize(subject, what, body) {
+      const { markdown, property } = splitMarked(body);
+      checkSize(subject, what, markdown, property);
+    },
+    async post(subject, body) {
+      const { markdown, property } = splitMarked(body);
+      const posted = await postComment(subject, markdown, property);
+      return { id: posted.id, at: isoTime(posted.created) };
+    },
+    async withdraw(subject, id, body) {
+      const { markdown, property } = splitMarked(body);
+      await client.put(`${path(subject)}/comment/${encodeURIComponent(id)}`, { body: toJiraText(deployment, markdown) });
+      await client.put(`${api}/comment/${encodeURIComponent(id)}/properties/${COMMENT_PROPERTY}`, property);
+    },
+    addNeedsDecision, removeNeedsDecision, transient,
+    ...(deps.records ? { records: deps.records } : {}),
+  };
 
   /** A new Item that Scope Soup would not read back (outside the filter, or in another project) is reported, not thrown. */
   async function checkInFilter(key: string): Promise<void> {
@@ -675,100 +664,17 @@ ${note}` : ""}`;
       if (stateOf(scope, issue.fields.status, issue.fields.resolution?.name) !== "done") await transitionTo(work, "done", settings.resolutions.done);
       const after = await issueOf(work);
       failIf(work, stateOf(scope, after.fields.status, after.fields.resolution?.name) === "done" ? [] : ["state not done (check host.transitions.done)"]);
-      if (merged) {
-        const { markdown, property } = splitMarked(mergedBody(comment, merged));
-        await postComment(work, markdown, property);
-      } else await postComment(work, comment);
+      if (merged) await thread.post(work, mergedBody(comment, merged));
+      else await postComment(work, comment);
     },
 
-    /**
-     * The needs-decision label first, then one comment per question, numbered on from the issue's earlier questions (never reused,
-     * nor a deleted one's, which the record keeps). A question still open with the same text and rewrite is not posted again.
-     */
-    async askQuestions(subject, questions) {
-      try {
-        const read = await readOwn(subject);
-        const self = (await deps.self()).toLowerCase();
-        const open = new Set(read.thread.openQuestions.map((question) => question.id));
-        const taken = new Set<string>();
-        const already = questions.map((question) => {
-          const found = [...read.data].find(([id, data]) => !taken.has(id) && open.has(id) && data.question === question.question.trim() && data.rewrite === (question.rewrite ? Number(question.rewrite) : undefined));
-          if (found) taken.add(found[0]);
-          return found?.[0];
-        });
-        let next = nextQuestionNumber(read.comments, self, recordIn((await deps.records?.read()) ?? null, subject).asked);
-        const numbers = already.map((id) => (id ? questionNumber(read.comments.find((comment) => String(comment.id) === id)) ?? 0 : next++));
-        const bodies = questions.map((question, index) => (already[index] ? null : splitMarked(questionBody(numbers[index]!, question))));
-        for (const body of bodies) if (body) checkSize(subject, "A question", body.markdown, body.property);
-        await addNeedsDecision(subject);
-        const ids: string[] = [];
-        let at = "";
-        for (const [index, body] of bodies.entries()) {
-          if (!body) {
-            ids.push(already[index]!);
-            const found = read.thread.openQuestions.find((question) => question.id === already[index]);
-            if (found && found.at > at) at = found.at;
-            continue;
-          }
-          const posted = await postComment(subject, body.markdown, body.property);
-          ids.push(posted.id);
-          const created = isoTime(posted.created);
-          if (created > at) at = created;
-        }
-        return { ids, at, numbers };
-      } catch (error) {
-        throw later(error);
-      }
-    },
-
-    async withdrawQuestions(subject, deleted) {
-      const read = await readOwn(subject);
-      const open = new Set(read.thread.openQuestions.map((question) => question.id));
-      for (const [id, data] of read.data) {
-        if (!open.has(id) || data.kind !== "question") continue;
-        const { kind: _kind, ...marker } = data;
-        const { markdown, property } = splitMarked(withdrawnBody(marker));
-        await editComment(subject, id, markdown, property);
-      }
-      await keepDeleted(deps.records!, subject, deleted, nextQuestionNumber(read.comments, (await deps.self()).toLowerCase()) - 1);
-    },
-
-    answerQuestion: (subject, to, given) => answerQuestions(subject, [{ to, answer: given }]),
-    answerQuestions: (subject, entries) => answerQuestions(subject, entries),
-
-    /** The rewrite comment with the hash of the description as read now; the proposed text is kept in its property too. */
-    async postRewrite(subject, rewrite) {
-      try {
-        const bodySha = descriptionSha((await issueOf(subject)).fields.description);
-        const { markdown, property } = splitMarked(rewriteBody(rewrite.round, rewrite.text, bodySha, rewrite.labels));
-        property.text = rewrite.text.trim();
-        checkSize(subject, "The rewrite", markdown, property);
-        await addNeedsDecision(subject);
-        const same = (await readOwn(subject)).thread.rewrites.find((each) => !each.answered && each.round === rewrite.round && each.bodySha === bodySha && each.text === rewrite.text.trim() && changeText(each.labels) === changeText(rewrite.labels));
-        if (same) return { id: same.id, at: same.at };
-        const posted = await postComment(subject, markdown, property);
-        return { id: posted.id, at: isoTime(posted.created) };
-      } catch (error) {
-        throw later(error);
-      }
-    },
-
-    async checkRewrite(subject, id) {
-      const rewrite = (await readOwn(subject)).thread.rewrites.find((each) => each.id === id);
-      if (!rewrite) throw new Error(`The rewrite comment ${id} on ${subject.id} is gone (it may have been deleted).`);
-      if (rewrite.answered) throw new AlreadyAnswered(`The rewrite of round ${rewrite.round} on ${subject.id} has an answer already.`);
-      if (descriptionSha((await issueOf(subject)).fields.description) !== rewrite.bodySha) throw new BodyChanged(`The description of ${subject.id} changed on Jira since the rewrite of round ${rewrite.round} was written.`);
-    },
-
-    async settleQuestions(subject) {
-      await settle(subject, await readOwn(subject));
-    },
+    ...threadWrites(thread),
 
     async postAssumptions(subject, decisions) {
-      const { markdown, property } = splitMarked(assumptionBody(decisions));
-      checkSize(subject, "The list of decisions", markdown, property);
-      const posted = await postComment(subject, markdown, property);
-      return { id: posted.id };
+      const body = assumptionBody(decisions);
+      thread.checkSize(subject, "The list of decisions", body);
+      const { id } = await thread.post(subject, body);
+      return { id };
     },
 
     checkVerdicts: (subject, ids) => checkVerdicts(deps.records!, subject, ids),
