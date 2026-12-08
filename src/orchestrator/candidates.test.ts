@@ -54,6 +54,10 @@ test("a job rebuilt from the log before its first implement step holds nothing b
   assert.deepEqual(busyItems({ [refKey(rebuilt.item)]: rebuilt }), []);
   const other = item("A-2").ref;
   assert.deepEqual(sameFilesWait(rebuilt, [{ item: other, paths: [] }], [other], [ready]), { waitsFor: [], mayConflict: [other] });
+  // The files its triage named are in the log: it waits for an Item that works on them.
+  const runs: Job = { ...jobFromLog(item("A-2", { log: [ready] }))!, at: { kind: "implement", run: { is: "running", session: "s1" } } };
+  const busy = busyItems({ [refKey(rebuilt.item)]: rebuilt, [refKey(other)]: runs });
+  assert.deepEqual(sameFilesWait(rebuilt, busy, [], [ready])?.waitsFor, [other]);
 });
 
 test("busyElsewhere reads Scope Soup's log on an issue host, where the Item has no meta branch log (#369)", () => {

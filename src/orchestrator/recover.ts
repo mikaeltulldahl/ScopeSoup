@@ -19,6 +19,7 @@
 // from its question comments. `jobFromHost` reads those. Its answers stay on the host and are read from there, so none is restored into the store.
 
 import { restructuringNow } from "../core/restructure.ts";
+import { triageScope } from "../core/scope.ts";
 import type { LogRecord, OpenQuestion, RecordedAnswer, Session, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { linkAsked, rewriteAsks } from "../core/questions.ts";
@@ -209,7 +210,7 @@ function fromLines(item: WorkItem, log: readonly LogRecord[], startedAt: string)
   if (triage) {
     const size = triage.fields.size;
     job.triage = {
-      ready: true, size: size === "small" || size === "large" ? size : "medium", paths: [], hidesDecision: false,
+      ready: true, size: size === "small" || size === "large" ? size : "medium", paths: triageScope(log)?.paths ?? [], hidesDecision: false,
     };
   }
   const implement = lastOf("implement");
