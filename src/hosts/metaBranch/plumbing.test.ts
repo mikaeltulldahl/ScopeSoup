@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { RunGit } from "./git.ts";
 import { gitIn, resolveRef } from "./git.ts";
 import type { TreeEntry } from "./merge.ts";
-import { changedFiles, changesSince, checkGitVersion, commitsSince, gitDate, readCommit, readCommits, readTree, sshCommand, writeBlob, writeCommit, writeTreeEntries } from "./plumbing.ts";
+import { changedFiles, changesSince, checkGitVersion, commitsSince, gitDate, readCommits, readTree, sshCommand, writeBlob, writeCommit, writeTreeEntries } from "./plumbing.ts";
 import { createTestRepo } from "./testRepo.ts";
 
 test("writeTreeEntries gives the entries readTree gives for the commit made from the tree, through adds, changes, deletes and emptied directories", async () => {
@@ -63,7 +63,7 @@ test("the batched reads give what the one-at-a-time reads give, in one git call 
 
     const infos = await readCommits(git, [first, second, third, fourth]);
     assert.equal(calls, 1);
-    for (const id of [first, second, third, fourth]) assert.deepEqual(infos.get(id), await readCommit(real, id));
+    for (const id of [first, second, third, fourth]) assert.deepEqual(infos.get(id), (await readCommits(real, [id])).get(id));
     assert.deepEqual(infos.get(second)?.parents, [first]);
 
     calls = 0;

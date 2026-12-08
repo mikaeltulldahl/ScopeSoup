@@ -94,8 +94,6 @@ export interface WriterConfig {
   pushAttempts?: number;
   /** The most a log may hold after one of this machine's appends. Default MAX_APPEND_LOG_BYTES (768 KB). */
   maxAppendLogBytes?: number;
-  /** How old a lock file of Scope Soup's refs must be to count as left behind. Default 10 minutes (longer than any git call may run). */
-  staleLockMs?: number;
   /** For how long the checked-out branches and whether the remote exists are kept before they are asked again. Default 10 seconds. */
   recheckMs?: number;
   /** Runs before every write and sharing round (the adapter checks the folder is a repository's top level). */
@@ -306,6 +304,9 @@ interface ReadState {
 /** How many times a write is done again when another local writer moved the ref first. */
 const LOCAL_ATTEMPTS = 5;
 
+/** How old a lock file of Scope Soup's refs must be to count as left behind: longer than any git call may run. */
+const STALE_LOCK_MS = 10 * 60_000;
+
 /** For how long after one of this machine's new items was moved to a free id a write to its old id is refused. */
 const MOVED_WINDOW_MS = 60 * 60_000;
 
@@ -344,7 +345,6 @@ export function createWriter(config: WriterConfig): Writer {
   if (remote !== null && !isRemoteName(remote)) throw new Error(`"${remote}" is not a remote name Scope Soup accepts.`);
   const pushAttempts = config.pushAttempts ?? 5;
   const maxAppend = Math.min(config.maxAppendLogBytes ?? MAX_APPEND_LOG_BYTES, MAX_FILE_BYTES);
-  const staleLockMs = config.staleLockMs ?? 10 * 60_000;
   // Scope Soup's own refs for the remote: what was last fetched and checked, and the last fetch as it came.
   const rest = ref.slice("refs/".length);
   const tracking = `refs/scopesoup-remote/${remote ?? "none"}/${rest}`;
@@ -644,7 +644,7 @@ export function createWriter(config: WriterConfig): Writer {
   async function staleLocks(report: SharingReport): Promise<void> {
     const base = await gitDir();
     const at = Date.now();
-    const old = (path: string): boolean => existsSync(path) && at - statSync(path).mtimeMs > staleLockMs;
+    const old = (path: string): boolean => existsSync(path) && at - statSync(path).mtimeMs > STALE_LOCK_MS;
     for (const own of [tracking, incoming, marker]) {
       const lock = join(base, `${own}.lock`);
       if (!old(lock)) continue;

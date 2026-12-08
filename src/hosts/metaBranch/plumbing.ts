@@ -262,11 +262,6 @@ export async function readCommits(git: RunGit, commits: string[]): Promise<Map<s
   return infos;
 }
 
-/** A commit's parents, author and message, from the raw object. */
-export async function readCommit(git: RunGit, commit: string): Promise<CommitInfo> {
-  return (await readCommits(git, [commit])).get(commit) as CommitInfo;
-}
-
 /**
  * Where each of these refs points, with one `git for-each-ref`: a commit id, or null when the ref
  * does not exist. A ref at anything but a commit is an error.

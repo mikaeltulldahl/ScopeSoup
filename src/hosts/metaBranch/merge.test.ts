@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { TreeEntry } from "./merge.ts";
-import { appendLines, appendOnlyProblem, conflictName, createdItems, itemPath, lostLines, mergeLogs, mergeTrees, moveItemPaths, renameInHeader } from "./merge.ts";
+import { appendLines, appendOnlyProblem, conflictName, itemPath, lostLines, mergeLogs, mergeTrees, moveItemPaths, renameInHeader } from "./merge.ts";
 
 const L1 = '{"at":"2026-11-18T09:00:00Z","by":"robin","kind":"session"}';
 const L2 = '{"at":"2026-11-18T09:05:00Z","by":"sam","kind":"session"}';
@@ -81,10 +81,8 @@ test("two trees: logs merged, item.md changed on both sides kept twice, a resolu
   assert.match(shrunk.problems[0] ?? "", /append-only/);
 });
 
-test("an item created on both sides under one id: found, and its files and header id moved byte for byte", () => {
-  const base = files({ "items/A-1/item.md": "a1" });
+test("an item created on both sides under one id: its files and header id are moved byte for byte", () => {
   const ours = files({ "items/A-1/item.md": "a1", "items/X-1/item.md": "b1", "items/X-1/log.jsonl": "b2", "items/X-2/item.md": "b3" });
-  assert.deepEqual(createdItems(base, ours), ["X-1", "X-2"]);
   assert.deepEqual([...moveItemPaths(ours, "X-1", "X-3").keys()], ["items/A-1/item.md", "items/X-3/item.md", "items/X-3/log.jsonl", "items/X-2/item.md"]);
   const moved = new Map([["X-1", "X-3"]]);
   assert.equal(renameInHeader("---\r\nid: X-1\r\ntitle: Keep X-1   this\r\n# a comment X-1\r\n---\r\nbody id: X-1\r\n", moved), "---\r\nid: X-3\r\ntitle: Keep X-1   this\r\n# a comment X-1\r\n---\r\nbody id: X-1\r\n");
