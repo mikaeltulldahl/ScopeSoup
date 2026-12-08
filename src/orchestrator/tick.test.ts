@@ -1964,6 +1964,21 @@ describe("nothing committed closes an Item only when there is nothing anywhere (
     assert.equal(w.store.get<WorkItem>(ref("1"))?.state, "done");
   });
 
+  test("work under way that waited for it starts in the tick that closes it (#390)", async () => {
+    const w = await toNothingReview();
+    w.store.put(item("2", { blockedBy: [ref("1")] }), "sync", new Date(w.clock.ms).toISOString());
+    // Item 2's job is the first of the two.
+    const waits: Job = { item: ref("2"), workspace: "fake_work_2", branch: "scopesoup/2", failures: 0, fixRounds: 0, startedAt: new Date(w.clock.ms).toISOString(), at: atStep("triage") };
+    saveJobs(w.store, { [refKey(ref("2"))]: waits, ...loadJobs(w.store) });
+    w.runner.end("1", "succeeded", REVIEW_OK);
+    await w.run();
+    for (let i = 0; i < 3 && w.closes.length === 0; i++) {
+      w.clock.ms += 1000;
+      await w.run();
+    }
+    assert.deepEqual([w.closes.length, w.runner.requests.at(-1)?.subject.id, w.runner.requests.at(-1)?.role], [1, "2", "triage"]);
+  });
+
   test("a child added during the review: the close waits until it is done (decision 130)", async () => {
     const w = await toNothingReview();
     w.store.put(item("2", { parent: ref("1"), backlog: true }), "sync", new Date(w.clock.ms).toISOString());
