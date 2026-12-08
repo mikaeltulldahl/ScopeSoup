@@ -78,6 +78,8 @@ export interface StartObs {
 
 export interface Observation {
   seed: number;
+  /** The id of the Items' host. */
+  host: string;
   /** The machine observed (one of several in the multiplayer profile). */
   machine?: string;
   step: number;
@@ -169,8 +171,8 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   // The host is read again only when the remote moved.
   let hostItems: Map<string, WorkItem> | null = null;
   if (world.remote.down === 0) {
-    if (previous?.hostRead && previous.hostRead.version === world.remote.version) hostItems = previous.hostRead.items;
-    else hostItems = new Map(((await world.host.work!.listWork()).items).map((item) => [refKey(item.ref), item]));
+    if (previous?.hostRead && previous.hostRead.version === world.hostVersion()) hostItems = previous.hostRead.items;
+    else hostItems = await world.readHost();
   }
   const switches = {
     triage: switchState(store, "triage"), implement: switchState(store, "implement"), review: switchState(store, "review"), mergeQueue: switchState(store, "mergeQueue"),
@@ -315,7 +317,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   });
   const requestsBefore = previous ? previous.ledger.requests.filter((r) => r.step < world.step).length : 0;
   return {
-    seed, machine: world.machine, step: world.step, action, at, level: world.configNow.level, slots: world.configNow.settings.maxParallelSessions.value, switches, usageReserve, overPace, kickBlocked, waiting, caps, retriageShare: settings.retriageShare.value, fair: world.fair,
+    seed, host: world.host.info.id, machine: world.machine, step: world.step, action, at, level: world.configNow.level, slots: world.configNow.settings.maxParallelSessions.value, switches, usageReserve, overPace, kickBlocked, waiting, caps, retriageShare: settings.retriageShare.value, fair: world.fair,
     items: itemObs, sessions: store.list<Session>("session"), started, liveCount: live.length, events, lastSeq,
     ...(first ? { firstEvent: JSON.stringify(first) } : {}),
     answers: knownAnswers(store), tick: action.kind === "tick" || action.kind === "inside-tick" ? world.lastTick : null, tickError: world.tickError,
@@ -326,11 +328,11 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     },
     ledger: world.ledger,
     requests: world.ledger.requests.slice(requestsBefore).filter((r) => r.step === world.step),
-    remote: { refusedRewrites: world.remote.refusedRewrites.length, down: world.remote.down > 0 || world.wasDown, items: world.remote.files.size, retries: world.remote.retries, refusing: world.refusingNow() },
+    remote: { refusedRewrites: world.remote.refusedRewrites.length, down: world.remote.down > 0 || world.wasDown, items: world.github?.fake.issues.size ?? world.remote.files.size, retries: world.remote.retries, refusing: world.refusingNow() },
     owed: readOwedPushes(store).map(({ branch, since, error }) => ({ branch, since, error })),
     owing: Object.keys(loadOutbox(store)),
     // While the host does not answer, the last read stands: Items are never removed from it, so what it had still exists (I1).
-    ...(hostItems ? { hostRead: { version: world.remote.version, items: hostItems } } : previous?.hostRead ? { hostRead: previous.hostRead } : {}),
+    ...(hostItems ? { hostRead: { version: world.hostVersion(), items: hostItems } } : previous?.hostRead ? { hostRead: previous.hostRead } : {}),
     lanes: board.lanes.map((lane) => lane.lane),
     draining: world.queue.draining,
     queued: [...world.queue.waiting.keys(), ...world.queue.notices.flatMap((n) => (n.kind === "mark-merged" ? n.members.map((m) => refKey(m.change)) : n.kind === "send-back" ? [refKey(n.change)] : []))],

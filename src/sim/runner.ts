@@ -40,6 +40,8 @@ export interface SimRunner extends AgentRunner {
 export interface RunnerContext {
   store: Store;
   git: FakeGit;
+  /** The id of the Items' host. */
+  host: string;
   now: () => string;
   limit: () => number;
   step: () => number;
@@ -200,7 +202,7 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
       const checkedOut = [...git.worktrees.values()].some((tree) => tree.branch === branch && !tree.detached);
       if (local === undefined) {
         git.branches.set(branch, head);
-        git.owners.set(`refs/heads/${branch}`, { item: `metaBranch:work:${branch.replace(/^scopesoup\//, "")}`, scopesoup: true });
+        git.owners.set(`refs/heads/${branch}`, { item: `${ctx.host}:work:${branch.replace(/^scopesoup\//, "")}`, scopesoup: true });
         return "here";
       }
       // Behind the work, or holding nothing main lacks (made at a newer main for a step here, #354): moved to the work.

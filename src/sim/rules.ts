@@ -191,7 +191,7 @@ export const RULES: Rule[] = [
       // Items a person answered on this board since this machine last synced: the store's copy may still hold the questions.
       const answered = (memo.answered ??= {}) as Record<string, true>;
       if (o.action.kind === "sync") for (const key of Object.keys(answered)) delete answered[key];
-      for (const r of o.requests) if (r.status === 200 && r.item && (r.path.startsWith("/api/answer") || r.path === "/api/rewrite")) answered[`metaBranch:work:${r.item}`] = true;
+      for (const r of o.requests) if (r.status === 200 && r.item && (r.path.startsWith("/api/answer") || r.path === "/api/rewrite")) answered[`${o.host}:work:${r.item}`] = true;
       return first(o.items, (i) => {
         // One W: the one the product's views and tick read agrees with the checker's.
         const differs = productDiffers(i);
@@ -634,7 +634,7 @@ export const RULES: Rule[] = [
     check(o, prev, memo) {
       const expect = (memo.expect ??= {}) as Record<string, string>;
       // A person's move, start over or edit sends the Item elsewhere, rightly: what an earlier answer or pick expected is over.
-      for (const r of o.requests) if (r.status === 200 && r.item && /move|start-over|edit|pick/.test(r.path)) delete expect[`metaBranch:work:${r.item}`];
+      for (const r of o.requests) if (r.status === 200 && r.item && /move|start-over|edit|pick/.test(r.path)) delete expect[`${o.host}:work:${r.item}`];
       const asked = new Set<string>();
       for (const r of o.requests) {
         if (r.status !== 200 || !r.item) continue;
@@ -677,7 +677,7 @@ export const RULES: Rule[] = [
       if (o.action.kind === "lose-store") for (const k of Object.keys(owed)) delete owed[k];
       for (const r of o.requests) {
         if (r.status !== 200 || !r.item) continue;
-        const k = `metaBranch:work:${r.item}`;
+        const k = `${o.host}:work:${r.item}`;
         // A person's own edit since then is the text that counts (B2), read back by the edit's own sync.
         if (r.path === "/api/item/edit") delete owed[k];
         if (!/^\/api\/(proposed-)?rewrite$/.test(r.path) || (r.response as { written?: boolean } | null)?.written !== true) continue;
@@ -1709,9 +1709,9 @@ export const RULES: Rule[] = [
       if (wentOn) return wentOn;
       return first(o.requests.filter((r) => r.path === "/api/rewrite" && r.status === 200 && Array.isArray(r.body.answers)), (r) => {
         const id = r.item ?? String(r.body.ref ?? "").split(":").pop()!;
-        const rewrite = parkedRewrite(prevOf(prev, `metaBranch:work:${id}`)?.job);
+        const rewrite = parkedRewrite(prevOf(prev, `${o.host}:work:${id}`)?.job);
         const answers = r.body.answers as unknown[];
-        const said = o.events.some((e) => e.subject === `metaBranch:work:${id}` && (e.kind === "orchestrator.link_refused" || e.kind === "orchestrator.host_write_failed"));
+        const said = o.events.some((e) => e.subject === `${o.host}:work:${id}` && (e.kind === "orchestrator.link_refused" || e.kind === "orchestrator.host_write_failed"));
         const missing = (rewrite?.questions ?? []).flatMap((question, index) => {
           const link = (question as { link?: { type: string; item: { id: string } } }).link;
           const answer = typeof answers[index] === "string" ? (answers[index] as string) : "";
@@ -2065,7 +2065,7 @@ function linksAccepted(o: Observation, prev: Observation | undefined, memo: Reco
       else accepted[`${id} ${String(add.type)} ${name(add.item)}`] = true;
     }
     if (r.path === "/api/rewrite" && Array.isArray(r.body.answers)) {
-      const rewrite = parkedRewrite(prevOf(prev, `metaBranch:work:${id}`)?.job);
+      const rewrite = parkedRewrite(prevOf(prev, `${o.host}:work:${id}`)?.job);
       const answers = r.body.answers as unknown[];
       rewrite?.questions.forEach((question, index) => {
         const answer = typeof answers[index] === "string" ? (answers[index] as string) : "";

@@ -12,7 +12,7 @@ import { optionText, refKey } from "../model/types.ts";
 import { SET_LARGE } from "../orchestrator/scope.ts";
 import { restructuringDecided, restructuringNow } from "../core/restructure.ts";
 import { restructuringOf, workLeft } from "../orchestrator/restructure.ts";
-import { createHostActions } from "../orchestrator/hostActions.ts";
+import { createHostActions, loggedLinkTypes } from "../orchestrator/hostActions.ts";
 import { closeAnswer } from "../core/answerReuse.ts";
 import { personScope } from "../core/scope.ts";
 import { draftAction, draftQuestion } from "../core/draftQuestion.ts";
@@ -37,6 +37,10 @@ import { serializeItem } from "../hosts/metaBranch/serialize.ts";
 import type { RestructureOp } from "../model/restructure.ts";
 import type { ItemWrite } from "./metaHost.ts";
 import { MetaRemote, metaHost } from "./metaHost.ts";
+import type { NetworkFault } from "./github.ts";
+import { labelsOf, MEMBER, NEEDS_DECISION, SimGithub, STRANGER, TODO } from "./github.ts";
+import type { Sync } from "../sync/sync.ts";
+import { createSync } from "../sync/sync.ts";
 import type { Rng } from "./random.ts";
 import { random } from "./random.ts";
 import type { SimRunner } from "./runner.ts";
@@ -90,7 +94,15 @@ export type Action =
    * a claim, an assign, Approve or Deny, drawn from `v`. The N rules check that only Approve makes it work.
    */
   | { kind: "draft"; item: string; v: number; decide?: "approve" | "deny" }
+  /** A person acts on GitHub itself, not on the board: where the Items are its issues. What exactly is drawn from `v`. */
+  | { kind: "on-github"; item: string; act: GithubAct; v: number }
+  /** Where the Items are on GitHub: what happens to one of Scope Soup's requests there, after that many others. */
+  | { kind: "network"; how: NetworkFault; after: number }
+  /** Where the Items are on GitHub: the remote of Scope Soup's records (git) cannot be reached for that many ticks, while GitHub can. */
+  | { kind: "records-down"; steps: number }
   | { kind: "fair" };
+
+export type GithubAct = "reply" | "describe" | "close" | "reopen" | "delete-comment" | "edit-comment" | "label" | "link" | "assign" | "comment";
 
 /** What the fake person sent and the server answered. */
 export interface Request {
@@ -102,6 +114,8 @@ export interface Request {
   item?: string;
   /** The page the request was made from: the W the checker saw then, for B3. */
   shownParkedAt?: string;
+  /** Not a request: a person did on GitHub what this one would do (`on-github`). */
+  onGithub?: true;
 }
 
 /** What an implementor says when it commits nothing and finds nothing left (decision 175). */
@@ -143,6 +157,8 @@ export interface WorldOptions {
    * passes with it, so Scope Soup has To do Items to triage again within its share. The long runs set it on every seed.
    */
   ageing?: true;
+  /** Where the Items are: on the meta branch, or absent that; on a GitHub (src/sim/github.ts). */
+  on?: "github";
   /** Triage now and then proposes a restructuring (decision 179), and the person decides on it, with the connection breaking halfway. */
   restructures?: true;
 }
@@ -272,6 +288,12 @@ function simQueue(paused: () => boolean): SimQueue {
   return q;
 }
 
+/** The number in an Item's id: 3 of `A-3`, and an issue's id is its number. */
+export const numberOf = (id: string): number => Number(/^\d+$/.test(id) ? id : id.slice(2));
+
+/** The polls of GitHub between two that read everything; the server's 120 are an hour of them, and a run has no time for that. */
+const FULL_EVERY = 12;
+
 export class SimWorld {
   ms = T0;
   step = 0;
@@ -331,6 +353,12 @@ export class SimWorld {
   /** A read-back was lost: the server's next poll reads it, so a minute or more on the clock syncs first. */
   private readBackOwed = false;
   private actions: ReturnType<typeof createHostActions>;
+  /** The GitHub the Items are on (`on: "github"`). The meta branch remote then holds nothing, and only says whether the network is there. */
+  readonly github: SimGithub | null;
+  /** The poll loop over GitHub, as the server runs it. */
+  private polls: Sync | null = null;
+  /** The poll the server asked for without waiting for it (`onRefresh`). */
+  private refreshing: Promise<void> | null = null;
   /** Whether this machine's Scope Soup claims the Items it works on (the host's actions say). */
   get claims(): boolean {
     return this.actions.claims === true;
@@ -347,11 +375,14 @@ export class SimWorld {
     this.requests = machine?.requests;
     this.configNow = makeConfig(options.level, options.slots, this.machine);
     this.source = { load: () => ({ config: this.configNow, changed: false }) };
-    this.host = metaHost({ remote: this.remote, machine: this.machine, idPrefix: machine?.idPrefix ?? "A", now: () => this.now() });
+    this.github = options.on === "github" ? new SimGithub({
+      ms: () => this.ms, pass: (ms) => void (this.ms += ms), step: () => this.step, down: () => this.remote.down > 0, machine: this.machine, count: (what) => this.count(what),
+    }, options.items) : null;
+    this.host = this.github?.host() ?? metaHost({ remote: this.remote, machine: this.machine, idPrefix: machine?.idPrefix ?? "A", now: () => this.now() });
     if (this.restructures) this.host = { ...this.host, write: this.restructureWrites(this.host.write!) };
     // Agents' drafts (decision 173) on the same meta branch, under their own prefix, so the ids of the Items people file stay as they were.
     this.draftsHost = metaHost({ remote: this.remote, machine: this.machine, idPrefix: `D${machine?.idPrefix ?? "A"}`, now: () => this.now() });
-    this.actions = createHostActions({ host: this.host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => this.configNow, store: this.store });
+    this.actions = this.makeActions();
     this.runner = this.makeRunner(1);
     this.queue = this.makeQueue();
     this.server = this.makeServer();
@@ -366,7 +397,7 @@ export class SimWorld {
    * before Backlog existed keep their meaning; Items filed later land in Backlog, and the lane action moves them.
    */
   async init(items: number): Promise<void> {
-    for (let i = 0; i < items; i++) {
+    for (let i = 0; !this.github && i < items; i++) {
       await this.host.write!.createWork!({ title: `Item ${i + 1}`, body: `Do thing ${i + 1}.`, lane: "todo", log: [{ kind: "created", by: { who: PERSON, agent: false } }] });
     }
     await this.sync();
@@ -380,9 +411,20 @@ export class SimWorld {
     this.ledger.seen.set(what, (this.ledger.seen.get(what) ?? 0) + 1);
   }
 
+  private makeActions(): ReturnType<typeof createHostActions> {
+    if (this.github) this.polls = createSync({ store: this.store, hosts: [this.host], intervalMs: 30_000, now: () => new Date(this.ms), setTimer: () => () => undefined, fullEvery: FULL_EVERY });
+    return createHostActions({ host: this.host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => this.configNow, store: this.store });
+  }
+
+  /** A new process: the adapter and the poll loop remember nothing. */
+  private connectAgain(): void {
+    if (this.github) this.host = this.github.host();
+    this.actions = this.makeActions();
+  }
+
   private makeRunner(firstId: number): SimRunner {
     return simRunner({
-      store: this.store, git: this.git, now: () => this.now(), limit: () => this.configNow.settings.maxParallelSessions.value, step: () => this.step,
+      store: this.store, git: this.git, host: this.host.info.id, now: () => this.now(), limit: () => this.configNow.settings.maxParallelSessions.value, step: () => this.step,
       failWrites: () => this.remote.down > 0,
       refusePush: (branch) => this.refusesPush(branch),
       strict: this.shared,
@@ -431,7 +473,25 @@ export class SimWorld {
     return q;
   }
 
+  /** As `main.ts` gives the server a project on GitHub. */
+  private githubServer(): ScopeSoupServer {
+    const { actions, host } = this;
+    const id = host.info.id;
+    const logged = loggedLinkTypes(host.write);
+    return createServer({
+      store: this.store, port: 0, now: () => new Date(this.ms), configFile: "/srv/scopesoup/scopesoup.config.json",
+      description: { host: id, replace: actions.replaceDescription! },
+      hostEdit: { host: id, edit: actions.editItem!, ...(host.write?.keepsLinks ? { links: host.write.keepsLinks } : {}), ...(logged.length > 0 ? { logsLinks: logged } : {}), ...(actions.writeScope ? { scope: actions.writeScope } : {}) },
+      labels: { host: id, change: actions.changeLabels! },
+      questions: { host: id, answer: actions.answerQuestion!, ...(actions.answerQuestions ? { answerMany: actions.answerQuestions } : {}), ...(actions.checkRewrite ? { checkRewrite: actions.checkRewrite } : {}) },
+      planning: () => ({ bugLabels: ["bug"], plannedSessions: this.configNow.settings.maxParallelSessions.value, level: this.configNow.level }),
+      syncNow: () => this.sync(),
+      onRefresh: () => void (this.refreshing ??= this.sync()),
+    });
+  }
+
   private makeServer(): ScopeSoupServer {
+    if (this.github) return this.githubServer();
     return createServer({
       store: this.store, port: 0, now: () => new Date(this.ms), configFile: "/srv/scopesoup/scopesoup.config.json",
       items: { host: this.host.info.id, write: this.host.write!, work: this.host.work! }, machine: this.machine, ...(this.requests ? { requests: this.requests } : {}),
@@ -443,7 +503,7 @@ export class SimWorld {
   }
 
   ref(id: string): Ref {
-    return { host: "metaBranch", kind: "work", id };
+    return { host: this.host.info.id, kind: "work", id };
   }
 
   key(id: string): string {
@@ -451,7 +511,7 @@ export class SimWorld {
   }
 
   items(): WorkItem[] {
-    return this.store.list<WorkItem>("work", "metaBranch").sort((a, b) => Number(a.ref.id.slice(2)) - Number(b.ref.id.slice(2)));
+    return this.store.list<WorkItem>("work", this.host.info.id).sort((a, b) => numberOf(a.ref.id) - numberOf(b.ref.id));
   }
 
   /**
@@ -476,6 +536,7 @@ export class SimWorld {
   }
 
   async sync(): Promise<void> {
+    if (this.polls) return this.polls.refreshNow();
     if (this.remote.down > 0) return;
     if (this.unshared.length > 0) {
       const { cut, watched } = this.remote;
@@ -537,6 +598,10 @@ export class SimWorld {
       destroy() {},
     };
     await this.server.handle(req, res as unknown as ServerResponse);
+    while (this.refreshing) {
+      await this.refreshing;
+      this.refreshing = null;
+    }
     let json: unknown = null;
     try {
       json = out ? JSON.parse(out) : null;
@@ -565,7 +630,18 @@ export class SimWorld {
     return [...this.runner.live.values()].filter((each) => refKey(each.session.subject) === key).map((each) => each.session.ref.id).at(-1);
   }
 
+  /** The Items as their host has them, whatever the network does. */
+  async readHost(): Promise<Map<string, WorkItem>> {
+    return this.github ? this.github.read() : new Map((await this.host.work!.listWork()).items.map((item) => [refKey(item.ref), item]));
+  }
+
+  /** Changes with every change on the host; GitHub is read after every step. */
+  hostVersion(): number {
+    return this.github ? this.step : this.remote.version;
+  }
+
   async apply(action: Action): Promise<void> {
+    this.github?.settle();
     switch (action.kind) {
       case "tick": {
         this.wasDown = this.remote.down > 0;
@@ -573,7 +649,7 @@ export class SimWorld {
         this.tickError = null;
         const seq = this.store.lastSeq();
         try {
-          this.lastTick = await tick({ store: this.store, runner: this.interrupted(this.runner), config: this.source, actions: this.interrupted(this.actions), now: () => this.now(), queue: this.queue, queueWaitMs: 0, drafts: { host: this.draftsHost.info.id, write: this.interrupted(this.draftsHost.write!), read: (ref) => this.draftsHost.work!.getWork(ref) } });
+          this.lastTick = await tick({ store: this.store, runner: this.interrupted(this.runner), config: this.source, actions: this.interrupted(this.actions), now: () => this.now(), queue: this.queue, queueWaitMs: 0, ...(this.github ? {} : { drafts: { host: this.draftsHost.info.id, write: this.interrupted(this.draftsHost.write!), read: (ref: Ref) => this.draftsHost.work!.getWork(ref) } }) });
         } catch (error) {
           this.tickError = error instanceof Error ? error.message : String(error);
         }
@@ -588,6 +664,7 @@ export class SimWorld {
           if (e.kind === "orchestrator.branch_kept" && /cannot be merged/.test(String((e.data as { reason?: string }).reason))) this.count("push-conflict");
         }
         if (this.remote.down > 0) this.remote.down--;
+        if (this.github && this.github.recordsDown > 0) this.github.recordsDown--;
         return;
       }
       case "end":
@@ -670,12 +747,25 @@ export class SimWorld {
         } else if ((got.json as { error?: { code?: string } } | null)?.error?.code === "RING") this.count("restructure-reopen-refused");
         return;
       }
+      case "on-github":
+        return this.onGithub(action.item, action.act, action.v);
+      case "network":
+        this.github?.fault(action.how, action.after);
+        return;
+      case "records-down":
+        if (!this.github) return this.skip();
+        this.github.recordsDown = action.steps;
+        this.count("records-down");
+        return;
       case "claim": {
+        // On GitHub a person's hold is the issue's assignee, set there.
+        if (this.github) return this.assignOnGithub(action.item, true);
         const got = await this.request("POST", "/api/item/claim", { id: action.item }, action.item);
         if (got.status === 200) this.count("claim");
         return;
       }
       case "release": {
+        if (this.github) return this.assignOnGithub(action.item, false);
         const got = await this.request("POST", "/api/item/release", { id: action.item }, action.item);
         if (got.status === 200) this.count("release");
         return;
@@ -726,6 +816,7 @@ export class SimWorld {
         return;
       }
       case "new-item": {
+        if (this.github) return this.newIssue(action.v);
         const got = await this.request("POST", "/api/items", { title: `New item ${action.v}`, body: `Do new thing ${action.v}.` });
         if (got.status === 200) {
           const ref = (got.json as { ref?: string }).ref;
@@ -786,6 +877,13 @@ export class SimWorld {
       case "foreign-claim": {
         if (!this.store.get(this.ref(action.item)) || this.remote.down > 0) return this.skip();
         // Another machine's Scope Soup claims it on the shared remote.
+        if (this.github) {
+          const records = this.github.fake.records.machine("laptop-b");
+          await records.read("now");
+          await records.append([{ item: this.ref(action.item), kind: "claimed", by: { who: "scopesoup", agent: true }, fields: { until: new Date(this.ms + 3600_000).toISOString() } }]);
+          this.count("foreign-claim");
+          return;
+        }
         const other = metaHost({ remote: this.remote, machine: "laptop-b", idPrefix: "B", now: () => this.now() });
         await other.write!.appendLog!(this.ref(action.item), { kind: "claimed", by: { who: "scopesoup", agent: true }, fields: { until: new Date(this.ms + 3600_000).toISOString() } }).catch(() => undefined);
         this.count("foreign-claim");
@@ -836,11 +934,125 @@ export class SimWorld {
         this.fair = true;
         this.fairSince = Math.min(this.fairSince, this.ms);
         this.remote.down = 0;
+        this.github?.mend();
         this.usage(false);
         applyControl(this.store, "resume", this.now(), "simulator", PERSON);
         for (const role of ["triage", "implement", "review", "mergeQueue"] as const) applyControl(this.store, `${role}.start`, this.now(), "simulator", PERSON);
         if (this.configNow.level < 2) this.configNow = makeConfig(2, this.configNow.settings.maxParallelSessions.value, this.machine, this.caps());
         return;
+    }
+  }
+
+  /** What a person did on GitHub, as the request that does the same on the board, so the rules count it as a person's. */
+  private did(id: string, path: string, body: Record<string, unknown>): void {
+    this.ledger.requests.push({ step: this.step, path, body: { ref: this.key(id), ...body }, status: 200, response: null, item: id, onGithub: true });
+  }
+
+  private async assignOnGithub(id: string, on: boolean): Promise<void> {
+    const issue = this.github!.issue(id);
+    const had = issue?.assignees?.length ? issue.assignees[0]!.login : undefined;
+    if (!issue || on === (had !== undefined)) return this.skip();
+    await this.github!.person(on ? "POST" : "DELETE", `/${id}/assignees`, { assignees: [had ?? MEMBER] });
+    this.did(id, on ? "/api/item/claim" : "/api/item/release", { id });
+    this.count(on ? "claim" : "release");
+  }
+
+  private async newIssue(v: number): Promise<void> {
+    const title = `New item ${v}`;
+    const body = `Do new thing ${v}.`;
+    await this.github!.person("POST", "", { title, body, ...(v % 2 === 0 ? { labels: [TODO] } : {}) });
+    const id = [...this.github!.fake.issues.keys()].at(-1)!;
+    this.ledger.texts.set(this.key(id), { title, body });
+    this.ledger.requests.push({ step: this.step, path: "/api/items", body: { title, body }, status: 200, response: { ref: this.key(id) }, onGithub: true });
+    this.count("new-item");
+  }
+
+  private async onGithub(id: string, act: GithubAct, v: number): Promise<void> {
+    const github = this.github;
+    const issue = github?.issue(id);
+    if (!github || !issue) return this.skip();
+    const r = random(v);
+    const closed = issue.state === "closed";
+    const done = (what: string): void => this.count(`github-${what}`);
+    switch (act) {
+      case "reply": {
+        const way = await github.replyTo(id, r, this.fair);
+        if (!way) return this.skip();
+        if (this.fair) this.ledger.asksInFair.set(this.key(id), (this.ledger.asksInFair.get(this.key(id)) ?? 0) + 1);
+        for (const { answer } of github.answered(id)) if (answer?.reply) this.ledger.answers.push({ step: this.step, item: this.key(id), text: answer.text });
+        this.did(id, "/api/answer", { answer: way });
+        return done(`reply-${way}`);
+      }
+      case "comment":
+        github.reply(id, r.chance(0.5) ? MEMBER : STRANGER, r.chance(0.5) ? `Any news on ${v % 1000}?` : "A question: is this still wanted?");
+        return done("comment");
+      case "describe": {
+        const body = `Written on GitHub, version ${v}.`;
+        await github.person("PATCH", `/${id}`, { body });
+        this.ledger.texts.set(this.key(id), { title: issue.title, body });
+        this.did(id, "/api/item/edit", { body });
+        return done("describe");
+      }
+      case "close": {
+        if (closed) return this.skip();
+        const state = r.chance(0.5) ? "done" : "abandoned";
+        await github.person("PATCH", `/${id}`, { state: "closed", state_reason: state === "done" ? "completed" : "not_planned" });
+        this.ledger.closesAsked.set(this.key(id), this.step);
+        this.did(id, "/api/item/edit", { state });
+        return done("close");
+      }
+      case "reopen":
+        if (!closed) return this.skip();
+        await github.person("PATCH", `/${id}`, { state: "open", state_reason: "reopened" });
+        this.ledger.closesAsked.delete(this.key(id));
+        this.did(id, "/api/item/edit", { state: "todo" });
+        return done("reopen");
+      case "delete-comment": {
+        // Mostly one of Scope Soup's questions.
+        const open = github.open(id).map((each) => each.id);
+        const comment = open.length > 0 && r.chance(0.6) ? r.pick(open) : r.pick(github.comments(id))?.id;
+        if (comment === undefined) return this.skip();
+        const asked = open.includes(comment);
+        github.deleteComment(comment);
+        this.did(id, "/api/item/delete-comment", { comment, asked });
+        return done(asked ? "delete-question" : "delete-comment");
+      }
+      case "edit-comment": {
+        // Their own words in one of Scope Soup's comments, above its marker, or another text in a comment of theirs.
+        const comment = r.pick(github.comments(id));
+        if (!comment) return this.skip();
+        const own = comment.user?.login !== github.fake.login;
+        await github.person("PATCH", `/comments/${comment.id}`, { body: own ? `${comment.body} (edited ${v % 1000})` : `Note ${v % 1000}: ${comment.body}` });
+        this.did(id, "/api/item/edit-comment", { comment: comment.id });
+        return done(own ? "edit-own-comment" : "edit-scopesoup-comment");
+      }
+      case "label": {
+        const name = r.pick([TODO, TODO, NEEDS_DECISION, "bug", "priority:major"] as const)!;
+        const has = labelsOf(issue).includes(name);
+        if (has) await github.person("DELETE", `/${id}/labels/${encodeURIComponent(name)}`);
+        else await github.person("POST", `/${id}/labels`, { labels: [name] });
+        this.did(id, "/api/item/edit", name === TODO ? { lane: has ? "backlog" : "todo" } : { labels: labelsOf(github.issue(id)!) });
+        return done(`label-${name}`);
+      }
+      case "link": {
+        const other = r.pick([...github.fake.issues.keys()].filter((each) => each !== id));
+        if (!other) return this.skip();
+        const to = github.issue(other)!;
+        if (r.chance(0.5)) {
+          const has = github.fake.blockedBy.get(id)?.has(to.id!) === true;
+          if (has) await github.person("DELETE", `/${id}/dependencies/blocked_by/${to.id}`);
+          else await github.person("POST", `/${id}/dependencies/blocked_by`, { issue_id: to.id });
+          this.did(id, "/api/item/link", { [has ? "remove" : "add"]: { type: "blockedBy", item: other } });
+          return done("link-blocker");
+        }
+        const had = /\/(\d+)$/.exec(issue.parent_issue_url ?? "")?.[1];
+        if (had) await github.person("DELETE", `/${had}/sub_issue`, { sub_issue_id: issue.id });
+        else await github.person("POST", `/${other}/sub_issues`, { sub_issue_id: issue.id });
+        this.did(id, "/api/item/link", { [had ? "remove" : "add"]: { type: "parent", item: had ?? other } });
+        return done("link-parent");
+      }
+      case "assign":
+        return this.assignOnGithub(id, (issue.assignees ?? []).length === 0);
     }
   }
 
@@ -856,7 +1068,7 @@ export class SimWorld {
    * (#271): Scope Soup keeps the claim and tries again, the board shows it after the patience, and once the hook takes it, it is pushed.
    */
   refusesPush(branch: string): boolean {
-    const n = Number(branch.split("-").pop());
+    const n = Number(/(\d+)$/.exec(branch)?.[1]);
     if (!Number.isInteger(n) || n % 4 !== 2) return false;
     const from = this.refusedFrom.get(branch) ?? this.ms;
     if (!this.refusedFrom.has(branch)) {
@@ -887,6 +1099,7 @@ export class SimWorld {
     for (const [key, entry] of old.waiting) this.queue.waiting.set(key, entry);
     this.queue.notices.push(...old.notices);
     for (const key of old.inFlight) this.queue.inFlight.add(key);
+    if (this.github) this.connectAgain();
     this.server = this.makeServer();
     pauseAtStartup(this.store, this.now());
   }
@@ -896,7 +1109,7 @@ export class SimWorld {
     this.count("lose-store");
     this.store.close();
     this.store = openStore(":memory:");
-    this.actions = createHostActions({ host: this.host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => this.configNow, store: this.store });
+    this.connectAgain();
     this.runner.live.clear();
     // Which worktree an Item holds is kept in the store (`src/orchestrator/slots.ts`): with the store, every holding is gone, and the
     // worktrees are free ones the next Item takes. The fake's worktrees are holdings, so they go too.
@@ -953,7 +1166,8 @@ export class SimWorld {
     // not made twice. Drawn from its own generator, so the rest of the run plays as it did until a draft exists.
     if (!this.fair && status === "succeeded" && typeof output === "object" && output !== null && !(output as { nonsense?: boolean }).nonsense && live.request.message !== WRAP_UP) {
       const d = random(v * 13 + 5);
-      if (d.chance(0.06)) {
+      // Drafts live on the meta branch beside GitHub, and are played there.
+      if (!this.github && d.chance(0.06)) {
         const title = d.chance(0.6) ? `Follow-up of ${id}` : `Follow-up of ${id}, part ${d.int(3)}`;
         output = { ...(output as Record<string, unknown>), drafts: [{ title, description: `Found while doing ${id}.`, verification: "It is done." }] };
         this.count("draft-proposed");

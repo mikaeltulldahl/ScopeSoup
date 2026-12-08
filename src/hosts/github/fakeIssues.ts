@@ -6,13 +6,24 @@
 // (410) issues, and answers put in by a test (a 502 after GitHub took the post, a 429 with `retry-after`). Also the
 // repository's label list. Also the labels' descriptions. Also `state` and `direction` on the issues list, and
 // `/user`, and the GraphQL query of the open issues' relationships. As on GitHub (decision 180), a parent or blocker added or removed moves
-// no issue's `updated_at`, nor does a close or reopen move another issue's. Records every call. Never touches the network.
+// no issue's `updated_at`, nor does a close or reopen move another issue's. Also a repository with no pull requests and no CI runs. With
+// `time` its clock is the caller's, and with `behind` a read is answered from an earlier state (src/sim/github.ts). Records every call.
+// Never touches the network.
 
 import type { MemoryRemote } from "../memoryRecords.ts";
 import { memoryRecords } from "../memoryRecords.ts";
 import type { FetchLike } from "./client.ts";
 import type { RelationshipsPage } from "./relationships.ts";
 import type { RestComment, RestIssue, RestTimelineEvent } from "./rest.ts";
+
+/** What the fake holds at one moment. */
+export interface FakeState {
+  byPath: Map<string, RestIssue>;
+  issues: Map<string, RestIssue>;
+  comments: Map<string, RestComment[]>;
+  blockedBy: Map<string, Set<number>>;
+  timeline: Map<string, RestTimelineEvent[]>;
+}
 
 export const ISSUES_API = "https://api.github.test";
 
@@ -37,6 +48,12 @@ export interface FakeIssues {
   login: string;
   /** GitHub's clock; each write moves it on a second. */
   clock: string;
+  /** The caller's clock: each write happens at its time, in whole seconds as GitHub gives them, instead of a second after the one before. */
+  time?: () => string;
+  /** What GitHub holds now, to read from later (`behind`). */
+  state(): FakeState;
+  /** Set: the next read is answered from this earlier state, as by a copy of GitHub's data that is behind. */
+  behind?: FakeState;
   /** The repository's labels (created by a POST, listed by a GET). */
   labels: Set<string>;
   /** The descriptions of the repository's labels, by name (listed with them). */
@@ -104,7 +121,17 @@ export function fakeIssues(repo: string, numbers: number[], others: { repo: stri
   };
   let nextComment = 50_000;
 
-  const tick = (): string => (fake.clock = new Date(Date.parse(fake.clock) + 1000).toISOString().replace(".000Z", "Z"));
+  const seconds = (at: string): string => at.replace(/\.\d+Z$/, "Z");
+  const tick = (): string => (fake.clock = seconds(fake.time ? fake.time() : new Date(Date.parse(fake.clock) + 1000).toISOString()));
+  const held = (): FakeState => ({ byPath, issues, comments: fake.comments, blockedBy: fake.blockedBy, timeline: fake.timeline });
+  const hold = (state: FakeState): void => {
+    for (const [to, from] of [[byPath, state.byPath], [issues, state.issues]] as const) {
+      const entries = [...from];
+      to.clear();
+      for (const [key, issue] of entries) to.set(key, issue);
+    }
+    Object.assign(fake, { comments: state.comments, blockedBy: state.blockedBy, timeline: state.timeline });
+  };
   const addComment = (number: number, login: string, association: string, body: string): RestComment => {
     const at = tick();
     const comment: RestComment = { id: nextComment++, body, user: { login }, author_association: association, created_at: at, updated_at: at, issue_url: `${ISSUES_API}${R}${number}` };
@@ -169,6 +196,7 @@ export function fakeIssues(repo: string, numbers: number[], others: { repo: stri
       fake.calls.length = 0;
       fake.sent.length = 0;
     },
+    state: () => structuredClone(held()),
     async fetch(url, init) {
       const method = init?.method ?? "GET";
       const path = url.replace(ISSUES_API, "");
@@ -190,6 +218,8 @@ export function fakeIssues(repo: string, numbers: number[], others: { repo: stri
       if (left) answer = [left.status, left.body];
       else if (failure && !failure.applied) answer = [failure.status, { message: `Synthetic ${failure.status}` }];
       else if (method === "POST" && path === "/graphql") answer = [200, { data: relationshipsPage(body?.variables as { after: string | null }) }];
+      else if (method === "GET" && path.startsWith(`/repos/${repo}/pulls?`)) answer = [200, []];
+      else if (method === "GET" && path.startsWith(`/repos/${repo}/actions/`)) answer = [200, { total_count: 0, workflow_runs: [], workflows: [], runners: [] }];
       else if (method === "GET" && path === "/user") answer = [200, { login: fake.login, type: "User" }];
       else if (method === "GET" && byPath.has(path)) {
         const issue = structuredClone(byPath.get(path)!);
@@ -309,8 +339,22 @@ export function fakeIssues(repo: string, numbers: number[], others: { repo: stri
         }
       }
       const [status, sent] = answer;
-      return { status, headers: { get: (name) => headers.get(name.toLowerCase()) ?? null }, json: async () => sent, text: async () => JSON.stringify(sent) };
+      // As sent: a later write changes nothing in an answer that was given.
+      const text = JSON.stringify(sent);
+      return { status, headers: { get: (name) => headers.get(name.toLowerCase()) ?? null }, json: async () => JSON.parse(text) as unknown, text: async () => text };
     },
+  };
+  const fetch = fake.fetch;
+  fake.fetch = (url, init) => {
+    const earlier = (init?.method ?? "GET") === "GET" ? fake.behind : undefined;
+    if (!earlier) return fetch(url, init);
+    delete fake.behind;
+    const now = { ...held(), byPath: new Map(byPath), issues: new Map(issues) };
+    hold(earlier);
+    // It has read all it needs by the time it returns.
+    const answer = fetch(url, init);
+    hold(now);
+    return answer;
   };
   return fake;
 }
