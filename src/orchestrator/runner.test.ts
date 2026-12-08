@@ -275,6 +275,14 @@ test("a session has a record while its folder is prepared, and the failed one ke
   assert.equal(w.store.list<Session>("session").length, 1);
 });
 
+test("an agent that cannot be spawned leaves one record, not a second one that looks orphaned", async () => {
+  const w = world("ok", { processes: { spawn: () => { throw new Error("synthetic refusal"); } } });
+  const session = await w.runner.start(request());
+  assert.match(session.endReason ?? "", /^Could not start the agent: synthetic refusal/);
+  assert.deepEqual(w.store.list<Session>("session").map((each) => [each.ref.id, each.status]), [[session.ref.id, "failed"]]);
+  assert.equal(await w.runner.finished(session.ref.id), session);
+});
+
 test("a failed setup starts no agent: the session is marked as the setup's failure, with the setup's reason", async () => {
   const runSetup: RunCheck = async () => ({ outcome: "failed", code: 1, tail: "npm ERR! synthetic failure", ms: 300 });
   const w = world("ok", { raw: { setupCommand: ["node", "setup.mjs"] }, runSetup });

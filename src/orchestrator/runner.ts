@@ -509,7 +509,6 @@ export function createRunner(deps: RunnerDeps): Runner {
       return stillborn(request, error instanceof PathRefused ? `Refused: ${message}` : error instanceof NoFreeClone ? message : `Could not prepare the session: ${message}`);
     }
 
-    provisional.delete(refKey(request.subject));
     const startedMs = now();
     const session: Session = {
       ref: { host: SESSION_HOST, kind: "session", id },
@@ -544,6 +543,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       finishedSessions.delete(id);
       return stillborn(request, `Could not start the agent: ${error instanceof Error ? error.message : String(error)}`);
     }
+    provisional.delete(refKey(request.subject));
 
     const entry: Live = {
       session, child, provider, env, workspace: request.workspace, hasSchema, startedMs,
