@@ -275,6 +275,25 @@ test("a session has a record while its folder is prepared, and the failed one ke
   assert.equal(w.store.list<Session>("session").length, 1);
 });
 
+test("a reconcile while a session's folder is prepared leaves its record alone (a chat turn starts outside the tick)", async () => {
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let settingUp = false;
+  const runSetup: RunCheck = async () => {
+    settingUp = true;
+    await gate;
+    return { outcome: "failed", code: 1, tail: "synthetic", ms: 1 };
+  };
+  const w = world("ok", { raw: { setupCommand: ["node", "setup.mjs"] }, runSetup });
+  const pending = w.runner.start(request());
+  await until(() => settingUp, "the setup to run");
+  await w.runner.reconcile();
+  const statuses = w.store.list<Session>("session").map((session) => session.status);
+  release();
+  await pending;
+  assert.deepEqual(statuses, ["starting"]);
+});
+
 test("an agent that cannot be spawned leaves one record, not a second one that looks orphaned", async () => {
   const w = world("ok", { processes: { spawn: () => { throw new Error("synthetic refusal"); } } });
   const session = await w.runner.start(request());

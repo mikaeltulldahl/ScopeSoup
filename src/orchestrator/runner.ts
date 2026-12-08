@@ -592,10 +592,11 @@ export function createRunner(deps: RunnerDeps): Runner {
       }
     }
 
-    // Sessions the store calls live that this process does not hold: left by an earlier run.
+    // Sessions the store calls live that this process neither holds nor prepares: left by an earlier run.
+    const prepared = new Set(provisional.values());
     for (const session of store.list<Session>("session", SESSION_HOST)) {
       if (session.status !== "starting" && session.status !== "running" && session.status !== "stalled") continue;
-      if (session.finishedAt || live.has(session.ref.id)) continue;
+      if (session.finishedAt || live.has(session.ref.id) || prepared.has(session.ref.id)) continue;
       let what = "its process is gone";
       if (session.pid !== undefined && processes.isAlive(session.pid)) {
         const startedMs = Date.parse(session.startedAt);
