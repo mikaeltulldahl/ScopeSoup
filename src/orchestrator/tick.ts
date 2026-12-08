@@ -9,7 +9,7 @@ import { answersText, knownAnswers } from "../store/answers.ts";
 import { mergeQueueOn, ROLES, SWITCH_WORDS, switchOnFor, switchState } from "../store/control.ts";
 import type { SwitchState } from "../store/control.ts";
 import { KEYS } from "../store/keys.ts";
-import type { Level, ProjectConfig } from "../config/types.ts";
+import type { ProjectConfig } from "../config/types.ts";
 import { levelName, mediaShared } from "../config/types.ts";
 import { mediaPromptText } from "../core/media.ts";
 import type { Change, LinkType, LogRecord, RecordedAnswer, Ref, RepoLabel, Session, SessionRole, WorkItem } from "../model/types.ts";
@@ -52,11 +52,12 @@ import { itemTextHash } from "../core/answerReuse.ts";
 import { loadSlots } from "./slots.ts";
 import { dropOverturns, readOverturns } from "./overturns.ts";
 import { setupPromptLine } from "./setup.ts";
-import { pacer, runningByRole, usageBudget, waitingCaps, waitingForPerson, writePacing } from "./pacing.ts";
+import { isLive, pacer, runningByRole, usageBudget, waitingCaps, waitingForPerson, writePacing } from "./pacing.ts";
 import { waitingCapWait } from "../core/waitingCaps.ts";
 import { plural } from "../model/plural.ts";
 import { branchAnswer } from "../model/branchQuestion.ts";
 import { firstImplement, waitingStep } from "../core/phase.ts";
+import { STEP_LEVEL } from "../core/waits.ts";
 import { phaseOf, waitsForAnswer } from "./phase.ts";
 
 export type { TickDeps } from "./context.ts";
@@ -88,11 +89,6 @@ export interface TickReport {
   /** New triage or new work waited for what waits for a person (decision 133): the words, once each. */
   capped?: string[];
 }
-
-const OVER: readonly Session["status"][] = ["succeeded", "failed", "cancelled", "limit"];
-
-/** The lowest level that runs each step: triage from 1, implement from 2, review from 3. */
-const STEP_LEVEL: Readonly<Record<SessionRole, Level>> = { triage: 1, implement: 2, review: 3 };
 
 const DECIDED = "Decided by a person (these settle the matter; do not ask again):";
 /** A person deleted these questions on the host: "don't ask that". */
@@ -166,7 +162,6 @@ const INTERRUPT_WAIT_MS = 2 * 60_000;
 function interrupted(ctx: Context, key: string, job: Job, item: WorkItem | null): boolean {
   const { store, runner } = ctx.deps;
   const asked = { ...job.pick!, at: job.pick!.ending! };
-  const isLive = (each: Session): boolean => !OVER.includes(each.status) && !each.finishedAt;
   const own = sessionNamed(store, sessionIdOf(job));
   // A step session the runner stored before the tick saved its id counts too; a chat turn does not.
   const session = own && isLive(own) ? own : store.list<Session>("session").find((each) => refKey(each.subject) === key && !each.chat && isLive(each));
@@ -202,7 +197,6 @@ function interrupted(ctx: Context, key: string, job: Job, item: WorkItem | null)
  */
 function stopForClosed(ctx: Context, key: string, job: Job, item: WorkItem | null, takeEnded: boolean): boolean {
   const { store, runner } = ctx.deps;
-  const isLive = (each: Session): boolean => !OVER.includes(each.status) && !each.finishedAt;
   const own = sessionNamed(store, sessionIdOf(job));
   const session = own && isLive(own) ? own : store.list<Session>("session").find((each) => refKey(each.subject) === key && !each.chat && isLive(each));
   if (session) {
@@ -229,7 +223,7 @@ function stopForClosed(ctx: Context, key: string, job: Job, item: WorkItem | nul
 async function releaseClaimsHeldForNothing(ctx: Context, items: readonly WorkItem[]): Promise<void> {
   const { actions, store } = ctx.deps;
   if (!actions.claims || !actions.claimant) return;
-  const live = new Set(store.list<Session>("session").filter((each) => !OVER.includes(each.status) && !each.finishedAt).map((each) => refKey(each.subject)));
+  const live = new Set(store.list<Session>("session").filter(isLive).map((each) => refKey(each.subject)));
   // A push a person's To do or Triage move here let go of keeps no claim (`letGoOwedClaim`).
   const owed = new Set(readOwedPushes(store).filter((each) => !each.letGo).map((each) => each.item));
   for (const listed of items) {
@@ -305,12 +299,11 @@ async function keepHold(ctx: Context, key: string, job: Job, item: WorkItem): Pr
   const hold = keepsOf(job)!;
   if (hold.is === "wrapping") {
     const session = sessionNamed(store, hold.session);
-    if (session && !OVER.includes(session.status) && !session.finishedAt) return "wrapping";
+    if (session && isLive(session)) return "wrapping";
     const answer = session?.status === "succeeded" ? asImplement(readSessionResult(store, hold.session).output) : null;
     await endHold(ctx, job, answer?.summary ?? job.implement?.summary ?? "", !!answer);
     return "ended";
   }
-  if (hold.is !== "holding") return "holding";
   const restarted = hold.instance !== undefined && runner.instance !== undefined && hold.instance !== runner.instance;
   if (!restarted && Date.parse(ctx.at) < Date.parse(hold.until)) return "holding";
   // Resumed with the session that asked, so its prompt cache is still warm; not while implementors are paused or usage is at its stop.
@@ -319,7 +312,7 @@ async function keepHold(ctx: Context, key: string, job: Job, item: WorkItem): Pr
     try {
       const answers = knownAnswers(store).filter((answer) => refKey(answer.subject) === key);
       const session = await runner.start({ role: "implement", subject: job.item, attempt: job.failures + 1, workspace: job.workspace, branch: job.branch, vars: promptVars(config, item, job, answers), resume: job.agentSession, message: WRAP_UP, held: true });
-      if (!OVER.includes(session.status) && !session.finishedAt) started = session.ref.id;
+      if (isLive(session)) started = session.ref.id;
       // A person answered (or picked) while it started: the answer goes on with the session that asked, so the wrap-up is ended.
       if (started && changedMeanwhile(store, ctx.jobs, key, job) !== "none") {
         runner.stopFor?.(job.item, "Stopped: a person answered while its wrap-up started.", true);
@@ -577,7 +570,7 @@ async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Prom
     const id = sessionIdOf(job);
     const stopped = runner.stopFor?.(job.item, reason) ?? 0;
     const after = id ? sessionNamed(store, id) : undefined;
-    const over = !after || OVER.includes(after.status) || !!after.finishedAt;
+    const over = !after || !isLive(after);
     if (after && over) freed++;
     const held = store.get<WorkItem>(job.item)?.holder;
     if (held?.actor.bot && held.actor.id !== actions.claimant && (held.until === undefined || Date.parse(held.until) > Date.parse(ctx.at))) {
@@ -885,7 +878,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     const sessions = store.list<Session>("session");
     for (const [workspace, holding] of Object.entries(readHoldings(store).holdings)) {
       if (!holding.held || jobs[holding.item]) continue;
-      if (sessions.some((session) => refKey(session.subject) === holding.item && !OVER.includes(session.status) && !session.finishedAt)) continue;
+      if (sessions.some((session) => refKey(session.subject) === holding.item && isLive(session))) continue;
       await ctx.act("free a clone held for nothing", holding.item, () => runner.releaseWorkspace(
         workspace, `The clone ${holding.clone} was taken for ${holding.item}, which has no work under way (its start failed, or it was closed or is not ready any more); it is free again.`,
       ));
@@ -897,7 +890,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     const sessions = store.list<Session>("session");
     for (const slot of Object.values(loadSlots(store))) {
       if (!slot.held || jobs[slot.item]) continue;
-      if (sessions.some((session) => refKey(session.subject) === slot.item && !OVER.includes(session.status) && !session.finishedAt)) continue;
+      if (sessions.some((session) => refKey(session.subject) === slot.item && isLive(session))) continue;
       await ctx.act("free a worktree held for nothing", slot.item, () => runner.releaseWorkspace(
         slot.workspace, `A worktree was held for ${slot.item}, which has no work under way (its start failed, or it was closed or is not ready any more); it is free again.`,
       ));
@@ -976,20 +969,11 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     }
     // A person put the Item back in To do on the board (src/server/moves.ts): once its session is over (its result is not
     // taken), the job goes with this machine's claim and workspace. The branch stays; the Item starts again at triage.
-    if (pickedFor(job, "todo") && !over) {
+    // So too once this machine reads, at a fetch or a claim, that another machine's person moved the Item to Backlog (#243): given up as
+    // a move to Backlog here drops it (decision 121). A person's Triage pick there stays.
+    if (!over && (pickedFor(job, "todo") || (item && readInBacklog(job, item)))) {
       const session = sessionNamed(store, sessionIdOf(job) ?? wrapUpOf(job));
-      if (session && !OVER.includes(session.status) && !session.finishedAt) {
-        running++;
-        continue;
-      }
-      await dropAsked(ctx, jobs, key, job, item);
-      continue;
-    }
-    // Another machine's person moved the Item to Backlog, read at a fetch or a claim (#243): the job is given up as a move to Backlog
-    // here drops it (decision 121), once its session is over (its result is not taken). A person's Triage pick there stays.
-    if (item && !over && readInBacklog(job, item)) {
-      const session = sessionNamed(store, sessionIdOf(job) ?? wrapUpOf(job));
-      if (session && !OVER.includes(session.status) && !session.finishedAt) {
+      if (session && isLive(session)) {
         running++;
         continue;
       }
@@ -1008,7 +992,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     }
     // An implementor holding the Item for a quick answer (#5): it keeps its slot while it holds; once the hold is over it wraps up, and
     // the wrap-up's end pushes the work and ends the hold. Within the hold an answer releases it (its own session goes on).
-    if ((keepsOf(job)?.is === "holding" || keepsOf(job)?.is === "wrapping") && item && !over) {
+    if (keepsOf(job) && item && !over) {
       const held = await keepHold(ctx, key, job, item);
       if (held === "wrapping") {
         running++;
@@ -1028,7 +1012,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     const ownSession = sessionIdOf(job);
     if (ownSession) {
       const session = store.get<Session>({ host: "scopesoup", kind: "session", id: ownSession });
-      if (session && !OVER.includes(session.status) && !session.finishedAt) {
+      if (session && isLive(session)) {
         running++;
         continue;
       }
