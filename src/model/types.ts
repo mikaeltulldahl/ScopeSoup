@@ -66,6 +66,8 @@ export interface WorkItem {
   /** How the item is proved done, when the project uses verification. */
   verification?: string;
   priority?: Priority;
+  /** The host's priority name when it maps to none of Scope Soup's (Jira), so a move can say it is not kept. */
+  unmappedPriority?: string;
   /** The vote, a score offset in points (2 decimals), added to the Item's score; absent is 0. */
   vote?: number;
   /** True when the item waits for a decision by a person. */

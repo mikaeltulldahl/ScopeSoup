@@ -110,7 +110,7 @@ export async function decideDraft(store: Store, drafts: DraftsPort, given: WorkI
   if (!moving.draft) return notDraft(draft.ref.id);
   const target = move.open();
   const report = await moveItems({
-    kind: move.kind, items: [moving], all: store.list<WorkItem>("work", drafts.host), from: drafts.write, to: target.to, by: who, labels: true, retry: "Approve again",
+    kind: move.kind, items: [moving], all: store.list<WorkItem>("work", drafts.host), from: drafts.write, to: target.to, by: who, retry: "Approve again",
     ...(moving.proposedBy?.item?.host === "github" ? { keepLinks: [`#${moving.proposedBy.item.id}`] } : {}),
     ...(madeBefore(moving) ? { known: new Map([[moving.ref.id, madeBefore(moving)!]]) } : {}),
     created: (_item, name) => drafts.write.appendLog!(draft.ref, { kind: "approving", by, fields: { token, to: name } }),

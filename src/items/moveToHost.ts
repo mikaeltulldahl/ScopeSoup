@@ -13,6 +13,8 @@
 // What Scope Soup kept of an Item and the host has no field for (its vote, a person's size and paths) goes in the new issue's record in one commit
 // with a `carried` line (`carryOver`); a rerun writes nothing, and no vote or size already there is overwritten. Moved text keeps code as it is,
 // and on GitHub a bare `#12` links to nothing (`movedText`).
+// Priority and labels (decision 189) are given to the issue as it is made (`keptOf`), so an issue found again has them already; what the host
+// cannot hold is named in the row, on a rerun too.
 // A history comment can be posted twice if a run stops between it and its `moved` line.
 // (`githubMove.ts` is the other way: GitHub issues imported into the meta branch.)
 
@@ -25,6 +27,7 @@ import { writeLinks } from "../orchestrator/hostActions.ts";
 import { carriedLinks } from "./moveLinks.ts";
 import type { CarriedFacts, LinkDelta } from "../ports/host.ts";
 import { LINK_WORDS } from "../core/links.ts";
+import { keptOf, type Kept } from "./moveKeeps.ts";
 
 /** The last line of a moved Item's new issue: which meta branch Item it was. */
 export const movedMarker = (id: string): string => `Moved from Scope Soup's meta branch: Item ${id}.`;
@@ -115,8 +118,6 @@ export interface MoveOptions {
   created?(item: WorkItem, name: string): Promise<unknown>;
   /** Names of issues (`#7`) that exist on the new host and that the moved text is meant to link, kept as links when a bare `#N` is broken (a draft's source). */
   keepLinks?: readonly string[];
-  /** The new issues get the Items' labels too (an approved draft's AI label, decision 173). A Connect leaves them. */
-  labels?: true;
 }
 
 export interface MoveRow {
@@ -125,6 +126,8 @@ export interface MoveRow {
   /** The new issue's name (`#12`, `DEMO-7`), once it exists. */
   to?: string;
   did: ("created" | "found" | "linked" | "parent" | "links" | "carried" | "history" | "closed")[];
+  /** The priority and labels the new issue was made with, in words ("priority major, labels bug, ui"); nothing for an issue found again. */
+  kept?: string;
   /** The new parent's name; `kept` says whether the host keeps it, or only Scope Soup's record (Jira) with a "relates to" link beside it, and `why` the host's reason when known. */
   parent?: { to: string; kept: "host" | "record"; why?: string };
   /** The links written to the new issue, in words ("blocked by #5"). */
@@ -203,7 +206,11 @@ export async function moveItems(options: MoveOptions): Promise<MoveReport> {
   const items = [...options.items].sort((a, b) => a.ref.id.localeCompare(b.ref.id, undefined, { numeric: true }));
   const facts = new Map(items.flatMap((item) => { const own = carriedFacts(item, options.by); return own ? [[item.ref.id, own] as const] : []; }));
   if (facts.size > 0 && !write.carryOver) throw new Error("Scope Soup has nowhere to keep its own records of the new issues, so Items cannot be moved: their votes and sizes would be lost.");
-  const report: MoveReport = { rows: items.map((item) => ({ id: item.ref.id, title: item.title, did: [] })) };
+  // Priority and labels (decision 189) go with the issue when it is made; what the host cannot hold is said in the row. The host's own
+  // labels and priorities are read once; a host that cannot say is not a reason to stop.
+  const holds = await write.holds?.().catch(() => undefined);
+  const keeps = new Map<string, Kept>(items.map((item) => [item.ref.id, keptOf(kind, item, holds)]));
+  const report: MoveReport = { rows: items.map((item) => ({ id: item.ref.id, title: item.title, did: [], ...(keeps.get(item.ref.id)!.notes.length > 0 ? { skipped: [...keeps.get(item.ref.id)!.notes] } : {}) })) };
   const rowOf = (item: WorkItem): MoveRow => report.rows[items.indexOf(item)]!;
   const by = { who: options.by, agent: false };
   const text = (item: WorkItem) => ({ body: movedText((item.body ?? "").trim(), kind, options.keepLinks), verification: movedText((item.verification ?? "").trim(), kind, options.keepLinks) });
@@ -259,7 +266,7 @@ export async function moveItems(options: MoveOptions): Promise<MoveReport> {
   const { carried, order } = carriedLinks(items, options.all ?? [], new Set(names.keys()));
   for (const item of items) {
     const skipped = carried.get(item.ref.id)!.skipped;
-    if (skipped.length > 0) rowOf(item).skipped = skipped;
+    if (skipped.length > 0) (rowOf(item).skipped ??= []).push(...skipped);
   }
   /** Where a carried source id went: made or found in this run, else by an earlier run. */
   const newRef = (id: string): Ref | undefined => made.get(id) ?? (names.has(id) ? refOfName(names.get(id)!) : undefined);
@@ -275,9 +282,13 @@ export async function moveItems(options: MoveOptions): Promise<MoveReport> {
         const { body, verification } = text(item);
         const parentId = carried.get(item.ref.id)!.parent;
         const parent = parentId ? newRef(parentId) : undefined;
-        const done = await write.createWork({ ...(parent ? { parent } : {}), title: movedTitle(item.title.trim(), kind), body: `${body}\n\n${movedMarker(item.ref.id)}`.trim(), ...(verification ? { verification } : {}), lane: item.backlog ? "backlog" : "todo", ...(options.labels && item.labels.length > 0 ? { labels: item.labels } : {}) });
+        const done = await write.createWork({ ...(parent ? { parent } : {}), title: movedTitle(item.title.trim(), kind), body: `${body}\n\n${movedMarker(item.ref.id)}`.trim(), ...(verification ? { verification } : {}), lane: item.backlog ? "backlog" : "todo", ...(keeps.get(item.ref.id)!.labels.length > 0 ? { labels: keeps.get(item.ref.id)!.labels } : {}), ...(keeps.get(item.ref.id)!.priority ? { priority: keeps.get(item.ref.id)!.priority! } : {}) });
         made.set(item.ref.id, done.work);
         if (done.parentInRecord) parentWhy.set(item.ref.id, done.parentInRecord);
+        if (done.priorityNot) (row.skipped ??= []).push(`priority ${keeps.get(item.ref.id)!.priority} (${done.priorityNot})`);
+        const own = keeps.get(item.ref.id)!;
+        const said = [...(own.priority && !done.priorityNot ? [`priority ${own.priority}`] : []), ...(own.labels.length > 0 ? [`labels ${own.labels.join(", ")}`] : [])];
+        if (said.length > 0) row.kept = said.join(", ");
         if (done.problem && done.linked !== false) row.problem = done.problem;
         row.did.push("created");
         await options.created?.(item, newName(kind, done.work));
@@ -420,6 +431,7 @@ export function moveLines(report: MoveReport): string[] {
   const more = (row: MoveRow): string => [
     ...(row.parent ? [row.parent.kept === "host" ? `under ${row.parent.to}` : `parent ${row.parent.to} kept in Scope Soup's record, and linked as related on the issue: ${row.parent.why}`] : []),
     ...(row.links ?? []),
+    ...(row.kept ? [`kept: ${row.kept}`] : []),
     ...(row.carried && row.carried.length > 0 ? [`carried: ${row.carried.join(", ")}`] : []),
     ...(row.problem ? [row.problem] : []),
     ...(row.skipped && row.skipped.length > 0 ? [`left out: ${row.skipped.join(", ")}`] : []),

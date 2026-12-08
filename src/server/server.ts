@@ -81,9 +81,11 @@ import type { Row } from "../items/service.ts";
 import { assignItem, branchCommands, farUntil, handBackItem, holdsIt, itemDetails, itemRef as itemRefOn, listItems, Refused, releaseItem, claimItem, whyNotAssign, whyNotHandBack, whyNotRelease, whyNotClaim } from "../items/service.ts";
 import type { JiraBoard } from "../items/jiraBackend.ts";
 import { connectHost, editConfig, type EditOptions, type HostConnection, type MetaPart, metaPartOf, readConfigView, type SharedSaved } from "../config/edit.ts";
-import { busyMachines, busyText, type ConnectDeps, connectionOf, filterPreview, HOST_NAME, hostFor, type HostKind, hostWhere, joinConnection, lookAtHost, metaPartProblems, type MoveSource, sourceOf, TOKEN_VARIABLE } from "./connect.ts";
+import { busyMachines, busyText, type ConnectDeps, connectionOf, filterPreview, HOST_NAME, hostFor, type HostKind, hostWhere, joinConnection, keepPreview, lookAtHost, metaPartProblems, type MoveSource, sourceOf, TOKEN_VARIABLE } from "./connect.ts";
 import { jqlFragmentProblem } from "../config/validate.ts";
 import { type MoveReport, moveItems, moveLines } from "../items/moveToHost.ts";
+import { recordInManifest } from "../config/manifest.ts";
+import { type HeldIssue, keepBackLines } from "../items/moveKeeps.ts";
 import { type MetaTarget, moveBack, type MoveBackReport, moveBackLines } from "../items/moveToMeta.ts";
 import type { MachineSetup } from "../hostSetup.ts";
 import type { SettingsLogEntry, SharedSettings } from "../config/shared.ts";
@@ -3531,6 +3533,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       ...(moving.length > 0 && !options.records ? ["Moving Items needs Scope Soup's records of the issues, which are kept on the meta branch with writes on: set it up (SCOPESOUP_META_WRITE=1 with an author) or move none."] : []),
     ];
     const stay = open.length - moving.length;
+    const keeps = moving.length > 0 && fromMeta && problems.length === 0 ? await keepPreview(kind, connection, deps, options.records, moving) : [];
     const lines = join
       ? [
         ...looked.lines,
@@ -3543,6 +3546,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         `Host: ${target}${host.write ? "" : ", read-only"}, for every machine (one commit to the shared settings${person ? ` by ${person}` : ""}).`,
         ...(connection.email !== undefined ? [`Saves jira.email (${connection.email}) on this machine only.`] : []),
         ...(moving.length > 0 ? [`Moves ${plural(moving.length, "Item")} to ${target}: ${moving.map((work) => work.ref.id).join(", ")}. Each becomes an issue with its text and history; the old Item is closed, naming it.`] : []),
+        ...keeps,
         ...(fromMeta ? [stay > 0 ? `The other ${plural(stay, "open Item")} ${stay === 1 ? "stays" : "stay"} on the meta branch, off the board.` : moving.length > 0 ? "No open Item stays behind." : "There are no open Items to move."] : []),
         `Other machines then need ${kind === "jira" ? `SCOPESOUP_JIRA_TOKEN${host.deployment === "datacenter" ? "" : " and a Jira email"}` : "SCOPESOUP_GITHUB_TOKEN"} ("Set up this machine for ${HOST_NAME[kind]}") before their agents start.`,
         "Then restart Scope Soup.",
@@ -3554,7 +3558,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (moving.length > 0 && fromMeta) {
       const token = deps.env[TOKEN_VARIABLE[kind]] ?? "";
       const outside = new Map<string, string>();
-      const to = hostFor(kind, connection, token, deps, options.records, { onOutside: (key, reason) => outside.set(key, reason) });
+      // The priority labels a move makes are Scope Soup's (offboarding lists them); the Items' own labels are the project's.
+      const configFile = options.configFile;
+      const onLabelCreated = (name: string): void => void (/^priority:/i.test(name) && recordInManifest(configFile, [{ kind: "label", repo: String(host.repo), name }], "scopesoup"));
+      const to = hostFor(kind, connection, token, deps, options.records, { onOutside: (key, reason) => outside.set(key, reason), onLabelCreated });
       // Issues an earlier run made are found by their marker in the whole project, whatever the filter says.
       const find = kind === "jira" && typeof host.filter === "string" ? hostFor(kind, connection, token, deps, options.records, { unfiltered: true }).work : undefined;
       // No new session starts on this machine while the Items move; the switches are put back as they were after.
@@ -3638,7 +3645,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const where = from ? hostWhere(from) : "";
     const lines: string[] = [];
     let source: MoveSource | undefined;
-    let open: { id: string; title: string }[] = [];
+    let open: { id: string; title: string; held: HeldIssue }[] = [];
     let unread = false;
     if (from && token) {
       try {
@@ -3665,6 +3672,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       ...(moving.length > 0
         ? [
           `Moves ${plural(moving.length, "issue")} to the meta branch: ${moving.map((issue) => issue.id).join(", ")}. Their text comes along; their comments go to the Items' logs.`,
+          ...(from ? keepBackLines(from.kind, moving.map((issue) => issue.held)) : []),
           `Then each gets a comment on ${hostName} naming its new Item and is ${marked}.`,
         ]
         : []),
@@ -3672,7 +3680,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       `Other machines then need their own name, email and id prefix ("Set up this machine for the meta branch") before their agents start.`,
       `Agents here stay paused: restart Scope Soup, then press Start.`,
     );
-    const listed = source ? { items: open } : {};
+    const listed = source ? { items: open.map(({ id, title }) => ({ id, title })) } : {};
     if (body.confirm !== true) return sendJson(response, 200, { problems, lines, ...listed });
     if (problems.length > 0) return sendJson(response, 400, { error: { code: "CONNECT_REFUSED", message: problems.join(" ") }, problems, lines, ...listed });
     let moved: MoveBackReport | undefined;

@@ -273,6 +273,16 @@ export interface WriteOutcome {
   linked?: false;
   /** The host could not nest the new item under its `parent`, so the parent is kept in Scope Soup's record of the item instead; this says why (Jira). */
   parentInRecord?: string;
+  /** The new item was made without the priority it was given, because the host's scheme has no such name (Jira); this says why. */
+  priorityNot?: string;
+}
+
+/** What a host already has that a move's priority and labels meet (`WritePort.holds`). Each is left out when the host cannot say. */
+export interface HostHolds {
+  /** The host's name for each priority it can hold (Jira: a name of its scheme that `host.priorities` maps to it). Absent: any (GitHub: a label). */
+  priorities?: Partial<Record<Priority, string>>;
+  /** The names of the labels that exist already, so the others are new. */
+  labels?: string[];
 }
 
 /** `onlyShared`: a write that cannot be shared with the other machines is taken back (`WriteLater`), where the host can; else its outcome says `pending`. */
@@ -393,6 +403,8 @@ export interface WritePort {
    * host keeps none (GitHub), or all of them (meta branch, which Scope Soup writes itself).
    */
   keepsLinks?: readonly ("related" | "duplicateOf")[];
+  /** What the host has now that a move's priority and labels meet: the labels that exist, and the priorities the host can hold. Reads only. */
+  holds?(): Promise<HostHolds>;
   /** What the project's issue types allow as parents (Jira), read now. Absent: any Item may be under any. */
   hierarchy?(): Promise<Hierarchy>;
   /** Why `editWork` would refuse any new description of the Item (Jira: a panel or a mention in it), read now; null when it would not. */
