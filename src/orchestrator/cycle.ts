@@ -1895,8 +1895,9 @@ export function heldForSplit(job: Job | undefined): boolean {
 export async function endHeldForSplit(ctx: Context, job: Job, item: WorkItem): Promise<boolean> {
   if (!heldForSplit(job) || freeingForSplit.has(refKey(job.item))) return false;
   const used = jobScope(job, logOf(item));
-  if (!used.size || used.size === "large") return false;
-  const why = `Size set to ${used.size}${used.by ? ` by ${used.by}` : ""}: no longer held for a split.`;
+  // Only a person's size: a job made from the log may have another machine's older triage's, when their clocks differ.
+  if (!used.by || used.size === "large") return false;
+  const why = `Size set to ${used.size} by ${used.by}: no longer held for a split.`;
   const { store, actions } = ctx.deps;
   const others = othersAsk(ctx, item) !== undefined;
   if (others && (ctx.config.level < 2 || switchState(store, "implement") !== "started" || !(await holdFor(ctx, job)))) return false;

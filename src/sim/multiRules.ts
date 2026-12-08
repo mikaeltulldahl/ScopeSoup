@@ -91,23 +91,23 @@ function itemFace(item: WorkItem): Record<string, unknown> {
 
 /**
  * Whether `holder` lost the Item with its work under way (M3 allows a claim to lapse): its newest claim ran out unrenewed before
- * `taker`'s newest claim was written, it wrote no release after that claim (a release means it let go, and pushed first), and the
+ * `taker`'s newest claim was written, it wrote no release after that claim in the file (a release means it let go, and pushed first), and the
  * remote's branch does not hold the work (so it was never pushed, and nothing a start could have read had it).
  */
 function lapsedFor(o: MultiObs, m: MachineObs, id: string, holder: string, taker: string, branch: string, sha: string): boolean {
   const entries = parseLog(o.remote.get(id)?.log ?? "").entries;
-  const newest = (machine: string): { at: number; until: number } | undefined => {
-    let found: { at: number; until: number } | undefined;
+  const newest = (machine: string): { at: number; until: number; line: number } | undefined => {
+    let found: { at: number; until: number; line: number } | undefined;
     for (const entry of entries) {
       const until = entry.data.until;
-      if (entry.kind === "claimed" && entry.by.agent && entry.by.machine === machine && typeof until === "string" && (!found || Date.parse(entry.at) >= found.at)) found = { at: Date.parse(entry.at), until: Date.parse(until) };
+      if (entry.kind === "claimed" && entry.by.agent && entry.by.machine === machine && typeof until === "string" && (!found || Date.parse(entry.at) >= found.at)) found = { at: Date.parse(entry.at), until: Date.parse(until), line: entry.line };
     }
     return found;
   };
   const theirs = newest(holder);
   const mine = newest(taker);
   if (!theirs || !mine || mine.at < theirs.until) return false;
-  if (entries.some((entry) => entry.kind === "released" && entry.by.agent && entry.by.machine === holder && Date.parse(entry.at) >= theirs.at)) return false;
+  if (entries.some((entry) => entry.kind === "released" && entry.by.agent && entry.by.machine === holder && entry.line > theirs.line)) return false;
   const pushed = o.remoteBranches?.get(branch);
   return pushed === undefined || m.contains(sha, pushed) !== true;
 }
