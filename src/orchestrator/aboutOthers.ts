@@ -246,11 +246,12 @@ export function proposeRewrite(ctx: Context, other: WorkItem, askedBy: string, f
 }
 
 /**
- * Why questions from other Items cannot be written on this Item now, or null when they can: a session or a person's chat runs
+ * Why questions from other Items cannot be written on this Item now, or null when they can: no person has approved it yet (a draft, decisions 173 and 187), a session or a person's chat runs
  * on it, someone else holds it, it waits for an answer to questions of its own, or its change is in review, merged, queued or handed over.
  * This machine's own claim does not count: its job holds it.
  */
 export function busyWhy(ctx: Context, item: WorkItem, job: Job | undefined): string | null {
+  if (item.draft) return "it is a draft an agent proposed: it waits for a person to approve it";
   const { runner, actions } = ctx.deps;
   const working = workingWhy({ busy: (ref) => runner.busy?.(ref) === true, claimant: actions.claimant, at: ctx.at }, item, job);
   if (working) return working;

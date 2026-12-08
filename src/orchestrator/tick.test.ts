@@ -6706,6 +6706,22 @@ test("a question for an Item held by a person, or with a running session, waits 
   assert.equal(w.store.getValue("orchestrator.aboutOthers"), "{}");
 });
 
+test("a question for a draft waits until a person approves the draft: no claim and no job on it before (decision 187)", async () => {
+  const proposed = { backlog: true, draft: true, proposedBy: { item: ref("1"), role: "reviewer", id: "d1" } } as const;
+  const w = world(config(), [item("1"), item("2", proposed)]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  await step(w, "1", "succeeded", { ...TRIAGE_OK, aboutOthers: [{ item: "2", questions: [ABOUT_Q] }] });
+  await w.run();
+  assert.equal(w.job("2"), undefined);
+  assert.deepEqual(w.calls.filter((call) => / 2( |$)/.test(call)), []);
+  assert.deepEqual(w.reasons("orchestrator.about_other_wait"), ["Questions from triage of 1 wait for 2: it is a draft an agent proposed: it waits for a person to approve it."]);
+  w.store.put(item("2", { proposedBy: proposed.proposedBy }), "sync", new Date(w.clock.ms).toISOString());
+  await w.run();
+  assert.equal(parkedOf(w.job("2"))?.as, "needs-decision");
+  assert.deepEqual(rewriteOf(w.job("2"))?.askedBy, ["triage of 1"]);
+});
+
 test("a question about another Item that is open there, or a person answered there, is not asked again by any asker", async () => {
   // As in the trial: triage of A-9 asked about A-7, a person answered on A-7, then other triages asked the same again.
   const q = { ...ABOUT_Q, question: "Item 2 says to change only src/units.js. Should it also update test/sum.test.js?" };
