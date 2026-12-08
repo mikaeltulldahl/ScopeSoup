@@ -19,6 +19,8 @@ const work = (id: string): Ref => ({ host: "github", kind: "work", id });
 
 function world(numbers = [1, 2, 3, 4, 5], prepare: (fake: FakeIssues) => void = () => {}) {
   const fake = fakeIssues("harbour/tides", numbers, [{ repo: "harbour/charts", number: 2, id: 7702 }]);
+  // The listing with `since` includes its own time, so only the last issue, which no test changes, comes again.
+  for (const issue of fake.issues.values()) issue.updated_at = new Date(Date.parse("2026-11-22T08:00:00Z") + issue.number * 1000).toISOString().replace(".000Z", "Z");
   prepare(fake);
   let clock = Date.parse(fake.clock) + 60_000;
   /** Scope Soup started on a machine, with the store it had if any. Only the Items: the fake has no pull requests or CI. */
