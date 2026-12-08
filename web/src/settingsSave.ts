@@ -19,6 +19,11 @@ export function commandChange(text: string): string[] | null {
   return words.length === 0 ? null : words;
 }
 
+/** Component names as typed: comma separated, blanks dropped. */
+export function componentList(text: string): string[] {
+  return text.split(",").map((name) => name.trim()).filter((name) => name !== "");
+}
+
 /** The text as a whole number within the bounds, or why not. */
 export function wholeNumber(text: string, min: number, max: number): { ok: true; value: number } | { ok: false; reason: string } {
   const trimmed = text.trim();

@@ -59,6 +59,8 @@ function App() {
     });
   };
   const canWrite = board?.canWrite === true;
+  // The views drawn from the board itself; the others load what they show.
+  const onBoard = route.view === "overview" || route.view === "queue";
   const status = board?.status;
   // No level: board only (no project configuration), so there is no orchestrator to start.
   const level = status?.level;
@@ -153,8 +155,8 @@ function App() {
       ))}
       {board?.unshared && <UnsharedNotice notice={board.unshared} />}
       <main>
-        {board && route.view !== "settings" && route.view !== "stop" && route.view !== "activity" && route.view !== "commits" && route.view !== "usage" && route.view !== "items" && <StatusLine status={board.status} unshared={board.unshared !== undefined} />}
-        {!board && !error && route.view !== "settings" && route.view !== "stop" && route.view !== "activity" && route.view !== "commits" && route.view !== "usage" && route.view !== "items" && <p class="empty">Loading…</p>}
+        {board && onBoard && <StatusLine status={board.status} unshared={board.unshared !== undefined} />}
+        {!board && !error && onBoard && <p class="empty">Loading…</p>}
         {board && route.view === "overview" && <Overview board={board} busy={busy} onSwitch={act} />}
         {board && route.view === "queue" && <Queue board={board} />}
         {route.view === "items" && <ItemList key={route.query} query={route.query} />}
