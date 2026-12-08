@@ -3,6 +3,7 @@
 
 import { loadOutbox, withOutbox } from "../orchestrator/outbox.ts";
 import { buildBoard } from "../core/board.ts";
+import { buildIndex } from "../core/snapshot.ts";
 import type { CardView } from "../core/views.ts";
 import type { LogRecord, RecordedAnswer, Ref, ScopeSoupEvent, Session, UsageSample, UsageWindowKind, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
@@ -34,6 +35,8 @@ export interface ItemObs {
   /** The product's own W (`src/core/waits.ts`) from the job's phase and the same world the checker reads; A1 compares the two. */
   product?: Wait;
   card?: CardView;
+  /** The questions this machine's board asks on it, in words. */
+  asks?: string[];
   /** The served page with the server's additions (moves), for Items that wait for a person. */
   served?: PageJson | null;
   /** The paths its triage named. */
@@ -152,6 +155,11 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   // As the server's board: the project's level with the snapshot, and this machine's claimant.
   const snapshot = { ...loadSnapshot(store, world.now(), claimant), level: world.configNow.level };
   const board = buildBoard(snapshot, new Date(world.ms));
+  const shown = buildIndex(snapshot);
+  const asksOn = (key: string): string[] => {
+    const parked = shown.parkedByWork.get(key);
+    return [...(shown.work.get(key)?.openQuestions ?? []).map((each) => each.question), ...(parked ? [parked.reason, ...(parked.rewrite?.questions ?? []).map((each) => each.question)] : [])];
+  };
   const cards = new Map<string, CardView>();
   for (const lane of board.lanes) for (const card of lane.cards) cards.set(card.key, card);
   const jobs = world.jobs();
@@ -292,7 +300,8 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const was = previous?.items.find((each) => each.key === key);
     const same = was?.served !== undefined && was.w.kind === w.kind && JSON.stringify(was.w) === JSON.stringify(w);
     const served = w.kind === "person" && tickStep ? (same ? was!.served : await world.page(item.ref.id)) : undefined;
-    itemObs.push({ key, id: item.ref.id, item, paths: job ? pathsOf(job) : [], used: job ? usedOf(job) : [], host: hostItems ? (hostItems.get(key) ?? null) : null, ...(job ? { job } : {}), w, ...(product ? { product } : {}), ...(cards.get(key) ? { card: cards.get(key)! } : {}), ...(served !== undefined ? { served } : {}), live: mine });
+    const asks = asksOn(key);
+    itemObs.push({ key, id: item.ref.id, item, ...(asks.length > 0 ? { asks } : {}), paths: job ? pathsOf(job) : [], used: job ? usedOf(job) : [], host: hostItems ? (hostItems.get(key) ?? null) : null, ...(job ? { job } : {}), w, ...(product ? { product } : {}), ...(cards.get(key) ? { card: cards.get(key)! } : {}), ...(served !== undefined ? { served } : {}), live: mine });
   }
   const lastSeq = store.lastSeq();
   const fromSeq = previous?.lastSeq ?? 0;

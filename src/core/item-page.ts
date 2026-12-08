@@ -15,7 +15,7 @@ import type { Index } from "./snapshot.ts";
 import { buildIndex, refLabel } from "./snapshot.ts";
 import { assess, turnContext } from "./turns.ts";
 import type { ItemChangeView, ItemPage, OtherItem, RunView } from "./views.ts";
-import { linksOf } from "./links.ts";
+import { linksOf, ringOf, ringWords } from "./links.ts";
 import { draftQuestion } from "./draftQuestion.ts";
 
 /**
@@ -205,7 +205,9 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
   const found = linksOf(item, snapshot.works, snapshot.storedLinks ?? []);
   for (const other of blocking ?? []) if (!found.some((link) => link.side === "blocks" && refKey(link.other) === refKey(other))) found.push({ side: "blocks", other, kept: "host" });
   page.links = found.map(({ side, other, kept, by, reason, at }) => ({ side, item: otherItem(other, index), kept, ...(by ? { by } : {}), ...(reason ? { reason } : {}), ...(at ? { at } : {}) }));
-  page.proposals = (parked?.rewrite?.questions ?? []).flatMap((question, at) => (question.link ? [{ index: at, type: question.link.type, item: otherItem(question.link.item, index), ...(question.link.reason ? { reason: question.link.reason } : {}), ...(question.stopsOn ? { close: question.stopsOn } : {}) }] : []));
+  const ring = item.state === "done" || item.state === "abandoned" ? null : ringOf(item, index);
+  if (ring) page.ring = `${ringWords(ring, false, refLabel)}.`;
+  page.proposals = (parked?.rewrite?.questions ?? []).flatMap((question) => (question.link ? [{ index: question.index, type: question.link.type, item: otherItem(question.link.item, index), ...(question.link.reason ? { reason: question.link.reason } : {}), ...(question.stopsOn ? { close: question.stopsOn } : {}) }] : []));
   return page;
 }
 

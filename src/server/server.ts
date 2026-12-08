@@ -37,7 +37,7 @@ import type { OpProblem, StructureNow } from "../core/restructure.ts";
 import { checkOps, doneOps, editStands, hasWords, listKey, opRef } from "../core/restructure.ts";
 import type { KeptLinkType, LinkType } from "../model/types.ts";
 import { KEPT_LINK_TYPES } from "../model/types.ts";
-import { keptAs, LINK_WORDS, linksOf, PARENT_LINK_TYPES, PARENT_WORDS, parentLoops, refOf, waitsThrough } from "../core/links.ts";
+import { keptAs, LINK_WORDS, linksOf, PARENT_LINK_TYPES, PARENT_WORDS, parentLoops, refOf, ringOf, ringWords, waitsThrough } from "../core/links.ts";
 import type { ParentLinkType } from "../core/links.ts";
 import { dropLink, keepLink, readLinks } from "../store/links.ts";
 import { applyChange, asLabelChange, changeText, isEmptyChange } from "../model/labels.ts";
@@ -50,7 +50,7 @@ import { cleanVote } from "../model/vote.ts";
 import { isSha } from "../orchestrator/history.ts";
 import { readMergeQueueNote } from "../orchestrator/mergeQueueLease.ts";
 import { letGoOwedClaim, readOwedPushes } from "../orchestrator/owedPushes.ts";
-import { acceptedLinks, answeredInLog, LINK_TYPES, parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, noteLinksWritten, startLinksWriting, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
+import { acceptedLinks, REJECT_LINK, answeredInLog, LINK_TYPES, parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, noteLinksWritten, startLinksWriting, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
 import { restartedSince, workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { applyMove, childPlan, isMove, MOVES, moveWhys, openDescendants, pickTarget, ROLE_WORDS, runningRole } from "./moves.ts";
@@ -110,7 +110,7 @@ import { isFolder, isFolderName, openFolder, projectView } from "./project.ts";
 import type { FolderOpener, ProjectInfo } from "./project.ts";
 import { plural } from "../model/plural.ts";
 import { parkedForAnswer } from "../core/phase.ts";
-import { earlierPark } from "../core/questions.ts";
+import { earlierPark, linkAsked } from "../core/questions.ts";
 import { phaseOf } from "../orchestrator/phase.ts";
 
 /** The decision recorded for an Accept of a rewrite that proposes no new text (only questions): nothing is written to the description. */
@@ -1523,8 +1523,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
     }
     const { ref, parkedAt, action, text } = body;
-    const answers = Array.isArray(body.answers) && body.answers.every((each) => typeof each === "string") ? (body.answers as string[]).map((each) => each.trim()) : null;
-    if (typeof ref !== "string" || typeof parkedAt !== "string" || Number.isNaN(Date.parse(parkedAt)) || answers === null || (action !== "accept" && action !== "edit" && action !== "reject")) {
+    const given = Array.isArray(body.answers) && body.answers.every((each) => typeof each === "string") ? (body.answers as string[]).map((each) => each.trim()) : null;
+    if (typeof ref !== "string" || typeof parkedAt !== "string" || Number.isNaN(Date.parse(parkedAt)) || given === null || (action !== "accept" && action !== "edit" && action !== "reject")) {
       return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "parkedAt": "the parked state at", "answers": ["one per question"], "action": "accept" | "edit" | "reject", "text"?: "with edit" }.');
     }
     if (action === "edit" && (typeof text !== "string" || text.trim() === "")) return sendError(response, 400, "BAD_FIELD", "Edit gives the description as text that is not empty.");
@@ -1542,6 +1542,13 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       answers: [400, "ANSWERS_MISSING", "Give one answer, not empty, to each question of the rewrite, in order."],
     };
     const job = loadJobs(store)[ref];
+    // A link proposal about a closed Item is not shown (`asksNow`), so it has no answer: it counts as rejected, as when the tick withdraws it.
+    const unasked = (parkedRewrite(job)?.questions ?? []).map((each) => {
+      const about = linkAsked(subject, each.question);
+      const other = about ? store.get<WorkItem>(about.item) : null;
+      return other && (other.state === "done" || other.state === "abandoned") ? `${REJECT_LINK}: ${other.ref.id} is closed` : "";
+    });
+    const answers = Array.from({ length: Math.max(given.length, unasked.findLastIndex((each) => each !== "") + 1) }, (_, index) => given[index] || (unasked[index] ?? ""));
     const before = rewriteRefusal(job, parkedAt, answers);
     if (before) {
       const [status, code, message] = refusals[before];
@@ -3093,6 +3100,26 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         return sendError(response, 409, "REFUSED", `${current.ref.id} moved to ${String(moved.fields.to ?? "the project's host")} when it was approved: it is not reopened here.`);
       }
     }
+    const reopens = (current.state === "done" || current.state === "abandoned") && patch.state !== undefined && patch.state !== "done" && patch.state !== "abandoned";
+    /** Why opening it again is refused: it would close a ring of waits (decision 184). `blockers`: its blockers once this request is written. */
+    const ringOnReopen = (blockers?: string[] | null): string | undefined => {
+      const work = store.get<WorkItem>(current.ref) ?? current;
+      const ring = ringOf(blockers ? { ...work, blockedBy: blockers.map((name) => ({ host: work.ref.host, kind: "work", id: idNamed(work.ref, name) })) } : work, store.list<WorkItem>("work"));
+      return ring ? `${work.ref.id} is not reopened: ${ringWords(ring, true)}, then reopen it.` : undefined;
+    };
+    const ring = reopens ? ringOnReopen(body.blockedBy === undefined ? undefined : list(body.blockedBy)) : undefined;
+    if (ring) return sendError(response, 409, "RING", ring);
+    // A reopen takes its turn with the links, and is checked again there: a link added meanwhile and the reopen cannot make a ring together.
+    const inTurn = async (write: () => Promise<void>): Promise<string | undefined> => {
+      if (!reopens) return void (await write());
+      return inLinkTurn(async () => {
+        const closing = ringOnReopen();
+        if (closing) return closing;
+        // Counted, so the next turn plans with the Item read back open.
+        if (onItems) metaWrites++;
+        await write();
+      });
+    };
     if (body.lane !== undefined) {
       if (body.lane !== "backlog" && body.lane !== "todo") return bad("lane", "backlog or todo");
       // A closed Item keeps no lane on GitHub and Jira: the pick that reopens it writes the lane it goes to.
@@ -3203,8 +3230,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     }
     if (onHost) {
       try {
-        hostWrites++;
-        await hostEdit!.edit(current.ref, patch);
+        const closing = await inTurn(async () => {
+          hostWrites++;
+          await hostEdit!.edit(current.ref, patch);
+        });
+        if (closing) return sendError(response, 409, "RING", `${after}${closing}`);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         // The store is not touched: the next poll shows what the host has.
@@ -3215,12 +3245,16 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return written(response, { work: current.ref, shared: "shared", conflict: false });
     }
     try {
-      const done = await write!.editWork!(current.ref, patch);
-      // A close names the state it set: the Item's log then ends its open questions (`foldLog`).
-      const logged = write!.appendLog ? await write!.appendLog(done.work, { kind: "edited", by: by(), fields: { changed, ...(patch.state ? { state: patch.state } : {}) } }) : done;
+      let logged: WriteOutcome;
+      const closing = await inTurn(async () => {
+        const done = await write!.editWork!(current.ref, patch);
+        // A close names the state it set: the Item's log then ends its open questions (`foldLog`).
+        logged = write!.appendLog ? await write!.appendLog(done.work, { kind: "edited", by: by(), fields: { changed, ...(patch.state ? { state: patch.state } : {}) } }) : done;
+      });
+      if (closing) return sendError(response, 409, "RING", `${after}${closing}`);
       // Reopened: a question still open from before the close asks nothing now (a new triage asks again if it still applies; #230).
       if (patch.state === "todo" && (current.state === "done" || current.state === "abandoned")) await answerByMove(current, "Reopened");
-      return written(response, logged);
+      return written(response, logged!);
     } catch (error) {
       return sendError(response, 400, "WRITE_REFUSED", `${after}${error instanceof Error ? error.message : String(error)}`);
     }

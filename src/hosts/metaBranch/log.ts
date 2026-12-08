@@ -161,6 +161,8 @@ export interface QuestionLine {
   multiSelect?: true;
   /** A proposed restructuring: its `id`, `reason` and `ops` (and `carried`). */
   proposal?: ProposedRestructuring;
+  /** A triage's rewrite (`rewrite`, the round) with the questions it asks (`asks`). */
+  rewrite?: { round: number; questions: string[] };
   /** The park that asked it: a question of another set by the same writer replaces it. */
   set?: string;
   /** The Item branch a closed Item's question asks about (#342): it is asked while the Item is closed, and stays open until answered or reopened. */
@@ -387,6 +389,7 @@ export function foldLog(log: ParsedLog): LogPicture {
         const context = text(data.context);
         if (context) line.context = context;
         if (data.multiSelect === true) line.multiSelect = true;
+        if (typeof data.rewrite === "number" && Array.isArray(data.asks)) line.rewrite = { round: data.rewrite, questions: data.asks.filter((each) => typeof each === "string") };
         const set = text(data.set);
         if (set) line.set = set;
         const branch = text(data.branch);

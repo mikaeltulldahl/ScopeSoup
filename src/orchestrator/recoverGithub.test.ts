@@ -4,6 +4,7 @@
 
 import assert from "node:assert/strict";
 import { before, describe, test } from "node:test";
+import { linkQuestion } from "../core/questions.ts";
 import { validateConfig } from "../config/validate.ts";
 import { createGitHubHost } from "../hosts/github/adapter.ts";
 import { readMarker } from "../hosts/github/conventions.ts";
@@ -190,5 +191,14 @@ describe("recovery from GitHub", () => {
     const job = jobs[key("6")]!;
     assert.deepEqual(rewriteOf(job), { original: "Show the tides, edited by a person.", text: "Show the tides, kindly.", questions: [], round: 1 });
     assert.match(parkedOf(job)?.reason ?? "", /The description the rewrite read is no longer known: the current one is shown as the original\.$/);
+  });
+
+  test("a rebuilt rewrite's link proposal is a link again, so an accept writes it and a close of the other Item withdraws it (decision 184)", async () => {
+    const actions = actionsOn(openStore(":memory:"));
+    const rewrite = await actions.postRewrite!(ref("4"), { round: 1, text: "Show the tides by day." });
+    const question = { question: linkQuestion("4", "blockedBy", "3", "Tide units"), options: [{ label: "Accept", description: "The link is kept." }, { label: "Reject", description: "No link." }], recommendation: "Accept", context: "Needs the units." };
+    await actions.askQuestions!(ref("4"), [{ ...question, parked: "needs-decision", step: "triage", rewrite: rewrite!.id }]);
+    const { jobs } = await deletedStore();
+    assert.deepEqual(rewriteOf(jobs[key("4")])?.questions.map((each) => each.link), [{ type: "blockedBy", item: ref("3"), reason: "Needs the units." }]);
   });
 });

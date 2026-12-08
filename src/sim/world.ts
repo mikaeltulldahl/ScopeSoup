@@ -279,6 +279,8 @@ export class SimWorld {
   lastTick: TickReport | null = null;
   readonly ageing: boolean;
   readonly restructures: boolean;
+  /** An Item the person closed and opens again soon (`restructuring`). */
+  wantedBack: string | undefined;
   /** By the ref key of the Item: the texts its triage started with, when it proposed a restructuring. */
   private readonly triagedOn = new Map<string, Map<string, { hash: string; body: string }>>();
   /** The tick threw: the rules read it (G2). */
@@ -563,11 +565,12 @@ export class SimWorld {
         return;
       }
       case "reopen": {
+        if (this.wantedBack === action.item) this.wantedBack = undefined;
         const got = await this.request("POST", "/api/item/edit", { ref: this.key(action.item), state: "todo" }, action.item);
         if (got.status === 200) {
           this.ledger.closesAsked.delete(this.key(action.item));
           this.count("reopen");
-        }
+        } else if ((got.json as { error?: { code?: string } } | null)?.error?.code === "RING") this.count("restructure-reopen-refused");
         return;
       }
       case "claim": {
@@ -962,6 +965,8 @@ export class SimWorld {
     const [first, middle, last] = free.map((item) => ({ item, at: r.int(1000) })).sort((a, b) => a.at - b.at).map((each) => each.item);
     if (!first || !middle || !last) return null;
     for (const [item, on] of [[first, middle], [middle, last]] as const) await this.request("POST", "/api/item/link", { ref: this.key(item), add: { type: "blockedBy", item: on } }, item);
+    // Closed by a person before they decide, the middle Item holds nothing back, so the list makes no ring until it is opened again (#422).
+    if (r.chance(0.5)) await this.apply({ kind: "close", item: middle, state: "abandoned" });
     await this.sync();
     this.count("restructure-proposed");
     this.count("restructure-ring");
@@ -988,11 +993,7 @@ export class SimWorld {
     const begun = proposal.done.length > 0;
     const stuck = proposal.problems.length > 0;
     const roll = this.fair ? (stuck ? 9 : 0) : r.int(10);
-    // Its middle Item was closed meanwhile, so the ring of `proposeRing` is none now, and one again if a person opens that Item. A person's own
-    // link makes the same one (a gap of its own, not of the restructuring), so the person does not take this list.
-    const passed = plan.ops.some((op) => op.op === "close" && !proposal.done.some((each) => plan.ops[each.op] === op) && this.store.get<WorkItem>(this.ref(op.item))?.state !== "todo")
-      && plan.ops.some((op) => op.op === "link" && op.type === "blockedBy");
-    const action = passed ? (begun ? "stop" : "reject") : roll < 6 ? "accept" : begun ? "stop" : roll < 8 ? "edit" : "reject";
+    const action = roll < 6 ? "accept" : begun ? "stop" : roll < 8 ? "edit" : "reject";
     // Their own version: what stands in the way left out, else the last operation unless it makes an Item; now and then they also choose to replace newer texts than
     // the list was made on, as they see them now.
     const replace = r.chance(0.5);
@@ -1045,6 +1046,9 @@ export class SimWorld {
     if (action === "reject") return;
     all.set(plan.id, entry);
     entry.step = this.step;
+    // They want back the Item they closed before such a list was to (`proposeRing`).
+    const closed = plan.ops.find((op) => op.op === "close")?.item;
+    if (got.status === 200 && closed && plan.ops.some((op) => op.op === "link" && op.type === "blockedBy") && !writes.some((write) => write.id === closed)) this.wantedBack = closed;
     if (action !== "stop") entry.lists.push(action === "edit" ? own : plan.ops);
     entry.writes.push(...writes);
     entry.now = writes;
@@ -1269,7 +1273,14 @@ export class SimWorld {
     const parked = page.parked;
     if (parked?.rewrite && parkedAt) {
       const choices = parked.rewrite.questions.map((q) => choose(q));
-      const answers = choices.map((choice) => choice.text);
+      // Each answer at its question's place: one about an Item that is closed now is not asked, and has none (decision 184).
+      const answers: string[] = [];
+      const labels: (string | undefined)[] = [];
+      parked.rewrite.questions.forEach((q, i) => {
+        answers[q.index] = choices[i]!.text;
+        labels[q.index] = choices[i]!.label;
+      });
+      for (let i = 0; i < answers.length; i++) answers[i] ??= "";
       // The questions this machine's job asks, by index, where it has the job: a duplicate question's `stopsOn` closes the Item.
       const decisions = rewriteOf(loadJobs(this.store)[key])?.questions ?? [];
       const roll = this.fair ? 0 : r.int(10);
@@ -1289,8 +1300,8 @@ export class SimWorld {
         const proposes = parked.rewrite.text.replace(/\s+/g, " ").trim() !== ((parked.rewrite as { original?: string }).original ?? "").replace(/\s+/g, " ").trim();
         if (settled === "accepted" && !same && proposes) this.ledger.texts.set(key, { title: page.item.title, body: parked.rewrite.text.trim() });
         if (settled === "edited") this.ledger.texts.set(key, { title: page.item.title, body: text });
-        answers.forEach((text) => this.ledger.answers.push({ step: this.step, item: key, text }));
-        noteClose(choices.map((choice) => choice.label), decisions.map((decision) => (decision.duplicateOf ? decision.stopsOn : undefined)));
+        choices.forEach(({ text }) => this.ledger.answers.push({ step: this.step, item: key, text }));
+        noteClose(Array.from(labels), decisions.map((decision) => (decision.duplicateOf ? decision.stopsOn : undefined)));
       }
       return;
     }
@@ -1376,7 +1387,7 @@ export interface PageJson {
     as: string; reason: string; at: string; canAnswer: boolean; canStartOver?: boolean;
     decision?: { options: DecisionOption[]; recommendation: string };
     questions?: { options: DecisionOption[]; recommendation: string; answer?: string }[];
-    rewrite?: { text: string; questions: { options: DecisionOption[]; recommendation: string }[] };
+    rewrite?: { text: string; questions: { index: number; options: DecisionOption[]; recommendation: string }[] };
   };
   questions?: { at: string; options: DecisionOption[]; recommendation?: string }[];
   proposedRewrite?: { at: string; text: string };
