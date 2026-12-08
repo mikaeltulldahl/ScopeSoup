@@ -34,7 +34,7 @@ export const DEFAULT_RESOLUTIONS: Readonly<Record<"done" | "abandoned" | "duplic
 /** The issue type of a new Item and of a split's child. Jira's default names. */
 export const DEFAULT_ISSUE_TYPE = "Task";
 export const DEFAULT_CHILD_ISSUE_TYPE = "Sub-task";
-/** The link type from a related part of a restructuring to its Item, and from a duplicate to its original. Jira's default names. */
+/** The link types of Related, and from a duplicate to its original. Jira's default names. */
 export const DEFAULT_RELATES_LINK = "Relates";
 export const DEFAULT_DUPLICATE_LINK = "Duplicate";
 /**
@@ -575,14 +575,14 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
       return { work: subject, shared: "shared", conflict: false };
     },
 
-    /** A restructuring's related part, linked "relates to" once; then the re-read that must show it. */
+    /** Two Items linked "relates to" once; then the re-read that must show it. */
     async linkRelated(item, related) {
       if (related.host !== scope.host || linkedTo(await issueOf(item), settings.relatesLink, related.id)) return;
       await link(settings.relatesLink, related.id, item.id);
       failIf(item, linkedTo(await issueOf(item), settings.relatesLink, related.id) ? [] : [`relates to ${related.id} not added`]);
     },
 
-    /** A restructuring's child put under its parent: the parent field, or the record where the project's hierarchy does not allow it. */
+    /** A child put under its parent: the parent field, or the record where the project's hierarchy does not allow it. */
     async linkChild(parent, child) {
       await write.editWork!(child, { parent });
     },

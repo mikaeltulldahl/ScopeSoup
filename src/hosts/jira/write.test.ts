@@ -231,7 +231,7 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       assert.equal(fake.issues.get("DEMO-3")!.fields.issuelinks?.filter((link) => link.type.name === "Duplicate").length, 1);
     });
 
-    test("a restructuring's related part is linked \"relates to\" once, however often it is asked", async () => {
+    test("two Items are linked \"relates to\" once, however often it is asked", async () => {
       const { fake, write, ref } = writable(deployment);
       const related = await write.createWork!({ title: "Tide chart" });
       const relates = (): number => (fake.issues.get("DEMO-1")!.fields.issuelinks ?? []).filter((link) => link.type.name === "Relates").length;
