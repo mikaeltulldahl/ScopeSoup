@@ -71,7 +71,7 @@ export function loadSnapshot(store: Store, now: string, self?: string): Snapshot
       if (!parked) return [];
       const item = store.get<WorkItem>(job.item);
       const elsewhere = item ? answeredElsewhere(job, item, self) : undefined;
-      if (elsewhere) return [{ subject: job.item, as: parked.as, reason: `${elsewhere.replace(/[.\s]+$/, "")}. The work goes on at the next look.`, at: parked.at, answered: true }];
+      if (elsewhere) return [{ subject: job.item, as: parked.as, reason: elsewhere, at: parked.at, answered: true }];
       const asked = parked.as === "needs-decision";
       const ask = asked ? askOf(job) : undefined;
       // A rewrite's questions are shown with the rewrite, not as the parked state's one decision.

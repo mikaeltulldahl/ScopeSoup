@@ -1136,22 +1136,29 @@ export function pushNotice(job: Job, at: string): { since: string; error: string
   return { since: failing.since, error: failing.lastError };
 }
 
+/**
+ * What an answer to the parked job waits for before it can release it, if anything: its wrap-up, which finishes first (the answer, in the
+ * log, goes on then, #271), or work only here. Work only here does not hold back an answer that resumes the step: this machine keeps the
+ * claim and the worktree, and a failing push only stops the claim from going (#337 step 4). Any other answer waits for the push: a
+ * hand-over tried again acts before it claims (it takes a clone, or takes a person's merge for done), and one that forgets the job would
+ * lose what it owes. So does an answer while the push cannot go through by trying again (the branch here conflicts with the remote's, or
+ * is checked out elsewhere): no implementor goes on with a branch a person must mend first.
+ */
+export function answerWaitsFor(job: Job, startOver = false): "wrap-up" | "push" | "mended-push" | undefined {
+  if (keepsOf(job)?.is === "wrapping") return "wrap-up";
+  if (!job.unpushed) return undefined;
+  const failing = pushFailing(job);
+  if (failing && pushStuck(failing.lastError)) return "mended-push";
+  return parkedOf(job)?.retry === "hand-over" || startOver || !resumesStep(job) ? "push" : undefined;
+}
+
 /** `releaseJob` on a map of jobs the caller saves (the tick's). Returns the parked state it was released from, or null when there was none. */
 export function releaseIn(jobs: Jobs, key: string, actor: string, startOver = false): JobParked | null {
   const job = jobs[key];
   const was = parkedOf(job);
-  if (!job || !was) return null;
-  // The wrap-up runs: it finishes first, and the answer, in the log, goes on then (#271).
+  if (!job || !was || answerWaitsFor(job, startOver)) return null;
   const keeps = keepsOf(job);
-  if (keeps?.is === "wrapping") return null;
   const resumes = !startOver && resumesStep(job);
-  // Work only here does not hold back an answer that resumes the step: this machine keeps the claim and the worktree, and a failing push
-  // only stops the claim from going (#337 step 4). Any other answer waits for the push: a hand-over tried again acts before it claims (it
-  // takes a clone, or takes a person's merge for done), and one that forgets the job would lose what it owes. So does an answer while the
-  // push cannot go through by trying again (the branch here conflicts with the remote's, or is checked out elsewhere): no implementor goes
-  // on with a branch a person must mend first.
-  const failing = pushFailing(job);
-  if (job.unpushed && (was.retry === "hand-over" || !resumes || (failing && pushStuck(failing.lastError)))) return null;
   if (was.retry === "hand-over") {
     // The work is done and reviewed: keep it, and let the next tick repeat only the hand-over.
     release(job, "hand-over");
@@ -1308,18 +1315,25 @@ export function askedInLog(job: Job, item: Pick<WorkItem, "log" | "openQuestions
 }
 
 /**
- * Who answered the whole park on another machine's board, and what, in words, as the log read here says; nothing when a question is still
- * open, or it was answered on this machine (`claimant`), whose own request goes on. The next tick goes on with it (`followLog`).
+ * What a person answered to the whole park on another machine's board, in words, and when the work goes on (`followLog`,
+ * `answerWaitsFor`), as the log read here says; nothing when a question is still open, when it was answered on this machine (`claimant`),
+ * whose own request goes on, or when Scope Soup itself ended it.
  */
 export function answeredElsewhere(job: Job, item: Pick<WorkItem, "log" | "openQuestions">, claimant: string | undefined): string | undefined {
   const asked = askedInLog(job, item) ?? [];
   if (claimant === undefined || asked.some((each) => each.open)) return undefined;
   const ask = askOf(job);
   const decided = ask?.is === "restructuring" && !parkedOf(job)?.questions ? restructuringDecided(item, ask.proposal.id)?.line : undefined;
-  const given = decided ? [{ text: String(decided.fields.answer), by: decided.by.who, machine: decided.by.machine }] : asked.flatMap((each) => (each.answer ? [each.answer] : []));
+  const given = decided && !decided.by.agent ? [{ text: String(decided.fields.answer), by: decided.by.who, machine: decided.by.machine }] : asked.flatMap((each) => (each.answer ? [each.answer] : []));
   const last = given[given.length - 1];
   if (!given.some((each) => each.machine && `scopesoup@${each.machine}` !== claimant)) return undefined;
-  return `${last!.by || "A person"} answered${last!.machine ? ` on ${last!.machine}` : ""}: ${given.map((each) => each.text).join(" | ")}`;
+  const goesOn = {
+    "wrap-up": "The work goes on once the agent here has wrapped up.",
+    push: `The work goes on once ${job.branch} is pushed from here.`,
+    "mended-push": `The work goes on once a person has mended ${job.branch} here and it is pushed.`,
+  };
+  const waits = answerWaitsFor(job);
+  return `${last!.by || "A person"} answered${last!.machine ? ` on ${last!.machine}` : ""}: ${given.map((each) => each.text).join(" | ").replace(/[.\s]+$/, "")}. ${waits ? goesOn[waits] : "The work goes on at the next look."}`;
 }
 
 /**

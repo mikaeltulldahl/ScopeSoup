@@ -637,6 +637,18 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("H6", ...beside, ...ticks(later), ...ticks(new Date(Date.parse(later) + 11 * 60_000).toISOString())) ?? "", /still not/, "the session is over");
     assert.equal(fires("H6", ...ticks(AT)), null, "within the 10 minutes a try may not be due yet");
   });
+  it("H6", "a wait a person answered on another machine's board does not go on (#390)", () => {
+    const set = `1@${AT}`;
+    const log = [
+      { at: AT, by: { who: "scopesoup", agent: true, machine: "laptop-a" }, kind: "question", fields: { question: "Not ready.", set } },
+      { at: AT, by: { who: "Ada", agent: false, machine: "laptop-b" }, kind: "answer", fields: { answer: "Go on", to: AT, toSet: set } },
+    ];
+    const at = (over: Partial<Job> = {}) => obs({ machine: "laptop-a", action: tick, items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { item: workItem("A-1", { log }), job: job("A-1", { parks: 1, at: { kind: "parked", step: "triage", parked: { as: "not-ready", reason: "Not ready.", at: AT } }, ...over }) })] });
+    const ticks = (n: number, over?: Partial<Job>) => Array.from({ length: n }, () => at(over));
+    assert.match(fires("H6", ...ticks(5)) ?? "", /answered everything A-1 waits on, yet it has not gone on here 4 ticks later/);
+    assert.equal(fires("H6", ...ticks(4)), null);
+    assert.equal(fires("H6", ...ticks(5, { unpushed: { since: AT } as Job["unpushed"] })), null, "it waits for the push");
+  });
   it("H6", "a job goes with work only here, neither pushed nor owed, unless a person abandoned the Item (#288)", () => {
     const g = new FakeGit();
     g.ensureWorktree("w-A-1", "scopesoup/A-1", key("A-1"));

@@ -1253,7 +1253,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "H6",
-    why: "What a wait keeps here ends (#5, #271): the tick after its hold is over, or the first tick after a restart, resumes the implementor to wrap up or ends the hold; the tick after its wrap-up is over ends it; and work only here that a push could not take keeps its claim, shows on the board as a person's turn once it failed for 10 minutes, and is pushed by the second tick after the next try is due once the remote takes it (not while a person holds the Item or a session runs on it): no hold outlives its end with nothing running, and no work only here is let go, hidden or left unpushed.",
+    why: "What a wait keeps here ends (#5, #271): the tick after its hold is over, or the first tick after a restart, resumes the implementor to wrap up or ends the hold; the tick after its wrap-up is over ends it; and work only here that a push could not take keeps its claim, shows on the board as a person's turn once it failed for 10 minutes, and is pushed by the second tick after the next try is due once the remote takes it (not while a person holds the Item or a session runs on it): no hold outlives its end with nothing running, and no work only here is let go, hidden or left unpushed. And a wait a person answered on another machine's board goes on here within a few ticks that read it, once nothing here holds it back (#390).",
     check(o, prev, memo) {
       // Items that held when Scope Soup restarted: the next tick wraps up, whatever time the hold has left.
       const restarted = (memo.restarted ??= []) as string[];
@@ -1266,7 +1266,13 @@ export const RULES: Rule[] = [
       const could = (memo.could ??= {}) as Record<string, { since: string; ticks: number }>;
       // Items whose push went through while a park waited, every question of it answered in the log: it goes on within a few ticks.
       const answered = (memo.answered ??= {}) as Record<string, number>;
+      // The ticks since a person on another machine's board answered the whole wait, with no session here and nothing to push.
+      const there = (memo.there ??= {}) as Record<string, number>;
       for (const i of o.items) {
+        const as = parkedOf(i.job)?.as;
+        if (as === undefined || as === "queued" || as === "handed-over" || i.live.length > 0 || i.job!.unpushed || isClosed(i) || !answeredThere(i, o.machine)) delete there[i.key];
+        else if (!(i.key in there)) there[i.key] = 0;
+        else if (isTick(o)) there[i.key]!++;
         const unpushed = i.job?.unpushed;
         // No push is tried while a person holds the Item, nor beside a running session (its wrap-up, say), whose end pushes.
         const personHolds = !!i.item.holder && !i.item.holder.actor.bot;
@@ -1304,6 +1310,7 @@ export const RULES: Rule[] = [
       return first(o.items, (i) => {
         if ((could[i.key]?.ticks ?? 0) > 2) return `${i.id}'s work could be pushed since ${could[i.key]!.since}, and ${could[i.key]!.ticks} ticks after its try was due it is still not`;
         if ((answered[i.key] ?? 0) > 3) return `${i.id}'s work was pushed, and every question it waits on is answered in the log, yet it has not gone on ${answered[i.key]} ticks later`;
+        if ((there[i.key] ?? 0) > 3) return `a person on another machine's board answered everything ${i.id} waits on, yet it has not gone on here ${there[i.key]} ticks later`;
         // A closed Item keeps no job: what it owes is on the owed list.
         if (isClosed(i) && i.job?.unpushed && isTick(o)) return `${i.id} is ${i.item.state}, but its job still owes a push`;
         // No job goes with work only here (decision 139, #288): where claims are shared, a job the tick dropped whose branch is kept with

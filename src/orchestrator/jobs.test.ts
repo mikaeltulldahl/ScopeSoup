@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LogRecord, OpenQuestion } from "../model/types.ts";
 import type { Job, JobAt, JobParked } from "./jobs.ts";
-import { answeredInLog, asImplement, askedInLog, nextPark, parkSet, asReview, asTriage, changedRewrite, hasMarkup, recoverFields, sameText, withoutVerification, dropUnreadable, loadJobs, saveJobs, parkedOf, writingOf, atStep, awaitText, endSession, handOverTaken, markMerged, nextStep, owesHandOver, parkJob, release, startSession, toReview, wait, editParked, toTriage, oweHandOver, oweClose } from "./jobs.ts";
+import { CHECKED_OUT } from "../core/turns.ts";
+import { answeredElsewhere, answeredInLog, asImplement, askedInLog, nextPark, parkSet, asReview, asTriage, changedRewrite, hasMarkup, recoverFields, sameText, withoutVerification, dropUnreadable, loadJobs, saveJobs, parkedOf, writingOf, atStep, awaitText, endSession, handOverTaken, markMerged, nextStep, owesHandOver, parkJob, release, startSession, toReview, wait, editParked, toTriage, oweHandOver, oweClose } from "./jobs.ts";
 import { openStore } from "../store/store.ts";
 
 /** The sha of the job's change on main, once it merged. */
@@ -317,4 +318,27 @@ test("a park is answered in the log only once every question of its set is: one 
   assert.equal(answeredInLog(parkedJob(true), { log: [toFirst], openQuestions: [] }), false);
   assert.equal(answeredInLog(parkedJob(true), { log: [toFirst, toSecond], openQuestions: [] }), true);
   assert.equal(answeredInLog(parkedJob(true), { log: [answer("go on", { toSet: set })], openQuestions: [] }), true);
+});
+
+test("a wait answered on another machine says when the work goes on, and only a person's line is an answer (#390)", () => {
+  const at = "2026-11-18T10:00:00.000Z";
+  const by = { who: "scopesoup", agent: true, machine: "laptop-a" };
+  const ada = { who: "Ada", agent: false, machine: "laptop-b" };
+  const park = (step: "triage" | "implement", over: Partial<Job> = {}, more: object = {}): Job => ({
+    item: { host: "meta", kind: "work", id: "A-1" }, workspace: "w", branch: "scopesoup/A-1", failures: 0, fixRounds: 0, startedAt: at, parks: 1,
+    at: { kind: "parked", step, parked: { as: "escalated", reason: "Which?", at, ...(step === "implement" ? { byStep: true } : {}) }, ...more } as JobAt, ...over,
+  });
+  const log: LogRecord[] = [{ at, by, kind: "question", fields: { question: "Which?", set: `1@${at}` } }, { at, by: ada, kind: "answer", fields: { answer: "This one.", to: at, toBy: by, toSet: `1@${at}` } }];
+  const says = (job: Job): string | undefined => answeredElsewhere(job, { log, openQuestions: [] }, "scopesoup@laptop-a");
+  const failing = (lastError: string): Partial<Job> => ({ unpushed: { since: at, lastError } as Job["unpushed"] });
+  assert.equal(says(park("implement")), "Ada answered on laptop-b: This one. The work goes on at the next look.");
+  assert.equal(says(park("implement", failing("no network"))), "Ada answered on laptop-b: This one. The work goes on at the next look.", "the step goes on with its work here");
+  assert.match(says(park("triage", failing("no network")))!, /This one\. The work goes on once scopesoup\/A-1 is pushed from here\.$/);
+  assert.match(says(park("implement", failing(`${CHECKED_OUT} w2`)))!, /once a person has mended scopesoup\/A-1 here and it is pushed\.$/);
+  assert.match(says(park("implement", {}, { keeps: { is: "wrapping", session: "s1" } }))!, /once the agent here has wrapped up\.$/);
+
+  const job = park("triage", {}, { parked: { as: "needs-decision", reason: "Split it.", at }, ask: { is: "restructuring", proposal: { id: "r1", reason: "Split it.", ops: [] } } });
+  const ended = (who: LogRecord["by"], fields: object) => answeredElsewhere(job, { log: [{ at, by, kind: "question", fields: { question: "Split it.", set: `1@${at}`, proposal: { id: "r1" } } }, { at, by: who, kind: "answer", fields: { to: at, toBy: by, ...fields } }], openQuestions: [] }, "scopesoup@laptop-a");
+  assert.match(ended(ada, { answer: "Rejected.", proposal: "rejected" })!, /^Ada answered on laptop-b: Rejected\. /);
+  assert.equal(ended({ ...by, machine: "laptop-b" }, { answer: "Ended." }), undefined, "Scope Soup ended it");
 });
