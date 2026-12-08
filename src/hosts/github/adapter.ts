@@ -895,7 +895,14 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
       }
     },
   };
-  if (records) Object.assign(write, recordWrites({ records, now, assignee: async (subject) => (await reread(subject)).assignees?.[0]?.login }));
+  if (records) Object.assign(write, recordWrites({ records, now, assignee: async (subject) => {
+    // GitHub down or overloaded is a failure that can change by itself, as for every other write.
+    try {
+      return (await reread(subject)).assignees?.[0]?.login;
+    } catch (error) {
+      throw later(error);
+    }
+  } }));
   else {
     delete write.withdrawQuestions;
     delete write.checkVerdicts;
