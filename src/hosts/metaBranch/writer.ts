@@ -3,7 +3,7 @@
 // only. The rules are in docs/DESIGN.md ("Writing to the meta branch").
 
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { LoggedLine } from "../../ports/host.ts";
 import { loggedLines } from "../../ports/host.ts";
 import type { RunGit } from "./git.ts";
@@ -593,12 +593,13 @@ export function createWriter(config: WriterConfig): Writer {
   }
 
   /** The ids this machine's new items were moved away from, kept in `<git dir>/scopesoup/moved-ids.json` so a later round still knows. */
-  async function movedIds(): Promise<Moved[]> {
-    const file = join(await gitDir(), "scopesoup", "moved-ids.json");
-    if (!existsSync(file)) return [];
+  const movedFile = async (): Promise<string> => join(await gitDir(), "scopesoup", "moved-ids.json");
+
+  /** Every entry of the file, also those of other meta refs; none when it is not there or damaged. */
+  function readMoved(file: string): Moved[] {
     try {
-      const list = JSON.parse(readFileSync(file, "utf8")) as Moved[];
-      return Array.isArray(list) ? list.filter((entry) => entry.ref === ref && isItemId(entry.from) && isItemId(entry.to)) : [];
+      const list: unknown = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
+      return Array.isArray(list) ? (list as Moved[]) : [];
     } catch {
       return [];
     }
@@ -606,17 +607,10 @@ export function createWriter(config: WriterConfig): Writer {
 
   async function recordMoved(moves: { from: string; to: string }[]): Promise<void> {
     if (moves.length === 0) return;
-    const dir = join(await gitDir(), "scopesoup");
-    mkdirSync(dir, { recursive: true });
-    const file = join(dir, "moved-ids.json");
-    let list: Moved[] = [];
-    try {
-      list = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Moved[]) : [];
-    } catch {
-      list = [];
-    }
+    const file = await movedFile();
+    mkdirSync(dirname(file), { recursive: true });
     const at = now();
-    writeFileSync(file, `${JSON.stringify([...list, ...moves.map((move) => ({ ...move, at, ref }))], null, 1)}\n`);
+    writeFileSync(file, `${JSON.stringify([...readMoved(file), ...moves.map((move) => ({ ...move, at, ref }))], null, 1)}\n`);
   }
 
   /**
@@ -625,7 +619,7 @@ export function createWriter(config: WriterConfig): Writer {
    * outcome it got before, and the old id is now another machine's item.
    */
   async function refuseMovedId(id: string): Promise<void> {
-    const recent = (await movedIds()).filter((entry) => entry.from === id && Date.parse(now()) - Date.parse(entry.at) < MOVED_WINDOW_MS).pop();
+    const recent = readMoved(await movedFile()).filter((entry) => entry?.ref === ref && entry.from === id && isItemId(entry.to) && Date.parse(now()) - Date.parse(entry.at) < MOVED_WINDOW_MS).pop();
     if (recent) throw new RefusedWrite(`${id} is another machine's item now: this machine's ${id} was moved to ${recent.to} at ${recent.at}, when both machines had made an item ${id}. Write to ${recent.to}.`);
   }
 
