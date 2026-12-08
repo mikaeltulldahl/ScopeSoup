@@ -212,6 +212,8 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
       if (!head || !tree) return `${branch} or its worktree is not there.`;
       if (git.between(git.main, head).some((c) => c.by === "agent")) return `${branch} has commits over main.`;
       if (tree.branch !== branch || tree.detached) return `The worktree is not on ${branch}.`;
+      const stashed = git.stash.find((entry) => entry.scopesoup && entry.workspace === workspace && !git.stashSafe(entry, branch));
+      if (stashed) return `The worktree has a stash entry (${stashed.sha}) on ${stashed.branch}.`;
       return tree.dirty.length + tree.untracked.length > 0 ? "The worktree has uncommitted changes." : null;
     },
     async head(branch) {
