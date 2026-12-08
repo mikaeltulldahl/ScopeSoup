@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { ItemListRow } from "./api.ts";
 import { fetchItems, useNow, useView } from "./api.ts";
 import { ago, dateOf, laneWord } from "./format.ts";
-import { itemHref } from "./route.ts";
+import { itemHref, parseRoute } from "./route.ts";
 import { fill, itemNoun, words } from "./theme.ts";
 import { storageKey } from "./base.ts";
 
@@ -95,7 +95,20 @@ export function ItemList({ query }: { query: string }) {
     sent.set("keys", readRecent().join(",") || "none");
   }
   const { data, error } = useView(() => fetchItems(sent.toString()), `items:${sent}`);
-  useEffect(() => () => window.clearTimeout(timer.current), []);
+  // A view's link whose filters the page was opened with: the route is the same as then (the filters set here replace the address quietly), so it is read here.
+  useEffect(() => {
+    const follow = () => {
+      const route = parseRoute(location.hash);
+      if (route.view !== "items") return;
+      window.clearTimeout(timer.current);
+      setParams(new URLSearchParams(route.query));
+    };
+    window.addEventListener("hashchange", follow);
+    return () => {
+      window.removeEventListener("hashchange", follow);
+      window.clearTimeout(timer.current);
+    };
+  }, []);
 
   const get = (name: string) => params.get(name) ?? "";
   const select = (name: string, title: string, options: string[], labelOf?: (option: string) => string) => (
