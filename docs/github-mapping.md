@@ -153,7 +153,7 @@ Scope Soup numbers the open questions on an issue: `Q1:`, `Q2:`, … in the visi
 
 ### The record
 
-`records/github/<number>.jsonl` on `refs/scopesoup/meta`, append-only, in the line format of an Item's log there ([`DESIGN.md`](DESIGN.md), "Records of issues"; a Jira issue has the same, `records/jira/<key>.jsonl`). It holds what GitHub has no place for: the log (`session`, `revision`, `review`, `check`, `edited`, `duplicate`, and on Jira `marked`), `links`, `scope`, `vote`, `claimed` and `released`, the verdicts `accepted` and `overturned` (and `unsettled`, which takes back those of a Send that could not stand), and `withdrawn` (the questions a person deleted, and the highest question number used). Nothing of it is shown on GitHub; who can read it: [`RUNNING.md`](RUNNING.md), "Who can read Scope Soup's records".
+`records/github/<number>.jsonl` on `refs/scopesoup/meta`, append-only, in the line format of an Item's log there ([`DESIGN.md`](DESIGN.md), "Records of issues"; a Jira issue has the same, `records/jira/<key>.jsonl`). It holds what GitHub has no place for: the log (`session`, `revision`, `review`, `check`, `edited`, `duplicate`, and on Jira `marked`), `links`, `scope`, `vote`, `carried` (a move from the meta branch wrote the Item's vote and size here once: decision 177), `claimed` and `released`, the verdicts `accepted` and `overturned` (and `unsettled`, which takes back those of a Send that could not stand), and `withdrawn` (the questions a person deleted, and the highest question number used). Nothing of it is shown on GitHub; who can read it: [`RUNNING.md`](RUNNING.md), "Who can read Scope Soup's records".
 
 ### Claims
 
