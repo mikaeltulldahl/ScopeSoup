@@ -1,6 +1,8 @@
 // The shapes the server sends to the board. Types only: `web/` imports them with `import type`.
 
-import type { Actor, Assumption, BatchMemberState, DecisionOption, BatchStatus, DraftRole, ConflictVersions, HistoryLine, LinkType, LogWriter, OpenQuestion, OriginalFate, Priority, ProposedPart, Ref, ParkedRewrite, ParkedKind, ParkedQuestion, RunStatus, SessionRole, SessionStatus, TurnActor, UsageWindowKind, VerdictValue, WorkState } from "../model/types.ts";
+import type { RestructureOp } from "../model/restructure.ts";
+import type { OpProblem } from "./restructure.ts";
+import type { Actor, Assumption, BatchMemberState, DecisionOption, BatchStatus, DraftRole, ConflictVersions, HistoryLine, LinkType, LogWriter, OpenQuestion, Priority, Ref, ParkedRewrite, ParkedKind, ParkedQuestion, RunStatus, SessionRole, SessionStatus, TurnActor, UsageWindowKind, VerdictValue, WorkState } from "../model/types.ts";
 import type { BisectMark } from "./bisect.ts";
 import type { AllowanceUse, AllowanceWords } from "./allowanceBudget.ts";
 import type { ForecastPoint, UsageAttribution, UsagePlot } from "./usage.ts";
@@ -533,17 +535,20 @@ export interface ItemPage {
   /** Questions in the item's log with no answer yet, oldest first (meta branch). Answered with `to: at`. The text is data. */
   questions: OpenQuestion[];
   /**
-   * Triage's proposed restructuring, waiting for a person (Accept, Edit, Reject). It comes from an open question line (meta branch;
-   * `at` and `by` name it) or from the orchestrator's parked state (GitHub, kept in Scope Soup's store): what becomes of the Item,
-   * the parts and where each goes, the answers carried over into each new one, and the parts made so far (a failed accept made
-   * some), each with its part's index. Accepting makes the rest when `canCreate` (set by the server: the host can be written here);
-   * otherwise it is for a person to carry out by hand, and accepting only records it. The text is data.
+   * Triage's proposed restructuring (decision 179), waiting for a person (Accept, Edit, Reject). It comes from an open question line (meta
+   * branch; `at` and `by` name it) or from the orchestrator's parked state. The text is data.
    */
   proposal?: {
     reason: string; at?: string; by?: LogWriter;
-    original: OriginalFate; parts: ProposedPart[]; carried?: string; created?: (ItemLink & { part: number })[]; canCreate?: boolean;
-    /** Per part: the existing Item it goes into as it stands (`busy`: an open change or an agent on it), or null. */
-    targets?: ((ItemLink & { state: WorkState; busy?: string }) | null)[];
+    ops: RestructureOp[]; carried?: string;
+    /** The operations carried out so far (a failed accept did some); accepting does the rest. */
+    done: { op: number; made?: ItemLink }[];
+    /** The existing Items the operations name, by the name they use, as they stand: an edit is shown against this text, and `seen` names it. */
+    items: Record<string, ItemLink & { state: WorkState; description: string; verification: string; seen: string }>;
+    /** Why it cannot be accepted as it stands (the server's check, as made again on Accept). */
+    problems: OpProblem[];
+    /** Set by the server: the host can be written here. Otherwise accepting only records it, for a person to carry out by hand. */
+    canCreate?: boolean;
   };
   /** Set by the server when the item is in conflict: `item.md` as it stands and the versions put aside. The text is data. */
   conflict?: ConflictVersions;

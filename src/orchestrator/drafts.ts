@@ -52,10 +52,10 @@ export function draftId(from: Ref, draft: Pick<ProposedDraft, "title" | "descrip
 /** A zero-width space: breaks a word or a marker for a host's parser, invisible to a reader. */
 const ZWSP = String.fromCharCode(0x200b);
 
-/** Lines shaped like a restructuring part's marker (`inertPart` in restructure.ts) or a draft's. */
-const MARKER_LINES = /^(\s*)(P)(art \d+ of restructuring)|^(\s*)(F)(ound while working on)/gim;
+/** Lines shaped like a restructuring's new Item's marker (`withoutMarkers` in restructure.ts) or a draft's. */
+const MARKER_LINES = /^(\s*)(I)(tem \S+ of restructuring)|^(\s*)(F)(ound while working on)/gim;
 
-/** Agent text made inert: no mention or closing keyword, no hidden mark, and no line that could pose as a part's or a draft's marker. */
+/** Agent text made inert: no mention or closing keyword, no hidden mark, and no line that could pose as a new Item's or a draft's marker. */
 export function inertDraft(value: string): string {
   return withoutMarks(inertText(value))
     .replace(MARKER_LINES, (_all: string, a?: string, b?: string, c?: string, d?: string, e?: string, f?: string) => (b ? `${a}${b}${ZWSP}${c}` : `${d}${e}${ZWSP}${f}`));

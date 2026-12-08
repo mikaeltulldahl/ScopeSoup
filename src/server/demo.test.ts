@@ -122,10 +122,10 @@ test("the demo shows today's Scope Soup: triage questions and a rewrite, session
     // Item 46: triage found it too large, so a person may press Implement anyway; the implementor's models per size are set.
     assert.match(pages.find((page) => page.item.label === "#46")!.parked?.reason ?? "", /^Triage: too large for one change/);
     assert.deepEqual(settings.present && settings.config?.roles.implement.modelBySize, { small: "haiku", large: "opus" });
-    // Item 53 waits on a proposed restructuring: it keeps one part, and the others go elsewhere.
+    // Item 53 waits on a proposed restructuring that can be accepted as it stands.
     const restructuring = pages.find((page) => page.item.label === "#53")!.proposal;
-    assert.equal(restructuring?.original, "keeps");
-    assert.deepEqual(restructuring?.parts.map((part) => part.goes), ["original", "child", "into", "related"]);
+    assert.deepEqual(restructuring?.ops.map((each) => each.op), ["create", "create", "edit", "edit", "link", "link"]);
+    assert.deepEqual(restructuring?.problems, []);
     // Item 66 has a triage, an implementor (resumed once) and two reviewers to talk to, and nothing runs on it; item 58's implementor runs.
     const of = (id: number) => chat.view(refKey(ref("work", id)));
     assert.deepEqual(of(66).sessions.map((each) => each.role), ["review", "implement", "review", "triage"]);

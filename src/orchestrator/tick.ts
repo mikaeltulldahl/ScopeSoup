@@ -14,6 +14,7 @@ import { levelName, mediaShared } from "../config/types.ts";
 import { mediaPromptText } from "../core/media.ts";
 import type { Change, LinkType, LogRecord, RecordedAnswer, Ref, RepoLabel, Session, SessionRole, WorkItem } from "../model/types.ts";
 import { labelsPromptText } from "../model/labels.ts";
+import type { Hierarchy } from "../model/restructure.ts";
 import { refKey } from "../model/types.ts";
 import { providerFor } from "./providers/index.ts";
 import { BACKLOG_REASON, busyElsewhere, busyItems, compareItems, foreignChanges, readyItems, sameFilesWait } from "./candidates.ts";
@@ -738,7 +739,7 @@ export function finishText(config: ProjectConfig, job: Job): string {
 }
 
 /** Every variable a role template may use (the Item, where the session works, and the commands it may run). */
-export function promptVars(config: ProjectConfig, item: WorkItem, job: Job, answers: readonly RecordedAnswer[] = [], repoLabels: RepoLabel[] | null = null, children: readonly WorkItem[] = []): Record<string, string> {
+export function promptVars(config: ProjectConfig, item: WorkItem, job: Job, answers: readonly RecordedAnswer[] = [], repoLabels: RepoLabel[] | null = null, children: readonly WorkItem[] = [], hierarchy: Hierarchy | null = null): Record<string, string> {
   // What earlier sessions on the Item did, with the answers given since (decision 112); the answers it shows are not listed twice.
   const earlier = earlierText(item.log ?? item.hostRecord?.log ?? [], answers, { role: stepAt(job) });
   const decided = answersText(answers.filter((answer) => !earlier.shown.includes(answer)), refKey(item.ref));
@@ -768,6 +769,7 @@ export function promptVars(config: ProjectConfig, item: WorkItem, job: Job, answ
     recheck: recheckPromptText(job),
     // The Item's children, when some are done: triage sizes what they left.
     children: childrenPromptText(item, children),
+    hierarchy: hierarchyPromptText(item, hierarchy),
     history: earlier.text,
     // Where to save images for the board, and who sees them (`media.push`).
     media: mediaPromptText(mediaShared(config)),
@@ -789,6 +791,13 @@ export function childrenPromptText(item: WorkItem, children: readonly WorkItem[]
     ...closed.map((child) => `- ${child.ref.id} (${child.state}): ${inertTags(child.title)}`),
     ...(unseen > 0 ? [`- ${unseen} more, closed on the host.`] : []),
   ].join("\n");
+}
+
+/** What triage is told of a host whose issue types say which Item may be under which (Jira), so it proposes only parents the host takes. */
+export function hierarchyPromptText(item: WorkItem, rules: Hierarchy | null): string {
+  if (!rules) return "";
+  const below = Object.entries(rules.below).map(([type, may]) => `${type}: ${may.join(", ") || "nothing"}`).join("; ");
+  return `\n\nParents in ${rules.of} follow its issue types. What may be under each type: ${below}.${rules.needsParent.length > 0 ? ` Always under a parent: ${rules.needsParent.join(", ")}.` : ""} This Item is a ${item.issueType ?? "type that is not known"}; a new Item is a ${rules.top}, or under a parent the first type named for it. An operation that does not fit is refused.`;
 }
 
 /** What the reviewer is told about the decisions the implementor took itself. Their text is data from an agent. */
@@ -1658,6 +1667,15 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
             ctx.say("orchestrator.labels_unread", `The labels of ${entry.item.ref.host} could not be read for the triage of ${entry.item.ref.id}: ${errorText(error)} It proposes no label changes.`, key);
           }
         }
+        // Which parents its host takes; when that cannot be read, the check of what it proposes says so.
+        let hierarchy: Hierarchy | null = null;
+        if (step === "triage" && deps.actions.hierarchy) {
+          try {
+            hierarchy = await deps.actions.hierarchy(entry.item.ref);
+          } catch (error) {
+            ctx.say("orchestrator.hierarchy_unread", `The issue types of ${entry.item.ref.host} could not be read for the triage of ${entry.item.ref.id}: ${errorText(error)} Its proposed parents are checked when they are shown.`, key);
+          }
+        }
         // The Item's text as this triage is given it, kept with its answer.
         if (step === "triage") job.triaging = triagedText(entry.item);
         // Checked again with no await before the start: a chat turn a person began meanwhile keeps the item.
@@ -1686,7 +1704,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         if (step === "implement") startedAs = { level: config.level, mayMerge: mayMerge(config, job) };
         session = await runner.start({
           role: step, subject: job.item, attempt: job.failures + 1, workspace: job.workspace, branch: job.branch,
-          vars: promptVars(config, entry.item, job, answers, repoLabels, childrenOf(entry.item.ref, store.list<WorkItem>("work"))), ...implementorMessage(job, decided),
+          vars: promptVars(config, entry.item, job, answers, repoLabels, childrenOf(entry.item.ref, store.list<WorkItem>("work")), hierarchy), ...implementorMessage(job, decided),
           ...(chosen && chosen.model !== config.roles.implement.model ? { model: chosen.model } : {}),
           ...(Object.keys(units.env).length > 0 ? { env: units.env } : {}),
         });

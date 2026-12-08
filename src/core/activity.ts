@@ -5,6 +5,7 @@
 // changed which setting. An event that an Item's log already records is not shown twice. Pure: the caller reads the
 // sources and gives the time. Text from people and agents is data: quoted and cut short, never interpreted.
 
+import { asProposedRestructuring, opsWords } from "../model/restructure.ts";
 import type { Batch, Change, LogRecord, ScopeSoupEvent, Session, WorkItem } from "../model/types.ts";
 import { asOptions, optionText, refKey } from "../model/types.ts";
 import { type SettingChangeLike, settingsWords } from "./settingsWords.ts";
@@ -151,9 +152,8 @@ export function buildActivity(input: ActivityInput, now: string, limit = MAX_ACT
           add({ ...base, kind: "item", text: "Let the Item go", ...(str(f.reason) ? { detail: clip(str(f.reason)) } : {}) });
           break;
         case "question": {
-          const proposal = obj(f.proposal);
-          const parts = Array.isArray(proposal.parts) ? proposal.parts.length : 0;
-          const text = parts > 0 ? `Proposed restructuring the Item into ${parts} parts` : `${typeof f.rewrite === "number" ? `The triage's rewrite (round ${f.rewrite}) asks` : "Asked"}: ${clip(str(f.question))}`;
+          const proposal = asProposedRestructuring(f.proposal);
+          const text = proposal ? `Proposed a restructuring: ${opsWords(proposal.ops)}` : `${typeof f.rewrite === "number" ? `The triage's rewrite (round ${f.rewrite}) asks` : "Asked"}: ${clip(str(f.question))}`;
           add({ ...base, kind: "question", text });
           break;
         }

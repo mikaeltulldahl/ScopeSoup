@@ -251,19 +251,20 @@ export function proposeRewrite(ctx: Context, other: WorkItem, askedBy: string, f
  * This machine's own claim does not count: its job holds it.
  */
 export function busyWhy(ctx: Context, item: WorkItem, job: Job | undefined): string | null {
-  const working = workingWhy(ctx, item, job);
+  const { runner, actions } = ctx.deps;
+  const working = workingWhy({ busy: (ref) => runner.busy?.(ref) === true, claimant: actions.claimant, at: ctx.at }, item, job);
   if (working) return working;
   if (job && phaseOf(job).at === "asked") return "it waits for a person's answer to its own questions";
   return null;
 }
 
-/** As `busyWhy`, but an Item waiting for an answer to its own questions is free: why the Item's work cannot be taken from it now. */
-export function workingWhy(ctx: Context, item: WorkItem, job: Job | undefined): string | null {
-  if (ctx.deps.runner.busy?.(item.ref)) return "a person is talking to one of its sessions";
+/** As `busyWhy`, but an Item waiting for an answer to its own questions is free: why the Item's work cannot be taken from it now. `by` is this machine: whether a chat runs on an Item, and its claims. */
+export function workingWhy(by: { busy?: (ref: Ref) => boolean; claimant?: string | undefined; at: string }, item: WorkItem, job: Job | undefined): string | null {
+  if (by.busy?.(item.ref)) return "a person is talking to one of its sessions";
   const phase = job ? phaseOf(job) : undefined;
   if (phase && sessionOf(phase)) return `its ${stepOf(phase)} session runs`;
   const holder = item.holder;
-  if (holder && holdStands(holder, Date.parse(ctx.at)) && !(holder.actor.bot && holder.actor.id === ctx.deps.actions.claimant)) return `it is held by ${holder.actor.name}`;
+  if (holder && holdStands(holder, Date.parse(by.at)) && !(holder.actor.bot && holder.actor.id === by.claimant)) return `it is held by ${holder.actor.name}`;
   if (!job || !phase) return null;
   // A change in review (its session about to start, or between attempts) is not pulled back to triage by another Item's question.
   if (phase.at === "review") return "its change is in review";

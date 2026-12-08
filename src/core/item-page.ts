@@ -1,5 +1,7 @@
 // The item page: the item drawn with everything attached. It stores nothing of its own.
 
+import { itemTextHash } from "./answerReuse.ts";
+import { doneOps } from "./restructure.ts";
 import type { Ref, Run, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { assumptionViews, batchView, changeLink, itemLink, sessionView } from "./board.ts";
@@ -174,23 +176,19 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
   const proposed = (item.openQuestions ?? []).filter((question) => question.proposal).pop();
   const proposal = proposed?.proposal ?? parked?.proposal;
   if (proposal) {
-    // The parts made so far are only in Scope Soup's store (the rest), not in the log's question line; the parts are fixed once one exists.
-    const created = parked?.proposal?.created ?? [];
-    // The stored version is a person's edit (or fixed once a part exists); the log's line keeps triage's.
+    // The stored version is a person's edit, and knows what is done; the log's line keeps triage's.
     const chosen = parked?.proposal ?? proposal;
+    const named = [...new Set(chosen.ops.flatMap((op) => [op.item, ..."to" in op ? [op.to] : [], ..."duplicateOf" in op && op.duplicateOf ? [op.duplicateOf] : []]))];
     page.proposal = {
       reason: proposal.reason,
-      original: chosen.original,
-      parts: chosen.parts,
-      // The Item each part into an existing one names, as it stands: its title and state, and what is going on in it.
-      targets: chosen.parts.map((part) => {
-        const target = part.goes === "into" ? index.work.get(refKey({ host: item.ref.host, kind: "work", id: part.into ?? "" })) : undefined;
-        if (!target) return null;
-        const busy = busyWords(index, refKey(target.ref));
-        return { ...itemLink(target.ref, index), state: target.state, ...(busy ? { busy } : {}) };
-      }),
-      ...(proposal.carried ? { carried: proposal.carried } : {}),
-      ...(created.length > 0 ? { created: created.map((made) => ({ part: made.part, ...itemLink(made.ref, index) })) } : {}),
+      ops: chosen.ops,
+      items: Object.fromEntries(named.flatMap((name) => {
+        const work = index.work.get(refKey({ host: item.ref.host, kind: "work", id: name }));
+        return work ? [[name, { ...itemLink(work.ref, index), state: work.state, description: work.body ?? "", verification: work.verification ?? "", seen: itemTextHash(work) }]] : [];
+      })),
+      problems: [],
+      ...(chosen.carried ? { carried: chosen.carried } : {}),
+      done: doneOps(snapshot.works, item.ref, chosen).map(({ op, made }) => ({ op, ...(made ? { made: itemLink(made, index) } : {}) })),
       ...(proposed ? { at: proposed.at, by: proposed.by } : {}),
     };
   }

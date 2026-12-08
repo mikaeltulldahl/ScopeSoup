@@ -18,7 +18,10 @@ import { at as plus, batch, change, member, ref, run, session, verdict, work } f
 import type { DiffView } from "../core/views.ts";
 import type { LogEntry } from "../hosts/metaBranch/log.ts";
 import { actorOf, describeLine } from "../hosts/metaBranch/map.ts";
-import type { Assumption, Change, LogRecord, LogWriter, Ref, Restructuring, Run, Runner, Session, WorkItem } from "../model/types.ts";
+import { itemTextHash } from "../core/answerReuse.ts";
+import type { Restructuring, RestructureOp } from "../model/restructure.ts";
+import { opsWords } from "../model/restructure.ts";
+import type { Assumption, Change, LogRecord, LogWriter, Ref, Run, Runner, Session, WorkItem } from "../model/types.ts";
 import type { RemoteBranches } from "../items/remoteBranch.ts";
 import type { LogLineInput, WorkPort, WriteOutcome, WritePort } from "../ports/host.ts";
 import type { AssumptionOutcome } from "../orchestrator/assumptions.ts";
@@ -89,18 +92,21 @@ export const DEMO_QUESTIONS: Decision[] = [
   },
 ];
 
-/** The triage's proposed restructuring of item 53. */
-const DEMO_RESTRUCTURING: Restructuring = {
-  id: "5eed0053",
-  reason: "Triage proposes to restructure the Item: 1 new child Item, 1 new related Item, 1 into #82; the Item keeps one part. Four changes that each merge on their own; sharing by link is already item 82.",
-  original: "keeps",
-  parts: [
-    { title: "Mark harbours as favourites", description: "A star on each harbour's page marks it as a favourite; the favourites are kept on the device.", verification: "Starring North Quay and reopening the app keeps it starred.", goes: "original" },
-    { title: "Favourites on the start screen", description: "The start screen lists the favourite harbours first, each with its next tide.", verification: "With two favourites the start screen lists them above the rest.", goes: "child" },
-    { title: "Share a favourite by link", description: "The share button on a favourite copies the same link item 82 makes.", verification: "", goes: "into", into: "82" },
-    { title: "Keep favourites' tables offline", description: "The tide tables of the favourite harbours are fetched daily and shown without a connection, marked with their age.", verification: "In flight mode a favourite shows yesterday's table with its age.", goes: "related" },
-  ],
-};
+const FAVOURITES = { title: "Favourite harbours, shared by link and kept offline", body: "Let people mark harbours as favourites, list them on the start screen, share one by link, and keep their tables for use offline." };
+const SHARED_LINK = { title: "Share a harbour by link", body: "A link that opens the app on one harbour's tide table." };
+
+/** The triage's proposed restructuring of item 53: it keeps the favourites themselves, the sharing goes into item 82, and two new Items take the rest. */
+const DEMO_OPS: RestructureOp[] = [
+  { op: "create", item: "new-start", title: "Favourites on the start screen", description: "The start screen lists the favourite harbours first, each with its next tide.", verification: "With two favourites the start screen lists them above the rest." },
+  { op: "create", item: "new-offline", title: "Keep favourites' tables offline", description: "The tide tables of the favourite harbours are fetched daily and shown without a connection, marked with their age.", verification: "In flight mode a favourite shows yesterday's table with its age." },
+  { op: "edit", item: "82", seen: itemTextHash(SHARED_LINK), description: `${SHARED_LINK.body}
+
+The share button on a favourite copies the same link.` },
+  { op: "edit", item: "53", seen: itemTextHash(FAVOURITES), title: "Mark harbours as favourites", description: "Let people mark harbours as favourites with a star on each harbour's page. The favourites are kept on the device.", verification: "Starring North Quay and reopening the app keeps it starred." },
+  { op: "link", item: "new-start", type: "blockedBy", to: "53" },
+  { op: "link", item: "new-offline", type: "related", to: "53" },
+];
+const DEMO_RESTRUCTURING: Restructuring = { id: "5eed0053", reason: `Triage proposes to restructure the Item: ${opsWords(DEMO_OPS)}. Four changes that each merge on their own; sharing by link is already item 82.`, ops: DEMO_OPS };
 
 /** The triage's question with its rewrite on item 41. */
 const REWRITE_QUESTION: Decision = {
@@ -305,7 +311,7 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
     item(86, "A home-screen widget with the next high tide", { backlog: true });
     // Two Items wait for their triage, so To do shows them below its "Not triaged yet" divider.
     item(81, "Keep the last tide table for use offline", { body: "Without a connection the app shows nothing; it could show the table it fetched last, marked with its age." });
-    item(82, "Share a harbour by link", { body: "A link that opens the app on one harbour's tide table." });
+    item(82, SHARED_LINK.title, { body: SHARED_LINK.body });
     // To do: two Items are parked on their triage for a person.
     item(41, "Show tide times for the next seven days", { body: REWRITE_ORIGINAL, verification: "The week view lists 28 tides for the test harbour." });
     step("t-41", 41, "triage", "opus", 40, 4);
@@ -324,10 +330,8 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
       triage: { ready: true, size: "small", paths: [], hidesDecision: true, decision: DEMO_QUESTIONS[0]!, decisions: DEMO_QUESTIONS },
       at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: `The triage asks ${DEMO_QUESTIONS.length} questions.`, at: at(-25) }, ask: { is: "questions", list: DEMO_QUESTIONS } },
     });
-    // A triage proposes to restructure item 53: it keeps one part, one becomes a sub-item, one goes into item 82, one stands on its own.
-    item(53, "Favourite harbours, shared by link and kept offline", {
-      body: "Let people mark harbours as favourites, list them on the start screen, share one by link, and keep their tables for use offline.",
-    });
+    // A triage proposes to restructure item 53 (`DEMO_OPS`).
+    item(53, FAVOURITES.title, { body: FAVOURITES.body });
     step("t-53", 53, "triage", "opus", 20, 4);
     job(53, {
       at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: `${DEMO_RESTRUCTURING.reason} Accept, edit or reject it on the item page.`, at: at(-16) }, ask: { is: "restructuring", proposal: DEMO_RESTRUCTURING } },
@@ -797,7 +801,7 @@ export function demoItemsHost(store: Store, now: () => Date = () => new Date()):
       return outcome(item.ref);
     },
     /**
-     * The demo keeps the vote, Backlog or To do, the blockers, the parent, the links (#368, #365) and a close as a duplicate; the
+     * The demo keeps the title, the description, the verification, the vote, Backlog or To do, the blockers, the parent, the links (#368, #365) and a close as a duplicate; the
      * board's other edits are not kept on the demo's Items.
      */
     async editWork(asked, patch) {
@@ -822,7 +826,8 @@ export function demoItemsHost(store: Store, now: () => Date = () => new Date()):
       // A closed draft is no draft (decision 173).
       if (patch.state === "abandoned") delete rest.draft;
       store.put({
-        ...rest, ...closed, ...((patch.vote ?? item.vote) ? { vote: patch.vote ?? item.vote } : {}), ...(backlog ? { backlog } : {}), ...(parent ? { parent } : {}),
+        ...rest, ...closed, ...(patch.title !== undefined ? { title: patch.title } : {}), ...(patch.body !== undefined ? { body: patch.body } : {}), ...(patch.verification !== undefined ? { verification: patch.verification ?? undefined } : {}),
+        ...((patch.vote ?? item.vote) ? { vote: patch.vote ?? item.vote } : {}), ...(backlog ? { backlog } : {}), ...(parent ? { parent } : {}),
         ...(links.length > 0 ? { links } : {}), ...(blockedBy ? { blockedBy } : {}), ...(patch.state === "abandoned" && patch.duplicateOf ? { duplicateOf: patch.duplicateOf } : item.duplicateOf && patch.duplicateOf !== null ? { duplicateOf: item.duplicateOf } : {}),
         updatedAt: at,
       }, "demo", at);

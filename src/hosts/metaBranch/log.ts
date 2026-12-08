@@ -4,8 +4,10 @@
 // Nothing here is fatal: a line that cannot be read, or a known kind with fields that do not fit,
 // is kept with its problem and counted; a kind Scope Soup does not know is kept and counted.
 
-import { asOptions, asRestructuringRecord } from "../../model/types.ts";
-import type { DecisionOption, OriginalFate, ProposedPart } from "../../model/types.ts";
+import { asOptions } from "../../model/types.ts";
+import type { ProposedRestructuring } from "../../model/restructure.ts";
+import { asProposedRestructuring } from "../../model/restructure.ts";
+import type { DecisionOption } from "../../model/types.ts";
 import { isBranchName, isFullSha, isItemId } from "./ids.ts";
 
 /** Who wrote a line: a person or an agent, and on which machine. */
@@ -157,8 +159,8 @@ export interface QuestionLine {
   context?: string;
   /** Several options may be picked. */
   multiSelect?: true;
-  /** A proposed restructuring: `original`, `parts` (and `carried`), and `reason`. */
-  proposal?: { id: string; reason: string; original: OriginalFate; parts: ProposedPart[]; carried?: string };
+  /** A proposed restructuring: its `id`, `reason` and `ops` (and `carried`). */
+  proposal?: ProposedRestructuring;
   /** The park that asked it: a question of another set by the same writer replaces it. */
   set?: string;
   /** The Item branch a closed Item's question asks about (#342): it is asked while the Item is closed, and stays open until answered or reopened. */
@@ -393,9 +395,8 @@ export function foldLog(log: ParsedLog): LogPicture {
         if (typeof proposed === "object" && proposed !== null && !Array.isArray(proposed)) {
           const fields = proposed as Record<string, unknown>;
           const reason = text(fields.reason);
-          const restructuring = asRestructuringRecord(fields);
-          const carried = text(fields.carried);
-          if (reason && restructuring) line.proposal = { reason, ...restructuring, ...(carried ? { carried } : {}) };
+          const restructuring = asProposedRestructuring(fields);
+          if (reason && restructuring) line.proposal = restructuring;
           // A proposed rewrite of the item's text (removed): the line stays in the log and the history, but nothing
           // answers it any more, so it is not an open question and the item is not held by it.
           else if (reason && (text(fields.description) || text(fields.verification))) break;

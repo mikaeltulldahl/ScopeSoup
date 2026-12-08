@@ -205,9 +205,10 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
       if (!head) throw new Error(`no branch ${branch}`);
       return git.between(git.main, head).filter((c) => c.by === "agent").length;
     },
-    async workHeld(branch, workspace) {
+    async workHeld(branch, workspace, built = true) {
       const head = git.branches.get(branch);
       const tree = git.worktrees.get(workspace);
+      if (!built && (!head || !tree)) return head && git.between(git.main, head).some((c) => c.by === "agent") ? `${branch} has commits over main.` : null;
       if (!head || !tree) return `${branch} or its worktree is not there.`;
       if (git.between(git.main, head).some((c) => c.by === "agent")) return `${branch} has commits over main.`;
       if (tree.branch !== branch || tree.detached) return `The worktree is not on ${branch}.`;

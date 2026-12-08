@@ -7,6 +7,7 @@
 
 import { createHash } from "node:crypto";
 import { changeText } from "../../model/labels.ts";
+import type { Hierarchy } from "../../model/restructure.ts";
 import type { Priority, Ref } from "../../model/types.ts";
 import type { AnswerWrite, LinkDelta, WriteOutcome, WritePort } from "../../ports/host.ts";
 import { AlreadyAnswered, BodyChanged, TooLarge, WriteLater } from "../../ports/host.ts";
@@ -315,34 +316,38 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
   }
 
   /**
-   * The issue type a child of `parent` gets, from the project's hierarchy as Jira reports it (research: docs/research/jira-issue-types.md).
-   * Cloud: the types one `hierarchyLevel` below the parent's. Data Center: only `subtask` is known, so a Sub-task under any issue
-   * that is not a Sub-task or an Epic (Epic children go through the Epic Link field, which is not written). Where several types
-   * qualify, `childIssueType` picks, then `issueType`, then the first. `none`: nothing is below the parent's type. `undefined`:
-   * the hierarchy could not be read, and `childIssueType` is tried as before.
+   * The project's issue types and which may be below which, as Jira reports them (research: docs/research/jira-issue-types.md). Cloud: the
+   * types one `hierarchyLevel` below. Data Center: only `subtask` is known, so a Sub-task under any type that is not a Sub-task or an
+   * Epic (Epic children go through the Epic Link field, which is not written). Where several types qualify, a new child gets
+   * `childIssueType`, then `issueType`, then the first.
    */
+  async function hierarchy(): Promise<Hierarchy> {
+    const project = await client.get<{ issueTypes?: { name?: string; subtask?: boolean; hierarchyLevel?: number }[] }>(`${api}/project/${encodeURIComponent(scope.project)}`);
+    const types = (project?.issueTypes ?? []).flatMap((each) => (each.name ? [{ ...each, name: each.name }] : []));
+    const below = types.map((above): [string, string[]] => {
+      const names = (typeof above.hierarchyLevel === "number"
+        ? types.filter((each) => each.hierarchyLevel === above.hierarchyLevel! - 1)
+        : above.subtask || same(above.name, "Epic") ? [] : types.filter((each) => each.subtask)).map((each) => each.name);
+      const pick = [settings.childIssueType, settings.issueType].map((name) => names.find((each) => same(each, name))).find((each) => each !== undefined);
+      return [above.name, pick === undefined ? names : [pick, ...names.filter((each) => each !== pick)]];
+    });
+    return { of: `Jira project ${scope.project}`, top: types.find((each) => same(each.name, settings.issueType))?.name ?? settings.issueType, below: Object.fromEntries(below), needsParent: types.filter((each) => each.subtask).map((each) => each.name) };
+  }
+
+  /** The issue type a child of `parent` gets. `none`: nothing is below the parent's type. `undefined`: that could not be read, and `childIssueType` is tried. */
   async function childTypeOf(parent: Ref): Promise<{ type: string } | { none: string } | undefined> {
-    type TypeInfo = { name?: string; subtask?: boolean; hierarchyLevel?: number };
-    let types: TypeInfo[];
+    let rules: Hierarchy;
     let parentName: string | undefined;
     try {
-      const project = await client.get<{ issueTypes?: TypeInfo[] }>(`${api}/project/${encodeURIComponent(scope.project)}`);
-      types = project?.issueTypes ?? [];
+      rules = await hierarchy();
       parentName = (await issueOf(parent)).fields.issuetype?.name;
     } catch {
       return undefined;
     }
-    const above = types.find((each) => parentName !== undefined && same(each.name ?? "", parentName));
+    const above = Object.keys(rules.below).find((each) => parentName !== undefined && same(each, parentName));
     if (!above) return undefined;
-    let candidates: string[];
-    if (typeof above.hierarchyLevel === "number") {
-      const level = above.hierarchyLevel - 1;
-      candidates = types.filter((each) => each.hierarchyLevel === level && each.name).map((each) => each.name!);
-    } else if (above.subtask || same(above.name ?? "", "Epic")) candidates = [];
-    else candidates = types.filter((each) => each.subtask && each.name).map((each) => each.name!);
-    if (candidates.length === 0) return { none: `Jira has no issue type below ${above.name} in project ${scope.project}` };
-    const pick = [settings.childIssueType, settings.issueType].map((name) => candidates.find((each) => same(each, name))).find((each) => each !== undefined);
-    return { type: pick ?? candidates[0]! };
+    const type = rules.below[above]![0];
+    return type === undefined ? { none: `Jira has no issue type below ${above} in project ${scope.project}` } : { type };
   }
 
   /**
@@ -384,6 +389,7 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
 
   const write: WritePort = {
     keepsLinks: ["related", "duplicateOf"],
+    hierarchy,
     async createWork(input) {
       // A new Item lands in Backlog (decision 121): without that status it would be startable at once, so the create is refused.
       if ((input.state ?? "todo") === "todo" && (input.lane ?? "backlog") === "backlog") await checkBacklogStatus();

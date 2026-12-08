@@ -7,8 +7,8 @@
 // same settle (`src/orchestrator/cycle.ts`), so they are gathered until the next `session` line. A `check` line (level 4) and a
 // `merged` line are rows of their own.
 
-import type { LogRecord, OriginalFate, Parked, ProposedPart, Session } from "../model/types.ts";
-import { ORIGINAL_FATES, restructuringWords } from "../model/types.ts";
+import { asProposedRestructuring, opsWords } from "../model/restructure.ts";
+import type { LogRecord, Parked, Session } from "../model/types.ts";
 import type { RoundFinding, RoundRow } from "./views.ts";
 
 export interface RoundsInput {
@@ -39,7 +39,7 @@ export function parseFinding(raw: string): RoundFinding {
 interface Pending {
   commits: string[];
   review?: { verdict: string; findings: RoundFinding[]; model?: string };
-  /** `proposal`: a proposed restructuring, in words (`restructuringWords`). */
+  /** `proposal`: a proposed restructuring, in words (`opsWords`). */
   questions: { question: string; parked: string; proposal?: string }[];
 }
 
@@ -264,10 +264,6 @@ function parkedRow(parked: Pick<Parked, "as" | "reason" | "at">): RoundRow | nul
 
 /** A logged restructuring proposal in words, or undefined when the field is not one. */
 function proposalWords(value: unknown): string | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const { original, parts } = value as Record<string, unknown>;
-  if (!Array.isArray(parts)) return undefined;
-  const fate = ORIGINAL_FATES.includes(original as OriginalFate) ? original as OriginalFate : "keeps";
-  const each = parts.filter((part): part is ProposedPart => typeof part === "object" && part !== null && typeof (part as Record<string, unknown>).goes === "string");
-  return restructuringWords(fate, each);
+  const proposal = asProposedRestructuring(value);
+  return proposal && opsWords(proposal.ops);
 }

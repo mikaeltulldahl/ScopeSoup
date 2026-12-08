@@ -11,6 +11,7 @@ import { join } from "node:path";
 import type { ProjectConfig } from "../config/types.ts";
 import { mediaShared } from "../config/types.ts";
 import { mediaPromptText } from "../core/media.ts";
+import { plural } from "../model/plural.ts";
 import { refKey } from "../model/types.ts";
 import type { Ref, Session, SessionRole, SessionStatus, UsageSample } from "../model/types.ts";
 import { ROLES } from "../store/control.ts";
@@ -850,11 +851,20 @@ export function createRunner(deps: RunnerDeps): Runner {
       return commitsAhead(git, repo, config.mainBranch, config.remote, branch);
     },
 
-    async workHeld(branch, workspace) {
+    async workHeld(branch, workspace, built = true) {
       const config = deps.config();
       try {
         const holding = config.workspaces.kind === "pool" ? loadHoldings(store)[workspace] : undefined;
         const path = config.workspaces.kind === "pool" ? (holding?.held ? poolRepoPath(config, holding.clone) : null) : slotPathFor(store, config, workspace);
+        if (!built) {
+          // No session wrote here: only what is there counts. A branch left from earlier work, in the workspace or the project's repository.
+          const repo = path && existsSync(path) ? path : config.repoPath;
+          const there = await git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`], repo);
+          const commits = there.code === 0 ? await commitsAhead(git, repo, config.mainBranch, config.remote, branch) : 0;
+          if (commits > 0) return `The branch ${branch} has ${plural(commits, "commit")} over ${config.mainBranch}.`;
+          const changes = repo === path ? await uncommitted(git, path, config.workspaces.kind === "pool" ? config.workspaces.keep ?? [] : []) : [];
+          return changes.length > 0 ? `The workspace has uncommitted changes (${changes.slice(0, 5).map((line) => line.slice(3)).join(", ")}).` : null;
+        }
         if (!path || !existsSync(path)) return `The workspace of ${branch} is gone, so whether it had uncommitted work cannot be told.`;
         const ahead = await commitsAhead(git, path, config.mainBranch, config.remote, branch);
         if (ahead > 0) return `The branch ${branch} has ${ahead} ${ahead === 1 ? "commit" : "commits"} over ${config.mainBranch}.`;

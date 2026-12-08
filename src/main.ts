@@ -86,6 +86,7 @@ import { createCheckRunner } from "./orchestrator/checkRunner.ts";
 import { createSetupRunner } from "./orchestrator/setup.ts";
 import { createQueueDriver, githubCiRefusal } from "./orchestrator/queueDriver.ts";
 import { hostWrites } from "./orchestrator/remote.ts";
+import { workLeft } from "./orchestrator/restructure.ts";
 import { createRunner } from "./orchestrator/runner.ts";
 import { allowancePlans } from "./orchestrator/allowance.ts";
 import { allowanceReserve, usageBudget } from "./orchestrator/tick.ts";
@@ -257,7 +258,7 @@ async function main(): Promise<void> {
   let loop: Loop | null = null;
   let runner: Runner | null = null;
   let keepAwake: KeepAwake | null = null;
-  // Set below: the orchestrator's writable host, which a restructuring accepted on the board may make parts on.
+  // Set below: the orchestrator's writable host, which a restructuring accepted on the board may make new Items on.
   let restructureHost: Host | undefined;
   // Set below: where an accepted triage rewrite replaces the issue's description (GitHub with writes on and the right remote).
   let description: { host: string; replace(item: Ref, text: string): Promise<boolean> } | undefined;
@@ -626,6 +627,7 @@ async function main(): Promise<void> {
           },
         }
       : {}),
+    ...(runner ? { workLeft: (item: Ref) => workLeft(store, runner!, item) } : {}),
     // Each item's restructuring goes to its own host: the orchestrator's writable one (GitHub with writes on and the right remote), and the
     // host items are written on here (meta branch), when both are configured. GitHub keeps an item's verification in its text.
     restructure: [restructureHost, itemHost]

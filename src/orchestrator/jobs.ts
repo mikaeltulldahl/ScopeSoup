@@ -2,8 +2,10 @@
 // resumed with the findings -> review)* -> hand over. Kept in the store so a restart resumes instead of forgetting.
 
 import type { FenceSeen } from "../core/fence.ts";
-import type { DecisionOption, ItemLinkAnswer, LabelChange, LinkType, LogRecord, OriginalFate, ProposedPart, Ref, Restructuring, WorkItem } from "../model/types.ts";
-import { asOptions, asRestructuring, refKey } from "../model/types.ts";
+import type { DecisionOption, ItemLinkAnswer, LabelChange, LinkType, LogRecord, Ref, WorkItem } from "../model/types.ts";
+import type { Restructuring, RestructureOp } from "../model/restructure.ts";
+import { asOps } from "../model/restructure.ts";
+import { asOptions, refKey } from "../model/types.ts";
 import { asLabelChange } from "../model/labels.ts";
 import type { Store } from "../store/store.ts";
 import { itemTextHash } from "../core/answerReuse.ts";
@@ -125,7 +127,7 @@ export type Ask =
   /** The triage's rewrite of the description with its questions, answered together with Accept, Edit or Reject; `posted` on the host. */
   | { is: "rewrite"; rewrite: Rewrite; posted?: RewritePosted }
   /** A restructuring triage proposed. */
-  | { is: "restructuring"; proposal: Proposal };
+  | { is: "restructuring"; proposal: Restructuring };
 
 const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
 
@@ -169,9 +171,6 @@ export interface AboutOther {
   rewrite?: string;
 }
 
-/** A proposed restructuring (decision 94): a person accepts, edits or rejects it on the item page. */
-export type Proposal = Restructuring;
-
 /**
  * The triage's answer. The prompt asks for `questions`; `hidesDecision` is true when there is at least one, and the
  * questions are kept as `decisions`. Older stored answers may also carry `risk` and `riskReason`, which nothing reads.
@@ -188,8 +187,8 @@ export interface TriageAnswer {
   decision?: Decision;
   /** Every open decision triage found, in the order it gave them. */
   decisions?: Decision[];
-  /** A restructuring triage proposes: where each part goes and what becomes of the Item, with why. */
-  restructure?: { reason: string; original: OriginalFate; parts: ProposedPart[] };
+  /** A restructuring triage proposes, with why (decision 179). */
+  restructure?: { reason: string; ops: RestructureOp[] };
   /** The description rewritten as if a person takes every recommendation. Absent in answers from earlier. */
   rewrite?: string;
   /** Typed links to other Items. */
@@ -1483,7 +1482,7 @@ function asDecision(value: unknown): Decision | undefined {
  * Tool-call markup inside a string: the model ran fields together. Only `<parameter name=` or a closing tag named
  * after a field of the triage answer counts; an HTML closing tag such as `</summary>` in a reason is ordinary text.
  */
-const MARKUP = /<parameter\s+name\s*=|<\/(?:ready|notReadyReason|size|paths|blockers|questions|hidesDecision|decisions|decision|question|options|recommendation|context|proposal|parts|title|description|verification|reason|risk|riskReason|rewrite|links|aboutOthers|drafts|done|mergedAs|chosen|others|why|verdict|findings|severity|parameter)\s*>/;
+const MARKUP = /<parameter\s+name\s*=|<\/(?:ready|notReadyReason|size|paths|blockers|questions|hidesDecision|decisions|decision|question|options|recommendation|context|proposal|restructure|ops|title|description|verification|reason|risk|riskReason|rewrite|links|aboutOthers|drafts|done|mergedAs|chosen|others|why|verdict|findings|severity|parameter)\s*>/;
 
 /** True when any string anywhere in the value holds tool-call markup. */
 export function hasMarkup(value: unknown): boolean {
@@ -1578,10 +1577,12 @@ export function asTriage(value: unknown): TriageAnswer | null {
     answer.decision = decisions[0];
     answer.decisions = decisions;
   }
-  // A restructuring that does not hold together (a part dropped, a fate that does not fit its parts) is left out.
-  const restructure = asRestructuring(value.restructure);
-  const why = typeof value.restructure === "object" && value.restructure !== null ? (value.restructure as Record<string, unknown>).reason : undefined;
-  if (restructure) answer.restructure = { reason: typeof why === "string" ? why.trim() : "", ...restructure };
+  // A restructuring whose operations are not ones is left out; whether they can be carried out is checked when it is shown.
+  if (isObj(value.restructure)) {
+    const { reason, ops } = value.restructure;
+    const read = asOps(ops);
+    if ("ops" in read) answer.restructure = { reason: typeof reason === "string" ? reason.trim() : "", ops: read.ops };
+  }
   if (typeof value.rewrite === "string") answer.rewrite = value.rewrite;
   const links = asLinks(value.links);
   if (links.length > 0) answer.links = links;

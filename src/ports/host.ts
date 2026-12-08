@@ -2,7 +2,8 @@
 // (one for work items, one for changes, one for CI), and a host that lacks a capability
 // does not implement that port.
 
-import type { Actor, AssumptionSettled, Batch, LabelChange, RepoLabel, Change, ConflictVersions, DecisionOption, ItemLane, OriginalFate, Priority, ProposedPart, Ref, Run, Runner, Turn, VerdictValue, WorkItem, WorkState } from "../model/types.ts";
+import type { Actor, AssumptionSettled, Batch, LabelChange, RepoLabel, Change, ConflictVersions, DecisionOption, ItemLane, Priority, Ref, Run, Runner, Turn, VerdictValue, WorkItem, WorkState } from "../model/types.ts";
+import type { Hierarchy, ProposedRestructuring } from "../model/restructure.ts";
 
 export type Capability = "work" | "changes" | "ci" | "runners" | "batches" | "turn" | "write";
 
@@ -264,7 +265,7 @@ export interface QuestionWrite {
   /** The rewrite comment of the triage round this question belongs to. */
   rewrite?: string;
   /** A proposed restructuring: the question is a person's decision on it (`POST /api/proposal`). */
-  proposal?: { id: string; reason: string; original: OriginalFate; parts: ProposedPart[]; carried?: string };
+  proposal?: ProposedRestructuring;
 }
 
 /** One triage round's rewrite of the description, posted on the item's host (GitHub: a rewrite comment). Its text is already inert. */
@@ -354,6 +355,8 @@ export interface WritePort {
    * host keeps none (GitHub), or all of them (meta branch, which Scope Soup writes itself).
    */
   keepsLinks?: readonly ("related" | "duplicateOf")[];
+  /** What the project's issue types allow as parents (Jira), read now. Absent: any Item may be under any. */
+  hierarchy?(): Promise<Hierarchy>;
   /** Creates an item; on a host that keeps items itself. */
   createWork?(input: NewWork): Promise<WriteOutcome>;
   /**

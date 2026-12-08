@@ -1,5 +1,6 @@
 // What the tick needs from the runner and from the hosts, as interfaces the caller injects.
 
+import type { Hierarchy } from "../model/restructure.ts";
 import type { LabelChange, Ref, RepoLabel, Session, SessionRole } from "../model/types.ts";
 import type { AnswerWrite, RewriteWrite, QuestionWrite, WorkPatch } from "../ports/host.ts";
 import type { AssumptionOutcome, AssumptionPick } from "./assumptions.ts";
@@ -144,8 +145,9 @@ export interface AgentRunner {
   /**
    * Null when the Item's branch and workspace hold no work at all: the branch has no commits over main, the workspace has it checked out
    * and has no uncommitted changes. Else what is there, or why that cannot be told, as a sentence. Absent: never taken as nothing.
+   * `built` false: no implement step ran on it, so a missing workspace or branch is nothing.
    */
-  workHeld?(branch: string, workspace: string): Promise<string | null>;
+  workHeld?(branch: string, workspace: string, built?: boolean): Promise<string | null>;
   /** The full commit id the branch points at, for the item's log (`revision`, `review`) and to see a merge by the session. */
   head(branch: string): Promise<string>;
   /**
@@ -241,6 +243,8 @@ export interface Actions {
    * that keeps no list, every label its items have (meta branch). Null when the item is not on this host. Absent where writes are off.
    */
   repoLabels?(item: Ref): Promise<RepoLabel[] | null>;
+  /** What the item's host allows as parents, where its issue types have a say (Jira); null when the item is not on this host. */
+  hierarchy?(item: Ref): Promise<Hierarchy | null>;
   /**
    * Applies a triage rewrite's label changes on the item's host at Accept, only those that still make sense, one call per
    * label (GitHub) or in the item's file (meta branch), and reads the item back. Returns what changed; null when the item is not on
