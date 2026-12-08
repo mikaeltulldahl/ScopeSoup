@@ -783,6 +783,8 @@ function RestructureProposal({ page, proposal, now, reload, primary }: { page: I
   const shown = draft ? draftOf : proposal.id;
   const { busy, error, send } = useSend();
   const begun = proposal.done.length > 0;
+  const { elsewhere } = proposal;
+  const off = busy || elsewhere !== undefined;
   const isDone = (index: number): boolean => proposal.done.some((each) => each.op === index);
   const decide = (action: "accept" | "edit" | "reject" | "stop") =>
     send(() => postProposal(page.item.key, action, shown, action === "edit" && draft ? draft : undefined).then(reload));
@@ -847,7 +849,7 @@ function RestructureProposal({ page, proposal, now, reload, primary }: { page: I
           </p>
           <p class="muted">Name an existing item by its number or id, and a new one by the name above its fields. In an edit, an empty field stays as it is.</p>
           <div class="form-actions">
-            <button type="button" class={main} onClick={() => decide("edit")} disabled={busy}>
+            <button type="button" class={main} onClick={() => decide("edit")} disabled={off}>
               {busy ? "Saving…" : "Accept my version"}
             </button>
             <button type="button" onClick={() => setDraft(null)} disabled={busy}>
@@ -858,15 +860,16 @@ function RestructureProposal({ page, proposal, now, reload, primary }: { page: I
       )}
       {!draft && (
         <p>
-          <button type="button" class={main} onClick={() => decide("accept")} disabled={busy || proposal.problems.length > 0}>
+          <button type="button" class={main} onClick={() => decide("accept")} disabled={off || proposal.problems.length > 0}>
             {busy ? "Working…" : "Accept"}
           </button>{" "}
-          {!begun && <button type="button" onClick={edit} disabled={busy}>Edit</button>}{" "}
-          {!begun && <button type="button" onClick={() => decide("reject")} disabled={busy}>Reject</button>}
-          {begun && <button type="button" onClick={() => decide("stop")} disabled={busy}>Stop here</button>}
+          {!begun && <button type="button" onClick={edit} disabled={off}>Edit</button>}{" "}
+          {!begun && <button type="button" onClick={() => decide("reject")} disabled={off}>Reject</button>}
+          {begun && <button type="button" onClick={() => decide("stop")} disabled={off}>Stop here</button>}
         </p>
       )}
-      {!draft && proposal.problems.length > 0 && <p class="error">It cannot be accepted as it stands: see the list above.{begun ? "" : " Edit it, wait, or reject it."}</p>}
+      {elsewhere && <p>{elsewhere.who} decided on it on {elsewhere.machine}, which carries it out now. If {elsewhere.machine} stops halfway, you can go on here after {new Date(elsewhere.until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.</p>}
+      {!draft && !elsewhere && proposal.problems.length > 0 && <p class="error">It cannot be accepted as it stands: see the list above.{begun ? "" : " Edit it, wait, or reject it."}</p>}
       <p class="muted">
         {proposal.canCreate
           ? "Accept carries out the whole list."

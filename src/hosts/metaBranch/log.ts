@@ -5,8 +5,8 @@
 // is kept with its problem and counted; a kind Scope Soup does not know is kept and counted.
 
 import { asOptions } from "../../model/types.ts";
-import type { ProposedRestructuring } from "../../model/restructure.ts";
-import { asProposedRestructuring } from "../../model/restructure.ts";
+import type { BegunRestructuring, ProposedRestructuring } from "../../model/restructure.ts";
+import { asProposedRestructuring, begunIn } from "../../model/restructure.ts";
 import type { DecisionOption } from "../../model/types.ts";
 import { isBranchName, isFullSha, isItemId } from "./ids.ts";
 
@@ -188,6 +188,8 @@ export interface LogPicture {
   entries: number;
   /** Every readable line once, in fold order: the item's history. */
   lines: LogEntry[];
+  /** The restructurings begun (decision 183). */
+  restructurings: BegunRestructuring[];
   /** Entries of a kind Scope Soup does not know: kept, counted, otherwise ignored. */
   unknown: LogEntry[];
   /** Lines that could not be read, and known kinds whose fields do not fit. Kept, counted, ignored. */
@@ -245,7 +247,7 @@ function foldOrder(a: LogEntry, b: LogEntry): number {
  *   another `set` by the same writer replaces it (each park of Scope Soup's writes one set).
  */
 export function foldLog(log: ParsedLog): LogPicture {
-  const picture: LogPicture = { revisions: [], reviews: [], checks: [], openQuestions: [], entries: log.entries.length, lines: [], unknown: [], malformed: [...log.malformed] };
+  const picture: LogPicture = { revisions: [], reviews: [], checks: [], openQuestions: [], entries: log.entries.length, lines: [], restructurings: begunIn(log.entries.map(({ at, kind, by, data }) => ({ at, kind, by, fields: data }))), unknown: [], malformed: [...log.malformed] };
   const seen = new Set<string>();
   const ordered = [...log.entries].sort(foldOrder).filter((entry) => !seen.has(entry.key) && !!seen.add(entry.key));
   picture.lines = ordered;
@@ -527,6 +529,8 @@ export function foldLog(log: ParsedLog): LogPicture {
       // A person approved a draft, or began to (its move to GitHub or Jira, decision 173); read by `toWork` (map.ts).
       case "approving":
       case "approved":
+      // A person began to decide on a restructuring (decision 183); read by `toWork`, in the file's order.
+      case "restructuring":
       case "session":
       case "assumption":
       // A person's verdict on an implementor's recorded decision; read by `assumptionsOf` (map.ts).

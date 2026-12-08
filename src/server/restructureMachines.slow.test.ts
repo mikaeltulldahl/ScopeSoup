@@ -1,0 +1,261 @@
+// One restructuring and several machines (decision 183), on each host: two persons accept it at once, the machine that carries it out dies,
+// sleeps or is offline, and one that has no job for it (its store was lost) finishes or stops it. The new Items are made once. Meta branch
+// machines are clones of one temporary repository; GitHub and Jira are the fakes, with their records in memory. Names are synthetic.
+
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { itemTextHash } from "../core/answerReuse.ts";
+import type { ItemPage } from "../core/views.ts";
+import { createGitHubHost } from "../hosts/github/adapter.ts";
+import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
+import { writable } from "../hosts/jira/testHost.ts";
+import { createMetaBranchHost } from "../hosts/metaBranch/index.ts";
+import { cloneTestRepo, createTestRepo } from "../hosts/metaBranch/testRepo.ts";
+import { memoryRecords } from "../hosts/memoryRecords.ts";
+import type { RestructureOp } from "../model/restructure.ts";
+import type { Ref, WorkItem } from "../model/types.ts";
+import { refKey } from "../model/types.ts";
+import type { Host, WritePort } from "../ports/host.ts";
+import { openStore } from "../store/store.ts";
+import { createServer } from "./server.ts";
+import { HOLD_MS } from "./restructureHold.ts";
+
+const REASON = "Triage proposes 2 new Items.";
+const ID = "abc12345";
+
+interface Site {
+  clock: { ms: number };
+  subject: Ref;
+  machine: (name: string) => { host: Host; online: (on: boolean) => void };
+  stop: () => void;
+}
+
+const SITES: Record<string, () => Promise<Site>> = {
+  "the meta branch": async () => {
+    const clock = { ms: Date.parse("2026-11-22T09:00:00Z") };
+    const origin = createTestRepo();
+    origin.commit("refs/heads/main", { "README.md": "The project.\n" }, "2026-11-17T08:00:00Z");
+    origin.git(["symbolic-ref", "HEAD", "refs/heads/main"]);
+    const clones: { cleanup: () => void }[] = [origin];
+    const machine: Site["machine"] = (name) => {
+      const clone = cloneTestRepo(origin);
+      clones.unshift(clone);
+      const host = createMetaBranchHost({
+        repoDir: clone.dir, allowWrites: true, person: { name: "Ada", email: "ada@example.invalid" }, machine: name, idPrefix: name === "laptop-b" ? "B" : "A", now: () => new Date((clock.ms += 1000)).toISOString(),
+      });
+      return { host, online: (on) => void clone.git(["remote", "set-url", "origin", on ? origin.dir : `${origin.dir}-gone`]) };
+    };
+    const first = machine("laptop-c").host;
+    const { work: subject } = await first.write!.createWork!({ title: "Show the tides", body: "Heights and times." });
+    return { clock, subject, machine, stop: () => clones.forEach((each) => each.cleanup()) };
+  },
+  GitHub: async () => {
+    const clock = { ms: Date.parse("2026-11-22T09:00:00Z") };
+    const fake = fakeIssues("harbour/tides", [1, 2]);
+    const remote = memoryRecords(() => new Date((clock.ms += 1000)).toISOString());
+    const machine: Site["machine"] = (name) => {
+      const records = remote.machine(name);
+      const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records, login: "scopesoup-bot" });
+      return { host, online: (on) => void (records.online = on) };
+    };
+    return { clock, subject: { host: "github", kind: "work", id: "1" }, machine, stop: () => {} };
+  },
+  Jira: async () => {
+    const w = writable("cloud");
+    w.fake.issues.get("DEMO-3")!.fields.status = w.fake.issues.get("DEMO-5")!.fields.status;
+    const machine: Site["machine"] = (name) => {
+      const records = w.records.machine(name);
+      return { host: w.another(name, { records }), online: (on) => void (records.online = on) };
+    };
+    return { clock: w.clock, subject: w.ref("DEMO-3"), machine, stop: () => {} };
+  },
+};
+
+interface Board {
+  /** What the machine writes on the Items, by its titles and ids. */
+  wrote: string[];
+  /** Called after each write of an Item. */
+  afterWrite?: (count: number) => Promise<void> | void;
+  /** The machine is gone: no write of it goes through any more. */
+  dead: boolean;
+  online: (on: boolean) => void;
+  page: () => Promise<ItemPage>;
+  post: (action: string, more?: Record<string, unknown>) => Promise<{ status: number; code: string; message: string }>;
+  items: () => Promise<WorkItem[]>;
+}
+
+/** A site with the restructuring proposed on its Item, and boards on it with a store of their own and no job for the Item. */
+async function on(name: string, run: (board: (machine: string) => Promise<Board>, site: Site, ops: RestructureOp[]) => Promise<void>): Promise<void> {
+  const site = await SITES[name]!();
+  const stops: (() => Promise<void>)[] = [];
+  try {
+    const { host } = site.machine("laptop-c");
+    const item = (await host.work!.getWork(site.subject))!;
+    const ops: RestructureOp[] = [
+      { op: "create", item: "new-heights", title: "Tide heights", description: "Read the heights.", verification: "" },
+      { op: "create", item: "new-times", title: "Tide times", description: "Read the times.", verification: "" },
+      { op: "edit", item: site.subject.id, seen: itemTextHash(item), title: "Show the tide chart" },
+    ];
+    const proposal = { id: ID, reason: REASON, ops };
+    if (host.write!.askQuestions) await host.write!.askQuestions(site.subject, [{ question: `Proposed restructuring: ${REASON}`, options: [], parked: "needs-decision", step: "triage", proposal }]);
+    else await host.write!.appendLog!(site.subject, { kind: "question", by: { who: "scopesoup", agent: true }, fields: { question: REASON, proposal, parked: "needs-decision" } });
+    const board = async (machine: string): Promise<Board> => {
+      const made = site.machine(machine);
+      const real = made.host.write!;
+      const store = openStore(":memory:");
+      const alive = (): void => {
+        if (b.dead) throw new Error("The machine is gone.");
+      };
+      const noted = <A extends unknown[], R>(words: (...args: A) => string, call: (...args: A) => Promise<R>) => async (...args: A): Promise<R> => {
+        alive();
+        const result = await call(...args);
+        b.wrote.push(words(...args));
+        await b.afterWrite?.(b.wrote.length);
+        return result;
+      };
+      const lines = <A extends unknown[], R>(call: ((...args: A) => Promise<R>) | undefined) => (call ? async (...args: A): Promise<R> => (alive(), call(...args)) : undefined);
+      const appendLog = lines(real.appendLog?.bind(real));
+      const logLine = lines(real.logLine?.bind(real));
+      const write: WritePort = {
+        ...real,
+        createWork: noted((input) => `create ${input.title}`, real.createWork!.bind(real)), editWork: noted((ref, _patch) => `edit ${ref.id}`, real.editWork!.bind(real)),
+        ...(appendLog ? { appendLog } : {}), ...(logLine ? { logLine } : {}),
+      };
+      const sync = async (): Promise<void> => {
+        for (const each of (await made.host.work!.listWork()).items) store.put(each, "sync", new Date(site.clock.ms).toISOString());
+      };
+      await sync();
+      const id = site.subject.host;
+      const server = createServer({
+        store, port: 0, now: () => new Date(site.clock.ms), planning: () => ({ bugLabels: [] }),
+        ...(id === "metaBranch" ? { items: { host: id, write, work: made.host.work! } } : { hostEdit: { host: id, edit: async (ref, patch) => (await write.editWork!(ref, patch)) !== undefined } }),
+        ...(real.answerQuestion ? { questions: { host: id, answer: async (to: Ref, question: string | null, answer: Parameters<NonNullable<WritePort["answerQuestion"]>>[2]) => (alive(), (await real.answerQuestion!(to, question, answer)) as { open: number }) } } : {}),
+        restructure: [{ host: id, write, machine, read: (ref) => made.host.work!.getWork(ref), ...(id === "metaBranch" ? {} : { verificationInBody: true }) }], syncNow: sync,
+      });
+      const { url } = await server.start();
+      stops.push(async () => {
+        await server.stop();
+        store.close();
+      });
+      const key = refKey(site.subject);
+      const page = async (): Promise<ItemPage> => (await (await fetch(`${url}/api/item?ref=${key}`)).json()) as ItemPage;
+      const b: Board = {
+        wrote: [], dead: false, online: made.online, page,
+        items: async () => {
+          await sync();
+          return store.list<WorkItem>("work");
+        },
+        post: async (action, more = {}) => {
+          const shown = more.id ?? (await page()).proposal?.id;
+          const response = await fetch(`${url}/api/proposal`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify({ ref: key, id: shown, action, ...more }) });
+          const { error } = (await response.json()) as { error?: { code: string; message: string } };
+          return { status: response.status, code: error?.code ?? "", message: error?.message ?? "" };
+        },
+      };
+      return b;
+    };
+    await run(board, site, ops);
+  } finally {
+    for (const stop of stops) await stop();
+    site.stop();
+  }
+}
+
+const tides = (items: WorkItem[]): string[] => items.filter((item) => /^Tide (heights|times|hours)$/.test(item.title)).map((item) => item.title).sort();
+const BOTH = ["Tide heights", "Tide times"];
+const titleOf = (items: WorkItem[], subject: Ref): string | undefined => items.find((item) => refKey(item.ref) === refKey(subject))?.title;
+
+for (const name of Object.keys(SITES)) {
+  describe(`a restructuring and several machines on ${name}`, { concurrency: 2 }, () => {
+    test("accepted on two at once, one carries it out and the other is told who", () => on(name, async (board, site) => {
+      const [a, b] = [await board("laptop-a"), await board("laptop-b")];
+      const got = await Promise.all([a.post("accept"), b.post("accept")]);
+      assert.deepEqual(got.map((each) => each.status).sort(), [200, 409], JSON.stringify(got));
+      const [won, lost] = got[0]!.status === 200 ? ["laptop-a", got[1]!] : ["laptop-b", got[0]!];
+      assert.match(`${lost.code} ${lost.message}`, new RegExp(`^RESTRUCTURE_ELSEWHERE Ada .* on ${won}|^ALREADY_ANSWERED Ada `));
+      const items = await a.items();
+      assert.deepEqual(tides(items), BOTH);
+      assert.equal(titleOf(items, site.subject), "Show the tide chart");
+      await b.items();
+      assert.equal((await b.page()).proposal, undefined);
+      assert.equal((await a.page()).proposal, undefined);
+    }));
+
+    for (const action of ["accept", "stop"] as const) {
+      test(`its machine died halfway: another, without a job for it, is told who has it and can ${action} once the hold ran out`, () => on(name, async (board, site) => {
+        const a = await board("laptop-a");
+        a.afterWrite = () => void (a.dead = true);
+        assert.equal((await a.post("accept")).status, 502);
+        assert.deepEqual(a.wrote, ["create Tide heights"]);
+
+        const b = await board("laptop-b");
+        const { proposal } = await b.page();
+        assert.deepEqual([proposal?.elsewhere?.who, proposal?.elsewhere?.machine], ["Ada", "laptop-a"]);
+        const refused = await b.post(action);
+        assert.deepEqual([refused.status, refused.code], [409, "RESTRUCTURE_ELSEWHERE"]);
+        assert.match(refused.message, /on laptop-a, which carries it out now/);
+        assert.deepEqual(b.wrote, []);
+
+        site.clock.ms += HOLD_MS;
+        const shown = (await b.page()).proposal;
+        assert.equal(shown?.elsewhere, undefined);
+        assert.deepEqual(shown?.done.map((each) => each.op), [0]);
+        const rejected = await b.post("reject");
+        assert.equal(rejected.status, 409, "something is done of it");
+        const ended = await b.post(action);
+        assert.equal(ended.status, 200, ended.message);
+        const items = await b.items();
+        assert.deepEqual(tides(items), action === "accept" ? BOTH : ["Tide heights"]);
+        assert.equal(titleOf(items, site.subject) === "Show the tide chart", action === "accept");
+        assert.equal((await b.page()).proposal, undefined);
+      }));
+    }
+
+    test("a person's own version is finished as they made it on another machine", () => on(name, async (board, site, ops) => {
+      const a = await board("laptop-a");
+      a.afterWrite = () => void (a.dead = true);
+      const own = [ops[0]!, { ...ops[1]!, title: "Tide hours" } as RestructureOp];
+      assert.equal((await a.post("edit", { ops: own })).status, 502);
+      site.clock.ms += HOLD_MS;
+      const b = await board("laptop-b");
+      assert.deepEqual((await b.page()).proposal?.ops.map((op) => op.op === "create" && op.title), ["Tide heights", "Tide hours"]);
+      const ended = await b.post("accept");
+      assert.equal(ended.status, 200, ended.message);
+      const items = await b.items();
+      assert.deepEqual(tides(items), ["Tide heights", "Tide hours"]);
+      assert.notEqual(titleOf(items, site.subject), "Show the tide chart");
+    }));
+
+    test("a machine that slept halfway does nothing more once another went on", () => on(name, async (board, site) => {
+      const [a, b] = [await board("laptop-a"), await board("laptop-b")];
+      let other: Awaited<ReturnType<Board["post"]>> | undefined;
+      a.afterWrite = async () => {
+        a.afterWrite = undefined;
+        site.clock.ms += HOLD_MS;
+        await b.items();
+        other = await b.post("accept");
+      };
+      const woke = await a.post("accept");
+      assert.equal(other?.status, 200, other?.message);
+      assert.equal(woke.status, 409, woke.message);
+      assert.deepEqual(a.wrote, ["create Tide heights"]);
+      assert.deepEqual(tides(await b.items()), BOTH);
+    }));
+
+    test("a machine that cannot share its hold does nothing, and the others are not kept waiting", () => on(name, async (board) => {
+      const [a, b] = [await board("laptop-a"), await board("laptop-b")];
+      a.online(false);
+      for (const action of ["accept", "reject"]) {
+        const refused = await a.post(action);
+        assert.deepEqual([refused.status, refused.code], [502, "NOT_SHARED"], refused.message);
+      }
+      assert.deepEqual(a.wrote, []);
+      // What it wrote meanwhile reaches the others, and holds nothing.
+      a.online(true);
+      await a.items();
+      const done = await b.post("accept");
+      assert.equal(done.status, 200, done.message);
+      assert.deepEqual(tides(await b.items()), BOTH);
+    }));
+  });
+}

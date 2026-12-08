@@ -14,6 +14,7 @@ import { itemTextHash } from "../core/answerReuse.ts";
 import { opsWords, proposedOf } from "../model/restructure.ts";
 import { closeAnswer, duplicatePair, reusableAnswer } from "../core/answerReuse.ts";
 import { childMap, hasLink } from "../core/links.ts";
+import { restructuringDecided } from "../core/restructure.ts";
 import { readLinks } from "../store/links.ts";
 import { answersText, knownAnswers } from "../store/answers.ts";
 import { CHECKED_OUT, COMMIT_REFUSED, MERGE_CONFLICTS, pushStuck } from "../core/turns.ts";
@@ -40,7 +41,7 @@ import type { PendingOverturn } from "./overturns.ts";
 import { dropOverturns, overturnMessage, overturnsFor } from "./overturns.ts";
 import type { ChangedFile } from "../core/fence.ts";
 import { FENCE_OUTSIDE_FILES, fenceBreach, proposedSplit } from "../core/fence.ts";
-import { restructuringId } from "./restructure.ts";
+import { restructuringId, restructuringOf } from "./restructure.ts";
 import { findingKey, noProgress, shouldDraft } from "./progress.ts";
 import type { ProposedDraft, ProposedResult } from "./drafts.ts";
 import { proposeDrafts } from "./drafts.ts";
@@ -703,6 +704,14 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
 export function followLog(ctx: Context, job: Job, item: WorkItem): boolean {
   const asked = askedInLog(job, item);
   const key = refKey(job.item);
+  // A restructuring decided on another machine's board (decision 183): the Item starts afresh, as it does there.
+  const proposal = restructuringOf(job);
+  const decided = proposal && !parkedOf(job)?.questions ? restructuringDecided(item, proposal.id) : undefined;
+  if (decided) {
+    const was = releaseIn(ctx.jobs, key, decided.by ?? ACTOR);
+    if (was) ctx.commit("orchestrator.job_released", `${decided.by ?? "A person"} decided on the restructuring of ${job.item.id} (read from the item's log).`, key, { was });
+    return was !== null;
+  }
   if (!asked) {
     // Its question not read back yet (posted late, after a failed post), but already answered by its set: on this board while its
     // work could not be pushed or its implementor wrapped up, which the answer could not release then (#271, #337).

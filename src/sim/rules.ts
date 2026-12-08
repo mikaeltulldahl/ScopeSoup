@@ -1473,8 +1473,8 @@ export const RULES: Rule[] = [
       return first(o.items, (i) => {
         if (before[i.key] || prevOf(prev, i.key) || i.card?.lane !== todo) return null;
         const filed = o.requests.some((r) => r.status === 200 && r.path === "/api/items" && r.body.todo === true)
-          // A new Item of a restructuring a person accepted lands where the Item they restructured is.
-          || restructuredNow(o).some((write) => write.id === i.id && !write.before);
+          // A new Item of a restructuring a person accepted, on any machine's board, lands where the Item they restructured is.
+          || [...(o.ledger.restructured?.values() ?? [])].some((each) => each.writes.some((write) => write.id === i.id && !write.before));
         return filed ? null : `${i.id} is new and landed in To do`;
       });
     },

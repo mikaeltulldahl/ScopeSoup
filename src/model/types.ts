@@ -1,7 +1,7 @@
 // The host-neutral model. Nothing here knows about GitHub, Gerrit or any other host.
 // Times are ISO 8601 strings in UTC. Durations are milliseconds.
 
-import type { Restructuring } from "./restructure.ts";
+import type { BegunRestructuring, Restructuring } from "./restructure.ts";
 
 export type RefKind = "work" | "change" | "run" | "batch" | "session";
 
@@ -82,6 +82,8 @@ export interface WorkItem {
   log?: LogRecord[];
   /** Questions in the item's log with no answer yet, oldest first (meta branch). An answer names one by its `at` and `by`. */
   openQuestions?: OpenQuestion[];
+  /** The restructurings of the item a person began to decide on (decision 183), from its log or its record. */
+  restructurings?: BegunRestructuring[];
   /** Answers kept on the host, oldest first (GitHub: answer comments and `A1:` replies). */
   answers?: RecordedAnswer[];
   /** What Scope Soup's record of the item and its comments there say (GitHub, Jira), from which `recover.ts` rebuilds a job after the store is lost. */

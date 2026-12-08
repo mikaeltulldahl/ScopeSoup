@@ -5,6 +5,8 @@
 // fast-forward only, and a refused one puts its lines after the others'), so every machine reads the same whatever its clock says.
 
 import { randomUUID } from "node:crypto";
+import type { BegunRestructuring } from "../model/restructure.ts";
+import { begunIn } from "../model/restructure.ts";
 import type { Assumption, AssumptionSettled, KeptLinkType, LogRecord, Ref, WorkItem } from "../model/types.ts";
 import { KEPT_LINK_TYPES } from "../model/types.ts";
 import type { Cursor, Host, WorkPort, WritePort } from "../ports/host.ts";
@@ -68,7 +70,7 @@ export interface RecordClaim {
 
 /** What an issue's record says. */
 export interface ItemRecord {
-  /** The log: every line but the claims, votes, verdicts and deleted questions, which are only in the fields below. */
+  /** The log: every line but the claims, votes, verdicts, deleted questions and begun restructurings, which are only in the fields below. */
   log: LogRecord[];
   /** The claim that took the Item last and was not let go; it may have run out (`liveClaim`). */
   claim?: RecordClaim;
@@ -81,6 +83,7 @@ export interface ItemRecord {
   /** The questions deleted on the host, not to be asked again, and the highest question number used when the last one went. */
   deleted: { question: string; n?: number }[];
   asked: number;
+  restructurings: BegunRestructuring[];
 }
 
 const str = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
@@ -109,7 +112,7 @@ function foldLinks(record: ItemRecord, self: string, fields: Record<string, unkn
  * the remote took first has it.
  */
 export function foldRecord(item: Ref, lines: readonly LogRecord[]): ItemRecord {
-  const record: ItemRecord = { log: [], links: new Map(), verdicts: new Map(), deleted: [], asked: 0 };
+  const record: ItemRecord = { log: [], links: new Map(), verdicts: new Map(), deleted: [], asked: 0, restructurings: begunIn(lines) };
   for (const line of lines) {
     const { fields } = line;
     switch (line.kind) {
@@ -153,6 +156,8 @@ export function foldRecord(item: Ref, lines: readonly LogRecord[]): ItemRecord {
           record.asked = Math.max(record.asked, number);
         }
         break;
+      case "restructuring":
+        break;
       case "links":
         foldLinks(record, item.id, fields);
         record.log.push(line);
@@ -186,6 +191,7 @@ export function applyRecord(item: WorkItem, record: ItemRecord, open: boolean, n
     delete item.backlog;
   }
   if (record.vote !== undefined) item.vote = record.vote;
+  if (record.restructurings.length > 0) item.restructurings = record.restructurings;
   const ref = (id: string): Ref => ({ host: item.ref.host, kind: "work", id });
   const links = [...record.links].flatMap(([type, list]) => list.map((id) => ({ type, item: ref(id), inLog: true as const })));
   if (links.length > 0) item.links = [...(item.links ?? []).filter((link) => !links.some((each) => each.type === link.type)), ...links];
@@ -249,7 +255,7 @@ export function recordWrites({ records, now, assignee }: RecordWritesDeps): Requ
   const release = (item: Ref): Promise<unknown> => records.append([{ item, kind: "released", by: SCOPESOUP }]);
   return {
     async logLine(item, line) {
-      await records.append([{ item, kind: line.kind, by: SCOPESOUP, fields: clipped(line.kind, line.fields) }]);
+      return records.append([{ item, kind: line.kind, by: line.by ?? SCOPESOUP, fields: clipped(line.kind, line.fields) }]);
     },
     async logLinks(item, change) {
       const view = await records.read("now");

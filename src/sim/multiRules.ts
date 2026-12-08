@@ -141,7 +141,8 @@ export const MULTI_RULES: MultiRule[] = [
           }
           const x = answers(first, key);
           const y = answers(other, key);
-          if (JSON.stringify(x) !== JSON.stringify(y)) return `${first.name} acts on the answers ${JSON.stringify(x).slice(0, 120)} on ${idOf(key)}, ${other.name} on ${JSON.stringify(y).slice(0, 120)}`;
+          const more = (these: string[], those: string[]): string[] => those.reduce((left, each) => (left.includes(each) ? left.toSpliced(left.indexOf(each), 1) : left), these);
+          if (JSON.stringify(x) !== JSON.stringify(y)) return `the machines act on different answers on ${idOf(key)}: only ${first.name} has ${JSON.stringify(more(x, y).map((each) => each.slice(0, 120)))}, only ${other.name} ${JSON.stringify(more(y, x).map((each) => each.slice(0, 120)))}`;
         }
       }
       return null;
@@ -270,7 +271,9 @@ export const MULTI_RULES: MultiRule[] = [
     why: "Items appear only by a person's request on some machine, and never disappear from the meta remote.",
     check(o, memo) {
       const had = (memo.items as number | undefined) ?? o.remote.size;
-      const made = o.machines.reduce((n, m) => n + m.ledger.requests.filter((r) => r.path === "/api/items" && r.status === 200).length, 0) + o.filed.length;
+      const made = o.machines.reduce((n, m) => n + m.ledger.requests.filter((r) => r.path === "/api/items" && r.status === 200).length, 0) + o.filed.length
+        // Made by a restructuring a person accepted, on one list for all machines; O1 checks that each was made once.
+        + [...(o.machines[0]?.ledger.restructured?.values() ?? [])].reduce((n, each) => n + each.writes.filter((write) => !write.before).length, 0);
       const madeBefore = (memo.made as number | undefined) ?? made;
       memo.items = o.remote.size;
       memo.made = made;
@@ -338,7 +341,7 @@ export const MULTI_RULES: MultiRule[] = [
           if (m.onlineTicks > seen[id]!) return `${idOf(key)} only waits for a person's answers on ${m.name} (${parked!.as}), which still holds a claim on it until ${holder!.until}`;
         }
       }
-      // 2. One machine goes on after a person's input: an answer (a triage rewrite's accept, edit or reject too), or a pick that
+      // 2. One machine goes on after a person's input: an answer (a decision on a triage rewrite or a restructuring too), or a pick that
       // changes the job (a move, a pick asked of another machine, start over), on any board; questions other Items' agents wrote on it count as input too. The first machine to act on
       // the Item after it goes on: it starts a session, or writes a line of Scope Soup's to the Item's log (a session's end, a question
       // posted, a revision, a merge, a close). Another may act only once that machine's claim ran out unrenewed (offline, as M3 allows)
@@ -353,7 +356,7 @@ export const MULTI_RULES: MultiRule[] = [
       for (const m of o.machines) {
         for (const a of m.ledger.answers) note(a.item, a.step);
         for (const r of m.ledger.requests) {
-          if (!r.item || (r.status !== 200 && r.status !== 202) || !/^\/api\/(item\/move|item\/pick|start-over|rewrite)$/.test(r.path)) continue;
+          if (!r.item || (r.status !== 200 && r.status !== 202) || !/^\/api\/(item\/move|item\/pick|start-over|rewrite|proposal)$/.test(r.path)) continue;
           const item = m.items.find((each) => each.ref.id === r.item);
           if (item) note(refKey(item.ref), r.step);
         }

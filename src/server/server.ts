@@ -34,7 +34,7 @@ import type { DoneOp, Restructuring, RestructureOp } from "../model/restructure.
 import { asOps, opsWords, opWords, proposedOf } from "../model/restructure.ts";
 import { refKey } from "../model/types.ts";
 import type { OpProblem, StructureNow } from "../core/restructure.ts";
-import { checkOps, doneOps, editStands, hasWords, listKey, opRef } from "../core/restructure.ts";
+import { checkOps, doneOps, editStands, hasWords, listKey, opRef, restructuringDecided, restructuringNow } from "../core/restructure.ts";
 import type { KeptLinkType, LinkType } from "../model/types.ts";
 import { KEPT_LINK_TYPES } from "../model/types.ts";
 import { keptAs, LINK_WORDS, linksOf, PARENT_LINK_TYPES, PARENT_WORDS, parentLoops, refOf, waitsThrough } from "../core/links.ts";
@@ -70,6 +70,8 @@ import { workBranch } from "../orchestrator/paths.ts";
 import type { Media } from "../orchestrator/media.ts";
 import type { Chat } from "../orchestrator/chat.ts";
 import { requestQueueResume } from "../orchestrator/queueHealth.ts";
+import type { RestructureHold } from "./restructureHold.ts";
+import { heldElsewhere, holdRestructuring } from "./restructureHold.ts";
 import { acceptRestructuring, endRestructuring, newWork, recordDone, restructuringOf, restructuringText, withoutMarkers } from "../orchestrator/restructure.ts";
 import type { AnswerWrite, LinkDelta, WorkPatch, WorkPort, WriteOutcome, VotePort, WritePort } from "../ports/host.ts";
 import { AlreadyAnswered, BodyChanged } from "../ports/host.ts";
@@ -385,6 +387,27 @@ class AnswerRefused extends Error {
   }
 }
 
+/** What is sent back, once the restructuring is let go. */
+type Reply = (response: ServerResponse) => void;
+
+/** One decision of a person on a proposed restructuring, while it is made. */
+interface ListDecision {
+  subject: Ref;
+  /** The list as the page showed it. */
+  shown: Restructuring;
+  action: "accept" | "edit" | "reject" | "stop";
+  /** With "edit": the person's own list, as sent. */
+  ops: unknown;
+  asked: OpenQuestion | undefined;
+  /** The question comment to answer (GitHub, Jira). */
+  onHost: string | undefined;
+  hold?: RestructureHold;
+  /** What is known to be done, for the machine that goes on. */
+  done: DoneOp[];
+  /** The decision is written: nobody goes on. */
+  over: boolean;
+}
+
 /** A host a proposed restructuring makes its new Items on. `verificationInBody`: it has no verification field (GitHub), so it goes into the text. */
 export interface RestructureHost {
   host: string;
@@ -394,6 +417,8 @@ export interface RestructureHost {
   verificationInBody?: boolean;
   /** Its items are numbered issues (GitHub): a new Item's marker line names the Item `#N`, which the host links. */
   issueNumbers?: boolean;
+  /** This machine, as its lines in the Items' logs and records name it: it takes a restructuring there before it decides on it (decision 183). */
+  machine?: string;
 }
 
 /** What the Settings page says after a shared setting was saved. */
@@ -1492,14 +1517,13 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (!item) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const parked = (snapshot.parked ?? []).find((each) => refKey(each.subject) === ref);
     const open = (item.openQuestions ?? []).filter((question) => question.proposal);
-    // The job's copy is a person's own version after an edit, and knows what is done already.
-    const proposed = parked?.proposal ?? open[open.length - 1]?.proposal;
+    const proposed = restructuringNow(item, parked?.proposal);
     const asked = open.find((question) => question.proposal!.id === proposed?.id) ?? open[open.length - 1];
     if (!proposed) return sendError(response, 404, "NO_PROPOSAL", `No proposed restructuring is waiting on ${ref}.`);
     if (listKey(proposed) !== id) return sendError(response, 409, "PROPOSAL_CHANGED", `The restructuring proposed on ${ref} is not the one this page shows any more, so nothing was done. Reload the item and decide on the list as it is now.`);
     // On GitHub the restructuring is a question comment, and a person's decision an answer comment to it.
     const onHost = options.questions && item.ref.host === options.questions.host ? asked?.id : undefined;
-    return restructureDecision(response, body, item, parked, asked, proposed, action, onHost);
+    return restructureDecision(response, body, item, asked, proposed, action, onHost);
   }
 
   /**
@@ -1929,18 +1953,70 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /**
-   * A person decides on a proposed restructuring (decision 179). Edit gives a person's own `ops`, only while nothing is done. Accept and
-   * edit check the list against the Items as they are now (`checkOps`; refused whole, with every reason) and carry it out (`carryOut`).
-   * Stop here ends it with what is done and records the rest as text on the Item. On a host Scope Soup cannot write, nothing is done: the
-   * decision is recorded with the restructuring as text, for a person to carry out. Reject starts the item over at triage, with the
-   * rejection passed on; once something is done it is refused, since that would leave it without the decision.
+   * A person decides on a proposed restructuring (decision 179). This machine takes it first (`holdRestructuring`, decision 183): while
+   * another has it, and when that cannot be shared, nothing is done. Then it is decided on as the Items stand (`decideOnList`), and let go
+   * unless it is over.
    */
-  async function restructureDecision(response: ServerResponse, body: Record<string, unknown>, item: WorkItem, parked: Parked | undefined, asked: { at: string; by: LogWriter } | undefined, proposed: Restructuring, action: "accept" | "edit" | "reject" | "stop", onHost?: string): Promise<void> {
+  async function restructureDecision(response: ServerResponse, body: Record<string, unknown>, item: WorkItem, asked: OpenQuestion | undefined, shown: Restructuring, action: ListDecision["action"], onHost?: string): Promise<void> {
     const subject = item.ref;
     const ref = refKey(subject);
+    if (restructuring.has(ref)) return sendError(response, 409, "RESTRUCTURE_RUNNING", `The restructuring of ${ref} is being carried out now.`);
+    restructuring.add(ref);
+    const made: ListDecision = { subject, shown, action, ops: body.ops, asked, onHost, done: [], over: false };
+    let reply: Reply;
+    try {
+      const writer = restructureHost(subject);
+      if (writer?.machine && writer.read && (writer.write.appendLog ?? writer.write.logLine)) {
+        const comment = asked?.id ?? parkedOf(loadJobs(store)[ref])?.questions?.[0];
+        const held = await holdRestructuring({
+          subject, id: shown.id, who: by().who, machine: writer.machine, write: writer.write, now: () => now().getTime(),
+          read: async () => {
+            const read = await writer.read!(subject);
+            if (read) store.put(read, "sync", now().toISOString());
+            return read;
+          },
+          over: (read, last) => {
+            const decided = restructuringDecided(read, shown.id, comment);
+            // This machine's own decision, whose answer got lost on the way back: pressing again ends it.
+            const own = last && decided && (comment !== undefined ? decided.by !== undefined : decided.as !== undefined && (decided.as === "rejected") === (action === "reject"));
+            if (!decided || own) return null;
+            return { status: 409, code: "ALREADY_ANSWERED", message: `${decided.by ? `${decided.by} decided on the restructuring of ${ref} already` : `The restructuring of ${ref} does not wait for a decision any more`}: reload the item.` };
+          },
+        });
+        if ("code" in held) {
+          options.onRefresh?.();
+          return sendError(response, held.status, held.code, held.message);
+        }
+        made.hold = held;
+      }
+      reply = await decideOnList(made);
+    } finally {
+      if (!made.over) await made.hold?.letGo(made.done);
+      restructuring.delete(ref);
+    }
+    return reply(response);
+  }
+
+  /**
+   * Edit gives a person's own `ops`, only while nothing is done. Accept and edit check the list against the Items as they are now
+   * (`checkOps`; refused whole, with every reason) and carry it out (`carryOut`). Stop here ends it with what is done and records the rest
+   * as text on the Item. On a host Scope Soup cannot write, nothing is done: the decision is recorded with the restructuring as text, for a
+   * person to carry out. Reject starts the item over at triage, with the rejection passed on; once something is done it is refused, since
+   * that would leave it without the decision.
+   */
+  async function decideOnList(made: ListDecision): Promise<Reply> {
+    const { subject, shown, action, asked, onHost } = made;
+    const ref = refKey(subject);
     const who = by().who;
+    const no = (status: number, code: string, message: string): Reply => (response) => sendError(response, status, code, message);
+    // What is done already, from the host too: written by another machine, before the store was rebuilt, or without its record.
+    await options.syncNow?.();
+    const waits = waitingList(subject, shown.id);
+    if (!waits) return no(409, "NOT_PARKED", `${ref} does not wait for a decision on the proposed restructuring (any more): reload the item.`);
+    const { proposed, isParked } = waits;
+    const done = (made.done = doneOps(store.list<WorkItem>("work"), subject, proposed));
+    if (listKey(proposed) !== listKey(shown)) return no(409, "PROPOSAL_CHANGED", `The restructuring proposed on ${ref} is not the one this page shows any more, so nothing was done. Reload the item and decide on the list as it is now.`);
     const question = `Proposed restructuring: ${proposed.reason}`;
-    const isParked = parked?.as === "needs-decision";
     /**
      * Writes the decision where the question is: an answer comment, or a line in the Item's log. Before the job ends, so a write that fails
      * leaves it parked for another press, never an open question without its job. What it adds to the response, else what stopped it.
@@ -1951,9 +2027,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (onHost) await options.questions!.answer(subject, onHost, { answer: text, proposal: decision, by: who });
         if (!log?.appendLog) return { told: {} };
         // There already when its answer got lost on the way back.
-        const job = loadJobs(store)[ref];
         const read = store.get<WorkItem>(subject);
-        if (job && read && answeredInLog(job, read)) return { told: { logged: true } };
+        if (read && restructuringDecided(read, proposed.id)) return { told: { logged: true } };
         const line = await log.appendLog(subject, { kind: "answer", by: by(), fields: { answer: text, proposal: decision, ...(asked ? { to: asked.at, toBy: asked.by } : {}) } });
         return { told: { logged: true, shared: line.shared } };
       } catch (error) {
@@ -1964,33 +2039,30 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         return { code: "WRITE_REFUSED", message };
       }
     };
-    /** Ends the request: the answer kept here too (GitHub's and Jira's are read from their comments), `end` in the same transaction. */
-    const settle = async (text: string, told: Record<string, unknown>, result: Record<string, unknown>, end: (at: string) => void): Promise<void> => {
+    /** Ends the restructuring: the answer kept here too (GitHub's and Jira's are read from their comments), `end` in the same transaction. */
+    const settle = async (text: string, told: Record<string, unknown>, result: Record<string, unknown>, end: (at: string) => void): Promise<Reply> => {
       const at = now().toISOString();
+      made.over = true;
       store.tx(() => {
         if (!onHost) addAnswer(store, { subject, answer: text, by: who, at, question });
         end(at);
       });
       await options.syncNow?.();
       options.onRefresh?.();
-      return sendJson(response, 200, { recorded: true, ...result, ...told });
+      return (response) => sendJson(response, 200, { recorded: true, ...result, ...told });
     };
-    const refused = (problem: { code: "ALREADY_ANSWERED" | "WRITE_REFUSED"; message: string }, more = ""): void => sendError(response, problem.code === "ALREADY_ANSWERED" ? 409 : 400, problem.code, `${problem.message}${more}`);
-    const doneNow = (): DoneOp[] => doneOps(store.list<WorkItem>("work"), subject, proposed);
-    let done = doneNow();
+    const refused = (problem: { code: "ALREADY_ANSWERED" | "WRITE_REFUSED"; message: string }, more = ""): Reply => no(problem.code === "ALREADY_ANSWERED" ? 409 : 400, problem.code, `${problem.message}${more}`);
     if (action === "reject") {
-      if (done.length > 0) return sendError(response, 409, "RESTRUCTURE_BEGUN", `A part of the restructuring of ${ref} is done already: accept it to finish it, or Stop here to end it with what is done.`);
+      if (done.length > 0) return no(409, "RESTRUCTURE_BEGUN", `A part of the restructuring of ${ref} is done already: accept it to finish it, or Stop here to end it with what is done.`);
       const text = `Rejected the proposed restructuring of the item (${proposed.ops.map((op) => opWords(proposed.ops, op)).join("; ")}; it was proposed because: ${proposed.reason}). Do not propose it again.`;
       const decided = await decide(text, "rejected");
       if ("code" in decided) return refused(decided);
       const result: Record<string, unknown> = {};
       return settle(text, decided.told, result, (at) => void (result.released = isParked ? releaseJob(store, subject, who, at, `${who} rejected the proposed restructuring.`) : false));
     }
-    if (!isParked && !onHost) return sendError(response, 409, "NOT_PARKED", `${ref} is not parked on the proposed restructuring (any more): reload the item.`);
-    if (restructuring.has(ref)) return sendError(response, 409, "RESTRUCTURE_RUNNING", `The restructuring of ${ref} is being carried out now.`);
     if (action === "stop") {
       // Ends it with what is done: the rest is for a person, as text on the Item.
-      if (done.length === 0) return sendError(response, 409, "NOTHING_DONE", `Nothing of the restructuring of ${ref} is done yet: reject it instead.`);
+      if (done.length === 0) return no(409, "NOTHING_DONE", `Nothing of the restructuring of ${ref} is done yet: reject it instead.`);
       const rest = restructuringText(subject, proposed, done);
       const count = `${done.length} of ${proposed.ops.length} operations done (${done.map((each) => `${opWords(proposed.ops, proposed.ops[each.op]!)}${each.made ? ` as ${each.made.id}` : ""}`).join("; ")})`;
       const reason = `${who} stopped the restructuring with ${count}: carry out the rest by hand.`;
@@ -1999,13 +2071,12 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if ("code" in decided) return refused(decided);
       return settle(text, decided.told, { stopped: true, text: rest }, (at) => endRestructuring(store, subject, "stopped", who, at, reason));
     }
-    const begun = (): void => sendError(response, 409, "RESTRUCTURE_BEGUN", `A part of the restructuring of ${ref} is done already, so it can no longer be edited: Accept finishes it, or Stop here ends it with what is done.`);
     let edited: RestructureOp[] | undefined;
     if (action === "edit") {
       // Once something is done the restructuring is fixed: an edit would be silently set aside, so it is refused.
-      if (done.length > 0) return begun();
-      const read = asOps(body.ops);
-      if ("problem" in read) return sendError(response, 400, "BAD_FIELD", read.problem);
+      if (done.length > 0) return no(409, "RESTRUCTURE_BEGUN", `A part of the restructuring of ${ref} is done already, so it can no longer be edited: Accept finishes it, or Stop here ends it with what is done.`);
+      const read = asOps(made.ops);
+      if ("problem" in read) return no(400, "BAD_FIELD", read.problem);
       edited = read.ops;
     }
     const decision = action === "edit" ? "edited" : "accepted";
@@ -2019,32 +2090,32 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if ("code" in decided) return refused(decided);
       return settle(text, decided.told, { byHand: true, text: listed }, (at) => endRestructuring(store, subject, "by-hand", who, at, `${who} accepted the restructuring (${opsWords(chosen.ops)}). Scope Soup cannot write to this host: carry it out by hand.`));
     }
-    restructuring.add(ref);
-    try {
-      // What is done already, from the host too: written before the store was rebuilt, or without its record.
-      await options.syncNow?.();
-      done = doneNow();
-      if (edited && done.length > 0) return begun();
-      const plan: Restructuring = { ...proposedOf(proposed), ops: edited ?? proposed.ops, done };
-      // In the turn for links: no link request of this board plans or writes in between.
-      const problem = await inLinkTurn(() => carryOut(subject, plan, edited, writer, onHost !== undefined)).catch(linkFailure);
-      if (problem) {
-        options.onRefresh?.();
-        return sendError(response, problem.status, problem.code, problem.message);
-      }
-      const lines = plan.ops.map((op, index) => {
-        const made = plan.done!.find((each) => each.op === index)?.made;
-        return `${opWords(plan.ops, op)}${made ? ` (${made.id})` : ""}`;
-      }).join("; ");
-      const text = `Accepted the proposed restructuring${changes}: ${lines}.`;
-      // Everything is done; the decision goes last, so pressing again after a failure only posts it. One that is there already ends it too.
-      const decided = await decide(text, decision);
-      if ("code" in decided && decided.code === "WRITE_REFUSED") return refused(decided, " The restructuring is done: accept again to write the decision.");
-      const gone = plan.ops.some((op) => op.op === "close" && refKey(opRef({ subject, done: plan.done! }, plan.ops, op.item)) === ref);
-      return await settle(text, "told" in decided ? decided.told : {}, { created: plan.done!.flatMap((each) => (each.made ? [refKey(each.made)] : [])) }, (at) => endRestructuring(store, subject, gone ? "closed" : "done", who, at, `Restructured: ${lines}.`));
-    } finally {
-      restructuring.delete(ref);
+    const plan: Restructuring = { ...proposedOf(proposed), ops: edited ?? proposed.ops, done };
+    // In the turn for links: no link request of this board plans or writes in between.
+    const problem = await inLinkTurn(() => carryOut(subject, plan, edited, writer, made.hold)).catch(linkFailure);
+    made.done = plan.done!;
+    if (problem) {
+      options.onRefresh?.();
+      return no(problem.status, problem.code, problem.message);
     }
+    const lines = plan.ops.map((op, index) => {
+      const item = plan.done!.find((each) => each.op === index)?.made;
+      return `${opWords(plan.ops, op)}${item ? ` (${item.id})` : ""}`;
+    }).join("; ");
+    const text = `Accepted the proposed restructuring${changes}: ${lines}.`;
+    // Everything is done; the decision goes last, so pressing again after a failure only posts it. One that is there already ends it too.
+    const decided = await decide(text, decision);
+    if ("code" in decided && decided.code === "WRITE_REFUSED") return refused(decided, " The restructuring is done: accept again to write the decision.");
+    const gone = plan.ops.some((op) => op.op === "close" && refKey(opRef({ subject, done: plan.done! }, plan.ops, op.item)) === ref);
+    return settle(text, "told" in decided ? decided.told : {}, { created: plan.done!.flatMap((each) => (each.made ? [refKey(each.made)] : [])) }, (at) => endRestructuring(store, subject, gone ? "closed" : "done", who, at, `Restructured: ${lines}.`));
+  }
+
+  /** The restructuring `id` as it waits on the Item now, in the job parked on it here or as an open question; nothing once it is over. */
+  function waitingList(subject: Ref, id: string): { proposed: Restructuring; isParked: boolean } | undefined {
+    const kept = restructuringOf(loadJobs(store)[refKey(subject)]);
+    const item = store.get<WorkItem>(subject);
+    const proposed = item ? restructuringNow(item, kept) : kept;
+    return proposed?.id === id ? { proposed, isParked: kept !== undefined } : undefined;
   }
 
   /**
@@ -2052,12 +2123,12 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * once it is written. Every Item it edits is read from the host before the check, so nothing is written when one's text is not the one the
    * edit was made on, and again just before its own write. Returns what stopped it: nothing is undone, and accepting again goes on from there.
    */
-  async function carryOut(subject: Ref, plan: Restructuring, edited: RestructureOp[] | undefined, writer: RestructureHost, onHost: boolean): Promise<LinkProblem | null> {
+  async function carryOut(subject: Ref, plan: Restructuring, edited: RestructureOp[] | undefined, writer: RestructureHost, hold: RestructureHold | undefined): Promise<LinkProblem | null> {
     const who = by().who;
     const { ops } = plan;
     const at = (): string => now().toISOString();
-    // Asked again after the sync: another person's press or a move may have ended it.
-    if (!onHost && restructuringOf(loadJobs(store)[refKey(subject)])?.id !== plan.id) return { status: 409, code: "NOT_PARKED", message: `${refKey(subject)} is not parked on the proposed restructuring (any more): reload the item.` };
+    // Asked again in the turn for links: a move on this board may have ended it.
+    if (!waitingList(subject, plan.id)) return { status: 409, code: "NOT_PARKED", message: `${refKey(subject)} does not wait for a decision on the proposed restructuring (any more): reload the item.` };
     /** The Item as the host has it now, into the store as well, where the check and the links are planned. */
     const read = async (ref: Ref): Promise<WorkItem | null> => {
       const item = writer.read ? await writer.read(ref) : store.get<WorkItem>(ref);
@@ -2067,13 +2138,20 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const refOf = (name: string): Ref => opRef({ subject, done: plan.done ?? [] }, ops, name);
     let checked: ReturnType<typeof checkOps>;
     try {
+      // Made by another machine, and not listed here yet.
+      for (const { made } of plan.done ?? []) if (made && !store.get<WorkItem>(made)) await read(made);
       for (const [index, op] of ops.entries()) if (op.op === "edit" && !plan.done?.some((each) => each.op === index) && store.get<WorkItem>(refOf(op.item))) await read(refOf(op.item));
       checked = checkOps(ops, await structureNow(subject, ops, plan.done ?? [], true));
     } catch (error) {
       return { status: 502, code: "CHECK_FAILED", message: `Nothing was written: ${subject.host} could not be read. ${error instanceof Error ? error.message : String(error)}` };
     }
     if ("problems" in checked) return { status: 409, code: "RESTRUCTURE_REFUSED", message: `The restructuring cannot be carried out as it stands; nothing was written now. ${checked.problems.map((each) => `${each.op + 1}. ${each.why}`).join(" ")}` };
+    // The person's own version is shared before anything of it is written, so another machine never goes on with triage's.
+    const unshared = edited && (await hold?.keep([], edited));
+    if (unshared) return unshared;
     acceptRestructuring(store, subject, edited, plan.done ?? [], who, at());
+    /** Before each write: why this machine is not the one that carries the list out any more. */
+    const lost = async (): Promise<LinkProblem | null> => (await hold?.keep(plan.done ?? [])) ?? null;
     const record = (done: DoneOp[]): void => {
       plan.done = [...(plan.done ?? []), ...done].sort((a, b) => a.op - b.op);
       recordDone(store, subject, plan, done, who, at());
@@ -2091,6 +2169,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     for (const { op: index, parent } of checked.plan.creates) {
       const op = ops[index]!;
       if (op.op !== "create") continue;
+      const other = await lost();
+      if (other) return other;
       try {
         if (meta) metaWrites++;
         else hostWrites++;
@@ -2105,6 +2185,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     for (const index of checked.plan.edits) {
       const op = ops[index]!;
       if (op.op !== "edit") continue;
+      const other = await lost();
+      if (other) return other;
       const ref = refOf(op.item);
       try {
         const current = await read(ref);
@@ -2124,6 +2206,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     }
     const { links } = checked.plan;
     if (links.length > 0) {
+      const other = await lost();
+      if (other) return other;
       const planned = planOpLinks(subject, ops, links, plan.done ?? [], store.list<WorkItem>("work"));
       if ("why" in planned) return stopped(planned.op, planned.why);
       const failed = await writeParents(planned.parents, who, subject);
@@ -2140,6 +2224,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         const item = store.get<WorkItem>(refOf(op.item));
         const held = item && (workedOn()(item) ?? (await workLeft(item.ref, true)));
         if (held) return stopped(index, held);
+        const other = await lost();
+        if (other) return other;
         await writeFields(refOf(op.item), { state: "abandoned", ...(op.duplicateOf ? { duplicateOf: refOf(op.duplicateOf) } : {}) }, ["state", ...(op.duplicateOf ? ["duplicate of"] : [])], via);
         record([{ op: index }]);
       } catch (error) {
@@ -4014,6 +4100,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         }
         if (page.proposal && restructureHost(page.item.ref)) {
           page.proposal.canCreate = true;
+          const { machine } = restructureHost(page.item.ref)!;
+          const waits = store.get<WorkItem>(page.item.ref);
+          const elsewhere = machine && waits ? heldElsewhere(waits, restructuringNow(waits, restructuringOf(loadJobs(store)[refKey(waits.ref)]))?.id, machine, now().getTime()) : undefined;
+          if (elsewhere) page.proposal.elsewhere = { who: elsewhere.who, machine: elsewhere.machine, until: elsewhere.until };
           // Checked as Accept will check it; when the host does not answer, Accept says so.
           const { ops } = page.proposal;
           const checked = await structureNow(page.item.ref, ops, page.proposal.done.map(({ op, made }) => ({ op, ...(made ? { made: made.ref } : {}) })), false).then((now) => checkOps(ops, now), () => undefined);

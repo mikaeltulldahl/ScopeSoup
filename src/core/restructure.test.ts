@@ -3,11 +3,11 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { DoneOp, Hierarchy, RestructureOp } from "../model/restructure.ts";
-import { asOps, opsWords } from "../model/restructure.ts";
+import { asOps, begunIn, opsWords } from "../model/restructure.ts";
 import type { Ref, WorkItem } from "../model/types.ts";
 import { itemTextHash } from "./answerReuse.ts";
 import type { StructureNow } from "./restructure.ts";
-import { checkOps, doneOps, newMarker } from "./restructure.ts";
+import { checkOps, doneOps, newMarker, restructuringDecided, restructuringNow } from "./restructure.ts";
 
 const ref = (id: string): Ref => ({ host: "h", kind: "work", id });
 const work = (id: string, over: Partial<WorkItem> = {}): WorkItem => ({ ref: ref(id), title: `Item ${id}`, body: `Text ${id}.`, state: "todo", hostState: "open", labels: [], blockedBy: [], openChildren: 0, updatedAt: "2026-11-18T09:00:00Z", ...over });
@@ -137,4 +137,40 @@ test("a list from triage or a person is read whole or named as wrong; `#` before
   assert.deepEqual(read.ops.map((op) => op.item), ["2", "2", "3"]);
   assert.equal(opsWords(read.ops), "1 edit, 1 link change, 1 close");
   for (const bad of [undefined, [], [{ op: "edit", item: "2" }], [{ op: "close" }], [{ op: "link", item: "2", type: "blocks-ish", to: "1" }]]) assert.ok("problem" in asOps(bad), JSON.stringify(bad));
+});
+
+describe("a restructuring begun on some machine (decision 183)", () => {
+  const at = (minute: number): string => `2026-11-18T09:${String(minute).padStart(2, "0")}:00Z`;
+  const begins = (machine: string, minute: number, until: number, fields: Record<string, unknown> = {}) => ({ at: at(minute), kind: "restructuring", by: { who: `ada on ${machine}`, machine }, fields: { id: "abc12345", until: at(until), ...fields } });
+  const OPS: RestructureOp[] = [create("new-1"), create("new-2")];
+
+  test("the line the remote took first stands until it runs out or is let go, whatever the clocks say; one that did not take it counts for nothing", () => {
+    const taken = (...lines: ReturnType<typeof begins>[]): string[] => begunIn(lines).map((each) => `${each.machine} until ${each.until.slice(14, 16)}, done ${each.done.map((done) => done.op).join()}`);
+    assert.deepEqual(taken(begins("b", 1, 6), begins("a", 0, 5, { done: [{ op: 0 }] })), ["b until 06, done "]);
+    assert.deepEqual(taken(begins("a", 0, 5, { done: [{ op: 0 }] }), begins("b", 5, 10, { done: [{ op: 1 }] })), ["b until 10, done 0,1"]);
+    assert.deepEqual(taken(begins("a", 0, 5), begins("a", 1, 1, { done: [{ op: 0, made: ref("9") }] }), begins("b", 2, 7)), ["b until 07, done 0"]);
+    assert.deepEqual(taken(begins("a", 0, 5), begins("b", 1, 6, { id: "ffffffff" })), ["a until 05, done ", "b until 06, done "]);
+    assert.deepEqual(begunIn([{ ...begins("a", 0, 5), by: { who: "ada" } }, begins("a", 0, 5, { until: "later" })]), []);
+  });
+
+  test("the person's own version stands on every machine, and what is done is of that list", () => {
+    const proposal = { id: "abc12345", reason: "", ops: [...OPS, create("new-3")] };
+    const item = work("1", { openQuestions: [{ question: "", options: [], at: at(0), by: { who: "scopesoup", agent: true }, proposal }], restructurings: begunIn([begins("a", 1, 6), begins("a", 1, 6, { ops: OPS }), begins("a", 2, 2, { done: [{ op: 1 }] })]) });
+    assert.deepEqual(restructuringNow(item), { ...proposal, ops: OPS, done: [{ op: 1 }] });
+    assert.deepEqual(restructuringNow(item, { ...proposal, done: [{ op: 0 }] })?.done, [{ op: 1 }], "a job that has the old list");
+    assert.deepEqual(restructuringNow(item, { ...proposal, ops: OPS, done: [{ op: 0 }] })?.done, [{ op: 0 }, { op: 1 }]);
+    assert.deepEqual(restructuringNow(item, { ...proposal, id: "ffffffff" }), { ...proposal, id: "ffffffff" });
+  });
+
+  test("it is decided when its question was asked and is open no more; a close alone ends no list that closes its own Item", () => {
+    const question = { at: at(0), by: { who: "scopesoup", agent: true }, kind: "question", fields: { proposal: { id: "abc12345" } } };
+    const answer = { at: at(1), by: { who: "ada", agent: false }, kind: "answer", fields: { to: at(0), proposal: "rejected" } };
+    const open = { question: "", options: [], at: at(0), by: { who: "scopesoup", agent: true }, proposal: { id: "abc12345", reason: "", ops: OPS } };
+    assert.equal(restructuringDecided(work("1"), "abc12345"), undefined, "never asked there");
+    assert.equal(restructuringDecided(work("1", { log: [question], openQuestions: [open] }), "abc12345"), undefined);
+    assert.deepEqual(restructuringDecided(work("1", { log: [question, answer] }), "abc12345"), { by: "ada", as: "rejected" });
+    assert.deepEqual(restructuringDecided(work("1", { log: [question] }), "abc12345"), {}, "started over");
+    assert.equal(restructuringDecided(work("1", { log: [question], state: "abandoned" }), "abc12345"), undefined);
+    assert.deepEqual(restructuringDecided(work("1", { answers: [{ subject: ref("1"), answer: "Accepted.", by: "ada", at: at(1), to: "77" }] }), "abc12345", "77"), { by: "ada" });
+  });
 });

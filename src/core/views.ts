@@ -551,6 +551,8 @@ export interface ItemPage {
     problems: OpProblem[];
     /** Set by the server: the host can be written here. Otherwise accepting only records it, for a person to carry out by hand. */
     canCreate?: boolean;
+    /** Set by the server: another machine decides on it or carries it out now, so nothing can be decided here until it is done, or until then (decision 183). */
+    elsewhere?: { who: string; machine: string; until: string };
   };
   /** Set by the server when the item is in conflict: `item.md` as it stands and the versions put aside. The text is data. */
   conflict?: ConflictVersions;

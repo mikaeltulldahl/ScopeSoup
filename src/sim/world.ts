@@ -10,6 +10,7 @@ import { validateConfig } from "../config/validate.ts";
 import type { DecisionOption, Ref, SessionStatus, WorkItem } from "../model/types.ts";
 import { optionText, refKey } from "../model/types.ts";
 import { SET_LARGE } from "../orchestrator/cycle.ts";
+import { restructuringDecided, restructuringNow } from "../core/restructure.ts";
 import { restructuringOf, workLeft } from "../orchestrator/restructure.ts";
 import { createHostActions } from "../orchestrator/hostActions.ts";
 import { closeAnswer } from "../core/answerReuse.ts";
@@ -280,7 +281,9 @@ export class SimWorld {
   readonly ageing: boolean;
   readonly restructures: boolean;
   /** By the ref key of the Item: the texts its triage started with, when it proposed a restructuring. */
-  private readonly triagedOn = new Map<string, Map<string, { hash: string; body: string }>>();
+  triagedOn = new Map<string, Map<string, { hash: string; body: string }>>();
+  /** Another machine's person with the same restructuring on their page (`multi.ts`): the list they see, and their Accept of it. */
+  rival: ((id: string, proposal: string, v: number) => Promise<{ ops: RestructureOp[]; press: () => Promise<number> } | null>) | null = null;
   /** The tick threw: the rules read it (G2). */
   tickError: string | null = null;
   ledger: Ledger = { requests: [], closesAsked: new Map(), duplicatesClosed: new Map(), texts: new Map(), ended: [], answers: [], asksInFair: new Map(), skipped: 0, seen: new Map() };
@@ -376,7 +379,7 @@ export class SimWorld {
       items: { host: this.host.info.id, write: this.host.write!, work: this.host.work! }, machine: this.machine, ...(this.requests ? { requests: this.requests } : {}),
       drafts: { host: this.draftsHost.info.id, write: this.draftsHost.write!, read: (ref) => this.draftsHost.work!.getWork(ref), machine: this.machine },
       planning: () => ({ bugLabels: ["bug"], plannedSessions: this.configNow.settings.maxParallelSessions.value, level: this.configNow.level }),
-      ...(this.restructures ? { restructure: [{ host: this.host.info.id, write: this.host.write!, read: (ref: Ref) => this.host.work!.getWork(ref) }], workLeft: (ref: Ref) => workLeft(this.store, this.runner, ref) } : {}),
+      ...(this.restructures ? { restructure: [{ host: this.host.info.id, write: this.host.write!, read: (ref: Ref) => this.host.work!.getWork(ref), machine: this.machine }], workLeft: (ref: Ref) => workLeft(this.store, this.runner, ref) } : {}),
       syncNow: () => (this.lagRead ? Promise.resolve(void (this.readBackOwed = true)) : this.sync()),
     });
   }
@@ -983,7 +986,7 @@ export class SimWorld {
     await this.sync();
     const proposal = (await this.page(id))?.proposal;
     if (!proposal) return this.skip();
-    const plan = restructuringOf(this.jobs()[key]) ?? this.store.get<WorkItem>(this.ref(id))?.openQuestions?.find((each) => each.proposal)?.proposal;
+    const plan = restructuringNow(this.store.get<WorkItem>(this.ref(id))!, restructuringOf(this.jobs()[key]));
     if (!plan) return this.skip();
     const begun = proposal.done.length > 0;
     const stuck = proposal.problems.length > 0;
@@ -1009,14 +1012,32 @@ export class SimWorld {
       if (edited && r.chance(0.3)) this.remote.cut = { after, then: () => this.editElsewhere(edited, r.int(1000)) };
       else this.remote.cut = { after, how: r.chance(0.5) ? "before" : "lost" };
     }
+    // Another machine's person accepts the same restructuring at the same moment, or while this machine carries it out.
+    const rival = this.rival && !this.fair && r.chance(0.5) ? await this.rival(id, plan.id, r.int(1_000_000)) : null;
+    if (rival && r.chance(0.6)) this.remote.cut = null;
+    const pressed: Promise<number>[] = [];
+    this.remote.watched = writes;
+    // Either may be the first by a moment.
+    if (rival && (this.remote.cut || r.chance(0.5))) pressed.push(r.chance(0.5) ? rival.press() : Promise.resolve().then(rival.press));
+    else if (rival) this.remote.cut = { after: r.int(5), then: () => void pressed.push(Promise.resolve().then(rival.press)) };
+    // This machine loses its connection for a while in the middle: another one may finish it.
+    else if (this.rival && !this.fair && !this.remote.cut && r.chance(0.4)) this.remote.cut = { after: r.int(5), then: () => void (this.remote.down = 3 + r.int(15)) };
     const cut = this.remote.cut;
     const send = async (what: string, seen: typeof proposal): Promise<{ status: number; error?: { code?: string; message?: string } }> => {
       this.remote.watched = writes;
       const answer = await this.request("POST", "/api/proposal", { ref: key, id: seen.id, action: what, ...(what === "edit" ? { ops: own } : {}) }, id);
+      const rivals = await Promise.all(pressed);
+      rivalWon ||= rivals.includes(200);
+      rivalBegan ||= rivals.some((status) => status !== 409);
       this.remote.watched = null;
       return { status: answer.status, ...(answer.json as { error?: { code?: string; message?: string } } | null) };
     };
+    let rivalWon = false;
+    let rivalBegan = false;
     let got = await send(action, proposal);
+    if (pressed.length > 0) this.count("restructure-both");
+    if (rivalWon) this.count("restructure-by-rival");
+    let retried: RestructureOp[] | undefined;
     const broke = cut !== null && this.remote.cut === null;
     this.remote.cut = null;
     const counted = (as: string): void => this.count(got.status === 200 ? `restructure-${as}` : `restructure-${got.error?.code ?? got.status}`);
@@ -1024,31 +1045,36 @@ export class SimWorld {
     if (got.status !== 200 && /commits? over main/.test(got.error?.message ?? "")) this.count("restructure-close-with-commits");
     if (got.status !== 200 && broke) this.count("restructure-halfway");
     // Shown without problems, and only the connection broke: accepting (again, at once, now and then) finishes it.
-    const elsewhere = broke && cut !== null && "then" in cut;
+    const elsewhere = pressed.length > 0 || (broke && cut !== null && "then" in cut);
     if (got.status !== 200 && !elsewhere && this.remote.down === 0) {
-      // After a lost store the question is there and its job is not (yet): the server says so, and this machine's triage starts afresh.
-      const parked = restructuringOf(this.jobs()[key]) !== undefined;
-      let clean = action === "accept" && !stuck && parked;
+      let clean = action === "accept" && !stuck && !proposal.elsewhere;
       if (broke && r.chance(0.5)) {
         await this.sync();
         const again = (await this.page(id))?.proposal;
-        clean ||= action === "edit" && parked && again?.problems.length === 0;
+        clean ||= action === "edit" && again?.problems.length === 0;
         if (again) {
+          // Triage's own again, when the connection broke before their version was shared.
+          retried = again.ops;
           got = await send("accept", again);
           counted("accept");
           if (got.status === 200) this.count("restructure-finished");
-        }
+        } else if (restructuringDecided(this.store.get<WorkItem>(this.ref(id))!, plan.id)) clean = false; // The decision landed, its answer was lost: nothing waits.
       } else if (broke) clean = false;
       if (clean && got.status !== 200) entry.stuck = got.error?.message ?? String(got.status);
     } else if (got.status === 200 && begun && action === "accept") this.count("restructure-finished");
-    if (writes.length === 0 && got.status !== 200 && !entry.stuck) return;
-    if (action === "reject") return;
+    if (writes.length === 0 && got.status !== 200 && !rivalWon && !entry.stuck) return;
+    if (action === "reject" && pressed.length === 0) return;
     all.set(plan.id, entry);
     entry.step = this.step;
-    if (action !== "stop") entry.lists.push(action === "edit" ? own : plan.ops);
+    // Not the list of the one who was refused.
+    if (rival && rivalBegan && !rivalWon) entry.lists.push(rival.ops);
+    if ((action === "accept" || action === "edit") && !(pressed.length > 0 && got.status === 409)) entry.lists.push(action === "edit" ? own : plan.ops);
+    if (rival && rivalWon) entry.lists.push(rival.ops);
+    if (retried) entry.lists.push(retried);
     entry.writes.push(...writes);
     entry.now = writes;
-    if (got.status === 200) entry.over = action === "stop" ? "stopped" : "done";
+    if (got.status === 200 && action !== "reject") entry.over = action === "stop" ? "stopped" : "done";
+    if (rivalWon) entry.over = "done";
     // What the person accepted is theirs: the texts, and the closes.
     for (const write of writes) {
       const now = parseItem(this.remote.files.get(write.id)!.itemMd, write.id);
@@ -1064,9 +1090,9 @@ export class SimWorld {
     this.remote.watched = null;
     const file = this.remote.files.get(id);
     const parsed = file && parseItem(file.itemMd, id);
-    if (parsed?.ok) {
-      const body = `Written elsewhere, ${v}.`;
-      this.remote.swap(this.remote.version, new Map(this.remote.files).set(id, { itemMd: serializeItem(id, { ...parsed.fields, body }), log: file!.log }));
+    const body = `Written elsewhere, ${v}.`;
+    // Not made when another machine's write came first.
+    if (parsed?.ok && this.remote.swap(this.remote.version, new Map(this.remote.files).set(id, { itemMd: serializeItem(id, { ...parsed.fields, body }), log: file!.log }))) {
       this.ledger.texts.set(this.key(id), { title: parsed.fields.title, body });
       this.count("restructure-edit-elsewhere");
     }
@@ -1380,6 +1406,6 @@ export interface PageJson {
   };
   questions?: { at: string; options: DecisionOption[]; recommendation?: string }[];
   proposedRewrite?: { at: string; text: string };
-  proposal?: { id: string; done: { op: number }[]; problems: { op: number; why: string }[]; items: Record<string, { seen: string }> };
+  proposal?: { id: string; ops: RestructureOp[]; elsewhere?: { machine: string }; done: { op: number }[]; problems: { op: number; why: string }[]; items: Record<string, { seen: string }> };
   moves?: Record<string, { why?: string } | undefined>;
 }
