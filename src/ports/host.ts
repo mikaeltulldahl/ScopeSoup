@@ -44,10 +44,23 @@ export interface HostInfo {
   apiBudget?(): Promise<{ remaining: number; resetAt: string } | null>;
 }
 
+/** An open item's relationships as the host has them. */
+export interface Relationships {
+  item: Ref;
+  parent: Ref | null;
+  /** Open ones only, as `WorkItem.blockedBy`. */
+  blockedBy: Ref[];
+  /** Open and closed. */
+  children: Ref[];
+  openChildren: number;
+}
+
 export interface WorkPort {
   listWork(since?: Cursor): Promise<Page<WorkItem>>;
   /** Null when the host does not know the item. Throws `WorkGone` when it was moved elsewhere or deleted. */
   getWork(ref: Ref): Promise<WorkItem | null>;
+  /** Of every open item, where a change of them does not bring the item into `listWork` (GitHub). Null: not read this time. */
+  relationships?(): Promise<Relationships[] | null>;
   /** The labels the repository has, with their descriptions, where the host keeps a list of them (GitHub). */
   labels?(): Promise<RepoLabel[]>;
 }
