@@ -587,7 +587,7 @@ async function renewClaims(ctx: Context, itemByKey: Map<string, WorkItem>): Prom
       return;
     }
     ctx.say("orchestrator.claim_lost", `${reason} ${stopped > 0 ? "Its session here is stopped and the" : "The"} work here is parked for a person: another machine may be working on it.`, key);
-    await park(ctx, job, "escalated", `${reason} Another machine may be working on it, so the work here stopped. Check which machine holds it before answering.`);
+    await park(ctx, job, "escalated", `${reason} Another machine may be working on it, so the work here stopped. Check which machine holds it before answering.`, { silent: true });
   };
   for (const [key, job] of Object.entries(ctx.jobs)) {
     const item = itemByKey.get(key);
