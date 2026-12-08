@@ -983,6 +983,24 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("O4", restructured([gets, gives], { lists })), null);
     assert.equal(fires("O4", restructured([gives], { lists: [[lists[0]![0]!]] })), null, "a text that goes nowhere is simply replaced");
   });
+  it("O4", "a person's edited list may leave a moved text in no Item where the page warned of it; an unedited list and the order of the writes may not (#438)", () => {
+    const gives: ItemWrite = { id: "A-2", before: fields({ body: "Kept.\n\nMoved." }), after: fields({ body: "Kept." }) };
+    const gets: ItemWrite = { id: "A-1", before: fields(), after: fields({ body: "Old.\n\nMoved." }) };
+    const takes: RestructureOp = { op: "edit", item: "A-2", seen: "", description: "Kept." };
+    const puts: RestructureOp = { op: "edit", item: "A-1", seen: "", description: "Old.\n\nMoved." };
+    const proposed = [takes, puts];
+    const lost = /took "Moved\." from A-2, and no Item it goes to has it/;
+    // Their version leaves out the edit of A-1: the page warned, and the loss is theirs.
+    assert.equal(fires("O4", restructured([gives], { proposed, lists: [proposed, [takes]] })), null);
+    // The same loss from the list as triage proposed it is not.
+    assert.match(fires("O4", restructured([gives], { proposed, lists: [proposed] })) ?? "", lost);
+    // The order of the writes is still wrong where the edited list puts the text somewhere: it is not lost, only written too early.
+    assert.match(fires("O4", restructured([gives], { proposed, lists: [proposed, [takes, { ...puts, description: "Old.\n\nMoved.\n\nMore." }]] })) ?? "", lost);
+    const copied: RestructureOp = { op: "create", item: "new-1", title: "T", description: "Moved.", verification: "" };
+    assert.match(fires("O4", restructured([gives], { proposed, lists: [proposed, [takes, copied]] })) ?? "", lost, "copied by hand: no warning, so no excuse");
+    // An edited list that puts other text where the moved text went still loses it.
+    assert.equal(fires("O4", restructured([gives], { proposed, lists: [proposed, [takes, { ...puts, description: "Old." }]] })), null);
+  });
   it("J4", "Scope Soup chooses to triage again an Item in Backlog (#217)", () => {
     const before = obs({ lanes: LANES, items: [item("A-1", NOTHING, { card: card("A-1", { lane: "backlog" }), job: job("A-1", { at: atStep("implement") }) })] });
     const chose = { ...event(key("A-1"), "orchestrator", "orchestrator.triage_again"), data: { background: true } };

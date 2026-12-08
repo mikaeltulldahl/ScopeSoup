@@ -6,6 +6,7 @@
 // Where a rule as written in the issue could not be checked in full yet, the check says what it covers; the rest is noted.
 
 import { itemTextHash } from "../core/answerReuse.ts";
+import { lostText, textLines } from "../core/movedText.ts";
 import type { RestructureOp } from "../model/restructure.ts";
 import { refKey } from "../model/types.ts";
 import type { ItemWrite } from "./metaHost.ts";
@@ -1836,17 +1837,19 @@ export const RULES: Rule[] = [
     why: "A restructuring that moves text never takes it from the Item that gives it while the Item that gets it lacks it (#395).",
     check(o) {
       const host = o.hostRead?.items;
-      const lines = (text: string | undefined): string[] => (text ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
+      const lines = textLines;
       for (const [id, each] of o.ledger.restructured ?? []) {
         if (each.step !== o.step) continue;
         for (const { id: giver, before, after } of each.writes) {
           const kept = new Set(lines(after.body));
+          // What the page warned of: a person's own list that takes a moved text out of the Item that gives it and puts it nowhere (#438).
+          const warned = new Set(each.proposed ? each.lists.filter((list) => JSON.stringify(list) !== JSON.stringify(each.proposed)).flatMap((list) => lostText(each.proposed!, list, (item) => (item === giver ? before?.body : undefined))).filter((lost) => lost.item === giver).map((lost) => lost.text) : []);
           for (const line of lines(before?.body)) {
             // A new Item's own marker line is no text: it is broken where another Item gets it.
             if (/^Item \S+ of restructuring /.test(line)) continue;
             if (kept.has(line) || !each.lists.flat().some((op) => (op.op === "create" || op.op === "edit") && op.item !== giver && lines(op.description).includes(line))) continue;
             const given = each.writes.some((write) => write.id !== giver && lines(write.after.body).includes(line)) || [...(host?.values() ?? [])].some((item) => item.ref.id !== giver && lines(item.body).includes(line));
-            if (!given) return `the restructuring ${id} of ${each.item} took "${line}" from ${giver}, and no Item it goes to has it`;
+            if (!given && !warned.has(line)) return `the restructuring ${id} of ${each.item} took "${line}" from ${giver}, and no Item it goes to has it`;
           }
         }
       }

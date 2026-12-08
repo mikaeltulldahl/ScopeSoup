@@ -2,6 +2,8 @@
 
 import type { ConflictVersions, DecisionOption, ParkedRewrite } from "../../src/model/types.ts";
 import type { RestructureOp } from "../../src/model/restructure.ts";
+import type { LostText as LostTextOf } from "../../src/core/movedText.ts";
+import { lostText } from "../../src/core/movedText.ts";
 import { OP_LINK_TYPES, OP_LINK_WORDS, opName } from "../../src/model/restructure.ts";
 import type { BoardView, DiffFile, DiffView, ItemPage, RoundRow, SessionDetailsView } from "./api.ts";
 import { Fragment } from "preact";
@@ -768,6 +770,23 @@ function OpFields({ op, change }: { op: RestructureOp; change: (patch: Record<st
   );
 }
 
+/** Warns while a person's version takes text out of an Item and puts it in no Item (#438). Accept still works. */
+function LostText({ lost, proposal }: { lost: LostTextOf[]; proposal: Proposed }) {
+  const items = [...new Set(lost.map((each) => each.item))];
+  if (items.length === 0) return null;
+  return (
+    <div class="error">
+      {items.map((item) => (
+        <div key={item}>
+          <p>Your version takes this text out of <OpItem name={item} proposal={proposal} />, and no item gets it. It will be gone:</p>
+          <pre class="diff-text">{lost.filter((each) => each.item === item).map((each) => each.text).join("\n")}</pre>
+        </div>
+      ))}
+      <p>You can still accept. To keep the text, put it in another operation, or remove the edit that takes it out.</p>
+    </div>
+  );
+}
+
 const OP_LABEL: Record<RestructureOp["op"], string> = { create: "New item", edit: "Edit", link: "Add link", unlink: "Remove link", close: "Close" };
 
 /**
@@ -847,6 +866,7 @@ function RestructureProposal({ page, proposal, now, reload, primary }: { page: I
           <p>
             {(["create", "link", "unlink", "close"] as const).map((kind) => <Fragment key={kind}><button type="button" onClick={() => add(kind)} disabled={busy}>{OP_LABEL[kind]}</button>{" "}</Fragment>)}
           </p>
+          <LostText lost={lostText(proposal.ops, draft, (item) => proposal.items[item]?.description)} proposal={proposal} />
           <p class="muted">Name an existing item by its number or id, and a new one by the name above its fields. In an edit, an empty field stays as it is.</p>
           <div class="form-actions">
             <button type="button" class={main} onClick={() => decide("edit")} disabled={off}>
