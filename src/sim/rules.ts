@@ -703,11 +703,12 @@ export const RULES: Rule[] = [
     id: "B12",
     why: "A session whose result was taken has its line in the Item's log, once: the tick that went on from the result wrote it or owes it, unless a person's restart or the host's refusal dropped it, with an event (#451).",
     check(o, prev, memo) {
-      // Session ids start again with a new store: only the lines since count.
-      const from = (memo.from ??= {}) as Record<string, number>;
-      if (o.action.kind === "lose-store") for (const i of prev?.items ?? []) from[i.key] = Math.max(i.item.log?.length ?? 0, i.host?.log?.length ?? 0);
-      const ids = (i: ItemObs, log: ItemObs["item"]["log"]): unknown[] => (log ?? []).slice(from[i.key] ?? 0)
-        .filter((line) => line.kind === "session" && line.by.agent && (!o.machine || line.by.machine === o.machine) && line.fields.sessionId !== undefined).map((line) => line.fields.sessionId);
+      // Session ids start again with a new store: only the lines since count. Known by their time, as a line's place in the log moves.
+      const old = (memo.old ??= new Set()) as Set<string>;
+      const name = (i: ItemObs, line: NonNullable<ItemObs["item"]["log"]>[number]): string => `${i.key} ${line.at} ${String(line.fields.sessionId)}`;
+      if (o.action.kind === "lose-store") for (const i of prev?.items ?? []) for (const line of [...(i.item.log ?? []), ...(i.host?.log ?? [])]) if (line.kind === "session") old.add(name(i, line));
+      const ids = (i: ItemObs, log: ItemObs["item"]["log"]): unknown[] => (log ?? [])
+        .filter((line) => line.kind === "session" && !old.has(name(i, line)) && line.by.agent && (!o.machine || line.by.machine === o.machine) && line.fields.sessionId !== undefined).map((line) => line.fields.sessionId);
       const twice = first(o.items, (i) => {
         const written = ids(i, i.host?.log);
         const again = written.find((id, index) => written.indexOf(id) !== index);

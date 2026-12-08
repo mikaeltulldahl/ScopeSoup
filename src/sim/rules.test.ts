@@ -347,7 +347,7 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("B9", first, obs({ action: tick, ledger: settled, git: gitObs(g), items: [waiting()] }), again({ git: gitObs(g), events: [] })), null);
   });
   it("B12", "a taken result's session line is missing, or written twice (#451)", () => {
-    const line = (sessionId: string) => ({ at: AT, by: { who: "scopesoup", agent: true, machine: "laptop-a" }, kind: "session", fields: { role: "triage", sessionId } });
+    const line = (sessionId: string, at = AT) => ({ at, by: { who: "scopesoup", agent: true, machine: "laptop-a" }, kind: "session", fields: { role: "triage", sessionId } });
     const with_ = (log: ReturnType<typeof line>[], at: JobAt) => item("A-1", SLOT, { item: workItem("A-1", { log }), host: workItem("A-1", { log }), job: job("A-1", { at }) });
     const ran = obs({ items: [with_([], { kind: "triage", run: { is: "running", session: "s1" } })] });
     const taken = (log: ReturnType<typeof line>[], kinds: string[] = ["orchestrator.step"]) => obs({ action: tick, items: [with_(log, atStep("implement"))], events: kinds.map((kind) => event(key("A-1"), "orchestrator", kind)) });
@@ -355,6 +355,11 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("B12", ran, taken([line("s1")])), null);
     assert.equal(fires("B12", ran, taken([], ["orchestrator.result_dropped", "orchestrator.step"])), null);
     assert.match(fires("B12", ran, taken([line("s1"), line("s1")])) ?? "", /the line of session s1 twice/);
+    // A new store counts its sessions from the start again: the line of the old store's s1 is another session's, wherever it now is.
+    const lost = obs({ action: { kind: "lose-store" }, items: [with_([line("s1")], atStep("triage"))] });
+    const later = [line("s0", "2026-11-18T09:00:00.000Z"), line("s1"), line("s1", "2026-11-18T11:00:00.000Z")];
+    assert.equal(fires("B12", taken([line("s1")]), lost, ran, taken(later)), null);
+    assert.match(fires("B12", taken([line("s1")]), lost, ran, taken(later.slice(0, 2))) ?? "", /session s1 on A-1 was taken/);
   });
   it("B10", "Scope Soup takes more triages again on its own than its share allows (#217)", () => {
     const again = { ...event(key("A-1"), "orchestrator", "orchestrator.triage_again"), data: { background: true } };
