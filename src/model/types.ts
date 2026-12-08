@@ -480,13 +480,16 @@ export type ParkedAsk =
   | { is: "questions"; list: ParkedQuestion[] }
   /**
    * The triage's rewrite of the description with its questions, settled together (`POST /api/rewrite`). `left`: what the host still has no
-   * answer to: "rewrite" when every question has one and only Accept, Edit or Reject is left; "nothing" when that is given too, and the
-   * machine that took it goes on.
+   * answer to: "rewrite" when every question has one and only Accept, Edit or Reject is left. A rewrite decided on the host asks nothing
+   * (`answered-elsewhere`).
    */
-  | { is: "rewrite"; rewrite: ParkedRewrite; left: "all" | "rewrite" | "nothing" }
+  | { is: "rewrite"; rewrite: ParkedRewrite; left: "all" | "rewrite" }
   /** Triage's proposed restructuring of the item (a person accepts, edits or rejects it). */
   | { is: "restructuring"; proposal: Restructuring }
-  /** Nothing any more: a person on another machine's board answered it, and the next tick goes on. `reason` says who and what. */
+  /**
+   * Nothing any more: the answers are in, and the next tick goes on. A person on another machine's board answered it, or here: every one
+   * of several questions, a restructuring decided on this board, a rewrite decided on the host. `reason` says who and what.
+   */
   | { is: "answered-elsewhere" };
 
 /** An item the orchestrator has put down, and why. Most parked wait for a person. */
