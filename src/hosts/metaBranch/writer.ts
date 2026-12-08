@@ -343,7 +343,7 @@ export function createWriter(config: WriterConfig): Writer {
   const remote = config.remote;
   if (remote !== null && !isRemoteName(remote)) throw new Error(`"${remote}" is not a remote name Scope Soup accepts.`);
   const pushAttempts = config.pushAttempts ?? 5;
-  const maxAppend = config.maxAppendLogBytes ?? MAX_APPEND_LOG_BYTES;
+  const maxAppend = Math.min(config.maxAppendLogBytes ?? MAX_APPEND_LOG_BYTES, MAX_FILE_BYTES);
   const staleLockMs = config.staleLockMs ?? 10 * 60_000;
   // Scope Soup's own refs for the remote: what was last fetched and checked, and the last fetch as it came.
   const rest = ref.slice("refs/".length);
@@ -1090,7 +1090,7 @@ export function createWriter(config: WriterConfig): Writer {
           const line = serializeLogLine({ at, by: { who: by.who, machine, agent: false }, kind: "settings", fields: { changes: next.changes } });
           const old = (await state.text(SETTINGS_LOG)) ?? "";
           const log = appendLines(old, [line]);
-          if (Buffer.byteLength(log, "utf8") > Math.min(maxAppend, MAX_FILE_BYTES)) throw new RefusedWrite(`The settings' log would be over ${Math.min(maxAppend, MAX_FILE_BYTES)} bytes; nothing more is saved.`);
+          if (Buffer.byteLength(log, "utf8") > maxAppend) throw new RefusedWrite(`The settings' log would be over ${maxAppend} bytes; nothing more is saved.`);
           made = next.changes;
           const keys = [...new Set(next.changes.map((change) => change.key))];
           return {
@@ -1113,7 +1113,7 @@ export function createWriter(config: WriterConfig): Writer {
           const line = serializeLogLine({ at, by: { ...input.by, machine }, kind: input.kind, fields: input.fields ?? {} });
           const file = requestsFile(at);
           const log = appendLines((await state.text(file)) ?? "", [line]);
-          if (Buffer.byteLength(log, "utf8") > Math.min(maxAppend, MAX_FILE_BYTES)) throw new RefusedWrite(`This month's requests (${file}) would be over ${Math.min(maxAppend, MAX_FILE_BYTES)} bytes; nothing more is written until next month.`);
+          if (Buffer.byteLength(log, "utf8") > maxAppend) throw new RefusedWrite(`This month's requests (${file}) would be over ${maxAppend} bytes; nothing more is written until next month.`);
           return { id: "requests", area: "requests", message: `Requests: ${input.kind} by ${input.by.who} on ${machine}`, changes: new Map<string, PathChange>([[file, { text: log }]]) };
         });
         return { commit: done.commit, sharing: await shareNow("push") };
@@ -1135,7 +1135,7 @@ export function createWriter(config: WriterConfig): Writer {
             let text = line();
             for (let again = 1; had.has(text); again++) text = line(again);
             const next = appendLines(old, [text]);
-            if (Buffer.byteLength(next, "utf8") > Math.min(maxAppend, MAX_FILE_BYTES)) throw new RefusedWrite(`The record of ${write.item.id} would be over ${Math.min(maxAppend, MAX_FILE_BYTES)} bytes; nothing more is written to it.`);
+            if (Buffer.byteLength(next, "utf8") > maxAppend) throw new RefusedWrite(`The record of ${write.item.id} would be over ${maxAppend} bytes; nothing more is written to it.`);
             logs.set(path, next);
           }
           const said = `Records: ${[...new Set(writes.map((write) => write.kind))].join(", ")} on ${[...new Set(writes.map((write) => write.item.id))].join(", ")}`;
@@ -1163,7 +1163,7 @@ export function createWriter(config: WriterConfig): Writer {
           if (lines.length > 0) {
             const texts = lines.map((line) => serializeLogLine({ at: now(), by: { who: line.by.who, machine, agent: line.by.agent }, kind: line.kind, ...(line.fields ? { fields: line.fields } : {}) }));
             const log = appendLines("", texts);
-            if (Buffer.byteLength(log, "utf8") > Math.min(maxAppend, MAX_FILE_BYTES)) throw new RefusedWrite("The first log lines of a new item are too large.");
+            if (Buffer.byteLength(log, "utf8") > maxAppend) throw new RefusedWrite("The first log lines of a new item are too large.");
             changes.set(`items/${id}/log.jsonl`, { text: log });
           }
           return { id, message: `${id}: create`, changes };
@@ -1227,7 +1227,7 @@ export function createWriter(config: WriterConfig): Writer {
           changes.set(`items/${id}/item.md`, { text: serializeItem(id, canonicalItem({ ...made.input, extra })) });
           if (made.lines && made.lines.length > 0) {
             const log = appendLines("", made.lines.map((line) => serializeLogLine({ at, by: { who: line.by.who, machine, agent: line.by.agent }, kind: line.kind, ...(line.fields ? { fields: line.fields } : {}) })));
-            if (Buffer.byteLength(log, "utf8") > Math.min(maxAppend, MAX_FILE_BYTES)) throw new RefusedWrite(`The first log lines of ${id} are too large.`);
+            if (Buffer.byteLength(log, "utf8") > maxAppend) throw new RefusedWrite(`The first log lines of ${id} are too large.`);
             changes.set(`items/${id}/log.jsonl`, { text: log });
           }
         }
@@ -1308,7 +1308,7 @@ export function createWriter(config: WriterConfig): Writer {
           const next = appendLines(old, fresh);
           const problem = appendOnlyProblem(old, next);
           if (problem) throw new RefusedWrite(`The log of ${id} is append-only: ${problem}.`);
-          if (Buffer.byteLength(next, "utf8") > Math.min(maxAppend, MAX_FILE_BYTES)) throw new RefusedWrite(`The log of ${id} would be over ${Math.min(maxAppend, MAX_FILE_BYTES)} bytes; nothing more is appended to it.`);
+          if (Buffer.byteLength(next, "utf8") > maxAppend) throw new RefusedWrite(`The log of ${id} would be over ${maxAppend} bytes; nothing more is appended to it.`);
           return { id, message: `${id}: append ${[...new Set(each.map((one) => one.kind))].join(", ")}`, changes: new Map<string, PathChange>([[path, { text: next }]]) };
         }, options);
       });
