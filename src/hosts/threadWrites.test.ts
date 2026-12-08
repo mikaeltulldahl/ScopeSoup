@@ -471,28 +471,20 @@ export const SITUATIONS: Situation[] = [
       await w.did("ask", () => w.a.askQuestions(w.ref, [QUESTION, { ...QUESTION, question: long }]));
       await w.did("rewrite", () => w.a.postRewrite(w.ref, { round: 1, text: long }));
       await w.did("decisions", () => w.a.postAssumptions(w.ref, [{ question: "Which?", chosen: long, others: [], why: "" }]));
+      await w.did("answer", () => w.a.answerQuestion(w.ref, null, { answer: long }));
       await w.shows();
     },
-    gives: {
-      github: [
-        "ask: TooLarge: A question on <item> is over <limit> characters.",
-        "  read comments",
-        "rewrite: TooLarge: The rewrite for <item> is over <limit> characters.",
-        "  nothing",
-        "decisions: TooLarge: The decisions on <item> are over <limit> characters.",
-        "  nothing",
-        "shows 0 comments, no label",
-      ],
-      jira: [
-        "ask: TooLarge: A question on <item> is over <limit> characters.",
-        "  read comments",
-        "rewrite: TooLarge: The rewrite on <item> is over <limit> characters.",
-        "  nothing",
-        "decisions: TooLarge: The decisions on <item> is over <limit> characters.",
-        "  nothing",
-        "shows 0 comments, no label",
-      ],
-    },
+    gives: [
+      "ask: TooLarge: A question on <item> is over <limit> characters.",
+      "  read comments",
+      "rewrite: TooLarge: The rewrite on <item> is over <limit> characters.",
+      "  nothing",
+      "decisions: TooLarge: The list of decisions on <item> is over <limit> characters.",
+      "  nothing",
+      "answer: TooLarge: The answer on <item> is over <limit> characters.",
+      "  read comments",
+      "shows 0 comments, no label",
+    ],
   },
   {
     name: "the token's own account cannot be read at first",

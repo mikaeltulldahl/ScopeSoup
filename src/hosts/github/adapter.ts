@@ -548,6 +548,11 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     return { comments, self, thread: readThread(subject, comments, self) };
   }
 
+  /** A comment over the limit is refused before anything is written. */
+  function checkSize(subject: Ref, what: string, body: string): void {
+    if (body.length > COMMENT_LIMIT) throw new TooLarge(`${what} on #${subject.id} is over ${COMMENT_LIMIT} characters.`);
+  }
+
   /** The needs-decision label on, before a question or rewrite is posted; the re-read must show it. */
   async function addNeedsDecision(subject: Ref): Promise<void> {
     await ensureLabel(NEEDS_DECISION_LABEL);
@@ -585,7 +590,9 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     });
     // The answer names the person who gave it on the board; the account that writes it is Scope Soup's.
     const by = entries.find((each) => each.answer.by)?.answer.by ?? (self !== null ? (await info.whoami()).id : "someone");
-    await client.send("POST", r(`/issues/${subject.id}/comments`), { body: answersBody(numbered, by) });
+    const body = answersBody(numbered, by);
+    checkSize(subject, "The answer", body);
+    await client.send("POST", r(`/issues/${subject.id}/comments`), { body });
     const after = (await threadOf(subject)).thread;
     for (const { to, answer: given } of entries) {
       if (to === null) continue;
@@ -622,7 +629,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
         let next = nextQuestionNumber(comments, self, recordIn((await records?.read()) ?? null, subject).asked);
         const numbers = already.map((found) => (found ? questionNumber(found) ?? 0 : next++));
         const bodies = questions.map((question, index) => (already[index] ? null : questionBody(numbers[index]!, question)));
-        if (bodies.some((body) => body !== null && body.length > COMMENT_LIMIT)) throw new TooLarge(`A question on #${subject.id} is over ${COMMENT_LIMIT} characters.`);
+        for (const body of bodies) if (body !== null) checkSize(subject, "A question", body);
         await addNeedsDecision(subject);
         const ids: string[] = [];
         let at = "";
@@ -669,7 +676,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
       try {
         const bodySha = sha256((await reread(subject)).body ?? "");
         const body = rewriteBody(rewrite.round, rewrite.text, bodySha, rewrite.labels);
-        if (body.length > COMMENT_LIMIT) throw new TooLarge(`The rewrite for #${subject.id} is over ${COMMENT_LIMIT} characters.`);
+        checkSize(subject, "The rewrite", body);
         await addNeedsDecision(subject);
         const same = (await threadOf(subject)).thread.rewrites.find((each) => !each.answered && each.round === rewrite.round && each.bodySha === bodySha && each.text === rewrite.text.trim() && changeText(each.labels) === changeText(rewrite.labels));
         if (same) return { id: same.id, at: same.at };
@@ -697,7 +704,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
      */
     async postAssumptions(subject, decisions) {
       const body = assumptionBody(decisions);
-      if (body.length > COMMENT_LIMIT) throw new TooLarge(`The decisions on #${subject.id} are over ${COMMENT_LIMIT} characters.`);
+      checkSize(subject, "The list of decisions", body);
       await ensureLabel(ASSUMPTION_LABEL);
       await client.send("POST", r(`/issues/${subject.id}/labels`), { labels: [ASSUMPTION_LABEL] });
       failIf(subject, notApplied(await reread(subject), { add: [ASSUMPTION_LABEL], remove: [] }));

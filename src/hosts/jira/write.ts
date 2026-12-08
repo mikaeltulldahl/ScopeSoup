@@ -757,7 +757,7 @@ ${note}` : ""}`;
 
     async postAssumptions(subject, decisions) {
       const { markdown, property } = splitMarked(assumptionBody(decisions));
-      checkSize(subject, "The decisions", markdown, property);
+      checkSize(subject, "The list of decisions", markdown, property);
       const posted = await postComment(subject, markdown, property);
       return { id: posted.id };
     },
