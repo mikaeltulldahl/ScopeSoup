@@ -352,12 +352,12 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | unde
  * answer line of Scope Soup's own naming each, as the move on that board answers the questions it knows, so none stays open for a job
  * that is gone. The number ended, or `failed` when a write failed (said in an event): the job stays, and the next tick tries again.
  */
-export async function endOpenQuestions(ctx: Context, job: Job, item: WorkItem | null, why: string, anyMachine = false): Promise<number | "failed"> {
+export async function endOpenQuestions(ctx: Context, job: Job, item: WorkItem | null, why: string, askedBy: "this-machine" | "any-machine" = "this-machine"): Promise<number | "failed"> {
   if (!item || !parkedOf(job)) return 0;
   const set = parkSet(job);
   const claimant = ctx.deps.actions.claimant;
   const own = (by: { who: string; machine?: string }): boolean => by.machine !== undefined && (claimant === undefined || `${by.who}@${by.machine}` === claimant);
-  const open = (item.openQuestions ?? []).filter((question) => !question.proposal && question.set === set && (anyMachine || own(question.by)));
+  const open = (item.openQuestions ?? []).filter((question) => !question.proposal && question.set === set && (askedBy === "any-machine" || own(question.by)));
   if (open.length === 0) return 0;
   try {
     for (const asked of open) await ctx.deps.actions.appendLog(job.item, "answer", { answer: why, ...naming(asked) });
@@ -626,7 +626,7 @@ export async function followQuestions(ctx: Context, job: Job, item: WorkItem): P
   const key = refKey(job.item);
   const ids = parkedOf(job)?.questions ?? [];
   const texts = parkedOf(job)?.texts ?? [];
-  const was = releaseIn(ctx.jobs, key, ACTOR, settled.withdrawn);
+  const was = releaseIn(ctx.jobs, key, ACTOR, settled.withdrawn ? "start-over" : "go-on");
   if (!was) return false;
   ctx.commit("orchestrator.job_released", settled.reason, key, { was });
   const settle = ctx.deps.actions.settleQuestions;
@@ -679,7 +679,7 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
   if (gone.length > 0) {
     // The wait held no claim: only the machine that wins it goes on and writes to the host (#271).
     if (!(await holdFor(ctx, job))) return false;
-    const was = releaseIn(ctx.jobs, key, ACTOR, true);
+    const was = releaseIn(ctx.jobs, key, ACTOR, "start-over");
     if (!was) return false;
     ctx.commit("orchestrator.job_released", `A question comment of the triage's rewrite (round ${rewrite.round}) was deleted on ${job.item.host}: the Item is no longer parked, and it starts again at its triage.`, key, { was });
     await questionsDeleted(ctx, job.item, gone.filter((each) => each.question.trim()));
@@ -717,7 +717,7 @@ async function followDecided(ctx: Context, job: Job, item: WorkItem, rewrite: Re
   const key = refKey(job.item);
   const went = (item.hostRecord?.log ?? []).some((line) => line.by.agent && line.by.who === SCOPESOUP_WHO && Date.parse(line.at) > Date.parse(decided.at));
   if (went) {
-    const was = releaseIn(ctx.jobs, key, ACTOR, true);
+    const was = releaseIn(ctx.jobs, key, ACTOR, "start-over");
     if (!was) return false;
     ctx.commit("orchestrator.job_released", `The triage's rewrite (round ${rewrite.round}) was decided on ${job.item.host} and Scope Soup went on with ${job.item.id} since: nothing is left for this job.`, key, { was });
     return true;
@@ -1896,7 +1896,7 @@ export async function endHeldForSplit(ctx: Context, job: Job, item: WorkItem): P
   if (others && (ctx.config.level < 2 || switchState(store, "implement") !== "started" || !(await holdFor(ctx, job)))) return false;
   // The claim read the Item from the host: the machine that asked may have ended its question meanwhile.
   const read = others ? store.get<WorkItem>(job.item) ?? item : item;
-  if ((await endOpenQuestions(ctx, job, read, why, others)) === "failed") return false;
+  if ((await endOpenQuestions(ctx, job, read, why, others ? "any-machine" : "this-machine")) === "failed") return false;
   // Read back before the job goes on: one that waits at a step beside another machine's open question is out of date (`outOfDate`).
   if (others) {
     await actions.readBack?.(job.item).catch(() => undefined);

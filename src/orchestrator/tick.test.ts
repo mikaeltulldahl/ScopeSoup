@@ -4674,7 +4674,7 @@ test("an answer to an escalation in a review round resumes the implementor in th
     assert.ok(round);
     const at = new Date(w.clock.ms).toISOString();
     addAnswer(w.store, { subject: ref("1"), answer: "Use git commit -F.", by: "Ada", at, question: "The implementer could not finish." });
-    assert.ok(releaseJob(w.store, ref("1"), "Ada", at, "answered", startOver));
+    assert.ok(releaseJob(w.store, ref("1"), "Ada", at, "answered", startOver ? "start-over" : "go-on"));
     answerInLog(w, "1", "Use git commit -F.");
     w.clock.ms += 60_000;
     await w.run();

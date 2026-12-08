@@ -1100,13 +1100,13 @@ export function resumesStep(job: Job): boolean {
 /**
  * Picks a parked job up again: a person answered the decision, or says "try again". An implement step that
  * asked goes on at that step with the answer in its prompt; everything else forgets the job, so the item starts at
- * triage. `startOver` forces the latter. Returns false when there is no parked job for the item.
+ * triage (`"start-over"` always does the latter). Returns false when there is no parked job for the item.
  */
-export function releaseJob(store: Store, item: Ref, actor: string, at: string, reason: string, startOver = false): boolean {
+export function releaseJob(store: Store, item: Ref, actor: string, at: string, reason: string, then: "go-on" | "start-over" = "go-on"): boolean {
   return store.tx(() => {
     const jobs = loadJobs(store);
     const key = refKey(item);
-    const was = releaseIn(jobs, key, actor, startOver);
+    const was = releaseIn(jobs, key, actor, then);
     if (!was) return false;
     saveJobs(store, jobs);
     store.appendEvent({ kind: "orchestrator.job_released", subject: key, actor, data: { reason, was } }, at);
@@ -1143,21 +1143,21 @@ export function pushNotice(job: Job, at: string): { since: string; error: string
  * lose what it owes. So does an answer while the push cannot go through by trying again (the branch here conflicts with the remote's, or
  * is checked out elsewhere): no implementor goes on with a branch a person must mend first.
  */
-export function answerWaitsFor(job: Job, startOver = false): "wrap-up" | "push" | "mended-push" | undefined {
+export function answerWaitsFor(job: Job, then: "go-on" | "start-over" = "go-on"): "wrap-up" | "push" | "mended-push" | undefined {
   if (keepsOf(job)?.is === "wrapping") return "wrap-up";
   if (!job.unpushed) return undefined;
   const failing = pushFailing(job);
   if (failing && pushStuck(failing.lastError)) return "mended-push";
-  return parkedOf(job)?.retry === "hand-over" || startOver || !resumesStep(job) ? "push" : undefined;
+  return parkedOf(job)?.retry === "hand-over" || then === "start-over" || !resumesStep(job) ? "push" : undefined;
 }
 
 /** `releaseJob` on a map of jobs the caller saves (the tick's). Returns the parked state it was released from, or null when there was none. */
-export function releaseIn(jobs: Jobs, key: string, actor: string, startOver = false): JobParked | null {
+export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" | "start-over" = "go-on"): JobParked | null {
   const job = jobs[key];
   const was = parkedOf(job);
-  if (!job || !was || answerWaitsFor(job, startOver)) return null;
+  if (!job || !was || answerWaitsFor(job, then)) return null;
   const keeps = keepsOf(job);
-  const resumes = !startOver && resumesStep(job);
+  const resumes = then === "go-on" && resumesStep(job);
   if (was.retry === "hand-over") {
     // The work is done and reviewed: keep it, and let the next tick repeat only the hand-over.
     release(job, "hand-over");

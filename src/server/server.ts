@@ -1202,18 +1202,18 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   /**
    * A person's move replaces what the Item waited for (Implement anyway overrules the not-ready question; the others drop or replace the
    * step): the questions the log still holds open are answered there with the move's words, so none is left open (#230). With
-   * `splitOnly` (a size that is not large) only the one about the split is. Returns why the write failed, if it did.
+   * `which` "split" (a size that is not large) only the one about the split is. Returns why the write failed, if it did.
    */
-  async function answerByMove(work: WorkItem, said: string, splitOnly = false): Promise<string | undefined> {
+  async function answerByMove(work: WorkItem, said: string, which: "all" | "split" = "all"): Promise<string | undefined> {
     const write = metaOf(work.ref)?.write;
     const onLog = !!write?.appendLog && !(options.questions && work.ref.host === options.questions.host);
-    const open = onLog ? (work.openQuestions ?? []).filter((each) => !splitOnly || (each.by.agent && asksForSplit(each.question))) : [];
+    const open = onLog ? (work.openQuestions ?? []).filter((each) => which === "all" || (each.by.agent && asksForSplit(each.question))) : [];
     // A question the job parked on and the store has not read back yet: an answer without `to` takes the newest open one. So too when
     // the store still reads only questions of earlier parks (a read-back after an answer was lost, #268).
     const parkedJob = loadJobs(store)[refKey(work.ref)];
     const parked = parkedOf(parkedJob);
     const set = parked ? parkSet(parkedJob!) : "";
-    const unread = onLog && !!parkedJob && (!splitOnly || heldForSplit(parkedJob)) && parkedForAnswer(phaseOf(parkedJob)) && open.every((question) => earlierPark(question, parkedJob.parks));
+    const unread = onLog && !!parkedJob && (which === "all" || heldForSplit(parkedJob)) && parkedForAnswer(phaseOf(parkedJob)) && open.every((question) => earlierPark(question, parkedJob.parks));
     const asked: (Pick<OpenQuestion, "at" | "by" | "question" | "set"> | null)[] = unread ? [...open, null] : open;
     for (const question of asked) {
       try {
@@ -1507,7 +1507,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const at = now().toISOString();
     const started = store.tx(() => {
       const job = loadJobs(store)[refKey(item.ref)];
-      return !!job && resumesStep(job) && releaseJob(store, item.ref, by().who, at, `${by().who} started the item over from triage.`, true);
+      return !!job && resumesStep(job) && releaseJob(store, item.ref, by().who, at, `${by().who} started the item over from triage.`, "start-over");
     });
     if (!started) return sendError(response, 409, "NOT_PARKED", `${ref} is not parked on a question or escalation of an implement step.`);
     options.onRefresh?.();
@@ -2893,7 +2893,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       freeing.add(key);
       try {
         const fresh = workByKey(body.ref) ?? work;
-        const problem = held() ? await answerByMove(fresh, `Size set to ${scope.size} by ${who}: no longer held for a split.`, true) : "";
+        const problem = held() ? await answerByMove(fresh, `Size set to ${scope.size} by ${who}: no longer held for a split.`, "split") : "";
         if (problem) freed = ` It stays held for a split: its question could not be answered in its log (${problem}).`;
         else store.tx(() => {
           const jobs = loadJobs(store);
