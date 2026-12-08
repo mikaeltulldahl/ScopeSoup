@@ -388,4 +388,49 @@ for (const pooled of [false, true]) {
     git(path2, "checkout", "-q", OTHER);
     assert.match((await empty.workHeld!(OTHER, "fake_work_2")) ?? "", /mine.* on mine-elsewhere/);
   });
+
+  test(`an Item no session built on (decision 179), with ${kind}s: nothing is there, or a branch left in any repository of this machine, pushed, or not readable`, async () => {
+    const w = world(pooled);
+    const runner = w.runner();
+    const held = (): Promise<string | null> => runner.workHeld!(OTHER, "fake_work_2", false);
+    assert.equal(await held(), null);
+    // Only here, in a clone or the repository no workspace of the Item names.
+    const repo = pooled ? join(w.dir, "pool", "two") : w.config.repoPath;
+    git(repo, "branch", "-q", OTHER);
+    assert.equal(await held(), null, "an empty branch is nothing");
+    git(repo, "checkout", "-q", OTHER);
+    git(repo, "commit", "-q", "--allow-empty", "-m", "left over");
+    git(repo, "checkout", "-q", "main");
+    assert.match((await held()) ?? "", /The branch scopesoup\/2 has 1 commit over main/);
+    // Only on the remote, pushed by a person or another machine.
+    git(repo, "push", "-q", "origin", `${OTHER}:${OTHER}`);
+    git(repo, "branch", "-q", "-D", OTHER);
+    assert.match((await held()) ?? "", /The branch scopesoup\/2 on origin has 1 commit over main/);
+    git(repo, "push", "-q", "origin", "--delete", OTHER);
+    assert.equal(await held(), null);
+    // A remote that cannot be read may have it; a repository without one has not.
+    const reader = pooled ? join(w.dir, "pool", "one") : w.config.repoPath;
+    git(reader, "remote", "set-url", "origin", join(w.dir, "nowhere.git"));
+    assert.match((await held()) ?? "", /could not be read/);
+    git(reader, "remote", "remove", "origin");
+    assert.equal(await held(), null);
+  });
+
+  test(`a workspace the Item has is looked at whole though no session built on it, in ${kind}`, async () => {
+    const w = world(pooled);
+    const runner = w.runner();
+    await run(runner, request());
+    const path = place(w);
+    const held = (): Promise<string | null> => runner.workHeld!(BRANCH, "fake_work_1", false);
+    assert.equal(await held(), null);
+    writeFileSync(join(path, "README.md"), "changed\n");
+    assert.match((await held()) ?? "", /uncommitted changes/);
+    git(path, "stash", "-q");
+    assert.match((await held()) ?? "", /stash@\{0\}/);
+    git(path, "stash", "drop", "-q");
+    git(path, "checkout", "-q", "-b", "elsewhere");
+    git(path, "commit", "-q", "--allow-empty", "-m", "elsewhere");
+    git(path, "checkout", "-q", BRANCH);
+    assert.match((await held()) ?? "", / on elsewhere/);
+  });
 }
