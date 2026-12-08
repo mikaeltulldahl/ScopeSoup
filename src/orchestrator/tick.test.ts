@@ -5725,6 +5725,13 @@ test("a triage that names two Items this one duplicates: only the first is propo
   await step(w, "1", "succeeded", { ...TRIAGE, questions: [], links: [{ type: "duplicateOf", item: "2", reason: "Same ask." }, { type: "duplicateOf", item: "3", reason: "Same ask." }, { type: "related", item: "3", reason: "Same page." }] });
   assert.deepEqual(rewriteOf(w.job("1"))?.questions.map((each) => `${each.link?.type} ${each.link?.item.id}`), ["duplicateOf 2", "related 3"]);
   assert.deepEqual(w.reasons("orchestrator.duplicate_dropped"), ["The triage found 1 a duplicate of 2 and of 3: an Item is a duplicate of one other at most, so only 2 is proposed."]);
+  // A later round for an Item that has one already: not proposed either, as it would replace the one a person took.
+  const later = world(config(), [item("1", { duplicateOf: item("2").ref }), item("2", held), item("3", held)]);
+  later.store.addUsageSample(usage(0.1, 0.1));
+  await later.run();
+  await step(later, "1", "succeeded", { ...TRIAGE, questions: [], links: [{ type: "duplicateOf", item: "3", reason: "Same ask." }, { type: "related", item: "3", reason: "Same page." }] });
+  assert.deepEqual(rewriteOf(later.job("1"))?.questions.map((each) => `${each.link?.type} ${each.link?.item.id}`), ["related 3"]);
+  assert.deepEqual(later.reasons("orchestrator.duplicate_dropped"), ["The triage found 1 a duplicate of 3, but it has the link to 2: an Item is a duplicate of one other at most, so 3 is not proposed."]);
 });
 
 test("a merged Item reopened is open work: its conflict is asked; on GitHub a merged Item the host has not closed is Done", async () => {
