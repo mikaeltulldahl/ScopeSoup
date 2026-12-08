@@ -336,6 +336,15 @@ test("a log read back: mid-session starts that step again, a new item and a pers
   assert.equal(jobFromLog({ ...workItem([line("session", { role: "triage", next: "implement" })]), state: "done" }), null);
 });
 
+test("two questions of one park with another line of the same second between them both wait again (#390)", () => {
+  const set = "6@2026-11-18T09:00:00.000Z";
+  const asked = ["Feet or metres?", "Knots or km/h?"].map((question, n) => line("question", { question, options: [{ label: "a", description: "" }], recommendation: "a", parked: "needs-decision", set }, `2026-11-18T09:00:00.00${n}Z`));
+  const released = line("released", { reason: "It waits for a person's answers." });
+  const openQuestions = asked.map(({ at, by, fields }) => ({ at, by, set, question: String(fields.question), options: [{ label: "a", description: "" }], recommendation: "a" }));
+  const job = jobFromLog({ ...workItem([asked[0]!, released, asked[1]!]), openQuestions });
+  assert.deepEqual(jobQuestions(job!).map((each) => each.question), ["Feet or metres?", "Knots or km/h?"]);
+});
+
 test("a log whose last review sent the change back to the implementor is read back with the findings for it", () => {
   const back = jobFromLog(workItem([
     line("session", { role: "implement", outcome: "succeeded", summary: "Added it.", next: "review" }),

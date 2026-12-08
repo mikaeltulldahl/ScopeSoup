@@ -90,6 +90,25 @@ test("a person adds, changes and removes every link type; each is on the meta br
   assert.equal(readLinks(store).length, 3);
 });
 
+test("a link or parent that is there already, or a removed one that is not, is answered as unchanged, and nothing is written", async () => {
+  const a = await make("Buoy map");
+  const b = await make("Lock hours");
+  const c = await make("Ferry lines", { parent: idOf(a) });
+  assert.equal((await post("/api/item/link", { ref: a, add: { type: "blockedBy", item: idOf(b) } })).body.unchanged, undefined);
+  const [tip, seq] = [repo.git(["rev-parse", META]), store.eventsAfter(0, 100_000).at(-1)!.seq];
+  for (const [ref, change] of [
+    [a, { add: { type: "blockedBy", item: idOf(b) } }],
+    [b, { add: { type: "blocks", item: idOf(a) } }],
+    [a, { remove: { type: "blockedBy", item: idOf(b) }, add: { type: "blockedBy", item: idOf(b) } }],
+    [a, { remove: { type: "related", item: idOf(b) } }],
+    [c, { add: { type: "parent", item: idOf(a) } }],
+  ] as const) {
+    const answered = await post("/api/item/link", { ref, ...change });
+    assert.deepEqual([answered.status, answered.body.unchanged, answered.body.message], [200, true, `Nothing changed: the links of ${idOf(ref)} are like that already.`], JSON.stringify(change));
+  }
+  assert.deepEqual([repo.git(["rev-parse", META]), store.eventsAfter(0, 100_000).at(-1)!.seq], [tip, seq]);
+});
+
 test("links that would make a ring, link an Item to itself or name an unknown Item are refused, and nothing is written", async () => {
   const a = await make("Moon phase");
   const b = await make("Sunrise times");

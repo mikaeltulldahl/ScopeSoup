@@ -1,7 +1,7 @@
 // Questions an agent asks about another Item than its own, and from triage a rewrite of that Item's description
 // (`aboutOthers` in its answer). Scope Soup, not the agent, writes them on that Item as triage's own rewrite and questions are
-// written (`writeAboutOthers` in cycle.ts), once no session runs on it and nobody holds it. Until then they wait here, in the
-// store, by the other Item's ref key. Kept apart from the jobs, as overturns are, so the asker's job and the other Item's never race.
+// written (`writeAboutOthers` in cycle.ts), once no session runs on it, nobody holds it and it is not a draft (decision 187). Until then
+// they wait here, in the store, by the other Item's ref key. Kept apart from the jobs, as overturns are, so the asker's job and the other Item's never race.
 
 import type { RecordedAnswer, Ref, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
@@ -227,7 +227,7 @@ export function keepAboutOthers(ctx: Context, job: Job, role: "triage" | "implem
       const waiting = readWaitingAbouts(store);
       waiting[key] = [...(waiting[key] ?? []), { askedBy, from: subject, questions, ...(rewrite ? { rewrite } : {}), at: ctx.at }];
       writeWaitingAbouts(store, waiting);
-      ctx.commit("orchestrator.about_other_kept", `${askedBy[0]!.toUpperCase()}${askedBy.slice(1)} asked ${plural(questions.length, "question")}${rewrite ? " and gave a rewrite of its description" : ""} about ${other.ref.id}; Scope Soup writes them there once no session runs on it and nobody holds it.`, key, { from: subject, questions: questions.length, rewrite: rewrite !== undefined });
+      ctx.commit("orchestrator.about_other_kept", `${askedBy[0]!.toUpperCase()}${askedBy.slice(1)} asked ${plural(questions.length, "question")}${rewrite ? " and gave a rewrite of its description" : ""} about ${other.ref.id}; Scope Soup writes them there once no session runs on it, nobody holds it and it is not a draft.`, key, { from: subject, questions: questions.length, rewrite: rewrite !== undefined });
     });
   }
 }
@@ -246,11 +246,12 @@ export function proposeRewrite(ctx: Context, other: WorkItem, askedBy: string, f
 }
 
 /**
- * Why questions from other Items cannot be written on this Item now, or null when they can: a session or a person's chat runs
- * on it, someone else holds it, it waits for an answer to questions of its own, or its change is in review, merged, queued or handed over.
+ * Why questions from other Items cannot be written on this Item now, or null when they can: no person has approved it yet (a draft,
+ * decisions 173 and 187), a session or a person's chat runs on it, someone else holds it, it waits for an answer to questions of its own, or its change is in review, merged, queued or handed over.
  * This machine's own claim does not count: its job holds it.
  */
 export function busyWhy(ctx: Context, item: WorkItem, job: Job | undefined): string | null {
+  if (item.draft) return "it is a draft an agent proposed: it waits for a person to approve it";
   const { runner, actions } = ctx.deps;
   const working = workingWhy({ busy: (ref) => runner.busy?.(ref) === true, claimant: actions.claimant, at: ctx.at }, item, job);
   if (working) return working;

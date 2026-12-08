@@ -1314,7 +1314,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   let reserved = 0;
   // The Items with their blockers as the tick reads them (the host's and Scope Soup's own), for the steps of jobs under way.
   const owed = loadOutbox(store);
-  for (const [key, job] of Object.entries(jobs)) {
+  // Those about to close with nothing left first: an Item that waited for one of them then starts in this tick.
+  const closing = ([, job]: [string, Job]): number => (job.nothingLeft?.approved ? 0 : 1);
+  for (const [key, job] of Object.entries(jobs).sort((a, b) => closing(a) - closing(b))) {
     const item = itemByKey.get(key);
     // A job that owes its hand-over has no session to start: the next tick repeats the hand-over.
     // A draft (decision 173) gets no session, whatever its job asked for (a pick made before it was read as one).

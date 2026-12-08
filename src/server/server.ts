@@ -74,7 +74,7 @@ import type { RestructureHold } from "./restructureHold.ts";
 import { heldElsewhere, holdRestructuring } from "./restructureHold.ts";
 import { acceptRestructuring, endRestructuring, newWork, recordDone, restructuringOf, restructuringText, withoutMarkers } from "../orchestrator/restructure.ts";
 import type { AnswerWrite, LinkDelta, SharedWrite, WorkPatch, WorkPort, WriteOutcome, VotePort, WritePort } from "../ports/host.ts";
-import { AlreadyAnswered, BodyChanged } from "../ports/host.ts";
+import { AlreadyAnswered, BodyChanged, WriteLater } from "../ports/host.ts";
 import type { Backend } from "../items/service.ts";
 import type { RemoteBranches } from "../items/remoteBranch.ts";
 import type { Row } from "../items/service.ts";
@@ -156,6 +156,12 @@ interface LinkPlan {
 }
 
 const sameRef = (a: Ref, b: Ref): boolean => refKey(a) === refKey(b);
+
+/** Whether a plan changes any link: one that only adds links that are there, or removes ones that are not, writes nothing. */
+function changesLinks(plan: LinkPlan): boolean {
+  const links = (kept: LinksKept): string => JSON.stringify([kept.header, kept.own, ...KEPT_LINK_TYPES.map((type) => kept.lists[type])].map((list) => list.map(refKey).sort()));
+  return plan.slots.some((slot) => links(slot.was) !== links(slot.now));
+}
 
 /** A parent link change a person asked for (decision 175): set `parent` as `child`'s parent, or take it away. */
 interface ParentChange {
@@ -2027,8 +2033,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const done = (made.done = doneOps(store.list<WorkItem>("work"), subject, proposed));
     if (listKey(proposed) !== listKey(shown)) return no(409, "PROPOSAL_CHANGED", `The restructuring proposed on ${ref} is not the one this page shows any more, so nothing was done. Reload the item and decide on the list as it is now.`);
     const question = `Proposed restructuring: ${proposed.reason}`;
-    /** The log has the decision of an earlier press, in its words. */
-    let inLog = false;
+    /** The decision is kept in the store too: not where the host has it in comments, nor when the log has an earlier press's or did not take this one. */
+    let keepHere = !onHost;
     /**
      * Writes the decision where the question is: an answer comment, or a line in the Item's log. Before the job ends, so a write that fails
      * leaves it parked for another press, never an open question without its job. What it adds to the response, else what stopped it.
@@ -2041,7 +2047,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         // There already when its answer got lost on the way back.
         const read = store.get<WorkItem>(subject);
         if (read && restructuringDecided(read, proposed.id)) {
-          inLog = true;
+          keepHere = false;
           return { told: { logged: true } };
         }
         const line = await log.appendLog(subject, { kind: "answer", by: by(), fields: { answer: text, question, proposal: decision, ...(asked ? { to: asked.at, toBy: asked.by } : {}) } }, { onlyShared: true });
@@ -2059,7 +2065,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const at = now().toISOString();
       made.over = true;
       store.tx(() => {
-        if (!onHost && !inLog) addAnswer(store, { subject, answer: text, by: who, at, question });
+        if (keepHere) addAnswer(store, { subject, answer: text, by: who, at, question });
         end(at);
       });
       await options.syncNow?.();
@@ -2120,9 +2126,12 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const text = `Accepted the proposed restructuring${changes}: ${lines}.`;
     // Everything is done; the decision goes last, so pressing again after a failure only posts it. One that is there already ends it too.
     const decided = await decide(text, decision);
-    if ("code" in decided && decided.code === "WRITE_REFUSED") return refused(decided, " The restructuring is done: accept again to write the decision.");
     const gone = plan.ops.some((op) => op.op === "close" && refKey(opRef({ subject, done: plan.done! }, plan.ops, op.item)) === ref);
-    return settle(text, "told" in decided ? decided.told : {}, { created: plan.done!.flatMap((each) => (each.made ? [refKey(each.made)] : [])) }, (at) => endRestructuring(store, subject, gone ? "closed" : "done", who, at, `Restructured: ${lines}.`));
+    const untold = "code" in decided && decided.code === "WRITE_REFUSED";
+    // A close in the log ended the question with the Item, so no page offers another press: it is over without its decision (decision 186).
+    if (untold && (onHost || !gone)) return refused(decided, " The restructuring is done: accept again to write the decision.");
+    if (untold) keepHere = false;
+    return settle(text, "told" in decided ? decided.told : untold ? { logged: false, problem: decided.message } : {}, { created: plan.done!.flatMap((each) => (each.made ? [refKey(each.made)] : [])) }, (at) => endRestructuring(store, subject, gone ? "closed" : "done", who, at, `Restructured: ${lines}.`));
   }
 
   /** The restructuring (`id`, or any) as it waits on the Item now, in the job parked on it here or as an open question; nothing once it is over. */
@@ -2175,9 +2184,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       plan.done = [...(plan.done ?? []), ...done].sort((a, b) => a.op - b.op);
       recordDone(store, subject, plan, done, who, at());
     };
-    const stopped = (index: number, why: unknown): LinkProblem => ({
+    const stopped = (index: number, why: unknown, next = "Accept again to finish (nothing is done twice), or Stop here to end it with what is done."): LinkProblem => ({
       status: 502, code: "RESTRUCTURE_INCOMPLETE",
-      message: `${soFar()}; "${opWords(ops, ops[index]!)}" failed: ${(why instanceof Error ? why.message : String(why)).replace(/[.\s]+$/, "")}. Accept again to finish (nothing is done twice), or Stop here to end it with what is done.`,
+      message: `${soFar()}; "${opWords(ops, ops[index]!)}" failed: ${(why instanceof Error ? why.message : String(why)).replace(/[.\s]+$/, "")}. ${next}`,
     });
     // On the meta branch the text is kept as given; elsewhere it is made inert (edits by `hostEdit` itself, but for the title).
     const meta = metaOf(subject) !== undefined;
@@ -2241,6 +2250,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     for (const index of checked.plan.closes) {
       const op = ops[index]!;
       if (op.op !== "close") continue;
+      const own = refKey(refOf(op.item)) === refKey(subject);
       try {
         // Asked again: work may have started on it while the rest was written.
         const item = store.get<WorkItem>(refOf(op.item));
@@ -2248,10 +2258,20 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (held) return stopped(index, held);
         const other = await lost();
         if (other) return other;
-        await writeFields(refOf(op.item), { state: "abandoned", ...(op.duplicateOf ? { duplicateOf: refOf(op.duplicateOf) } : {}) }, ["state", ...(op.duplicateOf ? ["duplicate of"] : [])], via, { onlyShared: true });
+        try {
+          await writeFields(refOf(op.item), { state: "abandoned", ...(op.duplicateOf ? { duplicateOf: refOf(op.duplicateOf) } : {}) }, ["state", ...(op.duplicateOf ? ["duplicate of"] : [])], via, { onlyShared: true });
+        } catch (error) {
+          // The close of the Item itself, made though its answer was lost, takes the question off the page: nobody could press again.
+          if (!own) throw error;
+          if ((await read(subject).catch(() => null))?.state !== "abandoned") {
+            // The meta branch took back its own copy of a close that may have landed: only the next fetch shows it.
+            return meta && error instanceof WriteLater ? stopped(index, error, "It may be done already: reload when the connection is back, and accept again only if the restructuring is still offered.") : stopped(index, error);
+          }
+        }
         record([{ op: index }]);
         const untold = await lost("tell");
-        if (untold) return untold;
+        // That the others could not be told stops nothing after the close of the Item itself, the last operation.
+        if (untold && !(own && untold.code === "NOT_SHARED")) return untold;
       } catch (error) {
         return stopped(index, error);
       }
@@ -2914,11 +2934,12 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     }
     // Planned and written in the server's one turn for links, read back before the next plan: two requests at once cannot both plan
     // against the same read and lose a link or make a ring.
-    const problem = await inLinkTurn(async (): Promise<LinkProblem | null> => {
+    const problem = await inLinkTurn(async (): Promise<LinkProblem | "unchanged" | null> => {
       const plan = planLinks(changes, parents);
       if (plan.refused[0]) return plan.refused[0].problem;
       const parentPlan = planParents(parents, plan);
       if ("problem" in parentPlan) return parentPlan.problem;
+      if (parentPlan.writes.length === 0 && !changesLinks(plan)) return "unchanged";
       const failed = await writeParents(parentPlan.writes, who, subject.ref);
       if (failed) return failed;
       // The links after the parents, which can be set back when the links are refused: a refused request leaves the old links in place.
@@ -2926,6 +2947,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return refusedLinks ? { ...refusedLinks, message: await undoParents(parentPlan.writes, refusedLinks.message) } : null;
     }).catch(linkFailure);
     options.onRefresh?.();
+    if (problem === "unchanged") return sendJson(response, 200, { ref: refKey(subject.ref), unchanged: true, message: `Nothing changed: the links of ${subject.ref.id} are like that already.` });
     if (problem) return sendError(response, problem.status, problem.code, problem.message);
     return sendJson(response, 200, { ref: refKey(subject.ref), message: `${said.join("; ")}.` });
   }

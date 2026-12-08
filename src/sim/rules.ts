@@ -163,7 +163,7 @@ export const RULES: Rule[] = [
   // --- A. One truth ---
   {
     id: "A1",
-    why: "Views follow W: the product's own W is the checker's, and the card's lane and actor are the ones W gives (#185, #198, #207, #194).",
+    why: "Views follow W: the product's own W is the checker's, and the card's lane and actor are the ones W gives (#185, #198, #207, #194), except that a job here may be out of date until the next tick when another machine asks about its Item.",
     check(o, prev, memo) {
       const rebuild = toRebuild(o, prev, memo);
       // Items a person answered on this board since this machine last synced: the store's copy may still hold the questions.
@@ -194,8 +194,8 @@ export const RULES: Rule[] = [
         const behind = !!answered[i.key] && i.item.needsDecision === true && !!i.host && i.host.needsDecision !== true && lane === stageLane(i.item, i.job);
         // No job here, and another machine's Scope Soup asks a person about it (the multiplayer profile): a wait for answers belongs to no
         // machine (decision 139) and comes before a blocker (decision 3), so the board keeps it in its stage's lane. The checker's W reads
-        // only this machine's job, and has the blocker (#282).
-        const askedElsewhere = !i.job && !!o.machine && i.item.needsDecision === true && lane === stageLane(i.item, undefined)
+        // only this machine's job, and has the blocker (#282). A job left here is out of date, and goes at the next tick (`othersAsk`, #390).
+        const askedElsewhere = (!i.job || !isTick(o)) && !!o.machine && i.item.needsDecision === true && lane === stageLane(i.item, undefined)
           && (i.item.openQuestions ?? []).some((q) => q.by.agent && !!q.by.machine && q.by.machine !== o.machine);
         // The same after this machine lost its store, until a tick rebuilds the job from the host's open question.
         const askedBeforeLoss = !!rebuild[i.key] && !i.job && i.item.needsDecision === true && lane === stageLane(i.item, undefined);
@@ -864,12 +864,16 @@ export const RULES: Rule[] = [
   },
   {
     id: "E3",
-    why: "Decisions are surfaced, not made: every answer recorded was sent by the person, or reused from one they sent on the same Item.",
+    why: "Decisions are surfaced, not made: every answer recorded was sent by the person (also when the remote's reply to it was lost), or reused from one they sent on the same Item.",
     check(o) {
       const sent = new Set(o.ledger.answers.map((a) => a.text));
       // A person's settling of a rewrite or a move is recorded as an answer in the server's words: it counts if a request of theirs was on that Item.
       const asked = new Set(o.ledger.requests.filter((r) => r.status === 200 && r.item).map((r) => r.item));
-      const made = o.answers.find((a) => !sent.has(a.answer) && !/scopesoup/i.test(a.by) && !asked.has(a.subject.id));
+      // A decision on a proposal whose write landed and only the remote's reply was lost is refused, and its answer is there all the same.
+      const words: Record<string, RegExp> = { accept: /^Accepted /, edit: /^Accepted /, reject: /^Rejected /, stop: /^Stopped / };
+      const landed = (a: { answer: string; subject: { id: string } }): boolean => o.ledger.requests.some((r) => r.item === a.subject.id && r.path === "/api/proposal" && words[String(r.body.action)]?.test(a.answer)
+        && /the connection broke after the write/.test((r.response as { error?: { message?: string } } | null)?.error?.message ?? ""));
+      const made = o.answers.find((a) => !sent.has(a.answer) && !/scopesoup/i.test(a.by) && !asked.has(a.subject.id) && !landed(a));
       return made ? `an answer "${made.answer.slice(0, 60)}" by ${made.by} on ${made.subject.id} that the person never sent` : null;
     },
   },
@@ -1032,12 +1036,14 @@ export const RULES: Rule[] = [
   // --- G. Restart and recovery ---
   {
     id: "G1",
-    why: "Restart: every switch is paused, and after the first tick each Item's W is what it was, except that a session became a wait to start the same step (not counted as a failure; held by a blocker or child added meanwhile, if one was), or questions that waited for the session to end were written, or the restarts in a row reached the attempts' limit and a person is asked, or questions waiting to be posted again were posted, or a person on another machine's board answered it (#248), or an answer given before the restart that waited for its push settles it (#337).",
+    why: "Restart: every switch is paused, and after the first tick each Item's W is what it was, except that a session became a wait to start the same step (not counted as a failure; held by a blocker or child added meanwhile, if one was), or a blocker or child ended in that tick, or questions that waited for the session to end were written, or the restarts in a row reached the attempts' limit and a person is asked, or questions waiting to be posted again were posted, or a person on another machine's board answered it (#248), or an answer given before the restart that waited for its push settles it (#337).",
     check(o, prev, memo) {
       if (o.action.kind === "restart" && prev) {
         const on = (["triage", "implement", "review"] as const).find((r) => o.switches[r] === "started");
         if (on) return `after a restart the ${on} switch is started`;
         memo.before = Object.fromEntries(prev.items.map((i) => [i.key, i.w]));
+        // The step each job was at: a wait on a blocker does not name it.
+        memo.steps = Object.fromEntries(prev.items.filter((i) => i.job).map((i) => [i.key, stepAt(i.job!)]));
         // A wait that ends by itself at a tick (questions that could not be posted are posted again, #230) is not the restart's.
         memo.reposts = prev.items.filter((i) => parkedOf(i.job)?.retry === "post").map((i) => i.key);
         // A job a person dropped (back to To do, or Backlog) while its session ran is dropped by the first tick, restart or not (#243).
@@ -1101,6 +1107,12 @@ export const RULES: Rule[] = [
         // A blocker or child added while the session ran holds that same step now (decisions 130 and 175, #390), unless a person picked it.
         const heldStep = w.kind === "session" && i.w.kind === "blocker" && i.job !== undefined && stepAt(i.job) === w.role && !((memo.triagePicked as string[] | undefined) ?? []).includes(i.key);
         if (w.kind === "session") return (i.w.kind === "start" && i.w.role === w.role) || heldStep ? null : `${i.id} had a ${w.role} session before the restart and is ${wText(i.w)} after the first tick`;
+        // A blocker or child that ended in this tick (its session was over before the restart, and the tick settled it) holds it no more.
+        const left = w.kind === "blocker" ? w.on.filter((key) => !o.items.some((each) => each.key === key && isClosed(each))) : [];
+        // What waited for it is then at the step it was at before; without a job it is not started.
+        const step = (memo.steps as Record<string, string>)[i.key];
+        const free = i.w.kind === "start" ? i.w.role === step : i.w.kind === "not-started" && step === undefined;
+        if (w.kind === "blocker" && left.length < w.on.length && (left.length > 0 ? wText({ ...w, on: left }) === wText(i.w) : free)) return null;
         if (["person", "queue", "blocker", "nothing"].includes(w.kind) && wText(w) !== wText(i.w)) return `${i.id} was ${wText(w)} before the restart and is ${wText(i.w)} after the first tick`;
         return null;
       });
@@ -1232,7 +1244,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "H6",
-    why: "What a wait keeps here ends (#5, #271): the tick after its hold is over, or the first tick after a restart, resumes the implementor to wrap up or ends the hold; the tick after its wrap-up is over ends it; and work only here that a push could not take keeps its claim, shows on the board as a person's turn once it failed for 10 minutes, and is pushed by the second tick after the next try is due once the remote takes it: no hold outlives its end with nothing running, and no work only here is let go, hidden or left unpushed.",
+    why: "What a wait keeps here ends (#5, #271): the tick after its hold is over, or the first tick after a restart, resumes the implementor to wrap up or ends the hold; the tick after its wrap-up is over ends it; and work only here that a push could not take keeps its claim, shows on the board as a person's turn once it failed for 10 minutes, and is pushed by the second tick after the next try is due once the remote takes it (not while a person holds the Item or a session runs on it): no hold outlives its end with nothing running, and no work only here is let go, hidden or left unpushed.",
     check(o, prev, memo) {
       // Items that held when Scope Soup restarted: the next tick wraps up, whatever time the hold has left.
       const restarted = (memo.restarted ??= []) as string[];
@@ -1247,12 +1259,12 @@ export const RULES: Rule[] = [
       const answered = (memo.answered ??= {}) as Record<string, number>;
       for (const i of o.items) {
         const unpushed = i.job?.unpushed;
-        // No push is tried while a person holds the Item.
+        // No push is tried while a person holds the Item, nor beside a running session (its wrap-up, say), whose end pushes.
         const personHolds = !!i.item.holder && !i.item.holder.actor.bot;
         // A merge with another machine's push that conflicts waits for a person (the board shows it), not for the remote.
         const failed = pushFailing(i.job)?.lastError ?? "";
         const conflicts = failed.startsWith(MERGE_CONFLICTS) || failed.startsWith(CHECKED_OUT);
-        if (!unpushed || personHolds || conflicts || o.remote.down || (o.remote.refusing ?? []).includes(i.job!.branch)) delete could[i.key];
+        if (!unpushed || personHolds || i.live.length > 0 || conflicts || o.remote.down || (o.remote.refusing ?? []).includes(i.job!.branch)) delete could[i.key];
         else {
           could[i.key] ??= { since: o.at, ticks: 0 };
           if (isTick(o) && Date.parse(o.at) >= Date.parse(could[i.key]!.since) + 10 * 60_000) could[i.key]!.ticks++;
@@ -1332,7 +1344,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "I2",
-    why: "Done means gone: within 2 ticks after its Item ends, what Scope Soup and its agents left for it is removed (worktree, tags, stash, extra branches), or, when it holds work found nowhere else, kept and reported on the Item with its sha (#236).",
+    why: "Done means gone: within 2 ticks after its Item ends on the host (a close owed to a host that was down gets there within 5 ticks), what Scope Soup and its agents left for it is removed (worktree, tags, stash, extra branches), or, when it holds work found nowhere else, kept and reported on the Item with its sha (#236).",
     check(o, _prev, memo) {
       // Reported as kept: `ref@sha`, from the events since the start.
       const reported = (memo.leftoversKept ??= {}) as Record<string, true>;
@@ -1340,6 +1352,10 @@ export const RULES: Rule[] = [
         const data = (e.data ?? {}) as Record<string, unknown>;
         if (e.kind === "orchestrator.leftover_kept") reported[`${String(data.ref)}@${String(data.sha)}`] = true;
       }
+      // Its end is on the host: while the host has not taken its merged line (it was down), the Item is open there, and the line is owed.
+      // That lasts a few ticks at most once the host is up again.
+      const hostOpen = (memo.hostOpen ??= {}) as Record<string, boolean>;
+      for (const i of o.items) if (i.host) hostOpen[i.key] = i.host.state !== "done" && i.host.state !== "abandoned";
       const excused = (key: string, ref: string, sha: string | undefined): boolean => o.git.unique.has(key) && !!reported[`${ref}@${sha}`];
       return first(o.items, (i) => {
         const left: string[] = [];
@@ -1350,7 +1366,10 @@ export const RULES: Rule[] = [
           if (ref.startsWith("refs/heads/") && ref !== `refs/heads/scopesoup/${i.id}` && o.git.branches.has(ref.slice(11)) && !excused(ref, ref, o.git.branches.get(ref.slice(11)))) left.push(ref);
         }
         if (o.git.stash.some((s) => s.item === i.key && s.scopesoup && !excused(`stash:${s.sha}`, "refs/stash", s.sha))) left.push("a stash entry");
-        const n = ticksSince(memo, `I2|${i.key}`, isClosed(i) && left.length > 0, o);
+        const ended = isClosed(i) && left.length > 0;
+        const owed = ticksSince(memo, `I2|${i.key}|owed`, ended && hostOpen[i.key] === true, o, isTick(o) && !o.remote.down);
+        const n = ticksSince(memo, `I2|${i.key}`, ended && !hostOpen[i.key], o);
+        if (owed > 5) return `${i.id} is ${i.item.state} here, the host shows it open, and ${left.join(", ")} is still there after ${owed} ticks with the host up`;
         return n > 2 ? `${i.id} is ${i.item.state} but ${left.join(", ")} is still there after ${n} ticks` : null;
       });
     },
@@ -1751,7 +1770,7 @@ export const RULES: Rule[] = [
   // --- O. Restructurings a person accepted (decision 179) ---
   {
     id: "O1",
-    why: "Each operation of an accepted restructuring happens exactly once, whatever broke halfway, and nothing else is written for it; an edit replaces only the text it was made on (#395).",
+    why: "Each operation of an accepted restructuring happens exactly once, whatever broke halfway, and nothing else is written for it; an edit replaces only the text it was made on (#395), and is made again only over a person's newer text that someone chose to replace.",
     check(o) {
       // Also one that reached the remote later than it was made.
       const marked = new Map<string, string>();
@@ -1856,7 +1875,10 @@ function writtenWrong(o: Observation, id: string, restructured: Restructured): s
     };
     if (!before) happened(`create ${it}`);
     else if (itemTextHash(before) !== itemTextHash(after)) {
-      happened(`edit ${it}`);
+      // Not a second time when a person wrote over the first one, and whoever accepted again chose to replace that newer text (checked below).
+      const earlier = restructured.writes.slice(0, place).filter((each) => each.id === item && each.before && itemTextHash(each.before) !== itemTextHash(each.after));
+      const newer = earlier.length > 0 && earlier.every((each) => itemTextHash(each.before!) !== itemTextHash(before) && itemTextHash(each.after) !== itemTextHash(before));
+      if (!newer) happened(`edit ${it}`);
       if (!listed.some((op) => op.op === "edit" && op.item === it && op.seen === itemTextHash(before))) return `its edit of ${item} replaced a text it was not made on: ${before.body}`;
       if (`metaBranch:work:${item}` !== restructured.item && !restructured.on.has(`${item} ${itemTextHash(before)}`)) return `its edit of ${item} replaced a text that triage did not have when it started and nobody chose to replace: ${before.body}`;
     }

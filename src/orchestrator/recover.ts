@@ -19,6 +19,7 @@
 // from its question comments. `jobFromHost` reads those. Its answers stay on the host and are read from there, so none is restored into the store.
 
 import { restructuringNow } from "../core/restructure.ts";
+import { triageScope } from "../core/scope.ts";
 import type { LogRecord, OpenQuestion, RecordedAnswer, Session, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { linkAsked, rewriteAsks } from "../core/questions.ts";
@@ -26,7 +27,7 @@ import type { Store } from "../store/store.ts";
 import type { Context } from "./context.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 import type { Ask, Decision, Finding, Job, JobStep, ParkedAs } from "./jobs.ts";
-import { formatFindings, atStep, editParked, owesHandOver, parkJob, parkedOf, stepAt, WRAPPED_UP } from "./jobs.ts";
+import { formatFindings, atStep, editParked, owesHandOver, parkJob, parkedOf, proposing, stepAt, WRAPPED_UP } from "./jobs.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 
 const SEEN_KEY = "orchestrator.logs_read";
@@ -56,7 +57,7 @@ export function jobFromLog(item: WorkItem): Job | null {
     const line = lineOf(asked);
     const parked = str(line?.fields.parked);
     const as: ParkedAs = PARKED_AS.includes(parked) ? (parked as ParkedAs) : "needs-decision";
-    const set = as === "needs-decision" && !asked.proposal ? questionSet(log, open, lineOf) : [];
+    const set = as === "needs-decision" && !asked.proposal ? questionSet(open, lineOf) : [];
     // Triage asked several questions (park writes one log line each): all of them wait again, in log order.
     if (set.length > 1) return parkOnDecisions(job, set);
     // The implement step asked: it waits at that step, and an answer goes on with its work on the pushed branch, told where the last
@@ -158,7 +159,7 @@ export function jobFromHost(item: WorkItem): Job | null {
   if (rewrite) {
     const questions = rewrite.questions.map((each): Decision => {
       const link = linkAsked(item.ref, each.question);
-      return { ...decisionOf(each), ...(link ? { link: { ...link, ...(each.context ? { reason: each.context } : {}) } } : {}) };
+      return { ...decisionOf(each), ...(link ? proposing(item.ref, { ...link, ...(each.context ? { reason: each.context } : {}) }) : {}) };
     });
     job.triage ??= { ready: true, size: "medium", paths: [], hidesDecision: false };
     job.triage.hidesDecision = questions.length > 0;
@@ -209,7 +210,7 @@ function fromLines(item: WorkItem, log: readonly LogRecord[], startedAt: string)
   if (triage) {
     const size = triage.fields.size;
     job.triage = {
-      ready: true, size: size === "small" || size === "large" ? size : "medium", paths: [], hidesDecision: false,
+      ready: true, size: size === "small" || size === "large" ? size : "medium", paths: triageScope(log)?.paths ?? [], hidesDecision: false,
     };
   }
   const implement = lastOf("implement");
@@ -280,21 +281,12 @@ function resumeFromLines(job: Job, log: readonly LogRecord[], sessions: readonly
 const decisionOf = (asked: OpenQuestion): Decision => ({ question: asked.question, options: asked.options, recommendation: asked.recommendation ?? "", ...(asked.context ? { context: asked.context } : {}), ...(asked.multiSelect ? { multiSelect: true as const } : {}) });
 
 /**
- * The open questions of the newest parked, in log order: the run of Scope Soup question lines that ends with the newest open
- * question (park writes a parked state's questions one after the other), kept when still open, a "needs-decision" parked and not a
- * proposed restructuring. An earlier parked's questions are cut off by the Scope Soup lines written between them.
+ * The open questions of the newest park, in log order: those of its set (`parkSet`), kept when a "needs-decision" park asked them and not
+ * a proposed restructuring. Not read from where the lines stand: other lines of the same second may come between them (#390).
  */
-function questionSet(log: readonly LogRecord[], open: readonly OpenQuestion[], lineOf: (question: OpenQuestion) => LogRecord | undefined): OpenQuestion[] {
-  const newest = lineOf(open[open.length - 1]!);
-  const end = newest ? log.indexOf(newest) : -1;
-  if (end < 0) return [];
-  let start = end;
-  while (start > 0 && log[start - 1]!.kind === "question") start--;
-  const run = log.slice(start, end + 1);
-  return open.filter((question) => {
-    const line = lineOf(question);
-    return !question.proposal && !!line && run.includes(line) && line.fields.parked === "needs-decision" && question.question.trim() !== "";
-  });
+function questionSet(open: readonly OpenQuestion[], lineOf: (question: OpenQuestion) => LogRecord | undefined): OpenQuestion[] {
+  const newest = open[open.length - 1]!;
+  return open.filter((question) => question.set === newest.set && !question.proposal && lineOf(question)?.fields.parked === "needs-decision" && question.question.trim() !== "");
 }
 
 function readSeen(store: Store): string[] {
