@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import type { DoneOp, Hierarchy, RestructureOp } from "../model/restructure.ts";
+import type { DoneOp, Hierarchy, OpLinkType, RestructureOp } from "../model/restructure.ts";
 import { asOps, begunIn, opsWords } from "../model/restructure.ts";
 import type { Ref, WorkItem } from "../model/types.ts";
 import { itemTextHash } from "./answerReuse.ts";
@@ -13,7 +13,7 @@ const ref = (id: string): Ref => ({ host: "h", kind: "work", id });
 const work = (id: string, over: Partial<WorkItem> = {}): WorkItem => ({ ref: ref(id), title: `Item ${id}`, body: `Text ${id}.`, state: "todo", hostState: "open", labels: [], blockedBy: [], openChildren: 0, updatedAt: "2026-11-18T09:00:00Z", ...over });
 const seen = (id: string): string => itemTextHash(work(id));
 const create = (item: string): RestructureOp => ({ op: "create", item, title: `New ${item}`, description: "", verification: "" });
-const link = (item: string, type: "parent" | "blockedBy" | "related", to: string, op: "link" | "unlink" = "link"): RestructureOp => ({ op, item, type, to });
+const link = (item: string, type: OpLinkType, to: string, op: "link" | "unlink" = "link"): RestructureOp => ({ op, item, type, to });
 const WORKS = ["1", "2", "3", "4"].map((id) => work(id));
 const check = (ops: RestructureOp[], over: Partial<StructureNow> = {}) => checkOps(ops, { subject: ref("1"), works: WORKS, done: [], ...over });
 const whys = (ops: RestructureOp[], over: Partial<StructureNow> = {}): string[] => {
@@ -71,6 +71,22 @@ describe("the check of a restructuring", () => {
     refused([{ op: "close", item: "2", duplicateOf: "2" }], /duplicate of itself/);
     refused([{ op: "close", item: "2", duplicateOf: "3" }, { op: "close", item: "3" }], /^0: .*is closed itself/);
     plan([create("new-1"), { op: "close", item: "2", duplicateOf: "new-1" }]);
+  });
+
+  test("an Item is a duplicate of at most one: a second one is refused, not put in the place of the first (#390)", () => {
+    const second = (other: string): RegExp => new RegExp(`^1: .*2.* is a duplicate of .*${other}.* already: an Item has at most one`);
+    refused([link("2", "duplicateOf", "3"), link("2", "duplicateOf", "4")], second("3"));
+    refused([link("2", "duplicateOf", "3"), { op: "close", item: "2", duplicateOf: "4" }], second("3"));
+    for (const there of [{ links: [{ type: "duplicateOf" as const, item: ref("3") }] }, { duplicateOf: ref("3") }]) {
+      const works = [work("1"), work("2", there), work("3"), work("4")];
+      refused([create("new-1"), link("2", "duplicateOf", "4")], second("3"), { works });
+      refused([create("new-1"), { op: "close", item: "2", duplicateOf: "4" }], second("3"), { works });
+      // The same one again, and another in its place.
+      plan([link("2", "duplicateOf", "3"), { op: "close", item: "2", duplicateOf: "3" }], { works });
+      plan([link("2", "duplicateOf", "4"), link("2", "duplicateOf", "3", "unlink"), { op: "close", item: "2", duplicateOf: "4" }], { works });
+    }
+    // Two Items may be duplicates of one.
+    plan([link("2", "duplicateOf", "4"), link("3", "duplicateOf", "4")]);
   });
 
   test("the order of the list does not matter: parents before their children, and the triaged Item closed last", () => {

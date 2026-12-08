@@ -265,6 +265,12 @@ export function checkOps(ops: readonly RestructureOp[], now: StructureNow): { pl
     const through = !waitsThrough(at(from)!, ref(on), all.map((work) => (going.has(refKey(work.ref)) ? { ...work, state: "abandoned" as const } : work)));
     return `${said(from)} already waits on ${said(on)}, directly or through other Items${through ? " (one this list closes: that is done last, so remove its link here too)" : ""}`;
   };
+  const duplicateOf = (item: WorkItem): Ref | undefined => item.links?.find((each) => each.type === "duplicateOf")?.item ?? item.duplicateOf;
+  /** Why `name` cannot become a duplicate of `to`: it is one of another Item. The write would put the new one in its place. */
+  const duplicate = (name: string, to: string): string | undefined => {
+    const of = duplicateOf(at(name)!);
+    return of && refKey(of) !== key(to) ? `${said(name)} is a duplicate of ${said(nameOf(ops, now, of))} already: an Item has at most one, so that link must be removed too.` : undefined;
+  };
   let made: WorkItem[] | undefined;
   for (const { index, op } of links) {
     const no = (why: string): void => void problems.push({ op: index, why });
@@ -277,6 +283,15 @@ export function checkOps(ops: readonly RestructureOp[], now: StructureNow): { pl
         const ring = waits(op.to, op.item);
         if (ring) no(`${ring}: the two would wait on each other for good.`);
         else change(op.item, { blockedBy: [...item.blockedBy, ref(op.to)] });
+      }
+    }
+    if (op.type === "duplicateOf") {
+      const others = (item.links ?? []).filter((each) => each.type !== "duplicateOf" || refKey(each.item) !== key(op.to));
+      if (op.op === "unlink") change(op.item, { links: others, ...(item.duplicateOf && refKey(item.duplicateOf) === key(op.to) ? { duplicateOf: undefined } : {}) });
+      else {
+        const second = duplicate(op.item, op.to);
+        if (second) no(second);
+        else change(op.item, { links: [...others, { type: "duplicateOf", item: ref(op.to) }] });
       }
     }
     if (op.type === "parent") {
@@ -298,6 +313,11 @@ export function checkOps(ops: readonly RestructureOp[], now: StructureNow): { pl
         moved.push({ op: index, item: op.item });
       }
     }
+  }
+  for (const index of plan.closes) {
+    const op = ops[index]!;
+    const second = op.op === "close" && op.duplicateOf ? duplicate(op.item, op.duplicateOf) : undefined;
+    if (second) problems.push({ op: index, why: second });
   }
   if (problems.length > 0) return { problems };
   const refused = plan.links.length > 0 ? now.linkRefused?.(made ?? [...then.values()], plan.links) : undefined;
