@@ -117,6 +117,8 @@ export interface JobStage {
   push?: { since: string; error: string };
   /** Its work is on another machine and not pushed yet, as the tick last looked (#344): the revision, and since when. */
   elsewhere?: { head: string; since: string };
+  /** The review found nothing left, and the Item is not closed yet because the remote cannot be read (#424): why. It is tried again every tick. */
+  closeWaits?: string;
   /** How many times the job parked: a question line of a lower park number is one it settled already (`earlierPark`). */
   parks?: number;
 }

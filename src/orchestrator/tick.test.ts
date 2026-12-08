@@ -1945,6 +1945,25 @@ describe("nothing committed closes an Item only when there is nothing anywhere (
     assert.deepEqual([w.closes, w.job("1")?.nothingLeft], [[], undefined]);
   });
 
+  test("a remote that cannot be read at the close: it waits and is tried again, nobody is asked (#424)", async () => {
+    const w = await toNothingReview();
+    let unreadable = true;
+    w.runner.workHeld = async () => {
+      if (unreadable) throw new RemoteUnread("origin could not be read");
+      return null;
+    };
+    await step(w, "1", "succeeded", REVIEW_OK);
+    await w.run();
+    assert.deepEqual([w.closes, parkedOf(w.job("1")), w.job("1")?.nothingLeft?.approved], [[], undefined, true]);
+    assert.match(w.reasons("orchestrator.remote_wait")[0] ?? "", /waits to be closed as done: origin could not be read/);
+    assert.equal(w.reasons("orchestrator.remote_wait").length, 1, "said once while it stays the same");
+    unreadable = false;
+    w.clock.ms += 1000;
+    await w.run();
+    assert.equal(w.closes.length, 1, "closed once the remote answers");
+    assert.equal(w.store.get<WorkItem>(ref("1"))?.state, "done");
+  });
+
   test("a child added during the review: the close waits until it is done (decision 130)", async () => {
     const w = await toNothingReview();
     w.store.put(item("2", { parent: ref("1"), backlog: true }), "sync", new Date(w.clock.ms).toISOString());

@@ -397,6 +397,13 @@ test("a same-files wait shows on the card over Scope Soup's own leftover hold, n
   assert.match(held(alice), /^held by Alice/);
 });
 
+test("a close that waits for the remote says so, and asks nobody (#424)", () => {
+  const subject = ref("work", 1);
+  const waiting = turnOf(snapshot({ works: [work(1)], jobs: [{ subject, stage: "review", step: "review", closeWaits: "origin could not be read", phase: { at: "review", run: { is: "waiting" } } }] }), 1);
+  assert.equal(waiting.actor, "nobody");
+  assert.match(waiting.reason, /nothing is left to do, and it is closed as done once the remote can be read.*origin could not be read/);
+});
+
 test("with a job, the lane and the reason follow what the Item waits for (decisions 2 and 3, #230)", () => {
   const laneOf = (s: Snapshot, id: number) => situate(s.works.find((each) => each.ref.id === String(id))!, buildIndex(s)).lane;
   const subject = ref("work", 1);

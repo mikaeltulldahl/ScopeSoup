@@ -270,6 +270,8 @@ function nextStepTurn(situation: Situation, ctx: TurnContext, slot: Draft): Draf
   // Its work is on another machine and not pushed yet (#344): nobody is asked; it goes on once that machine pushes it.
   const away = job?.elsewhere;
   if (away) return { actor: "nobody", tone: "blocked", since: away.since, reason: `its work (revision ${away.head.slice(0, 7)}) is on another machine and not pushed yet; it goes on once that machine pushes it, or move it to To do to start over` };
+  // The review found nothing left and the close waits to read the remote (#424): nobody is asked.
+  if (job?.closeWaits) return { actor: "nobody", tone: "blocked", reason: `nothing is left to do, and it is closed as done once the remote can be read; it tries again by itself (${job.closeWaits})` };
   return slot;
 }
 

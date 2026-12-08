@@ -19,7 +19,7 @@ import { readLinks } from "../store/links.ts";
 import { linkQuestion, rewriteAsks } from "../core/questions.ts";
 import { answersText, knownAnswers } from "../store/answers.ts";
 import { CHECKED_OUT, COMMIT_REFUSED, MERGE_CONFLICTS, pushStuck } from "../core/turns.ts";
-import { CheckedOutElsewhere, CommitRefused, MergeConflict } from "./worktree.ts";
+import { CheckedOutElsewhere, CommitRefused, MergeConflict, RemoteUnread } from "./worktree.ts";
 import { readOwedPushes, writeOwedPushes } from "./owedPushes.ts";
 import type { OwedPush } from "./owedPushes.ts";
 import { persistenceLimits } from "../config/persistence.ts";
@@ -922,7 +922,10 @@ export async function emptyBranch(ctx: Context, job: Job): Promise<string | null
   return ahead > 0 ? null : `The branch ${job.branch} has no commits over ${ctx.config.mainBranch}, so there is no change to review or merge.`;
 }
 
-/** Null when the Item's branch and workspace were read and hold no work (decision 175), else what is there or why that cannot be told. */
+/**
+ * Null when the Item's branch and workspace were read and hold no work (decision 175), else what is there or why that cannot be told.
+ * Throws `RemoteUnread` when only the pushed branch is unknown, which is not a reason for a person but for trying again.
+ */
 async function workHeld(ctx: Context, job: Job): Promise<string | null> {
   if (!ctx.deps.runner.workHeld) return "Whether its workspace holds work cannot be told here.";
   return ctx.deps.runner.workHeld(job.branch, job.workspace);
@@ -1590,7 +1593,11 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     // branch that cannot be read, is never "nothing": that goes to a person, as does a level where no review runs (to close it, or to
     // answer, which runs the step again). In any other fix round the step failed.
     const first = job.fixRounds === 0 || job.head === undefined;
-    const held = empty && first ? await workHeld(ctx, job) : null;
+    // An unreadable remote does not park it here: the close reads it again right before, and waits for it (`closeNothingLeft`).
+    const held = empty && first ? await workHeld(ctx, job).catch((error: unknown) => {
+      if (error instanceof RemoteUnread) return null;
+      throw error;
+    }) : null;
     if (empty && first && held === null && ctx.config.level >= 3) {
       delete job.resumeWith;
       job.nothingLeft = { summary: clipText(answer.summary.trim() || "nothing", 600) };
@@ -1704,7 +1711,17 @@ export async function closeNothingLeft(ctx: Context, job: Job, item: WorkItem | 
   const key = refKey(job.item);
   const said = job.nothingLeft?.summary ?? "nothing";
   delete job.resumeWith;
-  const held = await workHeld(ctx, job);
+  let held: string | null;
+  try {
+    held = await workHeld(ctx, job);
+  } catch (error) {
+    if (!(error instanceof RemoteUnread) || !job.nothingLeft) throw error;
+    // Not known whether a pushed branch has work: nothing is closed and nobody is asked; the next tick reads the remote again (#271, #424).
+    if (job.nothingLeft.waits !== error.message) ctx.say("orchestrator.remote_wait", `${job.item.id} waits to be closed as done: ${error.message}. It is tried again when ${ctx.config.remote} answers.`, key);
+    job.nothingLeft.waits = error.message;
+    return;
+  }
+  if (job.nothingLeft) delete job.nothingLeft.waits;
   if (held !== null) {
     return parkNothing(ctx, job, `The implementor and the review found nothing left to do, but there may be work: ${held} Nothing was closed. Answer here to have the implementor commit that work, or close the Item if nothing is left. The implementor said: ${said}`);
   }
