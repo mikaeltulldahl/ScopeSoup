@@ -600,7 +600,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
     }
     if (typeof body.ref !== "string" || (body.direction !== "up" && body.direction !== "down")) return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "direction": "up" or "down" }.');
-    const current = loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === body.ref);
+    const current = workByKey(body.ref);
     if (!current || current.state === "done" || current.state === "abandoned") return sendError(response, 404, "ITEM_NOT_FOUND", `No open item ${body.ref}.`);
     const unordered = orderOff(current);
     if (unordered) return sendError(response, 409, "REFUSED", unordered);
@@ -1053,7 +1053,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "session": "the agent session id", "message": "text" }.');
     }
     if (!options.chat) return sendError(response, 409, "CHAT_REFUSED", "This server has no project configuration, so it runs no sessions.");
-    if (!loadSnapshot(store, snapshotNow(), ownClaimant).works.some((work) => refKey(work.ref) === ref)) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
+    if (!workByKey(ref)) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const sent = await options.chat.send(ref, session, message, by().who);
     if (!sent.ok) return sendError(response, sent.status, sent.code, sent.message);
     return sendJson(response, 202, { turn: sent.turn.id });
@@ -1489,7 +1489,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     }
     const { ref } = body;
     if (typeof ref !== "string") return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id" }.');
-    const item = loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === ref);
+    const item = workByKey(ref);
     if (!item) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     if (item.draft) return sendError(response, 409, "REFUSED", `${item.ref.id} is a draft: approve it first.`);
     const parked = loadJobs(store)[refKey(item.ref)];
@@ -1772,7 +1772,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "at": "when the proposed rewrite was made", "action": "accept" | "edit" | "reject", "text"?: "with edit" }.');
     }
     if (action === "edit" && (typeof text !== "string" || text.trim() === "")) return sendError(response, 400, "BAD_FIELD", "Edit gives the description as text that is not empty.");
-    const item = loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === ref);
+    const item = workByKey(ref);
     if (!item) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const subject = item.ref;
     const proposal = readProposedRewrites(store)[ref];
@@ -3135,7 +3135,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (picks.some((pick) => pick.id === id)) return sendError(response, 400, "DUPLICATE_DECISION", "Give one pick for each decision.");
       picks.push({ id, action, ...(action === "overturn" ? { answer: (answer as string).trim() } : {}) });
     }
-    const item = loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === ref);
+    const item = workByKey(ref);
     if (!item) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const decisions: Assumption[] = [];
     for (const pick of picks) {
@@ -3226,7 +3226,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
     }
     if (typeof body.ref !== "string") return sendError(response, 400, "REF_MISSING", 'Give { "ref": "host:work:id", ... }.');
-    const current: WorkItem | undefined = loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === body.ref);
+    const current: WorkItem | undefined = workByKey(body.ref);
     const write = current ? metaOf(current.ref)?.write : undefined;
     const onItems = !!write?.editWork;
     const onHost = !onItems && hostEdit !== undefined && current?.ref.host === hostEdit.host;
@@ -3433,7 +3433,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (typeof body.ref !== "string" || typeof body.text !== "string" || body.text.trim() === "" || supersedes === null || supersedes.length === 0) {
       return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "text": "the item\'s text", "supersedes": ["version ids"] }.');
     }
-    const current = loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === body.ref);
+    const current = workByKey(body.ref);
     const write = current ? metaOf(current.ref)?.write : undefined;
     if (!current || !write?.resolveConflict) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${body.ref} that can be edited here.`);
     try {
@@ -4089,7 +4089,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (path === "/api/chat") {
         const ref = url.searchParams.get("ref");
         if (!ref) return sendError(response, 400, "REF_MISSING", "Give the item as ?ref=host:work:id.");
-        if (!loadSnapshot(store, snapshotNow(), ownClaimant).works.some((work) => refKey(work.ref) === ref)) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
+        if (!workByKey(ref)) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
         if (!options.chat) return sendJson(response, 200, { now: now().toISOString(), sessions: [], blocked: "This server has no project configuration, so it runs no sessions." });
         return sendJson(response, 200, options.chat.view(ref));
       }
