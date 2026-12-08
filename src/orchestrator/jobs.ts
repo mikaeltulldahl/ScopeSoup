@@ -1327,6 +1327,12 @@ export function answeredInLog(job: Job, item: DecidedOn): boolean {
   return questions.length > 0 && questions.every((question) => named.some((line) => line.fields.toQuestion === question));
 }
 
+/** Every question comment of the rewrite the job is parked on has its answer on the host (read back into the item). */
+export function rewriteAnswered(job: Job, item: Pick<WorkItem, "answers"> | null | undefined): boolean {
+  const posted = rewritePosted(job);
+  return !!posted && posted.questions.length > 0 && posted.questions.every((id) => (item?.answers ?? []).some((answer) => answer.to === id));
+}
+
 /** Why an answer to a rewrite is refused: no rewrite parked on the item (any more), the page read another parked state, or the answers do not fit its questions. */
 export type RewriteRefusal = "no-rewrite" | "parked-changed" | "answers";
 

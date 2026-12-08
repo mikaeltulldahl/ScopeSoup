@@ -1012,7 +1012,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (job && parkedOf(job)) {
       const settled = questionsSettled(job, after);
       if (settled && !settled.withdrawn) released = releaseJob(store, item.ref, by().who, at, settled.reason);
-      else if (waits.length === 0 && parkedForAnswer(phaseOf(job))) {
+      // A rewrite's questions are followed by the tick (`followRewrite`), as replies on the host are: all the recommendations leave the rewrite for Accept.
+      else if (waits.length === 0 && !rewritePosted(job) && parkedForAnswer(phaseOf(job))) {
         released = releaseJob(store, item.ref, by().who, at, `${by().who} answered: ${posts.map((post) => post.text).join(" | ")}`);
       }
     }

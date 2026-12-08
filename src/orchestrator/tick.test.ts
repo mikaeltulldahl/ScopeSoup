@@ -60,6 +60,7 @@ import { QUEUE_KEY, readQueueHealth, requestQueueResume } from "./queueHealth.ts
 import { defaultConfig, initialState, step as queueStep } from "../queue/index.ts";
 import type { Job, JobFields, JobParked } from "./jobs.ts";
 import { applyMove, moveWhys } from "../server/moves.ts";
+import { createServer } from "../server/server.ts";
 
 /** The sha of the job's change on main, once it merged. */
 const shaOf = (job: Job | null | undefined): string | undefined => (job?.at.kind === "merged" ? job.at.sha : undefined);
@@ -8069,3 +8070,178 @@ test("a push owed whose claim a person's start over let go: the claim goes, and 
   assert.deepEqual(readOwedPushes(w.store), []);
   assert.ok(w.runner.saved.includes("push scopesoup/1"));
 });
+
+// --- two boards on one GitHub: the questions of a rewrite answered on one are not asked on the other (#432) ---
+
+const UNITS = [
+  QUESTION,
+  { question: "Round up or down?", options: [{ label: "Down", description: "As the tables do." }, { label: "Up", description: "Safer." }], recommendation: "Down" },
+  { question: "Which datum?", options: [{ label: "Chart datum", description: "Lowest tide." }, { label: "Mean sea level", description: "The mean." }], recommendation: "Chart datum" },
+];
+
+/** Machine A's triage parked a rewrite with three questions on a fake GitHub; machine B, with a store of its own, has read it. */
+async function twoBoards() {
+  const a = await questionWorld();
+  a.w.runner.end("1", "succeeded", { ...TRIAGE, questions: UNITS });
+  await tick(a.deps);
+  const b = world(config({ machineName: "laptop-b" }), [ghItem("1")]);
+  b.store.addUsageSample(usage(0.1, 0.1));
+  const hostB = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: a.fake.fetch, allowWrites: true, conventions: true, records: a.fake.records.machine("laptop-b"), login: "scopesoup-bot" });
+  const syncB = async (): Promise<void> => {
+    const read = await hostB.work.getWork(ghRef("1"));
+    if (read) b.store.put(read, "sync", new Date(b.clock.ms).toISOString());
+  };
+  const depsB = b.depsFor();
+  const real = createHostActions({ host: hostB, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: b.store });
+  depsB.actions.settleQuestions = real.settleQuestions;
+  await syncB();
+  await tick(depsB);
+  const realA = createHostActions({ host: a.host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: a.w.store });
+  const server = createServer({
+    store: a.w.store, port: 0,
+    questions: { host: "github", answer: realA.answerQuestion!, answerMany: realA.answerQuestions!, checkRewrite: realA.checkRewrite! },
+    description: { host: "github", replace: realA.replaceDescription! },
+    labels: { host: "github", change: realA.changeLabels! },
+    syncNow: a.sync,
+  });
+  const base = (await server.start()).url;
+  const post = (path: string, body: Record<string, unknown>) => fetch(`${base}${path}`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify(body) });
+  /** What B's board says of Item 1 after it has read GitHub again and ticked. */
+  const boardB = async (): Promise<{ reason: string; asks: string[] }> => {
+    await syncB();
+    b.clock.ms += 60_000;
+    await tick(depsB);
+    const { reason, parked } = cardOf(b.store, new Date(b.clock.ms));
+    return { reason, asks: (parked ?? []).flatMap((each) => each.rewrite?.questions.map((question) => question.question) ?? []) };
+  };
+  return { a, b, post, boardB, stop: () => server.stop() };
+}
+
+/** The words of the card of Item 1 in a board's snapshot, and the rewrite its job is parked on. */
+function cardOf(store: Store, now: Date): { reason: string; parked: ReturnType<typeof loadSnapshot>["parked"] } {
+  const snapshot = loadSnapshot(store, now.toISOString());
+  const board = buildBoard(snapshot, now);
+  const card = [...board.yourTurn, ...board.lanes.flatMap((lane) => lane.cards)].find((each) => each.key === ghKey("1"));
+  return { reason: card?.reason ?? "", parked: snapshot.parked };
+}
+
+const ACCEPT_WORDS = /^Accept, edit or reject the rewrite of the description: its questions are answered/;
+
+describe("a rewrite's questions answered on one machine (#432)", () => {
+  for (const via of ["POST /api/rewrite", "POST /api/answers naming each question's comment"]) {
+    const answer = async (boards: Awaited<ReturnType<typeof twoBoards>>, answers: string[]): Promise<void> => {
+      const job = loadJobs(boards.a.w.store)[ghKey("1")]!;
+      const response = via === "POST /api/rewrite"
+        ? await boards.post("/api/rewrite", { ref: ghKey("1"), parkedAt: parkedOf(job)!.at, answers, action: "accept" })
+        : await boards.post("/api/answers", { ref: ghKey("1"), answers: rewritePosted(job)!.questions.map((to, index) => ({ to, answer: answers[index]! })) });
+      assert.equal(response.status, 200, await response.clone().text());
+      for (let round = 0; round < 2; round++) {
+        boards.a.w.clock.ms += 60_000;
+        await tick(boards.a.deps);
+      }
+    };
+
+    test(`${via}: the recommendations: the questions are not asked on B, and B follows what is decided about the rewrite`, async () => {
+      const boards = await twoBoards();
+      try {
+        const { a, b, boardB } = boards;
+        const before = await boardB();
+        assert.deepEqual(before.asks, UNITS.map((each) => each.question));
+        assert.match(before.reason, /^Answer the question/);
+        const recommended = UNITS.map((each) => each.recommendation);
+        if (via === "POST /api/rewrite") {
+          // The page's Accept answers the questions and decides the rewrite in one request: nothing is left to ask anywhere.
+          await answer(boards, recommended);
+          assert.equal(rewritePosted(loadJobs(a.w.store)[ghKey("1")]), undefined);
+          const after = await boardB();
+          assert.equal(parkedOf(loadJobs(b.store)[ghKey("1")]), undefined);
+          assert.deepEqual(after.asks, []);
+          assert.doesNotMatch(after.reason, /Answer the question|questions? wait/);
+          return;
+        }
+        // One by one: the questions are answered, and the rewrite waits for a person, here and there, saying so.
+        await answer(boards, recommended);
+        const mine = cardOf(a.w.store, new Date(a.w.clock.ms));
+        assert.match(mine.reason, ACCEPT_WORDS);
+        const theirs = await boardB();
+        assert.match(theirs.reason, ACCEPT_WORDS);
+        assert.equal(parkedOf(loadJobs(b.store)[ghKey("1")])?.as, "needs-decision");
+        // A person accepts it on A: B lets go of the park too.
+        const job = loadJobs(a.w.store)[ghKey("1")]!;
+        const response = await boards.post("/api/rewrite", { ref: ghKey("1"), parkedAt: parkedOf(job)!.at, answers: recommended, action: "accept" });
+        assert.equal(response.status, 200, await response.clone().text());
+        await boardB();
+        assert.equal(parkedOf(loadJobs(b.store)[ghKey("1")]), undefined);
+        assert.match(b.reasons("orchestrator.job_released").at(-1) ?? "", /decided the triage's rewrite \(round 1\) on github/);
+      } finally {
+        await boards.stop();
+      }
+    });
+
+    test(`${via}: other answers: the triage runs again on A, and B does not ask the old questions`, async () => {
+      const boards = await twoBoards();
+      try {
+        await answer(boards, ["Imperial", "Up", "Mean sea level"]);
+        assert.deepEqual(roles(boards.a.w), ["triage", "triage"]);
+        const after = await boardBOf(boards);
+        assert.deepEqual(after.asks, []);
+        assert.doesNotMatch(after.reason, /Answer the question|questions? wait/);
+      } finally {
+        await boards.stop();
+      }
+    });
+  }
+});
+
+const boardBOf = (boards: Awaited<ReturnType<typeof twoBoards>>) => boards.boardB();
+
+test("Jira: a rewrite decided on one machine ends the park on another, as on GitHub (#432)", async () => {
+  const a = world(config({ level: 2, ...MERGES }));
+  const jira = writable("cloud", { clock: a.clock });
+  const made = await jira.write.createWork!({ title: "Tide table in metres", body: "Show the tides.", verification: "The table says m.", lane: "todo" });
+  const key = refKey(made.work);
+  const syncInto = async (into: World): Promise<void> => {
+    const item = await jira.host.work.getWork(made.work);
+    if (item) into.store.put(item, "sync", new Date(a.clock.ms).toISOString());
+  };
+  await syncInto(a);
+  a.store.addUsageSample(usage(0.1, 0.1));
+  const depsA = a.depsFor();
+  depsA.actions = createHostActions({ host: jira.host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config({ level: 2, ...MERGES }), store: a.store });
+  await tick(depsA);
+  a.runner.end(made.work.id, "succeeded", TRIAGE);
+  await tick(depsA);
+  const posted = rewritePosted(loadJobs(a.store)[key])!;
+  assert.equal(posted.questions.length, 1);
+
+  const b = world(config({ level: 2, ...MERGES, machineName: "laptop-b" }));
+  b.store.addUsageSample(usage(0.1, 0.1));
+  const hostB = jira.another("laptop-b");
+  const depsB = b.depsFor();
+  depsB.actions = createHostActions({ host: hostB, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config({ level: 2, ...MERGES }), store: b.store });
+  const tickB = async (): Promise<void> => {
+    const item = await hostB.work.getWork(made.work);
+    if (item) b.store.put(item, "sync", new Date(b.clock.ms).toISOString());
+    b.clock.ms += 60_000;
+    await tick(depsB);
+  };
+  await tickB();
+  assert.equal(parkedOf(loadJobs(b.store)[key])?.as, "needs-decision");
+  assert.match(cardJira(b, key).reason, /^Answer the question/);
+
+  // The question answered with the recommendation, then the rewrite accepted, both on A's board.
+  await jira.write.answerQuestion!(made.work, posted.questions[0]!, { answer: "Metric", by: "Ada" });
+  await tickB();
+  assert.equal(parkedOf(loadJobs(b.store)[key])?.as, "needs-decision");
+  assert.match(cardJira(b, key).reason, ACCEPT_WORDS);
+  await jira.write.answerQuestion!(made.work, posted.id, { answer: "Accepted the triage's rewrite.", by: "Ada", proposal: "accepted" });
+  await tickB();
+  assert.equal(parkedOf(loadJobs(b.store)[key]), undefined);
+  assert.match(b.reasons("orchestrator.job_released").at(-1) ?? "", /decided the triage's rewrite \(round 1\)/);
+});
+
+function cardJira(w: World, key: string): { reason: string } {
+  const now = new Date(w.clock.ms);
+  const board = buildBoard(loadSnapshot(w.store, now.toISOString()), now);
+  return { reason: [...board.yourTurn, ...board.lanes.flatMap((lane) => lane.cards)].find((each) => each.key === key)?.reason ?? "" };
+}

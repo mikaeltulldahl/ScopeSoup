@@ -662,9 +662,18 @@ async function questionsDeleted(ctx: Context, item: Ref, deleted: AskedText[]): 
 export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Promise<boolean> {
   const posted = rewritePosted(job);
   const rewrite = parkedRewrite(job);
-  if (!posted || posted.answered || posted.questions.length === 0 || !rewrite) return false;
+  if (!posted || posted.questions.length === 0 || !rewrite) return false;
   if (posted.askedAt && Date.parse(item.updatedAt) < Date.parse(posted.askedAt)) return false;
   const key = refKey(job.item);
+  // The rewrite itself was accepted, edited or rejected on the host (on another machine's board): the park is over here too (#432).
+  const decided = (item.answers ?? []).find((answer) => answer.to === posted.id);
+  if (decided) {
+    const was = releaseIn(ctx.jobs, key, ACTOR);
+    if (!was) return false;
+    ctx.commit("orchestrator.job_released", `${decided.by} decided the triage's rewrite (round ${rewrite.round}) on ${job.item.host}: ${decided.answer} (on another machine's board, read from ${job.item.host})`, key, { was });
+    return true;
+  }
+  if (posted.answered) return false;
   const open = new Set((item.openQuestions ?? []).map((question) => question.id));
   const given = posted.questions.map((id) => (item.answers ?? []).find((answer) => answer.to === id));
   const gone = posted.questions.flatMap((id, index) => (!open.has(id) && !given[index] ? [posted.texts?.[index] ?? { question: rewrite.questions[index]?.question ?? "" }] : []));
