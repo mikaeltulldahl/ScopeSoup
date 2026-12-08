@@ -5702,6 +5702,16 @@ function answerRewriteOf(w: World, subject: Ref, answers: string[], textHash?: s
   });
 }
 
+test("a triage that names two Items this one duplicates: only the first is proposed, as an Item has one Duplicate of (decision 188)", async () => {
+  const held = { holder: { actor: { id: "p", name: "Pat" } } };
+  const w = world(config(), [item("1"), item("2", held), item("3", held)]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  await step(w, "1", "succeeded", { ...TRIAGE, questions: [], links: [{ type: "duplicateOf", item: "2", reason: "Same ask." }, { type: "duplicateOf", item: "3", reason: "Same ask." }, { type: "related", item: "3", reason: "Same page." }] });
+  assert.deepEqual(rewriteOf(w.job("1"))?.questions.map((each) => `${each.link?.type} ${each.link?.item.id}`), ["duplicateOf 2", "related 3"]);
+  assert.deepEqual(w.reasons("orchestrator.duplicate_dropped"), ["The triage found 1 a duplicate of 2 and of 3: an Item is a duplicate of one other at most, so only 2 is proposed."]);
+});
+
 test("a merged Item reopened is open work: its conflict is asked; on GitHub a merged Item the host has not closed is Done", async () => {
   const merged = { sha: "abc", target: "main", at: "2026-11-20T10:00:00Z" };
   const w = world(config(), [item("1"), item("2", { title: "Reopened", merged: { ...merged, reopened: "2026-11-21T10:00:00Z" }, holder: { actor: { id: "p", name: "Pat" } } })]);

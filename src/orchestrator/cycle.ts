@@ -1913,8 +1913,9 @@ function waitsOn(ctx: Context, from: WorkItem, target: Ref): boolean {
 /**
  * Every link the triage names is a proposal for a person (#368): a question on the rewrite with Accept and Reject (and, for Duplicate of,
  * the answer that also closes this Item as a duplicate). Nothing of it is written before a person accepts it. Left out: a link to an
- * Item not known here, to the Item itself, to one closed or Done, a link the Items have already, and a blocker that would make a ring
- * of waits (decision 106: the other Item waits on this one already), which is said in an event.
+ * Item not known here, to the Item itself, to one closed or Done, a link the Items have already, and, each said in an event, a
+ * blocker that would make a ring of waits (decision 106: the other Item waits on this one already) and a second Duplicate of: an Item
+ * has one, so accepting both would lose the first.
  */
 function linkProposals(ctx: Context, job: Job, links: readonly ItemLinkAnswer[], item: WorkItem | null): Decision[] {
   const self = job.item.id;
@@ -1934,6 +1935,11 @@ function linkProposals(ctx: Context, job: Job, links: readonly ItemLinkAnswer[],
       continue;
     }
     const that = other.ref.id;
+    const first = link.type === "duplicateOf" ? questions.find((each) => each.duplicateOf)?.duplicateOf : undefined;
+    if (first) {
+      ctx.commit("orchestrator.duplicate_dropped", `The triage found ${self} a duplicate of ${first.id} and of ${that}: an Item is a duplicate of one other at most, so only ${first.id} is proposed.`, refKey(job.item), { duplicateOf: refKey(other.ref) });
+      continue;
+    }
     const proposed = proposing(job.item, { type: link.type, item: other.ref, ...(link.reason ? { reason: link.reason } : {}) });
     const stop = proposed.stopsOn;
     questions.push({
