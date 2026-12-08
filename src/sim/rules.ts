@@ -1345,6 +1345,9 @@ export const RULES: Rule[] = [
         const data = (e.data ?? {}) as Record<string, unknown>;
         if (e.kind === "orchestrator.leftover_kept") reported[`${String(data.ref)}@${String(data.sha)}`] = true;
       }
+      // Its end is on the host: while the host has not taken its merged line (it was down), the Item is open there, and the line is owed.
+      const hostOpen = (memo.hostOpen ??= {}) as Record<string, boolean>;
+      for (const i of o.items) if (i.host) hostOpen[i.key] = i.host.state !== "done" && i.host.state !== "abandoned";
       const excused = (key: string, ref: string, sha: string | undefined): boolean => o.git.unique.has(key) && !!reported[`${ref}@${sha}`];
       return first(o.items, (i) => {
         const left: string[] = [];
@@ -1355,7 +1358,7 @@ export const RULES: Rule[] = [
           if (ref.startsWith("refs/heads/") && ref !== `refs/heads/scopesoup/${i.id}` && o.git.branches.has(ref.slice(11)) && !excused(ref, ref, o.git.branches.get(ref.slice(11)))) left.push(ref);
         }
         if (o.git.stash.some((s) => s.item === i.key && s.scopesoup && !excused(`stash:${s.sha}`, "refs/stash", s.sha))) left.push("a stash entry");
-        const n = ticksSince(memo, `I2|${i.key}`, isClosed(i) && left.length > 0, o);
+        const n = ticksSince(memo, `I2|${i.key}`, isClosed(i) && !hostOpen[i.key] && left.length > 0, o);
         return n > 2 ? `${i.id} is ${i.item.state} but ${left.join(", ")} is still there after ${n} ticks` : null;
       });
     },

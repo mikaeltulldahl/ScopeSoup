@@ -627,6 +627,10 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     g.ensureWorktree("w-A-1", "scopesoup/A-1", key("A-1"));
     const o = obs({ action: tick, git: gitObs(g), items: [item("A-1", NOTHING, { item: workItem("A-1", { state: "done" }) })] });
     assert.match(fires("I2", o, o, o, o) ?? "", /worktree w-A-1 is still there/);
+    // Ended here only, its merged line owed to a host that was down: not counted until the host has it (#390).
+    const at = (state: "todo" | "done" | null) => ({ ...o, items: [item("A-1", NOTHING, { item: workItem("A-1", { state: "done" }), host: state && workItem("A-1", { state }) })] });
+    assert.equal(fires("I2", at("todo"), at(null), at(null), at(null), at("todo"), at("done"), at("done"), at("done")), null);
+    assert.match(fires("I2", at("todo"), at(null), at("done"), at("done"), at("done"), at("done")) ?? "", /still there/);
     // A tag holding work found nowhere else may stay, once it was reported with its sha; not before.
     const h = new FakeGit();
     const sha = h.commit([h.main], ["src/a.ts"], "work on A-1", "agent");
