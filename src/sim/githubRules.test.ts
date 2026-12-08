@@ -35,4 +35,15 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { kind: "lane", item: "1003", to: "backlog" },
     ]);
   });
+
+  test("A7: seed 3, shrunk: a question answered by a reply on GitHub is no person's turn once it is read", async () => {
+    await holdsOn("A7", { items: 6, level: 2, slots: 2, steps: 80, profile: "normal", on: "github" }, [
+      { kind: "tick" },
+      { kind: "end", item: "1001", v: 690708 },
+      { kind: "clock", ms: 1860000 },
+      { kind: "tick" },
+      { kind: "on-github", item: "1001", act: "reply", v: 88290 },
+      { kind: "edit", item: "1002", v: 993367 },
+    ]);
+  });
 });
