@@ -92,14 +92,10 @@ export interface WriterConfig {
   now: () => string;
   /** How many pushes are tried when the remote keeps moving. Default 5. */
   pushAttempts?: number;
-  /** How many times a write is done again when another local writer moved the ref first. Default 5. */
-  localAttempts?: number;
   /** The most a log may hold after one of this machine's appends. Default MAX_APPEND_LOG_BYTES (768 KB). */
   maxAppendLogBytes?: number;
   /** How old a lock file of Scope Soup's refs must be to count as left behind. Default 10 minutes (longer than any git call may run). */
   staleLockMs?: number;
-  /** For how long after one of this machine's new items was moved to a free id a write to its old id is refused. Default one hour. */
-  movedWindowMs?: number;
   /** For how long the checked-out branches and whether the remote exists are kept before they are asked again. Default 10 seconds. */
   recheckMs?: number;
   /** Runs before every write and sharing round (the adapter checks the folder is a repository's top level). */
@@ -307,6 +303,12 @@ interface ReadState {
   text(path: string): Promise<string | null>;
 }
 
+/** How many times a write is done again when another local writer moved the ref first. */
+const LOCAL_ATTEMPTS = 5;
+
+/** For how long after one of this machine's new items was moved to a free id a write to its old id is refused. */
+const MOVED_WINDOW_MS = 60 * 60_000;
+
 /** What a write outside the items may change, and what it is called when it tried to change more. */
 const AREAS = {
   settings: { owns: isSettingsPath, what: "A save of the settings" },
@@ -341,7 +343,6 @@ export function createWriter(config: WriterConfig): Writer {
   const remote = config.remote;
   if (remote !== null && !isRemoteName(remote)) throw new Error(`"${remote}" is not a remote name Scope Soup accepts.`);
   const pushAttempts = config.pushAttempts ?? 5;
-  const localAttempts = config.localAttempts ?? 5;
   const maxAppend = config.maxAppendLogBytes ?? MAX_APPEND_LOG_BYTES;
   const staleLockMs = config.staleLockMs ?? 10 * 60_000;
   // Scope Soup's own refs for the remote: what was last fetched and checked, and the last fetch as it came.
@@ -352,7 +353,6 @@ export function createWriter(config: WriterConfig): Writer {
   const marker = `refs/scopesoup-local/shared/${remote ?? "none"}/${rest}`;
   // Every commit this machine makes says so; only such commits are ever put on top again.
   const trailer = `ScopeSoup-Machine: ${machine}`;
-  const movedWindowMs = config.movedWindowMs ?? 60 * 60_000;
   const recheckMs = config.recheckMs ?? 10_000;
   let last: SharingReport | null = null;
 
@@ -492,7 +492,7 @@ export function createWriter(config: WriterConfig): Writer {
 
   /** One write: read the ref, plan, commit, move the ref from where it was read. Done again when another writer was first. */
   async function commitWrite(plan: (state: ReadState) => Promise<Plan>): Promise<{ id: string; commit: string | null; parent: string | null; changed: boolean; tree: Map<string, TreeEntry> }> {
-    for (let attempt = 1; attempt <= localAttempts; attempt++) {
+    for (let attempt = 1; attempt <= LOCAL_ATTEMPTS; attempt++) {
       let parent: string | null;
       let tree: Map<string, TreeEntry>;
       const fromCache = attempt === 1 && tipCache !== null;
@@ -568,7 +568,7 @@ export function createWriter(config: WriterConfig): Writer {
       }
       tipCache = null;
     }
-    throw new Error(`${ref} was moved by another writer on each of ${localAttempts} tries; nothing was written.`);
+    throw new Error(`${ref} was moved by another writer on each of ${LOCAL_ATTEMPTS} tries; nothing was written.`);
   }
 
   const asideFiles = (tree: Map<string, TreeEntry>, id: string): string[] => [...tree.keys()].filter((path) => itemPath(path)?.id === id && itemPath(path)?.file === "conflict");
@@ -621,11 +621,11 @@ export function createWriter(config: WriterConfig): Writer {
 
   /**
    * A write from this machine to an id its own new item was moved away from (in the last
-   * `movedWindowMs`) is refused, naming the new id: the caller may still hold the old one from an
+   * `MOVED_WINDOW_MS`) is refused, naming the new id: the caller may still hold the old one from an
    * outcome it got before, and the old id is now another machine's item.
    */
   async function refuseMovedId(id: string): Promise<void> {
-    const recent = (await movedIds()).filter((entry) => entry.from === id && Date.parse(now()) - Date.parse(entry.at) < movedWindowMs).pop();
+    const recent = (await movedIds()).filter((entry) => entry.from === id && Date.parse(now()) - Date.parse(entry.at) < MOVED_WINDOW_MS).pop();
     if (recent) throw new RefusedWrite(`${id} is another machine's item now: this machine's ${id} was moved to ${recent.to} at ${recent.at}, when both machines had made an item ${id}. Write to ${recent.to}.`);
   }
 
@@ -792,7 +792,6 @@ export function createWriter(config: WriterConfig): Writer {
     const taken = new Set([...ontoIds, ...localIds]);
     for (const id of created) {
       if (!ontoIds.has(id)) continue;
-      if (before.has(id)) throw new Error(`refusing to move ${id}: it existed before this machine's unshared commits`);
       const prefix = prefixOf(id);
       if (!prefix) throw new RefusedHistory(`This machine created ${id}, and the other side has an item ${id} too; it is not an id Scope Soup can number again. Nothing was pushed.`);
       const to = allocateId(prefix, taken);
