@@ -2,6 +2,7 @@
 
 import type { AgentsState, MergeQueueState } from "../model/types.ts";
 import type { StoredLink } from "./links.ts";
+import { asksNow } from "./questions.ts";
 import { childMap } from "./links.ts";
 import type { Batch, Change, RecordedAnswer, Ref, Parked, Run, Runner, Session, UsageSample, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
@@ -177,7 +178,8 @@ function mergedKeys(snapshot: Snapshot): Set<string> {
   return keys;
 }
 
-export function buildIndex(snapshot: Snapshot): Index {
+export function buildIndex(read: Snapshot): Index {
+  const snapshot = asksNow(read);
   const index: Index = {
     snapshot,
     work: new Map(snapshot.works.map((item) => [refKey(item.ref), item])),

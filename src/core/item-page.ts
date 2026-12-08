@@ -207,7 +207,7 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
   page.links = found.map(({ side, other, kept, by, reason, at }) => ({ side, item: otherItem(other, index), kept, ...(by ? { by } : {}), ...(reason ? { reason } : {}), ...(at ? { at } : {}) }));
   const ring = item.state === "done" || item.state === "abandoned" ? null : ringOf(item, index);
   if (ring) page.ring = `${ringWords(ring, false, refLabel)}.`;
-  page.proposals = (parked?.rewrite?.questions ?? []).flatMap((question, at) => (question.link ? [{ index: at, type: question.link.type, item: otherItem(question.link.item, index), ...(question.link.reason ? { reason: question.link.reason } : {}), ...(question.stopsOn ? { close: question.stopsOn } : {}) }] : []));
+  page.proposals = (parked?.rewrite?.questions ?? []).flatMap((question) => (question.link ? [{ index: question.index, type: question.link.type, item: otherItem(question.link.item, index), ...(question.link.reason ? { reason: question.link.reason } : {}), ...(question.stopsOn ? { close: question.stopsOn } : {}) }] : []));
   return page;
 }
 

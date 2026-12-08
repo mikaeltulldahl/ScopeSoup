@@ -4,11 +4,13 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
+import { linkQuestion, rewriteAsks } from "../core/questions.ts";
 import type { ItemPage } from "../core/views.ts";
 import { createMetaBranchHost } from "../hosts/metaBranch/index.ts";
 import type { MetaBranchHost } from "../hosts/metaBranch/index.ts";
 import type { TestRepo } from "../hosts/metaBranch/testRepo.ts";
 import { createTestRepo } from "../hosts/metaBranch/testRepo.ts";
+import type { Ref } from "../model/types.ts";
 import type { Store } from "../store/store.ts";
 import { openStore } from "../store/store.ts";
 import { createSync } from "../sync/index.ts";
@@ -286,6 +288,66 @@ test("a triage's proposal shows only on its own Item; accepted, the link is writ
   assert.deepEqual(await linksOn(a), [`blockedBy ${idOf(b)} by triage, accepted by Ada`]);
   assert.deepEqual(await linksOn(b), [`blocks ${idOf(a)} by triage, accepted by Ada`]);
   assert.equal((await page(a)).links[0]?.reason, "Needs the harbour first.");
+});
+
+test("a link proposal about an Item a person closes is off the board at once, and its place stays; a reopen brings it back (decision 184)", async () => {
+  const a = await make("Tide alarm", { body: "Ring at high tide." });
+  const b = await make("Alarm sounds");
+  const c = await make("Alarm times");
+  const [subject, sounds, times] = [a, b, c].map((each) => ({ host: "metaBranch", kind: "work" as const, id: idOf(each) })) as [Ref, Ref, Ref];
+  const options = [{ label: "Accept", description: "The link is kept." }, { label: "Reject", description: "No link." }];
+  const questions: Decision[] = [
+    { question: linkQuestion(subject.id, "blockedBy", sounds.id, "Alarm sounds"), options, recommendation: "Accept", link: { type: "blockedBy", item: sounds } },
+    { question: linkQuestion(subject.id, "related", times.id, "Alarm times"), options, recommendation: "Accept", link: { type: "related", item: times } },
+  ];
+  const texts = questions.map((each) => each.question);
+  const reason = rewriteAsks(1, texts);
+  const at = clock();
+  // The line on the meta branch, as the tick writes it: another machine's board has only this.
+  await host.write!.appendLog!(subject, { kind: "question", by: { who: "scopesoup", agent: true }, fields: { question: reason, options: [], parked: "needs-decision", rewrite: 1, asks: texts } });
+  const asked = async (): Promise<string[]> => {
+    const shown = await page(a);
+    return [...shown.questions.map((each) => each.question), ...(shown.parked ? [shown.parked.reason, ...(shown.parked.rewrite?.questions ?? []).map((each) => `${each.index} ${each.question}`)] : [])];
+  };
+  const state = async (to: string): Promise<void> => assert.equal((await post("/api/item/edit", { ref: b, state: to })).status, 200);
+  await state("doing");
+  assert.deepEqual(await asked(), [reason]);
+  await state("abandoned");
+  assert.deepEqual(await asked(), [rewriteAsks(1, [texts[1]!])]);
+  await state("todo");
+  assert.deepEqual(await asked(), [reason]);
+
+  // A job rebuilt from the log has the line's words and no questions of its own: its reason reads as the line does.
+  const rebuilt: Job = {
+    item: subject, workspace: "w", branch: `scopesoup/${subject.id}`, failures: 0, fixRounds: 0, startedAt: at,
+    at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason, at } },
+  };
+  store.tx(() => saveJobs(store, { ...loadJobs(store), [a]: rebuilt }));
+  await state("abandoned");
+  assert.equal((await page(a)).parked?.reason, rewriteAsks(1, [texts[1]!]));
+  await state("todo");
+
+  // The machine that asked has the job too.
+  const job: Job = {
+    item: subject, workspace: "w", branch: `scopesoup/${subject.id}`, failures: 0, fixRounds: 0, startedAt: at,
+    triage: { ready: true, size: "small", paths: [], hidesDecision: false, decision: questions[0]!, decisions: questions, rewrite: "Ring an hour before high tide." },
+    at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason, at }, ask: { is: "rewrite", rewrite: { original: "Ring at high tide.", text: "Ring an hour before high tide.", questions, round: 1 } } },
+  };
+  store.tx(() => saveJobs(store, { ...loadJobs(store), [a]: job }));
+  assert.deepEqual((await page(a)).parked?.rewrite?.questions.map((each) => [each.index, each.question]), [[0, texts[0]], [1, texts[1]]]);
+  await state("abandoned");
+  const left = await page(a);
+  assert.equal(left.parked?.reason, rewriteAsks(1, [texts[1]!]));
+  assert.deepEqual(left.parked?.rewrite?.questions.map((each) => [each.index, each.question]), [[1, texts[1]]]);
+  assert.deepEqual(left.proposals.map((each) => [each.index, each.item.ref.id]), [[1, times.id]]);
+
+  // A question still asked needs its answer. The one that is gone needs none, and keeps the rewrite.
+  assert.equal((await post("/api/rewrite", { ref: a, parkedAt: at, answers: [], action: "accept" })).status, 400);
+  const accepted = await post("/api/rewrite", { ref: a, parkedAt: at, answers: ["", "Accept"], action: "accept" });
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
+  assert.equal(accepted.body.settled, "accepted");
+  assert.match(header(a), new RegExp(`^related: ${times.id}$`, "m"));
+  assert.doesNotMatch(header(a), /^blockedBy:/m);
 });
 
 /** Parks a triage's rewrite on `subject` with link proposals `links` (each answered Accept or Reject); the moment it parked. */

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { earlierPark } from "./questions.ts";
+import type { Ref } from "../model/types.ts";
+import { earlierPark, linkAsked, linkQuestion } from "./questions.ts";
 
 // #337 step 5: pinned before `Job.parks` is derived. `earlierPark` compares the park number of a question's set (`<n>@<time>`) with the
 // job's count, and only the number: a repeated number with another time is the same park to it. So the count must only ever grow.
@@ -14,4 +15,10 @@ test("an earlier park is told by its set's number alone, below the job's count, 
   assert.equal(earlierPark({ set: `4@${T1}` }, 3, false), false, "a newer park (another machine's) still asks");
   assert.equal(earlierPark({}, 3), false, "a line with no set");
   assert.equal(earlierPark({ set: `1@${T1}` }, undefined), false, "a job that never parked here");
+});
+
+test("a triage's link proposal is read back from its words, whatever the title says; another question is none", () => {
+  const ref = (id: string): Ref => ({ host: "metaBranch", kind: "work", id });
+  for (const type of ["blockedBy", "blocks", "related", "duplicateOf", "conflictsWith"] as const) assert.deepEqual(linkAsked(ref("A-1"), linkQuestion("A-1", type, "A-2", 'Split "A-3 blocks A-4 "')), { type, item: ref("A-2") });
+  assert.equal(linkAsked(ref("A-1"), 'Is A-1 blocked by A-2 "Tide table"?'), null);
 });

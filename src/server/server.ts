@@ -50,7 +50,7 @@ import { cleanVote } from "../model/vote.ts";
 import { isSha } from "../orchestrator/history.ts";
 import { readMergeQueueNote } from "../orchestrator/mergeQueueLease.ts";
 import { letGoOwedClaim, readOwedPushes } from "../orchestrator/owedPushes.ts";
-import { acceptedLinks, answeredInLog, LINK_TYPES, parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, noteLinksWritten, startLinksWriting, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
+import { acceptedLinks, REJECT_LINK, answeredInLog, LINK_TYPES, parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, noteLinksWritten, startLinksWriting, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
 import { restartedSince, workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { applyMove, childPlan, isMove, MOVES, moveWhys, openDescendants, pickTarget, ROLE_WORDS, runningRole } from "./moves.ts";
@@ -110,7 +110,7 @@ import { isFolder, isFolderName, openFolder, projectView } from "./project.ts";
 import type { FolderOpener, ProjectInfo } from "./project.ts";
 import { plural } from "../model/plural.ts";
 import { parkedForAnswer } from "../core/phase.ts";
-import { earlierPark } from "../core/questions.ts";
+import { earlierPark, linkAsked } from "../core/questions.ts";
 import { phaseOf } from "../orchestrator/phase.ts";
 
 /** The decision recorded for an Accept of a rewrite that proposes no new text (only questions): nothing is written to the description. */
@@ -1523,8 +1523,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
     }
     const { ref, parkedAt, action, text } = body;
-    const answers = Array.isArray(body.answers) && body.answers.every((each) => typeof each === "string") ? (body.answers as string[]).map((each) => each.trim()) : null;
-    if (typeof ref !== "string" || typeof parkedAt !== "string" || Number.isNaN(Date.parse(parkedAt)) || answers === null || (action !== "accept" && action !== "edit" && action !== "reject")) {
+    const given = Array.isArray(body.answers) && body.answers.every((each) => typeof each === "string") ? (body.answers as string[]).map((each) => each.trim()) : null;
+    if (typeof ref !== "string" || typeof parkedAt !== "string" || Number.isNaN(Date.parse(parkedAt)) || given === null || (action !== "accept" && action !== "edit" && action !== "reject")) {
       return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "parkedAt": "the parked state at", "answers": ["one per question"], "action": "accept" | "edit" | "reject", "text"?: "with edit" }.');
     }
     if (action === "edit" && (typeof text !== "string" || text.trim() === "")) return sendError(response, 400, "BAD_FIELD", "Edit gives the description as text that is not empty.");
@@ -1542,6 +1542,13 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       answers: [400, "ANSWERS_MISSING", "Give one answer, not empty, to each question of the rewrite, in order."],
     };
     const job = loadJobs(store)[ref];
+    // A link proposal about a closed Item is not shown (`asksNow`), so it has no answer: it counts as rejected, as when the tick withdraws it.
+    const unasked = (parkedRewrite(job)?.questions ?? []).map((each) => {
+      const about = linkAsked(subject, each.question);
+      const other = about ? store.get<WorkItem>(about.item) : null;
+      return other && (other.state === "done" || other.state === "abandoned") ? `${REJECT_LINK}: ${other.ref.id} is closed` : "";
+    });
+    const answers = Array.from({ length: Math.max(given.length, unasked.findLastIndex((each) => each !== "") + 1) }, (_, index) => given[index] || (unasked[index] ?? ""));
     const before = rewriteRefusal(job, parkedAt, answers);
     if (before) {
       const [status, code, message] = refusals[before];

@@ -1273,7 +1273,14 @@ export class SimWorld {
     const parked = page.parked;
     if (parked?.rewrite && parkedAt) {
       const choices = parked.rewrite.questions.map((q) => choose(q));
-      const answers = choices.map((choice) => choice.text);
+      // Each answer at its question's place: one about an Item that is closed now is not asked, and has none (decision 184).
+      const answers: string[] = [];
+      const labels: (string | undefined)[] = [];
+      parked.rewrite.questions.forEach((q, i) => {
+        answers[q.index] = choices[i]!.text;
+        labels[q.index] = choices[i]!.label;
+      });
+      for (let i = 0; i < answers.length; i++) answers[i] ??= "";
       // The questions this machine's job asks, by index, where it has the job: a duplicate question's `stopsOn` closes the Item.
       const decisions = rewriteOf(loadJobs(this.store)[key])?.questions ?? [];
       const roll = this.fair ? 0 : r.int(10);
@@ -1293,8 +1300,8 @@ export class SimWorld {
         const proposes = parked.rewrite.text.replace(/\s+/g, " ").trim() !== ((parked.rewrite as { original?: string }).original ?? "").replace(/\s+/g, " ").trim();
         if (settled === "accepted" && !same && proposes) this.ledger.texts.set(key, { title: page.item.title, body: parked.rewrite.text.trim() });
         if (settled === "edited") this.ledger.texts.set(key, { title: page.item.title, body: text });
-        answers.forEach((text) => this.ledger.answers.push({ step: this.step, item: key, text }));
-        noteClose(choices.map((choice) => choice.label), decisions.map((decision) => (decision.duplicateOf ? decision.stopsOn : undefined)));
+        choices.forEach(({ text }) => this.ledger.answers.push({ step: this.step, item: key, text }));
+        noteClose(Array.from(labels), decisions.map((decision) => (decision.duplicateOf ? decision.stopsOn : undefined)));
       }
       return;
     }
@@ -1380,7 +1387,7 @@ export interface PageJson {
     as: string; reason: string; at: string; canAnswer: boolean; canStartOver?: boolean;
     decision?: { options: DecisionOption[]; recommendation: string };
     questions?: { options: DecisionOption[]; recommendation: string; answer?: string }[];
-    rewrite?: { text: string; questions: { options: DecisionOption[]; recommendation: string }[] };
+    rewrite?: { text: string; questions: { index: number; options: DecisionOption[]; recommendation: string }[] };
   };
   questions?: { at: string; options: DecisionOption[]; recommendation?: string }[];
   proposedRewrite?: { at: string; text: string };

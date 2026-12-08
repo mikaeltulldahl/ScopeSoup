@@ -249,7 +249,7 @@ function logFacts(work: WorkItem, picture: LogPicture): WorkItem {
   if (open.length > 0) {
     out.openQuestions = open.map((line) => ({
       at: line.at, by: { ...line.by }, question: line.question, options: line.options.map((option) => (typeof option === "string" ? option : { ...option })), ...(line.recommendation ? { recommendation: line.recommendation } : {}), ...(line.context ? { context: line.context } : {}), ...(line.multiSelect ? { multiSelect: true as const } : {}),
-      ...(line.proposal ? { proposal: { ...line.proposal } } : {}), ...(line.set ? { set: line.set } : {}),
+      ...(line.proposal ? { proposal: { ...line.proposal } } : {}), ...(line.rewrite ? { rewrite: { round: line.rewrite.round, questions: [...line.rewrite.questions] } } : {}), ...(line.set ? { set: line.set } : {}),
     }));
     out.needsDecision = true;
   }
