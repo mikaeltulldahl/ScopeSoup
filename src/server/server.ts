@@ -74,7 +74,7 @@ import type { RestructureHold } from "./restructureHold.ts";
 import { heldElsewhere, holdRestructuring } from "./restructureHold.ts";
 import { acceptRestructuring, endRestructuring, newWork, recordDone, restructuringOf, restructuringText, withoutMarkers } from "../orchestrator/restructure.ts";
 import type { AnswerWrite, LinkDelta, SharedWrite, WorkPatch, WorkPort, WriteOutcome, VotePort, WritePort } from "../ports/host.ts";
-import { AlreadyAnswered, BodyChanged, WriteLater } from "../ports/host.ts";
+import { AlreadyAnswered, BodyChanged, FETCH_WITHIN_MS, WriteLater } from "../ports/host.ts";
 import type { Backend } from "../items/service.ts";
 import type { RemoteBranches } from "../items/remoteBranch.ts";
 import type { Row } from "../items/service.ts";
@@ -227,6 +227,8 @@ export interface ServerOptions {
   machine?: string;
   /** Brings the store up to date after a write, so the answer and the board show it. */
   syncNow?: () => Promise<void>;
+  /** How long a link or a reopen waits to read what the other machines shared (decision 193). Default `FETCH_WITHIN_MS`. */
+  fetchWithinMs?: number;
   /**
    * The picks' requests on the meta ref (decision 104, src/hosts/metaBranch/requests.ts): a pick for an Item whose work runs on
    * another machine is written here, and the requests for this machine are carried out by `carryOutRequests`. `machine` is this
@@ -2590,12 +2592,17 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
   /** A turn that failed before it could say why (`writeLinks` says a host's refusal itself). */
   const linkFailure = (error: unknown): LinkProblem => ({ status: 502, code: "WRITE_FAILED", message: `The links could not be written: ${error instanceof Error ? error.message : String(error)}` });
-  /** What the other machines shared, read into the store before a ring of waits is looked for (decision 193). */
+  /**
+   * What the other machines shared, read into the store before a ring of waits is looked for (decision 193). A remote that does not answer
+   * in time, or a sync that waits for it, holds nobody up: the plan is made on what is here.
+   */
   async function readShared(): Promise<void> {
     const fetchShared = options.items?.work?.fetch;
     if (!fetchShared) return;
-    await fetchShared().catch(() => undefined);
-    await syncSince();
+    const read = fetchShared().catch(() => undefined).then(syncSince);
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([read, new Promise<void>((done) => (timer = setTimeout(done, options.fetchWithinMs ?? FETCH_WITHIN_MS)))]);
+    clearTimeout(timer);
   }
   async function inLinkTurn<T>(work: () => Promise<T>): Promise<T> {
     let wrote = false;

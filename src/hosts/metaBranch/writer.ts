@@ -73,6 +73,8 @@ export interface WriterConfig {
   git: RunGit;
   /** git in the repository, for fetch, push and ls-remote (a longer time limit: a pre-push hook may be slow). */
   network: RunGit;
+  /** The same with a short time limit, for `fetch`: writes wait behind it. Default `network`. */
+  quick?: RunGit;
   /** The repository's folder: lock files are looked for under its git directory. */
   repoDir?: string;
   ref: string;
@@ -260,6 +262,8 @@ export interface Writer {
   appendLog(id: string, line: LineWrite | readonly LineWrite[], options?: SharedWrite): Promise<WriteResult>;
   /** Fetches, puts own unshared commits on top, pushes. Never throws for a sharing problem: it is in the report. */
   share(): Promise<SharingReport>;
+  /** The first half of `share`: fetches and puts own unshared commits on top, with the short time limit, and pushes nothing. */
+  fetch(): Promise<SharingReport>;
   /**
    * Takes the fetched history that sharing refused (at `refs/scopesoup-incoming/...`): saves the local
    * meta ref under `refs/scopesoup-backup/<time>`, makes the fetched commit the local, the fetched and
@@ -705,7 +709,7 @@ export function createWriter(config: WriterConfig): Writer {
    * as the remote's: there is nothing this machine saw there to lose, and what is put on top of it is
    * decided by `ownUnshared`, which never guesses.
    */
-  async function fetchRemote(there?: string | null): Promise<Heads | null> {
+  async function fetchRemote(there?: string | null, network: RunGit = config.network): Promise<Heads | null> {
     if (remote === null) return null;
     const env = await sshEnv();
     const now = there === undefined ? await remoteRef(network, remote, ref, env) : there;
@@ -962,16 +966,16 @@ export function createWriter(config: WriterConfig): Writer {
     }
   }
 
-  async function shareNow(fetchFirst: boolean): Promise<SharingReport> {
+  async function shareNow(fetchFirst: boolean, quick?: RunGit): Promise<SharingReport> {
     const report = newReport();
     try {
       if (!(await sharing())) return (last = report);
       report.state = "pending";
       await staleLocks(report);
       if (fetchFirst) {
-        await integrate(report, await fetchRemote());
+        await integrate(report, await fetchRemote(undefined, quick));
       }
-      if (config.fetchOnly) {
+      if (config.fetchOnly || quick) {
         const { local, seen } = await heads();
         if (local === seen) report.state = "shared";
       } else await push(report);
@@ -1324,6 +1328,8 @@ export function createWriter(config: WriterConfig): Writer {
     },
 
     share: () => serial(() => shareNow(true)),
+
+    fetch: () => serial(() => shareNow(true, config.quick ?? network)),
 
     accept: () => serial(() => acceptIncoming()),
 

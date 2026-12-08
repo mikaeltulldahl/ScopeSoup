@@ -64,9 +64,12 @@ export interface WorkPort {
   relationships?(): Promise<Relationships[] | null>;
   /** The labels the repository has, with their descriptions, where the host keeps a list of them (GitHub). */
   labels?(): Promise<RepoLabel[]>;
-  /** Where reads come from a copy on this machine: brings in what the others shared, now. A remote that does not answer leaves the copy as it is. */
+  /** Where reads come from a copy on this machine: brings in what the others shared, now. A remote that does not answer within `FETCH_WITHIN_MS` leaves the copy as it is. */
   fetch?(): Promise<void>;
 }
+
+/** How long a person's link or reopen waits for the remote before it is planned on the copy here (`WorkPort.fetch`). */
+export const FETCH_WITHIN_MS = 10_000;
 
 /** The item was moved to another place (`movedTo`; GitHub: a transferred issue, 301) or deleted (GitHub: 410). */
 export class WorkGone extends Error {

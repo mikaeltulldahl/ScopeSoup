@@ -3,6 +3,7 @@
 // creates and edits items, appends to logs and shares the ref with the remote (writer.ts).
 
 import type { Actor, Change, Ref, WorkItem } from "../../model/types.ts";
+import { FETCH_WITHIN_MS } from "../../ports/host.ts";
 import type { Capability, ChangePort, Cursor, Host, HostInfo, Page, WorkPatch, WorkPort, WriteOutcome, WritePort } from "../../ports/host.ts";
 import type { RunGit } from "./git.ts";
 import { checkRepoRoot, gitIn, readMetaTree, resolveRef } from "./git.ts";
@@ -65,6 +66,8 @@ export interface MetaBranchConfig {
   staleLockMs?: number;
   /** The time limit of fetch, push and ls-remote (a pre-push hook may be slow). Default 5 minutes. */
   networkTimeoutMs?: number;
+  /** The time limit of each git call of `work.fetch`, which a person waits for. Default `FETCH_WITHIN_MS`. */
+  fetchWithinMs?: number;
   /** Replaces git for fetch, push and ls-remote, for tests. Default: `git` when that is given. */
   network?: RunGit;
 }
@@ -179,6 +182,7 @@ export function createMetaBranchHost(config: MetaBranchConfig): MetaBranchHost {
   const own = config.git ? null : gitIn(config.repoDir);
   const git: RunGit = config.git ?? (own as StoppableGit);
   const ownNetwork = config.network ?? config.git ? null : gitIn(config.repoDir, { timeoutMs: config.networkTimeoutMs ?? 5 * 60_000 });
+  const ownQuick = ownNetwork && gitIn(config.repoDir, { timeoutMs: config.fetchWithinMs ?? FETCH_WITHIN_MS });
   const now = config.now ?? (() => new Date().toISOString());
   const host = config.id ?? "metaBranch";
   const capabilities = new Set<Capability>(["work", "changes"]);
@@ -201,6 +205,7 @@ export function createMetaBranchHost(config: MetaBranchConfig): MetaBranchHost {
     writer = createWriter({
       git,
       network: config.network ?? config.git ?? (ownNetwork as StoppableGit),
+      ...(ownQuick ? { quick: ownQuick } : {}),
       ref,
       remote: config.remote === undefined ? "origin" : config.remote,
       person: config.person,
@@ -267,7 +272,9 @@ export function createMetaBranchHost(config: MetaBranchConfig): MetaBranchHost {
     },
     async fetch() {
       await ready();
-      await fetchWhenDue(true);
+      // Also when it fails: the sync after it must not wait for the same remote with the long time limit.
+      lastFetch = Date.parse(now());
+      await writer?.fetch();
     },
   };
 
@@ -351,7 +358,7 @@ export function createMetaBranchHost(config: MetaBranchConfig): MetaBranchHost {
     writer,
     records: writer && config.machine ? createMetaRecords({ git, ref, machine: config.machine, writer, fetch: fetchWhenDue }) : null,
     async stop() {
-      await Promise.all([own?.stop(), ownNetwork?.stop()]);
+      await Promise.all([own?.stop(), ownNetwork?.stop(), ownQuick?.stop()]);
     },
   };
 }
