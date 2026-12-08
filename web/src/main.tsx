@@ -21,7 +21,7 @@ import { MachineSetupNote } from "./Connect.tsx";
 import { useRoute } from "./route.ts";
 import { StatusLine, UnsharedNotice } from "./StatusLine.tsx";
 import { Toasts } from "./Pending.tsx";
-import { allPaused, pausedSwitches, pausedText, switchesAt, switchPath } from "./switches.ts";
+import { allPaused, pausedSwitches, pausedText, switchPath } from "./switches.ts";
 import { mergeLane, queueShown } from "./mergeLane.ts";
 import { THEMES, taglineAt } from "./theme.ts";
 import { startThemes, useThemeId } from "./useTheme.ts";
@@ -38,9 +38,6 @@ function ItemDialog({ closeHref, children }: { closeHref: string; children: Comp
     </Dialog>
   );
 }
-
-/** Where the New item button sits in the top bar: "after-nav" (after Settings), "before-nav" (between "You are" and the tabs) or "after-project" (before "You are"). */
-const NEW_ITEM_AT: "after-nav" | "before-nav" | "after-project" = "before-nav";
 
 function App() {
   const { route: current, below: route, belowHash } = useRoute();
@@ -85,9 +82,8 @@ function App() {
         </a>}
         {!IN_APP && board?.project && <ProjectHeader project={board.project} onError={setFailed} onRenamed={reload} />}
         {IN_APP && board?.project?.folders.includes("checkout") && <FolderButton folder="checkout" onError={setFailed} iconOnly title={checkoutHover(board.project)} />}
-        {canWrite && NEW_ITEM_AT === "after-project" && <NewItem />}
         {!IN_APP && <PersonPicker known={board?.people ?? []} names={board?.peopleNames} />}
-        {canWrite && NEW_ITEM_AT === "before-nav" && <NewItem />}
+        {canWrite && <NewItem />}
         <nav aria-label="Views">
           <a href="#/" aria-current={route.view === "overview" ? "page" : undefined}>{theme.words.startPage}</a>
           <a href="#/items" aria-current={route.view === "items" ? "page" : undefined}>{theme.words.itemMany.replace(/^./, (first) => first.toUpperCase())}</a>
@@ -104,7 +100,6 @@ function App() {
             </svg>
           </a>
         </nav>
-        {canWrite && NEW_ITEM_AT === "after-nav" && <NewItem />}
         <div class="actions">
           <button type="button" disabled={busy} onClick={() => act("/api/refresh")}>Sync now</button>
           {level !== undefined && (

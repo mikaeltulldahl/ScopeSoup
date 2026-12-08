@@ -28,13 +28,6 @@ export function wholeNumber(text: string, min: number, max: number): { ok: true;
   return { ok: true, value };
 }
 
-/** Images' keep-days: "" is Never (`null`), else a number of days. */
-export function keepDaysChange(text: string): { ok: true; value: number | null } | { ok: false; reason: string } {
-  if (text.trim() === "") return { ok: true, value: null };
-  const number = wholeNumber(text, 0, 3650);
-  return number;
-}
-
 /** Whether every field level 4 asks for has something in it, so the level can be saved. */
 export function levelFourFilled(asks: readonly string[], fields: Readonly<Record<string, string>>): boolean {
   return asks.length > 0 && asks.every((name) => (fields[name] ?? "").trim() !== "");
