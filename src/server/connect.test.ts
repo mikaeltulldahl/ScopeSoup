@@ -91,7 +91,7 @@ async function setUp(deps: ConnectDeps, given: { own?: Record<string, unknown>; 
   return { post, own, settings, store, stop, changes: () => changes, base };
 }
 
-const repoRoute = (push: boolean) => ({ "/repos/acme/widgets": { body: { full_name: "acme/widgets", has_issues: true, permissions: { push } } } });
+const repoRoute = (push: boolean) => ({ "/repos/acme/widgets": { body: { full_name: "acme/widgets", has_issues: true, default_branch: "main", permissions: { push } } } });
 const jiraFake = () => fakeJira({ deployment: "cloud", token: TOKEN, email: CLOUD_EMAIL, user: CLOUD_ROBIN, issues: cloudIssues() });
 const jiraBody = { kind: "jira", site: `${FAKE_SITE}/`, project: "demo", deployment: "cloud", email: CLOUD_EMAIL, filter: "", components: ["Board"] };
 
@@ -189,6 +189,64 @@ describe("POST /api/connect", { concurrency: 4 }, () => {
     } finally {
       await across.stop();
     }
+  });
+
+  describe("a token that cannot read Actions (#416)", () => {
+    const NO_RIGHTS = { status: 403, body: { message: "Resource not accessible by personal access token" } };
+    const lookedAt = async (routes: Record<string, unknown>, shared: Record<string, unknown>, own?: Record<string, unknown>, join = false) => {
+      const github = fakeGitHub({ ...repoRoute(true), ...routes } as Parameters<typeof fakeGitHub>[0]);
+      const s = await setUp({ env: { SCOPESOUP_GITHUB_TOKEN: "ghp-synthetic" }, fetchImpl: github.fetch, githubApi: FAKE_API }, { shared, ...(own ? { own } : {}) });
+      try {
+        const body = join ? { mode: "join" } : { kind: "github", repo: "acme/widgets" };
+        const plan = await s.post(body);
+        const done = await s.post({ ...body, confirm: true });
+        return { plan, done, saved: s.settings.current() };
+      } finally {
+        await s.stop();
+      }
+    };
+    const OWN_URL = { ...OWN, remoteUrl: "https://github.com/acme/widgets.git" };
+
+    test("a project that needs no CI from GitHub: said as a warning, the board's runs and runners stay empty, connecting works", async () => {
+      const { plan, done, saved } = await lookedAt({ "/repos/acme/widgets/actions/runs?per_page=1": NO_RIGHTS }, SHARED);
+      assert.deepEqual(plan.body.problems, []);
+      const text = plan.body.lines.join("\n");
+      assert.match(text, /Warning: the token cannot read GitHub Actions \("Actions" repository permission, read-only\)\. The board then shows no CI runs and no runners/);
+      assert.doesNotMatch(text, /Checks/);
+      assert.equal(done.status, 200);
+      assert.equal(done.body.done, true);
+      assert.equal((saved as { host: { kind: string } }).host.kind, "github");
+    });
+
+    test("with the permission nothing is said", async () => {
+      const { plan } = await lookedAt({ "/repos/acme/widgets/actions/runs?per_page=1": { body: { workflow_runs: [] } } }, SHARED);
+      assert.doesNotMatch(plan.body.lines.join("\n"), /Warning/);
+    });
+
+    test('with mergeQueue.ci "github" (setting this machine up): the checks and statuses the queue waits for are named when missing, and the log of a failed check', async () => {
+      const shared = { project: "demo", level: 4, host: { kind: "github", repo: "acme/widgets", write: true }, mergeQueue: { ci: "github" } };
+      const { plan } = await lookedAt(
+        { "/repos/acme/widgets/actions/runs?per_page=1": NO_RIGHTS, "/repos/acme/widgets/commits/main/check-runs?per_page=1": NO_RIGHTS, "/repos/acme/widgets/commits/main/status?per_page=1": NO_RIGHTS },
+        shared,
+        OWN_URL,
+        true,
+      );
+      const text = plan.body.lines.join("\n");
+      assert.deepEqual(plan.body.problems, []);
+      assert.match(text, /as a link without its log/);
+      assert.match(text, /mergeQueue\.ci is "github", but the token cannot read "Checks" and "Commit statuses"/);
+    });
+
+    test('with mergeQueue.ci "github" and the permissions given: no warning', async () => {
+      const shared = { project: "demo", level: 4, host: { kind: "github", repo: "acme/widgets", write: true }, mergeQueue: { ci: "github" } };
+      const { plan } = await lookedAt(
+        { "/repos/acme/widgets/actions/runs?per_page=1": { body: {} }, "/repos/acme/widgets/commits/main/check-runs?per_page=1": { body: { check_runs: [] } }, "/repos/acme/widgets/commits/main/status?per_page=1": { body: { statuses: [] } } },
+        shared,
+        OWN_URL,
+        true,
+      );
+      assert.doesNotMatch(plan.body.lines.join("\n"), /Warning/);
+    });
   });
 
   test("confirming needs a person, as every save of the shared settings does", async () => {
