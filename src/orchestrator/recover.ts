@@ -26,7 +26,7 @@ import type { Store } from "../store/store.ts";
 import type { Context } from "./context.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 import type { Ask, Decision, Finding, Job, JobStep, ParkedAs } from "./jobs.ts";
-import { formatFindings, atStep, editParked, owesHandOver, parkJob, parkedOf, stepAt, WRAPPED_UP } from "./jobs.ts";
+import { formatFindings, atStep, editParked, owesHandOver, parkJob, parkedOf, proposing, stepAt, WRAPPED_UP } from "./jobs.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 
 const SEEN_KEY = "orchestrator.logs_read";
@@ -158,7 +158,7 @@ export function jobFromHost(item: WorkItem): Job | null {
   if (rewrite) {
     const questions = rewrite.questions.map((each): Decision => {
       const link = linkAsked(item.ref, each.question);
-      return { ...decisionOf(each), ...(link ? { link: { ...link, ...(each.context ? { reason: each.context } : {}) } } : {}) };
+      return { ...decisionOf(each), ...(link ? proposing(item.ref, { ...link, ...(each.context ? { reason: each.context } : {}) }) : {}) };
     });
     job.triage ??= { ready: true, size: "medium", paths: [], hidesDecision: false };
     job.triage.hidesDecision = questions.length > 0;
