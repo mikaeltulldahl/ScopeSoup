@@ -165,6 +165,13 @@ test("the newest open change decides, and a session cut off by a limit still cou
   assert.equal(laneOf(works[1]!, index), "in-progress");
 });
 
+test("where Scope Soup runs, a session cut off by a limit does not count once its job is dropped (#390)", () => {
+  const works = [work(1, { blockedBy: [ref("work", 2)] }), work(2)];
+  const index = buildIndex(snapshot({ works, sessions: [session("s1", ref("work", 1), { status: "limit" }), session("s2", ref("work", 2), { status: "limit" })], level: 3 }));
+  assert.deepEqual(works.map((item) => laneOf(item, index)), ["blocked", "todo"]);
+  assert.equal(situate(works[0]!, index).session, undefined);
+});
+
 test("an approved change whose Item is parked for a person's question after review waits in review, not in the queue", () => {
   const index = buildIndex(
     snapshot({
