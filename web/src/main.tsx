@@ -52,14 +52,14 @@ function App() {
   const theme = THEMES[themeId];
   useProjectTab(board?.project, themeId);
 
-  const act = (path: Parameters<typeof post>[0]) => {
+  const act = (...paths: Parameters<typeof post>[0][]) => {
     setBusy(true);
-    post(path)
-      .then(() => setFailed(null), (problem: unknown) => setFailed(problem instanceof Error ? problem.message : String(problem)))
-      .finally(() => {
-        setBusy(false);
-        reload();
-      });
+    void Promise.allSettled(paths.map((path) => post(path))).then((settled) => {
+      const refused = settled.find((each) => each.status === "rejected");
+      setFailed(!refused ? null : refused.reason instanceof Error ? refused.reason.message : String(refused.reason));
+      setBusy(false);
+      reload();
+    });
   };
   const canWrite = board?.canWrite === true;
   const status = board?.status;
@@ -131,7 +131,7 @@ function App() {
           ) : (
             <b>{pausedText(pausedList)}</b>
           )}{" "}
-          <button type="button" id="resume-all" class="lane-switch primary" disabled={busy} title="Resume every paused switch shown here, as the buttons on the lanes do." onClick={() => pausedList.forEach((name) => act(switchPath(name, switches[name])))}>
+          <button type="button" id="resume-all" class="lane-switch primary" disabled={busy} title="Resume every paused switch shown here, as the buttons on the lanes do." onClick={() => act(...pausedList.map((name) => switchPath(name, switches[name])))}>
             Resume all
           </button>
         </p>
