@@ -144,6 +144,10 @@ function proxy(request: IncomingMessage, response: ServerResponse, port: number,
   const upstream = httpRequest({ host: "127.0.0.1", port, method: request.method, path, headers: request.headers }, (answer) => {
     response.writeHead(answer.statusCode ?? 502, answer.headers);
     answer.pipe(response);
+    // The project's server ended in the middle (a restart, a crash): the board's side ends too, or its event stream would stay open in silence.
+    answer.on("close", () => {
+      if (!answer.complete) response.destroy();
+    });
   });
   upstream.on("error", () => {
     if (response.headersSent) response.destroy();
