@@ -64,6 +64,8 @@ export interface WorkPort {
   relationships?(): Promise<Relationships[] | null>;
   /** The labels the repository has, with their descriptions, where the host keeps a list of them (GitHub). */
   labels?(): Promise<RepoLabel[]>;
+  /** Where reads come from a copy on this machine: brings in what the others shared, now. A remote that does not answer leaves the copy as it is. */
+  fetch?(): Promise<void>;
 }
 
 /** The item was moved to another place (`movedTo`; GitHub: a transferred issue, 301) or deleted (GitHub: 410). */

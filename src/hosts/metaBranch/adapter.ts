@@ -265,6 +265,10 @@ export function createMetaBranchHost(config: MetaBranchConfig): MetaBranchHost {
     async getWork(wanted) {
       return (await read()).works.find((item) => item.ref.id === wanted.id) ?? null;
     },
+    async fetch() {
+      await ready();
+      await fetchWhenDue(true);
+    },
   };
 
   const changes: ChangePort = {

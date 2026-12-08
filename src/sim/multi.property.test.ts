@@ -148,3 +148,8 @@ it("seed 107: a session line owed for longer than a claim lasts is dropped, not 
 it("seed 161: a question answered on another machine's board is not asked again (#390)", async () => {
   await holds150([161], ["B7", "A2"]);
 });
+
+// Two machines each wrote one link of a ring of waits, the second before it had read the first (decision 193). H2 failed on seed 120.
+it("seed 120: a link is planned on what the other machines shared, so two machines make no ring of waits (#390)", async () => {
+  await holds150([120], ["H2", "K5", "H1"]);
+});

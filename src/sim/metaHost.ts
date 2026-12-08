@@ -198,6 +198,8 @@ export function metaHost(options: MetaHostOptions): Host {
       async getWork(ref) {
         return readAll().works.find((w) => w.ref.id === ref.id) ?? null;
       },
+      // Every read is of the shared remote.
+      async fetch() {},
     },
     changes: {
       async listChanges() {

@@ -2553,12 +2553,12 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /**
-   * The turn link changes take, one at a time (plan, write): `inLinkTurn` runs `work` once the ones before it are done, and answers only
-   * once a sync that began after its write is done, so the page and the tick see it (#377). A turn that wrote on the meta branch syncs
-   * before the next turn plans, since the plan reads the store; turns through `hostEdit` read their Items back themselves and share the
-   * sync after them (`syncSince`). A turn that wrote nothing answers at once. The writes are counted, and a turn compares the counts
-   * from its start with those from its end, so no other sync can clear the sign of its write. Host calls time out in the clients, so no
-   * turn waits for good.
+   * The turn link changes take, one at a time (read what is shared, plan, write): `inLinkTurn` runs `work` once the ones before it are
+   * done, and answers only once a sync that began after its write is done, so the page and the tick see it (#377). A turn that wrote on
+   * the meta branch syncs before the next turn plans, since the plan reads the store; turns through `hostEdit` read their Items back
+   * themselves and share the sync after them (`syncSince`). A turn that wrote nothing does not sync after it. The writes are counted, and
+   * a turn compares the counts from its start with those from its end, so no other sync can clear the sign of its write. Host calls time
+   * out in the clients, so no turn waits for good.
    */
   let linkTurn: Promise<unknown> = Promise.resolve();
   let metaWrites = 0;
@@ -2590,10 +2590,18 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
   /** A turn that failed before it could say why (`writeLinks` says a host's refusal itself). */
   const linkFailure = (error: unknown): LinkProblem => ({ status: 502, code: "WRITE_FAILED", message: `The links could not be written: ${error instanceof Error ? error.message : String(error)}` });
+  /** What the other machines shared, read into the store before a ring of waits is looked for (decision 193). */
+  async function readShared(): Promise<void> {
+    const fetchShared = options.items?.work?.fetch;
+    if (!fetchShared) return;
+    await fetchShared().catch(() => undefined);
+    await syncSince();
+  }
   async function inLinkTurn<T>(work: () => Promise<T>): Promise<T> {
     let wrote = false;
     let synced = false;
     const turn = linkTurn.then(async () => {
+      await readShared();
       const metaBefore = metaWrites;
       const hostBefore = hostWrites;
       try {
@@ -3057,7 +3065,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const parent = parentName ? namedWork(itemRef(parentName), parentName) : undefined;
     if (parentName && !parent) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${parentName} to put it under.`);
     // A blocker that is the parent, or waits on it, would wait on the new Item too (decision 106): the parent waits on its children.
-    if (parent) {
+    if (parent && blockedBy.length > 0) {
+      await readShared();
       const works = store.list<WorkItem>("work");
       for (const each of blockedBy.map(itemRef)) {
         const blocker = works.find((work) => sameRef(work.ref, each));
