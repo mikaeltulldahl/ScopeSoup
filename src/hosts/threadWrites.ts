@@ -1,0 +1,177 @@
+// The writes on an issue's thread, the same on GitHub and Jira: what is read again before each, when it is refused, and what must show
+// afterwards. Reading a thread is `readThread` (github/conventions.ts) on both. The host gives its calls (`ThreadHost`).
+
+import { changeText } from "../model/labels.ts";
+import type { Ref } from "../model/types.ts";
+import type { WritePort } from "../ports/host.ts";
+import { AlreadyAnswered, BodyChanged, WriteLater } from "../ports/host.ts";
+import type { Thread } from "./github/conventions.ts";
+import { answersBody, nextQuestionNumber, questionBody, questionNumber, readMarker, rewriteBody, waitsForAnswer, withdrawnBody } from "./github/conventions.ts";
+import type { RestComment } from "./github/rest.ts";
+import type { Records } from "./records.ts";
+import { keepDeleted, recordIn } from "./records.ts";
+
+/** A thread as a write needs it: read now, with the token's own account known, or the read throws. */
+export interface ThreadRead {
+  thread: Thread;
+  /** The comments `thread` was read from. */
+  comments: RestComment[];
+  /** The token's own account; null when the token cannot say it (GitHub), and then only people's answers count. */
+  self: string | null;
+}
+
+/**
+ * What differs per host. A comment's `body` is as github/conventions.ts builds it: the Markdown, then the marker line. The text is inert
+ * already. Each write throws when the host refused it or does not show it.
+ */
+export interface ThreadHost {
+  /** The host's name and the issue's, for people. */
+  name: string;
+  nameOf(subject: Ref): string;
+  read(subject: Ref): Promise<ThreadRead>;
+  /** The hash of the description as it is now. */
+  descriptionSha(subject: Ref): Promise<string>;
+  /** Throws `TooLarge` for a comment over the host's limit; `what` begins its message. */
+  checkSize(subject: Ref, what: string, body: string): void;
+  post(subject: Ref, body: string): Promise<{ id: string; at: string }>;
+  /** Puts the withdrawn question's `body` in the place of comment `id`. */
+  withdraw(subject: Ref, id: string, body: string): Promise<void>;
+  addNeedsDecision(subject: Ref): Promise<void>;
+  /** Nothing when the label is not on. */
+  removeNeedsDecision(subject: Ref): Promise<void>;
+  /** A failure that can change by itself. */
+  transient(error: unknown): boolean;
+  records?: Records;
+}
+
+export type ThreadWrites = Required<Pick<WritePort, "askQuestions" | "withdrawQuestions" | "answerQuestion" | "answerQuestions" | "postRewrite" | "checkRewrite" | "settleQuestions">>;
+
+export function threadWrites(host: ThreadHost): ThreadWrites {
+  /** A failure that can change by itself becomes `WriteLater`, so the orchestrator tries the step again instead of escalating. */
+  async function orLater<T>(write: () => Promise<T>): Promise<T> {
+    try {
+      return await write();
+    } catch (error) {
+      throw host.transient(error) ? new WriteLater(error instanceof Error ? error.message : String(error)) : error;
+    }
+  }
+
+  /** The label goes once the Item no longer waits for an answer (`waitsForAnswer`). */
+  async function settle(subject: Ref, thread: Thread): Promise<void> {
+    if (!waitsForAnswer(thread)) await host.removeNeedsDecision(subject);
+  }
+
+  const writes: ThreadWrites = {
+    /**
+     * The label first (a token without the rights fails here, before anything is posted), then one comment per question, numbered on from
+     * the issue's earlier questions (`Qn:`, never reused; nor a deleted one's, which the record keeps). A comment over the limit (a large
+     * split) throws `TooLarge` before anything is written. A question still open with the same text and rewrite is the one already posted
+     * (a retry after a post the host took before it failed): it is not posted again.
+     */
+    askQuestions: (subject, questions) => orLater(async () => {
+      const { comments, self, thread } = await host.read(subject);
+      const open = new Set(thread.openQuestions.map((question) => question.id));
+      const taken = new Set<number>();
+      const already = questions.map((question) => {
+        const found = comments.find((comment) => {
+          if (taken.has(comment.id) || !open.has(String(comment.id))) return false;
+          const data = readMarker(comment.body)?.data ?? {};
+          return data.question === question.question.trim() && data.rewrite === (question.rewrite ? Number(question.rewrite) : undefined);
+        });
+        if (found) taken.add(found.id);
+        return found;
+      });
+      let next = nextQuestionNumber(comments, self?.toLowerCase() ?? null, recordIn((await host.records?.read()) ?? null, subject).asked);
+      const asks = questions.map((question, index) => {
+        const found = already[index];
+        if (found) return { n: questionNumber(found) ?? 0, posted: { id: String(found.id), at: found.created_at } };
+        const n = next++;
+        return { n, body: questionBody(n, question) };
+      });
+      for (const ask of asks) if (ask.body !== undefined) host.checkSize(subject, "A question", ask.body);
+      await host.addNeedsDecision(subject);
+      const ids: string[] = [];
+      let at = "";
+      for (const ask of asks) {
+        const posted = ask.body === undefined ? ask.posted : await host.post(subject, ask.body);
+        ids.push(posted.id);
+        if (posted.at > at) at = posted.at;
+      }
+      return { ids, at, numbers: asks.map((ask) => ask.n) };
+    }),
+
+    /**
+     * Questions deleted on the host: every other open question of Scope Soup's is edited to withdrawn (its marker keeps its number), then
+     * the record keeps the deleted ones and the highest number used, so neither is asked or used again.
+     */
+    async withdrawQuestions(subject, deleted) {
+      const { comments, self, thread } = await host.read(subject);
+      const open = new Set(thread.openQuestions.map((question) => question.id));
+      for (const comment of comments) {
+        const marker = readMarker(comment.body);
+        if (open.has(String(comment.id)) && marker?.kind === "question") await host.withdraw(subject, String(comment.id), withdrawnBody(marker.data));
+      }
+      await keepDeleted(host.records!, subject, deleted, nextQuestionNumber(comments, self?.toLowerCase() ?? null) - 1);
+    },
+
+    answerQuestion: (subject, to, answer) => writes.answerQuestions(subject, [{ to, answer }]),
+
+    /**
+     * The answers in one comment (`answersBody`), after a fresh look that each question is still open (or, with `proposal`, that the
+     * rewrite waits); the re-read must count each as its question's answer. Nothing is posted when one of them is refused.
+     */
+    async answerQuestions(subject, entries) {
+      const item = host.nameOf(subject);
+      if (entries.length === 0) throw new Error(`No answer to post on ${item}.`);
+      const { comments, self, thread } = await host.read(subject);
+      const numbered = entries.map(({ to, answer: given }) => {
+        if (to === null) return { to: null, given };
+        if (thread.answers.some((answer) => answer.to === to)) throw new AlreadyAnswered(`Question ${to} on ${item} has an answer already.`);
+        // A person's decision on a triage rewrite answers the rewrite comment.
+        const rewrite = given.proposal !== undefined && thread.rewrites.some((each) => each.id === to && !each.answered);
+        if (!rewrite && !thread.openQuestions.some((question) => question.id === to)) throw new Error(`There is no open question ${to} on ${item} (it may have been deleted).`);
+        const n = questionNumber(comments.find((comment) => String(comment.id) === to));
+        return { to: Number(to), ...(n ? { n } : {}), given };
+      });
+      // The answer names the person who gave it on the board; the account that writes it is Scope Soup's.
+      const body = answersBody(numbered, entries.find((each) => each.answer.by)?.answer.by ?? self ?? "someone");
+      host.checkSize(subject, "The answer", body);
+      await host.post(subject, body);
+      const after = (await host.read(subject)).thread;
+      for (const { to, answer: given } of entries) {
+        if (to === null) continue;
+        const counted = after.answers.find((answer) => answer.to === to);
+        if (!counted) throw new Error(`${host.name} took the answer to question ${to} on ${item}, but it does not show as the answer.`);
+        if (counted.answer !== given.answer.trim()) throw new AlreadyAnswered(`Question ${to} on ${item} was answered by someone else meanwhile: ${counted.answer}`);
+      }
+      await settle(subject, after);
+      return { open: after.openQuestions.length };
+    },
+
+    /**
+     * The rewrite comment, with the hash of the description as read now; over the limit it throws `TooLarge` and posts nothing. The same
+     * rewrite already there and unanswered (a retry after a post the host took before it failed) is not posted again. A rewrite waits for an
+     * answer even with no question, so the label goes on first, as in `askQuestions`.
+     */
+    postRewrite: (subject, rewrite) => orLater(async () => {
+      const bodySha = await host.descriptionSha(subject);
+      const body = rewriteBody(rewrite.round, rewrite.text, bodySha, rewrite.labels);
+      host.checkSize(subject, "The rewrite", body);
+      await host.addNeedsDecision(subject);
+      const same = (await host.read(subject)).thread.rewrites.find((each) => !each.answered && each.round === rewrite.round && each.bodySha === bodySha && each.text === rewrite.text.trim() && changeText(each.labels) === changeText(rewrite.labels));
+      return same ? { id: same.id, at: same.at } : host.post(subject, body);
+    }),
+
+    /** The rewrite comment is there and unanswered, and the description is still the one it read. */
+    async checkRewrite(subject, id) {
+      const item = host.nameOf(subject);
+      const rewrite = (await host.read(subject)).thread.rewrites.find((each) => each.id === id);
+      if (!rewrite) throw new Error(`The rewrite comment ${id} on ${item} is gone (it may have been deleted).`);
+      if (rewrite.answered) throw new AlreadyAnswered(`The rewrite of round ${rewrite.round} on ${item} has an answer already.`);
+      if ((await host.descriptionSha(subject)) !== rewrite.bodySha) throw new BodyChanged(`The description of ${item} changed on ${host.name} since the rewrite of round ${rewrite.round} was written.`);
+    },
+
+    settleQuestions: async (subject) => settle(subject, (await host.read(subject)).thread),
+  };
+  return writes;
+}
