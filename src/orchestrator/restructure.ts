@@ -22,9 +22,9 @@ export function restructuringOf(job: Job | undefined): Restructuring | undefined
   return ask?.is === "restructuring" ? ask.proposal : undefined;
 }
 
-/** A restructuring's own id, from the Item and the time it was proposed: its marker lines carry it. */
-export function restructuringId(item: Ref, at: string): string {
-  return createHash("sha256").update(`${refKey(item)}\n${at}`).digest("hex").slice(0, 8);
+/** A restructuring's own id, from the Item, the operations and the time they were proposed: its marker lines carry it. */
+export function restructuringId(item: Ref, ops: readonly RestructureOp[], at: string): string {
+  return createHash("sha256").update(JSON.stringify([refKey(item), ops, at])).digest("hex").slice(0, 8);
 }
 
 /** Text with any line shaped like a new Item's marker broken, so no text can pose as one. */

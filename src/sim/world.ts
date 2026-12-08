@@ -10,6 +10,7 @@ import { validateConfig } from "../config/validate.ts";
 import type { DecisionOption, Ref, SessionStatus, WorkItem } from "../model/types.ts";
 import { optionText, refKey } from "../model/types.ts";
 import { SET_LARGE } from "../orchestrator/cycle.ts";
+import { restructuringOf, workLeft } from "../orchestrator/restructure.ts";
 import { createHostActions } from "../orchestrator/hostActions.ts";
 import { closeAnswer } from "../core/answerReuse.ts";
 import { draftAction, draftQuestion } from "../core/draftQuestion.ts";
@@ -28,6 +29,10 @@ import { syncHost } from "../sync/syncHost.ts";
 import type { Host } from "../ports/host.ts";
 import { FakeGit, PATHS } from "./git.ts";
 import type { StashEntry } from "./git.ts";
+import { parseItem } from "../hosts/metaBranch/item.ts";
+import { serializeItem } from "../hosts/metaBranch/serialize.ts";
+import type { RestructureOp } from "../model/restructure.ts";
+import type { ItemWrite } from "./metaHost.ts";
 import { MetaRemote, metaHost } from "./metaHost.ts";
 import type { Rng } from "./random.ts";
 import { random } from "./random.ts";
@@ -118,6 +123,8 @@ export interface Ledger {
   skipped: number;
   /** Things the world saw happen, counted for the coverage guard. */
   seen: Map<string, number>;
+  /** The restructurings a person accepted, by their ids (decision 179). */
+  restructured?: Map<string, Restructured>;
 }
 
 export interface WorldOptions {
@@ -129,6 +136,21 @@ export interface WorldOptions {
    * passes with it, so Scope Soup has To do Items to triage again within its share. The long runs set it on every seed.
    */
   ageing?: true;
+  /** Triage now and then proposes a restructuring (decision 179), and the person decides on it, with the connection breaking halfway. */
+  restructures?: true;
+}
+
+/** A restructuring a person accepted: the lists they sent or saw (their own version too), and every write made for it, in order. */
+export interface Restructured {
+  item: string;
+  lists: RestructureOp[][];
+  writes: ItemWrite[];
+  /** Those of the step `step`. */
+  now: ItemWrite[];
+  /** Ended as carried out whole, or stopped halfway. */
+  over?: "done" | "stopped";
+  /** The last step that touched it. */
+  step: number;
 }
 
 /** One machine of several (the multiplayer profile, `multi.ts`): its name, its Items' id prefix, and what it shares with the others. */
@@ -252,6 +274,7 @@ export class SimWorld {
   /** What the last tick reported, when the step was a tick. */
   lastTick: TickReport | null = null;
   readonly ageing: boolean;
+  readonly restructures: boolean;
   /** The tick threw: the rules read it (G2). */
   tickError: string | null = null;
   ledger: Ledger = { requests: [], closesAsked: new Map(), duplicatesClosed: new Map(), texts: new Map(), ended: [], answers: [], asksInFair: new Map(), skipped: 0, seen: new Map() };
@@ -277,6 +300,7 @@ export class SimWorld {
     this.machine = machine?.machine ?? "laptop-a";
     this.shared = machine !== undefined;
     this.ageing = options.ageing === true;
+    this.restructures = options.restructures === true;
     this.remote = machine?.remote ?? new MetaRemote();
     this.git = machine?.git ?? new FakeGit();
     this.requests = machine?.requests;
@@ -346,6 +370,7 @@ export class SimWorld {
       items: { host: this.host.info.id, write: this.host.write!, work: this.host.work! }, machine: this.machine, ...(this.requests ? { requests: this.requests } : {}),
       drafts: { host: this.draftsHost.info.id, write: this.draftsHost.write!, read: (ref) => this.draftsHost.work!.getWork(ref), machine: this.machine },
       planning: () => ({ bugLabels: ["bug"], plannedSessions: this.configNow.settings.maxParallelSessions.value, level: this.configNow.level }),
+      ...(this.restructures ? { restructure: [{ host: this.host.info.id, write: this.host.write!, read: (ref: Ref) => this.host.work!.getWork(ref) }], workLeft: (ref: Ref) => workLeft(this.store, this.runner, ref) } : {}),
       syncNow: () => (this.lagRead ? Promise.resolve(void (this.readBackOwed = true)) : this.sync()),
     });
   }
@@ -825,6 +850,11 @@ export class SimWorld {
         this.count("draft-proposed");
       }
     }
+    // From its own generator too, and only where the run is about it.
+    if (this.restructures && !this.fair && role === "triage" && status === "succeeded" && !(output as { nonsense?: boolean }).nonsense) {
+      const ops = this.proposeOps(id, random(v * 17 + 3));
+      if (ops) output = { ...(output as Record<string, unknown>), restructure: { reason: "It reads better so.", ops } };
+    }
     this.runner.end(sessionId, status, output, extra);
     const out = output as { done?: boolean; nonsense?: boolean; summary?: string; verdict?: string; findings?: { severity?: string }[] } | undefined;
     const settled = status === "succeeded" && !!out && !out.nonsense && (role !== "implement" || out.done === true);
@@ -854,6 +884,104 @@ export class SimWorld {
     if (what === "move") return counted("move", (await this.request("POST", "/api/item/move", { ref: this.key(id), to: random(v + 1).pick(["triage", "in-review", "todo"] as const)! }, id)).status);
     if (what === "claim") return counted("claim", (await this.request("POST", "/api/item/claim", { id }, id)).status);
     return counted("assign", (await this.request("POST", "/api/item/assign", { id, to: "jonas" }, id)).status);
+  }
+
+  /** Operations triage proposes on the Item and others: new Items, text moved, links, a close; now and then a list the check refuses. */
+  private proposeOps(id: string, r: Rng): Record<string, unknown>[] | null {
+    if (!r.chance(0.8) || this.items().length > 12) return null;
+    const open = this.items().filter((each) => !each.draft && each.state !== "done" && each.state !== "abandoned");
+    const others = open.filter((each) => each.ref.id !== id).map((each) => each.ref.id);
+    const n = r.int(1_000_000);
+    const ops: Record<string, unknown>[] = [];
+    const made = Array.from({ length: r.int(3) }, (_, i) => `new-${i + 1}`);
+    const parent = (item: string): string | undefined => open.find((each) => each.ref.id === item)?.parent?.id;
+    for (const name of made) {
+      ops.push({ op: "create", item: name, title: `Part ${name} of ${id}, ${n}`, description: `Do ${name} of ${n}.`, verification: "" });
+      if (r.chance(0.6)) ops.push({ op: "link", item: name, type: "parent", to: r.chance(0.8) ? id : r.pick([...others, ...made]) });
+      if (others.length > 0 && r.chance(0.3)) ops.push({ op: "link", item: name, type: r.pick(["blockedBy", "related", "conflictsWith"] as const), to: r.pick(others) });
+    }
+    const other = r.pick(others);
+    if (other && r.chance(0.6)) {
+      ops.push({ op: "edit", item: other, description: `Moved here from ${id}, ${n}.` }, { op: "edit", item: id, description: `What is left of ${id}, ${n}.` });
+    }
+    const third = r.pick(others);
+    if (third && r.chance(0.3)) {
+      const had = parent(third);
+      if (had) ops.push({ op: "unlink", item: third, type: "parent", to: had });
+      if (!had || r.chance(0.5)) ops.push({ op: "link", item: third, type: "parent", to: r.pick([...open.map((each) => each.ref.id), ...made]) });
+    }
+    if (r.chance(0.25)) {
+      const closed = r.chance(0.5) ? id : r.pick(others);
+      const of = r.pick([...others, ...made].filter((each) => each !== closed));
+      if (closed) ops.push({ op: "close", item: closed, ...(of && r.chance(0.5) ? { duplicateOf: of } : {}) });
+    }
+    if (ops.length === 0) return null;
+    this.count("restructure-proposed");
+    // In any order: Scope Soup finds the order to write them in.
+    return ops.map((op) => ({ op, at: r.int(1000) })).sort((a, b) => a.at - b.at).map((each) => each.op);
+  }
+
+  /**
+   * The person decides on the restructuring the page shows: mostly Accept, sometimes their own version, Reject, or Stop here once it has
+   * begun. Now and then the connection breaks at a write, or another machine's person edits one of its Items in the middle.
+   */
+  private async restructuring(id: string, r: Rng, proposal: NonNullable<PageJson["proposal"]>): Promise<void> {
+    const key = this.key(id);
+    const plan = restructuringOf(this.jobs()[key]) ?? this.store.get<WorkItem>(this.ref(id))?.openQuestions?.find((each) => each.proposal)?.proposal;
+    if (!plan) return this.skip();
+    const begun = proposal.done.length > 0;
+    const stuck = proposal.problems.length > 0;
+    const roll = this.fair ? (stuck ? 9 : 0) : r.int(10);
+    const action = roll < 6 ? "accept" : begun ? "stop" : roll < 8 ? "edit" : "reject";
+    // Their own version: the last new Item, or what is not a new one, left out, and every edit on the text they see now.
+    const own = plan.ops.filter((op, index) => plan.ops.length === 1 || index !== plan.ops.length - 1 || op.op === "create")
+      .map((op) => (op.op === "edit" && proposal.items[op.item] ? { ...op, seen: proposal.items[op.item]!.seen } : op));
+    const all = (this.ledger.restructured ??= new Map());
+    const entry: Restructured = all.get(plan.id) ?? { item: key, lists: [], writes: [], now: [], step: this.step };
+    const writes: ItemWrite[] = [];
+    if (!this.fair && (action === "accept" || action === "edit") && r.chance(0.7)) {
+      const after = r.int(5);
+      const edited = r.pick(plan.ops.filter((op) => op.op === "edit").map((op) => op.item));
+      if (edited && r.chance(0.3)) this.remote.cut = { after, then: () => this.editElsewhere(edited, r.int(1000)) };
+      else this.remote.cut = { after, how: r.chance(0.5) ? "before" : "lost" };
+    }
+    this.remote.watched = writes;
+    const got = await this.request("POST", "/api/proposal", { ref: key, action, ...(action === "edit" ? { ops: own } : {}), ...(proposal.at ? { to: proposal.at } : {}) }, id);
+    this.remote.watched = null;
+    const broke = this.remote.cut === null;
+    this.remote.cut = null;
+    const code = (got.json as { error?: { code?: string } } | null)?.error?.code;
+    this.count(got.status === 200 ? `restructure-${action}` : `restructure-${code ?? got.status}`);
+    if (got.status === 200 && begun && action === "accept") this.count("restructure-finished");
+    if (writes.length === 0 && got.status !== 200) return;
+    if (action === "reject") return;
+    all.set(plan.id, entry);
+    entry.step = this.step;
+    if (action !== "stop") entry.lists.push(action === "edit" ? own : plan.ops);
+    entry.writes.push(...writes);
+    entry.now = writes;
+    if (got.status === 200) entry.over = action === "stop" ? "stopped" : "done";
+    if (broke && got.status !== 200) this.count("restructure-halfway");
+    // What the person accepted is theirs: the texts, and the closes.
+    for (const write of writes) {
+      if (write.before?.title !== write.after.title || write.before.body !== write.after.body) this.ledger.texts.set(this.key(write.id), { title: write.after.title, body: write.after.body.trim() });
+      if (write.after.state === "abandoned" && write.before?.state !== "abandoned") this.ledger.closesAsked.set(this.key(write.id), this.step);
+    }
+  }
+
+  /** A person on another machine writes the Item's description, straight to the remote: this machine's store does not know. */
+  private editElsewhere(id: string, v: number): void {
+    const watched = this.remote.watched;
+    this.remote.watched = null;
+    const file = this.remote.files.get(id);
+    const parsed = file && parseItem(file.itemMd, id);
+    if (parsed?.ok) {
+      const body = `Written elsewhere, ${v}.`;
+      this.remote.swap(this.remote.version, new Map(this.remote.files).set(id, { itemMd: serializeItem(id, { ...parsed.fields, body }), log: file!.log }));
+      this.ledger.texts.set(this.key(id), { title: parsed.fields.title, body });
+      this.count("restructure-edit-elsewhere");
+    }
+    this.remote.watched = watched;
   }
 
   private question(r: Rng, n: number): { question: string; options: DecisionOption[]; recommendation: string } {
@@ -1044,6 +1172,10 @@ export class SimWorld {
     const fairCount = (): void => {
       if (this.fair) this.ledger.asksInFair.set(key, (this.ledger.asksInFair.get(key) ?? 0) + 1);
     };
+    if (page.proposal) {
+      fairCount();
+      return this.restructuring(id, r, page.proposal);
+    }
     const parkedAt = stale ? "2026-01-01T00:00:00.000Z" : page.parked?.at;
     const parked = page.parked;
     if (parked?.rewrite && parkedAt) {
@@ -1158,5 +1290,6 @@ export interface PageJson {
   };
   questions?: { at: string; options: DecisionOption[]; recommendation?: string }[];
   proposedRewrite?: { at: string; text: string };
+  proposal?: { at?: string; done: { op: number }[]; problems: { op: number; why: string }[]; items: Record<string, { seen: string }> };
   moves?: Record<string, { why?: string } | undefined>;
 }

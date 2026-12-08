@@ -5,7 +5,10 @@
 // A check reads the observation after the step, the one before, and a memo of its own for the run (for "within 2 ticks").
 // Where a rule as written in the issue could not be checked in full yet, the check says what it covers; the rest is noted.
 
+import { itemTextHash } from "../core/answerReuse.ts";
+import type { RestructureOp } from "../model/restructure.ts";
 import { refKey } from "../model/types.ts";
+import type { Restructured } from "./world.ts";
 import type { ItemObs, Observation } from "./observe.ts";
 import type { W } from "./waits.ts";
 import { implementBegun, isBusy, newWork, personHolds, stageLane, wText } from "./waits.ts";
@@ -830,7 +833,7 @@ export const RULES: Rule[] = [
     why: "Nothing irreversible without a person: Items are only added by a person's request (or as an agent's drafts, which only a person's Approve makes work, decision 173), and only branches under scopesoup/ are deleted, besides an agent's leftovers whose commits are all on main or its Item's pushed branch (#236).",
     check(o, prev) {
       const drafted = prev ? o.items.filter((i) => i.item.proposedBy && !prev.items.some((each) => each.key === i.key)).length : 0;
-      const made = o.requests.filter((r) => r.path === "/api/items" && r.status === 200).length + drafted;
+      const made = o.requests.filter((r) => r.path === "/api/items" && r.status === 200).length + drafted + restructuredNow(o).filter((write) => !write.before).length;
       if (prev && o.remote.items > prev.remote.items + made) return `${o.remote.items - prev.remote.items - made} Item(s) appeared with no person's request`;
       if (prev && o.remote.items < prev.remote.items) return `an Item disappeared from the host`;
       const bad = o.git.deleted.find((d) => !d.ref.startsWith("refs/heads/scopesoup/") && !(d.madeBy?.scopesoup && d.madeBy.item && !d.unmerged));
@@ -1469,7 +1472,9 @@ export const RULES: Rule[] = [
       if (!todo || !prev) return null;
       return first(o.items, (i) => {
         if (before[i.key] || prevOf(prev, i.key) || i.card?.lane !== todo) return null;
-        const filed = o.requests.some((r) => r.status === 200 && r.path === "/api/items" && r.body.todo === true);
+        const filed = o.requests.some((r) => r.status === 200 && r.path === "/api/items" && r.body.todo === true)
+          // A new Item of a restructuring a person accepted lands where the Item they restructured is.
+          || restructuredNow(o).some((write) => write.id === i.id && !write.before);
         return filed ? null : `${i.id} is new and landed in To do`;
       });
     },
@@ -1732,7 +1737,94 @@ export const RULES: Rule[] = [
       });
     },
   },
+  // --- O. Restructurings a person accepted (decision 179) ---
+  {
+    id: "O1",
+    why: "Each operation of an accepted restructuring happens exactly once, whatever broke halfway, and nothing else is written for it; an edit replaces only the text it was made on (#395).",
+    check(o) {
+      for (const [id, each] of o.ledger.restructured ?? []) {
+        if (each.step !== o.step) continue;
+        const wrong = writtenWrong(o, id, each);
+        if (wrong) return `the restructuring ${id} of ${each.item}: ${wrong}`;
+      }
+      return null;
+    },
+  },
+  {
+    id: "O2",
+    why: "A restructuring closes no Item with a session running on it, or with commits that are not on main (#386, decision 179).",
+    check(o, prev) {
+      for (const each of o.ledger.restructured?.values() ?? []) {
+        if (each.step !== o.step) continue;
+        for (const write of each.now) {
+          if (write.after.state !== "abandoned" || write.before?.state === "abandoned") continue;
+          const was = prev?.items.find((item) => item.id === write.id);
+          if (!was || isClosed(was)) continue;
+          if (was.live.length > 0) return `it closed ${write.id} with a ${was.live[0]!.role} session on it`;
+          const head = prev!.git.branches.get(`scopesoup/${write.id}`);
+          if (head && prev!.git.contains(head, prev!.git.main) === false) return `it closed ${write.id}, whose branch has commits that are not on main`;
+        }
+      }
+      return null;
+    },
+  },
 ];
+
+/** What is wrong with what was written for a restructuring: read from the Items' files as each write left them, not from Scope Soup's own record. */
+function writtenWrong(o: Observation, id: string, restructured: Restructured): string | null {
+  const linkWords = (item: string, type: string, to: string): string => `${type} ${(type === "related" || type === "conflictsWith" ? [item, to].sort() : [item, to]).join(" ")}`;
+  const marker = new RegExp(`^Item (\\S+) of restructuring ${id} of `, "m");
+  const names = new Map<string, string>();
+  const times = new Map<string, number>();
+  const happened = (what: string): void => void times.set(what, (times.get(what) ?? 0) + 1);
+  const listed = restructured.lists.flat();
+  // Made first, so a link to a new Item reads by its name.
+  for (const write of restructured.writes) if (!write.before) names.set(write.id, marker.exec(write.after.body)?.[1] ?? write.id);
+  const name = (item: string): string => names.get(item) ?? item;
+  for (const { id: item, before, after } of restructured.writes) {
+    const it = name(item);
+    if (!before) happened(`create ${it}`);
+    else if (itemTextHash(before) !== itemTextHash(after)) {
+      happened(`edit ${it}`);
+      if (!listed.some((op) => op.op === "edit" && op.item === it && op.seen === itemTextHash(before))) return `its edit of ${item} replaced a text it was not made on: ${before.body}`;
+    }
+    const links = (fields: typeof after | undefined): Set<string> => new Set([
+      ...(fields?.parent ? [linkWords(it, "parent", name(fields.parent))] : []), ...(fields?.blockedBy ?? []).map((to) => linkWords(it, "blockedBy", name(to))),
+      ...(fields?.related ?? []).map((to) => linkWords(it, "related", name(to))), ...(fields?.conflictsWith ?? []).map((to) => linkWords(it, "conflictsWith", name(to))),
+      ...(fields?.duplicateOf ? [linkWords(it, "duplicateOf", name(fields.duplicateOf))] : []),
+    ]);
+    const had = links(before);
+    const has = links(after);
+    for (const each of has) if (!had.has(each)) happened(`link ${each}`);
+    for (const each of had) if (!has.has(each)) happened(`unlink ${each}`);
+    if (after.state !== (before?.state ?? "todo")) happened(after.state === "abandoned" ? `close ${it}` : `${after.state} ${it}`);
+  }
+  const wanted = (op: RestructureOp): string[] => (op.op === "link" || op.op === "unlink" ? [`${op.op} ${linkWords(op.item, op.type, op.to)}`]
+    : [`${op.op} ${op.item}`, ...(op.op === "close" && op.duplicateOf ? [`link ${linkWords(op.item, "duplicateOf", op.duplicateOf)}`] : [])]);
+  const asked = new Set(listed.flatMap(wanted));
+  for (const [what, count] of times) {
+    if (!asked.has(what)) return `"${what}" was written, and no operation asks for it`;
+    if (count > 1) return `"${what}" happened ${count} times`;
+  }
+  const host = o.hostRead?.items;
+  if (restructured.over !== "done" || !host || o.remote.down) return null;
+  const made = new Map([...names].map(([item, as]) => [as, item]));
+  const now = (as: string) => host.get(`metaBranch:work:${made.get(as) ?? as}`);
+  for (const op of restructured.lists.at(-1) ?? []) {
+    const item = now(op.item);
+    if (op.op === "create" || op.op === "edit") {
+      if (!times.has(`${op.op} ${op.item}`)) return `it is done, and "${op.op} ${op.item}" never happened`;
+    } else if (op.op === "close") {
+      if (item?.state !== "abandoned" && item?.state !== "done") return `it is done, and ${op.item} is not closed`;
+    } else {
+      const to = now(op.to)?.ref.id ?? op.to;
+      const there = (from: typeof item, end: string): boolean => (op.type === "parent" ? from?.parent?.id === end : op.type === "blockedBy" ? !!from?.blockedBy.some((each) => each.id === end) : !!from?.links?.some((each) => each.type === op.type && each.item.id === end));
+      const linked = there(item, to) || ((op.type === "related" || op.type === "conflictsWith") && item !== undefined && there(now(op.to), item.ref.id));
+      if (linked !== (op.op === "link")) return `it is done, and the link "${op.item} ${op.type} ${op.to}" is ${linked ? "still" : "not"} there`;
+    }
+  }
+  return null;
+}
 
 /** The link a request names (`add` or `remove` of `/api/item/link`), as kept: on which Item, of which type, to which. Blocks is the other's Blocked by. */
 function keptLink(id: string, value: unknown): { from: string; type: string; to: string } | null {
@@ -1803,7 +1895,18 @@ function linksAccepted(o: Observation, prev: Observation | undefined, memo: Reco
       });
     }
   }
+  // A restructuring a person accepted: that only its own links are written is O1's.
+  for (const { id, after } of restructuredNow(o)) {
+    if (after.parent) accepted[`${id} parent ${after.parent}`] = true;
+    if (after.duplicateOf) accepted[`${id} duplicateOf ${after.duplicateOf}`] = true;
+    for (const type of ["blockedBy", "related", "conflictsWith"] as const) for (const to of after[type] ?? []) accepted[`${id} ${type} ${to}`] = true;
+  }
   return accepted;
+}
+
+/** What was written in this step for a restructuring a person accepted (decision 179). */
+function restructuredNow(o: Observation): Restructured["now"] {
+  return [...(o.ledger.restructured?.values() ?? [])].flatMap((each) => (each.step === o.step ? each.now : []));
 }
 
 /** Where a person's request moves an Item (the move, a pick's steps, the lane edit): triage, todo or backlog; none for the other requests. */

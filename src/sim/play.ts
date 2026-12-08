@@ -287,7 +287,7 @@ export async function play(seed: number, options: RunOptions, given?: Action[], 
     await run({ kind: "fair" });
     // The tail: N rounds, or until every Item is at an end.
     // Two ticks a round: about 40 ticks plus 25 per Item, as the issue starts N at.
-    const rounds = 20 + 12 * options.items;
+    const rounds = 20 + 12 * (options.restructures ? world.items().length : options.items);
     for (let round = 0; round < rounds; round++) {
       for (const action of fairRound(world, round)) await run(action);
       if (world.items().every((i) => i.state === "done" || i.state === "abandoned")) break;
@@ -359,10 +359,10 @@ export async function shrink(result: RunResult, rule: string): Promise<Action[]>
 
 /** The shrunk steps as a test to paste into `src/sim/rules.test.ts`. */
 export function pasteable(result: RunResult, rule: string, actions: Action[]): string {
-  const { items, level, slots, steps, profile, ageing } = result.options;
+  const { items, level, slots, steps, profile, ageing, restructures } = result.options;
   return [
     `test("${rule}: seed ${result.seed}, shrunk", async () => {`,
-    `  await failsOn("${rule}", ${JSON.stringify({ items, level, slots, steps, profile, ...(ageing ? { ageing } : {}) })}, [`,
+    `  await failsOn("${rule}", ${JSON.stringify({ items, level, slots, steps, profile, ...(ageing ? { ageing } : {}), ...(restructures ? { restructures } : {}) })}, [`,
     ...actions.map((a) => `    ${JSON.stringify(a)},`),
     "  ]);",
     "});",

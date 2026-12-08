@@ -797,7 +797,7 @@ async function ask(ctx: Context, job: Job, who: string, decision: Decision | und
  */
 function parkRestructure(ctx: Context, job: Job, proposed: NonNullable<TriageAnswer["restructure"]>, why: string | undefined): Promise<void> {
   // A person's decisions, not their verdicts on earlier proposals (a rejected restructuring or rewrite says nothing about a new Item).
-  const answers = knownAnswers(ctx.deps.store).filter((answer) => !/^Proposed (split|rewrite|restructuring): /.test(answer.question ?? ""));
+  const answers = knownAnswers(ctx.deps.store).filter((answer) => !/^(Proposed (split|rewrite|restructuring): |Triage proposes to restructure the Item: |Triage rewrite, round )/.test(answer.question ?? ""));
   const carried = answersText(answers, refKey(job.item));
   const ops = proposed.ops.map((op): RestructureOp => {
     if (op.op !== "edit") return op;
@@ -805,7 +805,7 @@ function parkRestructure(ctx: Context, job: Job, proposed: NonNullable<TriageAns
     return { ...op, seen: item ? itemTextHash(item) : "" };
   });
   const reason = `Triage proposes to restructure the Item: ${opsWords(ops)}.${proposed.reason ? ` ${proposed.reason}` : ""}${why?.trim() ? ` ${why.trim()}` : ""}`;
-  const proposal = { id: restructuringId(job.item, ctx.at), reason, ops, ...(carried ? { carried } : {}) };
+  const proposal = { id: restructuringId(job.item, ops, ctx.at), reason, ops, ...(carried ? { carried } : {}) };
   return park(ctx, job, "needs-decision", `${reason} Accept, edit or reject it on the item page.`, "decision", undefined, { asks: { is: "restructuring", proposal } });
 }
 
