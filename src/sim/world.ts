@@ -937,7 +937,8 @@ export class SimWorld {
     }
     if (r.chance(0.35)) {
       const worked = others.filter((each) => [this.git.branches, this.git.remoteBranches].some((all) => all.has(`scopesoup/${each}`) && this.git.contains(all.get(`scopesoup/${each}`)!, this.git.main) !== true));
-      const closed = r.chance(0.35) ? id : worked.length > 0 && r.chance(0.7) ? r.pick(worked) : r.pick(others);
+      const between = others.filter((each) => open.some((item) => item.ref.id === each && item.parent && (item.blockedBy.length > 0 || open.some((child) => child.parent?.id === each))));
+      const closed = between.length > 0 && r.chance(0.4) ? r.pick(between) : r.chance(0.35) ? id : worked.length > 0 && r.chance(0.7) ? r.pick(worked) : r.pick(others);
       const of = r.pick([...others, ...made].filter((each) => each !== closed));
       // Work that nothing else says is there: a branch left here by an earlier job, or pushed by a person from a clone of their own.
       const branch = `scopesoup/${closed}`;
@@ -946,6 +947,11 @@ export class SimWorld {
         (here ? this.git.branches : this.git.remoteBranches).set(branch, this.git.commit([this.git.main], [r.pick(PATHS)!], `work on ${closed}`, here ? "agent" : "person"));
         if (here) this.git.owners.set(`refs/heads/${branch}`, { item: this.key(closed), scopesoup: true });
       }
+      // What waited on it through its blockers and children waits the other way round: a ring through the Item it closes.
+      const gone = open.find((each) => each.ref.id === closed);
+      const above = open.filter((each) => gone && (gone.parent?.id === each.ref.id || each.blockedBy.some((to) => to.id === closed)));
+      const below = open.filter((each) => gone && (each.parent?.id === closed || gone.blockedBy.some((to) => to.id === each.ref.id)));
+      if (above.length > 0 && below.length > 0) ops.push({ op: "link", item: r.pick(below)!.ref.id, type: "blockedBy", to: r.pick(above)!.ref.id });
       if (closed) ops.push({ op: "close", item: closed, ...(of && r.chance(0.5) ? { duplicateOf: of } : {}) });
     }
     if (ops.length === 0) return null;
