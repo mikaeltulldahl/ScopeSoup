@@ -108,3 +108,21 @@ describe("which pages may frame a board", { concurrency: 4 }, () => {
     for (const path of ["/", "/p/one-aaaaaa/"]) assert.equal(await policy(appPort, path), "frame-ancestors 'self'", `the app, ${path}`);
   });
 });
+
+describe("what a page of another site may ask", { concurrency: 4 }, () => {
+  test("nothing of the API, read or write, directly or through the app; a link to the board still opens it", async () => {
+    const from = async (site: string | undefined, port: number, path: string) => (await ask(port, path, { Host: `127.0.0.1:${port}`, ...(site ? { "Sec-Fetch-Site": site } : {}) })).status;
+    for (const path of ["/api/board", "/api/events", "/api/public-code", "/api/branch-protection", "/api/item/branch?id=A-1"]) {
+      assert.equal(await from("cross-site", projectPort, path), 403, path);
+      assert.equal(await from("cross-site", appPort, `/p/one-aaaaaa${path}`), 403, `the app, ${path}`);
+    }
+    assert.equal(await from("cross-site", appPort, "/app/api/status"), 403);
+    // The board's own requests, an address typed in, and a program that is no browser.
+    for (const site of ["same-origin", "none", undefined]) {
+      assert.equal(await from(site, projectPort, "/api/board"), 200, site);
+      assert.equal(await from(site, appPort, "/p/one-aaaaaa/api/board"), 200, site);
+      assert.equal(await from(site, appPort, "/app/api/status"), 200, site);
+    }
+    for (const [port, path] of [[projectPort, "/"], [appPort, "/"], [appPort, "/p/one-aaaaaa/"]] as const) assert.equal(await from("cross-site", port, path), 200, path);
+  });
+});
