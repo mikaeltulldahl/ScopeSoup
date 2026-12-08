@@ -1,6 +1,6 @@
 // Small builders for synthetic objects, used by the tests and the demo. Not real project data.
 
-import type { Batch, BatchMember, Change, Ref, RefKind, Run, Session, Verdict, WorkItem } from "../model/types.ts";
+import type { Batch, BatchMember, Change, Parked, ParkedAsk, Ref, RefKind, Run, Session, Verdict, WorkItem } from "../model/types.ts";
 import type { Snapshot } from "./snapshot.ts";
 import { emptySnapshot } from "./snapshot.ts";
 
@@ -17,6 +17,12 @@ export function ref(kind: RefKind, id: string | number, host = "demo"): Ref {
 
 export function work(id: string | number, over: Partial<WorkItem> = {}): WorkItem {
   return { ref: ref("work", id), title: `Item ${id}`, state: "todo", hostState: "open", labels: [], blockedBy: [], openChildren: 0, updatedAt: T0, ...over };
+}
+
+/** What the parked Item asks, when it is that case; anything else fails the test. */
+export function askOfParked<Is extends ParkedAsk["is"]>(parked: Parked | undefined, is: Is): Extract<ParkedAsk, { is: Is }> {
+  if (parked?.ask?.is !== is) throw new Error(`Not parked on "${is}": ${JSON.stringify(parked)}`);
+  return parked.ask as Extract<ParkedAsk, { is: Is }>;
 }
 
 export function verdict(dimension: string, value: Verdict["value"], over: Partial<Verdict> = {}): Verdict {

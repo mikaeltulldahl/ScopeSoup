@@ -178,7 +178,7 @@ test("an approved change whose Item is parked for a person's question after revi
       works: [work(1), work(2)],
       changes: [change(10, [1], { verdicts: [verdict("review", "pass")] }), change(20, [2], { verdicts: [verdict("review", "pass")] })],
       parked: [
-        { subject: ref("work", 1), as: "needs-decision", reason: "the fix round asked", at: at(-5), decision: { question: "Which way?", options: [], recommendation: "" } },
+        { subject: ref("work", 1), as: "needs-decision", reason: "the fix round asked", at: at(-5), ask: { is: "question", decision: { question: "Which way?", options: [], recommendation: "" } } },
         { subject: ref("work", 2), as: "queued", reason: "in the queue", at: at(-5) },
       ],
       jobs: [

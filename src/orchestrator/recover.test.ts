@@ -7,6 +7,7 @@ import { setRolesForTest } from "../store/control.ts";
 import assert from "node:assert/strict";
 import { after, describe, test } from "node:test";
 import { itemTextHash } from "../core/answerReuse.ts";
+import { askOfParked } from "../core/testing.ts";
 import { fixedConfig } from "../config/loader.ts";
 import type { ProjectConfig } from "../config/types.ts";
 import { validateConfig } from "../config/validate.ts";
@@ -192,7 +193,7 @@ test("a pending question and its later answer both survive the deleted local sto
   assert.equal(second.requests.length, 0);
   const parked = loadSnapshot(second.store, new Date().toISOString()).parked?.find((each) => refKey(each.subject) === key);
   assert.equal(parked?.as, "needs-decision");
-  assert.deepEqual(parked?.decision, { question: "Letters or digits in ids?", options: ["letters", "digits"], recommendation: "letters" });
+  assert.deepEqual(askOfParked(parked, "question").decision, { question: "Letters or digits in ids?", options: ["letters", "digits"], recommendation: "letters" });
   const asked = second.store.get<WorkItem>(item)?.openQuestions?.[0];
   assert.equal(asked?.question, "Letters or digits in ids?");
 
@@ -295,7 +296,7 @@ test("three open triage questions all wait again after a deleted store; the firs
   assert.equal(parkedOf(job)?.as, "needs-decision");
   assert.deepEqual(jobQuestions(job!).map((each) => each.question), decisions.map((each) => each.question));
   const parked = loadSnapshot(second.store, new Date().toISOString()).parked?.find((each) => refKey(each.subject) === key);
-  assert.deepEqual(parked?.questions?.map((each) => each.question), decisions.map((each) => each.question));
+  assert.deepEqual(askOfParked(parked, "questions").list.map((each) => each.question), decisions.map((each) => each.question));
   assert.equal(parked?.at, parkedOf(job)?.at);
 
   // A person answers on the board, as the page does: by index, naming the parked state it read.

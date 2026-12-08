@@ -382,32 +382,36 @@ function testTurn(situation: Situation, ctx: TurnContext): Draft {
  * an item a person holds or handed back is that person's turn; otherwise everyone's.
  */
 function parkedTurn(parked: Parked, situation: Situation, now: Date): Draft {
-  if (parked.answered) return { actor: "nobody", tone: "waiting", since: parked.at, reason: parked.reason };
-  const person = parked.as === "needs-decision" || parked.as === "not-ready" ? undefined : personOf(situation);
-  const base = { ...(person ? { actor: "person" as const, person } : { actor: "anyone" as const }), tone: "yours" as const, since: parked.at };
-  if (parked.as === "needs-decision" && parked.decision && parked.holdUntil) {
-    // An implementor holding the Item for a quick answer (#5, #338): how long its session still waits, warm, for the answer.
-    const left = Date.parse(parked.holdUntil) - now.getTime();
-    const hold = left > 0 ? `its session waits ${durationWords(left)} more for a quick answer, then sums up and stops` : "its session's wait for a quick answer is over; it sums up and stops";
-    return { ...base, waits: "1 question", reason: `${parked.decision.options.length > 0 ? "Pick an option" : "Answer the question"}: ${parked.decision.question} (${hold})` };
+  const { as, ask, reason, at: since } = parked;
+  const { change, item } = situation;
+  const person = as === "needs-decision" || as === "not-ready" ? undefined : personOf(situation);
+  const base = { ...(person ? { actor: "person" as const, person } : { actor: "anyone" as const }), tone: "yours" as const, since };
+  switch (ask?.is) {
+    case "answered-elsewhere":
+      return { actor: "nobody", tone: "waiting", since, reason };
+    case "question": {
+      // An implementor holding the Item for a quick answer (#5, #338): how long its session still waits, warm, for the answer.
+      const left = ask.holdUntil ? Date.parse(ask.holdUntil) - now.getTime() : undefined;
+      const hold = left === undefined ? "" : left > 0 ? ` (its session waits ${durationWords(left)} more for a quick answer, then sums up and stops)` : " (its session's wait for a quick answer is over; it sums up and stops)";
+      return { ...base, waits: "1 question", reason: `${ask.decision.options.length > 0 ? "Pick an option" : "Answer the question"}: ${ask.decision.question}${hold}` };
+    }
+    case "questions": {
+      const open = ask.list.filter((question) => question.answer === undefined);
+      return { ...base, waits: `${open.length} question${open.length === 1 ? "" : "s"}`, reason: `Answer ${open.length} of ${ask.list.length} questions: ${(open[0] ?? ask.list[0]!).question}` };
+    }
+    case "rewrite":
+      if (ask.left === "nothing") return { actor: "nobody", tone: "waiting", since, reason: `The triage's rewrite (round ${ask.rewrite.round}) was decided on ${item.ref.host}; the machine that decided goes on with it, or this one does after a few minutes` };
+      return { ...base, waits: "a rewrite to accept", reason: ask.left === "rewrite" ? `Accept, edit or reject the rewrite of the description: its questions are answered (triage, round ${ask.rewrite.round})` : `Answer the question: ${reason}` };
+    case "restructuring":
+      return { ...base, waits: "a restructuring to accept", reason: `Accept, edit or reject the proposed restructuring: ${ask.proposal.reason}` };
+    case "text":
+      if (as === "not-ready") return { ...base, waits: "not ready", reason: `Answer or edit the item so it can start: ${reason}` };
+      if (as === "escalated") return { ...base, waits: "escalated", reason: `Look at it and decide what next: the agents gave up. ${reason}` };
+      return { ...base, waits: "1 question", reason: `Answer the question: ${reason}` };
+    // Handed over: a queued one waits for the merge queue, and does not come here.
+    case undefined:
+      return { ...base, waits: "to merge", reason: `${change ? `Merge pull request ${change.ref.id}` : `Merge branch ${ITEM_BRANCH_PREFIX}${item.ref.id}`}: handed over to you. ${reason}` };
   }
-  if (parked.as === "needs-decision") {
-    const count = (n: number): string => `${n} question${n === 1 ? "" : "s"}`;
-    if (parked.proposal) return { ...base, waits: "a restructuring to accept", reason: `Accept, edit or reject the proposed restructuring: ${parked.proposal.reason}` };
-    const open = (parked.questions ?? []).filter((question) => question.answer === undefined);
-    if ((parked.questions ?? []).length > 0) return { ...base, waits: open.length === 0 && parked.rewrite ? "a rewrite to accept" : count(open.length), reason: `Answer ${open.length} of ${parked.questions!.length} questions: ${(open[0] ?? parked.questions![0]!).question}` };
-    if (parked.decision && parked.decision.options.length > 0) return { ...base, waits: "1 question", reason: `Pick an option: ${parked.decision.question}` };
-    if (parked.rewrite?.answered === "decided") return { actor: "nobody", tone: "waiting", since: parked.at, reason: `The triage's rewrite (round ${parked.rewrite.round}) was decided on ${situation.item.ref.host}; the machine that decided goes on with it, or this one does after a few minutes` };
-    if (parked.rewrite?.answered === "questions") return { ...base, waits: "a rewrite to accept", reason: `Accept, edit or reject the rewrite of the description: its questions are answered (triage, round ${parked.rewrite.round})` };
-    return { ...base, waits: parked.rewrite ? "a rewrite to accept" : "1 question", reason: `Answer the question: ${parked.decision?.question ?? parked.reason}` };
-  }
-  if (parked.as === "handed-over") {
-    const { change, item } = situation;
-    const what = change ? `Merge pull request ${change.ref.id}` : `Merge branch ${ITEM_BRANCH_PREFIX}${item.ref.id}`;
-    return { ...base, waits: "to merge", reason: `${what}: handed over to you. ${parked.reason}` };
-  }
-  if (parked.as === "not-ready") return { ...base, waits: "not ready", reason: `Answer or edit the item so it can start: ${parked.reason}` };
-  return { ...base, waits: "escalated", reason: `Look at it and decide what next: the agents gave up. ${parked.reason}` };
 }
 
 
@@ -441,13 +445,12 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
     const commit = push.error.startsWith(COMMIT_REFUSED);
     const advice = pushAdvice(push.error, ITEM_BRANCH_PREFIX + item.ref.id);
     // Its questions still open: of several, those without an answer; one question asked otherwise.
-    const asked = parked?.as === "needs-decision" ? parked.questions ?? [] : [];
-    const open = parked?.as !== "needs-decision" || parked.answered ? 0 : asked.length > 0 ? asked.filter((question) => question.answer === undefined).length : 1;
+    const open = parked?.as !== "needs-decision" || parked.ask.is === "answered-elsewhere" ? 0 : parked.ask.is === "questions" ? parked.ask.list.filter((question) => question.answer === undefined).length : 1;
     const also = open > 0 ? ` It also waits for ${open} question${open === 1 ? "" : "s"}.` : "";
     return { actor: "anyone", tone: "yours", since: push.since, waits: "a push that fails", reason: `Its work could not be ${commit ? "committed" : "pushed"} since ${push.since}: ${push.error} ${advice}, and goes on once it is through.${also}` };
   }
   // Answered on another machine's board, it asks nothing more, unless the Item has another question open.
-  if (parked && parked.as !== "queued" && !(parked.answered && item.needsDecision)) return parkedTurn(parked, situation, ctx.now);
+  if (parked && parked.as !== "queued" && !(parked.ask?.is === "answered-elsewhere" && item.needsDecision)) return parkedTurn(parked, situation, ctx.now);
   // An open question in the item's own record does not take the turn from a session that works on the Item, nor from a step that waits
   // for the description a person's answer wrote: the store reads the Item as it was before that answer, its question too (#268).
   if (item.needsDecision && !(situation.session && isLive(situation.session)) && !textWaitTurn(situation, ctx) && !settledAsks(situation, ctx)) return { actor: "anyone", tone: "yours", waits: "1 question", reason: "Answer the question: the item needs a decision" };

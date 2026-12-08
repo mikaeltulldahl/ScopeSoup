@@ -39,6 +39,7 @@ import { CommitRefused, MergeConflict, RemoteUnread } from "./worktree.ts";
 import { letGoOwedClaim, readOwedPushes, writeOwedPushes } from "./owedPushes.ts";
 import { pushAdvice } from "../core/turns.ts";
 import { asksAboutDuplicate, duplicateQuestion, itemTextHash, reusableAnswer } from "../core/answerReuse.ts";
+import { askOfParked } from "../core/testing.ts";
 import { readOnlyActions } from "./ports.ts";
 import type { Actions, AgentRunner, ClaimResult, SessionRequest } from "./ports.ts";
 import type { Notice, QueueDriver, QueueSink } from "./queueDriver.ts";
@@ -4836,7 +4837,7 @@ test("a triage that proposes a restructuring parks it, with a person's recorded 
   assert.match(w.lines[0] ?? "", /^1 question \{"question":"Triage proposes.*"proposal":\{"id":"[0-9a-f]{8}","reason":"Triage proposes.*","ops":\[\{"op":"create","item":"new-1","title":"Part one".*\},\{"op":"edit","item":"2","seen":"[^"]+",.*\}\],"carried":"- Asked: Which format\?.*"\},"parked":"needs-decision","set":"1@[^"]+"\}$/);
   // The board shows it as a person's turn.
   const held = loadSnapshot(w.store, new Date().toISOString()).parked?.find((each) => each.subject.id === "1");
-  assert.deepEqual(held?.proposal?.ops, OPS);
+  assert.deepEqual(askOfParked(held, "restructuring").proposal.ops, OPS);
 
   // A verdict on an earlier proposal is not a decision to carry.
   const later = world(config(), [item("1")]);
@@ -5000,10 +5001,10 @@ test("a triage with a question and a rewrite parked with both on the Item page, 
   assert.deepEqual(jobQuestions(job), []);
   assert.deepEqual(w.lines.filter((line) => line.startsWith("1 question ")).map((line) => JSON.parse(line.slice("1 question ".length)).rewrite), [1]);
   const page = buildItemPage(loadSnapshot(w.store, new Date().toISOString()), refKey(ref("1")), new Date(w.clock.ms))!;
-  assert.equal(page.parked?.rewrite?.text, REWRITE);
-  assert.equal(page.parked?.rewrite?.original, "Tide table units.");
-  assert.deepEqual(page.parked?.rewrite?.questions.map((each) => each.recommendation), ["Metric"]);
-  assert.equal(page.parked?.decision, undefined);
+  const { rewrite } = askOfParked(page.parked, "rewrite");
+  assert.equal(rewrite.text, REWRITE);
+  assert.equal(rewrite.original, "Tide table units.");
+  assert.deepEqual(rewrite.questions.map((each) => each.recommendation), ["Metric"]);
   assert.equal(page.actor, "anyone");
 });
 
@@ -5889,7 +5890,7 @@ test("an Item parked on two questions posts two question comments and the label;
   assert.deepEqual(parkedOf(loadJobs(w.store)[ghKey("1")])?.questions, ids);
   assert.deepEqual(w.store.get<WorkItem>({ host: "github", kind: "work", id: "1" })?.openQuestions?.map((each) => each.question), ["Round up or down?"]);
   // The board shows question 2 answered, from GitHub.
-  assert.deepEqual(loadSnapshot(w.store, new Date().toISOString()).parked?.[0]?.questions?.map((each) => each.answer), [undefined, "feet"]);
+  assert.deepEqual(askOfParked(loadSnapshot(w.store, new Date().toISOString()).parked?.[0], "questions").list.map((each) => each.answer), [undefined, "feet"]);
 
   fake.reply(1, "robin", "OWNER", "A: down");
   await sync();
@@ -6323,8 +6324,9 @@ test("the triage is shown the repository's labels and the Item's, never scopesou
   assert.deepEqual(labelsOn(fake), ["question", "scopesoup:needs-decision"]);
   // The board shows the proposal with the rewrite.
   const page = buildItemPage(loadSnapshot(w.store, new Date().toISOString()), ghKey("1"), new Date(w.clock.ms));
-  assert.deepEqual(page?.parked?.rewrite?.labels, { add: ["bug"], remove: ["question"] });
-  assert.deepEqual(page?.parked?.rewrite?.droppedLabels, ["tidal"]);
+  const shown = askOfParked(page?.parked, "rewrite").rewrite;
+  assert.deepEqual(shown.labels, { add: ["bug"], remove: ["question"] });
+  assert.deepEqual(shown.droppedLabels, ["tidal"]);
 });
 
 test("with no question and the description kept, a label proposal still waits for an answer's Accept or Reject", async () => {
@@ -6659,7 +6661,7 @@ test("a triage puts a question and a rewrite on another backlog Item, which park
   assert.deepEqual(w.runner.requests.map((request) => `${request.role} ${request.subject.id}`), ["triage 1", "implement 1"]);
   assert.ok(w.calls.includes("answerTurn 2 decision"));
   const page = buildItemPage(loadSnapshot(w.store, new Date().toISOString()), refKey(ref("2")), new Date(w.clock.ms))!;
-  assert.equal(page.parked?.rewrite?.text, ABOUT_REWRITE);
+  assert.equal(askOfParked(page.parked, "rewrite").rewrite.text, ABOUT_REWRITE);
   assert.deepEqual(w.reasons("orchestrator.about_other_written"), ["Wrote on 2 what triage of 1 asked: 1 question and a rewrite."]);
 
   // Answering works as for triage's own rewrite: accepting it triages Item 2 again, with the answer in its prompt.
@@ -8269,7 +8271,7 @@ async function twoBoards(kind: "units" | "duplicate" | "empty" | "keyword" = "un
     advance(60_000);
     await tickB();
     const { reason, parked } = cardOf(b.store, new Date(b.clock.ms));
-    return { reason, asks: (parked ?? []).flatMap((each) => each.rewrite?.questions.map((question) => question.question) ?? []) };
+    return { reason, asks: (parked ?? []).flatMap((each) => (each.ask?.is === "rewrite" ? each.ask.rewrite.questions.map((question) => question.question) : [])) };
   };
   return { a, b, post, boardB, advance, tickA, tickB, claims, stop: () => server.stop() };
 }

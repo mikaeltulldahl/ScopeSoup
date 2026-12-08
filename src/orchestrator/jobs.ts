@@ -1360,15 +1360,15 @@ export function answeredInLog(job: Job, item: DecidedOn): boolean {
 }
 
 /**
- * What the host says of the rewrite the job is parked on, from the answers read back: "decided" when the rewrite comment has its answer
- * (Accept, Edit or Reject, on any board), "questions" when only each question comment has one.
+ * What of the rewrite the job is parked on the host has no answer to, from the answers read back: "nothing" when the rewrite comment has
+ * its answer (Accept, Edit or Reject, on any board), "rewrite" when only each question comment has one.
  */
-export function rewriteAnswered(job: Job, item: Pick<WorkItem, "answers"> | null | undefined): "questions" | "decided" | undefined {
+export function rewriteLeft(job: Job, item: Pick<WorkItem, "answers"> | null | undefined): "all" | "rewrite" | "nothing" {
   const posted = rewritePosted(job);
-  if (!posted) return undefined;
+  if (!posted) return "all";
   const given = (id: string): boolean => (item?.answers ?? []).some((answer) => answer.to === id);
-  if (given(posted.id)) return "decided";
-  return posted.questions.length > 0 && posted.questions.every(given) ? "questions" : undefined;
+  if (given(posted.id)) return "nothing";
+  return posted.questions.length > 0 && posted.questions.every(given) ? "rewrite" : "all";
 }
 
 /** The settle of a rewrite whose questions kept the recommendations, by the person's `action`: its stop, and the links to write. */

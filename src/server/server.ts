@@ -742,7 +742,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   /**
    * A person answers on an item: `{ ref, answer, to?, question? }`. The answer is kept and given to every later
    * session on the item. If the orchestrator had put the item down with a question, it is picked up again. When it
-   * parked on several questions (`parked.questions`), `question` is the index of the one answered, and the item is picked
+   * parked on several questions (`ParkedAsk`), `question` is the index of the one answered, and the item is picked
    * up only with the answer to the last open one.
    */
   async function answer(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -810,8 +810,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const parked = (snapshot.parked ?? []).find((each) => refKey(each.subject) === ref);
     if (options.questions && subject.host === options.questions.host) return answerOnHost(response, item, parked, entries, parkedAt);
     // Naming a question in the log (`to`) answers that one, whoever asked it; one that is not open is refused below.
-    if (parked?.answered && entries.some((each) => each.to === undefined)) return sendError(response, 409, "ALREADY_ANSWERED", parked.reason);
-    const several = parked?.questions ?? [];
+    if (parked?.ask?.is === "answered-elsewhere" && entries.some((each) => each.to === undefined)) return sendError(response, 409, "ALREADY_ANSWERED", parked.reason);
+    const several = parked?.ask?.is === "questions" ? parked.ask.list : [];
+    const decision = parked?.ask?.is === "question" ? parked.ask.decision : undefined;
     const open = item.openQuestions ?? [];
     const resolved: { text: string; index: number; target?: ParkedQuestion; asked?: OpenQuestion; question?: string }[] = [];
     // The newest open question the store reads, unless it is an earlier park's while this park's question is not read back yet (a lost
@@ -832,7 +833,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const target = index >= 0 ? several[index] : undefined;
       // For one of several, the log's question line written for it, so the answer closes it there too.
       const asked = named ?? (target ? open.find((question) => !question.proposal && question.question === target.question) : newest);
-      const question = target?.question ?? asked?.question ?? parked?.decision?.question;
+      const question = target?.question ?? asked?.question ?? decision?.question;
       resolved.push({ text, index, ...(target ? { target } : {}), ...(asked ? { asked } : {}), ...(question ? { question } : {}) });
     }
     const keys = resolved.map((each) => (each.index >= 0 ? `#${each.index}` : each.asked ? each.asked.at : "parked"));
@@ -842,7 +843,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     type Resolved = (typeof resolved)[number];
     /** What the answer rests on, in the store and in the log alike, so every machine can reuse it (`reusableAnswer`). */
     const basis = (each: Resolved): Pick<RecordedAnswer, "textHash" | "options"> => {
-      const asking = each.target?.options ?? each.asked?.options ?? parked?.decision?.options;
+      const asking = each.target?.options ?? each.asked?.options ?? decision?.options;
       return { textHash: itemTextHash(item), ...(asking && asking.length > 0 ? { options: optionTexts(asking) } : {}) };
     };
     const addOne = (each: Resolved): void => {
@@ -981,6 +982,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const waits = parkedOf(job)?.questions ?? [];
     const open = item.openQuestions ?? [];
     if (parkedAt !== undefined && !sameParked(job, parkedAt)) return sendError(response, 409, "PARKED_CHANGED", `${ref} parked on other questions now: reload the item.`);
+    // Several questions that are no comments there (yet) are answered as their first.
+    const decision = parked?.ask?.is === "question" ? parked.ask.decision : parked?.ask?.is === "questions" ? parked.ask.list[0] : undefined;
     const posts: { to: string | null; answer: AnswerWrite; text: string }[] = [];
     for (const { text, to, index } of entries) {
       let target: string | undefined;
@@ -996,7 +999,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (target !== undefined && (item.answers ?? []).some((answer) => answer.to === target)) return sendError(response, 409, "ALREADY_ANSWERED", `That question on ${ref} has an answer already.`);
       if (posts.some((each) => each.to === (target ?? null))) return sendError(response, 400, "DUPLICATE_ANSWER", "Give one answer to each question.");
       const question = target !== undefined ? open.find((each) => each.id === target) : undefined;
-      const asked = question ?? (target === undefined ? parked?.decision : undefined);
+      const asked = question ?? (target === undefined ? decision : undefined);
       posts.push({
         to: target ?? null, text,
         answer: {
@@ -1535,7 +1538,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (!item) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const parked = (snapshot.parked ?? []).find((each) => refKey(each.subject) === ref);
     const open = (item.openQuestions ?? []).filter((question) => question.proposal);
-    const proposed = restructuringNow(item, parked?.proposal);
+    const proposed = restructuringNow(item, parked?.ask?.is === "restructuring" ? parked.ask.proposal : undefined);
     const asked = open.find((question) => question.proposal!.id === proposed?.id) ?? open[open.length - 1];
     if (!proposed) return sendError(response, 404, "NO_PROPOSAL", `No proposed restructuring is waiting on ${ref}.`);
     if (listKey(proposed) !== id) return sendError(response, 409, "PROPOSAL_CHANGED", `The restructuring proposed on ${ref} is not the one this page shows any more, so nothing was done. Reload the item and decide on the list as it is now.`);
@@ -1596,7 +1599,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const [status, code, message] = refusals[before];
       return sendError(response, status, code, message);
     }
-    const decidedThere = (snapshot.parked ?? []).find((each) => refKey(each.subject) === ref && each.answered);
+    const decidedThere = (snapshot.parked ?? []).find((each) => refKey(each.subject) === ref && each.ask?.is === "answered-elsewhere");
     if (decidedThere) return sendError(response, 409, "ALREADY_ANSWERED", decidedThere.reason);
     const rewrite = parkedRewrite(job)!;
     const parkedReason = parkedOf(job)!.reason;

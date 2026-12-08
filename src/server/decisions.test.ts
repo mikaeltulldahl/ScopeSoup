@@ -15,6 +15,7 @@ import { openStore } from "../store/store.ts";
 import { createSync } from "../sync/index.ts";
 import { knownAnswers, loadAnswers } from "../store/answers.ts";
 import { reusableAnswer } from "../core/answerReuse.ts";
+import { askOfParked } from "../core/testing.ts";
 import type { Ask, Job } from "../orchestrator/jobs.ts";
 import { loadJobs, saveJobs, stepAt, parkedOf, parkSet, writingOf, rewriteOf, settledOf } from "../orchestrator/jobs.ts";
 import type { ScopeSoupServer } from "./server.ts";
@@ -180,8 +181,8 @@ test("a triage's rewrite: keeping the recommendation accepts it in one action, t
   store.tx(() => saveJobs(store, { ...loadJobs(store), [ref]: job }));
 
   const shown = await page(ref);
-  assert.equal(shown.parked?.rewrite?.text, "Show the tide table in metres.");
-  assert.equal(shown.parked?.rewrite?.questions[0]?.recommendation, "Metric");
+  assert.equal(askOfParked(shown.parked, "rewrite").rewrite.text, "Show the tide table in metres.");
+  assert.equal(askOfParked(shown.parked, "rewrite").rewrite.questions[0]?.recommendation, "Metric");
 
   assert.equal((await post("/api/rewrite", { ref, parkedAt: at, answers: [], action: "accept" })).status, 400);
   assert.equal((await post("/api/rewrite", { ref, parkedAt: "2020-01-01T00:00:00Z", answers: ["Metric"], action: "accept" })).status, 409);
@@ -267,7 +268,7 @@ async function labelRewrite(title: string): Promise<{ ref: string; at: string }>
 
 test("meta branch: Accept writes the description and the label changes to the Item in one edit; other labels stay", async () => {
   const { ref, at } = await labelRewrite("Tide heights");
-  assert.deepEqual((await page(ref)).parked?.rewrite?.labels, { add: ["bug"], remove: ["question"] });
+  assert.deepEqual(askOfParked((await page(ref)).parked, "rewrite").rewrite.labels, { add: ["bug"], remove: ["question"] });
   const accepted = await post("/api/rewrite", { ref, parkedAt: at, answers: [], action: "accept" });
   assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
   assert.deepEqual(accepted.body.labels, { added: ["bug"], removed: ["question"] });
@@ -444,12 +445,12 @@ test("meta branch: a wait answered on another machine's board is nobody's turn h
         await other.write!.appendLog!(subject, { kind: "answer", by: { who: "Ada", agent: false }, fields: { answer: `Her answer ${index + 1}`, toSet: parkSet(job), toQuestion: question } });
         await refresh();
         // One of two answered there is shown as answered, and the other is still asked.
-        if (index < questions.length - 1) assert.deepEqual((await pageOn(ref)).parked?.questions?.map((each) => each.answer), ["Her answer 1", undefined]);
+        if (index < questions.length - 1) assert.deepEqual(askOfParked((await pageOn(ref)).parked, "questions").list.map((each) => each.answer), ["Her answer 1", undefined]);
       }
       const shown = await pageOn(ref);
       assert.equal(shown.actor, "nobody", ask.is);
       assert.match(shown.parked!.reason, /^Ada answered on laptop-b: Her answer 1/);
-      assert.deepEqual([shown.parked!.answer, shown.parked!.questions, shown.parked!.decision, shown.parked!.rewrite], ["elsewhere", undefined, undefined, undefined], ask.is);
+      assert.deepEqual(shown.parked!.ask, { is: "answered-elsewhere" }, ask.is);
       const [status, error] = await send(path, { ref, ...(body(at) as object) });
       assert.deepEqual([status, error.code], [409, "ALREADY_ANSWERED"], ask.is);
       assert.match(error.message!, /Ada answered on laptop-b: Her answer 1/);
