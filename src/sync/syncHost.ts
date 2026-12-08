@@ -24,8 +24,10 @@ export interface HostSyncOptions {
   full: boolean;
 }
 
-/** What one part of a pass came to when it did not read: it failed (shown as a failure), or the host did not permit it (shown only where the part's data would be). */
-export type PartProblem = { kind: "failed"; part: string; error: string } | { kind: "unavailable"; part: string; why: string };
+export interface PartFailure {
+  part: string;
+  error: string;
+}
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -52,15 +54,15 @@ export function outdated(works: readonly WorkItem[], now: readonly Relationships
   return [...stale.values()];
 }
 
-/** Returns the parts that did not read, one each: those that threw, and those the host does not permit. Never throws. */
-export async function syncHost(store: Store, host: Host, options: HostSyncOptions, now: () => string): Promise<PartProblem[]> {
+/** Returns the failures, one per part that threw. A part the host does not permit (`NotPermitted`: a token without a permission) stays empty and is no failure. Never throws. */
+export async function syncHost(store: Store, host: Host, options: HostSyncOptions, now: () => string): Promise<PartFailure[]> {
   const hostId = host.info.id;
-  const failures: PartProblem[] = [];
+  const failures: PartFailure[] = [];
   const part = async (name: string, fn: () => Promise<void>): Promise<void> => {
     try {
       await fn();
     } catch (error) {
-      failures.push(error instanceof NotPermitted ? { kind: "unavailable", part: name, why: error.message } : { kind: "failed", part: name, error: errorText(error) });
+      if (!(error instanceof NotPermitted)) failures.push({ part: name, error: errorText(error) });
     }
   };
 

@@ -207,45 +207,35 @@ describe("POST /api/connect", { concurrency: 4 }, () => {
     };
     const OWN_URL = { ...OWN, remoteUrl: "https://github.com/acme/widgets.git" };
 
-    test("a project that needs no CI from GitHub: said as a warning, the board's runs and runners stay empty, connecting works", async () => {
-      const { plan, done, saved } = await lookedAt({ "/repos/acme/widgets/actions/runs?per_page=1": NO_RIGHTS }, SHARED);
+    const CHECKS = "/repos/acme/widgets/commits/main/check-runs?per_page=1";
+    const STATUS = "/repos/acme/widgets/commits/main/status?per_page=1";
+    const ACTIONS = "/repos/acme/widgets/actions/runs?per_page=1";
+    const warnings = (plan: { body: { lines: string[] } }) => plan.body.lines.filter((line) => line.startsWith("Warning"));
+
+    test("a token that cannot read Actions or the checks: one warning line, no problem, and connecting works", async () => {
+      const { plan, done, saved } = await lookedAt({ [ACTIONS]: NO_RIGHTS, [CHECKS]: NO_RIGHTS }, SHARED);
       assert.deepEqual(plan.body.problems, []);
-      const text = plan.body.lines.join("\n");
-      assert.match(text, /Warning: the token cannot read GitHub Actions \("Actions" repository permission, read-only\)\. The board then shows no CI runs and no runners/);
-      assert.doesNotMatch(text, /Checks/);
+      assert.equal(warnings(plan).length, 1);
+      assert.match(warnings(plan)[0]!, /cannot read GitHub Actions \("Actions", read-only\): the board shows no CI runs; check runs \(the "Checks" permission: GitHub's documentation does not say.*classic token.*\): a pull request's checks are shown as unknown\. Everything else works\./);
+      assert.doesNotMatch(warnings(plan)[0]!, /statuses|merge nothing/);
       assert.equal(done.status, 200);
       assert.equal(done.body.done, true);
       assert.equal((saved as { host: { kind: string } }).host.kind, "github");
     });
 
-    test("with the permission nothing is said", async () => {
-      const { plan } = await lookedAt({ "/repos/acme/widgets/actions/runs?per_page=1": { body: { workflow_runs: [] } } }, SHARED);
-      assert.doesNotMatch(plan.body.lines.join("\n"), /Warning/);
+    test("with the permissions nothing is said", async () => {
+      const { plan } = await lookedAt({ [ACTIONS]: { body: { workflow_runs: [] } }, [CHECKS]: { body: { check_runs: [] } } }, SHARED);
+      assert.deepEqual(warnings(plan), []);
     });
 
-    test('with mergeQueue.ci "github" (setting this machine up): the checks and statuses the queue waits for are named when missing, and the log of a failed check', async () => {
+    test('with mergeQueue.ci "github" (setting this machine up): what the queue waits for is named in the same one line', async () => {
       const shared = { project: "demo", level: 4, host: { kind: "github", repo: "acme/widgets", write: true }, mergeQueue: { ci: "github" } };
-      const { plan } = await lookedAt(
-        { "/repos/acme/widgets/actions/runs?per_page=1": NO_RIGHTS, "/repos/acme/widgets/commits/main/check-runs?per_page=1": NO_RIGHTS, "/repos/acme/widgets/commits/main/status?per_page=1": NO_RIGHTS },
-        shared,
-        OWN_URL,
-        true,
-      );
-      const text = plan.body.lines.join("\n");
+      const { plan } = await lookedAt({ [ACTIONS]: NO_RIGHTS, [CHECKS]: NO_RIGHTS, [STATUS]: NO_RIGHTS }, shared, OWN_URL, true);
       assert.deepEqual(plan.body.problems, []);
-      assert.match(text, /as a link without its log/);
-      assert.match(text, /mergeQueue\.ci is "github", but the token cannot read "Checks" and "Commit statuses"/);
-    });
-
-    test('with mergeQueue.ci "github" and the permissions given: no warning', async () => {
-      const shared = { project: "demo", level: 4, host: { kind: "github", repo: "acme/widgets", write: true }, mergeQueue: { ci: "github" } };
-      const { plan } = await lookedAt(
-        { "/repos/acme/widgets/actions/runs?per_page=1": { body: {} }, "/repos/acme/widgets/commits/main/check-runs?per_page=1": { body: { check_runs: [] } }, "/repos/acme/widgets/commits/main/status?per_page=1": { body: { statuses: [] } } },
-        shared,
-        OWN_URL,
-        true,
-      );
-      assert.doesNotMatch(plan.body.lines.join("\n"), /Warning/);
+      assert.equal(warnings(plan).length, 1);
+      assert.match(warnings(plan)[0]!, /without its log.*"Checks".*merge nothing.*"Commit statuses", read-only\): mergeQueue\.ci "github" would merge nothing/);
+      const given = await lookedAt({ [ACTIONS]: { body: {} }, [CHECKS]: { body: { check_runs: [] } }, [STATUS]: { body: { statuses: [] } } }, shared, OWN_URL, true);
+      assert.deepEqual(warnings(given.plan), []);
     });
   });
 

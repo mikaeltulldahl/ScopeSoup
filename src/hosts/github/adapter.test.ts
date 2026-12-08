@@ -181,6 +181,38 @@ test("getChange reads mergeability from the single pull", async () => {
   assert.equal(await host.changes.getChange({ host: "github", kind: "change", id: "404" }), null);
 });
 
+test("a token that cannot read the check runs: the change is synced with no CI verdict (unknown, not passed), then with it once the permission is given", async () => {
+  const routes = pullRoutes();
+  routes[`${R}/commits/sha21a/check-runs?per_page=100`] = NO_RIGHTS;
+  routes[`${R}/commits/sha22a/check-runs?per_page=100`] = NO_RIGHTS;
+  let clock = Date.parse("2026-11-10T12:00:00Z");
+  const { fake, host } = setup(routes, { now: () => clock });
+  const first = await host.changes.listChanges();
+  assert.equal(first.items.length, 2);
+  for (const change of first.items) {
+    assert.ok(!change.verdicts.some((verdict) => verdict.dimension === "ci"), "no ci verdict at all: not pass, not none, not pending");
+  }
+  assert.ok(first.items[0]?.verdicts.some((verdict) => verdict.dimension === "review"), "the reviews are still read");
+  const asked = fake.calls.length;
+  const same = await host.changes.listChanges(first.cursor);
+  assert.equal(same.items.length, 0, "unchanged, and the refused read is not asked again");
+  assert.equal(fake.calls.filter((call) => call.path.includes("check-runs")).length, 2);
+  assert.ok(fake.calls.length > asked);
+
+  fake.set(`${R}/commits/sha21a/check-runs?per_page=100`, { body: { total_count: 1, check_runs: [check(1, "test", "completed", "success")] } });
+  fake.set(`${R}/commits/sha22a/check-runs?per_page=100`, { body: { total_count: 1, check_runs: [check(4, "test", "in_progress")] } });
+  clock += 5 * 60_000;
+  const granted = await host.changes.listChanges(first.cursor);
+  assert.deepEqual(granted.items.map((change) => change.verdicts.find((verdict) => verdict.dimension === "ci")?.value), ["pass", "pending"]);
+  // And taken away again: the change is reported again, without the verdict.
+  fake.set(`${R}/commits/sha21a/check-runs?per_page=100`, NO_RIGHTS);
+  fake.set(`${R}/commits/sha22a/check-runs?per_page=100`, NO_RIGHTS);
+  clock += 5 * 60_000;
+  const taken = await host.changes.listChanges(granted.cursor);
+  assert.equal(taken.items.length, 2);
+  assert.ok(taken.items.every((change) => !change.verdicts.some((verdict) => verdict.dimension === "ci")));
+});
+
 const ciRoutes = (): Record<string, FakeRoute | unknown[]> => ({
   [`${R}/actions/runs?status=queued&per_page=100`]: {
     body: { workflow_runs: [workflowRun(31, { status: "queued", conclusion: null, head_branch: "batch/7" })] },

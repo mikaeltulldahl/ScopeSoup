@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Ref } from "../../model/types.ts";
-import { NotScopeSoups, WriteLater } from "../../ports/host.ts";
+import { NotPermitted, NotScopeSoups, WriteLater } from "../../ports/host.ts";
 import type { FetchLike } from "./client.ts";
 import { createGitHubHost } from "./adapter.ts";
 import { readMarker } from "./conventions.ts";
@@ -173,4 +173,23 @@ test("cleanBatch never touches a pull request without Scope Soup's marker from t
   assert.deepEqual(writesAfter(foreign.fake, before), []);
   assert.equal(foreign.live.has("feature/x"), true);
   assert.equal(foreign.fake.pull(101)?.state, "open");
+});
+
+test("checksOn names the permission when the check runs or the statuses cannot be read, or both, and never answers as if there were none", async () => {
+  const refuse = (status: number, message: string): FetchLike => async () => new Response(JSON.stringify({ message }), { status, headers: { "content-type": "application/json" } });
+  for (const [what, refused, words] of [
+    ["the check runs", /check-runs/, /"Checks"/],
+    ["the statuses", /\/status/, /"Commit statuses"/],
+    ["both", /check-runs|\/status/, /"Checks"|"Commit statuses"/],
+  ] as const) {
+    const fake = fakeChecks(REPO);
+    fake.runs.set(SHA, [check(7, "test", "completed", "success")]);
+    const ci = createGitHubHost({
+      token: "t", repo: REPO, apiUrl: CHECKS_API, allowWrites: true, conventions: true,
+      fetchImpl: (url, init) => (refused.test(String(url)) ? refuse(403, "Resource not accessible by personal access token")(url, init) : fake.fetch(url, init)),
+    }).queueCi!;
+    await assert.rejects(ci.checksOn(SHA), (error) => error instanceof NotPermitted && words.test(error.message), what);
+    // Asked again each time, not remembered: a permission given meanwhile counts at once.
+    await assert.rejects(ci.checksOn(SHA), NotPermitted, what);
+  }
 });

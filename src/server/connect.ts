@@ -192,14 +192,15 @@ export async function lookAtHost(kind: ConnectKind, connection: HostConnection, 
         }
       };
       if (problems.length === 0) {
-        if (await refused("/actions/runs?per_page=1")) {
-          lines.push(`Warning: the token cannot read GitHub Actions ("Actions" repository permission, read-only). The board then shows no CI runs${needs.waitsForGitHubCi ? ', and a failed check on a batch is given to its implementor as a link without its log' : " and no runners"}; nothing else is affected.`);
+        // One line for what a narrow token cannot read; nothing here is a problem: the Items, changes and records sync without it.
+        const gaps: string[] = [];
+        if (await refused("/actions/runs?per_page=1")) gaps.push(`GitHub Actions ("Actions", read-only): the board shows no CI runs${needs.waitsForGitHubCi ? " and a failed batch check reaches the implementor as a link without its log" : ""}`);
+        const head = encodeURIComponent(found.default_branch ?? "HEAD");
+        if (await refused(`/commits/${head}/check-runs?per_page=1`)) {
+          gaps.push(`check runs (the "Checks" permission: GitHub's documentation does not say whether a fine-grained token can have it, and names a classic token with the repo scope): a pull request's checks are shown as unknown${needs.waitsForGitHubCi ? ', and mergeQueue.ci "github" would merge nothing' : ""}`);
         }
-        if (needs.waitsForGitHubCi) {
-          const head = encodeURIComponent(found.default_branch ?? "HEAD");
-          const missing = [(await refused(`/commits/${head}/check-runs?per_page=1`)) ? '"Checks"' : "", (await refused(`/commits/${head}/status?per_page=1`)) ? '"Commit statuses"' : ""].filter((each) => each !== "");
-          if (missing.length > 0) lines.push(`Warning: mergeQueue.ci is "github", but the token cannot read ${missing.join(" and ")} (repository permissions, read-only), which the merge queue waits for: nothing would merge until it can.`);
-        }
+        if (needs.waitsForGitHubCi && (await refused(`/commits/${head}/status?per_page=1`))) gaps.push('commit statuses ("Commit statuses", read-only): mergeQueue.ci "github" would merge nothing');
+        if (gaps.length > 0) lines.push(`Warning: the token cannot read ${gaps.join("; ")}. Everything else works.`);
       }
       return { problems, lines };
     } catch (error) {

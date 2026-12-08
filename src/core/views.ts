@@ -8,7 +8,7 @@ import type { UsageForecast } from "./forecast.ts";
 import type { Progress } from "./estimates.ts";
 import type { Lane } from "./lanes.ts";
 import type { LinkKept, LinkSide } from "./links.ts";
-import type { AgentsState, MergeQueueState, QueueHealth, ShareState, SyncState } from "./snapshot.ts";
+import type { AgentsState, MergeQueueState, QueueHealth, ShareState } from "./snapshot.ts";
 import type { Tone } from "./turns.ts";
 
 export type { BisectMark, Lane, Progress, Tone };
@@ -277,7 +277,7 @@ export interface StatusLine {
   runners: { online: number; busy: number; total: number; list: RunnerView[] };
   usage: { at: string; status?: string; windows: UsageWindowView[] } | null;
   queue: { waiting: number; forming: number; testing: number; bisecting: number };
-  sync: SyncState;
+  sync: { lastAt?: string; error?: string };
   /** Sharing the meta ref with the remote; absent in singleplayer. The status line shows it only when stale or failing. */
   share?: ShareState;
   /** Why nothing runs: the orchestrator's idle reason. Absent while it starts work. */

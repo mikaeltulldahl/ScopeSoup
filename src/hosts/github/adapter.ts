@@ -101,11 +101,14 @@ const sha256 = (text: string): string => createHash("sha256").update(text).diges
 export const BATCH_BRANCH = /^scopesoup\/batch-\d+-[0-9a-f]{7,40}$/;
 
 /** What a fine-grained token needs for the reads that fill a part of the board only (docs/RUNNING.md, "The token"). */
-type Needs = "actions" | "runners";
+type Needs = "actions" | "runners" | "checks" | "statuses";
 const NEEDS_WORDS: Record<Needs, string> = {
   actions: "CI runs are not shown: the token cannot read GitHub Actions. Give it the \"Actions\" repository permission (read-only) to show them.",
+  checks: "The token cannot read check runs (the \"Checks\" permission; GitHub's documentation does not say a fine-grained token can have it, and names a classic token with the repo scope).",
+  statuses: "The token cannot read commit statuses (the \"Commit statuses\" repository permission, read-only).",
   runners: "Runners are not shown: the token cannot list the repository's runners. Give it the \"Administration\" repository permission (read-only) to show them.",
 };
+/** Where a token is told what to give it, in the words of the permission. */
 /** How long a refused read is left alone before it is asked again. */
 const ASK_AGAIN_MS = 5 * 60_000;
 /** GitHub refuses for lack of a permission: a 403 that is not a rate limit (the runners list also answers 404 without admin rights). */
@@ -223,12 +226,26 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
 
   // --- changes ---
 
+  /** The pulls whose checks were not read at the last look (the token cannot): a change in that is a change of the pull. */
+  const checksUnknown = new Set<number>();
+
+  /**
+   * A token that cannot read the check runs gets the change without a CI verdict: its checks are unknown, which is neither green nor
+   * pending, so nothing waits on them or counts them as passed (a review verdict still decides, as for a change with no CI).
+   */
   async function toChange(pull: RestPull): Promise<{ change: Change; unchanged: boolean }> {
     const [reviews, checks] = await Promise.all([
       client.list<RestReview>(r(`/pulls/${pull.number}/reviews?per_page=100`)),
-      client.list<RestCheckRun>(r(`/commits/${pull.head.sha}/check-runs?per_page=100`), { key: "check_runs" }),
+      permitted("checks", () => client.list<RestCheckRun>(r(`/commits/${pull.head.sha}/check-runs?per_page=100`), { key: "check_runs" })).catch((error: unknown) => {
+        if (error instanceof NotPermitted) return null;
+        throw error;
+      }),
     ]);
-    return { change: pullToChange(scope, pull, reviews.data, checks.data), unchanged: reviews.unchanged && checks.unchanged };
+    const unknown = checks === null;
+    const flipped = unknown !== checksUnknown.has(pull.number);
+    if (unknown) checksUnknown.add(pull.number);
+    else checksUnknown.delete(pull.number);
+    return { change: pullToChange(scope, pull, reviews.data, checks?.data ?? null), unchanged: reviews.unchanged && !flipped && (checks?.unchanged ?? true) };
   }
 
   async function getChange(ref: Ref): Promise<Change | null> {
@@ -287,6 +304,14 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     (await client.list<RestWorkflowRun>(r(path), { key: "workflow_runs", max })).data;
 
   /** Runs `read` unless GitHub refused it lately; a refusal for lack of a permission becomes `NotPermitted`, which the sync shows as a note, not a failure. */
+  /** `NotPermitted` when GitHub refuses `error` for lack of a permission (and the refusal is remembered), else the error as it is. */
+  function refusal(needs: Needs, error: unknown): unknown {
+    if (!noPermission(error, needs)) return error;
+    refused.set(needs, now());
+    if (needs === "runners") capabilities.delete("runners");
+    return new NotPermitted(NEEDS_WORDS[needs]);
+  }
+
   async function permitted<T>(needs: Needs, read: () => Promise<T>): Promise<T> {
     const at = refused.get(needs);
     if (at !== undefined && now() - at < ASK_AGAIN_MS) throw new NotPermitted(NEEDS_WORDS[needs]);
@@ -296,10 +321,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
       if (needs === "runners") capabilities.add("runners");
       return got;
     } catch (error) {
-      if (!noPermission(error, needs)) throw error;
-      refused.set(needs, now());
-      if (needs === "runners") capabilities.delete("runners");
-      throw new NotPermitted(NEEDS_WORDS[needs]);
+      throw refusal(needs, error);
     }
   }
 
@@ -893,9 +915,15 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     },
     async checksOn(sha) {
       try {
+        // A refusal for lack of a permission is not asked about again for a while by the changes' reads, but the queue asks each time: it
+        // must never take checks it could not read for passed, and a permission given meanwhile counts at once.
         const [runs, status] = await Promise.all([
-          client.list<RestCheckRun>(r(`/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`), { key: "check_runs" }),
-          client.get<RestCombinedStatus>(r(`/commits/${encodeURIComponent(sha)}/status?per_page=100`)),
+          client.list<RestCheckRun>(r(`/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`), { key: "check_runs" }).catch((error: unknown) => {
+            throw refusal("checks", error);
+          }),
+          client.get<RestCombinedStatus>(r(`/commits/${encodeURIComponent(sha)}/status?per_page=100`)).catch((error: unknown) => {
+            throw refusal("statuses", error);
+          }),
         ]);
         // The latest run of each name counts, as for a pull request's verdict; the combined status lists the latest of each context.
         const latest = new Map<string, RestCheckRun>();

@@ -357,7 +357,7 @@ test("a part that keeps failing the same way is logged once, again when it chang
   assert.equal(failed().length, 4);
 });
 
-test("a part the host does not permit is no failure: no event, a good sync, Items and the polls as before, and a note where the data would be", async () => {
+test("a part the host does not permit is no failure: no event, a good sync, Items and the polls as before, and the part stays empty", async () => {
   const t = setup();
   t.state.workPages.push({ items: [work("1")], cursor: "w1" });
   t.state.failRuns = new NotPermitted('CI runs are not shown: the token cannot read GitHub Actions. Give it the "Actions" repository permission (read-only) to show them.');
@@ -371,8 +371,6 @@ test("a part the host does not permit is no failure: no event, a good sync, Item
   const state = loadSnapshot(t.store, new Date().toISOString()).sync;
   assert.ok(state.lastAt);
   assert.equal(state.error, undefined);
-  assert.equal(state.unavailable?.length, 2);
-  assert.match(state.unavailable?.[0] ?? "", /"Actions"/);
   assert.equal(buildBoard(loadSnapshot(t.store, new Date().toISOString()), new Date()).status.alerts.length, 0);
 
   // Granted while Scope Soup runs: the next poll reads, and the note is gone.
@@ -381,7 +379,7 @@ test("a part the host does not permit is no failure: no event, a good sync, Item
   t.state.active = [run("31", "running")];
   await t.sync.refreshNow();
   assert.deepEqual(t.store.list<Run>("run").map((stored) => stored.ref.id), ["31"]);
-  assert.equal(loadSnapshot(t.store, new Date().toISOString()).sync.unavailable, undefined);
+  assert.equal(loadSnapshot(t.store, new Date().toISOString()).sync.error, undefined);
 
   // Taken away again: what was read while permitted does not stay as if current.
   t.state.failRuns = new NotPermitted("no");
