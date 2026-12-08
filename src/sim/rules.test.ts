@@ -422,8 +422,9 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("E3", obs({ answers: [{ subject: { host: "metaBranch", kind: "work", id: "A-1" }, answer: "feet", by: "Ada", at: AT }] })) ?? "", /never sent/);
     // A refused request counts only when its write landed and the reply was lost.
     const answers = [{ subject: { host: "metaBranch", kind: "work" as const, id: "A-1" }, answer: "Accepted the proposed restructuring.", by: "Ada", at: AT }];
-    const refused = (message: string) => obs({ answers, ledger: ledger({ requests: [{ step: 1, path: "/api/proposal", body: {}, status: 400, response: { error: { code: "WRITE_REFUSED", message } }, item: "A-1" }] }) });
+    const refused = (message: string, action = "accept") => obs({ answers, ledger: ledger({ requests: [{ step: 1, path: "/api/proposal", body: { action }, status: 400, response: { error: { code: "WRITE_REFUSED", message } }, item: "A-1" }] }) });
     assert.equal(fires("E3", refused("the connection broke after the write Accept again.")), null);
+    assert.match(fires("E3", refused("the connection broke after the write Accept again.", "reject")) ?? "", /never sent/, "another decision than the one that lost its reply");
     assert.match(fires("E3", refused("the connection broke Accept again.")) ?? "", /never sent/);
   });
   it("E4", "a session merged without being told, and nobody is told (decision 108)", () => {
@@ -532,6 +533,16 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("G1", before, restart, after("done")), null);
     assert.match(fires("G1", before, restart, after("todo")) ?? "", /was blocker.A-2,A-3. before the restart and is blocker.A-3./);
     assert.match(fires("G1", before, restart, after("done", item("A-1", { kind: "not-started" }))) ?? "", /is not-started/, "A-3 is still open");
+    // With every blocker ended, the job is at the step it was at.
+    const under = job("A-1", { at: atStep("review"), head: "1".repeat(40) });
+    const held = obs({ items: [item("A-1", { kind: "blocker", on: [key("A-2")] }, { job: under })] });
+    const down = obs({ action: { kind: "restart" }, switches: paused, items: held.items });
+    const start = (role: "triage" | "review") => item("A-1", { kind: "start", role, cause: "switch" }, { job: job("A-1", { at: atStep(role) }) });
+    assert.equal(fires("G1", held, down, after("done", start("review"))), null);
+    assert.match(fires("G1", held, down, after("done", start("triage"))) ?? "", /A-1 was blocker.A-2. before the restart and is start/);
+    assert.match(fires("G1", held, down, after("done", item("A-1", { kind: "not-started" }))) ?? "", /is not-started/);
+    const jobless = obs({ items: [on("A-2")] });
+    assert.equal(fires("G1", jobless, obs({ ...down, items: jobless.items }), after("done", item("A-1", { kind: "not-started" }))), null);
   });
   it("G2", "the tick threw", () => {
     assert.match(fires("G2", obs({ tickError: "boom" })) ?? "", /threw: boom/);
@@ -634,6 +645,10 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const at = (state: "todo" | "done" | null) => ({ ...o, items: [item("A-1", NOTHING, { item: workItem("A-1", { state: "done" }), host: state && workItem("A-1", { state }) })] });
     assert.equal(fires("I2", at("todo"), at(null), at(null), at(null), at("todo"), at("done"), at("done"), at("done")), null);
     assert.match(fires("I2", at("todo"), at(null), at("done"), at("done"), at("done"), at("done")) ?? "", /still there/);
+    // A host that is up gets the line within a few ticks.
+    const down = { ...at(null), remote: { ...o.remote, down: true } };
+    assert.equal(fires("I2", at("todo"), ...Array.from({ length: 20 }, () => down), at("todo"), at("done")), null);
+    assert.match(fires("I2", ...Array.from({ length: 20 }, () => at("todo"))) ?? "", /the host shows it open, and .* after 6 ticks with the host up/);
     // A tag holding work found nowhere else may stay, once it was reported with its sha; not before.
     const h = new FakeGit();
     const sha = h.commit([h.main], ["src/a.ts"], "work on A-1", "agent");
