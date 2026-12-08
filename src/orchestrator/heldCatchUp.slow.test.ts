@@ -57,7 +57,7 @@ interface World {
   pushTheirs(file: string, content: string): string;
 }
 
-function world(): World {
+function world(pool = false): World {
   const dir = mkdtempSync(join(tmpdir(), "scopesoup-held-"));
   dirs.push(dir);
   const seed = join(dir, "seed");
@@ -69,8 +69,11 @@ function world(): World {
   const remote = join(dir, "remote.git");
   git(dir, "clone", "-q", "--bare", seed, remote);
   git(dir, "clone", "-q", remote, join(dir, "repo"));
+  const clones = ["one", "two"].map((name) => join(dir, "pool", name));
+  if (pool) for (const clone of clones) git(dir, "clone", "-q", remote, clone);
   const result = validateConfig({
     project: "synthetic", machineName: "laptop-a", repoPath: "repo", level: 2,
+    ...(pool ? { workspaces: { kind: "pool", paths: clones } } : {}),
     claude: { path: process.execPath, prefixArgs: ["--disable-warning=ExperimentalWarning", FAKE] },
   }, dir);
   if (!result.ok) assert.fail(result.errors.join("\n"));
@@ -262,33 +265,127 @@ describe("a worktree held on the Item's branch (#282)", { concurrency: 3 }, () =
   });
 });
 
-test("whether the Item's workspace holds work (decision 175): null only for an empty branch, checked out and clean; else what is there", async () => {
-  const w = world();
-  const runner = w.runner();
-  await run(runner, request());
-  const path = slotPathFor(w.store, w.config, "fake_work_1")!;
-  const held = (): Promise<string | null> => runner.workHeld!(BRANCH, "fake_work_1");
-  assert.equal(await held(), null);
-  // A new file and a changed one are both uncommitted work.
-  writeFileSync(join(path, "new.txt"), "work\n");
-  assert.match((await held()) ?? "", /uncommitted changes \(new\.txt\)/);
-  rmSync(join(path, "new.txt"));
-  writeFileSync(join(path, "README.md"), "changed\n");
-  assert.match((await held()) ?? "", /uncommitted changes \(README\.md\)/);
-  git(path, "checkout", "--", "README.md");
-  // Commits on another branch, with the workspace left there or detached.
-  git(path, "checkout", "-q", "-b", "other-work");
-  git(path, "commit", "-q", "--allow-empty", "-m", "elsewhere");
-  assert.match((await held()) ?? "", /The workspace is on other-work, not on/);
-  git(path, "checkout", "-q", "--detach");
-  assert.match((await held()) ?? "", /no branch \(a detached HEAD\)/);
-  git(path, "checkout", "-q", BRANCH);
-  assert.equal(await held(), null);
-  git(path, "commit", "-q", "--allow-empty", "-m", "on it");
-  assert.match((await held()) ?? "", /has 1 commit over main/);
-  // A branch that is gone, and a workspace nobody holds, cannot be told to hold nothing.
-  git(path, "checkout", "-q", "--detach");
-  git(path, "branch", "-q", "-D", BRANCH);
-  assert.notEqual(await held(), null);
-  assert.match((await runner.workHeld!(BRANCH, "fake_work_2")) ?? "", /is gone/);
-});
+const OTHER = "scopesoup/2";
+const itemTwo = (): SessionRequest => request({ workspace: "fake_work_2", branch: OTHER, subject: { host: "fake", kind: "work", id: "2" }, vars: { ...request().vars, branch: OTHER, itemId: "2" } });
+
+/** Both kinds of workspace: a worktree of the repository and a clone of the pool. */
+for (const pooled of [false, true]) {
+  const kind = pooled ? "a pool clone" : "a worktree";
+  const place = (w: World, workspace = "fake_work_1"): string => (pooled ? join(w.dir, "pool", "one") : slotPathFor(w.store, w.config, workspace)!);
+
+  test(`whether the Item's workspace holds work (decision 175), in ${kind}: null only for an empty branch, checked out and clean; else what is there`, async () => {
+    const w = world(pooled);
+    const runner = w.runner();
+    await run(runner, request());
+    const path = place(w);
+    const held = (): Promise<string | null> => runner.workHeld!(BRANCH, "fake_work_1");
+    assert.equal(await held(), null, "a plain empty session: making the workspace is not work");
+    // A new file and a changed one are both uncommitted work.
+    writeFileSync(join(path, "new.txt"), "work\n");
+    assert.match((await held()) ?? "", /uncommitted changes \(new\.txt\)/);
+    rmSync(join(path, "new.txt"));
+    writeFileSync(join(path, "README.md"), "changed\n");
+    assert.match((await held()) ?? "", /uncommitted changes \(README\.md\)/);
+    git(path, "checkout", "--", "README.md");
+    // Commits on another branch, with the workspace left there or detached.
+    git(path, "checkout", "-q", "-b", "other-work");
+    git(path, "commit", "-q", "--allow-empty", "-m", "elsewhere");
+    assert.match((await held()) ?? "", /The workspace is on other-work, not on/);
+    git(path, "checkout", "-q", "--detach");
+    assert.match((await held()) ?? "", /no branch \(a detached HEAD\)/);
+    git(path, "checkout", "-q", BRANCH);
+    git(path, "commit", "-q", "--allow-empty", "-m", "on it");
+    assert.match((await held()) ?? "", /has 1 commit over main/);
+    // A branch that is gone, and a workspace nobody holds, cannot be told to hold nothing.
+    git(path, "checkout", "-q", "--detach");
+    git(path, "branch", "-q", "-D", BRANCH);
+    assert.notEqual(await held(), null);
+    assert.match((await runner.workHeld!(BRANCH, "fake_work_3")) ?? "", /is gone/);
+  });
+
+  test(`work the session switched away from and back (decision 175, #412), in ${kind}: a commit on another branch, on a detached HEAD, and a stash are found; what reached main is not`, async () => {
+    const w = world(pooled);
+    const runner = w.runner();
+    await run(runner, request());
+    const path = place(w);
+    const held = (): Promise<string | null> => runner.workHeld!(BRANCH, "fake_work_1");
+    assert.equal(await held(), null);
+    // Scope Soup's own steps: main moves on, the branch is rebased on it, HEAD goes off the branch and back.
+    const other = join(w.dir, "someone");
+    git(w.dir, "clone", "-q", w.remote, other);
+    writeFileSync(join(other, "later.txt"), "later\n");
+    git(other, "add", ".");
+    git(other, "commit", "-q", "-m", "later");
+    git(other, "push", "-q", "origin", "main");
+    git(path, "fetch", "-q", "origin");
+    git(path, "rebase", "-q", "origin/main");
+    git(path, "checkout", "-q", "--detach");
+    git(path, "checkout", "-q", BRANCH);
+    assert.equal(await held(), null, "fetching, rebasing on main and switching branch are not work");
+    // A commit on another branch, then back on the Item's branch.
+    git(path, "checkout", "-q", "-b", "side");
+    writeFileSync(join(path, "side.txt"), "side\n");
+    git(path, "add", ".");
+    git(path, "commit", "-q", "-m", "side work");
+    git(path, "checkout", "-q", BRANCH);
+    const side = (await held()) ?? "";
+    assert.match(side, /side work/);
+    assert.match(side, / on side\b/);
+    assert.equal(git(path, "rev-list", "--count", `origin/main..${BRANCH}`), "0", "the Item's branch is empty, as the old check saw it");
+    // The commit reaches main: no longer work.
+    git(path, "push", "-q", "origin", "side:main");
+    git(path, "fetch", "-q", "origin");
+    assert.equal(await held(), null, "work that has reached main does not count");
+    // A commit on a detached HEAD that no branch has.
+    git(path, "checkout", "-q", "--detach");
+    writeFileSync(join(path, "loose.txt"), "loose\n");
+    git(path, "add", ".");
+    git(path, "commit", "-q", "-m", "loose work");
+    git(path, "checkout", "-q", BRANCH);
+    assert.match((await held()) ?? "", /loose work.*on no branch/);
+    // A stash of the Item's changes.
+    const w2 = world(pooled);
+    const runner2 = w2.runner();
+    await run(runner2, request());
+    const path2 = place(w2);
+    writeFileSync(join(path2, "README.md"), "stashed\n");
+    git(path2, "stash", "push", "-q");
+    assert.match((await runner2.workHeld!(BRANCH, "fake_work_1")) ?? "", /stash entry \(stash@\{0\}: WIP on scopesoup\/1: .*see it with git stash show/);
+    git(path2, "stash", "drop", "-q");
+    assert.equal(await runner2.workHeld!(BRANCH, "fake_work_1"), null, "no stash left");
+  });
+
+  test(`stashes and commits that are not this Item's (decision 175, #412), in ${kind}: another worktree's stash, another Item's earlier work`, async () => {
+    const w = world(pooled);
+    const runner = w.runner("first.txt");
+    // Earlier work in the same workspace, by an Item that is done with it: a commit, and a stash on its branch.
+    await run(runner, request({ attempt: 1 }));
+    const path = place(w);
+    writeFileSync(join(path, "README.md"), "theirs\n");
+    git(path, "stash", "push", "-q");
+    await runner.releaseWorkspace("fake_work_1");
+    // A stash in another worktree of the repository, made while this Item has its workspace, at the same commit.
+    const main = join(w.dir, pooled ? "pool/two" : "repo");
+    writeFileSync(join(main, "README.md"), "person\n");
+    git(main, "stash", "push", "-q");
+    const detached = join(w.dir, "detached");
+    git(main, "worktree", "add", "-q", "--detach", detached, "main");
+    writeFileSync(join(detached, "README.md"), "detached person\n");
+    git(detached, "stash", "push", "-q");
+    const empty = w.runner();
+    await run(empty, itemTwo());
+    const path2 = pooled ? join(w.dir, "pool/one") : slotPathFor(w.store, w.config, "fake_work_2")!;
+    assert.equal(git(path2, "symbolic-ref", "--short", "HEAD"), OTHER);
+    if (pooled) assert.notEqual(git(path2, "stash", "list"), "", "the earlier Item's stash is in the clone");
+    assert.equal(await empty.workHeld!(OTHER, "fake_work_2"), null, "earlier work in the workspace and other worktrees' stashes are not this Item's");
+    // Its own stash is found among them, and so is a commit on a branch of its own making.
+    writeFileSync(join(path2, "README.md"), "mine\n");
+    git(path2, "stash", "push", "-q");
+    assert.match((await empty.workHeld!(OTHER, "fake_work_2")) ?? "", /stash@\{0\}: WIP on scopesoup\/2:/);
+    git(path2, "stash", "drop", "-q");
+    git(path2, "checkout", "-q", "-b", "mine-elsewhere");
+    git(path2, "commit", "-q", "--allow-empty", "-m", "mine");
+    git(path2, "checkout", "-q", OTHER);
+    assert.match((await empty.workHeld!(OTHER, "fake_work_2")) ?? "", /mine.* on mine-elsewhere/);
+  });
+}

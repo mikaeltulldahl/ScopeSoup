@@ -25,6 +25,7 @@ import type { AgentProvider, EventReader, Launch } from "./agent.ts";
 import { providerFor } from "./providers/index.ts";
 import { loadRole, renderTemplate } from "./roles.ts";
 import { restoreWip, wipPatchPath } from "./wip.ts";
+import { workOutsideBranch } from "./workLog.ts";
 import { baseRef, changedPaths, changeStat, commitAll, commitsAhead, commitsTouching, deleteBranch, deleteRemoteBranch, catchUpBranch, catchUpDetached, fetchMain, followRemoteMain, hasUncommitted, isAncestor, localBranches, mergeBaseOf, MergeConflict, pushBranch, PushBehind, pushedBranches, fetchWork, RemoteUnread, squashedOnMain, unpushedCommits } from "./worktree.ts";
 import type { RunCheck } from "./checkRunner.ts";
 import { createSetupRunner, ensureSetup, setupPromptLine } from "./setup.ts";
@@ -860,6 +861,8 @@ export function createRunner(deps: RunnerDeps): Runner {
         if (ahead > 0) return `The branch ${branch} has ${ahead} ${ahead === 1 ? "commit" : "commits"} over ${config.mainBranch}.`;
         const on = (await git(["symbolic-ref", "--quiet", "--short", "HEAD"], path)).stdout.trim();
         if (on !== branch) return `The workspace is on ${on || "no branch (a detached HEAD)"}, not on ${branch}, so the work may be there.`;
+        const outside = await workOutsideBranch(git, path, await baseRef(git, path, config.mainBranch, config.remote), branch);
+        if (outside) return outside;
         const dirt = await uncommitted(git, path, config.workspaces.kind === "pool" ? config.workspaces.keep ?? [] : []);
         if (dirt.length > 0) return `The workspace has uncommitted changes (${dirt.slice(0, 5).map((line) => line.slice(3)).join(", ")}${dirt.length > 5 ? `, and ${dirt.length - 5} more` : ""}).`;
         return null;
