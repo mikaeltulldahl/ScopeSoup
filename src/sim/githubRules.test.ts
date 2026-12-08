@@ -25,4 +25,14 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { kind: "tick" },
     ]);
   });
+
+  test("A3: seed 1, shrunk: a move to Backlog on the board answers the question the dropped work asked on the issue", async () => {
+    await holdsOn("A3", { items: 5, level: 4, slots: 2, steps: 80, profile: "rough", on: "github" }, [
+      { kind: "on-github", item: "1001", act: "close", v: 795213 },
+      { kind: "tick" },
+      { kind: "end", item: "1003", v: 1034 },
+      { kind: "tick" },
+      { kind: "lane", item: "1003", to: "backlog" },
+    ]);
+  });
 });

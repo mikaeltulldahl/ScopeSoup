@@ -3417,6 +3417,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
           await hostEdit!.edit(current.ref, patch);
         });
         if (closing) return sendError(response, 409, "RING", `${after}${closing}`);
+        // As on the meta branch below: a question from before the close asks nothing now.
+        if (reopens) await answerByMove(store.get<WorkItem>(current.ref) ?? current, "Reopened");
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         // The store is not touched: the next poll shows what the host has.
