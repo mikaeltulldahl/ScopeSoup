@@ -989,10 +989,11 @@ export class SimWorld {
     const stuck = proposal.problems.length > 0;
     const roll = this.fair ? (stuck ? 9 : 0) : r.int(10);
     const action = roll < 6 ? "accept" : begun ? "stop" : roll < 8 ? "edit" : "reject";
-    // Their own version: the last new Item, or what is not a new one, left out, and now and then they also choose to replace newer texts than
+    // Their own version: what stands in the way left out, else the last operation unless it makes an Item; now and then they also choose to replace newer texts than
     // the list was made on, as they see them now.
     const replace = r.chance(0.5);
-    const own = plan.ops.filter((op, index) => plan.ops.length === 1 || index !== plan.ops.length - 1 || op.op === "create")
+    const wrong = new Set(proposal.problems.map((each) => each.op));
+    const own = plan.ops.filter((op, index) => plan.ops.length === 1 || (stuck && wrong.size < plan.ops.length ? !wrong.has(index) : index !== plan.ops.length - 1 || op.op === "create"))
       .map((op) => (replace && op.op === "edit" && proposal.items[op.item] ? { ...op, seen: proposal.items[op.item]!.seen } : op));
     const all = (this.ledger.restructured ??= new Map());
     const entry: Restructured = all.get(plan.id) ?? { item: key, lists: [], writes: [], on: new Set([...(this.triagedOn.get(key) ?? [])].map(([item, { hash }]) => `${item} ${hash}`)), now: [], step: this.step };

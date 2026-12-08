@@ -1,6 +1,6 @@
 // Random runs in which triage proposes restructurings (decision 179) and a person accepts, edits, rejects or stops them, with the connection
 // breaking at any write of one and another person editing in the middle. Every rule but one is checked after every step; the O rules are about these.
-// Seeds 1 to 12 with 80 random steps; 1 to 60 with 300 steps with SCOPESOUP_LONG=1. SCOPESOUP_SIM_SEED=17 plays that seed alone.
+// Seeds 1 to 20 with 80 random steps; 1 to 60 with 300 steps with SCOPESOUP_LONG=1. SCOPESOUP_SIM_SEED=17 plays that seed alone.
 
 import assert from "node:assert/strict";
 import { it } from "node:test";
@@ -19,7 +19,7 @@ const TRACE = process.env.SCOPESOUP_SIM_TRACE === "1";
 const JUDGED = RULES.filter((rule) => rule.id !== "B4");
 
 it("an accepted restructuring happens exactly once, whatever breaks in the middle", async (t) => {
-  const seeds = ONE !== undefined ? [ONE] : Array.from({ length: LONG ? 60 : 12 }, (_, i) => i + 1);
+  const seeds = ONE !== undefined ? [ONE] : Array.from({ length: LONG ? 60 : 20 }, (_, i) => i + 1);
   const seen = new Map<string, number>();
   const failed = new Map<string, RunResult>();
   for (const seed of seeds) {
