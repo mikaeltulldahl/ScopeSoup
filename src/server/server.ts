@@ -50,7 +50,7 @@ import { cleanVote } from "../model/vote.ts";
 import { isSha } from "../orchestrator/history.ts";
 import { readMergeQueueNote } from "../orchestrator/mergeQueueLease.ts";
 import { letGoOwedClaim, readOwedPushes } from "../orchestrator/owedPushes.ts";
-import { acceptedLinks, LINK_TYPES, parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, noteLinksWritten, startLinksWriting, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
+import { acceptedLinks, answeredInLog, LINK_TYPES, parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, noteLinksWritten, startLinksWriting, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
 import { restartedSince, workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { applyMove, childPlan, isMove, MOVES, moveWhys, openDescendants, pickTarget, ROLE_WORDS, runningRole } from "./moves.ts";
@@ -1848,24 +1848,6 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   /** Items whose restructuring is being carried out now: a second press is refused instead of doing it twice. */
   const restructuring = new Set<string>();
 
-  /** Writes a person's decision on a proposal to the item's log (meta branch), naming the question, and answers the request. */
-  async function logDecision(response: ServerResponse, subject: Ref, text: string, decision: "accepted" | "edited" | "rejected", asked: { at: string; by: LogWriter } | undefined, result: Record<string, unknown>): Promise<void> {
-    const write = metaOf(subject)?.write;
-    if (write?.appendLog) {
-      let logged: WriteOutcome;
-      try {
-        logged = await write.appendLog(subject, { kind: "answer", by: by(), fields: { answer: text, proposal: decision, ...(asked ? { to: asked.at, toBy: asked.by } : {}) } });
-      } catch (error) {
-        options.onRefresh?.();
-        return sendJson(response, 200, { ...result, logged: false, problem: error instanceof Error ? error.message : String(error) });
-      }
-      await options.syncNow?.();
-      return sendJson(response, 200, { ...result, logged: true, shared: logged.shared });
-    }
-    options.onRefresh?.();
-    return sendJson(response, 200, result);
-  }
-
   /** What a restructuring of `subject` is checked against: the Items as they stand, what the host allows, and whose work an edit or a close would hit. */
   async function structureNow(subject: Ref, ops: readonly RestructureOp[], done: readonly DoneOp[]): Promise<StructureNow> {
     const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
@@ -1913,18 +1895,39 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const who = by().who;
     const question = `Proposed restructuring: ${proposed.reason}`;
     const isParked = parked?.as === "needs-decision";
-    /** The decision as an answer comment to the restructuring's question comment. Undefined once it is there, else what to answer the request. */
-    const decideOnHost = async (text: string, decision: "accepted" | "edited" | "rejected"): Promise<{ code: "ALREADY_ANSWERED" | "WRITE_REFUSED"; message: string } | undefined> => {
+    /**
+     * Writes the decision where the question is: an answer comment, or a line in the Item's log. Before the job ends, so a write that fails
+     * leaves it parked for another press, never an open question without its job. What it adds to the response, else what stopped it.
+     */
+    const decide = async (text: string, decision: "accepted" | "edited" | "rejected"): Promise<{ told: Record<string, unknown> } | { code: "ALREADY_ANSWERED" | "WRITE_REFUSED"; message: string }> => {
+      const log = onHost ? undefined : metaOf(subject)?.write;
       try {
-        await options.questions!.answer(subject, onHost!, { answer: text, proposal: decision, by: who });
-        return undefined;
+        if (onHost) await options.questions!.answer(subject, onHost, { answer: text, proposal: decision, by: who });
+        if (!log?.appendLog) return { told: {} };
+        // There already when its answer got lost on the way back.
+        const job = loadJobs(store)[ref];
+        const read = store.get<WorkItem>(subject);
+        if (job && read && answeredInLog(job, read)) return { told: { logged: true } };
+        const line = await log.appendLog(subject, { kind: "answer", by: by(), fields: { answer: text, proposal: decision, ...(asked ? { to: asked.at, toBy: asked.by } : {}) } });
+        return { told: { logged: true, shared: line.shared } };
       } catch (error) {
         options.onRefresh?.();
         const message = error instanceof Error ? error.message : String(error);
         if (error instanceof AlreadyAnswered) return { code: "ALREADY_ANSWERED", message };
-        store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: who, data: { reason: `Could not post the decision on the restructuring of ${subject.id} on ${subject.host}: ${message}` } }, now().toISOString());
+        store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: who, data: { reason: `Could not write the decision on the restructuring of ${subject.id} on ${subject.host}: ${message}` } }, now().toISOString());
         return { code: "WRITE_REFUSED", message };
       }
+    };
+    /** Ends the request: the answer kept here too (GitHub's and Jira's are read from their comments), `end` in the same transaction. */
+    const settle = async (text: string, told: Record<string, unknown>, result: Record<string, unknown>, end: (at: string) => void): Promise<void> => {
+      const at = now().toISOString();
+      store.tx(() => {
+        if (!onHost) addAnswer(store, { subject, answer: text, by: who, at, question });
+        end(at);
+      });
+      await options.syncNow?.();
+      options.onRefresh?.();
+      return sendJson(response, 200, { recorded: true, ...result, ...told });
     };
     const refused = (problem: { code: "ALREADY_ANSWERED" | "WRITE_REFUSED"; message: string }, more = ""): void => sendError(response, problem.code === "ALREADY_ANSWERED" ? 409 : 400, problem.code, `${problem.message}${more}`);
     const doneNow = (): DoneOp[] => doneOps(store.list<WorkItem>("work"), subject, proposed);
@@ -1932,19 +1935,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (action === "reject") {
       if (done.length > 0) return sendError(response, 409, "RESTRUCTURE_BEGUN", `A part of the restructuring of ${ref} is done already: accept it to finish it, or Stop here to end it with what is done.`);
       const text = `Rejected the proposed restructuring of the item (${proposed.ops.map((op) => opWords(proposed.ops, op)).join("; ")}; it was proposed because: ${proposed.reason}). Do not propose it again.`;
-      if (onHost) {
-        const problem = await decideOnHost(text, "rejected");
-        if (problem) return refused(problem);
-        const released = isParked ? releaseJob(store, subject, who, now().toISOString(), `${who} rejected the proposed restructuring.`) : false;
-        options.onRefresh?.();
-        return sendJson(response, 200, { recorded: true, released });
-      }
-      const at = now().toISOString();
-      const released = store.tx(() => {
-        addAnswer(store, { subject, answer: text, by: who, at, question });
-        return isParked ? releaseJob(store, subject, who, at, `${who} rejected the proposed restructuring.`) : false;
-      });
-      return logDecision(response, subject, text, "rejected", asked, { recorded: true, released });
+      const decided = await decide(text, "rejected");
+      if ("code" in decided) return refused(decided);
+      const result: Record<string, unknown> = {};
+      return settle(text, decided.told, result, (at) => void (result.released = isParked ? releaseJob(store, subject, who, at, `${who} rejected the proposed restructuring.`) : false));
     }
     if (!isParked && !onHost) return sendError(response, 409, "NOT_PARKED", `${ref} is not parked on the proposed restructuring (any more): reload the item.`);
     if (restructuring.has(ref)) return sendError(response, 409, "RESTRUCTURE_RUNNING", `The restructuring of ${ref} is being carried out now.`);
@@ -1955,19 +1949,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const count = `${done.length} of ${proposed.ops.length} operations done (${done.map((each) => `${opWords(proposed.ops, proposed.ops[each.op]!)}${each.made ? ` as ${each.made.id}` : ""}`).join("; ")})`;
       const reason = `${who} stopped the restructuring with ${count}: carry out the rest by hand.`;
       const text = `Stopped the proposed restructuring with ${count}. Scope Soup does nothing more of it: carry out the rest by hand.\n\n${rest}`;
-      const at = now().toISOString();
-      if (onHost) {
-        const problem = await decideOnHost(text, "accepted");
-        if (problem) return refused(problem);
-        endRestructuring(store, subject, "stopped", who, at, reason);
-        options.onRefresh?.();
-        return sendJson(response, 200, { recorded: true, stopped: true, text: rest });
-      }
-      store.tx(() => {
-        addAnswer(store, { subject, answer: text, by: who, at, question });
-        endRestructuring(store, subject, "stopped", who, at, reason);
-      });
-      return logDecision(response, subject, text, "accepted", asked, { recorded: true, stopped: true, text: rest });
+      const decided = await decide(text, "accepted");
+      if ("code" in decided) return refused(decided);
+      return settle(text, decided.told, { stopped: true, text: rest }, (at) => endRestructuring(store, subject, "stopped", who, at, reason));
     }
     const begun = (): void => sendError(response, 409, "RESTRUCTURE_BEGUN", `A part of the restructuring of ${ref} is done already, so it can no longer be edited: Accept finishes it, or Stop here ends it with what is done.`);
     let edited: RestructureOp[] | undefined;
@@ -1985,12 +1969,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const chosen = { ...proposed, ops: edited ?? proposed.ops };
       const listed = restructuringText(subject, chosen);
       const text = `Accepted the proposed restructuring${changes}. Scope Soup did nothing (the host is read-only here): carry it out by hand.\n\n${listed}`;
-      const at = now().toISOString();
-      store.tx(() => {
-        addAnswer(store, { subject, answer: text, by: who, at, question });
-        endRestructuring(store, subject, "by-hand", who, at, `${who} accepted the restructuring (${opsWords(chosen.ops)}). Scope Soup cannot write to this host: carry it out by hand.`);
-      });
-      return logDecision(response, subject, text, decision, asked, { recorded: true, byHand: true, text: listed });
+      const decided = await decide(text, decision);
+      if ("code" in decided) return refused(decided);
+      return settle(text, decided.told, { byHand: true, text: listed }, (at) => endRestructuring(store, subject, "by-hand", who, at, `${who} accepted the restructuring (${opsWords(chosen.ops)}). Scope Soup cannot write to this host: carry it out by hand.`));
     }
     restructuring.add(ref);
     try {
@@ -2011,16 +1992,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       }).join("; ");
       const text = `Accepted the proposed restructuring${changes}: ${lines}.`;
       // Everything is done; the decision goes last, so pressing again after a failure only posts it. One that is there already ends it too.
-      const unposted = onHost ? await decideOnHost(text, decision) : undefined;
-      if (unposted?.code === "WRITE_REFUSED") return refused(unposted, " The restructuring is done: accept again to post the decision.");
-      const at = now().toISOString();
+      const decided = await decide(text, decision);
+      if ("code" in decided && decided.code === "WRITE_REFUSED") return refused(decided, " The restructuring is done: accept again to write the decision.");
       const gone = plan.ops.some((op) => op.op === "close" && refKey(opRef({ subject, done: plan.done! }, plan.ops, op.item)) === ref);
-      store.tx(() => {
-        if (!onHost) addAnswer(store, { subject, answer: text, by: who, at, question });
-        endRestructuring(store, subject, gone ? "closed" : "done", who, at, `Restructured: ${lines}.`);
-      });
-      await options.syncNow?.();
-      return logDecision(response, subject, text, decision, asked, { recorded: true, created: plan.done!.flatMap((each) => (each.made ? [refKey(each.made)] : [])) });
+      return await settle(text, "told" in decided ? decided.told : {}, { created: plan.done!.flatMap((each) => (each.made ? [refKey(each.made)] : [])) }, (at) => endRestructuring(store, subject, gone ? "closed" : "done", who, at, `Restructured: ${lines}.`));
     } finally {
       restructuring.delete(ref);
     }

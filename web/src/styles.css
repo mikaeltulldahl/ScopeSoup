@@ -370,7 +370,8 @@ button.choice-mark:hover:not(:disabled) { background: none; }
 .restructure-part { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 6px 10px; margin: 0; padding: 6px 10px 10px; border: 1px solid var(--line); border-radius: 6px; min-width: 0; }
 .restructure-part legend { display: flex; align-items: center; gap: 8px; padding: 0 4px; font-size: 0.82rem; font-weight: 650; color: var(--muted); }
 .answer .restructure-remove { min-height: 0; padding: 0 8px; font-size: 0.76rem; font-weight: 500; }
-.restructure-ops { display: grid; gap: 8px; padding-left: 1.6em; }
+.restructure-ops { padding-left: 1.6em; list-style: decimal; }
+.restructure-ops > li { margin-bottom: 8px; }
 @media (min-width: 640px) {
   .restructure-part { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .restructure-wide { grid-column: 1 / -1; }
