@@ -1,5 +1,7 @@
 // The tick against an in-memory store and a fake runner. No process is started, no clock is read.
 
+import { DEFAULT_BUDGETS, memoryMachine } from "./machineStore.ts";
+import type { MachineStore } from "./machineStore.ts";
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { persistenceLimits } from "../config/persistence.ts";
@@ -149,6 +151,8 @@ interface World {
   claims?: boolean;
   /** The merge queue lease, when a test needs one. */
   mergeQueue?: MergeQueue;
+  /** The machine's store (decision 213), when a test sets the budgets or plays other projects; absent: the defaults, this project alone. */
+  machine?: MachineStore;
   /** The merge queue's driver, when a test merges through the queue. */
   queue?: QueueDriver;
   /** The fake `closeMerged`: what it answers (or "throw"), and the closes it was asked for. */
@@ -364,7 +368,7 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
   const events = (prefix = "orchestrator.") => store.eventsAfter(0, 10_000).filter((event) => event.kind.startsWith(prefix));
   const out: World = {
     store, runner, clock, calls, hostWrites, lines, events, claim: { won: true }, closeResult: "closed", closes: [], blocked: [],
-    depsFor: () => ({ store, runner, config: source, actions, now, drafts, ...(out.queue ? { queue: out.queue } : {}), ...(out.mergeQueue ? { mergeQueue: out.mergeQueue } : {}) }),
+    depsFor: () => ({ store, runner, config: source, actions, now, drafts, ...(out.queue ? { queue: out.queue } : {}), ...(out.mergeQueue ? { mergeQueue: out.mergeQueue } : {}), ...(out.machine ? { machine: out.machine } : {}) }),
     run: () => tick(out.depsFor()),
     reasons: (kind) => events(kind).map((event) => (event.data as { reason: string }).reason),
     job: (id) => loadJobs(store)[refKey(ref(id))],
@@ -971,7 +975,7 @@ test("the budget: at it nothing starts, and the event says until when", async ()
 
 test("at level 1 with the default config the stop at the 80 % budget is always on: no session starts when a window is at 80 %", async () => {
   const cfg = config({ level: 1 });
-  assert.deepEqual([cfg.settings.budgetFiveHour.value, cfg.settings.budgetSevenDay.value], [0.8, 0.8], "the default budget is 80 % of each window's even pace");
+  assert.deepEqual(DEFAULT_BUDGETS, { five_hour: 0.8, seven_day: 0.8 }, "the default budget is 80 % of each window's even pace");
   const tight = world(cfg, [item("1")]);
   tight.store.addUsageSample(usage(0.85, 0.1));
   const report = await tight.run();
@@ -2174,9 +2178,11 @@ test("persistence: each slider position sets the attempts per step and the fix r
 
 test("budget: each window has its own budget, and the scheduler stops at each for its own window", async () => {
   for (const [five, week] of [[0, 0], [0.15, 0.4], [0.5, 0.05], [0.05, 0.5]] as [number, number][]) {
-    const settings = { budgetFiveHour: { value: 1 - five, reason: "test" }, budgetSevenDay: { value: 1 - week, reason: "test" } };
+    // The budgets are the machine's (decision 213).
+    const budgets = { five_hour: 1 - five, seven_day: 1 - week };
     const starts = async (fiveUsed: number, weekUsed: number): Promise<boolean> => {
-      const w = world(config({ rules: STAGE1, settings }), [item("1")]);
+      const w = world(config({ rules: STAGE1 }), [item("1")]);
+      w.machine = memoryMachine(budgets).project("p");
       w.store.addUsageSample(nearReset(fiveUsed, weekUsed));
       await w.run();
       return w.runner.requests.length === 1;
@@ -7772,9 +7778,31 @@ test("the pace: under the pace line up to the ceiling starts; close to it fewer 
   assert.deepEqual(loadSnapshot(tight.store, new Date().toISOString()).paced, { window: "five_hour" });
   assert.equal(loadSnapshot(room.store, new Date().toISOString()).paced, undefined);
   // A higher budget raises the line: a second starts.
-  const fast = world(config({ settings: { ...CEILING_4, budgetFiveHour: { value: 1.5, reason: "demo day" } } }), [item("1"), item("2"), item("3")]);
+  const fast = world(config({ settings: CEILING_4 }), [item("1"), item("2"), item("3")]);
+  fast.machine = memoryMachine({ five_hour: 1.5, seven_day: 0.8 }).project("p");
   fast.store.addUsageSample(usage(0.45, 0.1));
   assert.equal((await fast.run()).started.length, 3);
+});
+
+test("one pace for the machine (decision 213): the tick tells the others what runs here, and counts what runs in the other projects", async () => {
+  const machine = memoryMachine();
+  // Alone at 45 % of the 5-hour window, one session fits (the test above).
+  const here = world(config({ settings: CEILING_4 }), [item("1"), item("2")]);
+  here.machine = machine.project("here");
+  here.store.addUsageSample(usage(0.45, 0.1));
+  assert.equal((await here.run()).started.length, 1);
+  assert.deepEqual(machine.shares.get("here")?.running.map((each) => each.role), ["triage"], "the running session is on the machine's store");
+  // Another project at the same reading: that session runs on the machine, so nothing more fits there.
+  const other = world(config({ settings: CEILING_4 }), [item("1"), item("2")]);
+  other.machine = machine.project("other");
+  other.store.addUsageSample(usage(0.45, 0.1));
+  const report = await other.run();
+  assert.equal(report.started.length, 0);
+  assert.match(report.idle ?? "", /no more sessions start for now: the 5-hour window is at 45 %/);
+  // An idle project with no reading of its own paces on the other project's: no probe while the machine has a reading.
+  const fresh = world(config({ settings: CEILING_4 }), [item("1")]);
+  fresh.machine = machine.project("fresh");
+  assert.equal((await fresh.run()).started.length, 0);
 });
 
 test("the pace: a role's expected use is the median of its recent sessions as the readings attribute them", async () => {

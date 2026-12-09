@@ -13,7 +13,9 @@ import type { AllowanceView, UsageView, UsagePageWindow } from "../core/views.ts
 import { refKey } from "../model/types.ts";
 import type { Session, UsageWindowKind } from "../model/types.ts";
 import type { Store } from "../store/store.ts";
-import { allowanceSessionUse } from "../orchestrator/allowance.ts";
+import { allowanceElsewhere, allowanceSessionUse } from "../orchestrator/allowance.ts";
+import { newestReading } from "../orchestrator/machineStore.ts";
+import type { ProjectShare } from "../orchestrator/machineStore.ts";
 import type { AllowancePlan } from "../orchestrator/allowance.ts";
 import { drawsOnWindows, readPacing } from "../orchestrator/pacing.ts";
 import { providerNamed } from "../orchestrator/providers/index.ts";
@@ -108,7 +110,7 @@ function plotSteps(ms: number): number {
  * The Usage page: per window the newest reading with the status line's forecast (planned with the snapshot's sessions, pause
  * and planned sessions), the budget, how full it got over the span by role, and the share each role used.
  */
-export function buildUsageView(store: Store, snapshot: Snapshot, span: { span: string; ms: number }, now: Date, budget?: Record<UsageWindowKind, number>, plans: readonly AllowancePlan[] = []): UsageView {
+export function buildUsageView(store: Store, snapshot: Snapshot, span: { span: string; ms: number }, now: Date, budget?: Record<UsageWindowKind, number>, plans: readonly AllowancePlan[] = [], others: readonly ProjectShare[] = []): UsageView {
   const to = now.getTime();
   const from = to - span.ms;
   // Readings from before the span too, so the first step of the span has its start and the plot knows who filled the
@@ -124,7 +126,8 @@ export function buildUsageView(store: Store, snapshot: Snapshot, span: { span: s
   });
   const inSpan = usage.filter((session) => (session.finishedAt === undefined ? to : Date.parse(session.finishedAt)) > from);
   const samples = store.usageSamplesSince(new Date(since).toISOString()).filter((sample) => Date.parse(sample.at) <= to);
-  const latest = samples.at(-1);
+  // The newest reading of any project on the machine (decision 213): the windows are the account's.
+  const latest = newestReading([samples.at(-1), ...others.map((share) => share.reading).filter((reading) => reading && Date.parse(reading.at) <= to)]) ?? undefined;
   const load = forecastLoad(buildIndex(snapshot));
   const windows = (["five_hour", "seven_day"] as const).map((kind): UsagePageWindow => {
     const attribution = attributeUsage(samples, usage, kind, { from, to });
@@ -145,9 +148,11 @@ export function buildUsageView(store: Store, snapshot: Snapshot, span: { span: s
   const allowances = plans.map((plan): AllowanceView => {
     const period = allowancePeriod(to, plan.resetDay);
     const use = allowanceUse(allowanceSessionUse(store, plan.provider), period);
+    // The month is the account's: the other projects on the machine count in what is used (decision 213).
+    const elsewhere = allowanceUse(allowanceElsewhere(others, plan.provider), period).used;
     return {
       provider: plan.provider, label: plan.label, unit: plan.unit, setting: plan.setting, from: new Date(period.start).toISOString(), resetsAt: new Date(period.end).toISOString(),
-      ...(plan.allowance !== undefined ? { allowance: plan.allowance } : {}), reserve: plan.reserve, used: use.used, byRole: use.byRole, sessions: use.sessions,
+      ...(plan.allowance !== undefined ? { allowance: plan.allowance } : {}), reserve: plan.reserve, used: use.used + elsewhere, ...(elsewhere > 0 ? { elsewhere } : {}), byRole: use.byRole, sessions: use.sessions,
     };
   });
   const pacing = readPacing(store);

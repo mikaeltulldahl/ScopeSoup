@@ -32,7 +32,7 @@ export const SHARED_KEYS: readonly string[] = [
   "roles", "settings", "sharedResources", "media", "review", "labels", "promptCacheTtl",
 ];
 /** What this machine may spend, and how often it looks: in the private file's `settings`. */
-export const PRIVATE_SETTINGS: readonly string[] = ["maxParallelSessions", "budgetFiveHour", "budgetSevenDay", "tickSeconds"];
+export const PRIVATE_SETTINGS: readonly string[] = ["maxParallelSessions", "tickSeconds"];
 /** The rule-like numbers: in the shared settings' `settings`. */
 export const SHARED_SETTINGS: readonly string[] = [
   "stallTimeoutMinutes", "sessionTimeoutMinutes", "persistence", "retryBackoffCapSeconds", "checkTimeoutMinutes", "queueMinBatch",
@@ -40,6 +40,8 @@ export const SHARED_SETTINGS: readonly string[] = [
 ];
 /** Shared settings no Scope Soup reads any more: ignored where the shared settings still have them (they are not versioned). */
 export const RETIRED_SHARED_SETTINGS: readonly string[] = ["triageMaxAgeDays", "questionHoldMinutes"];
+/** This machine's settings no Scope Soup reads from the file any more: ignored where it still has them. The budgets are the machine's store's (decision 213). */
+export const RETIRED_PRIVATE_SETTINGS: readonly string[] = ["budgetFiveHour", "budgetSevenDay"];
 /** A meta branch host's keys that belong to one machine or person: in the private file as `meta.<key>`, never in the shared `host`. */
 export const META_KEYS: readonly string[] = ["authorName", "authorEmail", "prefix"];
 /** A Jira host's keys that belong to one person: in the private file as `jira.<key>`. The Cloud account's email is personal. */
@@ -95,7 +97,8 @@ export function combineFiles(privateRaw: Obj, sharedRaw: Obj): { combined: Obj; 
     if (privateRaw.settings !== undefined && !isObj(privateRaw.settings)) errors.push(`settings in ${PRIVATE_NAME} must be an object.`);
     if (sharedRaw.settings !== undefined && !isObj(sharedRaw.settings)) errors.push(`settings in ${SHARED_WHERE} must be an object.`);
     const shared = isObj(sharedRaw.settings) ? Object.fromEntries(Object.entries(sharedRaw.settings).filter(([name]) => !RETIRED_SHARED_SETTINGS.includes(name))) : {};
-    combined.settings = { ...shared, ...(isObj(privateRaw.settings) ? privateRaw.settings : {}) };
+    const own = isObj(privateRaw.settings) ? Object.fromEntries(Object.entries(privateRaw.settings).filter(([name]) => !RETIRED_PRIVATE_SETTINGS.includes(name))) : {};
+    combined.settings = { ...shared, ...own };
   }
   return { combined, errors };
 }

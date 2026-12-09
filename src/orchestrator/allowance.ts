@@ -7,6 +7,7 @@ import type { AllowanceSessionUse, AllowanceWords } from "../core/allowanceBudge
 import type { Session, SessionRole } from "../model/types.ts";
 import type { Store } from "../store/store.ts";
 import type { AgentProvider } from "./agent.ts";
+import type { ProjectShare } from "./machineStore.ts";
 import { providerFor, providerNamed } from "./providers/index.ts";
 import { readSessionResult } from "./runner.ts";
 import type { UsageCheckDecision } from "./usageCheck.ts";
@@ -47,10 +48,18 @@ export function allowanceSessionUse(store: Store, provider: string): AllowanceSe
   });
 }
 
-/** The usage check for a session of `role` when its provider counts an allowance; undefined when it reports windows instead. */
-export function allowanceDecision(store: Store, config: ProjectConfig, role: SessionRole, at: string, reserve: number): UsageCheckDecision | undefined {
+/** What the other projects on the machine told of the provider's sessions (decision 213): the month is the account's. */
+export function allowanceElsewhere(others: readonly ProjectShare[], provider: string): AllowanceSessionUse[] {
+  return others.flatMap((share) => share.allowance.filter((each) => each.provider === provider));
+}
+
+/**
+ * The usage check for a session of `role` when its provider counts an allowance; undefined when it reports windows instead. What
+ * counts is the machine's use this month: this project's sessions and those the other projects told of (`others`).
+ */
+export function allowanceDecision(store: Store, config: ProjectConfig, role: SessionRole, at: string, reserve: number, others: readonly ProjectShare[] = []): UsageCheckDecision | undefined {
   const plan = planOf(providerFor(config, role), config, reserve);
   if (!plan) return undefined;
   const period = allowancePeriod(Date.parse(at), plan.resetDay);
-  return allowanceCheck({ ...plan, used: allowanceUse(allowanceSessionUse(store, plan.provider), period).used, period });
+  return allowanceCheck({ ...plan, used: allowanceUse([...allowanceSessionUse(store, plan.provider), ...allowanceElsewhere(others, plan.provider)], period).used, period });
 }

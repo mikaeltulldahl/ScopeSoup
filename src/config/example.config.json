@@ -8,8 +8,6 @@
   "machineName": "desk",
   "claude": { "path": "claude" },
   "settings": {
-    "maxParallelSessions": { "value": 1, "reason": "One session at a time." },
-    "budgetFiveHour": { "value": 0.65, "reason": "We work in the same window." },
-    "budgetSevenDay": { "value": 0.65, "reason": "We work in the same week." }
+    "maxParallelSessions": { "value": 1, "reason": "One session at a time." }
   }
 }

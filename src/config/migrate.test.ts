@@ -12,7 +12,7 @@ import { editConfig } from "./edit.ts";
 import { createConfigLoader } from "./loader.ts";
 import { CONFIG_VERSION, migrateConfig, NEWER_CONFIG } from "./migrate.ts";
 import { MACHINE_NAME_MISSING, validateConfig } from "./validate.ts";
-import { fileSettings, PRIVATE_SETTINGS, SHARED_KEYS, SHARED_SETTINGS, SHARED_WHERE, validateFiles } from "./shared.ts";
+import { fileSettings, PRIVATE_SETTINGS, RETIRED_PRIVATE_SETTINGS, SHARED_KEYS, SHARED_SETTINGS, SHARED_WHERE, validateFiles } from "./shared.ts";
 
 const FIXTURES = join(import.meta.dirname, "fixtures");
 const FORMAT_0 = join(FIXTURES, "format-0.json");
@@ -44,7 +44,8 @@ function sharedPart(raw: Obj): Obj {
   const shared: Obj = {};
   for (const [key, value] of Object.entries(raw)) {
     if (key === "settings") {
-      const ours = Object.entries(value as Obj).filter(([name]) => !PRIVATE_SETTINGS.includes(name));
+      // The budgets were this machine's file's (the migration still writes them there, where they are ignored: decision 213).
+      const ours = Object.entries(value as Obj).filter(([name]) => !PRIVATE_SETTINGS.includes(name) && !RETIRED_PRIVATE_SETTINGS.includes(name));
       if (ours.length > 0) shared.settings = Object.fromEntries(ours);
     } else if (SHARED_KEYS.includes(key)) shared[key] = value;
   }

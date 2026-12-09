@@ -47,7 +47,7 @@ import { quitOnInput, stopOnce } from "./stopOnce.ts";
 import { claimDataDir, removeServerFile, writeServerFile } from "./serverFile.ts";
 import { createMedia } from "./orchestrator/media.ts";
 import { createConfigLoader } from "./config/loader.ts";
-import { findConfig } from "./config/locate.ts";
+import { findConfig, installHome } from "./config/locate.ts";
 import { metaSettings } from "./config/metaSettings.ts";
 import { repositoryOf } from "./config/shared.ts";
 import { takeTokens } from "./config/tokens.ts";
@@ -90,7 +90,8 @@ import { hostWrites } from "./orchestrator/remote.ts";
 import { workLeft } from "./orchestrator/restructure.ts";
 import { createRunner } from "./orchestrator/runner.ts";
 import { allowancePlans } from "./orchestrator/allowance.ts";
-import { allowanceReserve, usageBudget } from "./orchestrator/tick.ts";
+import { allowanceReserve } from "./orchestrator/tick.ts";
+import { folderMachineStore, machineStoreDir, projectKey } from "./orchestrator/machineStore.ts";
 import type { Runner } from "./orchestrator/runner.ts";
 import type { AnswerWrite, Host, WorkPatch } from "./ports/host.ts";
 import { createServer } from "./server/server.ts";
@@ -152,6 +153,9 @@ async function main(): Promise<void> {
     process.exitCode = 1;
     return;
   }
+  // The machine's store (decision 213): the budgets, and every project's readings and running sessions, in Scope Soup's home (with
+  // no home, a development checkout, in this project's data folder: then it is this project's alone).
+  const machineStore = folderMachineStore(machineStoreDir(installHome(env), dataDir), projectKey(dataDir));
   const storePath = join(dataDir, "scopesoup.sqlite");
   const store = openStore(storePath);
   // A newer database is read only: the server writes from its first tick, so it does not start on one.
@@ -358,7 +362,7 @@ async function main(): Promise<void> {
     const ciRefused = githubCiRefusal(first.config, hostSet.github?.repo) ?? undefined;
     if (ciRefused) console.log(`Merging waits for no CI: ${ciRefused}.`);
     loop = createLoop({
-      store, runner, config, actions, now: iso, wakeTick: () => loop?.refresh(), ...(drafts ? { drafts } : {}), resources: units, ...(mergeQueue ? { mergeQueue } : {}),
+      store, runner, config, actions, now: iso, machine: machineStore, wakeTick: () => loop?.refresh(), ...(drafts ? { drafts } : {}), resources: units, ...(mergeQueue ? { mergeQueue } : {}),
       // Merging through the merge queue (level 4): its own clone, the check command, Start/Pause merge queue.
       // With mergeQueue.ci "github" the project's CI on the writable GitHub host (remote checked above) checks each batch.
       queue: queue = createQueueDriver({ store, config: current, git: realGit, runCheck: createCheckRunner(realProcesses), runSetup: createSetupRunner(realProcesses, process.env, () => config.load().config ?? undefined), now: iso, paused: () => !mergeQueueOn(store) || (config.load().config?.level ?? 4) < 4, stopped: () => mergeQueueStopped(store), resources: units, ...(writable?.queueCi && !ciRefused ? { ci: writable.queueCi } : {}), ...(ciRefused ? { ciRefused } : {}) }),
@@ -389,7 +393,7 @@ async function main(): Promise<void> {
     const state = config.load();
     if (!state.config) throw new Error("no project configuration");
     return state.config;
-  }, now: iso, ...(resources ? { resources } : {}) }) : undefined;
+  }, now: iso, machine: machineStore, ...(resources ? { resources } : {}) }) : undefined;
   // Which project the board belongs to. The remote's URL is read once per clone and remote (git, local only).
   const remoteUrls = new Map<string, string>();
   const remoteUrlOf = (repoPath: string, remote: string): string => {
@@ -493,6 +497,7 @@ async function main(): Promise<void> {
   }
 
   server = createServer({
+    machineStore,
     ...(readOnly ? { readOnly } : {}),
     publicCode,
     // This machine lacks what the project's host needs: the board asks for it ("Set up this machine").
@@ -537,8 +542,8 @@ async function main(): Promise<void> {
               ? {
                   bugLabels: loaded.bugLabels,
                   plannedSessions: loaded.settings.maxParallelSessions.value,
-                  budget: usageBudget(loaded),
-                  allowances: allowancePlans(loaded, allowanceReserve(loaded)),
+                  budget: machineStore.budgets(),
+                  allowances: allowancePlans(loaded, allowanceReserve(machineStore.budgets())),
                   level: loaded.level,
                   // Looked up only for a pick: it searches PATH for each role's program.
                   pickNeeds: () => pickNeeds(loaded, programFound),
