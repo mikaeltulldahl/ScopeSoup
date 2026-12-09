@@ -133,15 +133,19 @@ test("the demo shows today's Scope Soup: triage questions and a rewrite, session
     const restructuring = pages.find((page) => page.item.label === "#53")!.proposal;
     assert.deepEqual(restructuring?.ops.map((each) => each.op), ["create", "create", "edit", "edit", "link", "link"]);
     assert.deepEqual(restructuring?.problems, []);
-    // Item 66 has a triage, an implementor (resumed once) and two reviewers to talk to, and nothing runs on it; item 58's implementor runs.
+    // Item 66 has a triage, an implementor (resumed once) and three review sessions to talk to (its second round had two reviewers,
+    // #463), and nothing runs on it; item 58's implementor runs.
     const of = (id: number) => chat.view(refKey(ref("work", id)));
-    assert.deepEqual(of(66).sessions.map((each) => each.role), ["review", "implement", "review", "triage"]);
-    // Its Rounds table: two reviews sent it back, the implementor was resumed with the findings. Item 36 merged at level 4.
+    assert.deepEqual(of(66).sessions.map((each) => each.role), ["review", "review", "implement", "review", "triage"]);
+    // Its Rounds table: two review rounds sent it back, the second by the project's two reviewers (#463), a row each with one round's
+    // number; the implementor was resumed with the findings. Item 36 merged at level 4.
     const rounds = pages.find((page) => page.item.label === "#66")!.rounds;
     assert.deepEqual(rounds.map((row) => [row.step, row.resumed ?? ""]), [
-      ["triage", ""], ["implement", ""], ["review", ""], ["implement", "with the review's findings"], ["review", ""],
+      ["triage", ""], ["implement", ""], ["review", ""], ["implement", "with the review's findings"], ["review", ""], ["review", ""],
     ]);
-    assert.deepEqual(rounds.map((row) => row.session), ["t-66", "i-66", "r-66", "i-66b", "r-66b"]);
+    assert.deepEqual(rounds.map((row) => row.session), ["t-66", "i-66", "r-66", "i-66b", "r-66b", "r-66c"]);
+    assert.deepEqual(rounds.slice(4).map((row) => [row.reviewer, row.round, row.tone]), [["correctness", 2, "bad"], ["accessibility", 2, "good"]]);
+    assert.deepEqual(settings.present && settings.config?.review?.roles?.map((role) => role.name), ["correctness", "accessibility"]);
     assert.deepEqual(rounds[2]!.findings.map((each) => each.severity), ["must", "should"]);
     assert.deepEqual(pages.find((page) => page.item.label === "#36")!.rounds.map((row) => row.step), ["triage", "implement", "review", "check", "implement", "review", "check", "merged"]);
     assert.equal(of(66).blocked, undefined);

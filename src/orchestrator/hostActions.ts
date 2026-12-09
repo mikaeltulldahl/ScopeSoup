@@ -41,7 +41,7 @@ const inertAnswer = (answer: AnswerWrite): AnswerWrite => ({
 /**
  * The lines Scope Soup writes to the log of a GitHub or Jira item, in its records. Questions, answers and merges are comments. `duplicate` names the issue a duplicate was closed for, which GitHub does not say.
  */
-const HOST_LOG_KINDS = new Set(["session", "revision", "review", "check", "edited", "duplicate", "scope"]);
+const HOST_LOG_KINDS = new Set(["session", "revision", "review", "reviewer", "check", "edited", "duplicate", "scope"]);
 
 /**
  * The link types kept in Scope Soup's records beside a host (#368): those it has no link for (`keepsLinks` names the ones it has). None

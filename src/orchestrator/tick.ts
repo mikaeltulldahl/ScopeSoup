@@ -10,7 +10,7 @@ import { mergeQueueOn, ROLES, SWITCH_WORDS, switchOnFor, switchState } from "../
 import type { SwitchState } from "../store/control.ts";
 import { KEYS } from "../store/keys.ts";
 import type { ProjectConfig } from "../config/types.ts";
-import { levelName, mediaShared, reviewSettings } from "../config/types.ts";
+import { levelName, mediaShared, parallelReviewers, reviewSettings } from "../config/types.ts";
 import { criterionAsked, personCriteriaPrompt } from "../core/personReview.ts";
 import { mediaPromptText } from "../core/media.ts";
 import type { Change, LogRecord, RecordedAnswer, Ref, RepoLabel, Session, SessionRole, WorkItem } from "../model/types.ts";
@@ -31,6 +31,7 @@ import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
 import { claimedAt, flushOutbox, loadOutbox, logLine, owedJobLine, withOutbox } from "./outbox.ts";
 import { closeNothingLeft, afterRewrite, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
+import { nextReviewer } from "./reviewers.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
 import type { Store } from "../store/store.ts";
@@ -735,7 +736,9 @@ export function finishText(config: ProjectConfig, job: Job): string {
 /** Every variable a role template may use (the Item, where the session works, and the commands it may run). */
 export function promptVars(config: ProjectConfig, item: WorkItem, job: Job, answers: readonly RecordedAnswer[] = [], repoLabels: RepoLabel[] | null = null, children: readonly WorkItem[] = [], hierarchy: Hierarchy | null = null): Record<string, string> {
   // What earlier sessions on the Item did, with the answers given since (decision 112); the answers it shows are not listed twice.
-  const earlier = earlierText(item.log ?? item.hostRecord?.log ?? [], answers, { role: stepAt(job) });
+  // Review roles that run "parallel" (#463) each see only the Item and the diff: no earlier sessions.
+  const alone = stepAt(job) === "review" && parallelReviewers(config);
+  const earlier = alone ? { text: "", shown: [] } : earlierText(item.log ?? item.hostRecord?.log ?? [], answers, { role: stepAt(job) });
   const decided = answersText(answers.filter((answer) => !earlier.shown.includes(answer)), refKey(item.ref));
   return {
     project: config.project,
@@ -767,6 +770,8 @@ export function promptVars(config: ProjectConfig, item: WorkItem, job: Job, answ
     children: childrenPromptText(item, children),
     hierarchy: hierarchyPromptText(item, hierarchy),
     history: earlier.text,
+    // A review role's focus: the runner fills it in, reading a role's file from the main branch (#463).
+    focus: "",
     // Where to save images for the board, and who sees them (`media.push`).
     media: mediaPromptText(mediaShared(config)),
   };
@@ -1611,7 +1616,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       : step === "triage"
       ? "it is ready and first in line (triages run oldest first, a higher priority ahead)"
       : `it is ready and first in line (by To do's score, see "How Items are ordered")`;
-    const label = `${step} for ${entry.item.ref.id} "${entry.item.title}"`;
+    // The review role whose session this is (#463); none without roles. A review step always has its job.
+    const reviewer = step === "review" && entry.job ? nextReviewer(config, entry.job) : undefined;
+    const label = `${step}${reviewer ? ` (${reviewer.name})` : ""} for ${entry.item.ref.id} "${entry.item.title}"`;
 
     const job: Job = entry.job ?? {
       item: entry.item.ref, workspace: workspaceKey(entry.item.ref), branch: workBranch(entry.item.ref),
@@ -1770,7 +1777,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         session = await runner.start({
           role: step, subject: job.item, attempt: job.failures + 1, workspace: job.workspace, branch: job.branch,
           vars: promptVars(config, entry.item, job, answers, repoLabels, childrenOf(entry.item.ref, store.list<WorkItem>("work")), hierarchy), ...implementorMessage(job, decided),
-          ...(chosen && chosen.model !== config.roles.implement.model ? { model: chosen.model } : {}),
+          ...(chosen && chosen.model !== config.roles.implement.model ? { model: chosen.model } : reviewer?.model ? { model: reviewer.model } : {}),
+          ...(reviewer ? { reviewer } : {}),
           ...(Object.keys(units.env).length > 0 ? { env: units.env } : {}),
         });
         started = true;

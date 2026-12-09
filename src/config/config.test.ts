@@ -561,8 +561,8 @@ test("review.shouldFindings: \"fix\" (the default) or \"draft\"; anything else i
   const none = validateConfig(base, "/srv/scopesoup");
   assert.equal(none.ok ? none.config.review : "refused", undefined);
   const wrong = read({ shouldFindings: "later", other: 1 });
-  // The known keys now name the person's review keys too (decision 212).
-  assert.deepEqual(wrong.ok ? [] : wrong.errors, ['review: unknown key "other". Known keys: shouldFindings, personReviews, personPaths, personCriteria.', 'review.shouldFindings must be one of "fix", "draft".']);
+  // The known keys now name the person's review keys too (decision 212), and the review roles' (decision 216).
+  assert.deepEqual(wrong.ok ? [] : wrong.errors, ['review: unknown key "other". Known keys: shouldFindings, personReviews, personPaths, personCriteria, roles, roleMode.', 'review.shouldFindings must be one of "fix", "draft".']);
 });
 
 test("review.personReviews, personPaths and personCriteria (decision 212): defaults, a save of one key alone, and what is refused", () => {

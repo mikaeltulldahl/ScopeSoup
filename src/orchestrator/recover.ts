@@ -19,6 +19,7 @@
 // from its question comments. `jobFromHost` reads those. Its answers stay on the host and are read from there, so none is restored into the store.
 
 import { restructuringNow } from "../core/restructure.ts";
+import { parseFinding } from "../core/rounds.ts";
 import { personScope, triageScope } from "../core/scope.ts";
 import type { LogRecord, OpenQuestion, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
@@ -302,11 +303,26 @@ function fromLines(item: WorkItem, log: readonly LogRecord[], startedAt: string)
   const review = of("review").pop();
   if (review) {
     const findings: Finding[] = (Array.isArray(review.fields.findings) ? review.fields.findings : []).filter((text): text is string => typeof text === "string").map((text) => ({ severity: "must", text }));
-    job.review = { verdict: review.fields.verdict === "pass" ? "approve" : "changes", findings, ...(str(review.fields.person) ? { person: str(review.fields.person) } : {}) };
+    job.review = { verdict: review.fields.verdict === "pass" ? "approve" : "changes", findings: roundFindings(log, review) ?? findings, ...(str(review.fields.person) ? { person: str(review.fields.person) } : {}) };
     if (str(review.fields.sha)) job.reviewedHead = str(review.fields.sha);
     if (str(review.fields.criterion)) job.personAsked = str(review.fields.criterion);
     // No revision line (a host outage lost it): the revision the review read is the newest known (#268).
     if (!newest && str(review.fields.sha)) job.head = str(review.fields.sha);
+  }
+  // A round of review roles not finished (#463): the roles' verdicts since the last round's own line, on the newest revision.
+  const roundStart = log.findLastIndex((line) => line.kind === "review" || line.kind === "revision");
+  const verdicts = log.slice(roundStart + 1).filter((line) => line.kind === "reviewer" && str(line.fields.reviewer) && (job.head === undefined || str(line.fields.sha) === job.head));
+  if (verdicts.length > 0) {
+    // A role read twice (its line written again after a restart): its newest verdict.
+    const newest = [...new Map(verdicts.map((line) => [`${str(line.fields.reviewer)}
+${str(line.fields.focus)}`, line])).values()];
+    job.reviewers = newest.map((line) => {
+      const findings: Finding[] = (Array.isArray(line.fields.findings) ? line.fields.findings : []).filter((text): text is string => typeof text === "string").map((text) => {
+        const parsed = parseFinding(text);
+        return { severity: parsed.severity ?? "must", text: parsed.text };
+      });
+      return { role: str(line.fields.reviewer), key: str(line.fields.focus), head: job.head ?? "", review: { verdict: line.fields.verdict === "pass" ? "approve" : "changes", findings, ...(str(line.fields.person) ? { person: str(line.fields.person) } : {}) } };
+    });
   }
   // The newest revision has a passing review. A revision line a host outage lost: the review names the revision it read (#268).
   const approved = review?.fields.verdict === "pass" && (newest ? review.fields.sha === newest.fields.sha : str(review.fields.sha) !== "");
@@ -328,6 +344,20 @@ function askedOne(job: Job, item: WorkItem, asked: OpenQuestion): Ask | undefine
   if (asked.options.length === 0) return undefined;
   job.triage ??= { ready: true, size: "medium", paths: [] };
   return { is: "question", decision: decisionOf(asked) };
+}
+
+/**
+ * The findings of a round of review roles (#463) as each role's own `reviewer` line has them, marked with the role, for the round's
+ * `review` line: those lines are not clipped together, so no role's `must` finding is lost. Undefined when the review was no round.
+ */
+function roundFindings(log: readonly LogRecord[], review: LogRecord): Finding[] | undefined {
+  const at = log.indexOf(review);
+  const since = log.slice(0, at).findLastIndex((line) => line.kind === "review");
+  const lines = log.slice(since + 1, at).filter((line) => line.kind === "reviewer" && str(line.fields.reviewer) && str(line.fields.sha) === str(review.fields.sha));
+  if (lines.length === 0) return undefined;
+  const newest = [...new Map(lines.map((line) => [`${str(line.fields.reviewer)}
+${str(line.fields.focus)}`, line])).values()];
+  return newest.flatMap((line) => (Array.isArray(line.fields.findings) ? line.fields.findings : []).filter((text): text is string => typeof text === "string").map((text) => ({ severity: "must" as const, text: `(${str(line.fields.reviewer)}) ${text}` })));
 }
 
 /** A review that asked for changes and no revision since: a fresh implementor gets the findings. The log's findings already carry their severity and file. */

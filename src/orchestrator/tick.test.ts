@@ -1,5 +1,6 @@
 // The tick against an in-memory store and a fake runner. No process is started, no clock is read.
 
+import { roleKey } from "./reviewers.ts";
 import { DEFAULT_BUDGETS, memoryMachine } from "./machineStore.ts";
 import type { MachineStore } from "./machineStore.ts";
 import assert from "node:assert/strict";
@@ -225,7 +226,8 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
     async start(request) {
       const session: Session = {
         ref: { host: "scopesoup", kind: "session", id: `s${++count}` }, role: request.role, subject: request.subject, status: "running",
-        attempt: request.attempt, startedAt: now(), pid: 1000 + count, model: `model-of-${request.role}`, mainAtStart: runner.main,
+        attempt: request.attempt, startedAt: now(), pid: 1000 + count, model: request.model ?? `model-of-${request.role}`, mainAtStart: runner.main,
+        ...(request.reviewer ? { reviewer: request.reviewer.name, reviewerKey: roleKey(request.reviewer) } : {}),
       };
       runner.requests.push(request);
       sessions.set(request.subject.id, session);
@@ -347,7 +349,7 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
       }
       // As the meta branch: a session line is the log's once it is read back (`readBack`, below), at the time it was owed.
       // So is a question line, which the log's fold then holds open (#337 step 3), and a revision, review, check or merged line (3d).
-      if (["session", "question", "revision", "review", "check", "merged"].includes(kind)) unread.push({ id: target.id, line: { at: at ?? now(), by: { who: "scopesoup", machine: "laptop-a", agent: true }, kind, fields } });
+      if (["session", "question", "revision", "review", "reviewer", "check", "merged"].includes(kind)) unread.push({ id: target.id, line: { at: at ?? now(), by: { who: "scopesoup", machine: "laptop-a", agent: true }, kind, fields } });
       // The progress lines are kept apart, so the tests of the other actions read as before.
       if (kind === "session" || kind === "question" || kind === "assumption") lines.push(`${target.id} ${kind} ${JSON.stringify(fields)}`);
       else calls.push(`appendLog ${target.id} ${kind} ${JSON.stringify(fields)}`);
@@ -672,6 +674,150 @@ test("below level 4 nobody waits for a person's review: the implementor merges a
   w.queue = fakeQueue();
   await toHandOver(w);
   assert.equal(parkedOf(w.job("1"))?.as, "queued");
+});
+
+const ROLES_463 = [{ name: "security", prompt: "Look for injection." }, { name: "style", prompt: "Names and layout.", model: "haiku" }];
+
+test("review roles: each reviews in turn, the findings of all go back in one message as one round, and only all approving merges (#463)", async () => {
+  const queue = fakeQueue();
+  const w = world(config({ level: 4, ...MERGES, review: { roles: ROLES_463 } }), [item("1")]);
+  w.queue = queue;
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  await step(w, "1", "succeeded", IMPLEMENT_OK);
+  const first = w.runner.requests.at(-1)!;
+  assert.equal(first.reviewer?.name, "security");
+  assert.equal(first.model, undefined, "a role without a model runs on the reviewer's");
+  await step(w, "1", "succeeded", { verdict: "changes", findings: [{ severity: "must", file: "src/a.ts", text: "Quote the input." }] });
+  assert.equal(stepAt(w.job("1")!), "review", "the next role reviews before anything goes back");
+  assert.equal(w.job("1")!.fixRounds, 0);
+  const second = w.runner.requests.at(-1)!;
+  assert.deepEqual([second.role, second.reviewer?.name, second.model], ["review", "style", "haiku"]);
+  await step(w, "1", "succeeded", { verdict: "approve", findings: [{ severity: "should", text: "Rename x." }] });
+  assert.equal(stepAt(w.job("1")!), "implement");
+  assert.equal(w.job("1")!.fixRounds, 1, "one round for both reviewers");
+  assert.equal(w.job("1")!.reviewers, undefined);
+  const message = w.runner.requests.at(-1)?.message ?? "";
+  assert.match(message, /\[must\] src\/a\.ts: \(security\) Quote the input\./);
+  assert.match(message, /\[should\] \(style\) Rename x\./);
+  // Each role's line names the role's definition it ran under ("focus", a short hash), so a verdict counts only for that definition.
+  assert.ok(w.calls.some((line) => /^appendLog 1 reviewer \{"sha":"[0-9a-f]+","reviewer":"security","focus":"[0-9a-f]{12}","verdict":"fail"/.test(line)), w.calls.join("\n"));
+  assert.ok(w.calls.some((line) => /^appendLog 1 reviewer \{.*"reviewer":"style","focus":"[0-9a-f]{12}","verdict":"pass".*"model":"haiku"/.test(line)), "each role's line names the model it ran on");
+  assert.doesNotMatch(w.calls.find((line) => line.startsWith("appendLog 1 review ")) ?? "", /"model"/, "the round's line names no model: its roles ran on their own");
+  assert.equal(w.calls.filter((line) => line.startsWith("appendLog 1 review ")).length, 1, "one line for the round's verdict");
+  assert.ok(w.lines.some((line) => /^1 session \{"role":"review","reviewer":"style"/.test(line)));
+  // A new revision: both review it again, both approve, and it goes to the queue.
+  w.runner.headSha = "5".repeat(40);
+  await step(w, "1", "succeeded", IMPLEMENT_OK);
+  assert.equal(w.runner.requests.at(-1)?.reviewer?.name, "security", "a new revision is reviewed by every role again");
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.deepEqual(queue.enqueued, [], "one approval is not enough");
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.equal(parkedOf(w.job("1"))?.as, "queued");
+  assert.deepEqual(roles(w), ["triage", "implement", "review", "review", "implement", "review", "review"]);
+});
+
+test("review roles and a person's review: the criterion holds when any role judges it to, and fails closed when one did not say (#463, decision 212)", async () => {
+  const run = async (says: (string | undefined)[]) => {
+    const w = world(config({ level: 4, ...MERGES, review: { roles: ROLES_463, personReviews: "criteria", personCriteria: "production code" } }), [item("1")]);
+    w.queue = fakeQueue();
+    w.store.addUsageSample(usage(0.1, 0.1));
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    await step(w, "1", "succeeded", IMPLEMENT_OK);
+    for (const each of says) await step(w, "1", "succeeded", { ...REVIEW_OK, ...(each ? { person: each } : {}) });
+    return { as: parkedOf(w.job("1"))?.as, reason: parkedOf(w.job("1"))?.reason ?? "" };
+  };
+  assert.equal((await run(["no", "no"])).as, "queued");
+  const holds = await run(["no", "It changes production code."]);
+  assert.equal(holds.as, "needs-review");
+  assert.match(holds.reason, /the reviewer judged the project's criterion to hold: style: It changes production code\./);
+  assert.match((await run(["no", undefined])).reason, /the reviewer did not say whether the project's criterion holds/);
+});
+
+test("review roles: a verdict on an earlier revision does not count; that role reviews the new one (#463)", async () => {
+  const w = world(config({ level: 4, ...MERGES, review: { roles: ROLES_463 } }), [item("1")]);
+  w.queue = fakeQueue();
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  await step(w, "1", "succeeded", IMPLEMENT_OK);
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.deepEqual(w.job("1")!.reviewers?.map((each) => each.role), ["security"]);
+  // The branch moved before the style review ended (another machine's work it caught up with): security reads it again.
+  w.runner.headSha = "7".repeat(40);
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.equal(stepAt(w.job("1")!), "review");
+  assert.deepEqual(w.job("1")!.reviewers?.map((each) => each.role), ["style"]);
+  assert.equal(w.runner.requests.at(-1)?.reviewer?.name, "security");
+});
+
+test("a person's In review pick at level 2 with review roles holds until the round's verdict: every role reviews, and the findings go back (#463)", async () => {
+  const w = world(config({ level: 2, review: { roles: ROLES_463 } }), [item("1")]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  const jobs = loadJobs(w.store);
+  const key = refKey(ref("1"));
+  Object.assign(jobs[key]!, { head: HEAD, pick: { by: "Ada", to: "in-review" as const, ending: new Date(T0).toISOString() } });
+  pickReview(jobs[key]!, false);
+  saveJobs(w.store, jobs);
+  await w.run();
+  await w.run();
+  assert.equal(w.runner.requests.at(-1)?.reviewer?.name, "security");
+  await step(w, "1", "succeeded", { verdict: "changes", findings: [{ severity: "must", text: "Quote the input." }] });
+  assert.equal(pickedFor(w.job("1"), "in-review"), "Ada", "the pick is the round's, not the first role's");
+  assert.equal(w.runner.requests.at(-1)?.reviewer?.name, "style");
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.equal(pickedFor(w.job("1"), "in-review"), undefined);
+  assert.equal(stepAt(w.job("1")!), "implement");
+  assert.match(w.runner.requests.at(-1)?.message ?? "", /\(security\) Quote the input\./);
+  assert.doesNotMatch(w.runner.requests.at(-1)?.message ?? "", /Nobody reviews at this level/);
+});
+
+test("review roles changed in the settings mid-round: a verdict counts only for the role it ran as, and no must finding is dropped (#463)", async () => {
+  const roles = (list: unknown[]) => config({ level: 4, ...MERGES, review: { roles: list } });
+  const start = async (state: { current: ReturnType<ConfigSource["load"]> }) => {
+    const w = world({ load: () => state.current }, [item("1")]);
+    w.queue = fakeQueue();
+    w.store.addUsageSample(usage(0.1, 0.1));
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    await step(w, "1", "succeeded", IMPLEMENT_OK);
+    return w;
+  };
+  // (a) The roles removed while the security session runs: its approval is not the whole review; a review without roles follows.
+  const a = { current: { config: roles(ROLES_463), changed: true } };
+  const wa = await start(a);
+  a.current = { config: config({ level: 4, ...MERGES }), changed: true };
+  await step(wa, "1", "succeeded", REVIEW_OK);
+  assert.equal(stepAt(wa.job("1")!), "review", "one role's approval does not hand it over");
+  assert.equal(wa.runner.requests.at(-1)?.reviewer, undefined, "the review that follows is the one reviewer");
+  // (b) A role removed after it asked for changes: its must finding still goes back.
+  const b = { current: { config: roles(ROLES_463), changed: true } };
+  const wb = await start(b);
+  await step(wb, "1", "succeeded", { verdict: "changes", findings: [{ severity: "must", text: "Quote the input." }] });
+  b.current = { config: roles([ROLES_463[1]]), changed: true };
+  await step(wb, "1", "succeeded", REVIEW_OK);
+  assert.equal(stepAt(wb.job("1")!), "implement");
+  assert.match(wb.runner.requests.at(-1)?.message ?? "", /\(security\) Quote the input\./);
+  // (c) A role's focus replaced under the same name: its old approval does not count, it reviews again.
+  const c = { current: { config: roles(ROLES_463), changed: true } };
+  const wc = await start(c);
+  await step(wc, "1", "succeeded", REVIEW_OK);
+  c.current = { config: roles([{ name: "security", prompt: "Look for secrets." }, ROLES_463[1]]), changed: true };
+  await step(wc, "1", "succeeded", REVIEW_OK);
+  assert.equal(stepAt(wc.job("1")!), "review");
+  assert.equal(wc.runner.requests.at(-1)?.reviewer?.prompt, "Look for secrets.");
+  // (d) Roles added while the one reviewer's session runs: its approval is no role's; the roles review.
+  const d = { current: { config: config({ level: 4, ...MERGES }), changed: true } };
+  const wd = await start(d);
+  d.current = { config: roles(ROLES_463), changed: true };
+  await step(wd, "1", "succeeded", REVIEW_OK);
+  assert.equal(stepAt(wd.job("1")!), "review");
+  assert.equal(wd.runner.requests.at(-1)?.reviewer?.name, "security");
+  assert.deepEqual(wd.job("1")!.reviewers?.map((each) => each.role), [""], "filed as the one reviewer's, not as security's");
 });
 
 test("a review that started on a branch its catch-up moved (another machine's pushed work merged in) approves the head it saw (#282)", async () => {

@@ -4,7 +4,7 @@
 
 import type { LogRecord, RecordedAnswer } from "../model/types.ts";
 
-/** The newest sessions shown; older ones are counted, not shown. */
+/** The newest rounds shown, a session each or a round of review roles' sessions together (#463); older ones are counted, not shown. */
 export const EARLIER_SESSIONS = 6;
 /** Characters of a session's summary shown. */
 export const EARLIER_SUMMARY_CHARS = 600;
@@ -28,6 +28,8 @@ export interface Earlier {
 interface Step {
   at: string;
   lines: string[];
+  /** A review role's session that the session before it, a role's of the same round, named as next (#463): one round with it. */
+  joins?: true;
 }
 
 const flat = (value: unknown): string => (typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "");
@@ -39,14 +41,19 @@ const ROLE_WORDS: Record<string, string> = { triage: "Triage", implement: "Imple
 export function earlierText(log: readonly LogRecord[], answers: readonly RecordedAnswer[], options: EarlierOptions): Earlier {
   const steps: Step[] = [];
   const rounds: Record<string, number> = {};
-  let review: { verdict: string; findings: string[] } | undefined;
+  let review: { verdict: string; findings: string[]; role?: string } | undefined;
   let asked: string[] = [];
   let decided: string[] = [];
+  let roundGoesOn = false;
   for (const line of log) {
     const f = line.fields;
     switch (line.kind) {
+      // A review role's own verdict (#463); the round's `review` line after the last role's does not replace it.
+      case "reviewer":
+        review = { verdict: flat(f.verdict), findings: texts(f.findings), role: flat(f.reviewer) };
+        break;
       case "review":
-        review = { verdict: flat(f.verdict), findings: texts(f.findings) };
+        if (!review?.role) review = { verdict: flat(f.verdict), findings: texts(f.findings) };
         break;
       case "question":
         // A person's question to answer, not a parked verdict, a restructuring or a rewrite (whose questions come back as answers).
@@ -66,7 +73,7 @@ export function earlierText(log: readonly LogRecord[], answers: readonly Recorde
         // Only a session that answered: one cut off or failed left nothing to go on.
         if (flat(f.outcome) === "succeeded" && ROLE_WORDS[role]) {
           rounds[role] = (rounds[role] ?? 0) + 1;
-          const head = `${ROLE_WORDS[role]} ${rounds[role]}`;
+          const head = `${ROLE_WORDS[role]} ${rounds[role]}${flat(f.reviewer) ? ` (${flat(f.reviewer)})` : ""}`;
           const lines: string[] = [];
           const list = (label: string, items: readonly string[]) => {
             for (const each of items.slice(0, EARLIER_LIST)) lines.push(`  ${label}${clip(each, EARLIER_TEXT_CHARS)}`);
@@ -80,7 +87,9 @@ export function earlierText(log: readonly LogRecord[], answers: readonly Recorde
             if (options.role !== "review") list("Decided itself: ", decided);
           }
           list("Asked a person: ", asked.filter((question) => !answers.some((answer) => flat(answer.question) === question)));
-          steps.push({ at: line.at, lines });
+          const ofRole = role === "review" && flat(f.reviewer) !== "";
+          steps.push({ at: line.at, lines, ...(ofRole && roundGoesOn ? { joins: true as const } : {}) });
+          roundGoesOn = ofRole && flat(f.next) === "review";
         }
         review = undefined;
         asked = [];
@@ -90,7 +99,9 @@ export function earlierText(log: readonly LogRecord[], answers: readonly Recorde
     }
   }
   if (steps.length === 0) return { text: "", shown: [] };
-  const kept = steps.slice(-EARLIER_SESSIONS);
+  let first = steps.length;
+  for (let rounds = 0; first > 0 && rounds < EARLIER_SESSIONS; rounds++) while (first > 0 && steps[--first]!.joins);
+  const kept = steps.slice(first);
   const left = steps.length - kept.length;
   // The answers given since the last session left out: the older ones stay in the "Decided by a person" list.
   const since = left > 0 ? Date.parse(steps[left - 1]!.at) : -Infinity;

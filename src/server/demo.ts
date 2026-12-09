@@ -226,7 +226,7 @@ const logLine = (at: string, kind: string, fields: Record<string, unknown>): Log
 
 /**
  * Item 66's log as Scope Soup writes it: the triage, the implementor, a review that sends it back, the implementor's
- * session resumed with the findings, and a second review that sends it back again.
+ * session resumed with the findings, and a second round by the project's two reviewers (#463) that sends it back again.
  */
 function roundsLog66(at: (minutes: number) => string): LogRecord[] {
   return [
@@ -238,8 +238,11 @@ function roundsLog66(at: (minutes: number) => string): LogRecord[] {
     logLine(at(-141), "session", { role: "review", model: "opus", outcome: "succeeded", summary: "changes, 2 findings", durationMs: 540_000, sessionId: "r-66", next: "implement" }),
     logLine(at(-106), "revision", { sha: demoSha("sunrise-2"), branch: "scopesoup/66" }),
     logLine(at(-106), "session", { role: "implement", model: "sonnet", outcome: "succeeded", summary: "Shows sunrise and sunset in the harbour's own time zone, with a test across the change to summer time. The polar day before and after: ![before: 00:00 on a day without a sunset](media/polar-before.png) ![after: the sunset left out](media/polar-after.png)", durationMs: 840_000, sessionId: "i-66b", next: "review" }),
-    logLine(at(-88), "review", { sha: demoSha("sunrise-2"), verdict: "fail", findings: ["[must] src/day/SunRow.tsx: A day without a sunset (polar day) shows 00:00 instead of leaving the time out."], model: "opus" }),
-    logLine(at(-88), "session", { role: "review", model: "opus", outcome: "succeeded", summary: "changes, 1 finding", durationMs: 420_000, sessionId: "r-66b", next: "implement" }),
+    logLine(at(-95), "reviewer", { sha: demoSha("sunrise-2"), reviewer: "correctness", verdict: "fail", findings: ["[must] src/day/SunRow.tsx: A day without a sunset (polar day) shows 00:00 instead of leaving the time out."], model: "opus" }),
+    logLine(at(-95), "session", { role: "review", reviewer: "correctness", model: "opus", outcome: "succeeded", summary: "changes, 1 finding", durationMs: 420_000, sessionId: "r-66b", next: "review" }),
+    logLine(at(-88), "reviewer", { sha: demoSha("sunrise-2"), reviewer: "accessibility", verdict: "pass", findings: ["[should] src/day/SunRow.tsx: Give the sun icons a label, so a screen reader says sunrise and sunset."], model: "haiku" }),
+    logLine(at(-88), "review", { sha: demoSha("sunrise-2"), verdict: "fail", findings: ["[must] src/day/SunRow.tsx: (correctness) A day without a sunset (polar day) shows 00:00 instead of leaving the time out.", "[should] src/day/SunRow.tsx: (accessibility) Give the sun icons a label, so a screen reader says sunrise and sunset."], model: "opus" }),
+    logLine(at(-88), "session", { role: "review", reviewer: "accessibility", model: "haiku", outcome: "succeeded", summary: "approve, 1 finding", durationMs: 240_000, sessionId: "r-66c", next: "implement" }),
   ];
 }
 
@@ -451,11 +454,12 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
     step("i-66", 66, "implement", "sonnet", 200, 35, { ...streamOf("i-66") });
     step("r-66", 66, "review", "opus", 150, 9, { ...streamOf("r-66") });
     step("i-66b", 66, "implement", "sonnet", 120, 14, { agentSessionId: "agent-i-66", ...streamOf("i-66b") });
-    step("r-66b", 66, "review", "opus", 95, 7, { ...streamOf("r-66b") });
+    step("r-66b", 66, "review", "opus", 102, 7, { reviewer: "correctness", ...streamOf("r-66b") });
+    step("r-66c", 66, "review", "haiku", 92, 4, { reviewer: "accessibility" });
     job(66, {
       at: atStep("implement"), agentSession: "agent-i-66", fixRounds: 2, startedAt: at(-240),
       resumeWith: "The review found: a day without a sunset shows 00:00.",
-      review: { verdict: "changes", findings: [{ severity: "must", file: "src/day/SunRow.tsx", text: "A day without a sunset (polar day) shows 00:00 instead of leaving the time out." }] },
+      review: { verdict: "changes", findings: [{ severity: "must", file: "src/day/SunRow.tsx", text: "(correctness) A day without a sunset (polar day) shows 00:00 instead of leaving the time out." }, { severity: "should", file: "src/day/SunRow.tsx", text: "(accessibility) Give the sun icons a label, so a screen reader says sunrise and sunset." }] },
     });
     const earlier: ChatTurn = {
       id: "c-66-1", at: at(-130), agentSession: "agent-r-66", role: "review", message: "Is the time zone the only thing that must change?",
@@ -692,6 +696,8 @@ export async function writeDemoConfig(dir: string, settings: MetaSettings = meta
     setupWatch: ["pnpm-lock.yaml"],
     // One seat of a paid test API, shared by every machine.
     sharedResources: [{ name: "tide-api", units: 1, neededBy: ["review"] }],
+    // Two focused reviewers, one after the other (#463): Item 66's second round shows both.
+    review: { roles: [{ name: "correctness", prompt: "Does the change do what the Item asks, on every day of the year, with tests that show it?" }, { name: "accessibility", prompt: "Can the new screens be read by a screen reader and used without a mouse?", model: "haiku" }], roleMode: "serial" },
   };
   mkdirSync(own.ownClone, { recursive: true });
   writeFileSync(file, JSON.stringify(own, null, 2) + "\n");

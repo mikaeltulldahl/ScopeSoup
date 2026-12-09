@@ -38,7 +38,10 @@ export function parseFinding(raw: string): RoundFinding {
 
 interface Pending {
   commits: string[];
-  review?: { verdict: string; findings: RoundFinding[]; model?: string };
+  /** `byRole`: a review role's own verdict (#463). */
+  review?: { verdict: string; findings: RoundFinding[]; model?: string; byRole?: true };
+  /** After a review role's verdict (#463): the round's own `review` line, the last role's, which ends the round. */
+  roundEnd?: { verdict: string };
   /** `proposal`: a proposed restructuring, in words (`opsWords`). */
   questions: { question: string; parked: string; proposal?: string }[];
 }
@@ -82,6 +85,8 @@ export function buildRounds(input: RoundsInput): RoundRow[] {
   let pending = empty();
   let implementRounds = 0;
   let reviewRounds = 0;
+  /** A review role's row came, and its round's own verdict not yet (#463). */
+  let roundOpen = false;
   /** Why the next implement step runs again, from the row before it. */
   let resumeWhy: string | undefined;
   /** The newest question with a parked state and no answer after it: the outcome when the store has nothing parked. */
@@ -107,7 +112,16 @@ export function buildRounds(input: RoundsInput): RoundRow[] {
         if (sha && !pending.commits.includes(sha)) pending.commits.push(sha);
         break;
       }
+      // A review role's verdict (#463): its own row.
+      case "reviewer":
+        pending.review = { verdict: text(f.verdict), findings: texts(f.findings).map(parseFinding), ...(text(f.model) ? { model: text(f.model) } : {}), byRole: true };
+        break;
       case "review":
+        // The round's verdict after the last role's own: the roles' rows show it; it ends the round.
+        if (pending.review?.byRole && pending.roundEnd === undefined) {
+          pending.roundEnd = { verdict: text(f.verdict) };
+          break;
+        }
         pending.review = { verdict: text(f.verdict), findings: texts(f.findings).map(parseFinding), ...(text(f.model) ? { model: text(f.model) } : {}) };
         break;
       case "question": {
@@ -166,6 +180,8 @@ export function buildRounds(input: RoundsInput): RoundRow[] {
         if (session) row.session = session.ref.id;
         else if (text(f.sessionId)) row.session = text(f.sessionId);
         if (session?.agentSessionId) row.agentSession = session.agentSessionId;
+        const reviewer = role === "review" ? text(f.reviewer) : "";
+        if (reviewer) row.reviewer = reviewer;
         const summary = text(f.summary);
         if (outcome && outcome !== "succeeded") {
           row.outcome = outcome;
@@ -188,7 +204,9 @@ export function buildRounds(input: RoundsInput): RoundRow[] {
           }
           resumeWhy = undefined;
         } else if (role === "review") {
-          reviewRounds++;
+          // The review roles of one round (#463) share its number; the round's own line ends it.
+          if (!reviewer || !roundOpen) reviewRounds++;
+          roundOpen = reviewer !== "" && pending.roundEnd === undefined;
           row.round = reviewRounds;
           const review = pending.review;
           if (review?.model && !row.model) row.model = review.model;
@@ -200,7 +218,8 @@ export function buildRounds(input: RoundsInput): RoundRow[] {
               ? `Approves${review.findings.length > 0 ? `, with ${review.findings.length} suggestion${review.findings.length === 1 ? "" : "s"}` : ""}.`
               : `Asks for changes: ${must > 0 ? `${must} must` : `${review.findings.length} finding${review.findings.length === 1 ? "" : "s"}`}${must > 0 && review.findings.length > must ? `, ${review.findings.length - must} should` : ""}.`;
             row.tone = pass ? "good" : "bad";
-            resumeWhy = pass ? (text(f.next) === "implement" ? "to merge it" : undefined) : "with the review's findings";
+            const ended = reviewer ? pending.roundEnd : review;
+            if (ended) resumeWhy = ended.verdict === "pass" ? (text(f.next) === "implement" ? "to merge it" : undefined) : "with the review's findings";
           } else if (summary) row.found = summary;
         } else if (summary) row.did = summary;
         rows.push(row);
@@ -220,8 +239,10 @@ export function buildRounds(input: RoundsInput): RoundRow[] {
     const role = STEP_WORDS[session.role] ?? session.role;
     const row: RoundRow = { kind: "step", step: role, at: session.startedAt, findings: [], commits: [], live: true, tone: "going", session: session.ref.id, found: session.lastAction ? `Now: ${session.lastAction}` : "Running." };
     if (session.model) row.model = session.model;
+    if (session.reviewer) row.reviewer = session.reviewer;
     if (session.agentSessionId) row.agentSession = session.agentSessionId;
     if (session.costUsd !== undefined) row.use = { kind: "usd", usd: session.costUsd };
+    if (session.role === "review" && session.reviewer) row.round = roundOpen ? reviewRounds : reviewRounds + 1;
     if (session.role === "implement" && implementRounds > 0) {
       row.round = implementRounds + 1;
       if (resumeWhy) row.resumed = resumeWhy;

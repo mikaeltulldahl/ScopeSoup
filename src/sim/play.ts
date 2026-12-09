@@ -69,6 +69,8 @@ export function optionsFor(seed: number, long: boolean, steps: number): RunOptio
     // A third of the seeds have a person review every approved change before the merge queue (decision 212). Drawn last, so the
     // draws before it stay as they were.
     ...(rnd.int(3) === 0 ? { personReviews: true as const } : {}),
+    // A third of the seeds have two review roles, serial or parallel (#463). Drawn after the others, so those stay as they were.
+    ...(rnd.int(3) === 0 ? { reviewers: rnd.pick(["serial", "parallel"] as const)! } : {}),
   };
 }
 
@@ -401,10 +403,10 @@ export async function shrink(result: RunResult, rule: string): Promise<Action[]>
 
 /** The shrunk steps as a test to paste into `src/sim/rules.test.ts`. */
 export function pasteable(result: RunResult, rule: string, actions: Action[]): string {
-  const { items, level, slots, steps, profile, ageing, restructures, on, personReviews } = result.options;
+  const { items, level, slots, steps, profile, ageing, restructures, on, personReviews, reviewers } = result.options;
   return [
     `test("${rule}: seed ${result.seed}, shrunk", async () => {`,
-    `  await failsOn("${rule}", ${JSON.stringify({ items, level, slots, steps, profile, ...(ageing ? { ageing } : {}), ...(restructures ? { restructures } : {}), ...(on ? { on } : {}), ...(personReviews ? { personReviews } : {}) })}, [`,
+    `  await failsOn("${rule}", ${JSON.stringify({ items, level, slots, steps, profile, ...(ageing ? { ageing } : {}), ...(restructures ? { restructures } : {}), ...(on ? { on } : {}), ...(personReviews ? { personReviews } : {}), ...(reviewers ? { reviewers } : {}) })}, [`,
     ...actions.map((a) => `    ${JSON.stringify(a)},`),
     "  ]);",
     "});",

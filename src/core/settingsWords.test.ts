@@ -63,3 +63,8 @@ test("values are cut short and objects shown by name", () => {
   assert.ok(shown("x".repeat(100)).endsWith("…"));
   assert.ok(shown("x".repeat(100)).length <= 60);
 });
+
+test("the reviewers and what each sees are said in words (#463)", () => {
+  assert.deepEqual(settingsWords([{ key: "review.roles", from: [{ name: "style", prompt: "Names." }], to: [{ name: "layout", prompt: "Names." }] }]), ["The reviewers changed"]);
+  assert.deepEqual(settingsWords([{ key: "review.roleMode", from: "serial", to: "parallel" }]), ["Each reviewer sees only the Item and the change"]);
+});

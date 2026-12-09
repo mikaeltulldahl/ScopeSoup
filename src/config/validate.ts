@@ -13,8 +13,8 @@ import { AI_LABEL_DEFAULT, EFFORT_LEVELS, LEVELS, mcpToolEntry, PROMPT_CACHE_TTL
 import { CHECK_ROLES, withCheckRules } from "./checkRule.ts";
 import { proposeCheckCommand } from "./mergeQueue.ts";
 import { migrateConfig } from "./migrate.ts";
-import type { HostConfig, JiraHostConfig, MediaConfig, MergeQueueConfig, ResourceConfig, ReviewConfig, ResourceUser, WorkspacesConfig } from "./types.ts";
-import { RESOURCE_USERS, SHOULD_FINDINGS } from "./types.ts";
+import type { HostConfig, JiraHostConfig, MediaConfig, MergeQueueConfig, ResourceConfig, ReviewConfig, ReviewRole, RoleMode, ResourceUser, WorkspacesConfig } from "./types.ts";
+import { RESOURCE_USERS, ROLE_MODES, SHOULD_FINDINGS } from "./types.ts";
 import { DEFAULT_CI_TIMEOUT_MINUTES } from "./types.ts";
 import { win32 } from "node:path";
 
@@ -181,7 +181,7 @@ export function validateConfig(given: unknown, baseDir: string): ConfigResult {
     const given = isObj(raw.review) ? raw.review : null;
     if (!given) err('review must be an object: "shouldFindings", "personReviews", "personPaths" and "personCriteria".');
     else {
-      const known = ["shouldFindings", "personReviews", "personPaths", "personCriteria"];
+      const known = ["shouldFindings", "personReviews", "personPaths", "personCriteria", "roles", "roleMode"];
       for (const key of Object.keys(given)) if (!known.includes(key)) err(`review: unknown key "${key}". Known keys: ${known.join(", ")}.`);
       const before = errors.length;
       const shouldFindings = given.shouldFindings ?? "fix";
@@ -192,10 +192,14 @@ export function validateConfig(given: unknown, baseDir: string): ConfigResult {
       if (!Array.isArray(personPaths) || personPaths.some((each) => typeof each !== "string" || each.trim() === "" || each.length > 300) || personPaths.length > 200) err("review.personPaths must be a list of at most 200 path patterns (such as *.sql or /src/billing/), each not blank and at most 300 characters.");
       const personCriteria = given.personCriteria ?? "";
       if (typeof personCriteria !== "string" || personCriteria.length > 2000) err("review.personCriteria must be text of at most 2000 characters.");
+      const roles = reviewRolesOf(given.roles, err);
+      const roleMode = given.roleMode;
+      if (roleMode !== undefined && !ROLE_MODES.includes(roleMode as RoleMode)) err(`review.roleMode must be one of ${ROLE_MODES.map((each) => `"${each}"`).join(", ")}: whether each review role sees the earlier reviews ("serial") or only the Item and the diff ("parallel").`);
       if (errors.length === before) {
         review = {
           shouldFindings: shouldFindings as ReviewConfig["shouldFindings"], personReviews: personReviews as PersonReviews,
           personPaths: (personPaths as string[]).map((each) => each.trim()), personCriteria: (personCriteria as string).trim(),
+          ...(roles && roles.length > 0 ? { roles } : {}), ...(roleMode !== undefined ? { roleMode: roleMode as RoleMode } : {}),
         };
       }
     }
@@ -846,4 +850,34 @@ export function within(outer: string, inner: string): boolean {
 /** True when either path contains the other. */
 export function overlaps(a: string, b: string): boolean {
   return within(a, b) || within(b, a);
+}
+
+/** The most review roles a project may have: each is a session on every review. */
+export const MAX_REVIEW_ROLES = 6;
+const ROLE_NAME = /^[A-Za-z0-9][A-Za-z0-9 _-]{0,39}$/;
+
+/** `review.roles` (#463): each with a name, exactly one of `prompt` and `promptFile`, and optionally a model. */
+function reviewRolesOf(value: unknown, err: (message: string) => void): ReviewRole[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > MAX_REVIEW_ROLES) return void err(`review.roles must be a list of at most ${MAX_REVIEW_ROLES} reviewers, each { "name", "prompt" or "promptFile", and optionally "model" }.`);
+  const out: ReviewRole[] = [];
+  value.forEach((entry: unknown, index) => {
+    const at = `review.roles[${index}]`;
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return err(`${at} must be an object: "name", "prompt" or "promptFile", and optionally "model".`);
+    const role = entry as Record<string, unknown>;
+    for (const key of Object.keys(role)) if (!["name", "prompt", "promptFile", "model"].includes(key)) err(`${at}: unknown key "${key}". Known keys: name, prompt, promptFile, model.`);
+    const name = typeof role.name === "string" ? role.name.trim() : "";
+    if (!ROLE_NAME.test(name)) return err(`${at}.name must be 1 to 40 letters, digits, spaces, dashes or underscores, starting with a letter or digit.`);
+    if (out.some((each) => each.name.toLowerCase() === name.toLowerCase())) return err(`${at}.name "${name}" is used twice.`);
+    const prompt = typeof role.prompt === "string" ? role.prompt.trim() : undefined;
+    const file = typeof role.promptFile === "string" ? role.promptFile.trim().replace(/\\/g, "/") : undefined;
+    if ((role.prompt !== undefined && typeof role.prompt !== "string") || (role.promptFile !== undefined && typeof role.promptFile !== "string")) return err(`${at}: "prompt" and "promptFile" are text.`);
+    if (!prompt === !file) return err(`${at} needs exactly one of "prompt" (the focus in words) and "promptFile" (a file in the repository with it).`);
+    if (prompt !== undefined && prompt.length > 4000) return err(`${at}.prompt must be at most 4000 characters.`);
+    if (file !== undefined && (file.length > 300 || file.startsWith("/") || /^[A-Za-z]:/.test(file) || file.split("/").some((part) => part === ".." || part === ""))) return err(`${at}.promptFile must be a path from the repository's root, such as docs/review/security.md, without .. and at most 300 characters.`);
+    const model = role.model === undefined ? undefined : typeof role.model === "string" ? role.model.trim() : null;
+    if (model === null || model === "" || (model !== undefined && model.length > 100)) return err(`${at}.model must be a model name of at most 100 characters.`);
+    out.push({ name, ...(prompt ? { prompt } : {}), ...(file ? { promptFile: file } : {}), ...(model ? { model } : {}) });
+  });
+  return out;
 }

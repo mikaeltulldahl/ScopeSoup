@@ -65,6 +65,8 @@ export function describeLine(entry: LineFields): string {
       return `New revision ${short(d.sha)}${tail("on ", d.branch)}.`;
     case "review":
       return `Review: ${words(d.verdict)} on ${short(d.sha)}.${tail("", d.findings)}`;
+    case "reviewer":
+      return `Review by ${words(d.reviewer)}: ${words(d.verdict)} on ${short(d.sha)}.${tail("", d.findings)}`;
     case "check":
       return `Check${tail("", d.command)}: ${words(d.verdict)} on ${short(d.sha)}.${tail("", d.findings)}`;
     case "merged":

@@ -5,6 +5,7 @@ import { loadOutbox, withOutbox } from "../orchestrator/outbox.ts";
 import { buildBoard } from "../core/board.ts";
 import { buildIndex } from "../core/snapshot.ts";
 import { DEFAULT_BUDGETS } from "../orchestrator/machineStore.ts";
+import type { RoleMode } from "../config/types.ts";
 import type { CardView } from "../core/views.ts";
 import type { LogRecord, RecordedAnswer, Ref, ScopeSoupEvent, Session, UsageSample, UsageWindowKind, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
@@ -118,6 +119,8 @@ export interface Observation {
   slots: number;
   /** A person reviews every approved change before the merge queue (decision 212). */
   personReviews?: boolean;
+  /** The world's two review roles run so (#463). */
+  reviewers?: RoleMode;
   switches: Record<Role | "mergeQueue", string>;
   usageReserve: boolean;
   /**
@@ -350,7 +353,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   });
   const requestsBefore = previous ? previous.ledger.requests.filter((r) => r.step < world.step).length : 0;
   return {
-    seed, host: world.host.info.id, machine: world.machine, step: world.step, action, at, level: world.configNow.level, ...(world.personReviews ? { personReviews: true } : {}), slots: world.configNow.settings.maxParallelSessions.value, switches, usageReserve, overPace, kickBlocked, waiting, caps, retriageShare: settings.retriageShare.value, fair: world.fair,
+    seed, host: world.host.info.id, machine: world.machine, step: world.step, action, at, level: world.configNow.level, ...(world.personReviews ? { personReviews: true } : {}), ...(world.reviewers ? { reviewers: world.reviewers } : {}), slots: world.configNow.settings.maxParallelSessions.value, switches, usageReserve, overPace, kickBlocked, waiting, caps, retriageShare: settings.retriageShare.value, fair: world.fair,
     items: itemObs, sessions: store.list<Session>("session"), started, liveCount: live.length, events, lastSeq,
     ...(first ? { firstEvent: JSON.stringify(first) } : {}),
     answers: knownAnswers(store), tick: action.kind === "tick" || action.kind === "inside-tick" ? world.lastTick : null, tickError: world.tickError,

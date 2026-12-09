@@ -134,7 +134,7 @@ function Rounds({ rows, now, onTalk }: { rows: RoundRow[]; now: number; onTalk: 
             const out = [
               <tr key={index} class={`round round-kind-${row.kind}${row.tone ? ` round-${row.tone}` : ""}`}>
                 <th scope="row" class="round-step">
-                  <span class="round-name">{row.step}</span>
+                  <span class="round-name">{row.step}{row.reviewer && <span class="round-reviewer"> · {row.reviewer}</span>}</span>
                   {row.round !== undefined && (row.step === "review" || row.round > 1) && <span class="muted"> · round {row.round}</span>}
                   {row.model && <span class="round-model muted">{row.model}</span>}
                   {row.resumed && <span class="round-resumed muted">resumed {row.resumed}</span>}

@@ -1062,6 +1062,39 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     // A commit made while it waited (a chat turn, a push) is not what the person approved: what the queue took is compared.
     assert.match(fires("R2", waiting, answer("Approve: into the merge queue"), queued(true, "2".repeat(40))) ?? "", /2222222, which no person approved/);
   });
+  it("R3", "a round of review roles passes though a role failed, or without every role's verdict (#463)", () => {
+    const sha = "1".repeat(40);
+    const by = { who: "scopesoup", machine: "laptop-a", agent: true };
+    const line = (kind: string, fields: Record<string, unknown>) => ({ at: AT, by, kind, fields: { sha, ...fields } });
+    const withLog = (log: ReturnType<typeof line>[], reviewers?: "serial" | "parallel") => obs({ ...(reviewers ? { reviewers } : {}), items: [item("A-1", NOTHING, { item: { ...workItem("A-1"), log } })] });
+    const both = [line("reviewer", { reviewer: "security", verdict: "pass" }), line("reviewer", { reviewer: "style", verdict: "fail" })];
+    assert.match(fires("R3", withLog([...both, line("review", { verdict: "pass" })], "serial")) ?? "", /is "pass", but its roles said security pass, style fail/);
+    assert.equal(fires("R3", withLog([...both, line("review", { verdict: "fail" })], "serial")), null);
+    assert.match(fires("R3", withLog([both[0]!, line("review", { verdict: "pass" })], "parallel")) ?? "", /has no verdict of style before it/);
+    assert.equal(fires("R3", withLog([both[0]!, line("review", { verdict: "pass" })])), null, "a world without roles has one reviewer");
+    // An earlier round's verdicts do not count for the next.
+    const passing = [line("reviewer", { reviewer: "security", verdict: "pass" }), line("reviewer", { reviewer: "style", verdict: "pass" }), line("review", { verdict: "pass" })];
+    assert.match(fires("R3", withLog([...passing, line("review", { verdict: "pass" })], "serial")) ?? "", /has no verdict of security, style/);
+  });
+  it("R5", "a person's In review pick taken while a round of review roles is under way (#463)", () => {
+    const verdict = { role: "security", key: "k", head: "1".repeat(40), review: { verdict: "changes" as const, findings: [{ severity: "must" as const, text: "Quote it." }] } };
+    const at = (over: Partial<Job>) => obs({ items: [item("A-1", NOTHING, { job: job("A-1", { at: atStep("review"), head: "1".repeat(40), ...over }) })] });
+    const picked = at({ pick: { by: "Ada", to: "in-review" } });
+    assert.match(fires("R5", picked, at({ reviewers: [verdict] })) ?? "", /A-1's In review pick was taken while its round of review roles is under way \(security done\)/);
+    assert.equal(fires("R5", picked, at({ reviewers: [verdict], pick: { by: "Ada", to: "in-review" } })), null);
+    assert.equal(fires("R5", picked, at({})), null, "the round's verdict takes it");
+    const asked = obs({ items: at({ reviewers: [verdict] }).items, requests: [{ step: 1, path: "/api/item/move", body: { to: "todo" }, status: 200, response: {}, item: "A-1" }] });
+    assert.equal(fires("R5", picked, asked), null, "a person's own change");
+  });
+  it("R4", "a review session that is no role's, on another model, or a parallel one shown earlier sessions (#463)", () => {
+    const review = (over: Partial<SessionRequest>, reviewers: "serial" | "parallel" = "parallel") => obs({ reviewers, started: [started("A-1", "review", over)] });
+    assert.match(fires("R4", review({})) ?? "", /started as no review role's/);
+    assert.match(fires("R4", review({ reviewer: { name: "style", prompt: "Names." } })) ?? "", /the style review of A-1 started on the reviewer's model, not its own/);
+    assert.match(fires("R4", review({ reviewer: { name: "security", prompt: "Look." }, vars: { itemTitle: "T", itemBody: "B", history: "Earlier: ..." } })) ?? "", /parallel security review of A-1 was shown earlier sessions/);
+    assert.equal(fires("R4", review({ reviewer: { name: "security", prompt: "Look." }, vars: { itemTitle: "T", itemBody: "B", history: "Earlier: ..." } }, "serial")), null);
+    assert.equal(fires("R4", review({ reviewer: { name: "style", prompt: "Names." }, model: "model-of-style" })), null);
+    assert.equal(fires("R4", obs({ started: [started("A-1", "review")] })), null, "a world without roles");
+  });
   it("J4", "Scope Soup chooses to triage again an Item in Backlog (#217)", () => {
     const before = obs({ lanes: LANES, items: [item("A-1", NOTHING, { card: card("A-1", { lane: "backlog" }), job: job("A-1", { at: atStep("implement") }) })] });
     const chose = { ...event(key("A-1"), "orchestrator", "orchestrator.triage_again"), data: { background: true } };

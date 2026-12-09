@@ -5,7 +5,7 @@
 import { Readable } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ConfigSource } from "../config/loader.ts";
-import type { ProjectConfig } from "../config/types.ts";
+import type { ProjectConfig, RoleMode } from "../config/types.ts";
 import { validateConfig } from "../config/validate.ts";
 import type { DecisionOption, Parked, Ref, SessionStatus, WorkItem } from "../model/types.ts";
 import { optionText, refKey } from "../model/types.ts";
@@ -166,7 +166,12 @@ export interface WorldOptions {
   restructures?: true;
   /** A person reviews every approved change before the merge queue (`review.personReviews: "always"`, decision 212). */
   personReviews?: true;
+  /** Two review roles (`review.roles`, #463), run serial or parallel. */
+  reviewers?: RoleMode;
 }
+
+/** The review roles of a world that has them (#463). */
+export const SIM_REVIEWERS = [{ name: "security", prompt: "Look for injection." }, { name: "style", prompt: "Names and layout.", model: "model-of-style" }];
 
 /** Another machine's person with the same restructuring on their page: the list they see, their Accept of it, and time that passes for every machine. */
 export interface Rival {
@@ -215,7 +220,7 @@ export interface SimCaps {
   work: number;
 }
 
-function makeConfig(level: number, slots: number, machine = "laptop-a", caps?: SimCaps, personReviews = false): ProjectConfig {
+function makeConfig(level: number, slots: number, machine = "laptop-a", caps?: SimCaps, personReviews = false, reviewers?: RoleMode): ProjectConfig {
   const result = validateConfig({
     project: "synthetic", machineName: machine, repoPath: "/srv/clone", level,
     settings: {
@@ -223,7 +228,7 @@ function makeConfig(level: number, slots: number, machine = "laptop-a", caps?: S
       ...(caps ? { waitingCapTriage: { value: caps.triage, reason: "simulator" }, waitingCapWork: { value: caps.work, reason: "simulator" } } : {}),
     },
     remoteUrl: "git@git.example.invalid:team/project.git", checkCommand: ["node", "check.js"],
-    ...(personReviews ? { review: { personReviews: "always" } } : {}),
+    ...(personReviews || reviewers ? { review: { ...(personReviews ? { personReviews: "always" } : {}), ...(reviewers ? { roles: SIM_REVIEWERS, roleMode: reviewers } : {}) } } : {}),
   }, "/srv/scopesoup");
   if (!result.ok) throw new Error(result.errors.join("\n"));
   return result.config;
@@ -332,6 +337,8 @@ export class SimWorld {
   readonly restructures: boolean;
   /** A person reviews every approved change before the merge queue (decision 212). */
   readonly personReviews: boolean;
+  /** The world's review roles run so (#463); none: one reviewer. */
+  readonly reviewers: RoleMode | undefined;
   /** An Item the person closed and opens again soon (`restructuring`). */
   wantedBack: string | undefined;
   /** By the ref key of the Item: the texts its triage started with, when it proposed a restructuring. */
@@ -389,7 +396,8 @@ export class SimWorld {
     this.git = machine?.git ?? new FakeGit();
     this.requests = machine?.requests;
     this.personReviews = options.personReviews === true;
-    this.configNow = makeConfig(options.level, options.slots, this.machine, undefined, this.personReviews);
+    this.reviewers = options.reviewers;
+    this.configNow = makeConfig(options.level, options.slots, this.machine, undefined, this.personReviews, this.reviewers);
     this.source = { load: () => ({ config: this.configNow, changed: false }) };
     this.github = options.on === "github" ? new SimGithub({
       ms: () => this.ms, pass: (ms) => void (this.ms += ms), step: () => this.step, down: () => this.remote.down > 0, machine: this.machine, count: (what) => this.count(what),
@@ -860,14 +868,14 @@ export class SimWorld {
         return;
       }
       case "level":
-        this.configNow = makeConfig(action.to, this.configNow.settings.maxParallelSessions.value, this.machine, this.caps(), this.personReviews);
+        this.configNow = makeConfig(action.to, this.configNow.settings.maxParallelSessions.value, this.machine, this.caps(), this.personReviews, this.reviewers);
         this.count("level");
         return;
       case "slots":
-        this.configNow = makeConfig(this.configNow.level, action.to, this.machine, this.caps(), this.personReviews);
+        this.configNow = makeConfig(this.configNow.level, action.to, this.machine, this.caps(), this.personReviews, this.reviewers);
         return;
       case "caps":
-        this.configNow = makeConfig(this.configNow.level, this.configNow.settings.maxParallelSessions.value, this.machine, { triage: action.triage, work: action.work }, this.personReviews);
+        this.configNow = makeConfig(this.configNow.level, this.configNow.settings.maxParallelSessions.value, this.machine, { triage: action.triage, work: action.work }, this.personReviews, this.reviewers);
         this.count("caps");
         return;
       case "sync":
@@ -967,7 +975,7 @@ export class SimWorld {
         this.usage(false);
         applyControl(this.store, "resume", this.now(), "simulator", PERSON);
         for (const role of ["triage", "implement", "review", "mergeQueue"] as const) applyControl(this.store, `${role}.start`, this.now(), "simulator", PERSON);
-        if (this.configNow.level < 2) this.configNow = makeConfig(2, this.configNow.settings.maxParallelSessions.value, this.machine, this.caps(), this.personReviews);
+        if (this.configNow.level < 2) this.configNow = makeConfig(2, this.configNow.settings.maxParallelSessions.value, this.machine, this.caps(), this.personReviews, this.reviewers);
         return;
     }
   }
@@ -1250,6 +1258,8 @@ export class SimWorld {
     const approved = settled && role === "review" ? out?.verdict === "approve" && !(out.findings ?? []).some((f) => f.severity === "must") : undefined;
     this.ledger.ended.push({ step: this.step, item: this.key(id), role, session: sessionId, status, ...(merged ? { merged } : {}), settled, ...(nothing ? { nothing: true as const } : {}), ...(approved !== undefined ? { approved } : {}) });
     this.count(`ended-${role}`);
+    // A review role's session (#463), as the world runs them.
+    if (live.request.reviewer && status === "succeeded" && this.reviewers) this.count(`reviewer-${this.reviewers}`);
   }
 
   /** A person's action on a draft Item (decision 173): see the `draft` action. What the server answered is counted. */

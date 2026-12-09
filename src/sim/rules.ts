@@ -11,6 +11,7 @@ import type { RestructureOp } from "../model/restructure.ts";
 import { refKey } from "../model/types.ts";
 import type { ItemWrite } from "./metaHost.ts";
 import type { Restructured } from "./world.ts";
+import { SIM_REVIEWERS } from "./world.ts";
 import type { ItemObs, Observation } from "./observe.ts";
 import type { W } from "./waits.ts";
 import { implementBegun, isBusy, newWork, personHolds, stageLane, wText } from "./waits.ts";
@@ -540,7 +541,8 @@ export const RULES: Rule[] = [
       const drops = (memo.drops ??= {}) as Record<string, number>;
       for (const e of o.events) if (e.kind === "orchestrator.job_dropped" && e.subject) drops[e.subject] = o.step;
       for (const s of o.started) {
-        const input = JSON.stringify([s.request.vars.itemTitle, s.request.vars.itemBody, s.request.message ?? "", s.request.vars.recheck ?? "", s.request.vars.history ?? "", s.request.resume ?? "", o.git.branches.get(s.request.branch) ?? "", o.git.main]);
+        // A review role's focus is input of its own (#463): parallel roles see the same Item, diff and no history.
+        const input = JSON.stringify([s.request.vars.itemTitle, s.request.vars.itemBody, s.request.message ?? "", s.request.vars.recheck ?? "", s.request.vars.history ?? "", s.request.resume ?? "", o.git.branches.get(s.request.branch) ?? "", o.git.main, s.request.reviewer?.name ?? ""]);
         const key = `${s.item}|${s.role}|${input}`;
         const before = seen[key];
         // A retry after a failure (or a cut-off session resumed) is not a repeat, and neither is a start after the session with this
@@ -1968,6 +1970,58 @@ export const RULES: Rule[] = [
         // What the queue took, not what was reviewed: a commit while it waited (a chat turn, a push) is not what the person approved.
         if (!i.job?.queued || was?.queued !== undefined) return null;
         return approved[i.key] === i.job.queued ? null : `${i.id} went into the merge queue at ${i.job.queued.slice(0, 7)}, which no person approved after its reviewer did`;
+      });
+    },
+  },
+  {
+    id: "R3",
+    why: "With review roles, a round's verdict is every role's on the same revision (#463): it passes only when each role passed, and the Item's log holds each role's verdict before the round's.",
+    check(o) {
+      if (!o.reviewers) return null;
+      return first(o.items, (i) => {
+        const log = i.item.log ?? [];
+        let since = 0;
+        for (let n = 0; n < log.length; n++) {
+          const line = log[n]!;
+          if (line.kind !== "review" || line.by.agent !== true) continue;
+          // The roles' newest verdicts on the round's revision since the round before.
+          const verdicts = new Map<string, unknown>();
+          for (const each of log.slice(since, n)) if (each.kind === "reviewer" && each.fields.sha === line.fields.sha) verdicts.set(String(each.fields.reviewer), each.fields.verdict);
+          since = n + 1;
+          const missing = SIM_REVIEWERS.filter((role) => !verdicts.has(role.name)).map((role) => role.name);
+          if (missing.length > 0) return `${i.id}'s review of ${String(line.fields.sha).slice(0, 7)} has no verdict of ${missing.join(", ")} before it`;
+          const all = [...verdicts.values()].every((verdict) => verdict === "pass");
+          if ((line.fields.verdict === "pass") !== all) return `${i.id}'s review of ${String(line.fields.sha).slice(0, 7)} is "${String(line.fields.verdict)}", but its roles said ${[...verdicts].map(([role, verdict]) => `${role} ${String(verdict)}`).join(", ")}`;
+        }
+        return null;
+      });
+    },
+  },
+  {
+    id: "R5",
+    why: "A person's In review pick holds for the whole round of review roles (#463): while the roles' verdicts of a round under way are kept, the pick is not taken, unless a person changed the job; so no level's no-review path skips the other roles or drops a finding.",
+    check(o, prev) {
+      if (!prev) return null;
+      return first(o.items, (i) => {
+        const was = prevOf(prev, i.key)?.job;
+        if (!i.job || pickedFor(was, "in-review") === undefined || pickedFor(i.job, "in-review") !== undefined || !(i.job.reviewers?.length)) return null;
+        if (o.requests.some((r) => r.status === 200 && r.item !== undefined && i.key.endsWith(`:${r.item}`))) return null;
+        return `${i.id}'s In review pick was taken while its round of review roles is under way (${i.job.reviewers.map((each) => each.role || "the one reviewer").join(", ")} done)`;
+      });
+    },
+  },
+  {
+    id: "R4",
+    why: "With review roles, every review session is one role's, on that role's model; parallel ones see only the Item and the diff, no earlier session (#463).",
+    check(o) {
+      if (!o.reviewers) return null;
+      return first(o.started, (s) => {
+        if (s.role !== "review" || s.request.chat) return null;
+        const role = SIM_REVIEWERS.find((each) => each.name === s.request.reviewer?.name);
+        if (!role) return `a review of ${s.item.split(":").pop()} started as no review role's`;
+        if ((s.request.model ?? undefined) !== role.model) return `the ${role.name} review of ${s.item.split(":").pop()} started on ${s.request.model ?? "the reviewer's model"}, not its own`;
+        if (o.reviewers === "parallel" && (s.request.vars.history ?? "") !== "") return `the parallel ${role.name} review of ${s.item.split(":").pop()} was shown earlier sessions`;
+        return null;
       });
     },
   },
