@@ -1034,7 +1034,8 @@ function RewritePanel({ page, rewrite, reload, primary }: { page: ItemPage; rewr
       <h3>Triage: rewrite of the description{rewrite.round > 1 ? ` (round ${rewrite.round})` : ""}</h3>
       {rewrite.questions.length > 0 && <p class="muted">Written with the recommended answers; another answer runs the triage again.</p>}
       {questions.length > 0 && <QuestionSteps questions={questions} held={held} send="label" canAnswer={true} busy={busy} change={change} />}
-      <div class="rewrite-compare">
+      {!keeps && <p class="muted">Your answers differ from the ones this rewrite was written with: the triage writes a new rewrite with your answers.</p>}
+      {keeps && <div class="rewrite-compare">
         <div class="version">
           <p class="muted num">Change to the description (before, then the rewrite)</p>
           <RewriteDiff before={rewrite.original} after={rewrite.text} />
@@ -1045,7 +1046,7 @@ function RewritePanel({ page, rewrite, reload, primary }: { page: ItemPage; rewr
             <pre class="version-text">{page.item.body?.trim() || "(no description)"}</pre>
           </div>
         )}
-      </div>
+      </div>}
       {changed && keeps && <p class="muted">The description changed since the rewrite was written, so it cannot be accepted as it is. Edit it with the new text in view, or reject the rewrite.</p>}
       {rewrite.labels && <p class="rewrite-labels">Labels: <span class="num">{labelChangeText(rewrite.labels)}</span></p>}
       {rewrite.droppedLabels && rewrite.droppedLabels.length > 0 && <p class="muted">Dropped, because the repository has no such label: {rewrite.droppedLabels.join(", ")}.</p>}
