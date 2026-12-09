@@ -11,7 +11,8 @@ import type { ProjectConfig } from "../config/types.ts";
 import { ref, session } from "../core/testing.ts";
 import type { UsageSample } from "../model/types.ts";
 import { openStore } from "../store/store.ts";
-import { DEFAULT_BUDGETS, folderMachineStore, machineStoreDir, memoryMachine, projectKey } from "./machineStore.ts";
+import { DEFAULT_BUDGETS, folderMachineStore, machineStoreDir, memoryMachine, openMachineStore, projectFile, projectKey } from "./machineStore.ts";
+import { manifestPath, readManifest } from "../config/manifest.ts";
 import type { ProjectShare } from "./machineStore.ts";
 import { ownShare, pacer } from "./pacing.ts";
 import { sessionResultKey } from "./runner.ts";
@@ -67,9 +68,9 @@ describe("the machine's store", { concurrency: 4 }, () => {
     const dir = folder();
     const gone = 999_999;
     const alive = (pid: number) => pid !== gone;
-    const a = folderMachineStore(dir, "a", alive);
-    const b = folderMachineStore(dir, "b", alive);
-    const c = folderMachineStore(dir, "c", alive);
+    const a = folderMachineStore(dir, "a", { alive });
+    const b = folderMachineStore(dir, "b", { alive });
+    const c = folderMachineStore(dir, "c", { alive });
     assert.deepEqual(a.others(), []);
     a.write(share({ pid: 10, running: [{ role: "implement", startedAt: NOW }] }));
     b.write(share({ pid: gone, reading: reading(NOW, 0.4), running: [{ role: "review", startedAt: NOW }], allowance: [{ provider: "copilot", role: "triage", startedAt: NOW, used: 7 }] }));
@@ -159,5 +160,132 @@ describe("one pace for the machine", { concurrency: 4 }, () => {
     assert.equal(usageDecision(store, c, "implement", NOW, 0, memoryMachine().project("a")).allow, false);
     assert.equal(usageDecision(store, c, "implement", NOW, 0, memoryMachine({ five_hour: 0.9, seven_day: 0.8 }).project("a")).allow, true);
     store.close();
+  });
+});
+
+describe("the machine's store, read by projects at once", { concurrency: 4 }, () => {
+  /** Starts a session in `store` as the tick does after an allowed check. */
+  const start = (store: ReturnType<typeof openStore>, n: number, at = NOW) => store.put(session(`s${n}`, ref("work", n), { status: "running", startedAt: at }), "test", at);
+
+  test("two ticks that overlap read the machine at each check: together they start what one machine's pace allows, not each its own", () => {
+    const machine = memoryMachine();
+    const stores = [openStore(":memory:"), openStore(":memory:")];
+    for (const store of stores) store.addUsageSample(reading("2026-11-25T11:59:00.000Z", 0.1));
+    const c = config();
+    const solo = openStore(":memory:");
+    solo.addUsageSample(reading("2026-11-25T11:59:00.000Z", 0.1));
+    const alone = pacer(solo, c, NOW, memoryMachine().project("x")).fits(64).count;
+    solo.close();
+    assert.ok(alone >= 4 && alone < 64, `the pace, not the ceiling, stops one project alone (${alone})`);
+    // Both pacers are made before either starts anything: their ticks await git and the host between checks.
+    const paces = stores.map((store, n) => pacer(store, c, NOW, machine.project(`p${n}`)));
+    let started = 0;
+    for (let round = 0; round < 64; round++) {
+      paces.forEach((pace, n) => {
+        if (!pace.check("implement").allow) return;
+        start(stores[n]!, ++started);
+        pace.started("implement");
+      });
+    }
+    assert.ok(started <= alone, `${started} started on the machine; one project alone may start ${alone}`);
+    for (const store of stores) store.close();
+  });
+
+  test("with no reading anywhere, overlapping ticks start one probe on the machine", () => {
+    const machine = memoryMachine();
+    const c = config();
+    const stores = [openStore(":memory:"), openStore(":memory:"), openStore(":memory:")];
+    const paces = stores.map((store, n) => pacer(store, c, NOW, machine.project(`p${n}`)));
+    let probes = 0;
+    // The usage stop and the pace each allow one probe on the machine, whichever asks.
+    stores.forEach((store, n) => {
+      if (!paces[n]!.check("implement").allow) return;
+      start(store, ++probes);
+      paces[n]!.started("implement");
+    });
+    assert.equal(probes, 1);
+    assert.deepEqual(stores.map((store, n) => usageDecision(store, c, "implement", NOW, store.list("session").length, machine.project(`p${n}`)).allow), [false, false, false], "one session runs on the machine and no reading came yet");
+    for (const store of stores) store.close();
+  });
+
+  test("a file not written for a few minutes keeps its reading but not its running sessions (a reused process id, a crash with a start on its way)", () => {
+    const machine = memoryMachine();
+    const store = openStore(":memory:");
+    store.addUsageSample(reading("2026-11-25T11:00:00.000Z", 0.3));
+    const c = config();
+    const alone = pacer(store, c, NOW, machine.project("a")).fits(32).count;
+    const many = Array.from({ length: alone }, () => ({ role: "implement" as const, startedAt: "2026-11-25T11:00:00.000Z" }));
+    machine.project("b").write(share({ at: "2026-11-25T11:50:00.000Z", reading: reading("2026-11-25T11:50:00.000Z", 0.3), running: many }));
+    assert.equal(pacer(store, c, NOW, machine.project("a")).check("implement").allow, true, "ten minutes old: its sessions do not count");
+    assert.match(pacer(store, c, NOW, machine.project("a")).check("implement").reason, /at 30 %|30 %/);
+    machine.project("b").write(share({ at: "2026-11-25T11:58:00.000Z", running: many }));
+    assert.equal(pacer(store, c, NOW, machine.project("a")).check("implement").allow, false, "two minutes old: they count");
+    store.close();
+  });
+
+  test("a reading dated in the future is left out", () => {
+    const machine = memoryMachine();
+    const store = openStore(":memory:");
+    store.addUsageSample(reading("2026-11-25T11:59:00.000Z", 0.1));
+    machine.project("b").write(share({ reading: reading("2026-11-25T13:00:00.000Z", 0.95) }));
+    const c = config();
+    assert.equal(pacer(store, c, NOW, machine.project("a")).check("implement").allow, true);
+    assert.equal(usageDecision(store, c, "implement", NOW, 0, machine.project("a")).allow, true);
+    store.close();
+  });
+
+  test("paid extra usage another project read stops this one only while the reading is fresh", () => {
+    const store = openStore(":memory:");
+    const c = config();
+    const over = (at: string) => ({ ...reading(at, 0.3), usingOverage: true });
+    const fresh = memoryMachine();
+    fresh.project("b").write(share({ reading: over("2026-11-25T11:55:00.000Z") }));
+    assert.equal(usageDecision(store, c, "implement", NOW, 0, fresh.project("a")).stopRunning, true);
+    const old = memoryMachine();
+    old.project("b").write(share({ reading: over("2026-11-25T11:30:00.000Z") }));
+    const decision = usageDecision(store, c, "implement", NOW, 0, old.project("a"));
+    assert.deepEqual([decision.allow, decision.stopRunning], [true, undefined]);
+    store.close();
+  });
+
+  test("entries that are not well formed are left out of a share; a file with them is still read", () => {
+    const dir = folder();
+    writeFileSync(join(dir, "budgets.json"), "{}");
+    const b = folderMachineStore(dir, "b");
+    b.write(share({ pid: process.pid }));
+    const file = join(dir, "projects", "b.json");
+    const raw = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    writeFileSync(file, JSON.stringify({ ...raw, running: [{}, { role: "review", startedAt: NOW }, null], allowance: [null, { provider: "copilot", role: "triage", startedAt: NOW, used: "x" }, { provider: "copilot", role: "triage", startedAt: NOW, used: 3 }], reading: { at: NOW, windows: [{ kind: "five_hour" }] } }));
+    const seen = folderMachineStore(dir, "a").others();
+    assert.deepEqual(seen.map((each) => [each.running, each.allowance, each.reading]), [[[{ role: "review", startedAt: NOW }], [{ provider: "copilot", role: "triage", startedAt: NOW, used: 3 }], undefined]]);
+    const store = openStore(":memory:");
+    store.addUsageSample(reading("2026-11-25T11:59:00.000Z", 0.1));
+    const pace = pacer(store, config(), NOW, folderMachineStore(dir, "a"));
+    assert.equal(pace.fits(32).count >= 1, true);
+    store.close();
+  });
+
+  test("the same project under another file name is not counted twice, and a file not written since the month began does not count its requests", () => {
+    const dir = folder();
+    folderMachineStore(dir, "old-name", { config: "/srv/shop/scopesoup.config.json" }).write(share({ running: [{ role: "implement", startedAt: NOW }] }));
+    assert.deepEqual(folderMachineStore(dir, "new-name", { config: "/srv/shop/scopesoup.config.json" }).others(), []);
+    assert.equal(folderMachineStore(dir, "other", { config: "/srv/other/scopesoup.config.json" }).others().length, 1);
+    const machine = memoryMachine();
+    const store = openStore(":memory:");
+    const c = config({ roles: { triage: { provider: "copilot" } }, copilot: { monthlyRequests: 100, resetDay: 1 } });
+    machine.project("gone").write(share({ at: "2026-10-31T10:00:00.000Z", allowance: [{ provider: "copilot", role: "triage", startedAt: "2026-11-02T10:00:00.000Z", used: 90 }] }));
+    assert.equal(usageDecision(store, c, "triage", NOW, 0, machine.project("a")).allow, true);
+    store.close();
+  });
+
+  test("a project's file is on its offboarding manifest", () => {
+    const home = folder();
+    const configDir = folder();
+    const configFile = join(configDir, "scopesoup.config.json");
+    writeFileSync(configFile, "{}");
+    const dataDir = join(configDir, "data");
+    openMachineStore(home, dataDir, configFile).write(share());
+    const entries = readManifest(manifestPath(configFile));
+    assert.deepEqual(entries.map((each) => each.kind === "folder" ? each.path : ""), [projectFile(machineStoreDir(home, dataDir), projectKey(dataDir))]);
   });
 });

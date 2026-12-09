@@ -52,7 +52,7 @@ import { itemTextHash } from "../core/answerReuse.ts";
 import { loadSlots } from "./slots.ts";
 import { dropOverturns, readOverturns } from "./overturns.ts";
 import { setupPromptLine } from "./setup.ts";
-import { isLive, machineReading, machineView, pacer, runningByRole, runningElsewhere, shareWithMachine, waitingCaps, waitingForPerson, writePacing } from "./pacing.ts";
+import { isLive, machineReading, machineView, pacer, runningByRole, runningElsewhere, setPending, shareWithMachine, waitingCaps, waitingForPerson, writePacing } from "./pacing.ts";
 import type { Budgets, MachineStore } from "./machineStore.ts";
 import { waitingCapWait } from "../core/waitingCaps.ts";
 import { plural } from "../model/plural.ts";
@@ -109,9 +109,9 @@ export function allowanceReserve(budgets: Budgets): number {
  * running sessions are added.
  */
 export function usageDecision(store: Store, config: ProjectConfig, role: SessionRole, at: string, running: number, machine?: MachineStore): UsageCheckDecision {
-  const view = machineView(machine);
+  const view = machineView(machine, at);
   return allowanceDecision(store, config, role, at, allowanceReserve(view.budgets), view.others)
-    ?? decide({ sample: machineReading(store, view), now: at, budget: view.budgets, runningSessions: running + runningElsewhere(view) });
+    ?? decide({ sample: machineReading(store, view, at), now: at, budget: view.budgets, runningSessions: running + runningElsewhere(view) });
 }
 
 /** Writes an event for each number changed since the last tick, and for a change of level. */
@@ -1127,6 +1127,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     log.say("orchestrator.reconcile_failed", `Could not check the running sessions: ${errorText(error)}`);
   }
   // The other projects on this machine pace with this one's reading and running sessions (decision 213), whatever this tick does next.
+  setPending(store);
   shareWithMachine(store, deps.machine, at);
 
   // 2. The configuration; a bad file keeps the last good one in use.
@@ -1477,8 +1478,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // From level 1 the stop at the budget is always on (nothing is dispatched at level 0).
     usageDecision(store, config, role, at, running, deps.machine);
   // Paid extra usage is Claude's and the account's: a reading of any project on the machine that says so stops what runs on any provider.
-  const machine = machineView(deps.machine);
-  const first = decide({ sample: machineReading(store, machine), now: at, budget: machine.budgets, runningSessions: running + runningElsewhere(machine) });
+  const machine = machineView(deps.machine, at);
+  const first = decide({ sample: machineReading(store, machine, at), now: at, budget: machine.budgets, runningSessions: running + runningElsewhere(machine) });
   if (first.stopRunning) {
     const stopped = running > 0 ? runner.stopAll(first.reason) : 0;
     if (stopped > 0) ctx.commit("orchestrator.budget_stop", `${first.reason} Stopped ${plural(stopped, "running session")}.`);

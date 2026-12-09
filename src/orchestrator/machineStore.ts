@@ -5,11 +5,14 @@
 // - `projects/<key>.json`, one per project, written only by that project's server: its newest usage reading, its sessions running
 //   now with its process id, and its sessions on a provider with a monthly allowance in the last month, with what each used.
 // Each server writes its own file whole (a temporary file renamed over it), so servers writing at once never lose each other's
-// lines and no lock is needed. A file whose process is gone still counts its reading and its requests, not its running sessions.
+// lines and no lock is needed. A file whose process is gone, or that was not written for `STALE_MS` (a reused process id, a crash
+// with a start on its way), still counts its reading and its requests, not its running sessions. A project's file names its config,
+// so a project whose data folder moved is not counted twice; the file is on the project's offboarding manifest.
 
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { recordInManifest } from "../config/manifest.ts";
 import type { AllowanceSessionUse } from "../core/allowanceBudget.ts";
 import type { SessionRole, UsageSample, UsageWindowKind } from "../model/types.ts";
 
@@ -18,11 +21,20 @@ export type Budgets = Record<UsageWindowKind, number>;
 /** 80 % of each window's even pace: the rest is kept for people's own use. */
 export const DEFAULT_BUDGETS: Budgets = { five_hour: 0.8, seven_day: 0.8 };
 
+/**
+ * A project's running sessions count while its file is younger than this. Each server writes its file at least every
+ * `HEARTBEAT_MS` (main.ts), whatever its tick does, so a slow tick does not drop them.
+ */
+export const STALE_MS = 5 * 60_000;
+export const HEARTBEAT_MS = 60_000;
+
 /** What one project tells the others. */
 export interface ProjectShare {
   /** The server's process: its running sessions count only while it lives. */
   pid: number;
   at: string;
+  /** The project's config file, as the OS compares paths: a file of the same project under another name is not counted. */
+  config?: string;
   /** The newest usage reading this project got. */
   reading?: UsageSample;
   /** Its sessions running now (a person's chat turns aside), and a start the pace allowed that is on its way. */
@@ -70,11 +82,20 @@ export function budgetProblem(change: Partial<Budgets>): string | null {
   return null;
 }
 
-/** The newest of some readings, or null. */
-export function newestReading(readings: readonly (UsageSample | null | undefined)[]): UsageSample | null {
+/** The newest of some readings, or null; with `now`, a reading dated after it is left out (as the forecast leaves it out). */
+export function newestReading(readings: readonly (UsageSample | null | undefined)[], now?: number): UsageSample | null {
   let newest: UsageSample | null = null;
-  for (const reading of readings) if (reading && (!newest || Date.parse(reading.at) > Date.parse(newest.at))) newest = reading;
+  for (const reading of readings) {
+    if (!reading || (now !== undefined && !(Date.parse(reading.at) <= now))) continue;
+    if (!newest || Date.parse(reading.at) > Date.parse(newest.at)) newest = reading;
+  }
   return newest;
+}
+
+/** A path as the OS compares it: case-insensitive on Windows. */
+export function configKey(configFile: string, platform: NodeJS.Platform = process.platform): string {
+  const full = resolve(configFile);
+  return platform === "win32" ? full.replace(/\//g, "\\").toLowerCase() : full;
 }
 
 /** Whether a process lives (one we may not signal lives too). */
@@ -112,15 +133,38 @@ function readJson(path: string): unknown {
   }
 }
 
-function shareOf(raw: unknown): ProjectShare | null {
-  if (typeof raw !== "object" || raw === null) return null;
-  const share = raw as Partial<ProjectShare>;
-  if (typeof share.pid !== "number" || typeof share.at !== "string" || !Array.isArray(share.running) || !Array.isArray(share.allowance)) return null;
-  return share as ProjectShare;
+const isTime = (value: unknown): value is string => typeof value === "string" && !Number.isNaN(Date.parse(value));
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+
+/** A share as read from a file: null when it is no share; entries that are not well formed are left out. */
+export function shareOf(raw: unknown): ProjectShare | null {
+  if (!isObject(raw) || typeof raw.pid !== "number" || !isTime(raw.at) || !Array.isArray(raw.running) || !Array.isArray(raw.allowance)) return null;
+  const running = raw.running.flatMap((each: unknown) => (isObject(each) && typeof each.role === "string" && isTime(each.startedAt) ? [{ role: each.role as SessionRole, startedAt: each.startedAt }] : []));
+  const allowance = raw.allowance.flatMap((each: unknown) => {
+    if (!isObject(each) || typeof each.provider !== "string" || typeof each.role !== "string" || !isTime(each.startedAt)) return [];
+    if (each.used !== undefined && !(typeof each.used === "number" && Number.isFinite(each.used))) return [];
+    return [{ provider: each.provider, role: each.role, startedAt: each.startedAt, ...(each.used !== undefined ? { used: each.used } : {}) }];
+  });
+  const reading = raw.reading;
+  const good = isObject(reading) && isTime(reading.at) && Array.isArray(reading.windows)
+    && reading.windows.every((window: unknown) => isObject(window) && (window.kind === "five_hour" || window.kind === "seven_day") && isTime(window.resetsAt) && (window.utilization === undefined || (typeof window.utilization === "number" && Number.isFinite(window.utilization))));
+  return { pid: raw.pid, at: raw.at, ...(typeof raw.config === "string" ? { config: raw.config } : {}), ...(good ? { reading: reading as unknown as UsageSample } : {}), running, allowance };
 }
 
-/** The store in `dir`, as the project `key` sees it. `alive` is `processAlive`, replaceable for tests. */
-export function folderMachineStore(dir: string, key: string, alive: (pid: number) => boolean = processAlive): MachineStore {
+/** This project's file in the store in `dir`. */
+export const projectFile = (dir: string, key: string): string => join(dir, "projects", `${key}.json`);
+
+export interface FolderOptions {
+  /** This project's config file: written in its share, and a share of the same config under another name is not read. */
+  config?: string;
+  /** `processAlive`, replaceable for tests. */
+  alive?: (pid: number) => boolean;
+}
+
+/** The store in `dir`, as the project `key` sees it. */
+export function folderMachineStore(dir: string, key: string, options: FolderOptions = {}): MachineStore {
+  const alive = options.alive ?? processAlive;
+  const own = options.config === undefined ? undefined : configKey(options.config);
   const budgetsFile = join(dir, "budgets.json");
   const projects = join(dir, "projects");
   return {
@@ -140,15 +184,26 @@ export function folderMachineStore(dir: string, key: string, alive: (pid: number
       }
       return names.flatMap((name) => {
         const share = shareOf(readJson(join(projects, name)));
-        if (!share) return [];
+        if (!share || (own !== undefined && share.config === own)) return [];
         return [alive(share.pid) ? share : { ...share, running: [] }];
       });
     },
     write(share) {
       mkdirSync(projects, { recursive: true });
-      writeWhole(join(projects, `${key}.json`), share);
+      writeWhole(projectFile(dir, key), own === undefined ? share : { ...share, config: own });
     },
   };
+}
+
+/**
+ * The store a project's server uses: in `machineStoreDir(home, dataDir)`, its file named after the data folder and carrying the
+ * config's path. The file is put on the project's offboarding manifest, so offboarding lists it and can remove it.
+ */
+export function openMachineStore(home: string | null, dataDir: string, configFile: string | null): MachineStore {
+  const dir = machineStoreDir(home, dataDir);
+  const key = projectKey(dataDir);
+  if (configFile) recordInManifest(configFile, [{ kind: "folder", path: projectFile(dir, key), what: "this project's file in the machine's pace store (its readings and running sessions for the other projects)" }], "scopesoup");
+  return folderMachineStore(dir, key, configFile ? { config: configFile } : {});
 }
 
 /** One machine's store in memory, for the simulator, the demo and tests: `project(key)` is what that project sees. */

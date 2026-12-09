@@ -91,7 +91,8 @@ import { workLeft } from "./orchestrator/restructure.ts";
 import { createRunner } from "./orchestrator/runner.ts";
 import { allowancePlans } from "./orchestrator/allowance.ts";
 import { allowanceReserve } from "./orchestrator/tick.ts";
-import { folderMachineStore, machineStoreDir, projectKey } from "./orchestrator/machineStore.ts";
+import { HEARTBEAT_MS, openMachineStore } from "./orchestrator/machineStore.ts";
+import { shareWithMachine } from "./orchestrator/pacing.ts";
 import type { Runner } from "./orchestrator/runner.ts";
 import type { AnswerWrite, Host, WorkPatch } from "./ports/host.ts";
 import { createServer } from "./server/server.ts";
@@ -155,7 +156,7 @@ async function main(): Promise<void> {
   }
   // The machine's store (decision 213): the budgets, and every project's readings and running sessions, in Scope Soup's home (with
   // no home, a development checkout, in this project's data folder: then it is this project's alone).
-  const machineStore = folderMachineStore(machineStoreDir(installHome(env), dataDir), projectKey(dataDir));
+  const machineStore = openMachineStore(installHome(env), dataDir, found.ok ? configFile : null);
   const storePath = join(dataDir, "scopesoup.sqlite");
   const store = openStore(storePath);
   // A newer database is read only: the server writes from its first tick, so it does not start on one.
@@ -164,6 +165,9 @@ async function main(): Promise<void> {
     throw new Error(`${storePath} is version ${store.format.version} and this Scope Soup knows versions 0 to ${STORE_VERSION}: ${NEWER_STORE}. Nothing was changed.`);
   }
   store.appendEvent({ kind: "scopesoup.started", actor: "scopesoup", data: { pid: process.pid, version } }, iso());
+  // The other projects on this machine count this one's running sessions only while its file is fresh: written every minute, whatever
+  // the tick is waiting for (decision 213).
+  setInterval(() => shareWithMachine(store, machineStore, iso()), HEARTBEAT_MS).unref();
   // This version's folder stays while this runs, whatever another project's upgrade cleans up (decision 174).
   if (home) markInUse(home, basename(root));
   // Jobs an older Scope Soup stored go now, each with its event, before the board can make a job at the same Item (decision 137).

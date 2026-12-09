@@ -7790,7 +7790,15 @@ test("one pace for the machine (decision 213): the tick tells the others what ru
   const here = world(config({ settings: CEILING_4 }), [item("1"), item("2")]);
   here.machine = machine.project("here");
   here.store.addUsageSample(usage(0.45, 0.1));
+  // When the runner is asked to start the session, the machine already counts it: another project's tick meanwhile sees it.
+  const told: unknown[] = [];
+  const start = here.runner.start.bind(here.runner);
+  here.runner.start = async (request) => {
+    told.push(machine.shares.get("here")?.running.map((each) => each.role));
+    return start(request);
+  };
   assert.equal((await here.run()).started.length, 1);
+  assert.deepEqual(told, [["triage"]]);
   assert.deepEqual(machine.shares.get("here")?.running.map((each) => each.role), ["triage"], "the running session is on the machine's store");
   // Another project at the same reading: that session runs on the machine, so nothing more fits there.
   const other = world(config({ settings: CEILING_4 }), [item("1"), item("2")]);

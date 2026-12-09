@@ -127,7 +127,7 @@ export function buildUsageView(store: Store, snapshot: Snapshot, span: { span: s
   const inSpan = usage.filter((session) => (session.finishedAt === undefined ? to : Date.parse(session.finishedAt)) > from);
   const samples = store.usageSamplesSince(new Date(since).toISOString()).filter((sample) => Date.parse(sample.at) <= to);
   // The newest reading of any project on the machine (decision 213): the windows are the account's.
-  const latest = newestReading([samples.at(-1), ...others.map((share) => share.reading).filter((reading) => reading && Date.parse(reading.at) <= to)]) ?? undefined;
+  const latest = newestReading([samples.at(-1), ...others.map((share) => share.reading)], to) ?? undefined;
   const load = forecastLoad(buildIndex(snapshot));
   const windows = (["five_hour", "seven_day"] as const).map((kind): UsagePageWindow => {
     const attribution = attributeUsage(samples, usage, kind, { from, to });
@@ -149,7 +149,7 @@ export function buildUsageView(store: Store, snapshot: Snapshot, span: { span: s
     const period = allowancePeriod(to, plan.resetDay);
     const use = allowanceUse(allowanceSessionUse(store, plan.provider), period);
     // The month is the account's: the other projects on the machine count in what is used (decision 213).
-    const elsewhere = allowanceUse(allowanceElsewhere(others, plan.provider), period).used;
+    const elsewhere = allowanceUse(allowanceElsewhere(others, plan.provider, period), period).used;
     return {
       provider: plan.provider, label: plan.label, unit: plan.unit, setting: plan.setting, from: new Date(period.start).toISOString(), resetsAt: new Date(period.end).toISOString(),
       ...(plan.allowance !== undefined ? { allowance: plan.allowance } : {}), reserve: plan.reserve, used: use.used + elsewhere, ...(elsewhere > 0 ? { elsewhere } : {}), byRole: use.byRole, sessions: use.sessions,

@@ -555,7 +555,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   /** The snapshot, with the newest usage reading of any project on this machine: the windows are the account's (decision 213). */
   const snapshotHere = (): Snapshot => {
     const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
-    const newest = newestReading([snapshot.usage, ...(options.machineStore?.others() ?? []).map((share) => share.reading)]);
+    const newest = newestReading([snapshot.usage, newestReading((options.machineStore?.others() ?? []).map((share) => share.reading), now().getTime())]);
     if (newest) snapshot.usage = newest;
     return snapshot;
   };

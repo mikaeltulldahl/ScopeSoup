@@ -16,7 +16,7 @@ import { refKey } from "../model/types.ts";
 import { KEYS } from "../store/keys.ts";
 import type { Store } from "../store/store.ts";
 import type { Jobs } from "./jobs.ts";
-import { DEFAULT_BUDGETS, newestReading } from "./machineStore.ts";
+import { DEFAULT_BUDGETS, newestReading, STALE_MS } from "./machineStore.ts";
 import type { Budgets, MachineStore, ProjectShare } from "./machineStore.ts";
 import { readSessionResult } from "./runner.ts";
 import { providerFor, providerNamed } from "./providers/index.ts";
@@ -34,10 +34,11 @@ const ALLOWANCE_MS = 32 * 24 * 3600_000;
  * What this project tells the other projects on the machine (decision 213): its newest reading, its sessions running now (and
  * `pending`, a start the pace allowed that is on its way), and its sessions on a provider with a monthly allowance this last month.
  */
-export function ownShare(store: Store, at: string, pending?: SessionRole): ProjectShare {
+export function ownShare(store: Store, at: string): ProjectShare {
   const sessions = store.list<Session>("session");
   const running = sessions.filter((session) => isLive(session) && !session.chat).map((session) => ({ role: usageRole(session.role), startedAt: session.startedAt }));
-  if (pending) running.push({ role: pending, startedAt: at });
+  const pending = pendingStarts.get(store);
+  if (pending) running.push(pending);
   const from = Date.parse(at) - ALLOWANCE_MS;
   const allowance = sessions.flatMap((session) => {
     const provider = providerNamed(session.provider);
@@ -50,11 +51,23 @@ export function ownShare(store: Store, at: string, pending?: SessionRole): Proje
   return { pid: process.pid, at, ...(reading ? { reading } : {}), running, allowance };
 }
 
+/**
+ * A start the pace allowed that has not run yet, per project: told to the machine with every share written until the session is
+ * in the store (`started`) or the next tick begins, so the heartbeat between them does not drop it.
+ */
+const pendingStarts = new WeakMap<Store, { role: SessionRole; startedAt: string }>();
+
+/** Sets or clears this project's pending start (the next share written says it). */
+export function setPending(store: Store, pending?: { role: SessionRole; startedAt: string }): void {
+  if (pending) pendingStarts.set(store, pending);
+  else pendingStarts.delete(store);
+}
+
 /** Writes this project's share; a store that cannot be written is left for the next try (the pace then counts what it last said). */
-export function shareWithMachine(store: Store, machine: MachineStore | undefined, at: string, pending?: SessionRole): void {
+export function shareWithMachine(store: Store, machine: MachineStore | undefined, at: string): void {
   if (!machine) return;
   try {
-    machine.write(ownShare(store, at, pending));
+    machine.write(ownShare(store, at));
   } catch {
     // The next tick writes it again.
   }
@@ -66,14 +79,28 @@ export interface MachineView {
   others: ProjectShare[];
 }
 
-export function machineView(machine: MachineStore | undefined): MachineView {
+/** The machine's view at `at`: another project's running sessions count only while its file is younger than `STALE_MS`. */
+export function machineView(machine: MachineStore | undefined, at: string): MachineView {
   if (!machine) return { budgets: { ...DEFAULT_BUDGETS }, others: [] };
-  return { budgets: machine.budgets(), others: machine.others() };
+  const now = Date.parse(at);
+  return { budgets: machine.budgets(), others: machine.others().map((share) => (now - Date.parse(share.at) > STALE_MS ? { ...share, running: [] } : share)) };
 }
 
-/** The newest reading of this project and the others on the machine. */
-export function machineReading(store: Store, view: MachineView): UsageSample | null {
-  return newestReading([store.latestUsageSample(), ...view.others.map((share) => share.reading)]);
+/** Paid extra usage another project read stops this one only while the reading is this fresh; older, its project's own stop holds. */
+export const OVERAGE_FRESH_MS = 15 * 60_000;
+
+/**
+ * The newest reading of this project and the others on the machine at `at`. Another project's reading dated after `at` is left out,
+ * and its paid extra usage counts only while the reading is under `OVERAGE_FRESH_MS` old (a person looks at the project that read it).
+ */
+export function machineReading(store: Store, view: MachineView, at: string): UsageSample | null {
+  const now = Date.parse(at);
+  const others = view.others.flatMap((share) => {
+    const reading = share.reading;
+    if (!reading || !(Date.parse(reading.at) <= now)) return [];
+    return [reading.usingOverage && now - Date.parse(reading.at) > OVERAGE_FRESH_MS ? { ...reading, usingOverage: false } : reading];
+  });
+  return newestReading([store.latestUsageSample(), ...others]);
 }
 
 /** The other projects' sessions running now. */
@@ -131,9 +158,7 @@ export interface Pacer {
  */
 export function pacer(store: Store, config: ProjectConfig, at: string, machine?: MachineStore): Pacer {
   const now = Date.parse(at);
-  const view = machineView(machine);
-  const sample = machineReading(store, view);
-  const budget = view.budgets;
+  const budget = machineView(machine, at).budgets;
   const sessions = store.list<Session>("session");
   let estimates: Record<SessionRole, SessionEstimate> | undefined;
   const estimate = (role: SessionRole): SessionEstimate => {
@@ -157,21 +182,30 @@ export function pacer(store: Store, config: ProjectConfig, at: string, machine?:
   };
   // A person's chat turn is not a step: the tick does not count it as running either.
   const running = sessions.filter((session) => isLive(session) && !session.chat).map((session) => ({ role: usageRole(session.role), startedAt: Date.parse(session.startedAt) }));
-  const elsewhere = view.others.flatMap((share) => share.running).map((each) => ({ role: usageRole(each.role), startedAt: Date.parse(each.startedAt) }));
-  const runningNow = () => [...running, ...elsewhere].map((each) => ({ estimate: estimate(each.role), startedAt: each.startedAt }));
+  // The machine is read again for every check: the tick awaits git and the host between checks, and another project's tick may
+  // start sessions or get a reading meanwhile.
+  const machineNow = () => {
+    const view = machineView(machine, at);
+    const elsewhere = view.others.flatMap((share) => share.running).map((each) => ({ role: usageRole(each.role), startedAt: Date.parse(each.startedAt) }));
+    return { sample: machineReading(store, view, at), running: [...running, ...elsewhere].map((each) => ({ estimate: estimate(each.role), startedAt: each.startedAt })) };
+  };
   return {
     check(role) {
       if (providerFor(config, role).allowance) return { allow: true, reason: "Paced by its monthly allowance." };
-      const decision = paceCheck({ sample, now, budget, running: runningNow(), next: estimate(role) });
-      if (decision.allow) shareWithMachine(store, machine, at, role);
+      const decision = paceCheck({ ...machineNow(), now, budget, next: estimate(role) });
+      if (decision.allow) {
+        setPending(store, { role: usageRole(role), startedAt: at });
+        shareWithMachine(store, machine, at);
+      }
       return decision;
     },
     started(role) {
       running.push({ role, startedAt: now });
+      setPending(store);
       shareWithMachine(store, machine, at);
     },
     fits(ceiling) {
-      return sessionsThatFit({ sample, now, budget, running: runningNow(), next: estimate("implement") }, ceiling);
+      return sessionsThatFit({ ...machineNow(), now, budget, next: estimate("implement") }, ceiling);
     },
     retriage() {
       // Each session counts its role's expected use: the triages taken again on Scope Soup's own choice (their events) against every

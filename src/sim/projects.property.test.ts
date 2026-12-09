@@ -1,14 +1,14 @@
 // Several projects on one machine, one pace (decision 213): the smallest world that can check it. The lifecycle simulator plays one
 // project (several machines in `multi.ts`, each with its own windows), so this is a focused property test of its own: two to four
 // projects, each its own store and its own ceiling, sharing one machine's store (`memoryMachine`), each dispatching as the tick does
-// (`shareWithMachine` at the tick's start, then `pacer` with `check` and `started`), with readings that arrive at one project,
-// sessions that end and a clock that moves.
+// (`shareWithMachine` at the tick's start, then `pacer` with `check` and `started`), with ticks of several projects under way at once
+// and their checks interleaved, readings that arrive at one project, sessions that end, a heartbeat, and a clock that moves.
 //
 // The invariant, checked after every start with the checker's own copy of the pace: all projects together stay under the pace line
 // plus one session. With sessions running anywhere on the machine, each live window's use (the newest reading any project told the
 // machine, plus what every running session of every project is still expected to add) stays at or under the line at the end of the
-// new session plus one session's use; with nothing running anywhere (the kick), the window is under its line now or fresh; without a
-// live reading, one session at a time on the machine. Sessions here end without history, so each is expected to use the default.
+// new session plus one session's use, or, when nothing ran anywhere on the machine (the kick), the window is under its line now or
+// fresh; without a live reading, one session at a time on the machine. Sessions here end without history, so each is expected to use the default.
 // Seeds 1 to 40 with 150 steps; with SCOPESOUP_LONG=1 seeds 1 to 400. SCOPESOUP_SIM_SEED=17 plays that seed alone.
 
 import assert from "node:assert/strict";
@@ -18,7 +18,7 @@ import type { ProjectConfig } from "../config/types.ts";
 import { DEFAULT_ESTIMATE } from "../core/forecast.ts";
 import type { Session, UsageSample, UsageWindowKind } from "../model/types.ts";
 import { DEFAULT_BUDGETS, memoryMachine, newestReading } from "../orchestrator/machineStore.ts";
-import { isLive, pacer, shareWithMachine } from "../orchestrator/pacing.ts";
+import { isLive, pacer, setPending, shareWithMachine } from "../orchestrator/pacing.ts";
 import type { Store } from "../store/store.ts";
 import { openStore } from "../store/store.ts";
 import { random } from "./random.ts";
@@ -63,14 +63,14 @@ function overThePace(reading: UsageSample | null, running: readonly Session[], b
     const kind = window.kind;
     const resetsAt = Date.parse(window.resetsAt);
     const used = window.utilization!;
-    if (before === 0) {
-      if (used > line(kind, resetsAt, now) + 1e-9 && used > use[kind] + 1e-9) return `the kick started a session with the ${kind} window at ${used}, over its line ${line(kind, resetsAt, now)} and not fresh`;
-      continue;
-    }
     const ahead = running.reduce((sum, session) => sum + use[kind] * Math.min(1, Math.max(0, 1 - (readAt - Date.parse(session.startedAt)) / durationMs)), 0);
     const end = Math.min(now + durationMs, resetsAt);
     const bound = line(kind, resetsAt, end) + use[kind];
-    if (used + ahead > bound + 1e-9) return `${running.length} sessions on the machine put the ${kind} window at about ${(used + ahead).toFixed(3)}, over its line plus one session (${bound.toFixed(3)})`;
+    if (used + ahead <= bound + 1e-9) continue;
+    // Over the line plus one session is still the kick when nothing ran on the machine and the window is under its line now or fresh.
+    if (before === 0 && (used <= line(kind, resetsAt, now) + 1e-9 || used <= use[kind] + 1e-9)) continue;
+    if (before === 0) return `the kick started a session with the ${kind} window at ${used}, over its line ${line(kind, resetsAt, now).toFixed(3)} and not fresh, and over its line plus one session by the session's end`;
+    return `${running.length} sessions on the machine put the ${kind} window at about ${(used + ahead).toFixed(3)}, over its line plus one session (${bound.toFixed(3)})`;
   }
   return null;
 }
@@ -86,13 +86,18 @@ function play(seed: number): { failure: string | null; starts: number; steps: st
   const steps: string[] = [];
   let sessions = 0;
   let starts = 0;
+  const open = new Map<string, ReturnType<typeof pacer>>();
   const iso = (ms: number) => new Date(ms).toISOString();
   try {
     for (let step = 0; step < STEPS; step++) {
-      const action = rng.weighted({ tick: 4, reading: 3, end: 2, clock: 3 });
+      const action = rng.weighted({ open: 3, check: 6, reading: 3, end: 2, clock: 3 });
       const project = rng.pick(projects)!;
       if (action === "clock") {
+        // A tick takes seconds, not minutes: the ticks under way end before the clock moves. Every server writes its file each
+        // minute whatever its tick does (the heartbeat), so the others keep counting its running sessions.
+        open.clear();
         now += (1 + rng.int(30)) * MINUTE;
+        for (const each of projects) shareWithMachine(each.store, machine.project(each.key), iso(now));
         for (const kind of KINDS) if (resets[kind] <= now) {
           resets[kind] += LENGTH[kind];
           used[kind] = 0;
@@ -110,24 +115,35 @@ function play(seed: number): { failure: string | null; starts: number; steps: st
         // Ended with no history (a failed setup draws on no window), so every session keeps the default estimate.
         project.store.put<Session>({ ...session, status: "failed", finishedAt: iso(now), setupFailed: true }, "test", iso(now));
         steps.push(`end ${session.ref.id} at ${project.key}`);
-      } else {
+      } else if (action === "open") {
+        // A tick begins as the real one does: it clears a start left from its last tick, tells the machine, and makes its pacer.
+        // Several ticks are under way at once, as their awaits of git and the host let them overlap.
+        if (open.has(project.key)) continue;
         const at = iso(now);
+        setPending(project.store);
         shareWithMachine(project.store, machine.project(project.key), at);
-        const pace = pacer(project.store, project.config, at, machine.project(project.key));
-        let mine = live(project).length;
-        while (mine < project.config.settings.maxParallelSessions.value) {
-          if (!pace.check("implement").allow) break;
-          const before = projects.reduce((sum, each) => sum + live(each).length, 0);
-          project.store.put<Session>({ ref: { host: "scopesoup", kind: "session", id: `s${++sessions}` }, role: "implement", subject: { host: "fake", kind: "work", id: String(sessions) }, status: "running", attempt: 1, startedAt: at }, "test", at);
-          pace.started("implement");
-          mine++;
-          starts++;
-          steps.push(`start s${sessions} at ${project.key}`);
-          const reading = newestReading([project.store.latestUsageSample(), ...machine.project(project.key).others().map((share) => share.reading)]);
-          const wrong = overThePace(reading, projects.flatMap(live), before, now);
-          if (wrong) return { failure: wrong, starts, steps };
+        open.set(project.key, pacer(project.store, project.config, at, machine.project(project.key)));
+        steps.push(`tick begins at ${project.key}`);
+      } else {
+        // One check of a tick under way, and its start when allowed; a refusal or the ceiling ends the tick.
+        const key = rng.pick([...open.keys()]);
+        if (key === undefined) continue;
+        const ticking = projects.find((each) => each.key === key)!;
+        const pace = open.get(key)!;
+        if (live(ticking).length >= ticking.config.settings.maxParallelSessions.value || !pace.check("implement").allow) {
+          open.delete(key);
+          steps.push(`tick ends at ${key}`);
+          continue;
         }
-        steps.push(`tick at ${project.key}`);
+        const at = iso(now);
+        const before = projects.reduce((sum, each) => sum + live(each).length, 0);
+        ticking.store.put<Session>({ ref: { host: "scopesoup", kind: "session", id: `s${++sessions}` }, role: "implement", subject: { host: "fake", kind: "work", id: String(sessions) }, status: "running", attempt: 1, startedAt: at }, "test", at);
+        pace.started("implement");
+        starts++;
+        steps.push(`start s${sessions} at ${key}`);
+        const reading = newestReading([ticking.store.latestUsageSample(), ...machine.project(key).others().map((share) => share.reading)]);
+        const wrong = overThePace(reading, projects.flatMap(live), before, now);
+        if (wrong) return { failure: wrong, starts, steps };
       }
     }
     return { failure: null, starts, steps };
