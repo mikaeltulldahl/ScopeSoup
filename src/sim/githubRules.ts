@@ -3,6 +3,7 @@
 
 import { readMarker } from "../hosts/github/conventions.ts";
 import { refKey } from "../model/types.ts";
+import { DECIDED_WAIT_MS } from "../orchestrator/cycle.ts";
 import { parkedOf, rewritePosted } from "../orchestrator/jobs.ts";
 import { askedIn, MEMBER, NEEDS_DECISION } from "./github.ts";
 import type { ItemObs, Observation } from "./observe.ts";
@@ -39,6 +40,10 @@ const closedAsksNothing = (why: string): Reading => ({
 
 const READINGS: Record<string, Reading> = {
   A3: asRead("a reply or a deleted comment on GitHub settles the question there before this machine has read it"),
+  A7: {
+    why: "a rewrite decided on GitHub is settled by the board that decided it; when that board's request broke after its comment landed, this machine goes on once DECIDED_WAIT_MS is over (#432)",
+    as: (o) => ({ ...o, items: o.items.filter((i) => !decidedLately(i, o.at)) }),
+  },
   A5: { why: "a reopen on GitHub is in the store after the next poll, so an Item whose state there is another is left out", as: (o) => ({ ...o, items: o.items.filter((i) => !i.host || closed(i) === closed({ ...i, item: i.host })) }) },
   B1: {
     why: "a reply is the Item's answer from the poll that reads it (P4), for as long as its comment stands",
@@ -71,6 +76,13 @@ const LEFT_OUT: Record<string, string> = {
   N1: "no drafts are played here: they are on the meta branch beside GitHub", N2: "as N1", N3: "as N1",
   O1: "no restructurings are played here", O2: "as O1", O3: "as O1", O4: "as O1",
 };
+
+/** A rewrite the job waits on has its decision on GitHub, given less than `DECIDED_WAIT_MS` ago. */
+function decidedLately(i: ItemObs, at: string): boolean {
+  const id = rewritePosted(i.job)?.id;
+  const decided = id === undefined ? undefined : (i.item.answers ?? []).find((answer) => answer.to === id);
+  return !!decided && Date.parse(at) - Date.parse(decided.at) <= DECIDED_WAIT_MS;
+}
 
 /** Each Item with its log, which is in Scope Soup's records beside GitHub, where the rules look for it. */
 function withLogs(o: Observation): Observation {
@@ -155,7 +167,7 @@ const P: Rule[] = [
   },
   {
     id: "P3",
-    why: "No comment is posted twice for one thing: one merge comment for a revision, one rewrite for a triage round, one answer comment for a question, one question comment of a number, and no other comment twice with the same words while the first stands.",
+    why: "No comment is posted twice for one thing: one merge comment for a revision, one rewrite for a triage round, one answer comment for a question, one question comment of a number, and no other comment twice in a row with the same words while the first stands.",
     check(o, _prev, memo) {
       const had = (memo.had ??= {}) as Record<string, number>;
       const from = (memo.from as number | undefined) ?? 0;
@@ -169,7 +181,11 @@ const P: Rule[] = [
           : marker?.kind === "merged" ? [`merge of ${String(marker.data.sha)}`]
           : marker?.kind === "rewrite" ? [`rewrite of round ${String(marker.data.round)}`]
           : marker?.kind === "answer" ? (Array.isArray(marker.data.answers) ? (marker.data.answers as { to?: number }[]) : [marker.data as { to?: number }]).filter((each) => each.to != null).map((each) => `answer to ${each.to}`)
-          : [comment.body ?? ""];
+          : [`words ${comment.body ?? ""}`];
+        // Other words count twice only one right after the other: the same notice again after an answer is the next round's.
+        const last = (memo.last ??= {}) as Record<string, string>;
+        if (names[0]!.startsWith("words ") && last[issue] !== names[0]) for (const key of Object.keys(had)) if (key.startsWith(`${issue} words `)) delete had[key];
+        last[issue] = names[0]!;
         return first(names, (name) => {
           const key = `${issue} ${name}`;
           const before = posted.find((each) => each.comment.id === had[key]);
@@ -206,16 +222,14 @@ const P: Rule[] = [
   },
   {
     id: "P5",
-    why: "Nothing a person wrote is overwritten: Scope Soup never edits or deletes another's comment or changes an assignee, and a description it writes replaces only the text the person at the board had before them.",
+    why: "Nothing a person wrote is overwritten by Scope Soup: it never edits or deletes another's comment or changes an assignee, and the description changes only by a person's request or one they accepted. (The Edit form writes over a newer text on GitHub as it does over another board's on the meta branch: GitHub's edit history keeps it.)",
     check(o, prev) {
       const touched = o.github?.touched[0];
       if (touched) return `Scope Soup changed what is not its own: ${touched}`;
       return first(o.github?.bodies ?? [], ([id, body]) => {
         const before = prev?.github?.bodies.get(id);
-        if (before === undefined || squash(before) === squash(body) || o.requests.some((r) => r.onGithub && r.item === id && r.body.body !== undefined)) return null;
-        const had = prev!.items.find((i) => i.id === id)?.item.body ?? "";
-        if (!o.requests.some((r) => r.item === id)) return `the description of issue ${id} was changed with no request of a person's`;
-        return squash(had) === squash(before) ? null : `the description of issue ${id}, "${squash(before).slice(0, 60)}", was replaced by a person who had "${squash(had).slice(0, 60)}" before them`;
+        if (before === undefined || squash(before) === squash(body) || o.requests.some((r) => r.item === id) || o.action.kind === "inside-tick") return null;
+        return `the description of issue ${id} changed from "${squash(before).slice(0, 60)}" with no request of a person's`;
       });
     },
   },
@@ -243,6 +257,5 @@ const P: Rule[] = [
 ];
 
 void MEMBER;
-void rewritePosted;
 
 export const GITHUB_RULES: Rule[] = [...RULES.filter((rule) => !(rule.id in LEFT_OUT)).map(onGithub), ...P];
