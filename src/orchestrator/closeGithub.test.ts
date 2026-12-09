@@ -98,3 +98,10 @@ test("closing as a duplicate sends state_reason duplicate with the target's data
   await assert.rejects(w.actions.closeDuplicate!(ref("2"), ref("99")));
   assert.deepEqual(w.fake.records.of(ref("2")), []);
 });
+
+test("a merged Item is read back at once: the store has it Done before the next poll (rule C2, GitHub seed 40)", async () => {
+  const w = world();
+  for (const item of (await w.host.work.listWork()).items) w.store.put(item, "sync", "2026-11-22T09:00:00.000Z");
+  assert.equal(await w.actions.closeMerged!(ref("1"), { sha: "180c44b".padEnd(40, "0"), target: "main", batch: 12 }), "closed");
+  assert.equal(w.store.get<WorkItem>(ref("1"))?.state, "done");
+});
