@@ -328,6 +328,18 @@ interface Run {
 
 const runs = new WeakMap<QueueDriver, Run>();
 
+/** The least time between two ticks a drain asks for: a notice whose apply fails comes again with every tick, which must not loop. */
+const MIN_WAKE_MS = 5000;
+const wokeAt = new WeakMap<object, number>();
+
+function wakeTick(ctx: Context): void {
+  const now = Date.parse(ctx.deps.now());
+  const last = wokeAt.get(ctx.deps.store);
+  if (!ctx.deps.wakeTick || (last !== undefined && now - last < MIN_WAKE_MS)) return;
+  wokeAt.set(ctx.deps.store, now);
+  ctx.deps.wakeTick();
+}
+
 function launch(ctx: Context, queue: QueueDriver, leased: boolean): Run {
   const run: Run = { done: false, promise: Promise.resolve(), deliveries: [], wake: null };
   const wake = (): void => {
@@ -347,7 +359,7 @@ function launch(ctx: Context, queue: QueueDriver, leased: boolean): Run {
       run.deliveries.push({ notice, resolve, reject });
       wake();
       // The tick that started the drain moved on long ago: ask for one that applies this, not the one a whole interval from now.
-      ctx.deps.wakeTick?.();
+      wakeTick(ctx);
     }),
   };
   run.promise = (async () => {
