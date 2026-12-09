@@ -519,6 +519,17 @@ export function snapBudget(budget: number): number {
   return Math.round(Math.min(2, Math.max(0, budget)) * 20) / 20;
 }
 
+/** A budget at a pointer's place on the bar (0 to 1 is the window): the far end or past it is "No cap" (`null`), as the end of Settings' slider is. */
+export function budgetAtPointer(share: number): number | null {
+  return share >= 1 ? null : snapBudget(share);
+}
+
+/** The budget one keyboard step from `budget` (`null` is no cap): past 200 % is no cap, and a step down from no cap lands on 200 %. */
+export function budgetStepped(budget: number | null, step: number): number | null {
+  if (budget === null) return step > 0 ? null : snapBudget(2 + step);
+  return budget + step > 2.0001 ? null : snapBudget(budget + step);
+}
+
 /**
  * What each session used of one window, as `attributeUsage` splits it, for the sessions that ran wholly between two readings in
  * [from, to] (a session the readings do not cover would count too little). By the session's ref key.

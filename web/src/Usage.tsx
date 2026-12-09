@@ -9,7 +9,7 @@ import type { PacingView } from "../../src/core/views.ts";
 import type { ConfigView } from "./api.ts";
 import { fetchConfig, fetchUsage, postConfig, useView } from "./api.ts";
 import { clockTime, span as spanWords } from "./format.ts";
-import { expectedAtReset, paceInView, resetMarks, snapBudget, stackPlot, timeTicks, usageBar, usageParts, WINDOW_MS } from "../../src/core/usage.ts";
+import { budgetAtPointer, budgetStepped, expectedAtReset, paceInView, resetMarks, snapBudget, stackPlot, timeTicks, usageBar, usageParts, WINDOW_MS } from "../../src/core/usage.ts";
 import type { UsageKey, UsagePlotKey } from "../../src/core/usage.ts";
 
 /** This project's roles, as the server splits its use; the allowance's bar is by role too. */
@@ -93,7 +93,7 @@ interface Saver {
   busy: boolean;
   error: string | null;
   note: string | null;
-  save: (name: "maxParallelSessions" | "budgetFiveHour" | "budgetSevenDay", value: number) => Promise<boolean>;
+  save: (name: "maxParallelSessions" | "budgetFiveHour" | "budgetSevenDay", value: number | null) => Promise<boolean>;
 }
 
 function useSaver(onSaved: () => void): Saver {
@@ -102,9 +102,19 @@ function useSaver(onSaved: () => void): Saver {
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   useEffect(() => {
-    fetchConfig().then(setView, () => setView(null));
+    // A failed fetch is tried again: without the configuration the marker cannot be dragged.
+    let stopped = false;
+    let timer: number | undefined;
+    const load = () => fetchConfig().then((next) => !stopped && setView(next), () => {
+      if (!stopped) timer = window.setTimeout(load, 5000);
+    });
+    void load();
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
   }, []);
-  const save = (name: "maxParallelSessions" | "budgetFiveHour" | "budgetSevenDay", value: number) => {
+  const save = (name: "maxParallelSessions" | "budgetFiveHour" | "budgetSevenDay", value: number | null) => {
     setBusy(true);
     setError(null);
     setNote(null);
@@ -205,7 +215,8 @@ function canDrag(view: ConfigView | null): boolean {
 /** The budget being dragged (or saved and not yet reloaded), and for which window. */
 interface Picked {
   kind: UsagePageWindow["kind"];
-  value: number;
+  /** The budget, or `null` for no cap (decision 226). */
+  value: number | null;
   /** The pointer still holds the marker; a reload of the page's data then leaves it alone. */
   dragging: boolean;
 }
@@ -239,12 +250,14 @@ function Meter({ window, parts, now, saver, picked, pick, hint, dismissHint }: {
   const [trackRef, track, width] = useWidth();
   const current = window.current;
   const draggable = canDrag(saver.view);
-  const dragged = picked?.kind === window.kind ? picked.value : null;
+  const pickedHere = picked?.kind === window.kind ? picked : null;
   // While the marker is dragged (or its saving is on its way) it shows the picked budget. The bar is the window, 0 to 100 %: a budget
-  // above 100 % sits at its end, and is dragged past it. With no cap (decision 226) there is no marker: Settings sets it back.
-  const noCap = window.budget === null && dragged === null;
-  const budget = draggable && dragged !== null ? dragged : window.budget ?? undefined;
-  const limit = budget === undefined ? undefined : Math.min(1, budget);
+  // above 100 % sits at its end (the arrow keys reach it). With no cap (decision 226) the marker sits at the far end and reads "No cap";
+  // dragging it to the far end sets no cap, and dragging it back down sets a budget again.
+  const shown = pickedHere ? pickedHere.value : window.budget;
+  const noCap = shown === null;
+  const budget = typeof shown === "number" ? shown : undefined;
+  const limit = noCap ? (draggable ? 1 : undefined) : budget === undefined ? undefined : Math.min(1, budget);
   if (!current) {
     return (
       <div class="usage-meter">
@@ -263,20 +276,25 @@ function Meter({ window, parts, now, saver, picked, pick, hint, dismissHint }: {
   const move = (event: PointerEvent) => {
     const box = track?.getBoundingClientRect();
     if (!box || !draggable || box.width <= 0) return;
-    pick({ kind: window.kind, value: snapBudget((event.clientX - box.left) / box.width), dragging: true });
+    pick({ kind: window.kind, value: budgetAtPointer((event.clientX - box.left) / box.width), dragging: true });
   };
   const drop = (event: PointerEvent) => {
     (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId);
     const name = BUDGET_SETTING[window.kind];
     // The budgets are the machine's (decision 213): the configuration view carries them beside the project's settings.
     const saved = saver.view?.present ? saver.view.budgets?.[window.kind] : undefined;
-    if (dragged === null || dragged === saved) return pick(null);
-    pick({ kind: window.kind, value: dragged, dragging: false });
-    void saver.save(name, dragged).then((ok) => {
+    if (!pickedHere || pickedHere.value === saved) return pick(null);
+    const value = pickedHere.value;
+    pick({ kind: window.kind, value, dragging: false });
+    void saver.save(name, value).then((ok) => {
       if (!ok) pick(null);
     });
   };
-  const warnNow = limit !== undefined && used >= limit;
+  const warnNow = !noCap && limit !== undefined && used >= limit;
+  // The pace line's value now: the budget times the share of the window gone, the number the Overview gives when it says nothing starts.
+  const gone = Math.min(1, Math.max(0, 1 - resetsIn / WINDOW_MS[window.kind]));
+  const paceNow = budget === undefined || current.reset ? undefined : Math.min(1, budget * gone);
+  const paceText = paceNow === undefined ? "" : `pace now ${Math.round(paceNow * 100)} %: nothing new starts above it`;
   // Labels under the bar: the used share at the end of the used part; the forecast's end under the bar, on a second row when the two would meet.
   const usedText = pct(used);
   const reach = bar.forecast.at(-1)?.to;
@@ -287,12 +305,14 @@ function Meter({ window, parts, now, saver, picked, pick, hint, dismissHint }: {
   const forecastRight = Math.max(reach === undefined ? 0 : reach * width, forecastText ? labelWidth(forecastText) : 0);
   const forecastLow = forecastText !== undefined && forecastRight - labelWidth(forecastText) < usedLeft + labelWidth(usedText) / 2 + 6;
   const reserveText = budget === undefined ? "" : `Budget ${Math.round(budget * 100)} %${budget > 1 ? ": faster than the window lasts" : ""}`;
-  const reserveFlip = limit !== undefined && limit * width < labelWidth(reserveText) + 30;
+  const markerText = noCap ? "No cap" : reserveText;
+  const reserveFlip = limit !== undefined && limit * width < labelWidth(markerText) + 30;
   return (
     <div class="usage-meter">
       <div class="usage-meter-head">
         <b>{TITLE[window.kind]}</b>
-        {noCap && <span class="muted" title="Scope Soup never holds a session back for this window; it runs until the window is full. Set a budget on Settings.">No cap</span>}
+        {noCap && <span class="muted" title="Scope Soup never holds a session back for this window; it runs until the window is full. Drag the marker back down (or set a budget on Settings).">No cap</span>}
+        {paceNow !== undefined && <span class="muted" title={paceText}>pace now {Math.round(paceNow * 100)} %</span>}
         <span class="muted" title={`Resets ${clockTime(current.resetsAt, now)}`}>{current.reset ? `reset ${clockTime(current.resetsAt, now)}` : `resets in ${spanWords(resetsIn)}`}</span>
       </div>
       <div class={`usage-bar${forecastLow ? " two-rows" : ""}`} ref={trackRef}>
@@ -309,31 +329,34 @@ function Meter({ window, parts, now, saver, picked, pick, hint, dismissHint }: {
         {forecastText !== undefined && reach !== undefined && (
           <span class={`usage-fc-label${forecastWarn ? " warn" : ""}${forecastLow ? " low" : ""}`} style={{ left: `${forecastRight}px` }}>{forecastText}</span>
         )}
+        {paceNow !== undefined && <div class="usage-pace-now" style={{ left: percent(paceNow) }} title={paceText}><span /></div>}
         {limit !== undefined && (
           draggable ? (
             <div
-              class={`usage-thumb${dragged !== null ? " dragging" : ""}${saver.busy ? " busy" : ""}`} style={{ left: percent(limit) }}
-              role="slider" aria-label={`Budget of the ${TITLE[window.kind]}`} aria-valuemin={0} aria-valuemax={200}
-              aria-valuenow={Math.round(snapBudget(budget ?? 0) * 100)} aria-valuetext={`Budget ${Math.round((budget ?? 0) * 100)} % of the window's even pace`}
-              title={`Budget: ${Math.round((budget ?? 0) * 100)} % of the window's even pace; the pace line ends there at the reset. Drag to change, past the end (or the arrow keys) for more than 100 %.`}
+              class={`usage-thumb${pickedHere?.dragging ? " dragging" : ""}${saver.busy ? " busy" : ""}`} style={{ left: percent(limit) }}
+              role="slider" aria-label={`Budget of the ${TITLE[window.kind]}`} aria-valuemin={0} aria-valuemax={205}
+              aria-valuenow={noCap ? 205 : Math.round(snapBudget(budget ?? 0) * 100)} aria-valuetext={noCap ? "No cap" : `Budget ${Math.round((budget ?? 0) * 100)} % of the window's even pace`}
+              title={noCap ? "No cap: Scope Soup never holds a session back for this window. Drag the marker down to set a budget." : `Budget: ${Math.round((budget ?? 0) * 100)} % of the window's even pace; the pace line ends there at the reset. Drag to change; to the far end is no cap, and the arrow keys reach 100 to 200 %.`}
               onPointerDown={(event) => {
-                if (saver.busy) return;
+                if (saver.busy || (event.pointerType === "mouse" && event.button !== 0)) return;
+                // No text selection or native drag under the pointer: either would cancel the drag.
+                event.preventDefault();
                 dismissHint();
                 (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
-                pick({ kind: window.kind, value: snapBudget(budget ?? 0), dragging: true });
+                pick({ kind: window.kind, value: shown === undefined ? 0 : shown, dragging: true });
               }}
-              onPointerMove={(event) => dragged !== null && (event.buttons & 1) !== 0 && move(event)}
+              onPointerMove={(event) => pickedHere !== null && (event.buttons & 1) !== 0 && move(event)}
               onPointerUp={drop}
               onPointerCancel={() => pick(null)}
               tabIndex={0}
               onKeyDown={(event) => {
-                // Arrow keys step 5 % up to 200 %, past where the screen lets a drag reach.
-                const steps: Record<string, number> = { ArrowRight: 0.05, ArrowUp: 0.05, ArrowLeft: -0.05, ArrowDown: -0.05, PageUp: 0.25, PageDown: -0.25, Home: -2, End: 2 };
+                // Arrow keys step 5 % up to 200 %, then no cap; End is no cap.
+                const steps: Record<string, number> = { ArrowRight: 0.05, ArrowUp: 0.05, ArrowLeft: -0.05, ArrowDown: -0.05, PageUp: 0.25, PageDown: -0.25, Home: -2, End: 3 };
                 const step = steps[event.key];
                 if (step === undefined || saver.busy) return;
                 event.preventDefault();
                 dismissHint();
-                const value = snapBudget((budget ?? 0) + step);
+                const value = budgetStepped(shown ?? 0, step);
                 pick({ kind: window.kind, value, dragging: false });
                 void saver.save(BUDGET_SETTING[window.kind], value).then((ok) => {
                   if (!ok) pick(null);
@@ -346,7 +369,7 @@ function Meter({ window, parts, now, saver, picked, pick, hint, dismissHint }: {
         )}
         {limit !== undefined && (
           <span class={`usage-reserve-label${reserveFlip ? " flip" : ""}`} style={{ left: percent(limit) }}>
-            {reserveText}
+            {markerText}
             {draggable && hint && <em> · drag to change</em>}
           </span>
         )}
@@ -736,7 +759,7 @@ export function Usage() {
   // to the store, and dropping the pick then would end the drag under the pointer.
   useEffect(() => {
     if (data && !saver.busy) pick((current) => (current?.dragging ? current : null));
-  }, [data]);
+  }, [data, saver.busy]);
   const parts = data ? accountParts(data) : [];
   return (
     <section class="usage">
