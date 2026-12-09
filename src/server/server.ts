@@ -729,12 +729,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * computed from the order now. The answer is the Item's new vote, in points.
    */
   async function vote(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
+    const body = await jsonBody(request, response);
+    if (body === undefined) return;
     if (typeof body.ref !== "string" || (body.direction !== "up" && body.direction !== "down")) return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "direction": "up" or "down" }.');
     const current = workByKey(body.ref);
     if (!current || current.state === "done" || current.state === "abandoned") return sendError(response, 404, "ITEM_NOT_FOUND", `No open item ${body.ref}.`);
@@ -825,12 +821,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * cards. The answer is the new vote, and a `note` when the Item stays at the edge of its group instead.
    */
   async function place(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
+    const body = await jsonBody(request, response);
+    if (body === undefined) return;
     if (typeof body.ref !== "string" || (body.before !== null && typeof body.before !== "string")) return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "before": "host:work:id" or null, "lane"?: "todo" or "backlog" }.');
     const snapshot = snapshotHere();
     const current = snapshot.works.find((work) => refKey(work.ref) === body.ref);
@@ -882,12 +874,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * up only with the answer to the last open one.
    */
   async function answer(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    let body: unknown;
-    try {
-      body = JSON.parse(await readBody(request, 64 * 1024));
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
+    const body = await jsonBody<unknown>(request, response, async (from) => JSON.parse(await readBody(from, 64 * 1024)));
+    if (body === undefined) return;
     const { ref, answer: text, to, question: given, parkedAt } = (body ?? {}) as { ref?: unknown; answer?: unknown; to?: unknown; question?: unknown; parkedAt?: unknown };
     if (typeof ref !== "string" || typeof text !== "string" || text.trim() === "") {
       return sendError(response, 400, "ANSWER_MISSING", 'Give { "ref": "host:work:id", "answer": "...", "to"?: "the question at", "question"?: 0, "parkedAt"?: "the parked state at" }.');
@@ -906,12 +894,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * all of them, when no question it waits on is left open. Questions not in the list stay open.
    */
   async function answers(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
+    const body = await jsonBody(request, response);
+    if (body === undefined) return;
     const { ref, parkedAt } = body;
     const given = Array.isArray(body.answers) ? (body.answers as unknown[]) : null;
     const usable = (each: unknown): each is Record<string, unknown> => typeof each === "object" && each !== null && typeof (each as { answer?: unknown }).answer === "string" && (each as { answer: string }).answer.trim() !== "";
@@ -1268,12 +1252,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
 
   /** One message of a person to a session of the Item; 202 once the turn is started, the reply follows on `GET /api/chat`. */
   async function chatSend(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
+    const body = await jsonBody(request, response);
+    if (body === undefined) return;
     const { ref, session, message } = body;
     if (typeof ref !== "string" || typeof session !== "string" || typeof message !== "string") {
       return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "session": "the agent session id", "message": "text" }.');
@@ -1352,12 +1332,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * triage again, back to To do, the review step now, the merge queue now. Acts on this machine's job, never on a running session.
    */
   async function moveItem(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
+    const body = await jsonBody(request, response);
+    if (body === undefined) return;
     const { ref, to, seen } = body;
     if (typeof ref !== "string" || !isMove(to)) return sendError(response, 400, "BAD_FIELD", `Give { "ref": "host:work:id", "to": ${MOVES.map((each) => `"${each}"`).join(" | ")}, "seen"? }.`);
     if (options.configFile === undefined) return sendError(response, 409, "NO_PROJECT", "This server has no project configuration, so it runs no agents.");
@@ -1516,12 +1492,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * showed (`itemStamp`), is checked once before the first. One that is refused stops the rest, and the answer says which went through.
    */
   async function pickState(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
+    const body = await jsonBody(request, response);
+    if (body === undefined) return;
     const { ref, seen, steps } = body;
     const blockedBy = body.blockedBy === undefined ? undefined : list(body.blockedBy);
     type PickStep = RequestStep;
@@ -1734,12 +1706,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * dropped (branch, review round and findings with it) and the item starts at triage. An answer would go on with the step instead.
    */
   async function startOver(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
+    const body = await jsonBody(request, response);
+    if (body === undefined) return;
     const { ref } = body;
     if (typeof ref !== "string") return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id" }.');
     const item = workByKey(ref);
@@ -1773,12 +1741,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * See `restructureDecision`.
    */
   async function proposal(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
+    const body = await jsonBody(request, response);
+    if (body === undefined) return;
     const { ref, id, action } = body;
     if (typeof ref !== "string" || typeof id !== "string" || (action !== "accept" && action !== "edit" && action !== "reject" && action !== "stop")) {
       return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "id": "the id of the proposal on the item page", "action": "accept" | "edit" | "reject" | "stop", "ops"? }.');
@@ -1813,12 +1777,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * 400 WRITE_REFUSED (the log or the host refused the write).
    */
   async function rewriteRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
+    const body = await jsonBody(request, response);
+    if (body === undefined) return;
     const { ref, parkedAt, action, text } = body;
     const given = Array.isArray(body.answers) && body.answers.every((each) => typeof each === "string") ? (body.answers as string[]).map((each) => each.trim()) : null;
     if (typeof ref !== "string" || typeof parkedAt !== "string" || Number.isNaN(Date.parse(parkedAt)) || given === null || (action !== "accept" && action !== "edit" && action !== "reject")) {
@@ -2105,12 +2065,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * Refusals: 409 NO_REWRITE (none, or another one now), 409 BODY_CHANGED (Accept after the description was edited), 400 WRITE_REFUSED.
    */
   async function proposedRewriteRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
+    const body = await jsonBody(request, response);
+    if (body === undefined) return;
     const { ref, at: shown, action, text } = body;
     if (typeof ref !== "string" || typeof shown !== "string" || (action !== "accept" && action !== "edit" && action !== "reject")) {
       return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "at": "when the proposed rewrite was made", "action": "accept" | "edit" | "reject", "text"?: "with edit" }.');
@@ -2612,6 +2568,16 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     return body as Record<string, unknown>;
   }
 
+  /** The request's JSON body, or undefined after answering 400 BAD_BODY: the caller then just returns. */
+  async function jsonBody<T = Record<string, unknown>>(request: IncomingMessage, response: ServerResponse, read: (request: IncomingMessage) => Promise<T> = readJson as unknown as (request: IncomingMessage) => Promise<T>): Promise<T | undefined> {
+    try {
+      return await read(request);
+    } catch (error) {
+      sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
+      return undefined;
+    }
+  }
+
   /** Writes, then brings the store up to date so the answer and the board show the write. */
   async function written(response: ServerResponse, done: WriteOutcome, message?: string): Promise<void> {
     await options.syncNow?.();
@@ -2625,12 +2591,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   async function person(request: IncomingMessage, response: ServerResponse, verb: "claim" | "handback" | "release" | "assign"): Promise<void> {
     const write = items?.write;
     if ((!items || !write || !items.work) && !options.jiraItems) return sendError(response, 403, "READ_ONLY", "Items cannot be written here: the project's host is read-only.");
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
+    const body = await jsonBody(request, response);
+    if (body === undefined) return;
     // The State menu sends the stamp its page read (`itemStamp`): an Item changed since is refused rather than taken from under someone.
     if (body.seen !== undefined && typeof body.id === "string") {
       const seenWork = workByKey(body.id);
@@ -3162,12 +3124,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    */
 
   async function scopeRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
+    const body = await jsonBody(request, response);
+    if (body === undefined) return;
     if (typeof body.ref !== "string") return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "size": "small" | "medium" | "large", "paths"?: ["src/..."] }.');
     const work = workByKey(body.ref);
     if (!work) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${body.ref}.`);
@@ -3223,12 +3181,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   async function linkRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
+    const body = await jsonBody(request, response);
+    if (body === undefined) return;
     const usage = 'Give { "ref": "host:work:id", "add"?: { "type": "blockedBy" | "blocks" | "related" | "duplicateOf" | "conflictsWith" | "parent" | "child", "item": "12" }, "remove"?: { ... } }.';
     const asLink = (value: unknown): { type: LinkType | ParentLinkType; item: string } | null | undefined => {
       if (value === undefined) return undefined;
@@ -3363,12 +3317,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (!target || !write?.createWork) return sendError(response, 403, "READ_ONLY", "Items cannot be written here: the project's host is read-only.");
     // GitHub or Jira with writes on (#459): the item commands' rules (`createItem` in `src/items/service.ts`).
     const issues = target !== items;
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
+    const body = await jsonBody(request, response);
+    if (body === undefined) return;
     const { title, body: text, verification } = body;
     const labels = body.labels === undefined ? [] : list(body.labels);
     const blockedBy = body.blockedBy === undefined ? [] : list(body.blockedBy);
@@ -3438,12 +3388,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * event per decision, with the overturns kept for the running work.
    */
   async function settleDecisions(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
+    const body = await jsonBody(request, response);
+    if (body === undefined) return;
     const { ref } = body;
     const given = Array.isArray(body.decisions) ? (body.decisions as unknown[]) : null;
     const usage = 'Give { "ref": "host:work:id", "decisions": [{ "id": "the decision", "action": "accept" | "overturn", "answer"?: "..." }] }.';
@@ -3507,12 +3453,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * asked for that Item alone (J1).
    */
   async function withChildren(handler: typeof editItem, request: IncomingMessage, response: ServerResponse): Promise<void> {
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
+    const body = await jsonBody(request, response);
+    if (body === undefined) return;
     const work = typeof body.ref === "string" ? workByKey(body.ref) : undefined;
     const lane = body.lane === "backlog" || body.lane === "todo" ? body.lane : undefined;
     const step: RequestStep | undefined = handler === moveItem ? (body.to === "todo" ? { kind: "move", to: "todo" } : undefined) : lane && { kind: "lane", lane };
@@ -3540,12 +3482,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   async function editItem(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const hostEdit = options.hostEdit;
     if (!items?.write.editWork && !hostEdit && !options.drafts?.write.editWork) return sendError(response, 403, "READ_ONLY", "Items cannot be written here: the project's host is read-only.");
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
+    const body = await jsonBody(request, response);
+    if (body === undefined) return;
     if (typeof body.ref !== "string") return sendError(response, 400, "REF_MISSING", 'Give { "ref": "host:work:id", ... }.');
     const current: WorkItem | undefined = workByKey(body.ref);
     const write = current ? metaOf(current.ref)?.write : undefined;
@@ -3750,12 +3688,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    */
   async function resolve(request: IncomingMessage, response: ServerResponse): Promise<void> {
     if (!items?.write.resolveConflict && !options.drafts?.write.resolveConflict) return sendError(response, 403, "READ_ONLY", "Conflicts cannot be settled here: the project's host is read-only.");
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
+    const body = await jsonBody(request, response);
+    if (body === undefined) return;
     const supersedes = list(body.supersedes);
     if (typeof body.ref !== "string" || typeof body.text !== "string" || body.text.trim() === "" || supersedes === null || supersedes.length === 0) {
       return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "text": "the item\'s text", "supersedes": ["version ids"] }.');
@@ -3775,12 +3709,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   /** A change to the safe fields of the configuration file. 400 with the errors, and the file left as it was, when refused. */
   async function changeConfig(request: IncomingMessage, response: ServerResponse): Promise<void> {
     if (options.configFile === undefined) return sendError(response, 404, "NO_CONFIG", "There is no project configuration: Scope Soup runs as a board only.");
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
+    const body = await jsonBody(request, response);
+    if (body === undefined) return;
     const person = picked();
     // A switch to multiplayer whose remote names another project or host: the person's choice, "join" or "mine" (decision 98).
     // `confirm`: the person saw what a new Jira filter adds and said yes (#141).
@@ -3885,12 +3815,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    */
   async function connect(request: IncomingMessage, response: ServerResponse): Promise<void> {
     if (options.configFile === undefined) return sendError(response, 404, "NO_CONFIG", "There is no project configuration: Scope Soup runs as a board only.");
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
+    const body = await jsonBody(request, response);
+    if (body === undefined) return;
     const view = readConfigView(options.configFile, configOptions);
     const current = view.present ? view.config?.host : undefined;
     const join = body.mode === "join";
@@ -4137,12 +4063,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * "config" }`) and nothing else: the path is the configuration's, never one the page sends.
    */
   async function openProjectFolder(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
+    const body = await jsonBody(request, response);
+    if (body === undefined) return;
     const extra = Object.keys(body).filter((key) => key !== "folder");
     if (extra.length > 0) return sendError(response, 400, "BAD_FOLDER", `Only folder is read (a name: checkout, clone or config); a path is never taken from the page. Not read: ${extra.join(", ")}.`);
     const name = body.folder;
@@ -4166,12 +4088,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * listens on the LAN), because it starts a program with a window.
    */
   async function openDiff(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    let body: Record<string, unknown>;
-    try {
-      body = await readJson(request);
-    } catch (error) {
-      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
-    }
+    const body = await jsonBody(request, response);
+    if (body === undefined) return;
     if (!isLoopback(request.socket.remoteAddress?.replace(/^::ffff:/i, "") ?? "") || !isLoopbackHost(request.headers.host)) {
       return sendError(response, 403, "NOT_LOCAL", "A diff tool opens only from the machine Scope Soup runs on.");
     }
