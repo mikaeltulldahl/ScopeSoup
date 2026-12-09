@@ -129,6 +129,18 @@ function fakeEvents(session: Session): Record<string, unknown>[] {
 }
 
 describe("runner", { concurrency: 4 }, () => {
+test("a session gets the token its item commands need on the project's host, and none of Scope Soup's others", async () => {
+  const env = { SCOPESOUP_CONFIG: "c.json", SCOPESOUP_GITHUB_TOKEN: "synthetic-g", SCOPESOUP_JIRA_TOKEN: "synthetic-j", SCOPESOUP_UPDATE_TOKEN: "synthetic-u" };
+  const given = async (host: Record<string, unknown>) => {
+    const w = world("ok", { env, raw: { host } });
+    const session = await w.runner.finished((await w.runner.start(request())).ref.id);
+    return fakeEvents(session).find((event) => event.subtype === "fake")?.scopesoupEnv;
+  };
+  assert.deepEqual(await given({ kind: "metaBranch" }), ["SCOPESOUP_CONFIG"]);
+  assert.deepEqual(await given({ kind: "github", repo: "acme/widgets", write: true }), ["SCOPESOUP_CONFIG", "SCOPESOUP_GITHUB_TOKEN"]);
+  assert.deepEqual(await given({ kind: "jira", site: "https://jira.example.test", project: "DEMO", deployment: "datacenter", write: true }), ["SCOPESOUP_CONFIG", "SCOPESOUP_JIRA_TOKEN"]);
+});
+
 test("a session signed in to a plan keeps no dollars: its cost figure bills nothing (decision 209)", async () => {
   const w = world("ok", { env: { FAKE_CLAUDE_OUTPUT: '{"done":true,"summary":"did it"}' } });
   const session = await w.runner.finished((await w.runner.start(request())).ref.id);

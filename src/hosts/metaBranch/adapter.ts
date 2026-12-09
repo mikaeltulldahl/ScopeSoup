@@ -19,6 +19,8 @@ import type { WriteResult, Writer } from "./writer.ts";
 import { createWriter } from "./writer.ts";
 import type { MetaScope, ReadReport } from "./map.ts";
 import { mapItems } from "./map.ts";
+import type { MetaHistory } from "./history.ts";
+import { metaHistory } from "./history.ts";
 import { META_REF } from "./settings.ts";
 import type { Records } from "../records.ts";
 import { createMetaRecords } from "./records.ts";
@@ -82,6 +84,8 @@ export interface MetaBranchHost extends Host {
   records: Records | null;
   /** Ends every git this host still has running (a push in flight); later git calls fail. For shutdown. */
   stop(): Promise<void>;
+  /** The Items as they were, for Replay. */
+  history: MetaHistory;
 }
 
 /** An item's fields with a patch applied. */
@@ -353,6 +357,7 @@ export function createMetaBranchHost(config: MetaBranchConfig): MetaBranchHost {
     ...(write ? { write } : {}),
     lastReport: () => report,
     writer,
+    history: metaHistory(git, ref, host, target),
     records: writer && config.machine ? createMetaRecords({ git, ref, machine: config.machine, writer, fetch: fetchWhenDue }) : null,
     async stop() {
       await Promise.all([own?.stop(), ownNetwork?.stop(), ownQuick?.stop()]);

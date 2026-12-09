@@ -27,7 +27,7 @@ import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
 import type { Ask, AskedText, Decision, ItemLinkAnswer, Job, JobParked, Keeps, Rewrite, SettledRewrite, JobStep, ParkedAs, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
-import { ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobNow, jobQuestions, naming, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
+import { postingReason, ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobNow, jobQuestions, naming, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
@@ -580,7 +580,7 @@ async function hostFailed(ctx: Context, job: Job, what: string, error: unknown, 
   const was = parkedOf(job)!;
   const { retry: _retry, posting, ...rest } = was;
   if (error instanceof WriteLater) {
-    const reason = `${job.item.host} could not be written: ${problem} ${said} Scope Soup tries again at each tick by itself; answer here to start again instead.`;
+    const reason = postingReason(job.item.host, problem, said);
     if (was.retry === "post" && was.reason === reason) return;
     ctx.commit("orchestrator.host_write_failed", `Could not post ${what} on ${job.item.host}: ${problem} It is tried again at the next tick.`, key);
     editParked(job, { ...rest, as: "escalated", reason, retry: "post", posting: posting ?? was.reason });

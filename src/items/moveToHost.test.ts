@@ -5,7 +5,7 @@ import { describe, test } from "node:test";
 import { createGitHubHost } from "../hosts/github/index.ts";
 import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
 import type { WorkItem } from "../model/types.ts";
-import { moveItems, moveLines } from "./moveToHost.ts";
+import { historyComment, moveItems, moveLines } from "./moveToHost.ts";
 import { childMap, openChildrenOf } from "../core/links.ts";
 
 const AT = "2026-11-25T10:00:00.000Z";
@@ -287,4 +287,9 @@ describe("moveItems: which earlier Items are read", () => {
     assert.equal(done.failed, undefined, JSON.stringify(done.failed));
     assert.equal(done.rows[0]!.parent?.to, "#7");
   });
+});
+
+test("the history a move copies is the Item's own log: a GitHub Item's records on the page's Log are not copied as history (#456)", () => {
+  const item: WorkItem = { ref: { host: "github", kind: "work", id: "7" }, title: "t", state: "todo", hostState: "open", labels: [], blockedBy: [], openChildren: 0, updatedAt: "2026-12-01T00:00:00Z", hostRecord: { log: [{ at: "2026-12-01T00:00:00Z", by: { who: "scopesoup", agent: true }, kind: "merged", fields: { sha: "a" } }], rewriteRounds: 0, rewriteQuestions: [] } };
+  assert.match(historyComment(item, "jira"), /\(no lines\)/);
 });

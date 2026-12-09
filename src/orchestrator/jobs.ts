@@ -12,6 +12,7 @@ import { closeAnswer, itemTextHash } from "../core/answerReuse.ts";
 import type { DecidedOn } from "../core/restructure.ts";
 import { restructuringDecided } from "../core/restructure.ts";
 import { pushStuck } from "../core/turns.ts";
+import { sameText } from "../core/rewriteBody.ts";
 import type { ProposedDraft } from "./drafts.ts";
 import { resumesStep as phaseResumes } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
@@ -137,10 +138,7 @@ export type Ask =
 
 const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
 
-/** Whether two texts are the same when every run of whitespace counts as one space (a paragraph break, a trailing space). */
-export function sameText(a: string, b: string): boolean {
-  return squash(a) === squash(b);
-}
+export { sameText };
 
 const VERIFICATION_LABEL = /(^|\n)[ \t]*(?:#{1,6}[ \t]*)?(?:\*\*|__)?verification(?:\*\*|__)?[ \t]*:?[ \t]*(?:\*\*|__)?/gi;
 
@@ -566,6 +564,21 @@ export function waitingOf(job: Job | null | undefined): Waiting | undefined {
 export function parkedOf(job: Job | null | undefined): JobParked | undefined {
   const at = job?.at;
   return at?.kind === "parked" || at?.kind === "merged" ? at.parked : undefined;
+}
+
+/** The reason of a park whose post failed for a reason that can change (`retry: "post"`): the failure, what it asked, and that it is tried again. */
+export function postingReason(host: string, problem: string, said: string): string {
+  return `${host} could not be written: ${problem} ${said} Scope Soup tries again at each tick by itself.`;
+}
+
+/** The failure in a reason `postingReason` made, for the card; undefined when the reason is not one of those. */
+export function postingProblem(reason: string): string | undefined {
+  const start = reason.indexOf(" could not be written: ");
+  if (start < 0) return undefined;
+  const text = reason.slice(start + " could not be written: ".length);
+  const ends = [" The question was: ", " The questions were: ", " The triage's rewrite (round ", " Scope Soup tries again"].map((end) => text.indexOf(end)).filter((at) => at >= 0);
+  const problem = text.slice(0, ends.length > 0 ? Math.min(...ends) : undefined).trim();
+  return problem === "" ? undefined : problem;
 }
 
 /** Level 3: the reviewer approved, so the implement step (or an answer to its failed hand-over) merges it. */

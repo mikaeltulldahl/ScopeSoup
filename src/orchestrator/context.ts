@@ -31,6 +31,11 @@ export interface TickDeps {
   resources?: Resources;
   /** How long the tick that starts the merge queue waits for it before it moves on (default 2000). Tests set it. */
   queueWaitMs?: number;
+  /**
+   * Asks for a tick now. The merge queue's drain runs beside the tick and what it decides (a merge, a failed batch) is applied by the next
+   * tick, up to a whole interval later: the drain calls this when it has something to apply.
+   */
+  wakeTick?: () => void;
   /** Where agents' drafts are made (decision 173): a meta branch with writes on. Without it a proposed draft is dropped, with an event. */
   drafts?: DraftsHost;
 }

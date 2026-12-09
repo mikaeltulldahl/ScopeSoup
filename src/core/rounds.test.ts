@@ -157,13 +157,45 @@ describe("the Rounds rows", { concurrency: 4 }, () => {
     const live = session("s3", item, { role: "implement", model: "sonnet", startedAt: at(10), lastAction: "running the tests", agentSessionId: "agent-3" });
     const rows = buildRounds({ log, sessions: [live] });
     assert.equal(rows[0]!.found, "Ready, small. One question for you: Which datum?");
-    assert.equal(rows[0]!.tone, "wait");
+    assert.equal(rows[0]!.tone, "person");
     assert.equal(rows[1]!.outcome, "failed");
     assert.equal(rows[1]!.found, "The session failed: turn limit reached");
     assert.equal(rows[2]!.live, true);
     assert.equal(rows[2]!.found, "Now: running the tests");
     assert.equal(rows[2]!.agentSession, "agent-3");
     assert.equal(rows.length, 3);
+  });
+
+  test("colours: green went well, red failed, amber waits for a person, blue (going) is what runs or waits for Scope Soup itself", () => {
+    const log = [
+      line(1, "session", { role: "triage", model: "haiku", outcome: "succeeded", size: "small", ready: true, sessionId: "s1" }),
+      line(5, "session", { role: "implement", model: "sonnet", outcome: "succeeded", summary: "Done.", sessionId: "s2" }),
+      line(8, "revision", { sha: "aaaaaaaaaaaa" }),
+      line(9, "review", { verdict: "fail", findings: ["[must] a.ts: bad"] }),
+      line(9, "session", { role: "review", model: "opus", outcome: "succeeded", sessionId: "s3" }),
+    ];
+    const live = session("s4", item, { role: "implement", model: "sonnet", startedAt: at(10) });
+    const tones = (rows: ReturnType<typeof buildRounds>) => rows.map((row) => row.tone);
+    assert.deepEqual(tones(buildRounds({ log, sessions: [live] })), ["good", "good", "bad", "going"]);
+    assert.deepEqual(tones(buildRounds({ log: log.slice(0, 2), parked: { as: "queued", reason: "waits", at: at(6) } })), ["good", "good", "going"]);
+    assert.deepEqual(tones(buildRounds({ log: log.slice(0, 2), parked: { as: "needs-decision", reason: "Which?", at: at(6) } })), ["good", "good", "person"]);
+    assert.equal(buildRounds({ log: [line(1, "session", { role: "implement", outcome: "limit", sessionId: "s9" })] })[0]!.tone, "going");
+  });
+
+  test("that it merged decides the row's words and its colour together, and the merge's own commit is no row of its own", () => {
+    // The queue merged: its own revision line and the check are read, the merged line is not yet. The store's job says merged.
+    const log = [line(1, "session", { role: "implement", outcome: "succeeded", sessionId: "s2" }), line(8, "revision", { sha: "0123456789ab" }), line(8, "check", { sha: "0123456789ab", verdict: "pass", batch: 2 })];
+    const parked = { as: "queued" as const, reason: "Merged on main as 0123456 in batch 2.", at: at(9) };
+    const before = buildRounds({ log, parked, merged: { sha: "0123456789ab", target: "main", at: at(9) } });
+    assert.deepEqual(before.map((row) => [row.step, row.tone]), [["implement", "good"], ["check", "good"], ["merged", "good"]]);
+    assert.equal(before.some((row) => row.step === "commits"), false);
+    // Without it a park whose words say merged would show the queue's colour: it does not happen where the job is read.
+    assert.equal(before[2]!.found, "Merged to main as 0123456.");
+  });
+
+  test("a merged mark with no sha does not drop the commits row", () => {
+    const rows = buildRounds({ log: [line(8, "revision", { sha: "0123456789ab" })], merged: { sha: "", target: "main", at: at(9) } });
+    assert.equal(rows[0]!.step, "commits");
   });
 
   test("parseFinding reads the severity mark the review line writes", () => {

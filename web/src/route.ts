@@ -1,8 +1,8 @@
-// Hash routing: #/ (overview), #/queue, #/items?<filters> (the list), #/settings, #/settings/history (with its History of settings open), #/settings/stop, #/activity, #/commits, #/item/<refKey>.
+// Hash routing: #/ (overview), #/queue, #/items?<filters> (the list), #/settings, #/settings/history (with its History of settings open), #/settings/stop, #/activity, #/replay (the board as it was), #/commits, #/item/<refKey>.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 
-export type Route = { view: "overview" } | { view: "queue" } | { view: "items"; query: string } | { view: "settings"; history?: true } | { view: "stop" } | { view: "activity" } | { view: "commits" } | { view: "usage" } | { view: "item"; key: string };
+export type Route = { view: "overview" } | { view: "queue" } | { view: "items"; query: string } | { view: "settings"; history?: true } | { view: "stop" } | { view: "activity" } | { view: "replay" } | { view: "commits" } | { view: "usage" } | { view: "item"; key: string };
 
 export function parseRoute(hash: string): Route {
   const path = hash.replace(/^#\/?/, "");
@@ -12,6 +12,7 @@ export function parseRoute(hash: string): Route {
   if (path === "settings/history") return { view: "settings", history: true };
   if (path === "settings/stop") return { view: "stop" };
   if (path === "activity") return { view: "activity" };
+  if (path === "replay") return { view: "replay" };
   if (path === "commits") return { view: "commits" };
   if (path === "usage") return { view: "usage" };
   if (path.startsWith("item/")) {

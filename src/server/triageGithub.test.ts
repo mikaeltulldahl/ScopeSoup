@@ -153,6 +153,25 @@ describe("triage rewrites and restructurings as comments", () => {
     assert.deepEqual([lastMarker("2").data.to, lastMarker("2").data.proposal], [Number(rewrite), "edited"]);
   });
 
+  test("Accept is refused on what the board read: the store knows the body changed, though GitHub reads as the rewrite did when asked (#452)", async () => {
+    await rewriteParked("2");
+    const issue = fake.issues.get("2")!;
+    const was = issue.body;
+    issue.body = "Show the tides, in feet please.";
+    issue.updated_at = "2026-11-22T10:00:00Z";
+    await syncInto(store);
+    issue.body = was;
+    fake.clear();
+    const shown = (await (await fetch(`${base}/api/item?ref=${key("2")}`)).json()) as ItemPage;
+    assert.match(shown.reason, /^Edit or reject the rewrite of the description/);
+    // Only the board's own check can refuse here: GitHub's check would pass, so a write would follow without it.
+    const refused = await post("/api/rewrite", { ref: key("2"), parkedAt: at, answers: ["Metric"], action: "accept" });
+    assert.equal(refused.status, 409);
+    assert.equal(await errorCode(refused), "BODY_CHANGED");
+    assert.deepEqual(writes(), []);
+    assert.equal(issue.body, was);
+  });
+
   test("Reject posts an answer comment with proposal rejected and leaves the body", async () => {
     const { rewrite } = await rewriteParked("3");
     fake.clear();

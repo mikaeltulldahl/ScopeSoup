@@ -101,9 +101,11 @@ export function waitingQueue(index: Index): Change[] {
       if (!isApproved(change, index)) return false;
       if (change.works.some((work) => parkedForPerson(work, index))) return false;
       const sha = change.revisions[change.revisions.length - 1]?.sha;
-      return !(index.batchesByChange.get(refKey(change.ref)) ?? []).some((batch) => {
+      // The merge queue names a member by its Item, a host's queue by its change: either is this change's.
+      const keys = new Set([refKey(change.ref), ...change.works.map(refKey)]);
+      return !([...keys].flatMap((key) => index.batchesByChange.get(key) ?? [])).some((batch) => {
         if (batch.status === "merged") return false;
-        const member = batch.members.find((candidate) => refKey(candidate.change) === refKey(change.ref));
+        const member = batch.members.find((candidate) => keys.has(refKey(candidate.change)));
         if (batch.status === "failed") return member?.state === "culprit" && member.sha === sha;
         return member?.state !== "requeued" && member?.state !== "culprit";
       });
@@ -335,24 +337,27 @@ function belowReviewTurn(change: Change, level: number, ctx: TurnContext): Draft
   return { actor: "agent", tone: paused ? "blocked" : "waiting", since: change.updatedAt, reason: `its change is not merged; nobody reviews at level 2: its implementor merges it${paused}` };
 }
 
-function queueTurn(situation: Situation, change: Change, ctx: TurnContext): Draft {
+function queueTurn(situation: Situation, change: Change | undefined, ctx: TurnContext): Draft {
   const { batch, member } = situation;
-  if (change.mergeable === false) {
+  // An Item whose work has no pull request (a host with no change of its own) is in the queue under its own ref.
+  const changeRef = change?.ref ?? situation.item.ref;
+  const updatedAt = change?.updatedAt ?? situation.item.updatedAt;
+  if (change && change.mergeable === false) {
     const why = change.blockers && change.blockers.length > 0 ? `: ${change.blockers.join("; ")}` : "";
-    return { actor: "agent", tone: "blocked", since: change.updatedAt, reason: `approved, but it cannot merge${why}; the branch needs a rebase on main` };
+    return { actor: "agent", tone: "blocked", since: updatedAt, reason: `approved, but it cannot merge${why}; the branch needs a rebase on main` };
   }
-  if (batch && batch.status === "forming") return { actor: "queue", tone: "waiting", since: change.updatedAt, reason: `in ${batchName(batch.ref)}, which is being prepared for its check` };
+  if (batch && batch.status === "forming") return { actor: "queue", tone: "waiting", since: updatedAt, reason: `in ${batchName(batch.ref)}, which is being prepared for its check` };
   const again = batch && member?.state === "requeued" ? `back in the queue after ${batchName(batch.ref)} failed on another change` : "approved";
   // Below level 4 Scope Soup merges nothing and the merge queue's switch is not shown: the implementor (or a person) merges it.
   const level = ctx.index.snapshot.level;
   if (level !== undefined && level < 4 && !batch) {
     const merger = level >= 2 ? "its implementor or a person" : "a person";
-    return { actor: "nobody", tone: "waiting", since: change.updatedAt, reason: `${again}; at level ${level} Scope Soup merges nothing itself: ${merger} merges it` };
+    return { actor: "nobody", tone: "waiting", since: updatedAt, reason: `${again}; at level ${level} Scope Soup merges nothing itself: ${merger} merges it` };
   }
-  if (ctx.index.snapshot.paused) return { actor: "queue", tone: "blocked", since: change.updatedAt, reason: `${again}, but the queue is paused` };
-  const position = ctx.queue.indexOf(refKey(change.ref));
+  if (ctx.index.snapshot.paused) return { actor: "queue", tone: "blocked", since: updatedAt, reason: `${again}, but the queue is paused` };
+  const position = ctx.queue.indexOf(refKey(changeRef));
   const place = position >= 0 ? ` (position ${position + 1} of ${ctx.queue.length})` : "";
-  return { actor: "queue", tone: "waiting", since: change.updatedAt, reason: `${again}; waiting in the queue${place}` };
+  return { actor: "queue", tone: "waiting", since: updatedAt, reason: `${again}; waiting in the queue${place}` };
 }
 
 function testTurn(situation: Situation, ctx: TurnContext): Draft {
@@ -360,7 +365,7 @@ function testTurn(situation: Situation, ctx: TurnContext): Draft {
   const name = batchName(batch.ref);
   const { snapshot } = ctx.index;
   if (batch.status === "bisecting") {
-    const suspect = batch.suspect && situation.change && refKey(batch.suspect) === refKey(situation.change.ref);
+    const suspect = batch.suspect && [situation.item.ref, ...(situation.change ? [situation.change.ref] : [])].some((each) => refKey(batch.suspect!) === refKey(each));
     return {
       actor: "queue",
       tone: suspect ? "blocked" : "waiting",
@@ -389,6 +394,9 @@ function parkedTurn(parked: Parked, situation: Situation, now: Date): Draft {
   switch (ask?.is) {
     case "answered-elsewhere":
       return { actor: "nobody", tone: "waiting", since, reason };
+    // Nobody can answer what is not posted yet; it is tried again, and the card says why it failed.
+    case "posting":
+      return { actor: "nobody", tone: "waiting", since, reason };
     case "question": {
       // An implementor holding the Item for a quick answer (#5, #338): how long its session still waits, warm, for the answer.
       const left = ask.holdUntil ? Date.parse(ask.holdUntil) - now.getTime() : undefined;
@@ -401,10 +409,14 @@ function parkedTurn(parked: Parked, situation: Situation, now: Date): Draft {
     }
     case "rewrite": {
       const { round, questions } = ask.rewrite;
-      const words = questions.length === 0 ? `Accept, edit or reject the rewrite of the description (triage, round ${round})`
-        : ask.left === "rewrite" ? `Accept, edit or reject the rewrite of the description: its questions are answered (triage, round ${round})`
-        : `Accept, edit or reject the rewrite of the description (triage, round ${round}); another answer to its question${questions.length === 1 ? "" : "s"} runs the triage again`;
-      return { ...base, waits: "a rewrite to accept", reason: words };
+      // The description changed since the rewrite was written: Accept is refused, so only Edit and Reject are left.
+      const changed = ask.description === "changed";
+      const lead = changed ? "Edit or reject" : "Accept, edit or reject";
+      const since = changed ? "; the description changed since the rewrite was written" : "";
+      const words = questions.length === 0 ? `${lead} the rewrite of the description (triage, round ${round})${since}`
+        : ask.left === "rewrite" ? `${lead} the rewrite of the description: its questions are answered (triage, round ${round})${since}`
+        : `${lead} the rewrite of the description (triage, round ${round})${since}; another answer to its question${questions.length === 1 ? "" : "s"} runs the triage again`;
+      return { ...base, waits: changed ? "a rewrite to decide" : "a rewrite to accept", reason: words };
     }
     case "restructuring":
       return { ...base, waits: "a restructuring to accept", reason: `Accept, edit or reject the proposed restructuring: ${ask.proposal.reason}` };
@@ -422,7 +434,8 @@ function parkedTurn(parked: Parked, situation: Situation, now: Date): Draft {
 /** What a parked decision still has open, in words for "It also waits for ...": nothing for one that asks nothing any more. */
 function openAsks(ask: ParkedAsk): string {
   switch (ask.is) {
-    case "answered-elsewhere": return "";
+    case "answered-elsewhere":
+    case "posting": return "";
     case "questions": {
       const open = ask.list.filter((question) => question.answer === undefined).length;
       return open > 0 ? `${open} question${open === 1 ? "" : "s"}` : "";
@@ -500,6 +513,9 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
   const sameFiles = ctx.index.snapshot.sameFiles?.find((each) => refKey(each.subject) === key);
   if (sameFiles) return { actor: "nobody", tone: "waiting", reason: sameFilesWords(sameFiles.waitsFor, sameFiles.mayConflict) };
   if (lane === "todo" || lane === "blocked") return todoTurn(situation, ctx);
+  // In the merge queue's hands, with or without a pull request: what it waits for is the queue's or the check's, not a claim's.
+  if (lane === "queued") return queueTurn(situation, change, ctx);
+  if (lane === "checking") return testTurn(situation, ctx);
   if (lane === "in-progress" || !change) return progressTurn(situation, ctx);
   if (lane === "in-review") return reviewTurn(situation, change, ctx);
   if (lane === "queued") return queueTurn(situation, change, ctx);

@@ -108,6 +108,18 @@ describe("a triage rewrite on a GitHub Item", () => {
     assert.equal(waitEvents(key), 1);
   });
 
+  test("Accept is refused when the description changed since the rewrite, and writes nothing; Edit and Reject still work (#452)", async () => {
+    const key = parkedJob("30");
+    store.put({ ...store.get<WorkItem>({ host: "github", kind: "work", id: "30" })!, body: "Tide table units, as a person wrote them." }, "sync", at);
+    const refused = await post({ ref: key, parkedAt: at, answers: ["Metric"], action: "accept" });
+    assert.equal(refused.status, 409, JSON.stringify(refused.body));
+    assert.equal((refused.body.error as { code: string }).code, "BODY_CHANGED");
+    assert.deepEqual(sent("30"), []);
+    const edited = await post({ ref: key, parkedAt: at, answers: ["Metric"], action: "edit", text: "Metres, then." });
+    assert.equal(edited.status, 200, JSON.stringify(edited.body));
+    assert.equal(sent("30").length, 1);
+  });
+
   test("Edit sends a person's text, made inert like other host text", async () => {
     const key = parkedJob("12");
     const answered = await post({ ref: key, parkedAt: at, answers: ["Metric"], action: "edit", text: "Metres. Fixes #3, ask @robin." });

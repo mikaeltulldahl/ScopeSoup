@@ -58,7 +58,7 @@ Closing the app's window quits nothing: the work goes on. **Quit Scope Soup** in
 **Upgrade to X.Y.Z** (a button on the Settings page while a newer release is known, after a yes):
 
 1. The folder of the version before the current one is deleted (at most two versions on disk).
-2. The release zip is downloaded and checked (size, SHA-256, its contents, its version), then put in place through a temporary folder. The running version's folder is never touched.
+2. The release zip is downloaded and checked (size, SHA-256, its contents, its version), then put in place through a temporary folder. The running version's folder is never touched. A release that gives no SHA-256 (neither GitHub's own nor a `.sha256` file) is not installed, and Get latest says so.
 3. The four switches (triage, implementors, review, the merge queue) are paused, and Scope Soup waits until no session and no queue batch runs. Nothing is cut off. The panel says what it waits for; Cancel stops the wait (the four stay paused).
 4. The database (`VACUUM INTO`) and this machine's `scopesoup.config.json` are copied to `<home>/backups/before-scopesoup-<version>/`, replacing the copy of the upgrade before.
 5. The pointer is switched and Scope Soup exits with code 75. The launcher starts the new version, which migrates what it must, comes up paused as after every start, and the board reloads on it.
@@ -110,7 +110,7 @@ From a release, `scopesoup start` in the project's repository does the same with
 | `SCOPESOUP_HOST`, `SCOPESOUP_PORT` | Where `scopesoup start` listens. Default `127.0.0.1` and a port the system picks (the address is printed, and written to `scopesoup.server.json` in the data folder for the item and offboard commands). The app gives each project the same. |
 | `SCOPESOUP_TRAY` | `off`: the app makes no tray icon (tests). |
 | `SCOPESOUP_APP_PORT` | The app's port, for tests and trials only (default 4310); a person never sets it. |
-| `SCOPESOUP_ALLOW_LAN` | `1` allows another address. There is no login, so only on a network you trust. |
+| `SCOPESOUP_ALLOW_LAN` | `1` allows another address to listen on, and any name or address in the browser. There is no login, so only on a network you trust. Without it the board answers only where it is opened as `localhost`, `127.0.0.1` or `[::1]`, so a proxy on this machine that passes on its own name needs it too; an SSH tunnel opened on `localhost` does not. |
 | `SCOPESOUP_POLL_SECONDS` | How often the host is polled. Default 20. |
 | `SCOPESOUP_PERSON` | Read by the item commands only, as the person's name when `--as` is not given. The board's person is the one picked at its top, remembered in that browser. |
 | `SCOPESOUP_UPDATE_CHECK` | `off`: never ask GitHub for new releases. Default: once a day. |
@@ -133,6 +133,8 @@ The overview starts with **Your turn**: everything that waits for a person (ques
 | Done | Merged or closed |
 
 A lane's header holds its switch ("Start, Pause and Stop"). A card opens the Item page: the description, the questions with their options, the Rounds table and history, the files changed, and the State menu ("Item commands"). The header links Items (search), Merge queue, Activity, Commits, Usage and Settings, and has Sync now and Stop; the status line under it says what runs, forecasts the usage windows and shows alerts.
+
+**Replay** (with Items on the meta branch only; a button on Activity) shows the board as it was at each commit of the meta branch that changed an Item, played one step at a time from the start of the last day of its history. It is rebuilt from the Items alone, as a board without an orchestrator is: what only this machine's store knew then (the agents at work, the switches, the merge queue, the usage) is not shown. "Clean view" leaves only the board and a line of what happened, without names of people or machines; Space plays and pauses, Esc brings the controls back.
 
 ## The project's configuration
 
@@ -403,6 +405,7 @@ How the file and the environment meet:
 - The file has `host`: the file wins. `SCOPESOUP_GITHUB_REPO`, `SCOPESOUP_WRITE` and `SCOPESOUP_META_*` are not read; Scope Soup names the ones that are set, at start.
 - The file has no `host`, or there is no file: the environment variables work. Writing needs the file's `machineName`, so without a file the hosts are only read.
 - The installation's own settings (`SCOPESOUP_DATA`, `SCOPESOUP_PORT` and the rest) and tokens always come from the environment.
+- What Scope Soup starts does not get its tokens (`SCOPESOUP_GITHUB_TOKEN`, `SCOPESOUP_JIRA_TOKEN`, `SCOPESOUP_UPDATE_TOKEN`): not git and its hooks, the check, the setup or the diff tool. One exception: on a GitHub or Jira project an agent session has that host's token, because its item commands (`item list`, `item show`) read the Items from the host itself. On the meta branch a session has none.
 - `pnpm meta:accept` reads the `SCOPESOUP_META_*` variables and takes the machine's name as `--machine <name>`.
 
 An example for one laptop. Your own clone is `C:\projects\shop`; the file is `C:\projects\shop-scopesoup\scopesoup.config.json`, outside any repository, and Scope Soup's own clone is `C:\projects\shop-scopesoup\repo`:

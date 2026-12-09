@@ -106,13 +106,17 @@ function sessionFor(item: WorkItem, change: Change | undefined, index: Index): S
   return sessions[0]?.status === "limit" ? sessions[0] : undefined;
 }
 
-function batchFor(change: Change, index: Index): { batch: Batch; member: BatchMember } | undefined {
-  const key = refKey(change.ref);
-  const sha = change.revisions[change.revisions.length - 1]?.sha;
-  const batches = [...(index.batchesByChange.get(key) ?? [])].sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""));
+/**
+ * The batch an Item is in. The merge queue names a member by the Item (`queueMerge` hands it `job.item`) and a host's queue by its change:
+ * either is the Item's, so it is looked up by both.
+ */
+function batchFor(change: Change | undefined, index: Index, work: Ref): { batch: Batch; member: BatchMember } | undefined {
+  const keys = new Set([refKey(work), ...(change ? [refKey(change.ref)] : [])]);
+  const sha = change?.revisions[change.revisions.length - 1]?.sha;
+  const batches = [...new Set([...keys].flatMap((key) => index.batchesByChange.get(key) ?? []))].sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""));
   const pick = (test: (batch: Batch, member: BatchMember) => boolean) => {
     for (const batch of batches) {
-      const member = batch.members.find((candidate) => refKey(candidate.change) === key);
+      const member = batch.members.find((candidate) => keys.has(refKey(candidate.change)));
       if (member && test(batch, member)) return { batch, member };
     }
     return undefined;
@@ -173,7 +177,7 @@ export function situate(item: WorkItem, index: Index): Situation {
   if (item.state === "done" || index.mergedWork.has(refKey(item.ref))) return { ...base, lane: "done" };
   const job = index.jobByWork.get(refKey(item.ref));
   if (job && change?.state !== "merged") {
-    const found = change && change.state === "open" ? batchFor(change, index) : undefined;
+    const found = !change || change.state === "open" ? batchFor(change, index, item.ref) : undefined;
     const situation: Situation = { ...base, batch: found?.batch, member: found?.member, approved: change ? isApproved(change, index) : false };
     const lane = jobLane(job, situation, index);
     if (lane) return { ...situation, lane };
@@ -197,7 +201,7 @@ export function situate(item: WorkItem, index: Index): Situation {
   }
   if (change.state === "merged") return { ...base, lane: "done" };
 
-  const found = batchFor(change, index);
+  const found = batchFor(change, index, item.ref);
   const situation: Situation = { ...base, batch: found?.batch, member: found?.member, approved: isApproved(change, index) };
   if (found && found.batch.status !== "failed") {
     const testing = found.batch.status !== "forming" && found.member.state !== "requeued" && found.member.state !== "culprit";

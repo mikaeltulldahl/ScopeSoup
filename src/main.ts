@@ -50,6 +50,7 @@ import { createConfigLoader } from "./config/loader.ts";
 import { findConfig } from "./config/locate.ts";
 import { metaSettings } from "./config/metaSettings.ts";
 import { repositoryOf } from "./config/shared.ts";
+import { takeTokens } from "./config/tokens.ts";
 import { recommendations } from "./config/recommend.ts";
 import { createHosts, describeHosts, hostSettings, ignoredVariables, machineSetup, metaBeside } from "./hostSetup.ts";
 import { remoteBranches } from "./items/remoteBranch.ts";
@@ -123,7 +124,8 @@ import { RESTART_EXIT_CODE, isCheckout, versionOf } from "./upgrade/version.ts";
 import type { QueueDriver } from "./orchestrator/queueDriver.ts";
 import { dropUnreadable } from "./orchestrator/jobs.ts";
 
-const env = process.env;
+// With Scope Soup's tokens, which what it starts (git, the diff tool, the check) does not inherit.
+const env = takeTokens();
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const iso = (): string => new Date().toISOString();
 /** This version, and the home it runs from (a release folder beside the pointer), or null for a checkout. */
@@ -356,7 +358,7 @@ async function main(): Promise<void> {
     const ciRefused = githubCiRefusal(first.config, hostSet.github?.repo) ?? undefined;
     if (ciRefused) console.log(`Merging waits for no CI: ${ciRefused}.`);
     loop = createLoop({
-      store, runner, config, actions, now: iso, ...(drafts ? { drafts } : {}), resources: units, ...(mergeQueue ? { mergeQueue } : {}),
+      store, runner, config, actions, now: iso, wakeTick: () => loop?.refresh(), ...(drafts ? { drafts } : {}), resources: units, ...(mergeQueue ? { mergeQueue } : {}),
       // Merging through the merge queue (level 4): its own clone, the check command, Start/Pause merge queue.
       // With mergeQueue.ci "github" the project's CI on the writable GitHub host (remote checked above) checks each batch.
       queue: queue = createQueueDriver({ store, config: current, git: realGit, runCheck: createCheckRunner(realProcesses), runSetup: createSetupRunner(realProcesses, process.env, () => config.load().config ?? undefined), now: iso, paused: () => !mergeQueueOn(store) || (config.load().config?.level ?? 4) < 4, stopped: () => mergeQueueStopped(store), resources: units, ...(writable?.queueCi && !ciRefused ? { ci: writable.queueCi } : {}), ...(ciRefused ? { ciRefused } : {}) }),
@@ -496,7 +498,10 @@ async function main(): Promise<void> {
     // This machine lacks what the project's host needs: the board asks for it ("Set up this machine").
     ...(setup ? { machineSetup: setup } : {}),
     upgrade: upgrader,
+    connect: { env },
     media,
+    // Replay (#454): only when all Items are on the meta branch.
+    ...(configured.length === 1 && "history" in configured[0]! ? { replay: (configured[0] as MetaBranchHost).history } : {}),
     ...(branchProtection ? { branchProtection } : {}),
     store,
     project,
@@ -631,7 +636,7 @@ async function main(): Promise<void> {
           },
           // The Settings page's "Stop using Scope Soup": the offboarding plan, read only.
           offboard: async () => {
-            const { setup, plan } = await planFor(configFile, { dataDir });
+            const { setup, plan } = await planFor(configFile, { dataDir, env });
             return { now: iso(), available: true as const, plan, configFolder: setup.configFolder, outFolder: defaultOutFolder(setup.configFolder) };
           },
         }

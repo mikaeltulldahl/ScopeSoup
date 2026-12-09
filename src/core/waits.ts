@@ -22,6 +22,8 @@ export type Wait =
   | { kind: "person"; why: PersonWhy; n?: number }
   /** Parked for a person, and everything it asked is answered: the next tick goes on, or the push it waits for does (decision 197). */
   | { kind: "answered" }
+  /** Parked on questions an issue host could not take yet: nobody's turn, and the next tick posts them again. */
+  | { kind: "posting" }
   | { kind: "blocker"; on: string[] }
   | { kind: "queue" }
   | { kind: "start"; role: Step | "hand-over"; cause: StartCause };
@@ -87,7 +89,8 @@ export function waitsFor(input: WaitInput): Wait {
     case "review":
       return held() ?? (phase.run.is === "running" ? { kind: "session", role: phase.at } : startWait(phase.at, phase.run, phase.at === "implement" && phase.why === "first", input));
     case "asked":
-      return heldOrAnswered() ?? (phase.posting ? { kind: "person", why: "escalated" }
+      return held() ?? (phase.posting ? { kind: "posting" }
+        : facts.answered ? { kind: "answered" }
         : phase.ask.is === "questions" ? { kind: "person", why: "answer", n: Math.max(0, phase.ask.n - phase.ask.answered) }
         : phase.ask.is === "question" ? { kind: "person", why: "answer", n: 1 }
         : { kind: "person", why: phase.ask.is });
