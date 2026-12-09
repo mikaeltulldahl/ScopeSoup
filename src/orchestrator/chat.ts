@@ -192,7 +192,7 @@ export function createChat(deps: ChatDeps): Chat {
       return "The Item is queued for merging (or being merged); talk to its sessions once it merges or comes back.";
     }
     // A turn could commit on the change a person is reviewing, under their eyes (decision 212).
-    if (phaseAt === "person-review") return "The change waits for a person's review: Approve it or write findings, then talk to its sessions.";
+    if (phaseAt === "person-review") return "The change waits for a person's review: answer it (Approve, or findings for the implementor), then talk to its sessions.";
     if (roleStopped(store, stepAt(job))) return `Stop was pressed: no ${stepAt(job)} session runs until you press Resume ${SWITCH_WORDS[stepAt(job)]}.`;
     const turns = readTurns(store, item);
     if (pending.has(item) || turns.some((turn) => !turn.finishedAt && isLive(session(turn.session)))) return "Your last message is still being answered.";
