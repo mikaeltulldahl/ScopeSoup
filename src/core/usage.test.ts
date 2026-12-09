@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { UsageSample } from "../model/types.ts";
 import { at, ref, T0 } from "./testing.ts";
 import { forecastWindow } from "./forecast.ts";
-import { attributeUsage, expectedAtReset, forecastLine, snapBudget, paceAt, sessionUse, paceInView, paceLines, resetMarks, stackPlot, timeTicks, totalUse, usageBar, useWords, usageParts, usagePlot, WINDOW_MS } from "./usage.ts";
+import { attributeUsage, expectedAtReset, forecastLine, snapBudget, paceAt, sessionUse, paceInView, paceLines, resetMarks, stackPlot, timeTicks, totalUse, usageBar, useShort, useWords, usageParts, usagePlot, WINDOW_MS } from "./usage.ts";
 import type { UsageSession } from "./usage.ts";
 
 const t = (minutes: number) => Date.parse(at(minutes));
@@ -299,6 +299,9 @@ test("useWords and totalUse: dollars, an allowance's unit, the windows as an est
   assert.equal(useWords({ kind: "windows", five_hour: 0.12, seven_day: 0.004 }), "≈ 12 % of 5 h · 0.4 % of week");
   assert.equal(useWords({ kind: "windows", seven_day: 0.0001 }), "≈ under 0.1 % of week");
   assert.equal(useWords({ kind: "windows" }), "");
+  assert.equal(useShort({ kind: "windows", five_hour: 0.01, seven_day: 0.0001 }), "5 h: 1.0 % · week: <0.1 %");
+  assert.equal(useShort({ kind: "usd", usd: 1.418 }), "$1.42");
+  assert.equal(useShort({ kind: "windows" }), "");
   assert.deepEqual(totalUse([{ kind: "windows", five_hour: 0.1 }, undefined, { kind: "usd", usd: 1 }, { kind: "windows", five_hour: 0.05, seven_day: 0.01 }, { kind: "usd", usd: 0.5 }]), [
     { kind: "windows", five_hour: 0.15000000000000002, seven_day: 0.01 },
     { kind: "usd", usd: 1.5 },

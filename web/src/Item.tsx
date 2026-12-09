@@ -23,7 +23,7 @@ import type { MediaView } from "./Markdown.tsx";
 import { BatchBox } from "./Batch.tsx";
 import type { ChatSessionView } from "../../src/core/views.ts";
 import { hostDiffers } from "../../src/core/lanes.ts";
-import { totalUse, useWords, WINDOWS_ESTIMATE } from "../../src/core/usage.ts";
+import { totalUse, useShort, WINDOWS_ESTIMATE } from "../../src/core/usage.ts";
 import type { SessionUse } from "../../src/core/usage.ts";
 import { itemNoun, words } from "./theme.ts";
 import type { ItemListRow } from "./api.ts";
@@ -66,7 +66,7 @@ function SessionDetails({ id, now, onTalk }: { id: string; now: number; onTalk?:
         {CHAT_ROLES[session.role] ?? session.role}
         {session.model ? ` · ${session.model}` : ""} · {session.status} · started {ago(session.startedAt, now)}, {session.live ? `running for ${length}` : `took ${length}`}
         {session.attempt > 1 ? ` · attempt ${session.attempt}` : ""}
-        {session.use && useWords(session.use) && <> · <Used use={session.use} /></>}
+        {session.use && useShort(session.use) && <> · <Used use={session.use} /></>}
       </p>
       {session.lastAction && <p class="reason">{session.live ? "Now: " : "Last: "}{session.lastAction}</p>}
       {session.endReason && <p class="reason">Ended: {session.endReason}</p>}
@@ -106,9 +106,12 @@ function SessionDetails({ id, now, onTalk }: { id: string; now: number; onTalk?:
   );
 }
 
-/** What a session used, in what its plan counts (decision 209); a windows' estimate says so on hover. */
+/** What a windows use means, on hover: the share of each usage window, and that it is an estimate. */
+const WINDOWS_TITLE = `The share of the plan's 5-hour window and of its week that this used. ${WINDOWS_ESTIMATE}`;
+
+/** What a session used, in what its plan counts (decision 209), in short ("5 h: 1.0 % · week: <0.1 %"); a windows' estimate says so on hover. */
 function Used({ use }: { use: SessionUse }) {
-  return use.kind === "windows" ? <span class="estimate" title={WINDOWS_ESTIMATE}>{useWords(use)}</span> : <span>{useWords(use)}</span>;
+  return use.kind === "windows" ? <span class="estimate" title={WINDOWS_TITLE}>{useShort(use)}</span> : <span>{useShort(use)}</span>;
 }
 
 /** The Rounds table: one row per step of the cycle, what it found or decided, what it did, then the Item's outcome. */
@@ -116,8 +119,13 @@ function Rounds({ rows, now, onTalk }: { rows: RoundRow[]; now: number; onTalk: 
   const [open, setOpen] = useState<Record<number, boolean>>({});
   if (rows.length === 0) return <p class="empty">No agent has worked on this yet.</p>;
   const steps = rows.filter((row) => row.kind !== "end");
-  const used = totalUse(steps.map((row) => row.use)).filter((use) => useWords(use) !== "");
+  const used = totalUse(steps.map((row) => row.use)).filter((use) => useShort(use) !== "");
   const time = steps.reduce((sum, row) => sum + (row.durationMs ?? 0), 0);
+  // The chat talks to the newest session of a role (`newestPerRole`): only that step's row offers it.
+  const reached = new Set([...new Map(rows.filter((row) => row.agentSession).map((row) => [row.step, row.agentSession!])).values()]);
+  // The Did column only when some row has something in it.
+  const did = rows.some((row) => row.did || row.commits.length > 0);
+  const columns = did ? 4 : 3;
   return (
     <>
       <table class="rounds">
@@ -125,7 +133,7 @@ function Rounds({ rows, now, onTalk }: { rows: RoundRow[]; now: number; onTalk: 
           <tr>
             <th scope="col">Step</th>
             <th scope="col">Found or decided</th>
-            <th scope="col">Did</th>
+            {did && <th scope="col">Did</th>}
             <th scope="col" class="num">Time · used</th>
           </tr>
         </thead>
@@ -152,18 +160,20 @@ function Rounds({ rows, now, onTalk }: { rows: RoundRow[]; now: number; onTalk: 
                     </ul>
                   )}
                 </td>
-                <td class="round-did">
-                  {row.did && <p><AgentText text={row.did} /></p>}
-                  {row.commits.length > 0 && (
-                    <p class="muted num">
-                      {row.kind === "step" ? (row.commits.length === 1 ? "Commit " : "Commits ") : ""}
-                      {row.commits.map((sha) => sha.slice(0, 7)).join(", ")}
-                    </p>
-                  )}
-                </td>
+                {did && (
+                  <td class="round-did">
+                    {row.did && <p><AgentText text={row.did} /></p>}
+                    {row.commits.length > 0 && (
+                      <p class="muted num">
+                        {row.kind === "step" ? (row.commits.length === 1 ? "Commit " : "Commits ") : ""}
+                        {row.commits.map((sha) => sha.slice(0, 7)).join(", ")}
+                      </p>
+                    )}
+                  </td>
+                )}
                 <td class="round-cost num muted">
                   {row.live ? "running" : row.durationMs !== undefined ? span(row.durationMs) : <time dateTime={row.at} title={row.at}>{ago(row.at, now)}</time>}
-                  {row.use && useWords(row.use) && <span class="round-used"><Used use={row.use} /></span>}
+                  {row.use && useShort(row.use) && <span class="round-used"><Used use={row.use} /></span>}
                   {row.session !== undefined && (
                     <button type="button" class="round-toggle" aria-expanded={shown} onClick={() => setOpen({ ...open, [index]: !shown })}>
                       {shown ? "Hide details" : "Details"}
@@ -173,10 +183,10 @@ function Rounds({ rows, now, onTalk }: { rows: RoundRow[]; now: number; onTalk: 
               </tr>,
             ];
             if (row.session !== undefined && shown) {
-              const agentSession = row.agentSession;
+              const agentSession = row.agentSession !== undefined && reached.has(row.agentSession) ? row.agentSession : undefined;
               out.push(
                 <tr key={`${index}-details`} class="round-more">
-                  <td colSpan={4}>
+                  <td colSpan={columns}>
                     <SessionDetails id={row.session} now={now} {...(agentSession ? { onTalk: () => onTalk(agentSession) } : {})} />
                   </td>
                 </tr>,

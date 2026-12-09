@@ -15,6 +15,13 @@ test("the history line of a question shows options as label: description, and pl
   assert.equal(text, "Asked: Which? Options: Keep: less work; Drop it; Wait Recommended: Keep");
 });
 
+test("a claim line tells its end only as a near span from the line, never a raw time", () => {
+  const line = (until: string) => describeLine({ line: 1, at: "2026-11-18T09:00:00.000Z", by: { ...agent }, kind: "claimed", data: { kind: "claimed", until }, key: "k" });
+  assert.equal(line("2026-11-18T11:00:00.000Z"), "Took the item for 2 h.");
+  assert.equal(line("2036-11-18T09:00:00.000Z"), "Took the item.");
+  assert.equal(line("soon"), "Took the item.");
+});
+
 test("a moved line says where the Item went, or where it came from with the comments there (#134)", () => {
   const line = (data: Record<string, unknown>) => describeLine({ line: 1, at: "2026-11-18T09:00:00.000Z", by: { ...robin, agent: false }, kind: "moved", data: { kind: "moved", ...data }, key: "k" });
   assert.equal(line({ to: "#12", host: "github" }), "Moved to #12 on GitHub.");

@@ -592,6 +592,18 @@ export function useWords(use: SessionUse): string {
   return parts.length === 0 ? "" : `≈ ${parts.join(" · ")}`;
 }
 
+/** A share of a window in a few characters: "12 %", "1.0 %", "<0.1 %". */
+const shareShort = (share: number): string => shareWords(share).replace(/^under /, "<");
+
+/**
+ * A session's use for a table cell: "$1.42", "2 premium requests", "5 h: 1.0 % · week: <0.1 %" (the estimate is said in the
+ * cell's tooltip, `WINDOWS_ESTIMATE`). Empty for a windows use without a window.
+ */
+export function useShort(use: SessionUse): string {
+  if (use.kind !== "windows") return useWords(use);
+  return (["five_hour", "seven_day"] as const).flatMap((kind) => (use[kind] === undefined ? [] : [`${WINDOW_WORDS[kind]}: ${shareShort(use[kind])}`])).join(" · ");
+}
+
 /** What the "≈" of a windows use means, for a tooltip. */
 export const WINDOWS_ESTIMATE =
   "An estimate: the plan reports its windows only for the whole account. Each rise between two readings is shared among the sessions that ran then, as the Usage tab and the pacing count it.";

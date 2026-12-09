@@ -65,15 +65,26 @@ function triage(fields: Record<string, unknown>, pending: Pending): { found: str
   } else if (fields.ready === true || text(fields.next) === "implement" || size) {
     parts.push(`Ready${size ? `, ${size}` : ""}.`);
   }
+  // What waits for a person, counted only: the questions themselves are in the page's own panel and under Your answers.
   if (asked.length > 0) {
-    // The one line Scope Soup parks for a rewrite already counts its questions ("Triage, round 1: a rewrite ... and 2 questions wait ...").
-    const whole = asked.length === 1 && /^Triage, round \d+:/.test(asked[0]!.question);
-    parts.push(whole ? asked[0]!.question : `${asked.length === 1 ? "One question" : `${asked.length} questions`} for you: ${asked.map((question) => question.question).join(" / ")}`);
+    parts.push(waitsWords(asked.map((question) => question.question)));
     tone = "person";
   }
   // A line from earlier with nothing else to go on: its summary, unless it is only the end reason.
   if (parts.length === 0 && text(fields.summary) && text(fields.summary) !== "Completed.") parts.push(text(fields.summary));
-  return { found: parts.join(" "), tone };
+  return { found: parts.length > 1 ? parts.map((part) => part.replace(/\.$/, "")).join(" · ") : parts.join(""), tone };
+}
+
+/**
+ * "a rewrite and 1 question", "2 questions": what a triage left waiting for a person. The one line Scope Soup parks for a rewrite
+ * counts its own questions ("Triage, round 1: a rewrite of the description and 2 questions wait ...").
+ */
+function waitsWords(questions: readonly string[]): string {
+  const count = (n: number): string => `${n} question${n === 1 ? "" : "s"}`;
+  const rewrite = questions.map((question) => /^Triage, round \d+: a rewrite of the description(?: and (\d+) questions? waits?)?/.exec(question)).find((match) => match !== null);
+  if (!rewrite) return count(questions.length);
+  const asked = rewrite[1] !== undefined ? Number(rewrite[1]) : questions.length - 1;
+  return asked > 0 ? `a rewrite and ${count(asked)}` : "a rewrite";
 }
 
 /** Builds the rows, oldest first, with the outcome last. */

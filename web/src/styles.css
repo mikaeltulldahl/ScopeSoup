@@ -641,7 +641,7 @@ body.dialog-open { overflow: hidden; }
 /* the Item page's Rounds table. A table from 641 px; below, each row is a block with its cells stacked, so nothing scrolls sideways at 375 px. */
 .rounds { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 .rounds th, .rounds td { padding: 6px 6px; border-top: 1px solid var(--line); text-align: left; vertical-align: top; font-weight: normal; overflow-wrap: anywhere; }
-.rounds thead th { border-top: 0; font-size: 0.75rem; color: var(--muted); }
+.rounds thead th { border-top: 0; font-size: 0.75rem; color: var(--muted); white-space: nowrap; }
 .rounds p { margin: 0 0 2px; }
 .rounds thead .num, .round-cost { text-align: right; }
 .round-step { width: 9.5rem; border-left: 3px solid transparent; }
@@ -653,6 +653,7 @@ body.dialog-open { overflow: hidden; }
 .round-going > .round-step { border-left-color: var(--accent); }
 .round-kind-end .round-name { text-transform: uppercase; font-size: 0.8rem; letter-spacing: 0.03em; }
 .round-cost { width: 9rem; }
+.round-did { min-width: 6rem; }
 .round-used { display: block; }
 .estimate { cursor: help; text-decoration: underline dotted; text-underline-offset: 2px; }
 .round-findings { margin: 2px 0 0; padding: 0; list-style: none; display: grid; gap: 3px; }

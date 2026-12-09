@@ -138,13 +138,13 @@ describe("the Rounds rows", { concurrency: 4 }, () => {
     assert.match(rows[3]!.found ?? "", /^Merged to main as aaaaaaa/);
   });
 
-  test("a rewrite's parked line already counts its questions, so no second count is put before it", () => {
+  test("a rewrite's parked line counts its own questions; the row only counts them", () => {
     const reason = "Triage, round 1: a rewrite of the description and 2 questions wait for an answer: 1. A? 2. B?";
     const log = [
       line(1, "question", { question: reason, options: [], parked: "needs-decision" }),
       line(1, "session", { role: "triage", model: "haiku", outcome: "succeeded", summary: "x", size: "medium", sessionId: "s1" }),
     ];
-    assert.equal(buildRounds({ log })[0]!.found, `Ready, medium. ${reason}`);
+    assert.equal(buildRounds({ log })[0]!.found, "Ready, medium · a rewrite and 2 questions");
   });
 
   test("a triage that asks questions, a failed session, a live one", () => {
@@ -156,7 +156,7 @@ describe("the Rounds rows", { concurrency: 4 }, () => {
     ];
     const live = session("s3", item, { role: "implement", model: "sonnet", startedAt: at(10), lastAction: "running the tests", agentSessionId: "agent-3" });
     const rows = buildRounds({ log, sessions: [live] });
-    assert.equal(rows[0]!.found, "Ready, small. One question for you: Which datum?");
+    assert.equal(rows[0]!.found, "Ready, small · 1 question");
     assert.equal(rows[0]!.tone, "person");
     assert.equal(rows[1]!.outcome, "failed");
     assert.equal(rows[1]!.found, "The session failed: turn limit reached");
