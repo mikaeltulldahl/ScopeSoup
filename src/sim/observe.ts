@@ -411,13 +411,14 @@ export function uniqueLeftovers(git: FakeGit): Set<string> {
 /** A fresh window: at most about one session's worth used (the simulator's own copy of the product's floor). */
 const FRESH: Record<UsageWindowKind, number> = { five_hour: 0.05, seven_day: 0.01 };
 
-export function overThePace(sample: UsageSample | null, now: number, budget: Record<UsageWindowKind, number>, longestMs: number, floor?: Record<UsageWindowKind, number>): boolean {
+export function overThePace(sample: UsageSample | null, now: number, budget: Record<UsageWindowKind, number | null>, longestMs: number, floor?: Record<UsageWindowKind, number>): boolean {
   const length: Record<UsageWindowKind, number> = { five_hour: 5 * 3600_000, seven_day: 7 * 24 * 3600_000 };
   return (sample?.windows ?? []).some((window) => {
     const reset = Date.parse(window.resetsAt);
     if (window.utilization === undefined || !(reset > now)) return false;
     const end = Math.min(reset, now + longestMs);
-    if (floor && window.utilization <= floor[window.kind]) return false;
-    return window.utilization > (budget[window.kind] * (end - (reset - length[window.kind]))) / length[window.kind];
+    const level = budget[window.kind];
+    if (level === null || (floor && window.utilization <= floor[window.kind])) return false;
+    return window.utilization > (level * (end - (reset - length[window.kind]))) / length[window.kind];
   });
 }

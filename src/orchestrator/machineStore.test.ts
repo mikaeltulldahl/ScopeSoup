@@ -11,12 +11,12 @@ import type { ProjectConfig } from "../config/types.ts";
 import { ref, session } from "../core/testing.ts";
 import type { UsageSample } from "../model/types.ts";
 import { openStore } from "../store/store.ts";
-import { DEFAULT_BUDGETS, folderMachineStore, historyPath, machineStoreDir, memoryMachine, openMachineStore, projectFile, projectKey, READING_STEP_MS, thinReadings } from "./machineStore.ts";
+import { budgetProblem, DEFAULT_BUDGETS, folderMachineStore, historyPath, machineStoreDir, memoryMachine, openMachineStore, projectFile, projectKey, READING_STEP_MS, thinReadings } from "./machineStore.ts";
 import { manifestPath, readManifest } from "../config/manifest.ts";
 import type { ProjectShare } from "./machineStore.ts";
 import { ownHistory, ownShare, pacer } from "./pacing.ts";
 import { sessionResultKey } from "./runner.ts";
-import { usageDecision } from "./tick.ts";
+import { allowanceReserve, usageDecision } from "./tick.ts";
 
 const NOW = "2026-11-25T12:00:00.000Z";
 const dirs: string[] = [];
@@ -62,6 +62,22 @@ describe("the machine's store", { concurrency: 4 }, () => {
     assert.deepEqual(b.budgets(), DEFAULT_BUDGETS);
     writeFileSync(join(dir, "budgets.json"), "{ not json");
     assert.deepEqual(b.budgets(), DEFAULT_BUDGETS);
+  });
+
+  test("no cap is a budget of null (decision 226): written and read back as null, and refused in no other shape", () => {
+    const dir = folder();
+    const a = folderMachineStore(dir, "a");
+    assert.deepEqual(a.setBudgets({ seven_day: null }), { five_hour: 0.8, seven_day: null });
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, "budgets.json"), "utf8")), { five_hour: 0.8, seven_day: null });
+    assert.deepEqual(folderMachineStore(dir, "b").budgets(), { five_hour: 0.8, seven_day: null });
+    assert.deepEqual(a.setBudgets({ seven_day: 1.2 }), { five_hour: 0.8, seven_day: 1.2 });
+    assert.equal(budgetProblem({ five_hour: null, seven_day: 2 }), null);
+    assert.equal(budgetProblem({ five_hour: 0 }), null);
+    for (const wrong of [2.05, -0.1, "none", Number.POSITIVE_INFINITY, undefined, Number.NaN]) assert.match(budgetProblem({ five_hour: wrong }) ?? "", /5-hour budget must be a number from 0 to 2, or null for no cap/);
+    assert.match(budgetProblem({ seven_day: "x" }) ?? "", /weekly budget/);
+    // No cap on the week keeps none of a monthly allowance back.
+    assert.equal(allowanceReserve({ five_hour: 0.8, seven_day: null }), 0);
+    assert.ok(Math.abs(allowanceReserve({ five_hour: 0.8, seven_day: 0.8 }) - 0.2) < 1e-9);
   });
 
   test("each project writes its own file whole; it reads the others', and a gone server's running sessions do not count, its reading and requests do", () => {
@@ -159,6 +175,7 @@ describe("one pace for the machine", { concurrency: 4 }, () => {
     const c = config();
     assert.equal(usageDecision(store, c, "implement", NOW, 0, memoryMachine().project("a")).allow, false);
     assert.equal(usageDecision(store, c, "implement", NOW, 0, memoryMachine({ five_hour: 0.9, seven_day: 0.8 }).project("a")).allow, true);
+    assert.equal(usageDecision(store, c, "implement", NOW, 0, memoryMachine({ five_hour: null, seven_day: 0.8 }).project("a")).allow, true);
     store.close();
   });
 });

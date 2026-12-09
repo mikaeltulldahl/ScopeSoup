@@ -401,7 +401,7 @@ export function useView<T extends { now: string }>(load: () => Promise<T>, key: 
  */
 export type ConfigView =
   | { present: false }
-  | { present: true; file: string; raw: unknown; config: ProjectConfig | null; errors: string[]; safeFields: string[]; sharedFields?: string[]; defaultModels: Readonly<Record<string, string>>; setupWatchDefault?: readonly string[]; levels: LevelChoice[]; mergeQueue?: MergeQueueSetup | null; implementModels?: readonly string[]; /** The machine's budgets (decision 213), the same for every project here. */ budgets?: { five_hour: number; seven_day: number } };
+  | { present: true; file: string; raw: unknown; config: ProjectConfig | null; errors: string[]; safeFields: string[]; sharedFields?: string[]; defaultModels: Readonly<Record<string, string>>; setupWatchDefault?: readonly string[]; levels: LevelChoice[]; mergeQueue?: MergeQueueSetup | null; implementModels?: readonly string[]; /** The machine's budgets (decision 213), the same for every project here. */ budgets?: { five_hour: number | null; seven_day: number | null } };
 
 export const fetchConfig = () => getJson<ConfigView>("/api/config");
 
