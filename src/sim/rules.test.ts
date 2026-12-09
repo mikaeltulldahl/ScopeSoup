@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { CardView } from "../core/views.ts";
-import type { RecordedAnswer, ScopeSoupEvent, WorkItem } from "../model/types.ts";
+import type { LogRecord, RecordedAnswer, ScopeSoupEvent, WorkItem } from "../model/types.ts";
 import type { Job, JobAt } from "../orchestrator/jobs.ts";
 import type { SessionRequest } from "../orchestrator/ports.ts";
 import { FakeGit } from "./git.ts";
@@ -1110,6 +1110,39 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("R5", picked, at({})), null, "the round's verdict takes it");
     const asked = obs({ items: at({ reviewers: [verdict] }).items, requests: [{ step: 1, path: "/api/item/move", body: { to: "todo" }, status: 200, response: {}, item: "A-1" }] });
     assert.equal(fires("R5", picked, asked), null, "a person's own change");
+  });
+  it("Q1", "a question a person answered asked again while the answer stands (#489)", () => {
+    const soup = { who: "scopesoup", agent: true, machine: "laptop-a" };
+    const ada = { who: "Ada", agent: false, machine: "laptop-a" };
+    const LATER = "2026-11-18T10:05:00.000Z";
+    const asked = (set: string, asks: string[], at = AT) => ({ at, by: soup, kind: "question", fields: { question: `Triage, round 1: ${asks.join(" ")}`, set: `${set}@${at}`, rewrite: 1, asks } });
+    const edited = (fields: Record<string, unknown>) => ({ at: LATER, by: ada, kind: "edited", fields });
+    const rejected = { at: LATER, by: ada, kind: "answer", fields: { answer: "Rejected the triage's rewrite: work from the description as it stands." } };
+    const text = workItem("A-1", { body: "Do it." });
+    const answer = (over: Partial<RecordedAnswer> = {}): RecordedAnswer => ({ subject: text.ref, answer: "yes 10", by: "Ada", at: AT, question: "Should it do part 10?", textHash: itemTextHash(text), ...over });
+    const step = (log: LogRecord[], answers: RecordedAnswer[], over: Partial<WorkItem> = {}) => {
+      const now = { ...text, ...over, log };
+      return obs({ machine: "laptop-a", answers, items: [item("A-1", NOTHING, { item: now, host: now })] });
+    };
+    const first = [asked("1", ["Should it do part 10?", "Triage proposes a link: A-1 is related to A-2 \"Other\"."])];
+    const again = [...first, asked("2", ["Should it do part 10?"], LATER)];
+    assert.match(fires("Q1", step(first, [answer()]), step(again, [answer()])) ?? "", /A-1: "Should it do part 10\?" was asked again at .*, though Ada answered it/);
+    // Not answered, or answered on another text, or something since that makes the answer stale.
+    assert.equal(fires("Q1", step(first, []), step(again, [])), null);
+    assert.equal(fires("Q1", step(first, [answer()]), step(again, [answer()], { body: "Do it otherwise." })), null, "the Item's text changed");
+    assert.equal(fires("Q1", step(first, [answer()]), step([...first, edited({ changed: ["work"], restart: "triage" }), ...again.slice(1)], [answer()])), null, "a person sent it back to Triage");
+    assert.equal(fires("Q1", step(first, [answer()]), step([...first, rejected, ...again.slice(1)], [answer()])), null, "the rewrite was rejected");
+    assert.equal(fires("Q1", step(first, [answer()]), step([...first, edited({ changed: ["state"], state: "todo" }), ...again.slice(1)], [answer()])), null, "reopened");
+    // A link proposal is asked again after a reject; another machine's question is that machine's knowledge.
+    const proposal = answer({ question: "Triage proposes a link: A-1 is related to A-2 \"Other\"." });
+    assert.equal(fires("Q1", step(first, [proposal]), step([...first, asked("2", [proposal.question!], LATER)], [proposal])), null);
+    const elsewhere = [...first, { ...asked("2", ["Should it do part 10?"], LATER), by: { ...soup, machine: "laptop-b" } }];
+    assert.equal(fires("Q1", step(first, [answer()]), step(elsewhere, [answer()])), null);
+    // An agent's decision parked alone is one too; Scope Soup's own question on a person's review is asked again for each new state of the work.
+    const one = (question: string, parked: string, at = LATER) => ({ at, by: soup, kind: "question", fields: { question, options: [{ label: "yes 10", description: "go" }], parked, set: `2@${at}` } });
+    assert.match(fires("Q1", step(first, [answer()]), step([...first, one("Should it do part 10?", "needs-decision")], [answer()])) ?? "", /asked again/);
+    const review = "The reviewer approved scopesoup/A-1 at 0000000. A person reviews it before the merge queue.";
+    assert.equal(fires("Q1", step(first, [answer({ question: review })]), step([...first, one(review, "needs-review")], [answer({ question: review })])), null);
   });
   it("R4", "a review session that is no role's, on another model, or a parallel one shown earlier sessions (#463)", () => {
     const review = (over: Partial<SessionRequest>, reviewers: "serial" | "parallel" = "parallel") => obs({ reviewers, started: [started("A-1", "review", over)] });

@@ -24,3 +24,9 @@ it("seed 272: a withdrawn link proposal that leaves nothing to ask ends its ques
 it("seed 243: an Item a claim finds waiting for a person counts against the cap in the same tick (#485)", async () => {
   await holds150([243], ["D9"]);
 });
+
+// A rewrite parked on a question and a link proposal; a person answered the question by its index, then the linked Item was closed and
+// the tick withdrew the proposal and parked the rewrite again as a new set, asking the answered question again (#489). Q1 failed on seed 321.
+it("seed 321: a question answered under a park whose link proposal is withdrawn is not asked again (#489)", async () => {
+  await holds150([321], ["Q1"]);
+});

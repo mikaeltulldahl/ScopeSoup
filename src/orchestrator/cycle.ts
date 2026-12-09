@@ -2278,7 +2278,7 @@ function rewriteReason(rewrite: Rewrite): string {
  * Duplicate proposals parked on this Item about a pair a person settled since (on the other Item: a close that took effect,
  * `duplicatePairSettled`), and link proposals about an Item a person closed since (#284), are withdrawn, each with an event: answering
  * them could only contradict that close, and the duplicate's close may close the one Item left (decision 119). Their comments on the
- * host are withdrawn and what is left is asked again; with nothing left (no other question, a rewrite that changes nothing, no labels),
+ * host are withdrawn and what is left is asked again, less the questions a person answered meanwhile (#489); with nothing left (no other question, a rewrite that changes nothing, no labels),
  * the Item goes on from triage's other verdicts as if the proposal were rejected.
  * True when the job is no longer parked as it was. The wait holds no claim, so
  * this machine claims the Item first (`holdFor`, #271).
@@ -2303,7 +2303,9 @@ export async function withdrawSettledDuplicates(ctx: Context, job: Job): Promise
   });
   if (pairs.length === 0 || !(await holdFor(ctx, job))) return false;
   const withdrawn = pairs.map((each) => each.question);
-  const left = rewrite.questions.filter((question) => !withdrawn.includes(question));
+  // A question of the rewrite a person answered already (by its index, under the park withdrawn) is not asked again (#489).
+  const item = store.get<WorkItem>(job.item);
+  const left = rewrite.questions.filter((question) => !withdrawn.includes(question) && (question.link || question.duplicateOf || !item || !reusableAnswer(answers, item, question)));
   const settles = left.length === 0 && sameText(rewrite.text, rewrite.original) && !(rewrite.labels && !isEmptyChange(rewrite.labels));
   // With nothing left to ask, the park's question line in the Item's log is ended first, so no board shows it open after the job went on
   // (#485). Not written, the park stays as it is and the next tick tries again.
