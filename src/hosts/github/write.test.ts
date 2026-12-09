@@ -89,6 +89,23 @@ test("closeWork comments, then closes the issue as completed; the re-read must s
   await assert.rejects(host.write!.closeWork!({ host: "github", kind: "work", id: "7" }, "Merged."), /did not apply it on #7 \(state not closed\)/);
 });
 
+test("closeWork of a merge with a token that cannot say its login (an App token: /user is 403) posts its comment and closes", async () => {
+  const f = fake({
+    "GET /user": [403, { message: "Resource not accessible by integration" }],
+    "GET /repos/harbour/tides/issues/7/comments?per_page=100": [200, []],
+    "POST /repos/harbour/tides/issues/7/comments": [201, { id: 1 }],
+    "PATCH /repos/harbour/tides/issues/7": [200, { number: 7, state: "closed" }],
+    "GET /repos/harbour/tides/issues/7": [200, { number: 7, state: "closed", state_reason: "completed" }],
+  });
+  const host = createGitHubHost({ ...config, fetchImpl: f.fetchImpl, allowWrites: true });
+  await host.write!.closeWork!({ host: "github", kind: "work", id: "7" }, "Merged in abc123.", { sha: "abc123", target: "main" });
+  // No login, so no comment counts as its own: the comment is posted.
+  assert.deepEqual(f.calls.filter((call) => call.method !== "GET").map((call) => [call.method, call.path]), [
+    ["POST", "/repos/harbour/tides/issues/7/comments"],
+    ["PATCH", "/repos/harbour/tides/issues/7"],
+  ]);
+});
+
 test("closeChange comments on an open pull request, then closes it", async () => {
   const f = fake({
     "POST /repos/harbour/tides/issues/41/comments": [201, { id: 1 }],

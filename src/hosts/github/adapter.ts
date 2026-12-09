@@ -587,9 +587,10 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     return posted;
   }
 
-  /** Whether this token's account has a comment with this text on the issue. */
+  /** Whether this token's account has a comment with this text on the issue; false when the token cannot say its login. */
   const postedBySelf = async (issue: string, body: string): Promise<boolean> => {
-    const self = (await info.whoami()).id.toLowerCase();
+    const self = (await ownLogin())?.toLowerCase();
+    if (!self) return false;
     const comments = await client.list<RestComment>(r(`/issues/${issue}/comments?per_page=100`));
     return comments.data.some((each) => each.user?.login.toLowerCase() === self && (each.body ?? "").trim() === body.trim());
   };
