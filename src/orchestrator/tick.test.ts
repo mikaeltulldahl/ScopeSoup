@@ -2461,6 +2461,51 @@ test("merging by queue: a long check runs beside the ticks; a tick starts ready 
   assert.equal(calls.filter((call) => call === "acquire").length, 1);
 });
 
+test("merging by queue: a notice of the drain asks for a tick at once, instead of waiting for the next interval (the merge showed up to a minute late)", async () => {
+  const w = world(config(QUEUE), [item("1")]);
+  const queue = fakeQueue();
+  w.queue = queue;
+  w.mergeQueue = { async acquire() { return { held: true, until: "x" }; }, async release() {}, async peek() { return null; } };
+  queue.state = () => ({ entries: [{}], batches: [] }) as never;
+  await toHandOver(w);
+  let open: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  queue.drain = async (sink) => {
+    await gate;
+    await sink.deliver({ kind: "mark-merged", batch: 3, tested: SHA2, members: [{ change: ref("1"), sha: SHA2, head: SHA }] });
+  };
+  let woken = 0;
+  const run = (): ReturnType<typeof tick> => tick({ ...w.depsFor(), queueWaitMs: 20, wakeTick: () => void woken++ });
+  await run();
+  assert.equal(woken, 0, "nothing to apply yet");
+  open();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(woken, 1, "the drain's notice asked for a tick");
+  await run();
+  assert.equal(shaOf(w.job("1")), SHA2);
+});
+
+test("merging by queue: the drain's notices ask for a tick at most every few seconds, so a notice that cannot be applied does not make the loop spin", async () => {
+  const w = world(config(QUEUE), [item("1")]);
+  const queue = fakeQueue();
+  w.queue = queue;
+  w.mergeQueue = { async acquire() { return { held: true, until: "x" }; }, async release() {}, async peek() { return null; } };
+  queue.state = () => ({ entries: [{}], batches: [] }) as never;
+  await toHandOver(w);
+  queue.drain = async (sink) => {
+    await sink.deliver({ kind: "mark-merged", batch: 3, tested: SHA2, members: [{ change: ref("1"), sha: SHA2, head: SHA }] }).catch(() => {});
+  };
+  let woken = 0;
+  const run = (): ReturnType<typeof tick> => tick({ ...w.depsFor(), queueWaitMs: 20, wakeTick: () => void woken++ });
+  for (let i = 0; i < 5; i++) {
+    await run();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.ok(woken <= 1, `asked for ${woken} ticks in a few milliseconds`);
+});
+
 test("merging by queue: Stop ends a running check's drain; its waiting notice is refused and not applied, and the lease is given back", async () => {
   const w = world(config(QUEUE), [item("1")]);
   const queue = fakeQueue();

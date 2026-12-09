@@ -18,7 +18,7 @@ export function progressLabel(progress: Progress, now: number): string {
   const { elapsed } = current(progress, now);
   if (progress.state === "waiting-for-runner") return `waiting for a runner · ${clockSpan(elapsed)}`;
   if (progress.state === "indeterminate") return `${clockSpan(elapsed)} · no estimate yet`;
-  if (progress.state === "running" && progress.estimateMs) return `${clockSpan(elapsed)} / ~${clockSpan(progress.estimateMs)}`;
+  if (progress.state === "running" && progress.estimateMs) return `${clockSpan(elapsed)} / ~${clockSpan(Math.max(progress.estimateMs, 1000))}`;
   return progress.words;
 }
 

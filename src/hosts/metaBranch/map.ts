@@ -1,7 +1,7 @@
 // Pure mapping from what the meta branch holds (each item's `item.md` and log) to the model.
 
 import type { Actor, Assumption, Change, DraftRole, HistoryLine, KeptLink, Ref, Revision, Verdict, WorkItem } from "../../model/types.ts";
-import { asOptions, optionText } from "../../model/types.ts";
+import { actorOfWriter, describeLine as describe, MAX_HISTORY_TEXT } from "../../model/logWords.ts";
 import type { ParsedItem } from "./item.ts";
 import { parseItem } from "./item.ts";
 import type { LogActor, LogEntry, LogPicture, VerdictLine } from "./log.ts";
@@ -64,75 +64,13 @@ export const changeRef = (scope: MetaScope, id: string): Ref => ({ host: scope.h
 export const MAX_ECHO = 200;
 const clip = (text: string): string => (text.length <= MAX_ECHO ? text : `${text.slice(0, MAX_ECHO - 1)}…`);
 
-export function actorOf(by: LogActor): Actor {
-  const actor: Actor = by.machine ? { id: `${by.who}@${by.machine}`, name: `${by.who} on ${by.machine}` } : { id: by.who, name: by.who };
-  if (by.agent) actor.bot = true;
-  return actor;
-}
+export const actorOf = (by: LogActor): Actor => actorOfWriter(by);
 
-/** The most text of one log line shown in the item's history. */
-export const MAX_HISTORY_TEXT = 2000;
+// The words of a log line are in `model/logWords.ts`, which the item page also uses for a GitHub or Jira Item's record.
+export { MAX_HISTORY_TEXT };
 
-const words = (value: unknown): string => (typeof value === "string" ? value.trim() : Array.isArray(value) ? asOptions(value).map(optionText).join("; ") : "");
-const short = (sha: unknown): string => (typeof sha === "string" ? sha.slice(0, 9) : "");
-
-/** One log line in words, for the item page. Nothing in it is interpreted, only quoted. */
-export function describeLine(entry: LogEntry): string {
-  const d = entry.data;
-  const tail = (label: string, value: unknown): string => (words(value) ? ` ${label}${words(value)}` : "");
-  switch (entry.kind) {
-    case "created":
-      return typeof d.proposedBy === "string" ? `Proposed as a draft by the ${words(d.role) || "agent"} of ${words(d.proposedBy.split(":").slice(2).join(":"))}.` : "Created the item.";
-    case "approving":
-      return typeof d.to === "string" ? `Made ${words(d.to)} for the draft on the project's host.` : "Began approving the draft: it moves to the project's host.";
-    case "approved":
-      return "Approved the draft.";
-    case "restructuring":
-      return "Began to decide on the proposed restructuring.";
-    case "edited":
-      // A description replaced by an accepted triage rewrite keeps the text it replaced in its line.
-      return `${words(d.changed) ? `Changed ${words(d.changed).replace(/; /g, ", ")}` : "Edited the item"}${words(d.via) ? ` (${words(d.via)})` : ""}.${typeof d.was === "string" ? ` Before: ${d.was.trim() || "(no description)"}` : ""}`;
-    case "blocked":
-      return Array.isArray(d.on) && d.on.length > 0 ? `Blocked by ${words(d.on)}.` : "Not blocked any more.";
-    case "claimed":
-      return typeof d.for === "string" && d.for.trim() ? `Gave the item to ${d.for.trim()}.` : `Took the item until ${words(d.until)}.`;
-    case "released":
-      return `Let the item go.${tail("", d.reason)}`;
-    case "scope":
-      return `Set the size to ${words(d.size) || "?"} and the paths to ${Array.isArray(d.paths) && d.paths.length > 0 ? words(d.paths) : "none"}.`;
-    case "session":
-      return `Session${tail("", d.role)}${tail("ended: ", d.outcome)}.${tail("", d.summary)}`;
-    case "question":
-      return `Asked: ${words(d.question)}${tail("Options: ", d.options)}${tail("Recommended: ", d.recommendation)}`;
-    case "answer":
-      return `Answered: ${words(d.answer)}`;
-    case "assumption":
-      // An implementor's recorded decisions; an older line has only `assumption`.
-      return Array.isArray(d.decisions)
-        ? `Decided itself: ${d.decisions.map((each) => (typeof each === "object" && each !== null ? `${words((each as Record<string, unknown>).question)} ${words((each as Record<string, unknown>).chosen)}` : "")).filter(Boolean).join("; ")}`
-        : `Assumed: ${words(d.assumption)}`;
-    case "accepted":
-      return "Accepted a decision the implementor took itself.";
-    case "overturned":
-      return `Overturned a decision the implementor took itself: ${words(d.answer)}${d.work === true ? " It went into the running work." : tail("New Item: ", d.item)}`;
-    case "revision":
-      return `New revision ${short(d.sha)}${tail("on ", d.branch)}.`;
-    case "review":
-      return `Review: ${words(d.verdict)} on ${short(d.sha)}.${tail("", d.findings)}`;
-    case "check":
-      return `Check${tail("", d.command)}: ${words(d.verdict)} on ${short(d.sha)}.${tail("", d.findings)}`;
-    case "merged":
-      return `Merged ${short(d.sha)}${tail("in ", d.target)}.`;
-    case "moved":
-      // Moved away (`to`), or moved here from GitHub or Jira (`from`), with the comments there as `history` (#134).
-      if (typeof d.from === "string") return `Moved here from ${words(d.from)}${d.host === "jira" ? " on Jira" : d.host === "github" ? " on GitHub" : ""}.${typeof d.history === "string" && d.history.trim() !== "" ? ` Comments there:\n${d.history.trim()}` : ""}`;
-      return `Moved to ${words(d.to)}${d.host === "jira" ? " on Jira" : d.host === "github" ? " on GitHub" : ""}.`;
-    default: {
-      const rest = Object.fromEntries(Object.entries(d).filter(([key]) => key !== "at" && key !== "by" && key !== "kind"));
-      return `${entry.kind}: ${JSON.stringify(rest)}`;
-    }
-  }
-}
+/** One log line in words, for the item page (`model/logWords.ts`). */
+export const describeLine = (entry: LogEntry): string => describe(entry);
 
 function history(picture: LogPicture): HistoryLine[] {
   // A restructuring is begun once; the lines that keep it, note what is done or let it go are for the machines (decision 183).

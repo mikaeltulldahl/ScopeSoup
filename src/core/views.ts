@@ -68,6 +68,13 @@ export interface RoundFinding {
  * One row of the Item page's Rounds table: a step of the cycle (a session, the check at level 4) or the Item's outcome.
  * Every text in it was written by agents or read from a log: data, shown as text.
  */
+/**
+ * How a row of the Rounds table went: "good" (it went well: ready, an implementor that finished, approved, passed, merged), "bad" (it
+ * failed, or the review asks for changes, or it escalated), "person" (a person is waited for), "going" (what runs or waits for Scope
+ * Soup itself now: a session, the queue, the check).
+ */
+export type RoundTone = "good" | "bad" | "person" | "going";
+
 export interface RoundRow {
   /** "step": a session; "check": the merge's check at level 4; "end": merged, or parked (escalated, waiting for you). */
   kind: "step" | "check" | "end";
@@ -92,8 +99,8 @@ export interface RoundRow {
   durationMs?: number;
   /** What the session used (decision 209): dollars from its log line when it ran on an API key, else from this machine's records. */
   use?: SessionUse;
-  /** "good" (ready, approved, passed, merged), "bad" (changes asked, failed, escalated), "wait" (a person's turn, running). */
-  tone?: "good" | "bad" | "wait";
+  /** The colour at the row's left, and the words say it too (`RoundTone`). A row that only lists commits has none. */
+  tone?: RoundTone;
   /** The session ended otherwise than it should: "failed", "cancelled", "limit". */
   outcome?: string;
   /** The session runs now. */

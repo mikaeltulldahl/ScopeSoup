@@ -1,5 +1,6 @@
 // The item page: the item drawn with everything attached. It stores nothing of its own.
 
+import { historyOf } from "./history.ts";
 import { itemTextHash } from "./answerReuse.ts";
 import { doneOps, listKey, restructuringNow } from "./restructure.ts";
 import type { Ref, Run, WorkItem } from "../model/types.ts";
@@ -161,12 +162,15 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
     rounds: [],
     links: [],
     proposals: [],
-    history: item.history ?? [],
+    history: historyOf(item),
     assumptions: assumptionViews(item, index),
   };
   const parked = index.parkedByWork.get(key);
   // The steps from the item's log (meta branch), or from Scope Soup's records (GitHub, Jira); costs and links from the store's sessions.
-  const mergedMark = item.merged && !item.merged.reopened ? item.merged : undefined;
+  // (A job closed because nothing was left has no merge commit: sha "", and no merged row.) That it merged is known from the Item's mark (the host's `merged` comment) or, before that is read back, from the store's job: either decides the row's words and colour.
+  const job = index.jobByWork.get(key);
+  const jobMerged = job?.phase.at === "merged" && job.phase.sha !== "" ? { sha: job.phase.sha, target: situation.change?.target ?? "the main branch", at: parked?.at ?? item.updatedAt } : undefined;
+  const mergedMark = item.merged ? (item.merged.reopened ? undefined : item.merged) : jobMerged;
   page.rounds = buildRounds({
     log: item.log ?? item.hostRecord?.log ?? [],
     sessions: index.sessionsBySubject.get(key) ?? [],

@@ -4,7 +4,7 @@ import { isApproved, laneOf, situate } from "./lanes.ts";
 import { assessAll, waitingQueue } from "./turns.ts";
 import { buildIndex } from "./snapshot.ts";
 import type { SessionRole } from "../model/types.ts";
-import { at, batch, change, member, ref, session, snapshot, verdict, work } from "./testing.ts";
+import { at, batch, change, member, queued, ref, session, snapshot, verdict, work } from "./testing.ts";
 
 const person = { id: "pat", name: "Pat" };
 
@@ -134,10 +134,10 @@ test("batches: testing and bisecting are checking, forming and requeued are queu
       works,
       changes,
       batches: [
-        batch(1, [member(10)]),
-        batch(2, [member(20), member(60, "requeued")], { status: "bisecting" }),
-        batch(3, [member(30, "waiting")], { status: "forming" }),
-        batch(4, [member(40, "culprit"), member(50, "requeued")], { status: "failed", finishedAt: at(-5) }),
+        batch(1, [queued(1)]),
+        batch(2, [queued(2), queued(6, "requeued")], { status: "bisecting" }),
+        batch(3, [queued(3, "waiting")], { status: "forming" }),
+        batch(4, [queued(4, "culprit", 40), queued(5, "requeued")], { status: "failed", finishedAt: at(-5) }),
       ],
     }),
   );

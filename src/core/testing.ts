@@ -59,6 +59,11 @@ export function member(changeId: string | number, state: BatchMember["state"] = 
   return { change: ref("change", changeId), sha: `sha-${changeId}`, state };
 }
 
+/** A batch member as the merge queue writes it: by the Item (`queueMerge` hands it `job.item`), not by a change. */
+export function queued(workId: string | number, state: BatchMember["state"] = "testing", changeId: string | number = workId): BatchMember {
+  return { change: ref("work", workId), sha: `sha-${changeId}`, state };
+}
+
 export function batch(id: string | number, members: BatchMember[], over: Partial<Batch> = {}): Batch {
   return { ref: ref("batch", id, "scopesoup"), status: "testing", base: "base000", members, runs: [], probes: [], startedAt: T0, ...over };
 }

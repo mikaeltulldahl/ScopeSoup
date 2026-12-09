@@ -9,7 +9,7 @@
 
 import { asProposedRestructuring, opsWords } from "../model/restructure.ts";
 import type { LogRecord, Parked, Session } from "../model/types.ts";
-import type { RoundFinding, RoundRow } from "./views.ts";
+import type { RoundFinding, RoundRow, RoundTone } from "./views.ts";
 
 export interface RoundsInput {
   /** The item's log, oldest first: meta branch's `log`, or a GitHub or Jira issue's record (`hostRecord.log`). */
@@ -18,7 +18,7 @@ export interface RoundsInput {
   sessions?: readonly Session[];
   /** Where the orchestrator put the item down, when it did. */
   parked?: Pick<Parked, "as" | "reason" | "at">;
-  /** A GitHub or Jira issue's `merged` comment: its log has no `merged` line. */
+  /** That it merged, when the log has no `merged` line yet: a GitHub or Jira issue's `merged` comment, or the store's job. One source for the row's words and its colour. */
   merged?: { sha: string; target: string; batch?: number; at: string };
 }
 
@@ -46,16 +46,16 @@ interface Pending {
 const empty = (): Pending => ({ commits: [], questions: [] });
 
 /** The triage's verdict in a sentence, from its session line and the questions written with it. */
-function triage(fields: Record<string, unknown>, pending: Pending): { found: string; tone: RoundRow["tone"] } {
+function triage(fields: Record<string, unknown>, pending: Pending): { found: string; tone: RoundTone } {
   const size = text(fields.size);
   const notReady = pending.questions.find((question) => question.parked === "not-ready");
   const split = pending.questions.find((question) => question.proposal !== undefined);
   const asked = pending.questions.filter((question) => question.parked === "needs-decision" && question.proposal === undefined);
   const parts: string[] = [];
-  let tone: RoundRow["tone"] = "good";
+  let tone: RoundTone = "good";
   if (split) {
     parts.push(`Proposes a restructuring: ${split.proposal}.`);
-    tone = "wait";
+    tone = "person";
   } else if (notReady || fields.ready === false) {
     parts.push(notReady ? notReady.question.replace(/^Triage: /, "") : `Not ready.${text(fields.summary) ? ` ${text(fields.summary)}` : ""}`);
     tone = "bad";
@@ -66,7 +66,7 @@ function triage(fields: Record<string, unknown>, pending: Pending): { found: str
     // The one line Scope Soup parks for a rewrite already counts its questions ("Triage, round 1: a rewrite ... and 2 questions wait ...").
     const whole = asked.length === 1 && /^Triage, round \d+:/.test(asked[0]!.question);
     parts.push(whole ? asked[0]!.question : `${asked.length === 1 ? "One question" : `${asked.length} questions`} for you: ${asked.map((question) => question.question).join(" / ")}`);
-    tone = "wait";
+    tone = "person";
   }
   // A line from earlier with nothing else to go on: its summary, unless it is only the end reason.
   if (parts.length === 0 && text(fields.summary) && text(fields.summary) !== "Completed.") parts.push(text(fields.summary));
@@ -156,7 +156,7 @@ export function buildRounds(input: RoundsInput): RoundRow[] {
         const session = sessionOf(f, line.at);
         if (session) used.add(session.ref.id);
         const outcome = text(f.outcome);
-        const row: RoundRow = { kind: "step", step: STEP_WORDS[role] ?? (role || "session"), at: line.at, findings: [], commits: pending.commits };
+        const row: RoundRow = { kind: "step", step: STEP_WORDS[role] ?? (role || "session"), at: line.at, findings: [], commits: pending.commits, tone: "good" };
         const model = text(f.model) || session?.model;
         if (model) row.model = model;
         const durationMs = number(f.durationMs);
@@ -170,7 +170,8 @@ export function buildRounds(input: RoundsInput): RoundRow[] {
         if (outcome && outcome !== "succeeded") {
           row.outcome = outcome;
           row.found = `The session ${outcome === "limit" ? "hit the usage limit" : outcome === "cancelled" ? "was stopped" : "failed"}${summary ? `: ${summary}` : "."}`;
-          row.tone = outcome === "failed" ? "bad" : "wait";
+          // A session that hit the usage limit resumes by itself; one that was stopped waits for a person to say what next.
+          row.tone = outcome === "failed" ? "bad" : outcome === "limit" ? "going" : "person";
         } else if (role === "triage") {
           const look = triage(f, pending);
           if (look.found) row.found = look.found;
@@ -183,7 +184,7 @@ export function buildRounds(input: RoundsInput): RoundRow[] {
           const asked = pending.questions.filter((question) => question.parked === "needs-decision");
           if (asked.length > 0) {
             row.found = `Asks you: ${asked.map((question) => question.question).join(" / ")}`;
-            row.tone = "wait";
+            row.tone = "person";
           }
           resumeWhy = undefined;
         } else if (role === "review") {
@@ -209,14 +210,15 @@ export function buildRounds(input: RoundsInput): RoundRow[] {
     }
   }
 
-  // Commits nobody's session line claimed (a person's hand-back): a row of their own.
+  // Commits nobody's session line claimed (a person's hand-back): a row of their own. The merge's own commit is not one: it is the merged row's.
+  if (input.merged && input.merged.sha !== "") pending.commits = pending.commits.filter((sha) => !sha.startsWith(input.merged!.sha) && !input.merged!.sha.startsWith(sha));
   if (pending.commits.length > 0) rows.push({ kind: "step", step: "commits", at: input.log[input.log.length - 1]?.at ?? "", findings: [], commits: pending.commits, did: `${pending.commits.length} new commit${pending.commits.length === 1 ? "" : "s"} on the branch.` });
 
   // Sessions running now: their line is written when they end.
   for (const session of sessions) {
     if (used.has(session.ref.id) || !LIVE.includes(session.status) || session.finishedAt) continue;
     const role = STEP_WORDS[session.role] ?? session.role;
-    const row: RoundRow = { kind: "step", step: role, at: session.startedAt, findings: [], commits: [], live: true, tone: "wait", session: session.ref.id, found: session.lastAction ? `Now: ${session.lastAction}` : "Running." };
+    const row: RoundRow = { kind: "step", step: role, at: session.startedAt, findings: [], commits: [], live: true, tone: "going", session: session.ref.id, found: session.lastAction ? `Now: ${session.lastAction}` : "Running." };
     if (session.model) row.model = session.model;
     if (session.agentSessionId) row.agentSession = session.agentSessionId;
     if (session.costUsd !== undefined) row.use = { kind: "usd", usd: session.costUsd };
@@ -252,13 +254,13 @@ function parkedRow(parked: Pick<Parked, "as" | "reason" | "at">): RoundRow | nul
       return { ...base, step: "escalated", tone: "bad" };
     case "needs-decision":
     case "not-ready":
-      return { ...base, step: "waiting for you", tone: "wait" };
+      return { ...base, step: "waiting for you", tone: "person" };
     case "handed-over":
-      return { ...base, step: "waiting for you", found: `To merge: ${parked.reason}`, tone: "wait" };
+      return { ...base, step: "waiting for you", found: `To merge: ${parked.reason}`, tone: "person" };
     case "queued":
-      return { ...base, step: "in the merge queue", tone: "wait" };
+      return { ...base, step: "in the merge queue", tone: "going" };
     default:
-      return { ...base, step: String(parked.as), tone: "wait" };
+      return { ...base, step: String(parked.as), tone: "going" };
   }
 }
 
