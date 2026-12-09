@@ -346,6 +346,8 @@ function launch(ctx: Context, queue: QueueDriver, leased: boolean): Run {
     deliver: (notice) => new Promise<void>((resolve, reject) => {
       run.deliveries.push({ notice, resolve, reject });
       wake();
+      // The tick that started the drain moved on long ago: ask for one that applies this, not the one a whole interval from now.
+      ctx.deps.wakeTick?.();
     }),
   };
   run.promise = (async () => {

@@ -356,7 +356,7 @@ async function main(): Promise<void> {
     const ciRefused = githubCiRefusal(first.config, hostSet.github?.repo) ?? undefined;
     if (ciRefused) console.log(`Merging waits for no CI: ${ciRefused}.`);
     loop = createLoop({
-      store, runner, config, actions, now: iso, ...(drafts ? { drafts } : {}), resources: units, ...(mergeQueue ? { mergeQueue } : {}),
+      store, runner, config, actions, now: iso, wakeTick: () => loop?.refresh(), ...(drafts ? { drafts } : {}), resources: units, ...(mergeQueue ? { mergeQueue } : {}),
       // Merging through the merge queue (level 4): its own clone, the check command, Start/Pause merge queue.
       // With mergeQueue.ci "github" the project's CI on the writable GitHub host (remote checked above) checks each batch.
       queue: queue = createQueueDriver({ store, config: current, git: realGit, runCheck: createCheckRunner(realProcesses), runSetup: createSetupRunner(realProcesses, process.env, () => config.load().config ?? undefined), now: iso, paused: () => !mergeQueueOn(store) || (config.load().config?.level ?? 4) < 4, stopped: () => mergeQueueStopped(store), resources: units, ...(writable?.queueCi && !ciRefused ? { ci: writable.queueCi } : {}), ...(ciRefused ? { ciRefused } : {}) }),
