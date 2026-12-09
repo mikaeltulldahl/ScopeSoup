@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { buildBoard } from "./core/board.ts";
 import type { BoardView } from "./core/views.ts";
 import { at, ref, session, snapshot, work } from "./core/testing.ts";
-import { happenings, withoutNames } from "../web/src/replay.ts";
+import { happenings, startOf, withoutNames } from "../web/src/replay.ts";
 
 /** A frame `minutes` after T0 with the first `done` of 3 Items done and Item 3 being implemented from minute 1. */
 const frame = (minutes: number, done: number): { at: string; board: BoardView } => ({
@@ -23,6 +23,11 @@ test("what happened is said by card, in the lane's words, naming nobody", () => 
   assert.deepEqual(happenings(a, b).map((each) => [each.what, each.words]), [["#3 Item 3", "an agent writes the change"]]);
   assert.deepEqual(happenings(b, c).map((each) => [each.what, each.words]), [["#1 Item 1", "moves to Done"]]);
   assert.deepEqual(happenings(c, c), []);
+});
+
+test("a replay starts at the last day of the history", () => {
+  assert.equal(startOf([at(0), at(60), at(25 * 60), at(26 * 60)].map((each) => ({ at: each }))), 2);
+  assert.equal(startOf([{ at: at(0) }, { at: at(5) }]), 0);
 });
 
 test("the clean view has no names of people or machines", () => {

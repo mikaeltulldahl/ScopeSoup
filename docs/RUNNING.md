@@ -134,7 +134,7 @@ The overview starts with **Your turn**: everything that waits for a person (ques
 
 A lane's header holds its switch ("Start, Pause and Stop"). A card opens the Item page: the description, the questions with their options, the Rounds table and history, the files changed, and the State menu ("Item commands"). The header links Items (search), Merge queue, Activity, Commits, Usage and Settings, and has Sync now and Stop; the status line under it says what runs, forecasts the usage windows and shows alerts.
 
-**Replay** (with Items on the meta branch only; a button on Activity) shows the board as it was at each commit of the meta branch that changed an Item, played one step at a time. It is rebuilt from the Items alone, as a board without an orchestrator is: what only this machine's store knew then (the agents at work, the switches, the merge queue, the usage) is not shown. "Clean view" leaves only the board and a line of what happened, without names of people or machines; Space plays and pauses, Esc brings the controls back.
+**Replay** (with Items on the meta branch only; a button on Activity) shows the board as it was at each commit of the meta branch that changed an Item, played one step at a time from the start of the last day of its history. It is rebuilt from the Items alone, as a board without an orchestrator is: what only this machine's store knew then (the agents at work, the switches, the merge queue, the usage) is not shown. "Clean view" leaves only the board and a line of what happened, without names of people or machines; Space plays and pauses, Esc brings the controls back.
 
 ## The project's configuration
 

@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { BoardView } from "./api.ts";
 import { fetchPastBoard, fetchReplay, PastTime } from "./api.ts";
 import { Overview } from "./Overview.tsx";
-import { happenings, STEP_MS, withoutNames } from "./replay.ts";
+import { happenings, startOf, STEP_MS, withoutNames } from "./replay.ts";
 import "./replay.css";
 
 type Step = { commit: string; at: string };
@@ -34,7 +34,7 @@ export function Replay() {
 const when = (iso: string): string => new Date(iso).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 function Player({ steps }: { steps: Step[] }) {
-  const [index, setIndex] = useState(0);
+  const [index, setIndex] = useState(() => startOf(steps));
   const [playing, setPlaying] = useState(false);
   const [view, setView] = useState<"controls" | "clean">("controls");
   const last = steps.length - 1;
@@ -73,7 +73,7 @@ function Player({ steps }: { steps: Step[] }) {
     return () => window.clearTimeout(timer);
   }, [playing, index, ready]);
   const toggle = () => {
-    if (!playing && index === last) setIndex(0);
+    if (!playing && index === last) setIndex(startOf(steps));
     setPlaying(!playing);
   };
   const step = (by: number) => {
