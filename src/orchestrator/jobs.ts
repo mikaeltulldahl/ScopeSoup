@@ -1403,8 +1403,9 @@ export function settledWords(job: Job, item: Pick<WorkItem, "log" | "openQuestio
     return line && !line.by.agent ? `${line.by.who || "A person"} answered: ${String(line.fields.answer).replace(/[.\s]+$/, "")}. ${goesOnWords(job)}` : `The restructuring is decided. ${goesOnWords(job)}`;
   }
   if (ask?.is === "rewrite" && rewriteLeft(job, item) === "nothing") return `The triage's rewrite (round ${ask.rewrite.round}) was decided on ${job.item.host}; the machine that decided goes on with it, or this one does after a few minutes`;
-  // Question comments on the host (GitHub, Jira), each answered there by a reply or on a board: the next tick goes on.
-  const onHost = questionsSettled(job, item);
+  // Question comments on the host (GitHub, Jira), each answered there by a reply or on a board: the next tick goes on. A rewrite's
+  // questions answered leave the rewrite to decide, which `rewriteLeft` words.
+  const onHost = ask?.is === "rewrite" ? null : questionsSettled(job, item);
   if (onHost && !onHost.withdrawn) return `${onHost.reason.replace(/[.\s]+$/, "")}. ${goesOnWords(job)}`;
   if (!answeredInLog(job, item)) return undefined;
   const given = (askedInLog(job, item) ?? []).flatMap((each) => (each.answer ? [each.answer] : []));
