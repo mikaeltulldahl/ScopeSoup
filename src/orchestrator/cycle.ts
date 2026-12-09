@@ -1346,7 +1346,7 @@ async function settleSessionMerge(ctx: Context, job: Job, item: WorkItem | null,
   if (merged && mayMerge === "never") {
     // Its instructions said to commit and stop: a merge nobody reviewed, or at level 4 one the merge queue's check never saw.
     await park(
-      ctx, job, { as: "escalated", retry: "hand-over" },
+      ctx, job, "escalated",
       `The implementor merged ${job.branch} to ${main} (${name} contains ${merged.slice(0, 7)}) although its instructions said to commit and stop, not to merge (its session started at level ${job.sessionStart?.level ?? "?"}; the level is ${ctx.config.level} now). The change is on ${main} without the review or the merge queue's check. Look at it; close the Item if it is fine, or answer here to have it looked at again.`,
     );
     return true;
@@ -1378,7 +1378,7 @@ async function settleSessionMerge(ctx: Context, job: Job, item: WorkItem | null,
   }
   const where = (item ? itemRepository(ctx.deps.store, ctx.config, item.ref) : null) ?? (ctx.config.workspaces.kind === "pool" ? null : ctx.config.repoPath);
   await park(
-    ctx, job, "escalated",
+    ctx, job, { as: "escalated", retry: "hand-over" },
     `The implementor said the work is done, but ${name} (at ${tip.slice(0, 7)}) does not contain ${job.branch} (at ${head.slice(0, 7)}), and its answer names no pull request${said ? ` (it said: ${clipText(said, 200)})` : ""}. The change is not lost: ${whereIsIt(ctx.config.remote, job.branch, null, where)} Answer here once it is merged, and Scope Soup looks again.`,
   );
   return true;
