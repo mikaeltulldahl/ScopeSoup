@@ -784,8 +784,8 @@ export type CommitView =
 export interface UsagePageWindow extends UsageAttribution {
   /** The newest reading, with the status line's forecast; absent before the first reading. */
   current?: { utilization: number; resetsAt: string; at: string; reset?: true; forecast?: UsageForecast };
-  /** The window's budget, a share of its even pace (0 to 2): its pace line ends there at the reset, and no session starts once the window is at it. Absent without a configuration. */
-  budget?: number;
+  /** The window's budget, a share of its even pace (0 to 2): its pace line ends there at the reset, and no session starts once the window is at it. Null: no cap (no pace line; only a full window stops). Absent without a configuration. */
+  budget?: number | null;
   /** How full the window got over the span, split by this project's roles, each other project (its `who`) and outside Scope Soup. */
   plot: UsagePlot;
   /** The forecast from now to the reset; empty without one. */
