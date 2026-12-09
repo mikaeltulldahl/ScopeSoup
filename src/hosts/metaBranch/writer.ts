@@ -301,7 +301,7 @@ interface ReadState {
   text(path: string): Promise<string | null>;
 }
 
-/** How many times a write is done again when another local writer moved the ref first. */
+/** How many times a write, or bringing the ref up to the remote, is done again when another local writer moved the ref first. */
 const LOCAL_ATTEMPTS = 5;
 
 /** How old a lock file of Scope Soup's refs must be to count as left behind: longer than any git call may run. */
@@ -880,22 +880,35 @@ export function createWriter(config: WriterConfig): Writer {
    * commits put again on top (`ownUnshared`, `replay`).
    */
   async function integrate(report: SharingReport, known?: Heads | null): Promise<void> {
+    // The local ref moved under it (this machine wrote meanwhile: another writer on the ref, an item command): it is done again from a
+    // fresh read, a few times, as a write is (#459). Only then is it a problem to show.
+    for (let attempt = 1; ; attempt++) {
+      const moved = await integrateOnce(report, attempt === 1 ? known : undefined);
+      if (moved === null) return;
+      tipCache = null;
+      if (attempt >= LOCAL_ATTEMPTS) throw new Error(moved);
+    }
+  }
+
+  /** One `integrate` from one read of the refs: null when done, else what moved under it. */
+  async function integrateOnce(report: SharingReport, known?: Heads | null): Promise<string | null> {
     // `known`: the refs as `fetchRemote` just left them, so they are not read again.
     const { local, seen, shared } = known ?? (await heads());
-    if (!seen) return;
+    if (!seen) return null;
+    const behind = `${ref} moved while it was being brought up to the remote; try again.`;
     if (!local) {
       // Nothing here yet: take the remote's history as it is.
-      if (!(await moveMeta(seen, null))) throw new Error(`${ref} moved while it was being brought up to the remote; try again.`);
+      if (!(await moveMeta(seen, null))) return behind;
       await markShared(seen, shared);
-      return;
+      return null;
     }
     const stand = await relation(git, local, seen);
     if (stand === "same" || stand === "behind") {
-      if (stand === "behind" && !(await moveMeta(seen, local))) throw new Error(`${ref} moved while it was being brought up to the remote; try again.`);
+      if (stand === "behind" && !(await moveMeta(seen, local))) return behind;
       await markShared(seen, shared);
-      return;
+      return null;
     }
-    if (stand === "ahead") return;
+    if (stand === "ahead") return null;
     if (shared !== null && !(await isAncestor(git, shared, seen))) {
       throw new RefusedHistory(`The remote's ${ref} does not contain ${shared.slice(0, 12)}, the last commit this machine shared: it was rewritten, or the remote is another one. Scope Soup keeps its own copy, does not push, and waits for a person (${howToAccept}).`);
     }
@@ -908,10 +921,11 @@ export function createWriter(config: WriterConfig): Writer {
       );
     }
     const done = await replay(seen, shared, own.commits, local);
-    if (!(await moveMeta(done.tip, local))) throw new Error(`${ref} moved while this machine's commits were put on top of the remote's; try again.`);
+    if (!(await moveMeta(done.tip, local))) return `${ref} moved while this machine's commits were put on top of the remote's; try again.`;
     await markShared(seen, shared);
     await recordMoved(done.renamed);
     note(report, done);
+    return null;
   }
 
   /** Pushes the local ref, fast-forward only. A refusal because the remote moved: fetch, put own commits on top, push again, a bounded number of times. */

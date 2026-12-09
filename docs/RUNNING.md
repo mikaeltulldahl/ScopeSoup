@@ -379,7 +379,7 @@ These are shared project settings (default `"never"`), on the Settings page unde
 
 ### Item drafts
 
-Triage, the implementor and the reviewer may propose new Items (`drafts` in their answer), and a review's `should` findings may become one. Each is a draft Item on the meta branch, in Backlog, linked to the Item it was found on, and in every person's Your turn; no agent starts it. On a GitHub or Jira project the drafts are on a meta branch beside the host, shared as the shared settings are (singleplayer: on this machine only). Approve and Deny are its question in Your turn, answered like any other on its page; edit its text first with the page's Edit. Approve makes it an Item in Backlog (on GitHub or Jira: moves it there as one new issue, linked to its source); Deny closes it as abandoned. Where Scope Soup cannot write to GitHub or Jira, Approve says why. The same draft from the same Item is made once.
+Triage, the implementor and the reviewer may propose new Items (`drafts` in their answer), and a review's `should` findings may become one. Each is a draft Item on the meta branch, in Backlog, linked to the Item it was found on, and in every person's Your turn; no agent starts it. On a GitHub or Jira project the drafts are on a meta branch beside the host, shared as the shared settings are (singleplayer: on this machine only). Approve and Deny are its question in Your turn, answered like any other on its page; edit its text first with the page's Edit. Approve makes it an Item in Backlog (on GitHub or Jira: moves it there as one new issue, linked to its source; GitHub has no Related link, so that link is in Scope Soup's record and on the board, and GitHub shows only the source's mention in the text); Deny closes it as abandoned. Where Scope Soup cannot write to GitHub or Jira, Approve says why. The same draft from the same Item is made once.
 
 ### Merging by the session (levels 2 and 3)
 
@@ -535,7 +535,7 @@ The board has two lanes for work not started (decision 121). **Backlog** holds w
 
 - **New Items land in Backlog**: approved drafts, follow-ups an agent files, and a person's New item ("Create in To do" in the dialog and `item new --claim` file in To do). A person's overturn rework goes to To do. A person's claim, hand-back or Implement anyway on a Backlog Item moves it to To do.
 - **Triage on a Backlog card** runs one triage, at any level, for its questions and a size; the Item stays in Backlog until a person moves it to To do.
-- **Hosts.** Meta branch: a `lane: backlog` line in `item.md`'s header. GitHub: the label `scopesoup:todo` (an open issue without it is in Backlog). Jira: the status named by `host.transitions.backlog` (default "Backlog"); on a Jira project with no such status a new Item is refused with the reason ("Create in To do" still works).
+- **Hosts.** Meta branch: a `lane: backlog` line in `item.md`'s header. GitHub: the label `scopesoup:todo` (an open issue without it is in Backlog; Scope Soup takes it off when it closes the issue, and a reopen from the board puts the issue in To do). Jira: the status named by `host.transitions.backlog` (default "Backlog"); on a Jira project with no such status a new Item is refused with the reason ("Create in To do" still works).
 
 ## How Items are ordered
 

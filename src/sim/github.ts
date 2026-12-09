@@ -101,6 +101,8 @@ export class SimGithub {
   troubles = 0;
   /** Writes that took effect though the connection then broke or GitHub answered 502. */
   landed = 0;
+  /** The issues Scope Soup's own write closed, each with `troubles` at that moment; a reopen takes it out (#459). */
+  readonly soupClosed = new Map<string, number>();
 
   constructor(ctx: GithubContext, items: number) {
     this.ctx = ctx;
@@ -162,6 +164,7 @@ export class SimGithub {
   private fetch: FetchLike = async (url, init) => {
     const method = init?.method ?? "GET";
     const reads = method === "GET" || url.endsWith("/graphql");
+    const troubled = this.troubles;
     if (this.ctx.down()) {
       this.disturbed = true;
       this.troubles += 1;
@@ -198,6 +201,11 @@ export class SimGithub {
     }
     this.watch(method, url);
     const answer = await this.write(url, init);
+    // Scope Soup's own close or reopen of an issue.
+    const patched = method === "PATCH" ? /\/issues\/(\d+)$/.exec(url)?.[1] : undefined;
+    const state = patched && init?.body ? (JSON.parse(init.body) as { state?: string }).state : undefined;
+    if (patched && state === "closed" && this.fake.issues.get(patched)?.state === "closed") this.soupClosed.set(patched, troubled);
+    else if (patched && state === "open") this.soupClosed.delete(patched);
     if (how === "lost" || how === "lost-502") this.landed += 1;
     if (how === "lost") throw new TypeError("fetch failed");
     if (how === "lost-502") return { status: 502, headers: { get: () => null }, json: async () => ({ message: "Server Error" }), text: async () => "Server Error" };
@@ -240,6 +248,8 @@ export class SimGithub {
   /** A person's own change, through GitHub's page. */
   async person(method: string, path: string, body?: unknown): Promise<void> {
     this.disturbed = true;
+    const own = method === "PATCH" ? /^\/(\d+)$/.exec(path)?.[1] : undefined;
+    if (own) this.soupClosed.delete(own);
     await this.write(`${ISSUES_API}${ISSUES}${path}`, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
   }
 

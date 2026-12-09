@@ -108,12 +108,30 @@ describe("editWork on GitHub", { concurrency: 4 }, () => {
     assert.deepEqual(same.calls, [`GET ${ISSUE}`, `GET ${ISSUE}`]);
   });
 
-  test("state todo: reopens, and never touches an assignee or a label", async () => {
-    const f = edit({ issue: issueOf({ state: "closed", state_reason: "completed", labels: [{ name: "tidy" }, { name: "scopesoup:needs-decision" }] }) }, { state: "todo" });
+  // Changed in #459: a close now takes `scopesoup:todo` off, so a reopen puts the issue back in To do (the label), as the meta branch
+  // does; it still touches no assignee and no other label.
+  test("state todo: reopens into To do, and never touches an assignee or another label", async () => {
+    const f = edit({ issue: issueOf({ state: "closed", state_reason: "completed", labels: [{ name: "tidy" }, { name: "scopesoup:needs-decision" }] }), repoLabels: ["scopesoup:todo"] }, { state: "todo" });
     await f.done;
-    assert.deepEqual(f.calls, [`GET ${ISSUE}`, `PATCH ${ISSUE}`, `GET ${ISSUE}`]);
-    assert.deepEqual(f.bodies, [{ state: "open", state_reason: "reopened" }]);
-    assert.deepEqual(f.issue.labels, [{ name: "tidy" }, { name: "scopesoup:needs-decision" }]);
+    assert.deepEqual(f.calls, [`GET ${ISSUE}`, `PATCH ${ISSUE}`, `POST ${R}/labels`, `POST ${ISSUE}/labels`, `GET ${ISSUE}`]);
+    assert.deepEqual(f.bodies.filter((body) => "state" in (body as object)), [{ state: "open", state_reason: "reopened" }]);
+    assert.deepEqual(f.issue.labels, [{ name: "tidy" }, { name: "scopesoup:needs-decision" }, { name: "scopesoup:todo" }]);
+    const backlog = edit({ issue: issueOf({ state: "closed", state_reason: "completed" }) }, { state: "todo", lane: "backlog" });
+    await backlog.done;
+    assert.deepEqual(backlog.calls, [`GET ${ISSUE}`, `PATCH ${ISSUE}`, `GET ${ISSUE}`]);
+  });
+
+  test("state done and abandoned take scopesoup:todo off: a closed issue is in no lane (#459)", async () => {
+    for (const state of ["done", "abandoned"] as const) {
+      const f = edit({ issue: issueOf({ labels: [{ name: "tidy" }, { name: "scopesoup:todo" }] }) }, { state });
+      await f.done;
+      assert.deepEqual(f.calls, [`GET ${ISSUE}`, `PATCH ${ISSUE}`, `DELETE ${ISSUE}/labels/scopesoup%3Atodo`, `GET ${ISSUE}`], state);
+      assert.deepEqual(f.issue.labels, [{ name: "tidy" }], state);
+    }
+    // A close done again after its label write failed: the issue is closed already, and the label goes now.
+    const again = edit({ issue: issueOf({ state: "closed", state_reason: "completed", labels: [{ name: "scopesoup:todo" }] }) }, { state: "done" });
+    await again.done;
+    assert.deepEqual(again.calls, [`GET ${ISSUE}`, `DELETE ${ISSUE}/labels/scopesoup%3Atodo`, `GET ${ISSUE}`]);
   });
 
   test("state doing: keeps needs-decision on an item a person holds; refused, with nothing written, when nobody does", async () => {
