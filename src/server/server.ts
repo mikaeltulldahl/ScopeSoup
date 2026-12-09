@@ -4250,7 +4250,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         const details = sessionDetails(store, id);
         if (!details) return sendError(response, 404, "SESSION_NOT_FOUND", `No session ${id} is kept here.`);
         const held = store.get<Session>({ host: "scopesoup", kind: "session", id });
-        const use = held && !details.session.use ? sessionUses(store, [held], now()).get(id) : undefined;
+        const use = held && !details.session.use ? sessionUses(store, [held], now(), options.machineStore?.histories()).get(id) : undefined;
         if (use) details.session.use = use;
         return sendJson(response, 200, details);
       }
@@ -4292,7 +4292,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         } catch {
           // A settings' log that cannot be read leaves only its rows out.
         }
-        return sendJson(response, 200, activityView(store, settings, now()));
+        return sendJson(response, 200, activityView(store, settings, now(), options.machineStore?.histories()));
       }
       if (path === "/api/settings/log") return sendJson(response, 200, { now: now().toISOString(), entries: options.settingsLog?.() ?? [] });
       if (path === "/api/diff") {
@@ -4388,7 +4388,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         }
         // What each session used where its log line has no dollars: a provider's allowance, or the windows' estimate (decision 209).
         const ownSessions = snapshot.sessions.filter((session) => refKey(session.subject) === refKey(page!.item.ref));
-        const uses = sessionUses(store, ownSessions, now());
+        const uses = sessionUses(store, ownSessions, now(), options.machineStore?.histories());
         for (const row of page.rounds) if (!row.use && row.session && uses.has(row.session)) row.use = uses.get(row.session)!;
         for (const session of [...page.sessions.live, ...page.sessions.finished]) if (!session.use && uses.has(session.ref.id)) session.use = uses.get(session.ref.id)!;
         const onHost = options.hostEdit !== undefined && page.item.ref.host === options.hostEdit.host;
