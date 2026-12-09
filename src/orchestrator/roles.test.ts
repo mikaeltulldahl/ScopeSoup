@@ -132,18 +132,22 @@ test("the prompts are minimal: three files under 50 lines together, with none of
   }
 });
 
-test("every session's command line disallows force pushes and skipped hooks, and from level 4 any push", () => {
-  const always = ["Bash(git push --force*)", "Bash(git push -f*)", "Bash(*--no-verify*)"];
+test("every session's command line disallows force pushes, deleted remote branches and skipped hooks, and from level 4 any push", () => {
+  const always = ["Bash(git push* --force*)", "Bash(git -* push* --force*)", "Bash(git push* -f*)", "Bash(git push* --delete*)", "Bash(git commit* -n*)", "Bash(*--no-verify*)"];
+  const push = ["Bash(git push*)", "Bash(git -* push)", "Bash(git -* push *)"];
+  const output = ["Bash(git * --output=*)", "Bash(git * --output *)"];
   for (const level of [0, 1, 2, 3, 4] as const) {
     for (const role of ROLES) {
       const args = buildCommand({ ...config, level }, loadRole(config.promptsDir, role), "PROMPT").args;
       const at = args.indexOf("--disallowedTools");
       assert.ok(at >= 0, `${role} at level ${level}`);
       const patterns = (args[at + 1] ?? "").split(",");
-      assert.deepEqual(patterns, level >= 4 ? [...always, "Bash(git push*)"] : always, `${role} at level ${level}`);
+      assert.deepEqual(patterns, disallowedTools(level, role), `${role} at level ${level}`);
+      for (const pattern of always) assert.ok(patterns.includes(pattern), `${pattern}: ${role} at level ${level}`);
+      for (const pattern of push) assert.equal(patterns.includes(pattern), level >= 4, `${pattern}: ${role} at level ${level}`);
+      for (const pattern of output) assert.equal(patterns.includes(pattern), role !== "implement", `${pattern}: ${role} at level ${level}`);
     }
   }
-  assert.deepEqual(disallowedTools(4).slice(-1), ["Bash(git push*)"]);
 });
 
 test("a template checked out with CRLF endings is loaded with LF only", () => {

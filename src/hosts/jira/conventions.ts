@@ -17,7 +17,7 @@
 import { ITEM_BRANCH_PREFIX } from "../../model/people.ts";
 import type { Actor, Ref, WorkItem } from "../../model/types.ts";
 import type { MarkerKind, Thread } from "../github/conventions.ts";
-import { applyThread, readMarker, readThread, writeMarker } from "../github/conventions.ts";
+import { applyThread, readMarker, readThread, rewriteText, writeMarker } from "../github/conventions.ts";
 import type { RestComment } from "../github/rest.ts";
 import type { ItemRecord } from "../records.ts";
 import { nameDuplicate } from "../records.ts";
@@ -40,13 +40,13 @@ export const propertySize = (value: unknown): number => Buffer.byteLength(JSON.s
 
 /**
  * A body the GitHub conventions build (visible Markdown, a blank line, the marker line) split for Jira: the visible Markdown,
- * and the comment property with the marker's kind and data.
+ * and the comment property with the marker's kind and data, and a rewrite's proposed text, which Jira's visible text does not give back.
  */
 export function splitMarked(body: string): { markdown: string; property: Record<string, unknown> } {
   const marker = readMarker(body);
   if (!marker) throw new Error("A Scope Soup comment body without its marker.");
   const lines = body.trimEnd().split("\n");
-  return { markdown: lines.slice(0, -1).join("\n").trim(), property: { ...marker.data, v: 1, kind: marker.kind } };
+  return { markdown: lines.slice(0, -1).join("\n").trim(), property: { ...marker.data, v: 1, kind: marker.kind, ...(marker.kind === "rewrite" ? { text: rewriteText(body) } : {}) } };
 }
 
 /** What one read of an issue's comments says, for the reads and the writes. */
@@ -54,8 +54,6 @@ export interface JiraRead {
   thread: Thread;
   /** The comments as the GitHub conventions saw them (marker line from the property). */
   comments: RestComment[];
-  /** Scope Soup's comment data, by comment id: only of comments the trust rule lets count. */
-  data: Map<string, Record<string, unknown>>;
   /** People's hand-backs of this Item's own branch, oldest first, from whom `readJiraThread` lets them count. */
   handbacks: JiraHandback[];
 }
@@ -89,7 +87,6 @@ export const handbackBranch = (subject: Ref): string => `${ITEM_BRANCH_PREFIX}${
  * other than the token's own account counts; by default none does.
  */
 export function readJiraThread(subject: Ref, thread: readonly JiraThreadComment[], self: string | null, mayAnswer: (id: string) => boolean, handbackFrom?: (comment: JiraThreadComment) => boolean): JiraRead {
-  const data = new Map<string, Record<string, unknown>>();
   const comments: RestComment[] = [];
   const handbacks: JiraHandback[] = [];
   for (const comment of [...thread].sort((a, b) => Number(a.id) - Number(b.id))) {
@@ -111,17 +108,19 @@ export function readJiraThread(subject: Ref, thread: readonly JiraThreadComment[
     }
     if (COMMENT_KINDS.has(kind) && trustedAuthor(comment, self, kind, mayAnswer)) {
       const { kind: _kind, text, ...rest } = property as Record<string, unknown>;
-      data.set(comment.id, property as Record<string, unknown>);
       // The rewrite's proposed text is kept in its property; GitHub's reader takes it from the visible `<details>`.
       const visible = kind === "rewrite" ? `<details><summary>Rewrite</summary>\n\n${str(text)}\n\n</details>` : "";
       comments.push({ id: Number(comment.id), body: `${visible}\n\n${writeMarker(kind as MarkerKind, rest)}`, user, created_at: comment.created, author_association: association });
       continue;
     }
-    // A plain comment: its text, for `A1:` replies. Read from ADF or wiki text, it cannot hold a marker line, but make sure.
-    const body = readMarker(comment.markdown) ? `${comment.markdown}\n` + "​" : comment.markdown;
+    // A plain comment: its text, for `A1:` replies. A line break inside a Jira paragraph is read as Markdown's, a backslash at the line's
+    // end: before the next answer (`A2:`) that backslash would end the one above.
+    const markdown = comment.markdown.replace(/(?<!\\)((?:\\\\)*)\\\n(?=A\d+:)/g, "$1\n");
+    // Read from ADF or wiki text, it cannot hold a marker line, but make sure.
+    const body = readMarker(markdown) ? `${markdown}\n` + "​" : markdown;
     comments.push({ id: Number(comment.id), body, user, created_at: comment.created, author_association: association });
   }
-  return { thread: readThread(subject, comments, self), comments, data, handbacks };
+  return { thread: readThread(subject, comments, self), comments, handbacks };
 }
 
 /**

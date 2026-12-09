@@ -163,6 +163,7 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
     else if (active()) getLatest = { can: false, why: "A switch is under way." };
     else if (!available) getLatest = { can: false, why: latest ? `This is the newest release (${latest.version}).` : "No newer release is known." };
     else if (!latest?.zip) getLatest = { can: false, why: `The release ${latest?.version} has no scopesoup-${latest?.version}.zip attached.` };
+    else if (!latest.zip.sha256 && !latest.checksum) getLatest = { can: false, why: `The release ${latest.version} gives no SHA-256 for its zip, so a download cannot be checked and is not installed. Wait for the next release, or ask whoever publishes the releases to attach scopesoup-${latest.version}.zip.sha256, then check again.` };
     else getLatest = { can: true };
     const previous = home && !deps.checkout ? previousFolder(home) : null;
     const backVersion = previous ? versionOfFolder(previous) : null;
@@ -298,6 +299,7 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
           const bytes = await downloadAsset(releases, zip);
           let sha = zip.sha256;
           if (!sha && release.checksum) sha = new TextDecoder().decode(await downloadAsset(releases, release.checksum)).trim().split(/\s+/)[0]?.toLowerCase();
+          if (!sha || !/^[0-9a-f]{64}$/.test(sha)) throw new Error(`The release's ${zip.name}.sha256 holds no SHA-256, so the zip cannot be checked: it was not unpacked. Wait for the next release.`);
           const downloads = join(home, "downloads");
           mkdirSync(downloads, { recursive: true });
           const file = join(downloads, zip.name);
@@ -305,7 +307,7 @@ export function createUpgrader(deps: UpgraderDeps): Upgrader {
           try {
             if (cancelled) return resolve();
             setTask("downloading", `Checking and unpacking ${zip.name}.`);
-            unpackRelease(file, home, { version: release.version, size: zip.size, ...(sha ? { sha256: sha } : {}) }, [folder]);
+            unpackRelease(file, home, { version: release.version, size: zip.size, sha256: sha }, [folder]);
           } finally {
             rmSync(file, { force: true });
           }

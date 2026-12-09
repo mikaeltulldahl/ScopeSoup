@@ -22,6 +22,8 @@ import type { MediaView } from "./Markdown.tsx";
 import { BatchBox } from "./Batch.tsx";
 import type { ChatSessionView } from "../../src/core/views.ts";
 import { hostDiffers } from "../../src/core/lanes.ts";
+import { totalUse, useWords, WINDOWS_ESTIMATE } from "../../src/core/usage.ts";
+import type { SessionUse } from "../../src/core/usage.ts";
 import { itemNoun, words } from "./theme.ts";
 import type { ItemListRow } from "./api.ts";
 import { currentState, effectNote, implementAnyway, implementToast, requestNote, stateOptions, toastText, withBlocker } from "./stateMenu.ts";
@@ -63,7 +65,7 @@ function SessionDetails({ id, now, onTalk }: { id: string; now: number; onTalk?:
         {CHAT_ROLES[session.role] ?? session.role}
         {session.model ? ` · ${session.model}` : ""} · {session.status} · started {ago(session.startedAt, now)}, {session.live ? `running for ${length}` : `took ${length}`}
         {session.attempt > 1 ? ` · attempt ${session.attempt}` : ""}
-        {session.costUsd !== undefined ? ` · ${money(session.costUsd)}` : ""}
+        {session.use && useWords(session.use) && <> · <Used use={session.use} /></>}
       </p>
       {session.lastAction && <p class="reason">{session.live ? "Now: " : "Last: "}{session.lastAction}</p>}
       {session.endReason && <p class="reason">Ended: {session.endReason}</p>}
@@ -103,14 +105,17 @@ function SessionDetails({ id, now, onTalk }: { id: string; now: number; onTalk?:
   );
 }
 
-const money = (usd: number): string => `$${usd.toFixed(2)}`;
+/** What a session used, in what its plan counts (decision 209); a windows' estimate says so on hover. */
+function Used({ use }: { use: SessionUse }) {
+  return use.kind === "windows" ? <span class="estimate" title={WINDOWS_ESTIMATE}>{useWords(use)}</span> : <span>{useWords(use)}</span>;
+}
 
 /** The Rounds table: one row per step of the cycle, what it found or decided, what it did, then the Item's outcome. */
 function Rounds({ rows, now, onTalk }: { rows: RoundRow[]; now: number; onTalk: (agentSession: string) => void }) {
   const [open, setOpen] = useState<Record<number, boolean>>({});
   if (rows.length === 0) return <p class="empty">No agent has worked on this yet.</p>;
   const steps = rows.filter((row) => row.kind !== "end");
-  const cost = steps.reduce((sum, row) => sum + (row.costUsd ?? 0), 0);
+  const used = totalUse(steps.map((row) => row.use)).filter((use) => useWords(use) !== "");
   const time = steps.reduce((sum, row) => sum + (row.durationMs ?? 0), 0);
   return (
     <>
@@ -120,7 +125,7 @@ function Rounds({ rows, now, onTalk }: { rows: RoundRow[]; now: number; onTalk: 
             <th scope="col">Step</th>
             <th scope="col">Found or decided</th>
             <th scope="col">Did</th>
-            <th scope="col" class="num">Time · cost</th>
+            <th scope="col" class="num">Time · used</th>
           </tr>
         </thead>
         <tbody>
@@ -157,7 +162,7 @@ function Rounds({ rows, now, onTalk }: { rows: RoundRow[]; now: number; onTalk: 
                 </td>
                 <td class="round-cost num muted">
                   {row.live ? "running" : row.durationMs !== undefined ? span(row.durationMs) : <time dateTime={row.at} title={row.at}>{ago(row.at, now)}</time>}
-                  {row.costUsd !== undefined && <span> · {money(row.costUsd)}</span>}
+                  {row.use && useWords(row.use) && <span class="round-used"><Used use={row.use} /></span>}
                   {row.session !== undefined && (
                     <button type="button" class="round-toggle" aria-expanded={shown} onClick={() => setOpen({ ...open, [index]: !shown })}>
                       {shown ? "Hide details" : "Details"}
@@ -180,9 +185,10 @@ function Rounds({ rows, now, onTalk }: { rows: RoundRow[]; now: number; onTalk: 
           })}
         </tbody>
       </table>
-      {(cost > 0 || time > 0) && (
+      {(used.length > 0 || time > 0) && (
         <p class="muted num">
-          In all: {[time > 0 ? span(time) : "", cost > 0 ? money(cost) : ""].filter(Boolean).join(" · ")}
+          In all: {time > 0 ? span(time) : ""}
+          {used.map((use, index) => <Fragment key={index}>{time > 0 || index > 0 ? " · " : ""}<Used use={use} /></Fragment>)}
         </p>
       )}
     </>

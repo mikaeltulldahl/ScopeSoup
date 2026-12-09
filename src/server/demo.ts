@@ -229,15 +229,15 @@ const logLine = (at: string, kind: string, fields: Record<string, unknown>): Log
 function roundsLog66(at: (minutes: number) => string): LogRecord[] {
   return [
     logLine(at(-300), "created", {}),
-    logLine(at(-236), "session", { role: "triage", model: "opus", outcome: "succeeded", summary: "Ready, small.", ready: true, size: "small", next: "implement", durationMs: 240_000, sessionId: "t-66", costUsd: 0.31 }),
+    logLine(at(-236), "session", { role: "triage", model: "opus", outcome: "succeeded", summary: "Ready, small.", ready: true, size: "small", next: "implement", durationMs: 240_000, sessionId: "t-66" }),
     logLine(at(-165), "revision", { sha: demoSha("sunrise-1"), branch: "scopesoup/66" }),
-    logLine(at(-165), "session", { role: "implement", model: "sonnet", outcome: "succeeded", summary: "Added a sunrise and sunset row under each day, computed from the harbour's position, with tests for North Quay.", durationMs: 2_100_000, sessionId: "i-66", costUsd: 1.42, next: "review" }),
+    logLine(at(-165), "session", { role: "implement", model: "sonnet", outcome: "succeeded", summary: "Added a sunrise and sunset row under each day, computed from the harbour's position, with tests for North Quay.", durationMs: 2_100_000, sessionId: "i-66", next: "review" }),
     logLine(at(-141), "review", { sha: demoSha("sunrise-1"), verdict: "fail", findings: ["[must] src/day/SunRow.tsx: The sunset time is shown in UTC, not in the harbour's own time zone.", "[should] The row could hide on days the sun does not set."], model: "opus" }),
-    logLine(at(-141), "session", { role: "review", model: "opus", outcome: "succeeded", summary: "changes, 2 findings", durationMs: 540_000, sessionId: "r-66", costUsd: 0.88, next: "implement" }),
+    logLine(at(-141), "session", { role: "review", model: "opus", outcome: "succeeded", summary: "changes, 2 findings", durationMs: 540_000, sessionId: "r-66", next: "implement" }),
     logLine(at(-106), "revision", { sha: demoSha("sunrise-2"), branch: "scopesoup/66" }),
-    logLine(at(-106), "session", { role: "implement", model: "sonnet", outcome: "succeeded", summary: "Shows sunrise and sunset in the harbour's own time zone, with a test across the change to summer time. The polar day before and after: ![before: 00:00 on a day without a sunset](media/polar-before.png) ![after: the sunset left out](media/polar-after.png)", durationMs: 840_000, sessionId: "i-66b", costUsd: 0.57, next: "review" }),
+    logLine(at(-106), "session", { role: "implement", model: "sonnet", outcome: "succeeded", summary: "Shows sunrise and sunset in the harbour's own time zone, with a test across the change to summer time. The polar day before and after: ![before: 00:00 on a day without a sunset](media/polar-before.png) ![after: the sunset left out](media/polar-after.png)", durationMs: 840_000, sessionId: "i-66b", next: "review" }),
     logLine(at(-88), "review", { sha: demoSha("sunrise-2"), verdict: "fail", findings: ["[must] src/day/SunRow.tsx: A day without a sunset (polar day) shows 00:00 instead of leaving the time out."], model: "opus" }),
-    logLine(at(-88), "session", { role: "review", model: "opus", outcome: "succeeded", summary: "changes, 1 finding", durationMs: 420_000, sessionId: "r-66b", costUsd: 0.74, next: "implement" }),
+    logLine(at(-88), "session", { role: "review", model: "opus", outcome: "succeeded", summary: "changes, 1 finding", durationMs: 420_000, sessionId: "r-66b", next: "implement" }),
   ];
 }
 
@@ -248,16 +248,16 @@ function roundsLog36(at: (minutes: number) => string): LogRecord[] {
   const merged = demoSha("zone-merged");
   return [
     logLine(at(-900), "created", {}),
-    logLine(at(-880), "session", { role: "triage", model: "opus", outcome: "succeeded", summary: "Ready, medium.", ready: true, size: "medium", next: "implement", durationMs: 180_000, costUsd: 0.22 }),
+    logLine(at(-880), "session", { role: "triage", model: "opus", outcome: "succeeded", summary: "Ready, medium.", ready: true, size: "medium", next: "implement", durationMs: 180_000 }),
     logLine(at(-830), "revision", { sha: first, branch: "scopesoup/36" }),
-    logLine(at(-830), "session", { role: "implement", model: "sonnet", outcome: "succeeded", summary: "Times are shown in the harbour's own time zone, read from the harbour list.", durationMs: 2_400_000, costUsd: 1.9, next: "review" }),
+    logLine(at(-830), "session", { role: "implement", model: "sonnet", outcome: "succeeded", summary: "Times are shown in the harbour's own time zone, read from the harbour list.", durationMs: 2_400_000, next: "review" }),
     logLine(at(-815), "review", { sha: first, verdict: "pass", findings: [], model: "opus" }),
-    logLine(at(-815), "session", { role: "review", model: "opus", outcome: "succeeded", summary: "approve, 0 findings", durationMs: 480_000, costUsd: 0.65 }),
+    logLine(at(-815), "session", { role: "review", model: "opus", outcome: "succeeded", summary: "approve, 0 findings", durationMs: 480_000 }),
     logLine(at(-790), "check", { sha: first, verdict: "fail", command: "pnpm run check", batch: 2, findings: ["FAIL src/day/times.test.ts > Eel Bay on the night the clocks go back: expected 02:14, got 01:14"] }),
     logLine(at(-760), "revision", { sha: second, branch: "scopesoup/36" }),
-    logLine(at(-760), "session", { role: "implement", model: "sonnet", outcome: "succeeded", summary: "Converts with the offset of the tide's own date, not today's; the night the clocks go back passes.", durationMs: 900_000, costUsd: 0.48, next: "review" }),
+    logLine(at(-760), "session", { role: "implement", model: "sonnet", outcome: "succeeded", summary: "Converts with the offset of the tide's own date, not today's; the night the clocks go back passes.", durationMs: 900_000, next: "review" }),
     logLine(at(-750), "review", { sha: second, verdict: "pass", findings: [], model: "opus" }),
-    logLine(at(-750), "session", { role: "review", model: "opus", outcome: "succeeded", summary: "approve, 0 findings", durationMs: 300_000, costUsd: 0.4 }),
+    logLine(at(-750), "session", { role: "review", model: "opus", outcome: "succeeded", summary: "approve, 0 findings", durationMs: 300_000 }),
     logLine(at(-720), "revision", { sha: merged, branch: "scopesoup/36" }),
     logLine(at(-720), "check", { sha: merged, verdict: "pass", command: "pnpm run check", batch: 4 }),
     logLine(at(-720), "merged", { sha: merged, target: "main", batch: 4 }),
@@ -389,9 +389,9 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
     changeFor(58, "Moon phase next to each day", { draft: true });
     step("t-58", 58, "triage", "opus", 120, 3);
     put(session("s-58a", ref("work", 58), { status: "failed", model: "sonnet", startedAt: at(-95), finishedAt: at(-80), endReason: "turn limit reached", attempt: 1 }));
-    put(session("s-58b", ref("work", 58), { status: "succeeded", model: "sonnet", startedAt: at(-24), finishedAt: at(-14.7), endReason: "succeeded", attempt: 2, costUsd: 0.64 }));
-    put(session("s-58c", ref("work", 58), { role: "review", status: "succeeded", model: "opus", startedAt: at(-17), finishedAt: at(-14.5), endReason: "succeeded", costUsd: 0.31 }));
-    put(session("s-58", ref("work", 58), { model: "opus", agentSessionId: "agent-s-58", startedAt: at(-14), lastEventAt: at(0), lastAction: "writing tests for the phase calculation", costUsd: 1.84 }));
+    put(session("s-58b", ref("work", 58), { status: "succeeded", model: "sonnet", startedAt: at(-24), finishedAt: at(-14.7), endReason: "succeeded", attempt: 2 }));
+    put(session("s-58c", ref("work", 58), { role: "review", status: "succeeded", model: "opus", startedAt: at(-17), finishedAt: at(-14.5), endReason: "succeeded" }));
+    put(session("s-58", ref("work", 58), { model: "opus", agentSessionId: "agent-s-58", startedAt: at(-14), lastEventAt: at(0), lastAction: "writing tests for the phase calculation" }));
     job(58, { at: atStep("implement", { is: "running", session: "s-58" }), agentSession: "agent-s-58", startedAt: at(-120) });
     // Two people's holds. Whoever is picked at the top of the board sees their own in Your turn; another's names them.
     const held = (id: number, title: string, who: string, machine: string, since: number) =>
@@ -445,11 +445,11 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
     });
     changeFor(66, "Sunrise and sunset row", { verdicts: [verdict("review", "fail", { by: reviewer })] });
     const streamOf = (id: string) => (dir ? { streamPath: writeDemoStream(dir, id) } : {});
-    step("t-66", 66, "triage", "opus", 240, 4, { costUsd: 0.31, ...streamOf("t-66") });
-    step("i-66", 66, "implement", "sonnet", 200, 35, { costUsd: 1.42, ...streamOf("i-66") });
-    step("r-66", 66, "review", "opus", 150, 9, { costUsd: 0.88, ...streamOf("r-66") });
-    step("i-66b", 66, "implement", "sonnet", 120, 14, { costUsd: 0.57, agentSessionId: "agent-i-66", ...streamOf("i-66b") });
-    step("r-66b", 66, "review", "opus", 95, 7, { costUsd: 0.74, ...streamOf("r-66b") });
+    step("t-66", 66, "triage", "opus", 240, 4, { ...streamOf("t-66") });
+    step("i-66", 66, "implement", "sonnet", 200, 35, { ...streamOf("i-66") });
+    step("r-66", 66, "review", "opus", 150, 9, { ...streamOf("r-66") });
+    step("i-66b", 66, "implement", "sonnet", 120, 14, { agentSessionId: "agent-i-66", ...streamOf("i-66b") });
+    step("r-66b", 66, "review", "opus", 95, 7, { ...streamOf("r-66b") });
     job(66, {
       at: atStep("implement"), agentSession: "agent-i-66", fixRounds: 2, startedAt: at(-240),
       resumeWith: "The review found: a day without a sunset shows 00:00.",

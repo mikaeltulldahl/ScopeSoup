@@ -11,7 +11,8 @@ import { inflateSync } from "node:zlib";
 import { describe, test } from "node:test";
 import { iconPng } from "./icon.ts";
 import { isSlug, listedProjects, projectSlug, roundEntries } from "./projects.ts";
-import { createAppServer, isLoopbackHost, MANIFEST } from "./server.ts";
+import { isLoopbackHost } from "../server/local.ts";
+import { createAppServer, MANIFEST } from "./server.ts";
 import type { StartupPort } from "./server.ts";
 import { ABSENT_MS, childEnv, createSupervisor, listeningPort } from "./supervisor.ts";
 import type { ChildHandle, Supervisor } from "./supervisor.ts";
@@ -220,6 +221,12 @@ async function withApp(run: (base: string, calls: { quit: number; added: string[
       setTimeout(() => res.end("data: two\n\n"), 50);
       return;
     }
+    if (req.url === "/api/dies") {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.write("data: one\n\n");
+      setTimeout(() => res.destroy(), 50);
+      return;
+    }
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ path: req.url }));
   });
@@ -262,6 +269,7 @@ function call(base: string, path: string, init: { method?: string; headers?: Rec
     const sent = request(`${base}${path}`, { method: init.method ?? "GET", headers: init.headers ?? {} }, (response) => {
       const chunks: Buffer[] = [];
       response.on("data", (chunk: Buffer) => chunks.push(chunk));
+      response.on("error", reject);
       response.on("end", () => resolve({ status: response.statusCode ?? 0, headers: response.headers, body: Buffer.concat(chunks).toString("utf8") }));
     });
     sent.on("error", reject);
@@ -285,6 +293,14 @@ describe("the app's server", { concurrency: 4 }, () => {
     const got = await call(base, "/p/one-aaaaaa/api/events");
     assert.equal(got.headers["content-type"], "text/event-stream");
     assert.equal(got.body, "data: one\n\ndata: two\n\n");
+  }));
+
+  test("an event stream whose server ends in the middle ends for the board too, so it connects again", () => withApp(async (base) => {
+    const end = await Promise.race([
+      call(base, "/p/one-aaaaaa/api/dies").then(() => "complete", () => "broken off"),
+      new Promise((done) => setTimeout(() => done("still open"), 2000)),
+    ]);
+    assert.equal(end, "broken off");
   }));
 
   test("the status names the app and each project's state, never its port", () => withApp(async (base) => {

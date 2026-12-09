@@ -129,6 +129,27 @@ function fakeEvents(session: Session): Record<string, unknown>[] {
 }
 
 describe("runner", { concurrency: 4 }, () => {
+test("a session gets the token its item commands need on the project's host, and none of Scope Soup's others", async () => {
+  const env = { SCOPESOUP_CONFIG: "c.json", SCOPESOUP_GITHUB_TOKEN: "synthetic-g", SCOPESOUP_JIRA_TOKEN: "synthetic-j", SCOPESOUP_UPDATE_TOKEN: "synthetic-u" };
+  const given = async (host: Record<string, unknown>) => {
+    const w = world("ok", { env, raw: { host } });
+    const session = await w.runner.finished((await w.runner.start(request())).ref.id);
+    return fakeEvents(session).find((event) => event.subtype === "fake")?.scopesoupEnv;
+  };
+  assert.deepEqual(await given({ kind: "metaBranch" }), ["SCOPESOUP_CONFIG"]);
+  assert.deepEqual(await given({ kind: "github", repo: "acme/widgets", write: true }), ["SCOPESOUP_CONFIG", "SCOPESOUP_GITHUB_TOKEN"]);
+  assert.deepEqual(await given({ kind: "jira", site: "https://jira.example.test", project: "DEMO", deployment: "datacenter", write: true }), ["SCOPESOUP_CONFIG", "SCOPESOUP_JIRA_TOKEN"]);
+});
+
+test("a session signed in to a plan keeps no dollars: its cost figure bills nothing (decision 209)", async () => {
+  const w = world("ok", { env: { FAKE_CLAUDE_OUTPUT: '{"done":true,"summary":"did it"}' } });
+  const session = await w.runner.finished((await w.runner.start(request())).ref.id);
+  assert.equal(session.status, "succeeded");
+  assert.equal(fakeEvents(session).find((event) => event.subtype === "init")?.apiKeySource, "none");
+  assert.equal(session.costUsd, undefined);
+  await w.runner.releaseWorkspace(workspaceKey(ITEM));
+});
+
 test("a model in place of the role's (the implementor's by size, decision 105) goes to the CLI and on the session", async () => {
   const w = world("ok", { env: { FAKE_CLAUDE_OUTPUT: '{"done":true,"summary":"did it"}' } });
   const session = await w.runner.finished((await w.runner.start(request({ model: "opus" }))).ref.id);
@@ -139,7 +160,8 @@ test("a model in place of the role's (the implementor's by size, decision 105) g
 });
 
 test("a session that succeeds: worktree, arguments, stream file, store, usage", async () => {
-  const w = world("ok", { env: { FAKE_CLAUDE_OUTPUT: '{"done":true,"summary":"did it"}' } });
+  // On a key from an apiKeyHelper (none in the child's environment), so its cost is money and is kept.
+  const w = world("ok", { env: { FAKE_CLAUDE_OUTPUT: '{"done":true,"summary":"did it"}', FAKE_CLAUDE_KEY_SOURCE: "apiKeyHelper" } });
   const started = await w.runner.start(request());
   assert.equal(started.status, "running");
   assert.equal(typeof started.pid, "number");
@@ -173,7 +195,9 @@ test("a session that succeeds: worktree, arguments, stream file, store, usage", 
   assert.equal((JSON.parse(flag("--json-schema") ?? "") as { required: string[] }).required[0], "done");
   assert.equal(args.includes("--resume"), false);
   // Every session is denied force pushes and skipped hooks, whatever its allowedTools.
-  assert.equal(flag("--disallowedTools"), "Bash(git push --force*),Bash(git push -f*),Bash(*--no-verify*)");
+  const denied = (flag("--disallowedTools") ?? "").split(",");
+  for (const pattern of ["Bash(git push* --force*)", "Bash(git push* -f*)", "Bash(git -* push* --force*)", "Bash(git commit* -n*)", "Bash(*--no-verify*)"]) assert.ok(denied.includes(pattern), pattern);
+  assert.ok(!denied.includes("Bash(git push*)"), "below level 4 the implementor may push");
 
   assert.equal(execFileSyncRetrying("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd, encoding: "utf8" }).trim(), "scopesoup/42");
   assert.equal(w.store.latestUsageSample()?.windows.length, 2);
@@ -273,6 +297,33 @@ test("a session has a record while its folder is prepared, and the failed one ke
   assert.equal(session.ref.id, during!.ref.id);
   assert.equal(session.status, "failed");
   assert.equal(w.store.list<Session>("session").length, 1);
+});
+
+test("a reconcile while a session's folder is prepared leaves its record alone (a chat turn starts outside the tick)", async () => {
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let settingUp = false;
+  const runSetup: RunCheck = async () => {
+    settingUp = true;
+    await gate;
+    return { outcome: "failed", code: 1, tail: "synthetic", ms: 1 };
+  };
+  const w = world("ok", { raw: { setupCommand: ["node", "setup.mjs"] }, runSetup });
+  const pending = w.runner.start(request());
+  await until(() => settingUp, "the setup to run");
+  await w.runner.reconcile();
+  const statuses = w.store.list<Session>("session").map((session) => session.status);
+  release();
+  await pending;
+  assert.deepEqual(statuses, ["starting"]);
+});
+
+test("an agent that cannot be spawned leaves one record, not a second one that looks orphaned", async () => {
+  const w = world("ok", { processes: { spawn: () => { throw new Error("synthetic refusal"); } } });
+  const session = await w.runner.start(request());
+  assert.match(session.endReason ?? "", /^Could not start the agent: synthetic refusal/);
+  assert.deepEqual(w.store.list<Session>("session").map((each) => [each.ref.id, each.status]), [[session.ref.id, "failed"]]);
+  assert.equal(await w.runner.finished(session.ref.id), session);
 });
 
 test("a failed setup starts no agent: the session is marked as the setup's failure, with the setup's reason", async () => {

@@ -8,6 +8,7 @@ import type { ChildProcess } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync } from "node:fs";
 import type { WriteStream } from "node:fs";
 import { join } from "node:path";
+import { itemToken, withoutTokens } from "../config/tokens.ts";
 import type { ProjectConfig } from "../config/types.ts";
 import { mediaShared } from "../config/types.ts";
 import { mediaPromptText } from "../core/media.ts";
@@ -135,19 +136,25 @@ export function createRunner(deps: RunnerDeps): Runner {
   const finishedSessions = new Map<string, Promise<Session>>();
 
   const runSetup = deps.runSetup ?? createSetupRunner(processes, deps.env ?? process.env, deps.config, now);
-  /** Raised by every Stop: a setup under way ends when it changes. */
   /** Counts the stops per role, so a setup under way sees one that happened meanwhile. */
   const stops: Record<SessionRole, number> = { triage: 0, implement: 0, review: 0 };
   const iso = (ms: number): string => new Date(ms).toISOString();
   const poolDeps = (config: ProjectConfig): PoolDeps => ({ store, config, git, at: iso(now()), processes });
-  /** The repository that has the Item branch: the project's, or the pool's clone that holds it (null when none does). */
+  /** The repository that has the Item branch: the project's, or the pool's clone that holds it (an error when none does). */
+  const repoOf = (config: ProjectConfig, branch: string): string => (config.workspaces.kind === "pool" ? cloneRepoForBranch(store, config, branch) : config.repoPath);
+  /** The same, or null when no clone holds it. */
   const branchRepo = (config: ProjectConfig, branch: string): string | null => {
-    if (config.workspaces.kind !== "pool") return config.repoPath;
     try {
-      return cloneRepoForBranch(store, config, branch);
+      return repoOf(config, branch);
     } catch {
       return null;
     }
+  };
+  /** The folder the workspace works in now: its worktree, or the repository in the clone it holds. Null when it holds none. */
+  const heldPath = (config: ProjectConfig, workspace: string): string | null => {
+    if (config.workspaces.kind !== "pool") return slotPathFor(store, config, workspace);
+    const holding = loadHoldings(store)[workspace];
+    return holding?.held ? poolRepoPath(config, holding.clone) : null;
   };
   /** The repository with the Item branch: the project's, the pool clone a holding names, or else the first pool clone that has it. */
   const repoWithBranch = async (config: ProjectConfig, branch: string): Promise<string | null> => {
@@ -491,8 +498,9 @@ export function createRunner(deps: RunnerDeps): Runner {
         : request.role === "review" ? (behind ? `${said.join("\n")} You review the branch as it is here: do not approve it; request changes, so the implementor merges that work first.` : said.join("\n"))
         : undefined;
       const prompt = first ? `${first}\n\n${told}` : told;
+      const env = deps.env ?? process.env;
       command = provider.launch({
-        config, role: spec.role, prompt: restored ? `${prompt}\n\n${restored}\n` : prompt, partial: request.chat === true, env: { ...(deps.env ?? process.env) }, streamPath, nodePath: process.execPath,
+        config, role: spec.role, prompt: restored ? `${prompt}\n\n${restored}\n` : prompt, partial: request.chat === true, env: withoutTokens(env, itemToken(config, env)), streamPath, nodePath: process.execPath,
         ...(spec.schema ? { schema: spec.schema } : {}), ...(request.resume ? { resume: request.resume } : {}),
       });
       mkdirSync(config.streamsDir, { recursive: true });
@@ -509,7 +517,6 @@ export function createRunner(deps: RunnerDeps): Runner {
       return stillborn(request, error instanceof PathRefused ? `Refused: ${message}` : error instanceof NoFreeClone ? message : `Could not prepare the session: ${message}`);
     }
 
-    provisional.delete(refKey(request.subject));
     const startedMs = now();
     const session: Session = {
       ref: { host: SESSION_HOST, kind: "session", id },
@@ -544,6 +551,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       finishedSessions.delete(id);
       return stillborn(request, `Could not start the agent: ${error instanceof Error ? error.message : String(error)}`);
     }
+    provisional.delete(refKey(request.subject));
 
     const entry: Live = {
       session, child, provider, env, workspace: request.workspace, hasSchema, startedMs,
@@ -592,10 +600,11 @@ export function createRunner(deps: RunnerDeps): Runner {
       }
     }
 
-    // Sessions the store calls live that this process does not hold: left by an earlier run.
+    // Sessions the store calls live that this process neither holds nor prepares: left by an earlier run.
+    const prepared = new Set(provisional.values());
     for (const session of store.list<Session>("session", SESSION_HOST)) {
       if (session.status !== "starting" && session.status !== "running" && session.status !== "stalled") continue;
-      if (session.finishedAt || live.has(session.ref.id)) continue;
+      if (session.finishedAt || live.has(session.ref.id) || prepared.has(session.ref.id)) continue;
       let what = "its process is gone";
       if (session.pid !== undefined && processes.isAlive(session.pid)) {
         const startedMs = Date.parse(session.startedAt);
@@ -698,8 +707,7 @@ export function createRunner(deps: RunnerDeps): Runner {
 
     async commitWork(workspace, branch, message) {
       const config = deps.config();
-      const holding = config.workspaces.kind === "pool" ? loadHoldings(store)[workspace] : undefined;
-      const path = config.workspaces.kind === "pool" ? (holding?.held ? poolRepoPath(config, holding.clone) : null) : slotPathFor(store, config, workspace);
+      const path = heldPath(config, workspace);
       // Holding no worktree or clone (freed when it was parked): what it had uncommitted is in its patch, not here.
       if (!path) return null;
       return commitAll(git, path, branch, message, identityEnv(scopeSoupIdentity(branch, config.machineName)));
@@ -836,27 +844,26 @@ export function createRunner(deps: RunnerDeps): Runner {
 
     async changedPaths(branch) {
       const config = deps.config();
-      const repo = config.workspaces.kind === "pool" ? cloneRepoForBranch(store, config, branch) : config.repoPath;
+      const repo = repoOf(config, branch);
       return changedPaths(git, repo, config.mainBranch, config.remote, branch);
     },
 
     async changeStat(branch) {
       const config = deps.config();
-      const repo = config.workspaces.kind === "pool" ? cloneRepoForBranch(store, config, branch) : config.repoPath;
+      const repo = repoOf(config, branch);
       return changeStat(git, repo, config.mainBranch, config.remote, branch);
     },
 
     async commitsAhead(branch) {
       const config = deps.config();
-      const repo = config.workspaces.kind === "pool" ? cloneRepoForBranch(store, config, branch) : config.repoPath;
+      const repo = repoOf(config, branch);
       return commitsAhead(git, repo, config.mainBranch, config.remote, branch);
     },
 
     async workHeld(branch, workspace, built = true) {
       const config = deps.config();
       try {
-        const pool = config.workspaces.kind === "pool";
-        const repos = pool ? poolRepos(config) : [config.repoPath];
+        const repos = config.workspaces.kind === "pool" ? poolRepos(config) : [config.repoPath];
         let there = false;
         for (const repo of repos) {
           if (!(await localBranches(git, repo, branch)).has(branch)) continue;
@@ -864,8 +871,7 @@ export function createRunner(deps: RunnerDeps): Runner {
           const ahead = await commitsAhead(git, repo, config.mainBranch, config.remote, branch);
           if (ahead > 0) return `The branch ${branch} in ${repo} has ${plural(ahead, "commit")} over ${config.mainBranch}.`;
         }
-        const holding = pool ? loadHoldings(store)[workspace] : undefined;
-        const path = pool ? (holding?.held ? poolRepoPath(config, holding.clone) : null) : slotPathFor(store, config, workspace);
+        const path = heldPath(config, workspace);
         const here = async (): Promise<string | null> => {
           if (!path || !existsSync(path)) return built ? `The workspace of ${branch} is gone, so whether it had uncommitted work cannot be told.` : null;
           if (built && !there) return `The branch ${branch} is gone, so whether it had commits cannot be told.`;
@@ -903,7 +909,7 @@ export function createRunner(deps: RunnerDeps): Runner {
 
     async head(branch) {
       const config = deps.config();
-      const repo = config.workspaces.kind === "pool" ? cloneRepoForBranch(store, config, branch) : config.repoPath;
+      const repo = repoOf(config, branch);
       const result = await git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`], repo);
       if (result.code !== 0) throw new Error(`The branch ${branch} is not there.`);
       return result.stdout.trim();
@@ -911,31 +917,31 @@ export function createRunner(deps: RunnerDeps): Runner {
 
     async fetchMain(branch) {
       const config = deps.config();
-      const repo = config.workspaces.kind === "pool" ? cloneRepoForBranch(store, config, branch) : config.repoPath;
+      const repo = repoOf(config, branch);
       return { repo, main: await fetchMain(git, repo, config.mainBranch, config.remote) };
     },
 
     async contains(branch, ancestor, descendant) {
       const config = deps.config();
-      const repo = config.workspaces.kind === "pool" ? cloneRepoForBranch(store, config, branch) : config.repoPath;
+      const repo = repoOf(config, branch);
       return isAncestor(git, repo, ancestor, descendant);
     },
 
     async mergeBase(branch, a, b) {
       const config = deps.config();
-      const repo = config.workspaces.kind === "pool" ? cloneRepoForBranch(store, config, branch) : config.repoPath;
+      const repo = repoOf(config, branch);
       return mergeBaseOf(git, repo, a, b);
     },
 
     async squashed(branch, commit, base, head, tip) {
       const config = deps.config();
-      const repo = config.workspaces.kind === "pool" ? cloneRepoForBranch(store, config, branch) : config.repoPath;
+      const repo = repoOf(config, branch);
       return squashedOnMain(git, repo, commit, base, head, tip);
     },
 
     async commitsTouching(branch, since, until, paths, max) {
       const config = deps.config();
-      const repo = config.workspaces.kind === "pool" ? cloneRepoForBranch(store, config, branch) : config.repoPath;
+      const repo = repoOf(config, branch);
       return commitsTouching(git, repo, since, until, paths, max);
     },
 

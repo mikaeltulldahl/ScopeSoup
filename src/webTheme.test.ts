@@ -59,6 +59,31 @@ test("the theme is remembered, an unknown or missing value is the default, and a
   writeTheme(null, "plain");
 });
 
+test("a theme picked in another page of this address (a board in the app, the app's bar) is taken over here", async () => {
+  const page = globalThis as unknown as { addEventListener?: unknown; localStorage?: unknown };
+  const before = { listen: page.addEventListener, storage: Object.getOwnPropertyDescriptor(globalThis, "localStorage") };
+  const storage = memory();
+  const heard: ((event: { key: string | null }) => void)[] = [];
+  page.addEventListener = (type: string, listener: (event: { key: string | null }) => void) => void (type === "storage" && heard.push(listener));
+  Object.defineProperty(globalThis, "localStorage", { value: storage, configurable: true });
+  try {
+    // A copy of its own: the module listens once, when it is loaded.
+    const theme = (await import(new URL("../web/src/theme.ts?another-page", import.meta.url).href)) as typeof import("../web/src/theme.ts");
+    const told: string[] = [];
+    theme.onThemeChange((id) => told.push(id));
+    assert.equal(theme.currentTheme(), "default");
+    storage.setItem("scopesoup.theme", "plain");
+    for (const listener of heard) listener({ key: "scopesoup.theme" });
+    assert.equal(theme.currentTheme(), "plain");
+    assert.deepEqual(told, ["plain"]);
+  } finally {
+    if (before.listen === undefined) delete page.addEventListener;
+    else page.addEventListener = before.listen;
+    if (before.storage) Object.defineProperty(globalThis, "localStorage", before.storage);
+    else delete page.localStorage;
+  }
+});
+
 test("The default theme words the lanes as the core does, and Graveyard Shift has the approved words", () => {
   for (const lane of LANE_KEYS) assert.equal(THEMES.default.words.lanes[lane], LANE_TITLES[lane]);
   const graveyard = THEMES.graveyard.words;

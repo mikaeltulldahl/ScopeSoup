@@ -7,7 +7,7 @@ const NOW = "2026-11-18T10:00:00.000Z";
 const FIVE = Date.parse("2026-11-18T13:00:00Z") / 1000;
 const WEEK = Date.parse("2026-11-23T00:00:00Z") / 1000;
 
-const init = { type: "system", subtype: "init", session_id: "abc-123", model: "claude-test", tools: [] };
+const init = { type: "system", subtype: "init", session_id: "abc-123", model: "claude-test", tools: [], apiKeySource: "ANTHROPIC_API_KEY" };
 const text = { type: "assistant", message: { content: [{ type: "text", text: "Reading the item.\nThen the code." }] } };
 const tool = { type: "assistant", message: { content: [{ type: "text", text: "Looking." }, { type: "tool_use", name: "Bash", input: { command: "git diff main...HEAD" } }] } };
 const unified = {
@@ -55,6 +55,16 @@ test("a clean stream gives the session id, the last action, usage and the result
       { kind: "seven_day", utilization: 0.32, resetsAt: "2026-11-23T00:00:00.000Z" },
     ],
   });
+});
+
+test("the cost is kept only for a session on an API key: signed in to a plan, or with no init line, it bills nothing", () => {
+  for (const source of ["ANTHROPIC_API_KEY", "apiKeyHelper", "/login managed key"]) {
+    assert.equal(run(ndjson({ ...init, apiKeySource: source }, result)).summary.result?.costUsd, 0.0123, source);
+  }
+  assert.equal(run(ndjson({ ...init, apiKeySource: "none" }, result)).summary.result?.costUsd, undefined);
+  const { apiKeySource: _left, ...withoutSource } = init;
+  assert.equal(run(ndjson(withoutSource, result)).summary.result?.costUsd, undefined);
+  assert.equal(run(ndjson(result)).summary.result?.costUsd, undefined);
 });
 
 test("the commands the permission check refused are read from the result", () => {
