@@ -21,7 +21,7 @@ describe("waitsFor: one W from the phase, the Item and the world", { concurrency
     assert.deepEqual(w({ at: "review", run: { is: "running", session: "s" } }), { kind: "session", role: "review" });
     assert.deepEqual(w({ at: "asked", from: "triage", ask: { is: "questions", n: 3, answered: 1 }, posting: false }), { kind: "person", why: "answer", n: 2 });
     assert.deepEqual(w({ at: "asked", from: "triage", ask: { is: "rewrite" }, posting: false }), { kind: "person", why: "rewrite" });
-    assert.deepEqual(w({ at: "asked", from: "triage", ask: { is: "rewrite" }, posting: true }), { kind: "person", why: "escalated" });
+    assert.deepEqual(w({ at: "asked", from: "triage", ask: { is: "rewrite" }, posting: true }), { kind: "posting" });
     assert.deepEqual(w({ at: "stuck", from: "hand-over" }), { kind: "person", why: "escalated" });
     assert.deepEqual(w({ at: "asked", from: "triage", ask: { is: "questions", n: 3, answered: 2 }, posting: false }, { answered: true }), { kind: "answered" });
     assert.deepEqual(w({ at: "stuck", from: "hand-over" }, { answered: true, heldByPerson: true }), { kind: "person", why: "holds" });

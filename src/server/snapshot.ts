@@ -6,7 +6,8 @@ import type { JobStage, Snapshot, RunnerState, SyncState } from "../core/snapsho
 import type { Batch, Change, Ref, Parked, ParkedAsk, Run, Session, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
-import { loadJobs, resumesStep, parkedOf, stepAt, askOf, answeredOf, answeredElsewhere, settledWords, askedInLog, rewriteLeft, pushNotice, keepsOf } from "../orchestrator/jobs.ts";
+import { descriptionChanged } from "../core/rewriteBody.ts";
+import { loadJobs, rewritePosted, resumesStep, parkedOf, stepAt, askOf, answeredOf, answeredElsewhere, postingProblem, settledWords, askedInLog, rewriteLeft, pushNotice, keepsOf } from "../orchestrator/jobs.ts";
 import { phaseOf, pickOf } from "../orchestrator/phase.ts";
 import { readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { busyElsewhere, busyItems, sameFilesWait } from "../orchestrator/candidates.ts";
@@ -104,6 +105,11 @@ function parkedView(job: Job, item: WorkItem | null, self: string | undefined): 
   if (!parked) return undefined;
   const { as, reason, at } = parked;
   if (as === "queued" || as === "handed-over") return { subject: job.item, as, reason, at };
+  // Questions an issue host could not take yet (`retry: "post"`): the next ticks post them. Nothing to answer on the host until then.
+  if (parked.retry === "post") {
+    const of = parkedAsk(job, item);
+    if (of.is !== "answered-elsewhere" && of.is !== "posting") return { subject: job.item, as: "needs-decision", reason: postingWords(job, of, parked.reason), at, ask: { is: "posting", of } };
+  }
   const elsewhere = item ? answeredElsewhere(job, item, self) : undefined;
   if (elsewhere) return { subject: job.item, as, reason: elsewhere, at, ask: { is: "answered-elsewhere" } };
   const base = { subject: job.item, reason, at, ...(resumesStep(job) ? { canStartOver: true } : {}) };
@@ -112,6 +118,14 @@ function parkedView(job: Job, item: WorkItem | null, self: string | undefined): 
   const settled = item ? settledWords(job, item, ask?.is === "questions" ? ask.list.map((each) => each.answer) : []) : undefined;
   if (settled) return { subject: job.item, as, reason: settled, at, ask: { is: "answered-elsewhere" } };
   return as === "needs-decision" ? { ...base, as, ask: ask! } : { ...base, as, ask: { is: "text" } };
+}
+
+/** What the card says of questions that wait to be posted: what, where, that it is tried again, and why when it is known. */
+function postingWords(job: Job, of: Exclude<ParkedAsk, { is: "answered-elsewhere" | "posting" }>, reason: string): string {
+  const what = of.is === "rewrite" ? `The rewrite of the description${of.rewrite.questions.length > 0 ? " and its questions" : ""}`
+    : of.is === "questions" ? "The questions" : of.is === "restructuring" ? "The restructuring" : "The question";
+  const problem = postingProblem(reason);
+  return `${what} could not be posted on ${job.item.host} yet; Scope Soup tries again at each tick by itself.${problem ? ` The last failure: ${problem}` : ""}`;
 }
 
 /** What a job parked on a decision asks, with the answers known here. */
@@ -142,6 +156,8 @@ function parkedAsk(job: Job, item: WorkItem | null): ParkedAsk {
       const { original, text, round, questions, labels, droppedLabels } = ask.rewrite;
       return {
         is: "rewrite", left: rewriteLeft(job, item) === "rewrite" ? "rewrite" : "all",
+        // The one reading of whether Accept is still possible (`descriptionChanged`), for the card and the page.
+        ...(item && descriptionChanged(ask.rewrite, item, rewritePosted(job) !== undefined) ? { description: "changed" as const } : {}),
         rewrite: {
           original, text, round,
           questions: questions.map(({ question, options, recommendation, context, multiSelect, stopsOn, link }, index) => ({ index, question, options, recommendation, ...(context ? { context } : {}), ...(multiSelect ? { multiSelect } : {}), ...(stopsOn ? { stopsOn } : {}), ...(link ? { link } : {}) })),

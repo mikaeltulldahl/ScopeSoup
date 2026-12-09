@@ -394,6 +394,9 @@ function parkedTurn(parked: Parked, situation: Situation, now: Date): Draft {
   switch (ask?.is) {
     case "answered-elsewhere":
       return { actor: "nobody", tone: "waiting", since, reason };
+    // Nobody can answer what is not posted yet; it is tried again, and the card says why it failed.
+    case "posting":
+      return { actor: "nobody", tone: "waiting", since, reason };
     case "question": {
       // An implementor holding the Item for a quick answer (#5, #338): how long its session still waits, warm, for the answer.
       const left = ask.holdUntil ? Date.parse(ask.holdUntil) - now.getTime() : undefined;
@@ -406,10 +409,14 @@ function parkedTurn(parked: Parked, situation: Situation, now: Date): Draft {
     }
     case "rewrite": {
       const { round, questions } = ask.rewrite;
-      const words = questions.length === 0 ? `Accept, edit or reject the rewrite of the description (triage, round ${round})`
-        : ask.left === "rewrite" ? `Accept, edit or reject the rewrite of the description: its questions are answered (triage, round ${round})`
-        : `Accept, edit or reject the rewrite of the description (triage, round ${round}); another answer to its question${questions.length === 1 ? "" : "s"} runs the triage again`;
-      return { ...base, waits: "a rewrite to accept", reason: words };
+      // The description changed since the rewrite was written: Accept is refused, so only Edit and Reject are left.
+      const changed = ask.description === "changed";
+      const lead = changed ? "Edit or reject" : "Accept, edit or reject";
+      const since = changed ? "; the description changed since the rewrite was written" : "";
+      const words = questions.length === 0 ? `${lead} the rewrite of the description (triage, round ${round})${since}`
+        : ask.left === "rewrite" ? `${lead} the rewrite of the description: its questions are answered (triage, round ${round})${since}`
+        : `${lead} the rewrite of the description (triage, round ${round})${since}; another answer to its question${questions.length === 1 ? "" : "s"} runs the triage again`;
+      return { ...base, waits: changed ? "a rewrite to decide" : "a rewrite to accept", reason: words };
     }
     case "restructuring":
       return { ...base, waits: "a restructuring to accept", reason: `Accept, edit or reject the proposed restructuring: ${ask.proposal.reason}` };
@@ -427,7 +434,8 @@ function parkedTurn(parked: Parked, situation: Situation, now: Date): Draft {
 /** What a parked decision still has open, in words for "It also waits for ...": nothing for one that asks nothing any more. */
 function openAsks(ask: ParkedAsk): string {
   switch (ask.is) {
-    case "answered-elsewhere": return "";
+    case "answered-elsewhere":
+    case "posting": return "";
     case "questions": {
       const open = ask.list.filter((question) => question.answer === undefined).length;
       return open > 0 ? `${open} question${open === 1 ? "" : "s"}` : "";

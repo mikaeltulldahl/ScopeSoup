@@ -564,6 +564,7 @@ function QuestionsPanel({ page, questions, now, reload, primary, note }: { page:
   const parked = panelParked(page);
   const canAnswer = takesAnswer(parked);
   const elsewhere = parked?.ask?.is === "answered-elsewhere";
+  const posting = parked?.ask?.is === "posting" ? parked.ask.of : undefined;
   const ids = questions.map((question) => question.id);
   const [held, change, sent] = useHeld(page.item.key, ids);
   const { busy, error, send } = useSend();
@@ -579,14 +580,17 @@ function QuestionsPanel({ page, questions, now, reload, primary, note }: { page:
       reload();
     }));
   return (
-    <section class={parked?.as === "queued" || elsewhere ? "panel" : "panel panel-yours"}>
-      <h3>{elsewhere ? "Answered" : parked ? (parked.as === "queued" && page.item.state === "done" ? "Merged" : PARKED_TITLES[parked.as]) : questions.length > 1 ? "Questions" : "Question"}</h3>
+    <section class={parked?.as === "queued" || elsewhere || posting ? "panel" : "panel panel-yours"}>
+      <h3>{elsewhere ? "Answered" : posting ? "Not posted yet" : parked ? (parked.as === "queued" && page.item.state === "done" ? "Merged" : PARKED_TITLES[parked.as]) : questions.length > 1 ? "Questions" : "Question"}</h3>
       {note}
-      {parked && (parked.ask?.is === "questions" ? (
+      {parked && (posting ? (
+        <p class="question">{parked.reason}</p>
+      ) : parked.ask?.is === "questions" ? (
         <p class="question">{parked.ask.list.length} questions wait for your answers. The {itemNoun()} is picked up once all are answered.</p>
       ) : open.length === 0 ? (
         <p class="question">{parked.reason}</p>
       ) : null)}
+      {posting?.is === "rewrite" && <RewriteDiff before={posting.rewrite.original} after={posting.rewrite.text} />}
       {parked && <p class="muted">{canAnswer ? "Asked" : "Since"} {ago(parked.at, now)}.</p>}
       {parked?.as === "not-ready" && !elsewhere && <OverruleTriage page={page} />}
       {questions.length > 0 && <QuestionSteps questions={questions} held={held} send="answer" canAnswer={canAnswer} busy={busy} change={change} />}
@@ -639,7 +643,7 @@ function OverruleTriage({ page }: { page: ItemPage }) {
 const panelParked = (page: ItemPage): ItemPage["parked"] => (page.parked?.ask?.is === "rewrite" || page.proposal ? undefined : page.parked);
 
 /** Questions can be answered here: the Item is not parked, or its parked state asks a person something still. */
-const takesAnswer = (parked: ItemPage["parked"]): boolean => !parked || (parked.ask !== undefined && parked.ask.is !== "answered-elsewhere");
+const takesAnswer = (parked: ItemPage["parked"]): boolean => !parked || (parked.ask !== undefined && parked.ask.is !== "answered-elsewhere" && parked.ask.is !== "posting");
 
 /** The parked state's own questions for the panel: its several questions, its one, or why it waits when a person may answer. */
 function parkedQuestions(page: ItemPage): PanelQuestion[] {
@@ -649,15 +653,24 @@ function parkedQuestions(page: ItemPage): PanelQuestion[] {
     const line = page.questions.find((question) => !question.proposal && question.question === text);
     return line ? { to: line.at } : {};
   };
-  switch (parked?.ask?.is) {
+  // Questions not posted yet are shown as they will be asked, with no way to answer (`takesAnswer`).
+  if (!parked) return [];
+  const ask = parked.ask?.is === "posting" ? parked.ask.of : parked.ask;
+  if (ask?.is === "rewrite" && parked.ask?.is === "posting") {
+    return ask.rewrite.questions.map((question) => ({
+      id: `posting:${parked.at}:${question.index}`, question: question.question, options: question.options, recommendation: question.recommendation,
+      ...(question.context ? { context: question.context } : {}), ...(question.multiSelect ? { multiSelect: true } : {}), entry: {},
+    }));
+  }
+  switch (ask?.is) {
     case "questions":
-      return parked.ask.list.map((question, index) => ({
+      return ask.list.map((question, index) => ({
         id: `parked:${parked.at}:${index}`, question: question.question, options: question.options, recommendation: question.recommendation,
         ...(question.context ? { context: question.context } : {}), ...(question.multiSelect ? { multiSelect: true } : {}),
         ...(question.answer !== undefined ? { answered: question.answer } : {}), entry: { question: index },
       }));
     case "question": {
-      const { question, options, recommendation, context, multiSelect } = parked.ask.decision;
+      const { question, options, recommendation, context, multiSelect } = ask.decision;
       return [{ id: `parked:${parked.at}`, question, options, recommendation, ...(context ? { context } : {}), ...(multiSelect ? { multiSelect } : {}), entry: entry(question) }];
     }
     case "text":
@@ -994,7 +1007,7 @@ function RewritePanel({ page, rewrite, reload, primary }: { page: ItemPage; rewr
   // The answer that closes this Item as a duplicate of another.
   const closing = answers.some((answer, index) => answer.trim() !== recommended[index]!.trim() && rewrite.questions[index]!.stopsOn !== undefined && answer.trim() === rewrite.questions[index]!.stopsOn!.trim());
   // Someone edited the description since the rewrite was written; Accept is refused; Edit or Reject decides with it in view.
-  const changed = (page.item.body ?? "").trim() !== rewrite.original.trim();
+  const changed = page.parked?.ask?.is === "rewrite" && page.parked.ask.description === "changed";
   // Each answer at its question's place; one that asks nothing any more has none.
   const placed = Array.from({ length: Math.max(0, ...rewrite.questions.map((question) => question.index + 1)) }, (_, place) => answers[rewrite.questions.findIndex((question) => question.index === place)] ?? "");
   const decide = (action: "accept" | "edit" | "reject") =>
@@ -1012,13 +1025,14 @@ function RewritePanel({ page, rewrite, reload, primary }: { page: ItemPage; rewr
           <p class="muted num">Change to the description (before, then the rewrite)</p>
           <RewriteDiff before={rewrite.original} after={rewrite.text} />
         </div>
-        {changed && (
+        {(page.item.body ?? "").trim() !== rewrite.original.trim() && (
           <div class="version">
             <p class="muted num">Now (changed since the rewrite was written)</p>
             <pre class="version-text">{page.item.body?.trim() || "(no description)"}</pre>
           </div>
         )}
       </div>
+      {changed && keeps && <p class="muted">The description changed since the rewrite was written, so it cannot be accepted as it is. Edit it with the new text in view, or reject the rewrite.</p>}
       {rewrite.labels && <p class="rewrite-labels">Labels: <span class="num">{labelChangeText(rewrite.labels)}</span></p>}
       {rewrite.droppedLabels && rewrite.droppedLabels.length > 0 && <p class="muted">Dropped, because the repository has no such label: {rewrite.droppedLabels.join(", ")}.</p>}
       {editing && keeps && (
@@ -1035,8 +1049,8 @@ function RewritePanel({ page, rewrite, reload, primary }: { page: ItemPage; rewr
       )}
       {!editing && keeps && (
         <p>
-          <button type="button" class={main} onClick={() => decide("accept")} disabled={busy || !filled}>{busy ? "Working…" : "Accept the rewrite"}</button>{" "}
-          <button type="button" onClick={() => setEditing(true)} disabled={busy}>Edit</button>{" "}
+          {!changed && <><button type="button" class={main} onClick={() => decide("accept")} disabled={busy || !filled}>{busy ? "Working…" : "Accept the rewrite"}</button>{" "}</>}
+          <button type="button" class={changed ? main : undefined} onClick={() => setEditing(true)} disabled={busy}>Edit</button>{" "}
           <button type="button" onClick={() => decide("reject")} disabled={busy || !filled}>Reject</button>
         </p>
       )}

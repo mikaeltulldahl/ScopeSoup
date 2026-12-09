@@ -9,7 +9,8 @@ import type { Restructuring } from "../model/restructure.ts";
 import type { LogRecord, RecordedAnswer, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Ask, Job } from "../orchestrator/jobs.ts";
-import { saveJobs } from "../orchestrator/jobs.ts";
+import { descriptionChanged } from "../core/rewriteBody.ts";
+import { postingProblem, postingReason, saveJobs } from "../orchestrator/jobs.ts";
 import { openStore } from "../store/store.ts";
 import { loadSnapshot } from "./snapshot.ts";
 
@@ -128,4 +129,78 @@ test("a restructuring decided on this machine's board, before the tick: the card
   assert.equal(done.page.proposal, undefined);
   assert.equal(done.page.actor, "nobody");
   assert.equal(done.page.parked?.ask?.is, "answered-elsewhere");
+});
+
+// --- questions not yet posted on an issue host (#452) ---
+
+const HOST_DOWN = postingReason("github", "GitHub 502 Bad Gateway.", "The questions were: Should it do part 1? Should it do part 2?");
+const notPosted = { as: "escalated", retry: "post", posting: "Triage found 2 decisions." };
+
+test("questions waiting to be posted on GitHub: nobody's turn, the card says they are tried again and why, and the page shows them with no answer (#452)", () => {
+  const asks: [string, Ask][] = [
+    ["questions", { is: "questions", list: PARTS }],
+    ["question", { is: "question", decision: PARTS[0]! }],
+    ["rewrite", { is: "rewrite", rewrite: rewrite() }],
+  ];
+  for (const [name, ask] of asks) {
+    const { card, page } = shown(work("github"), ask, {}, HOST_DOWN, notPosted);
+    assert.equal(page.actor, "nobody", name);
+    assert.equal(card.waits, undefined, name);
+    assert.equal(card.actor, "nobody", name);
+    assert.match(card.reason, /could not be posted on github yet; Scope Soup tries again at each tick by itself\. The last failure: GitHub 502 Bad Gateway\.$/, name);
+    assert.equal(page.parked?.ask?.is, "posting", name);
+    assert.equal(page.parked?.reason, card.reason, name);
+    assert.equal(page.parked?.canStartOver, undefined, name);
+  }
+  // The questions are on the page to read, as they will be asked.
+  const { page } = shown(work("github"), { is: "questions", list: PARTS }, {}, HOST_DOWN, notPosted);
+  const ask = page.parked!.ask!;
+  assert.ok(ask.is === "posting" && ask.of.is === "questions" && ask.of.list.length === 2);
+  // Without a known failure the card still says what is going on.
+  const unknown = shown(work("github"), { is: "question", decision: PARTS[0]! }, {}, "github could not be written.", notPosted);
+  assert.equal(unknown.card.reason, "The question could not be posted on github yet; Scope Soup tries again at each tick by itself.");
+});
+
+test("a post only a person can mend is not this state: it stays an escalation that asks a person (#452)", () => {
+  const refused = "github could not be written: GitHub 403 Resource not accessible. The questions were: Should it do part 1? Answer here to start again.";
+  const { card, page } = shown(work("github"), { is: "questions", list: PARTS }, {}, refused, { as: "escalated" });
+  assert.equal(page.actor, "anyone");
+  assert.equal(card.waits, "escalated");
+  assert.match(card.reason, /GitHub 403 Resource not accessible/);
+  assert.equal(page.parked?.ask?.is, "text");
+});
+
+test("the posting reason names the failure again, however it is worded (#452)", () => {
+  assert.equal(postingProblem(postingReason("github", "GitHub 502 Bad Gateway.", "The question was: Why?")), "GitHub 502 Bad Gateway.");
+  assert.equal(postingProblem(postingReason("jira", "fetch failed", "The triage's rewrite (round 2) waits on Scope Soup's board.")), "fetch failed");
+});
+
+// --- Accept on a rewrite whose description was edited meanwhile (#452) ---
+
+test("the description changed since the rewrite was written: the card says to edit or reject, and the page's rule agrees with the server's (#452)", () => {
+  const edited = work("metaBranch", { body: "Somebody's own new text." });
+  const none = shown(edited, { is: "rewrite", rewrite: rewrite([]) });
+  assert.equal(none.card.reason, "Edit or reject the rewrite of the description (triage, round 1); the description changed since the rewrite was written");
+  assert.equal(none.card.waits, "a rewrite to decide");
+  const some = shown(edited, { is: "rewrite", rewrite: rewrite([PARTS[0]!]) });
+  assert.equal(some.card.reason, "Edit or reject the rewrite of the description (triage, round 1); the description changed since the rewrite was written; another answer to its question runs the triage again");
+  // The description as it was, or already the rewrite: Accept is offered, in the words that were.
+  for (const body of ["Old text.", "Old   text.\n", "New text."]) {
+    const same = shown(work("metaBranch", { body }), { is: "rewrite", rewrite: rewrite([]) });
+    assert.equal(same.card.reason, "Accept, edit or reject the rewrite of the description (triage, round 1)", body);
+  }
+  // A rewrite that proposes no text writes none, so an edited description is no reason to refuse it.
+  const noText = shown(edited, { is: "rewrite", rewrite: { ...rewrite([PARTS[0]!]), text: "Old text." } });
+  assert.match(noText.card.reason, /^Accept, edit or reject/);
+  const text = { original: "Old text.", text: "New text." };
+  assert.equal(descriptionChanged(text, { body: "Somebody's own new text." }), true);
+  assert.equal(descriptionChanged(text, {}), true);
+  assert.equal(descriptionChanged({ original: "Old text.", text: "Old text." }, { body: "Other." }), false);
+  // A rewrite posted on an issue host is judged as the host does, by the body it read.
+  const read = (bodyKnown: boolean) => ({ body: "Somebody's own new text.", hostRecord: { rewrite: { bodyKnown } } }) as never;
+  assert.equal(descriptionChanged(text, read(false), true), true);
+  assert.equal(descriptionChanged(text, read(true), true), false);
+  assert.equal(descriptionChanged(text, { body: "Somebody's own new text." }, true), false, "nothing known of the host's body: the host decides");
+  const onHost = shown(work("github", { body: "Somebody's own new text.", hostRecord: { rewrite: { id: "c0", round: 1, at: AT, text: "New text.", bodyKnown: false, questions: [] }, log: [] } as never }), { is: "rewrite", rewrite: rewrite([]), posted: { id: "c0", questions: [] } }, {}, "Triage, round 1.", { questions: [] });
+  assert.match(onHost.card.reason, /^Edit or reject the rewrite of the description/);
 });
