@@ -48,7 +48,7 @@ function changeLinkFor(ref: Ref, index: Index): ChangeLink {
 
 export function sessionView(session: Session): SessionView {
   const { ref, role, status, subject, model, lastAction, attempt, startedAt, lastEventAt, finishedAt, costUsd, endReason } = session;
-  return { ref, role, status, live: isLive(session), subject, model, lastAction, attempt, startedAt, lastEventAt, finishedAt, costUsd, endReason, ...(session.chat ? { chat: true as const } : {}) };
+  return { ref, role, status, live: isLive(session), subject, model, lastAction, attempt, startedAt, lastEventAt, finishedAt, ...(costUsd !== undefined ? { use: { kind: "usd" as const, usd: costUsd } } : {}), endReason, ...(session.chat ? { chat: true as const } : {}) };
 }
 
 /** A person's turn as the card shows it: their name (marked only when a person is picked and it is them), and on another person's board not coloured as yours. */

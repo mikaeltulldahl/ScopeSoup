@@ -11,8 +11,11 @@ import { clockTime, span as spanWords } from "./format.ts";
 import { expectedAtReset, paceInView, resetMarks, snapBudget, stackPlot, timeTicks, usageBar, usageParts, WINDOW_MS } from "../../src/core/usage.ts";
 import type { UsageKey, UsagePlotKey } from "../../src/core/usage.ts";
 
-/** Bottom to top in the plot, top to bottom in the table. */
-const ROLES: UsageKey[] = ["implement", "review", "triage", "outside"];
+/**
+ * Left to right on the bars, bottom to top in the plot, top to bottom in the table: after what was used before the readings, the use
+ * outside Scope Soup, then Scope Soup's roles.
+ */
+const ROLES: UsageKey[] = ["outside", "implement", "review", "triage"];
 const STACK: UsagePlotKey[] = ["earlier", ...ROLES];
 const COLOR: Record<UsagePlotKey, string> = {
   earlier: "var(--line)",

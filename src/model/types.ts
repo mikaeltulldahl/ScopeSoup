@@ -418,6 +418,7 @@ export interface Session {
   finishedAt?: string;
   /** The last thing the agent did, for the card. */
   lastAction?: string;
+  /** Dollars billed, only for a session on an API key (`AgentResult.costUsd`). */
   costUsd?: number;
   /** Exactly one reason once the session is over. */
   endReason?: string;

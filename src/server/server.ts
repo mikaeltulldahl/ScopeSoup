@@ -108,7 +108,7 @@ import { keepOverturn } from "../orchestrator/overturns.ts";
 import { createEventStreams } from "./sse.ts";
 import { serveStatic } from "./static.ts";
 import { sessionDetails } from "./sessionDetails.ts";
-import { buildUsageView, parseSpan } from "./usage.ts";
+import { buildUsageView, parseSpan, sessionUses } from "./usage.ts";
 import type { AllowancePlan } from "../orchestrator/allowance.ts";
 import { isFolder, isFolderName, openFolder, projectView } from "./project.ts";
 import type { FolderOpener, ProjectInfo } from "./project.ts";
@@ -4137,6 +4137,9 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (!id) return sendError(response, 400, "BAD_FIELD", "Give the session as ?id=<Scope Soup's session id>.");
         const details = sessionDetails(store, id);
         if (!details) return sendError(response, 404, "SESSION_NOT_FOUND", `No session ${id} is kept here.`);
+        const held = store.get<Session>({ host: "scopesoup", kind: "session", id });
+        const use = held && !details.session.use ? sessionUses(store, [held], now()).get(id) : undefined;
+        if (use) details.session.use = use;
         return sendJson(response, 200, details);
       }
       if (path === "/api/status") return sendJson(response, 200, toStatusView(boardNow()));
@@ -4257,6 +4260,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
           const checked = await structureNow(page.item.ref, ops, page.proposal.done.map(({ op, made }) => ({ op, ...(made ? { made: made.ref } : {}) })), false).then((now) => checkOps(ops, now), () => undefined);
           if (checked && "problems" in checked) page.proposal.problems = checked.problems;
         }
+        // What each session used where its log line has no dollars: a provider's allowance, or the windows' estimate (decision 209).
+        const ownSessions = snapshot.sessions.filter((session) => refKey(session.subject) === refKey(page!.item.ref));
+        const uses = sessionUses(store, ownSessions, now());
+        for (const row of page.rounds) if (!row.use && row.session && uses.has(row.session)) row.use = uses.get(row.session)!;
+        for (const session of [...page.sessions.live, ...page.sessions.finished]) if (!session.use && uses.has(session.ref.id)) session.use = uses.get(session.ref.id)!;
         const onHost = options.hostEdit !== undefined && page.item.ref.host === options.hostEdit.host;
         if (assumptionHost(page.item.ref)) page.canSettle = true;
         // Links are kept on the host where it keeps the type, else in Scope Soup's record: so they can always be made here (#368).

@@ -129,6 +129,15 @@ function fakeEvents(session: Session): Record<string, unknown>[] {
 }
 
 describe("runner", { concurrency: 4 }, () => {
+test("a session signed in to a plan keeps no dollars: its cost figure bills nothing (decision 209)", async () => {
+  const w = world("ok", { env: { FAKE_CLAUDE_OUTPUT: '{"done":true,"summary":"did it"}' } });
+  const session = await w.runner.finished((await w.runner.start(request())).ref.id);
+  assert.equal(session.status, "succeeded");
+  assert.equal(fakeEvents(session).find((event) => event.subtype === "init")?.apiKeySource, "none");
+  assert.equal(session.costUsd, undefined);
+  await w.runner.releaseWorkspace(workspaceKey(ITEM));
+});
+
 test("a model in place of the role's (the implementor's by size, decision 105) goes to the CLI and on the session", async () => {
   const w = world("ok", { env: { FAKE_CLAUDE_OUTPUT: '{"done":true,"summary":"did it"}' } });
   const session = await w.runner.finished((await w.runner.start(request({ model: "opus" }))).ref.id);
@@ -139,7 +148,8 @@ test("a model in place of the role's (the implementor's by size, decision 105) g
 });
 
 test("a session that succeeds: worktree, arguments, stream file, store, usage", async () => {
-  const w = world("ok", { env: { FAKE_CLAUDE_OUTPUT: '{"done":true,"summary":"did it"}' } });
+  // On a key from an apiKeyHelper (none in the child's environment), so its cost is money and is kept.
+  const w = world("ok", { env: { FAKE_CLAUDE_OUTPUT: '{"done":true,"summary":"did it"}', FAKE_CLAUDE_KEY_SOURCE: "apiKeyHelper" } });
   const started = await w.runner.start(request());
   assert.equal(started.status, "running");
   assert.equal(typeof started.pid, "number");
