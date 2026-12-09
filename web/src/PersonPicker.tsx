@@ -6,35 +6,49 @@ import { usePerson } from "./api.ts";
 import { cleanName, PERSON_MAX, pickerOptions, setPerson } from "./person.ts";
 
 /** Not a name: a cleaned name never starts with a space. */
-const NEW = " new";
+export const NEW = " new";
+
+/** The name field a "Someone new…" pick opens: a cleaned name is handed to `onAdd`. Never autofilled by the browser. */
+export function NamePrompt({ label, id, placeholder = "your name", onAdd, onCancel, disabled }: { label: string; id: string; placeholder?: string; onAdd: (name: string) => void; onCancel: () => void; disabled?: boolean }) {
+  const [typed, setTyped] = useState("");
+  const name = cleanName(typed);
+  return (
+    <form
+      class="person-picker"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!name) return;
+        setTyped("");
+        onAdd(name);
+      }}
+    >
+      <label for={id}>{label}</label>
+      <input id={id} type="text" autocomplete="off" maxLength={PERSON_MAX} placeholder={placeholder} value={typed} disabled={disabled} onInput={(event) => setTyped(event.currentTarget.value)} />
+      <button type="submit" disabled={disabled || !name}>Add</button>
+      <button type="button" disabled={disabled} onClick={onCancel}>
+        Cancel
+      </button>
+    </form>
+  );
+}
 
 export function PersonPicker({ known, names }: { known: readonly string[]; names?: Readonly<Record<string, string>> }) {
   const person = usePerson();
   const options = pickerOptions(known, person, names);
   const [adding, setAdding] = useState(false);
-  const [typed, setTyped] = useState("");
 
   // Always a dropdown of the people known and "Someone new…", also when none is known yet; the name field only for a new one.
   if (adding) {
-    const name = cleanName(typed);
     return (
-      <form
-        class="person-picker"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!name) return;
+      <NamePrompt
+        label="You are"
+        id="person-name"
+        onAdd={(name) => {
           setPerson(name);
-          setTyped("");
           setAdding(false);
         }}
-      >
-        <label for="person-name">You are</label>
-        <input id="person-name" type="text" autocomplete="name" maxLength={PERSON_MAX} placeholder="your name" value={typed} onInput={(event) => setTyped(event.currentTarget.value)} />
-        <button type="submit" disabled={!name}>Add</button>
-        <button type="button" onClick={() => setAdding(false)}>
-          Cancel
-        </button>
-      </form>
+        onCancel={() => setAdding(false)}
+      />
     );
   }
   return (

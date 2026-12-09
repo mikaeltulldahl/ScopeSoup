@@ -698,7 +698,7 @@ button.decision-choice:hover:not(:disabled) { background: var(--accent-soft); fi
 .tag-size-large { border-color: var(--yours-line); background: var(--yours-soft); color: var(--yours); }
 .hold-assign { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 8px; }
 .hold-assign label { display: grid; gap: 4px; }
-.hold-assign input { font: inherit; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--text); }
+.hold-assign select { font: inherit; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--text); }
 .hold-branch { display: grid; gap: 6px; max-width: 40rem; }
 .hold-cmd { display: flex; gap: 8px; align-items: center; min-width: 0; }
 .hold-cmd code { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); }
