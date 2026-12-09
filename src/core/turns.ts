@@ -14,7 +14,6 @@ import { durationWords, ms, refLabel } from "./snapshot.ts";
 import { sameFilesWords } from "./sameFiles.ts";
 import { clearWithoutTriage } from "./statedSize.ts";
 import { itemTextHash } from "./answerReuse.ts";
-import { descriptionChanged } from "./rewriteBody.ts";
 import { parkedForAnswer, waitingRun } from "./phase.ts";
 import { STEP_LEVEL, WRITING_WAIT_MS } from "./waits.ts";
 import { earlierPark } from "./questions.ts";
@@ -406,7 +405,7 @@ function parkedTurn(parked: Parked, situation: Situation, now: Date): Draft {
     case "rewrite": {
       const { round, questions } = ask.rewrite;
       // The description changed since the rewrite was written: Accept is refused, so only Edit and Reject are left.
-      const changed = descriptionChanged(ask.rewrite, item.body);
+      const changed = ask.description === "changed";
       const lead = changed ? "Edit or reject" : "Accept, edit or reject";
       const since = changed ? "; the description changed since the rewrite was written" : "";
       const words = questions.length === 0 ? `${lead} the rewrite of the description (triage, round ${round})${since}`

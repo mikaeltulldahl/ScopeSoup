@@ -22,7 +22,6 @@ import type { MediaView } from "./Markdown.tsx";
 import { BatchBox } from "./Batch.tsx";
 import type { ChatSessionView } from "../../src/core/views.ts";
 import { hostDiffers } from "../../src/core/lanes.ts";
-import { descriptionChanged } from "../../src/core/rewriteBody.ts";
 import { itemNoun, words } from "./theme.ts";
 import type { ItemListRow } from "./api.ts";
 import { currentState, effectNote, implementAnyway, implementToast, requestNote, stateOptions, toastText, withBlocker } from "./stateMenu.ts";
@@ -1002,7 +1001,7 @@ function RewritePanel({ page, rewrite, reload, primary }: { page: ItemPage; rewr
   // The answer that closes this Item as a duplicate of another.
   const closing = answers.some((answer, index) => answer.trim() !== recommended[index]!.trim() && rewrite.questions[index]!.stopsOn !== undefined && answer.trim() === rewrite.questions[index]!.stopsOn!.trim());
   // Someone edited the description since the rewrite was written; Accept is refused; Edit or Reject decides with it in view.
-  const changed = descriptionChanged(rewrite, page.item.body);
+  const changed = page.parked?.ask?.is === "rewrite" && page.parked.ask.description === "changed";
   // Each answer at its question's place; one that asks nothing any more has none.
   const placed = Array.from({ length: Math.max(0, ...rewrite.questions.map((question) => question.index + 1)) }, (_, place) => answers[rewrite.questions.findIndex((question) => question.index === place)] ?? "");
   const decide = (action: "accept" | "edit" | "reject") =>

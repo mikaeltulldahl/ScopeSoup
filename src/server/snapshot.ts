@@ -6,7 +6,8 @@ import type { JobStage, Snapshot, RunnerState, SyncState } from "../core/snapsho
 import type { Batch, Change, Ref, Parked, ParkedAsk, Run, Session, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
-import { loadJobs, resumesStep, parkedOf, stepAt, askOf, answeredOf, answeredElsewhere, postingProblem, settledWords, askedInLog, rewriteLeft, pushNotice, keepsOf } from "../orchestrator/jobs.ts";
+import { descriptionChanged } from "../core/rewriteBody.ts";
+import { loadJobs, rewritePosted, resumesStep, parkedOf, stepAt, askOf, answeredOf, answeredElsewhere, postingProblem, settledWords, askedInLog, rewriteLeft, pushNotice, keepsOf } from "../orchestrator/jobs.ts";
 import { phaseOf, pickOf } from "../orchestrator/phase.ts";
 import { readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { busyElsewhere, busyItems, sameFilesWait } from "../orchestrator/candidates.ts";
@@ -155,6 +156,8 @@ function parkedAsk(job: Job, item: WorkItem | null): ParkedAsk {
       const { original, text, round, questions, labels, droppedLabels } = ask.rewrite;
       return {
         is: "rewrite", left: rewriteLeft(job, item) === "rewrite" ? "rewrite" : "all",
+        // The one reading of whether Accept is still possible (`descriptionChanged`), for the card and the page.
+        ...(item && descriptionChanged(ask.rewrite, item, rewritePosted(job) !== undefined) ? { description: "changed" as const } : {}),
         rewrite: {
           original, text, round,
           questions: questions.map(({ question, options, recommendation, context, multiSelect, stopsOn, link }, index) => ({ index, question, options, recommendation, ...(context ? { context } : {}), ...(multiSelect ? { multiSelect } : {}), ...(stopsOn ? { stopsOn } : {}), ...(link ? { link } : {}) })),

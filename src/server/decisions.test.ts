@@ -15,7 +15,6 @@ import { openStore } from "../store/store.ts";
 import { createSync } from "../sync/index.ts";
 import { knownAnswers, loadAnswers } from "../store/answers.ts";
 import { reusableAnswer } from "../core/answerReuse.ts";
-import { descriptionChanged } from "../core/rewriteBody.ts";
 import { askOfParked } from "../core/testing.ts";
 import type { Ask, Job } from "../orchestrator/jobs.ts";
 import { loadJobs, saveJobs, stepAt, parkedOf, parkSet, writingOf, rewriteOf, settledOf } from "../orchestrator/jobs.ts";
@@ -481,7 +480,7 @@ test("a description edited since the rewrite: the page says to edit or reject, A
   const { ref, at } = await editedRewrite("Tide gauges");
   const shown = await page(ref);
   assert.equal(shown.item.body?.trim(), "Tide gauges, as a person wrote it.");
-  assert.equal(descriptionChanged(askOfParked(shown.parked, "rewrite").rewrite, shown.item.body), true);
+  assert.equal(askOfParked(shown.parked, "rewrite").description, "changed");
   assert.equal(shown.reason, "Edit or reject the rewrite of the description (triage, round 1); the description changed since the rewrite was written");
   // The server refuses what the page does not offer, and records nothing.
   const refused = await post("/api/rewrite", { ref, parkedAt: at, answers: [], action: "accept" });

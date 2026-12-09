@@ -1634,7 +1634,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const current = (await items!.work?.getWork(subject).catch(() => null)) ?? item;
       const body = (current.body ?? "").trim();
       // Accept never writes over a description changed since the rewrite was made from it. An Edit is a person's own text.
-      if (action === "accept" && newText !== undefined && descriptionChanged(rewrite, body)) {
+      if (action === "accept" && newText !== undefined && descriptionChanged(rewrite, current)) {
         // The board shows the Item as the host has it now.
         if (options.syncNow) await options.syncNow();
         else options.onRefresh?.();
@@ -1853,7 +1853,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     let labelsDone: { added: string[]; removed: string[] } | undefined;
     // The page does not offer an Accept for a description that changed since the rewrite (`descriptionChanged`); a press of one is refused alike,
     // unless an earlier press wrote the rewrite already (the issue reads it, made inert).
-    if (action === "accept" && newText !== undefined && descriptionChanged(rewrite, item.body) && !sameText(inertText(newText), item.body ?? "")) {
+    if (action === "accept" && newText !== undefined && descriptionChanged(rewrite, item, true) && !sameText(inertText(newText), item.body ?? "")) {
       await options.syncNow?.();
       options.onRefresh?.();
       return sendError(response, 409, "BODY_CHANGED", `The description of ${subject.id} changed since the rewrite was written, so it cannot be accepted as it is: edit or reject it with the new text in view.`);

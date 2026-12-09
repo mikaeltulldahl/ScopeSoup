@@ -483,7 +483,7 @@ export type ParkedAsk =
    * answer to: "rewrite" when every question has one and only Accept, Edit or Reject is left. A rewrite decided on the host asks nothing
    * (`answered-elsewhere`).
    */
-  | { is: "rewrite"; rewrite: ParkedRewrite; left: "all" | "rewrite" }
+  | { is: "rewrite"; rewrite: ParkedRewrite; left: "all" | "rewrite"; description?: "changed" }
   /** Triage's proposed restructuring of the item (a person accepts, edits or rejects it). */
   | { is: "restructuring"; proposal: Restructuring }
   /**

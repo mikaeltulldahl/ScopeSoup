@@ -192,7 +192,15 @@ test("the description changed since the rewrite was written: the card says to ed
   // A rewrite that proposes no text writes none, so an edited description is no reason to refuse it.
   const noText = shown(edited, { is: "rewrite", rewrite: { ...rewrite([PARTS[0]!]), text: "Old text." } });
   assert.match(noText.card.reason, /^Accept, edit or reject/);
-  assert.equal(descriptionChanged({ original: "Old text.", text: "New text." }, "Somebody's own new text."), true);
-  assert.equal(descriptionChanged({ original: "Old text.", text: "New text." }, undefined), true);
-  assert.equal(descriptionChanged({ original: "Old text.", text: "Old text." }, "Other."), false);
+  const text = { original: "Old text.", text: "New text." };
+  assert.equal(descriptionChanged(text, { body: "Somebody's own new text." }), true);
+  assert.equal(descriptionChanged(text, {}), true);
+  assert.equal(descriptionChanged({ original: "Old text.", text: "Old text." }, { body: "Other." }), false);
+  // A rewrite posted on an issue host is judged as the host does, by the body it read.
+  const read = (bodyKnown: boolean) => ({ body: "Somebody's own new text.", hostRecord: { rewrite: { bodyKnown } } }) as never;
+  assert.equal(descriptionChanged(text, read(false), true), true);
+  assert.equal(descriptionChanged(text, read(true), true), false);
+  assert.equal(descriptionChanged(text, { body: "Somebody's own new text." }, true), false, "nothing known of the host's body: the host decides");
+  const onHost = shown(work("github", { body: "Somebody's own new text.", hostRecord: { rewrite: { id: "c0", round: 1, at: AT, text: "New text.", bodyKnown: false, questions: [] }, log: [] } as never }), { is: "rewrite", rewrite: rewrite([]), posted: { id: "c0", questions: [] } }, {}, "Triage, round 1.", { questions: [] });
+  assert.match(onHost.card.reason, /^Edit or reject the rewrite of the description/);
 });
