@@ -300,6 +300,12 @@ export const RULES: Rule[] = [
           const read = before ? answersElsewhere(before, o.machine, i.job) : [];
           const given = answersElsewhere(i.host, o.machine, i.job);
           if (given.length > 0 && (!isTick(o) || given.some((answer) => !read.includes(answer)))) return null;
+          // Asked again on another machine with a set of its own (a park after a withdrawn proposal, #485): this machine's job is out of
+          // date once it reads that line, and the next tick that starts with it read settles the job.
+          const others = (w: ItemObs["item"] | undefined): string[] => (w?.openQuestions ?? []).filter((q) => !q.proposal && q.by.agent && !!q.by.machine && q.by.machine !== o.machine && q.set !== undefined && q.set !== parkSet).map((q) => q.set!);
+          const readOthers = others(before);
+          const otherSets = others(i.host);
+          if (o.machine && otherSets.length > 0 && (!isTick(o) || otherSets.some((set) => !readOthers.includes(set)))) return null;
           // Closed on another machine, which ends its questions: this machine's job closes once it reads the close.
           if (o.machine && (i.host.state === "done" || i.host.state === "abandoned")) return null;
           // Closed and reopened since the park, read by a fetch here (#299): the close ended its questions, and the next tick that starts

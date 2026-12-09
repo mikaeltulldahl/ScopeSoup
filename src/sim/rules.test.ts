@@ -185,6 +185,21 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     // With no answer to the second set on the host, the question that closed is not this park's.
     assert.match(fires("A3", view(read, { kind: "sync" }), view(workItem("A-1", { log: read.log! }), tick)) ?? "", /none of them open on the host/);
   });
+  it("A3", "a park another machine asked again with a newer set, not read here yet: excused until a tick has read it (#485)", () => {
+    // laptop-b parked set 2, withdrew a link proposal of it and parked again as set 3; laptop-a rebuilt set 2 from the log it had read
+    // (multiplayer seed 321). The host's question line is set 3's.
+    const b = { who: "scopesoup", agent: true, machine: "laptop-b" };
+    const line = (set: string) => ({ at: AT, by: b, question: `Q${set}`, options: [], set: `${set}@${AT}` });
+    const asked = (set: string) => ({ at: AT, by: b, kind: "question", fields: { question: `Q${set}`, set: `${set}@${AT}` } });
+    const parked = job("A-1", { parks: 2, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Q2", at: AT } } });
+    const two = workItem("A-1", { log: [asked("2")], openQuestions: [line("2")] });
+    const three = workItem("A-1", { log: [asked("2"), asked("3")], openQuestions: [line("3")] });
+    const view = (store: WorkItem, action: Action) => obs({ machine: "laptop-a", action, items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { item: store, host: three, job: parked })] });
+    assert.equal(fires("A3", view(two, { kind: "sync" }), view(two, tick)), null);
+    // Read by a fetch: the next tick settles it.
+    assert.equal(fires("A3", view(two, tick), view(three, { kind: "sync" })), null);
+    assert.match(fires("A3", view(two, tick), view(three, { kind: "sync" }), view(three, tick)) ?? "", /none of them open on the host/);
+  });
   it("A4", "a step started while W waited for a switch", () => {
     const before = obs({ items: [item("A-1", { kind: "start", role: "implement", cause: "switch" })] });
     assert.match(fires("A4", before, obs({ action: tick, started: [started("A-1", "implement")] })) ?? "", /while W was start\(implement, switch\)/);
