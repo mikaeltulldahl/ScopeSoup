@@ -8,16 +8,17 @@ import type { Snapshot } from "../core/snapshot.ts";
 import { forecastLoad } from "../core/status.ts";
 import { allowancePeriod, allowanceUse } from "../core/allowanceBudget.ts";
 import { attributeUsage, forecastLine, sessionUse, usagePlot } from "../core/usage.ts";
-import type { SessionUse, UsageSession } from "../core/usage.ts";
+import type { SessionUse } from "../core/usage.ts";
 import type { AllowanceView, UsageView, UsagePageWindow } from "../core/views.ts";
 import { refKey } from "../model/types.ts";
 import type { Session, UsageSample, UsageWindowKind } from "../model/types.ts";
 import type { Store } from "../store/store.ts";
 import { allowanceElsewhere, allowanceSessionUse } from "../orchestrator/allowance.ts";
-import { HISTORY_EVERY_MS, newestReading } from "../orchestrator/machineStore.ts";
-import type { ProjectHistory, ProjectShare } from "../orchestrator/machineStore.ts";
+import { newestReading } from "../orchestrator/machineStore.ts";
+import type { ProjectShare } from "../orchestrator/machineStore.ts";
 import type { AllowancePlan } from "../orchestrator/allowance.ts";
-import { drawsOnWindows, readPacing } from "../orchestrator/pacing.ts";
+import { projectWho, readPacing, windowSplit } from "../orchestrator/pacing.ts";
+import type { Histories } from "../orchestrator/pacing.ts";
 import { providerNamed } from "../orchestrator/providers/index.ts";
 import { readSessionResult } from "../orchestrator/runner.ts";
 
@@ -66,9 +67,10 @@ export function streamTokens(path: string | undefined, provider?: string): numbe
 /**
  * What each of `wanted` used, in what its plan counts (decision 209), by Scope Soup's session id; a session with nothing known is
  * left out. Dollars only for a session on an API key; a monthly allowance's unit from the session's result (premium
- * requests); else each window's share as the pacing estimates it (`sessionUse` over every session that draws on the windows then).
+ * requests); else each window's share as the pacing estimates it (`sessionUse` over the Usage tab's split, `windowSplit`: every
+ * session that draws on the windows then, of this project and of the other projects in `histories`).
  */
-export function sessionUses(store: Store, wanted: readonly Session[], now: Date): Map<string, SessionUse> {
+export function sessionUses(store: Store, wanted: readonly Session[], now: Date, histories: Histories = []): Map<string, SessionUse> {
   const uses = new Map<string, SessionUse>();
   const windowed: Session[] = [];
   for (const session of wanted) {
@@ -86,11 +88,9 @@ export function sessionUses(store: Store, wanted: readonly Session[], now: Date)
   const to = now.getTime();
   // A reading from before the first session, to start its first rise; every session that drew on the windows then shares them.
   const from = Math.min(...windowed.map((session) => Date.parse(session.startedAt))) - 8 * 24 * HOUR;
-  const samples = store.usageSamplesSince(new Date(from).toISOString()).filter((sample) => Date.parse(sample.at) <= to);
-  const spans: UsageSession[] = store.list<Session>("session").filter((session) => drawsOnWindows(session) && Date.parse(session.startedAt) <= to && (session.finishedAt === undefined || Date.parse(session.finishedAt) >= from))
-    .map((session) => ({ ref: session.ref, role: session.role, startedAt: session.startedAt, ...(session.finishedAt ? { finishedAt: session.finishedAt } : {}) }));
-  const five = sessionUse(samples, spans, "five_hour", { from, to });
-  const week = sessionUse(samples, spans, "seven_day", { from, to });
+  const { samples, sessions } = windowSplit(store, store.list<Session>("session"), histories, { from, to });
+  const five = sessionUse(samples, sessions, "five_hour", { from, to });
+  const week = sessionUse(samples, sessions, "seven_day", { from, to });
   for (const session of windowed) {
     const key = refKey(session.ref);
     if (!five.has(key) && !week.has(key)) continue;
@@ -111,27 +111,9 @@ export interface MachineUsage {
   /** The other projects' shares: their newest readings and their month's requests. */
   others?: readonly ProjectShare[];
   /** The other projects' histories: their sessions and readings, so the account's use is split by project. */
-  histories?: readonly (ProjectHistory & { key: string })[];
+  histories?: Histories;
   /** This project's name. */
   name?: string;
-}
-
-/** The part another project's use counts under in the attribution (`who`). */
-export const projectWho = (key: string): string => `project:${key}`;
-
-/**
- * The other projects' sessions, as the attribution takes them: each under its project. A session still running in a history older
- * than two of its writes ended when the history was written (its server stopped).
- */
-export function sessionsElsewhere(histories: readonly (ProjectHistory & { key: string })[], to: number): UsageSession[] {
-  return histories.flatMap((history) => {
-    const written = Date.parse(history.at);
-    const stopped = to - written > 2 * HISTORY_EVERY_MS;
-    return history.sessions.map((session, index): UsageSession => {
-      const finishedAt = session.finishedAt ?? (stopped ? history.at : undefined);
-      return { ref: { host: "machine", kind: "session", id: `${history.key}:${index}` }, role: "implement", who: projectWho(history.key), startedAt: session.startedAt, ...(finishedAt ? { finishedAt } : {}) };
-    });
-  });
 }
 
 /**
@@ -147,21 +129,11 @@ export function buildUsageView(store: Store, snapshot: Snapshot, span: { span: s
   // Readings from before the span too, so the first step of the span has its start and the plot knows who filled the
   // window since its last reset; the sessions of that time too.
   const since = from - 8 * 24 * HOUR;
-  const ran = (session: Session, start: number) => {
-    const end = session.finishedAt === undefined ? to : Date.parse(session.finishedAt);
-    return Date.parse(session.startedAt) < to && end > start;
-  };
-  const usage: UsageSession[] = snapshot.sessions.filter((session) => ran(session, since)).map((session) => {
-    const tokens = session.finishedAt === undefined ? undefined : streamTokens(session.streamPath, session.provider);
-    return { ref: session.ref, role: session.role, startedAt: session.startedAt, ...(session.finishedAt ? { finishedAt: session.finishedAt } : {}), ...(tokens ? { tokens } : {}) };
-  });
-  const inSpan = usage.filter((session) => (session.finishedAt === undefined ? to : Date.parse(session.finishedAt)) > from);
-  const samples = store.usageSamplesSince(new Date(since).toISOString()).filter((sample) => Date.parse(sample.at) <= to);
-  // The account's readings: this project's and the other projects' (each reads the same windows), and every project's sessions.
-  const inTime = (sample: UsageSample) => Date.parse(sample.at) >= since && Date.parse(sample.at) <= to;
-  const accountSamples = histories.length === 0 ? samples : [...samples, ...histories.flatMap((history) => history.readings.filter(inTime))].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-  const elsewhere = sessionsElsewhere(histories, to).filter((session) => Date.parse(session.startedAt) < to && (session.finishedAt === undefined || Date.parse(session.finishedAt) > since));
-  const accountSessions = [...usage, ...elsewhere];
+  // The account's readings: this project's and the other projects' (each reads the same windows), and every project's sessions that
+  // draw on the windows (decision 220).
+  const { own: samples, samples: accountSamples, sessions: accountSessions } = windowSplit(store, snapshot.sessions, histories, { from: since, to }, (session) => streamTokens(session.streamPath, session.provider));
+  const inSpan = snapshot.sessions.filter((session) => Date.parse(session.startedAt) < to && (session.finishedAt === undefined ? to : Date.parse(session.finishedAt)) > from)
+    .map((session) => ({ tokens: session.finishedAt === undefined ? undefined : streamTokens(session.streamPath, session.provider) }));
   // The newest reading of any project on the machine (decision 213): the windows are the account's.
   const latest = newestReading([samples.at(-1), ...others.map((share) => share.reading)], to) ?? undefined;
   const load = forecastLoad(buildIndex(snapshot));

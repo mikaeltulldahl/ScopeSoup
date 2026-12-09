@@ -7,6 +7,7 @@ import type { ProjectConfig } from "../config/types.ts";
 import { estimateSession, paceCheck, sessionsThatFit } from "../core/forecast.ts";
 import type { PaceDecision, PaceHold, PastSession, SessionEstimate } from "../core/forecast.ts";
 import { sessionUse, usageRole } from "../core/usage.ts";
+import type { UsageSession } from "../core/usage.ts";
 import { RETRIAGE_WINDOW_MS, retriageBudget } from "../core/retriage.ts";
 import type { RetriageBudget } from "../core/retriage.ts";
 import { countWaiting } from "../core/waitingCaps.ts";
@@ -16,7 +17,7 @@ import { refKey } from "../model/types.ts";
 import { KEYS } from "../store/keys.ts";
 import type { Store } from "../store/store.ts";
 import type { Jobs } from "./jobs.ts";
-import { DEFAULT_BUDGETS, HISTORY_MS as SHARED_HISTORY_MS, newestReading, STALE_MS, thinReadings } from "./machineStore.ts";
+import { DEFAULT_BUDGETS, HISTORY_EVERY_MS, HISTORY_MS as SHARED_HISTORY_MS, newestReading, STALE_MS, thinReadings } from "./machineStore.ts";
 import type { Budgets, MachineStore, ProjectHistory, ProjectShare } from "./machineStore.ts";
 import { readSessionResult } from "./runner.ts";
 import { providerFor, providerNamed } from "./providers/index.ts";
@@ -36,7 +37,7 @@ const ALLOWANCE_MS = 32 * 24 * 3600_000;
  */
 export function ownShare(store: Store, at: string): ProjectShare {
   const sessions = store.list<Session>("session");
-  const running = sessions.filter((session) => isLive(session) && !session.chat).map((session) => ({ role: usageRole(session.role), startedAt: session.startedAt }));
+  const running = sessions.filter((session) => isLive(session) && !session.chat && drawsOnWindows(session)).map((session) => ({ role: usageRole(session.role), startedAt: session.startedAt }));
   const pending = pendingStarts.get(store);
   if (pending) running.push(pending);
   const from = Date.parse(at) - ALLOWANCE_MS;
@@ -53,12 +54,12 @@ export function ownShare(store: Store, at: string): ProjectShare {
 
 /**
  * What this project tells the other projects' Usage tabs (decision 215): its name, and over the last `SHARED_HISTORY_MS` (38 days) its sessions'
- * times (every session, as its own Usage tab counts them) and its readings, thinned.
+ * times (those that draw on the windows, the ones a rise is split among, decision 220) and its readings, thinned.
  */
 export function ownHistory(store: Store, at: string, name: string): ProjectHistory {
   const from = Date.parse(at) - SHARED_HISTORY_MS;
   const sessions = store.list<Session>("session")
-    .filter((session) => session.finishedAt === undefined || Date.parse(session.finishedAt) >= from)
+    .filter((session) => drawsOnWindows(session) && (session.finishedAt === undefined || Date.parse(session.finishedAt) >= from))
     .map((session) => ({ startedAt: session.startedAt, ...(session.finishedAt ? { finishedAt: session.finishedAt } : {}) }));
   return { at, name, sessions, readings: thinReadings(store.usageSamplesSince(new Date(from).toISOString()), from) };
 }
@@ -143,6 +144,56 @@ export function isLive(session: Session): boolean {
   return !session.finishedAt && !OVER.includes(session.status);
 }
 
+/** The other projects' histories as the machine's store reads them (decision 215). */
+export type Histories = readonly (ProjectHistory & { key: string })[];
+
+/** The part another project's use counts under in the attribution (`who`). */
+export const projectWho = (key: string): string => `project:${key}`;
+
+/**
+ * The other projects' sessions, as the attribution takes them: each under its project. A session still running in a history older
+ * than two of its writes ended when the history was written (its server stopped).
+ */
+export function sessionsElsewhere(histories: Histories, to: number): UsageSession[] {
+  return histories.flatMap((history) => {
+    const written = Date.parse(history.at);
+    const stopped = to - written > 2 * HISTORY_EVERY_MS;
+    return history.sessions.map((session, index): UsageSession => {
+      const finishedAt = session.finishedAt ?? (stopped ? history.at : undefined);
+      return { ref: { host: "machine", kind: "session", id: `${history.key}:${index}` }, role: "implement", who: projectWho(history.key), startedAt: session.startedAt, ...(finishedAt ? { finishedAt } : {}) };
+    });
+  });
+}
+
+/** What a window's rise between `from` and `to` is split among: the readings, and the sessions that ran. */
+export interface WindowSplit {
+  /** This project's readings alone (its forecast reads them). */
+  own: UsageSample[];
+  /** This project's readings and the other projects', oldest first. */
+  samples: UsageSample[];
+  /** This project's sessions that draw on the windows, by role, and the other projects' sessions, each under its project. */
+  sessions: UsageSession[];
+}
+
+/**
+ * The one split of the windows (decisions 209, 215 and 220), for the Usage tab, each session's share and the pace's estimate: every
+ * rise goes to the sessions that ran then, of this project (only those that draw on the windows) and of the other projects on the
+ * machine (`histories`). Without histories (no machine store) it is this project's alone. `tokens` gives a finished session's count.
+ */
+export function windowSplit(store: Store, sessions: readonly Session[], histories: Histories, range: { from: number; to: number }, tokens?: (session: Session) => number | undefined): WindowSplit {
+  const { from, to } = range;
+  const ran = (startedAt: string, finishedAt: string | undefined) => Date.parse(startedAt) < to && (finishedAt === undefined || Date.parse(finishedAt) > from);
+  const own = store.usageSamplesSince(new Date(from).toISOString()).filter((sample) => Date.parse(sample.at) <= to);
+  const inTime = (sample: UsageSample) => Date.parse(sample.at) >= from && Date.parse(sample.at) <= to;
+  const samples = histories.length === 0 ? own : [...own, ...histories.flatMap((history) => history.readings.filter(inTime))].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const mine = sessions.filter((session) => drawsOnWindows(session) && ran(session.startedAt, session.finishedAt)).map((session): UsageSession => {
+    const count = session.finishedAt === undefined ? undefined : tokens?.(session);
+    return { ref: session.ref, role: session.role, startedAt: session.startedAt, ...(session.finishedAt ? { finishedAt: session.finishedAt } : {}), ...(count ? { tokens: count } : {}) };
+  });
+  const elsewhere = sessionsElsewhere(histories, to).filter((session) => ran(session.startedAt, session.finishedAt));
+  return { own, samples, sessions: [...mine, ...elsewhere] };
+}
+
 /** The pacing state the Usage tab shows: sessions running by role, the cap in use and why, and what waits for a person. */
 export interface PacingState {
   at: string;
@@ -187,9 +238,9 @@ export function pacer(store: Store, config: ProjectConfig, at: string, machine?:
     if (!estimates) {
       const from = now - HISTORY_MS;
       const recent = sessions.filter((session) => drawsOnWindows(session) && Date.parse(session.startedAt) >= from && Date.parse(session.startedAt) <= now);
-      const samples = store.usageSamplesSince(new Date(from).toISOString()).filter((each) => Date.parse(each.at) <= now);
-      const spans = recent.map((session) => ({ ref: session.ref, role: session.role, startedAt: session.startedAt, ...(session.finishedAt ? { finishedAt: session.finishedAt } : {}) }));
-      const used = { five_hour: sessionUse(samples, spans, "five_hour", { from, to: now }), seven_day: sessionUse(samples, spans, "seven_day", { from, to: now }) };
+      // Split as the Usage tab splits it: a rise while another project ran is partly that project's (decision 220).
+      const split = windowSplit(store, sessions, machine?.histories() ?? [], { from, to: now });
+      const used = { five_hour: sessionUse(split.samples, split.sessions, "five_hour", { from, to: now }), seven_day: sessionUse(split.samples, split.sessions, "seven_day", { from, to: now }) };
       const maxMs = config.settings.sessionTimeoutMinutes.value * 60_000;
       const past = (role: SessionRole): PastSession[] => recent.filter((session) => session.finishedAt && !session.chat && usageRole(session.role) === role).map((session) => {
         const key = refKey(session.ref);
@@ -203,7 +254,8 @@ export function pacer(store: Store, config: ProjectConfig, at: string, machine?:
     return estimates[role];
   };
   // A person's chat turn is not a step: the tick does not count it as running either.
-  const running = sessions.filter((session) => isLive(session) && !session.chat).map((session) => ({ role: usageRole(session.role), startedAt: Date.parse(session.startedAt) }));
+  // Nor one that draws on no window (a provider with an allowance): it is paced by its allowance (decision 220).
+  const running = sessions.filter((session) => isLive(session) && !session.chat && drawsOnWindows(session)).map((session) => ({ role: usageRole(session.role), startedAt: Date.parse(session.startedAt) }));
   // The machine is read again for every check: the tick awaits git and the host between checks, and another project's tick may
   // start sessions or get a reading meanwhile. This project's own reading is the one the tick began with, as before.
   const own = store.latestUsageSample();
@@ -223,7 +275,7 @@ export function pacer(store: Store, config: ProjectConfig, at: string, machine?:
       return decision;
     },
     started(role) {
-      running.push({ role, startedAt: now });
+      if (!providerFor(config, role).allowance) running.push({ role, startedAt: now });
       setPending(store);
       shareWithMachine(store, machine, at);
     },

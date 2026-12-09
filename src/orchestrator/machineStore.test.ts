@@ -304,7 +304,7 @@ describe("the projects' histories, for the Usage tab (decision 215)", { concurre
     assert.equal(read.length, 1);
     assert.deepEqual({ ...read[0], readings: read[0]!.readings.map((each) => ({ at: each.at, windows: each.windows })) }, { ...history, key: "a", config: read[0]!.config, readings: history.readings.map((each) => ({ at: each.at, windows: each.windows })) });
     assert.deepEqual(folderMachineStore(dir, "a-moved", { config: "/srv/a/scopesoup.config.json" }).histories(), []);
-    // The shares are apart: the pace never reads a history.
+    // The shares are apart: a history is not a share.
     assert.deepEqual(b.others(), []);
   });
 
@@ -332,6 +332,43 @@ describe("the projects' histories, for the Usage tab (decision 215)", { concurre
     assert.deepEqual(history.readings.map((each) => each.at.slice(11, 16)), ["11:00", "11:10", "11:20", "11:25"]);
     assert.equal(READING_STEP_MS, 10 * 60_000);
     assert.deepEqual(thinReadings([], 0), []);
+    store.close();
+  });
+
+  test("sessions that draw on no window are not told to the other projects as window sessions; Copilot's requests still are (decision 220)", () => {
+    const store = openStore(":memory:");
+    const at = "2026-11-25T12:00:00.000Z";
+    store.put(session("c1", ref("work", 1), { status: "running", provider: "copilot", startedAt: "2026-11-25T11:50:00.000Z" }), "test", at);
+    store.put(session("k1", ref("work", 2), { status: "succeeded", costUsd: 2, startedAt: "2026-11-25T11:00:00.000Z", finishedAt: "2026-11-25T11:30:00.000Z" }), "test", at);
+    assert.deepEqual(ownShare(store, at).running, []);
+    assert.equal(ownHistory(store, at, "garden").sessions.length, 0);
+    assert.deepEqual(ownShare(store, at).allowance.map((each) => each.provider), ["copilot"]);
+    store.close();
+  });
+
+  test("this project's own running Copilot session does not count against the windows in its pace (decision 220)", () => {
+    const store = openStore(":memory:");
+    store.addUsageSample(reading("2026-11-25T11:59:00.000Z", 0.3));
+    const alone = pacer(store, config(), NOW, memoryMachine().project("a")).fits(32).count;
+    store.put(session("c1", ref("work", 1), { status: "running", provider: "copilot", startedAt: "2026-11-25T11:50:00.000Z" }), "test", NOW);
+    assert.equal(pacer(store, config(), NOW, memoryMachine().project("a")).fits(32).count, alone);
+    store.close();
+  });
+
+  test("the pace's estimate splits a rise with the other projects' sessions, as the Usage tab does (decision 220)", () => {
+    const store = openStore(":memory:");
+    // Three implementors of 40 minutes, each with a rise of 12 points over its run; another project ran over the same times.
+    const slots = [9, 10, 11].map((hour) => ({ startedAt: `2026-11-25T${String(hour).padStart(2, "0")}:00:00.000Z`, finishedAt: `2026-11-25T${String(hour).padStart(2, "0")}:40:00.000Z` }));
+    slots.forEach((slot, n) => {
+      store.addUsageSample(reading(slot.startedAt, 0.12 * n));
+      store.addUsageSample(reading(slot.finishedAt, 0.12 * (n + 1)));
+      store.put(session(`s${n}`, ref("work", n + 1), { role: "implement", status: "succeeded", ...slot }), "test", slot.finishedAt);
+    });
+    const machine = memoryMachine({ five_hour: 1.5, seven_day: 1.5 });
+    const alone = pacer(store, config(), NOW, machine.project("a")).fits(32).count;
+    machine.project("b").writeHistory({ at: NOW, name: "shop", sessions: slots, readings: [] });
+    const shared = pacer(store, config(), NOW, machine.project("a")).fits(32).count;
+    assert.ok(shared > alone, `half of each rise is the other project's, so more fit (${shared} with it, ${alone} without)`);
     store.close();
   });
 });
