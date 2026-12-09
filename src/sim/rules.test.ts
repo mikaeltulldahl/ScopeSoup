@@ -955,6 +955,11 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("N1", obs({ items: [draft({ holder: { actor: { id: "scopesoup@laptop-a", name: "scopesoup@laptop-a", bot: true } } })] })) ?? "", /the draft DA-1 is claimed by/);
     // Approved, it is an Item like any other.
     assert.equal(fires("N1", obs({ items: [item("DA-1", NOTHING, { live: [{ id: "s1", role: "triage" }] })] })), null);
+    // Approved on another machine's board, which then claimed it: this machine, not fetched yet, still has the mark; the host has neither
+    // (seeds 341 and 408 of the long multiplayer run, #485).
+    const claimed = { holder: { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true } } };
+    assert.equal(fires("N1", obs({ machine: "laptop-a", items: [draft(claimed, { host: workItem("DA-1", claimed) })] })), null);
+    assert.match(fires("N1", obs({ machine: "laptop-a", items: [draft({}, { host: workItem("DA-1", { draft: true, ...claimed }) })] })) ?? "", /the draft DA-1 is claimed by/);
   });
   it("N2", "a draft loses its mark while open without a person's Approve (decision 173)", () => {
     const by = { item: { host: "metaBranch", kind: "work" as const, id: "A-1" }, role: "reviewer" as const, id: "abc" };

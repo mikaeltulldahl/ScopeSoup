@@ -2273,14 +2273,22 @@ export async function withdrawSettledDuplicates(ctx: Context, job: Job): Promise
     return gone ? [{ question, why: `${gone.ref.id} was closed (${gone.state}) since it was asked` }] : [];
   });
   if (pairs.length === 0 || !(await holdFor(ctx, job))) return false;
+  const withdrawn = pairs.map((each) => each.question);
+  const left = rewrite.questions.filter((question) => !withdrawn.includes(question));
+  const settles = left.length === 0 && sameText(rewrite.text, rewrite.original) && !(rewrite.labels && !isEmptyChange(rewrite.labels));
+  // With nothing left to ask, the park's question line in the Item's log is ended first, so no board shows it open after the job went on
+  // (#485). Not written, the park stays as it is and the next tick tries again.
+  if (settles && !ctx.deps.actions.answerQuestion) {
+    const why = `${pairs.map((each) => each.why.charAt(0).toUpperCase() + each.why.slice(1)).join("; ")}: the triage's link proposal is withdrawn, and nothing else waits for an answer.`;
+    if ((await endOpenQuestions(ctx, job, store.get<WorkItem>(job.item) ?? null, why, "any-machine")) === "failed") return true;
+  }
   for (const { question, why } of pairs) {
     const other = (question.duplicateOf ?? question.link?.item)!;
     ctx.commit("orchestrator.question_withdrawn", `${why.charAt(0).toUpperCase()}${why.slice(1)}: the triage's proposal of a link to ${other.id} on ${job.item.id} is withdrawn.`, key, { [question.link?.type ?? "duplicateOf"]: refKey(other) });
   }
-  const withdrawn = pairs.map((each) => each.question);
-  rewrite.questions = rewrite.questions.filter((question) => !withdrawn.includes(question));
+  rewrite.questions = left;
   if ((rewritePosted(job)?.questions.length ?? 0) > 0) await questionsDeleted(ctx, job.item, []);
-  if (rewrite.questions.length > 0 || !sameText(rewrite.text, rewrite.original) || (rewrite.labels && !isEmptyChange(rewrite.labels))) {
+  if (!settles) {
     await park(ctx, job, "needs-decision", rewriteReason(rewrite), { asks: { is: "rewrite", rewrite } });
     return true;
   }

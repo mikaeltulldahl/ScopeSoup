@@ -1835,8 +1835,10 @@ export const RULES: Rule[] = [
       return first(o.items, (i) => {
         if (!i.item.draft && !i.host?.draft) return null;
         if (i.live.length > 0) return `the draft ${i.id} has a ${i.live[0]!.role} session`;
-        const holder = (i.host ?? i.item).holder;
-        if (holder?.actor.bot) return `the draft ${i.id} is claimed by ${holder.actor.name}`;
+        // The claim is read on the host, and so is the mark it is judged by: a draft approved and claimed on another machine's board is
+        // still marked in this machine's store until it fetches (#485).
+        const on = i.host ?? i.item;
+        if (on.draft && on.holder?.actor.bot) return `the draft ${i.id} is claimed by ${on.holder.actor.name}`;
         return null;
       });
     },
