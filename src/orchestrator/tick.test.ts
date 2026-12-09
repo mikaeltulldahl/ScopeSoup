@@ -6118,7 +6118,7 @@ test("a triage round posts its rewrite as a comment with the hash of the body it
   const job = loadJobs(w.store)[ghKey("1")]!;
   assert.equal(parkedOf(job)?.as, "needs-decision");
   const [rewrite, question] = fake.comments.get("1")!;
-  assert.deepEqual(rewritePosted(job), { id: String(rewrite!.id), questions: [String(question!.id)], texts: [{ question: "Metric or imperial?", n: 1 }], askedAt: question!.created_at });
+  assert.deepEqual(rewritePosted(job), { id: String(rewrite!.id), questions: [String(question!.id)], texts: [{ question: "Metric or imperial?", n: 1 }], askedAt: question!.created_at, shown: true });
   // The rewrite's questions are followed apart from the issue questions': their answers settle the rewrite only with Accept on the board, or start a new round.
   assert.equal(parkedOf(job)?.questions, undefined);
   assert.match(rewrite!.body!, /^<details><summary>Triage, round 1: proposed description<\/summary>\n\nShow the tide table in metres\. Done when the table shows metres only\.\n\n<\/details>\n\n<!-- scopesoup:rewrite /);

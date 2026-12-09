@@ -447,7 +447,10 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       ? {
         async postRewrite(item: Ref, rewrite: RewriteWrite) {
           if (!mine(item)) return null;
-          return write.postRewrite!(item, { ...rewrite, text: inertText(rewrite.text) });
+          const posted = await write.postRewrite!(item, { ...rewrite, text: inertText(rewrite.text) });
+          // Read back, so the store has the comment: a read without it after that is a person's deletion (`followRewrite`).
+          await readAfterWrite(item);
+          return posted;
         },
         async checkRewrite(item: Ref, id: string) {
           if (mine(item)) await write.checkRewrite!(item, id);

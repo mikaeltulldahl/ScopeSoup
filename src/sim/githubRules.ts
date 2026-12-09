@@ -350,9 +350,16 @@ const P: Rule[] = [
   },
   {
     id: "P7",
-    why: "A triage rewrite that waits on GitHub can be decided: within two ticks it is what a job here is parked on, as only such a job takes Accept, Edit or Reject; a rewrite left with no job would wait for ever. Nor does a job wait on a rewrite comment a person deleted.",
+    why: "A triage rewrite that waits on GitHub can be decided: within two ticks it is what a job here is parked on, as only such a job takes Accept, Edit or Reject; a rewrite left with no job would wait for ever. Nor does a job wait on a rewrite comment a person deleted, and none is let go for a deleted rewrite comment GitHub still has.",
     check(o, _prev, memo) {
       const since = (memo.since ??= {}) as Record<string, number>;
+      // A job let go for its rewrite comment deleted: GitHub no longer has that comment (a read that missed it is not a deletion).
+      for (const e of o.events) {
+        const id = e.kind === "orchestrator.job_released" ? (e.data as Record<string, unknown> | undefined)?.deletedRewrite : undefined;
+        if (typeof id !== "string") continue;
+        const i = o.items.find((each) => each.key === e.subject);
+        if (i?.host?.hostRecord?.rewrite?.id === id) return `${i.id} was let go for its deleted rewrite comment ${id}, which GitHub still has`;
+      }
       return first(o.items, (i) => {
         // The other way round: the job waits on a rewrite comment that is gone from GitHub, with no decision.
         const posted = rewritePosted(i.job);

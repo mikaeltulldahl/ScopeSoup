@@ -231,7 +231,7 @@ export function jobFromHost(item: WorkItem): Job | null {
     const asks: Ask = {
       is: "rewrite",
       rewrite: { original: (item.body ?? "").trim(), text: rewrite.text, questions, round: rewrite.round, ...(rewrite.labels ? { labels: rewrite.labels } : {}) },
-      posted: { id: rewrite.id, questions: ids, ...(askedAt ? { askedAt } : {}) },
+      posted: { id: rewrite.id, questions: ids, ...(askedAt ? { askedAt } : {}), shown: true },
     };
     const said = rewriteAsks(rewrite.round, questions.map((each) => each.question));
     const note = rewrite.bodyKnown ? "" : " The description the rewrite read is no longer known: the current one is shown as the original.";

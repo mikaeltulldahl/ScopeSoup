@@ -83,6 +83,9 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { kind: "end", item: "1002", v: 756936 },
       { kind: "tick" },
       { kind: "on-github", item: "1002", act: "delete-comment", v: 474968 },
+      // The poll that reads every open issue again (the twelfth) is the one that sees the comment gone: the job lets go of it then,
+      // not at the tick that posted it, whose read of the issue was from before the post (review of #452).
+      ...Array.from({ length: 12 }, (): Action => ({ kind: "sync" })),
       { kind: "tick" },
       { kind: "tick" },
       { kind: "tick" },
