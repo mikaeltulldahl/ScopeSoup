@@ -17,6 +17,13 @@ test("taking the tokens leaves the process's environment without them, and gives
   assert.deepEqual(env, withoutTokens(ENV));
 });
 
+test("on Windows the copy finds a name in any case, as the process's own environment does; elsewhere only as written", () => {
+  const copy = takeTokens({ Path: "C:/bin", SCOPESOUP_GITHUB_TOKEN: "synthetic-g" }, "win32");
+  assert.deepEqual([copy.PATH, copy.path, copy.scopesoup_github_token, "PATH" in copy], ["C:/bin", "C:/bin", "synthetic-g", true]);
+  assert.deepEqual({ ...copy }, { Path: "C:/bin", SCOPESOUP_GITHUB_TOKEN: "synthetic-g" });
+  assert.equal(takeTokens({ Path: "/bin" }, "linux").PATH, undefined);
+});
+
 test("the item commands need the token of the host the Items are on, and none on the meta branch", () => {
   const on = (kind?: string): Pick<ProjectConfig, "host"> => (kind ? { host: { kind } } : {}) as Pick<ProjectConfig, "host">;
   assert.equal(itemToken(on("github"), {}), "SCOPESOUP_GITHUB_TOKEN");

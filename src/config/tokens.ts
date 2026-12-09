@@ -15,11 +15,20 @@ export function withoutTokens(env: Env, keep?: string): Env {
   return Object.fromEntries(Object.entries(env).filter(([name]) => !isToken(name) || name.toUpperCase() === keep));
 }
 
-/** Takes the tokens out of `env` (this process's), and gives a copy that still has them, for the code that reads them. */
-export function takeTokens(env: Env = process.env): Env {
-  const all = { ...env };
+/**
+ * Takes the tokens out of `env` (this process's), and gives a copy that still has them, for the code that reads them. On Windows
+ * the copy finds a name in any case (`PATH` finds `Path`), as `process.env` does there.
+ */
+export function takeTokens(env: Env = process.env, platform: NodeJS.Platform = process.platform): Env {
+  const all: Env = { ...env };
   for (const name of Object.keys(env)) if (isToken(name)) delete env[name];
-  return all;
+  if (platform !== "win32") return all;
+  const key = (name: string | symbol): string | symbol => (typeof name === "string" ? (Object.keys(all).find((each) => each.toUpperCase() === name.toUpperCase()) ?? name) : name);
+  return new Proxy(all, {
+    get: (target, name) => Reflect.get(target, key(name)),
+    has: (target, name) => Reflect.has(target, key(name)),
+    getOwnPropertyDescriptor: (target, name) => Reflect.getOwnPropertyDescriptor(target, key(name)),
+  });
 }
 
 /**
