@@ -193,6 +193,11 @@ describe("the Rounds rows", { concurrency: 4 }, () => {
     assert.equal(before[2]!.found, "Merged to main as 0123456.");
   });
 
+  test("a merged mark with no sha does not drop the commits row", () => {
+    const rows = buildRounds({ log: [line(8, "revision", { sha: "0123456789ab" })], merged: { sha: "", target: "main", at: at(9) } });
+    assert.equal(rows[0]!.step, "commits");
+  });
+
   test("parseFinding reads the severity mark the review line writes", () => {
     assert.deepEqual(parseFinding("[should] a.ts: shorter"), { severity: "should", text: "a.ts: shorter" });
     assert.deepEqual(parseFinding("no mark"), { text: "no mark" });

@@ -211,7 +211,7 @@ export function buildRounds(input: RoundsInput): RoundRow[] {
   }
 
   // Commits nobody's session line claimed (a person's hand-back): a row of their own. The merge's own commit is not one: it is the merged row's.
-  if (input.merged) pending.commits = pending.commits.filter((sha) => !sha.startsWith(input.merged!.sha) && !input.merged!.sha.startsWith(sha));
+  if (input.merged && input.merged.sha !== "") pending.commits = pending.commits.filter((sha) => !sha.startsWith(input.merged!.sha) && !input.merged!.sha.startsWith(sha));
   if (pending.commits.length > 0) rows.push({ kind: "step", step: "commits", at: input.log[input.log.length - 1]?.at ?? "", findings: [], commits: pending.commits, did: `${pending.commits.length} new commit${pending.commits.length === 1 ? "" : "s"} on the branch.` });
 
   // Sessions running now: their line is written when they end.

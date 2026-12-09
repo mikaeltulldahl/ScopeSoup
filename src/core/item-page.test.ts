@@ -23,3 +23,10 @@ test("the store's job says merged before the record is read back: the row says m
   const page = buildItemPage(snap, item.ref, new Date(T0))!;
   assert.deepEqual(page.rounds.map((row) => [row.step, row.tone]), [["check", "good"], ["merged", "good"]]);
 });
+
+test("a job closed because nothing was left has no merge: no merged row, and the commits row stays", () => {
+  const item = work(7, { hostRecord: { rewriteRounds: 0, rewriteQuestions: [], log: [{ at: at(-3), by: { who: "scopesoup", agent: true }, kind: "revision", fields: { sha: "0123456789abcdef" } }] } });
+  const snap = snapshot({ works: [item], jobs: [{ subject: ref("work", 7), stage: "review", step: "review", phase: { at: "merged", sha: "", closeOwed: false } }] });
+  const rows = buildItemPage(snap, item.ref, new Date(T0))!.rounds;
+  assert.deepEqual(rows.map((row) => row.step), ["commits"]);
+});

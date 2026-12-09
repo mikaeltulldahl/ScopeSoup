@@ -167,9 +167,9 @@ export function buildItemPage(snapshot: Snapshot, ref: Ref | string, now: Date, 
   };
   const parked = index.parkedByWork.get(key);
   // The steps from the item's log (meta branch), or from Scope Soup's records (GitHub, Jira); costs and links from the store's sessions.
-  // That it merged is known from the Item's mark (the host's `merged` comment) or, before that is read back, from the store's job: either decides the row's words and colour.
+  // (A job closed because nothing was left has no merge commit: sha "", and no merged row.) That it merged is known from the Item's mark (the host's `merged` comment) or, before that is read back, from the store's job: either decides the row's words and colour.
   const job = index.jobByWork.get(key);
-  const jobMerged = job?.phase.at === "merged" ? { sha: job.phase.sha, target: situation.change?.target ?? "the main branch", at: parked?.at ?? item.updatedAt } : undefined;
+  const jobMerged = job?.phase.at === "merged" && job.phase.sha !== "" ? { sha: job.phase.sha, target: situation.change?.target ?? "the main branch", at: parked?.at ?? item.updatedAt } : undefined;
   const mergedMark = item.merged ? (item.merged.reopened ? undefined : item.merged) : jobMerged;
   page.rounds = buildRounds({
     log: item.log ?? item.hostRecord?.log ?? [],

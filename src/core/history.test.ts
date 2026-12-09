@@ -63,3 +63,8 @@ test("the item page shows it; its own history stays empty (what a move copies an
   assert.deepEqual(page.history.map((each) => each.text), ["Merged fedcba987 in main."]);
   assert.equal(item.history, undefined);
 });
+
+test("a duplicate line has words, not its fields", () => {
+  assert.equal(describeLine({ kind: "duplicate", data: { of: "12" } }), "Closed as a duplicate of #12.");
+  assert.equal(describeLine({ kind: "duplicate", data: {} }), "Closed as a duplicate.");
+});

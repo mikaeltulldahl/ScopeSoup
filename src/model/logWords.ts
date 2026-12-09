@@ -69,6 +69,8 @@ export function describeLine(entry: LineFields): string {
       return `Check${tail("", d.command)}: ${words(d.verdict)} on ${short(d.sha)}.${tail("", d.findings)}`;
     case "merged":
       return `Merged ${short(d.sha)}${tail("in ", d.target)}.`;
+    case "duplicate":
+      return words(d.of) ? `Closed as a duplicate of ${/^\d+$/.test(words(d.of)) ? "#" : ""}${words(d.of)}.` : "Closed as a duplicate.";
     case "moved":
       // Moved away (`to`), or moved here from GitHub or Jira (`from`), with the comments there as `history` (#134).
       if (typeof d.from === "string") return `Moved here from ${words(d.from)}${d.host === "jira" ? " on Jira" : d.host === "github" ? " on GitHub" : ""}.${typeof d.history === "string" && d.history.trim() !== "" ? ` Comments there:\n${d.history.trim()}` : ""}`;
