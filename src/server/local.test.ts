@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { request } from "node:http";
+import { Agent, request } from "node:http";
 import type { IncomingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -130,6 +130,24 @@ describe("what a page of another site may ask", { concurrency: 4 }, () => {
       assert.equal(await from(site, projectPort, "/api/board"), 200, site);
       assert.equal(await from(site, appPort, "/p/one-aaaaaa/api/board"), 200, site);
       assert.equal(await from(site, appPort, "/app/api/status"), 200, site);
+    }
+    // A refused POST's body is read to its end, so the connection serves the next request.
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    const post = (headers: Record<string, string>, body: string) => new Promise<number>((resolve, reject) => {
+      const sent = request({ host: "127.0.0.1", port: projectPort, path: "/api/refresh", method: "POST", agent, headers: { Host: `127.0.0.1:${projectPort}`, "Content-Type": "application/json", ...headers } }, (response) => {
+        response.resume();
+        response.on("end", () => resolve(response.statusCode ?? 0));
+      });
+      sent.on("error", reject);
+      sent.end(body);
+    });
+    try {
+      const before = refreshes;
+      assert.equal(await post({ "Sec-Fetch-Site": "cross-site" }, JSON.stringify({ pad: "x".repeat(1 << 20) })), 403);
+      assert.equal(await post({}, "{}"), 202);
+      assert.equal(refreshes, before + 1);
+    } finally {
+      agent.destroy();
     }
     for (const [port, path] of [[projectPort, "/"], [appPort, "/"], [appPort, "/p/one-aaaaaa/"]] as const) assert.equal(await from("cross-site", port, path), 200, path);
   });

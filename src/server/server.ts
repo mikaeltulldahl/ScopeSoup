@@ -3960,7 +3960,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
 
     if (path.startsWith("/api/")) {
       // Reads too: some ask git or GitHub.
-      if (isCrossSite(request)) return sendError(response, 403, "CROSS_ORIGIN", "Requests from another site are refused.");
+      if (isCrossSite(request)) {
+        request.resume();
+        return sendError(response, 403, "CROSS_ORIGIN", "Requests from another site are refused.");
+      }
       if (method === "POST") {
         if (!sameOrigin(request)) return sendError(response, 403, "CROSS_ORIGIN", "Requests from another origin are refused.");
         if (NEEDS_PERSON.has(path) && !picked()) {
