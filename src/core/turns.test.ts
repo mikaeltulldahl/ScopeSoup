@@ -7,7 +7,7 @@ import type { Run } from "./phase.ts";
 import { itemTextHash } from "./answerReuse.ts";
 import { laneOf, situate } from "./lanes.ts";
 import { buildIndex } from "./snapshot.ts";
-import { at, batch, change, member, passed, ref, run, session, snapshot, T0, verdict, work } from "./testing.ts";
+import { at, batch, change, member, passed, queued, ref, run, session, snapshot, T0, verdict, work } from "./testing.ts";
 import { assess, assessAll, computeUnblocks, turnContext, waitingQueue, yourTurn } from "./turns.ts";
 
 const now = new Date(T0);
@@ -217,7 +217,7 @@ test("queue reasons: position, paused, forming, cannot merge", () => {
       change(30, [3], approved),
       change(40, [4], { ...approved, mergeable: false, blockers: ["conflicts with main"] }),
     ],
-    batches: [batch(7, [member(30, "waiting")], { status: "forming" })],
+    batches: [batch(7, [queued(3, "waiting")], { status: "forming" })],
   });
   assert.deepEqual(waitingQueue(buildIndex(snap)).map((each) => each.ref.id), ["20", "10", "40"]);
   assert.deepEqual([turnOf(snap, 1).actor, turnOf(snap, 1).reason], ["queue", "approved; waiting in the queue (position 2 of 3)"]);
@@ -229,16 +229,16 @@ test("queue reasons: position, paused, forming, cannot merge", () => {
 test("checking: the runner's turn with progress, waiting for a runner, a bisect and its suspect, a culprit", () => {
   const approved = { verdicts: [verdict("review", "pass")] };
   const running = run("r1", { status: "running", startedAt: at(-4) });
-  const queued = run("r2", { status: "queued", createdAt: at(-3) });
+  const queuedRun = run("r2", { status: "queued", createdAt: at(-3) });
   const snap = snapshot({
     works: [1, 2, 3, 4, 5].map((id) => work(id)),
     changes: [1, 2, 3, 4, 5].map((id) => change(id * 10, [id], approved)),
-    runs: [running, queued, passed("h", 8, at(-60))],
+    runs: [running, queuedRun, passed("h", 8, at(-60))],
     batches: [
-      batch(6, [member(10)], { runs: [running.ref] }),
-      batch(7, [member(20)], { runs: [queued.ref] }),
-      batch(5, [member(30), member(40)], { status: "bisecting", suspect: ref("change", 40) }),
-      batch(4, [member(50, "culprit")], { status: "failed", finishedAt: at(-20) }),
+      batch(6, [queued(1)], { runs: [running.ref] }),
+      batch(7, [queued(2)], { runs: [queuedRun.ref] }),
+      batch(5, [queued(3), queued(4)], { status: "bisecting", suspect: ref("work", 4) }),
+      batch(4, [queued(5, "culprit", 50)], { status: "failed", finishedAt: at(-20) }),
     ],
     runners: [{ id: "r", name: "laptop", online: false, busy: false, labels: [] }],
   });
@@ -486,12 +486,14 @@ test("a change in the queue held by Scope Soup's own claim says what it waits fo
   const job = (phase: "queued" | "merged") => [{ subject: ref("work", 1), stage: "queue" as const, step: "review" as const, phase: phase === "queued" ? { at: "queued" as const } : { at: "merged" as const, sha: "m", closeOwed: false } }];
   const waiting = snapshot({ works: [work(1, { holder, state: "doing" })], changes: [change(10, [1], approved)], jobs: job("queued"), level: 4 });
   assert.equal(turnOf(waiting, 1).reason, "approved; waiting in the queue (position 1 of 1)");
-  const testing = snapshot({ ...waiting, batches: [batch(7, [member(10)], { startedAt: at(-1) })], runs: [run("r1", { status: "running", startedAt: at(-4) }), passed("h", 8, at(-60))] });
-  assert.doesNotMatch(turnOf(testing, 1).reason, /held by|no session/);
+  const testing = snapshot({ ...waiting, batches: [batch(7, [queued(1)], { startedAt: at(-1) })], runs: [run("r1", { status: "running", startedAt: at(-4) }), passed("h", 8, at(-60))] });
+  // The queue names the Item, also when it has a change: it is checking, and says so.
+  assert.equal(situate(testing.works[0]!, buildIndex(testing)).lane, "checking");
+  assert.match(turnOf(testing, 1).reason, /^in batch 7, checking: /);
   // On GitHub the work may have no pull request: the queue's member is the work itself.
   const bare = snapshot({ ...waiting, changes: [] });
   assert.equal(turnOf(bare, 1).reason, "approved; waiting in the queue");
-  const bareTesting = snapshot({ ...bare, batches: [batch(7, [{ ...member(1), change: ref("work", 1) }], { startedAt: at(-1) })] });
+  const bareTesting = snapshot({ ...bare, batches: [batch(7, [queued(1)], { startedAt: at(-1) })] });
   const index = buildIndex(bareTesting);
   assert.equal(situate(bareTesting.works[0]!, index).lane, "checking");
   assert.match(turnOf(bareTesting, 1).reason, /^in batch 7, checking: /);

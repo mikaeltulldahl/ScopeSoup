@@ -101,9 +101,11 @@ export function waitingQueue(index: Index): Change[] {
       if (!isApproved(change, index)) return false;
       if (change.works.some((work) => parkedForPerson(work, index))) return false;
       const sha = change.revisions[change.revisions.length - 1]?.sha;
-      return !(index.batchesByChange.get(refKey(change.ref)) ?? []).some((batch) => {
+      // The merge queue names a member by its Item, a host's queue by its change: either is this change's.
+      const keys = new Set([refKey(change.ref), ...change.works.map(refKey)]);
+      return !([...keys].flatMap((key) => index.batchesByChange.get(key) ?? [])).some((batch) => {
         if (batch.status === "merged") return false;
-        const member = batch.members.find((candidate) => refKey(candidate.change) === refKey(change.ref));
+        const member = batch.members.find((candidate) => keys.has(refKey(candidate.change)));
         if (batch.status === "failed") return member?.state === "culprit" && member.sha === sha;
         return member?.state !== "requeued" && member?.state !== "culprit";
       });
@@ -363,7 +365,7 @@ function testTurn(situation: Situation, ctx: TurnContext): Draft {
   const name = batchName(batch.ref);
   const { snapshot } = ctx.index;
   if (batch.status === "bisecting") {
-    const suspect = batch.suspect && situation.change && refKey(batch.suspect) === refKey(situation.change.ref);
+    const suspect = batch.suspect && [situation.item.ref, ...(situation.change ? [situation.change.ref] : [])].some((each) => refKey(batch.suspect!) === refKey(each));
     return {
       actor: "queue",
       tone: suspect ? "blocked" : "waiting",
