@@ -9,6 +9,7 @@ import { appendFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { installHome } from "../config/locate.ts";
+import { takeTokens } from "../config/tokens.ts";
 import { launcherIn, serverSpec } from "../open.ts";
 import { makeShortcuts, manifestConfigs, removeStartup, startupFile } from "../shortcut.ts";
 import { homeOf, markInUse, unmarkInUse } from "../upgrade/home.ts";
@@ -24,6 +25,8 @@ import type { ChildHandle } from "./supervisor.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const env = process.env;
+// Each project's server reads Scope Soup's tokens; the tray and the browser do not inherit them.
+const withTokens = takeTokens(env);
 const home = installHome(env);
 
 /** Spawns a project's process with pipes: its input carries "quit", its output goes to the log. */
@@ -87,7 +90,7 @@ const supervisor = createSupervisor({
     const timer = setTimeout(run, ms);
     return { cancel: () => clearTimeout(timer) };
   },
-}, env);
+}, withTokens);
 
 /** Configs `scopesoup open` was run for that are not on the list: run while the app runs. */
 const extras: string[] = [];

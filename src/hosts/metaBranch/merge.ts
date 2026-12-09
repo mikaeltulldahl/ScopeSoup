@@ -114,13 +114,6 @@ export function mergeLogs(base: string, ours: string, theirs: string): MergedLog
 
 // --- ids that collide ---
 
-/** The ids of the items `ours` has and `base` has not: the items this commit created. */
-export function createdItems(base: Files, ours: Files): string[] {
-  const ids = (files: Files): Set<string> => new Set([...files.keys()].map((path) => itemPath(path)?.id).filter((id): id is string => id !== undefined));
-  const before = ids(base);
-  return [...ids(ours)].filter((id) => !before.has(id)).sort();
-}
-
 /** The files with every path under `items/<from>/` moved to `items/<to>/`; nothing else changes. */
 export function moveItemPaths<T>(files: ReadonlyMap<string, T>, from: string, to: string): Map<string, T> {
   const prefix = `items/${from}/`;

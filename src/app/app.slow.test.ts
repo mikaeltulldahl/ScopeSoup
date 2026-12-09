@@ -73,6 +73,7 @@ test("two projects run at once under one address; open in B opens B; Quit ends b
   const env: Record<string, string | undefined> = {};
   for (const [key, value] of Object.entries(process.env)) if (!key.startsWith("SCOPESOUP_")) env[key] = value;
   Object.assign(env, { SCOPESOUP_HOME: home, SCOPESOUP_APP_PORT: String(port), SCOPESOUP_UPDATE_CHECK: "off", SCOPESOUP_TRAY: "off" });
+  Object.assign(env, { SCOPESOUP_GITHUB_TOKEN: "synthetic-g", SCOPESOUP_JIRA_TOKEN: "synthetic-j", SCOPESOUP_UPDATE_TOKEN: "synthetic-u" });
   const base = `http://127.0.0.1:${port}`;
   const opened: string[] = [];
   let appPid: number | null = null;
@@ -102,6 +103,21 @@ test("two projects run at once under one address; open in B opens B; Quit ends b
     const ports = configs.map((config) => Number(/listening on http:\/\/127\.0\.0\.1:(\d+)/.exec(readFileSync(join(config, "..", "data", "scopesoup.log"), "utf8"))![1]));
     assert.notEqual(ports[0], ports[1]);
     assert.ok(!ports.includes(port));
+
+    // The app hands a project's server Scope Soup's tokens (it looks for the Jira project, on a port where nothing listens), and
+    // the server does not hand them on: the project's own git hook has the rest of the environment and no token.
+    const post = async (path: string, body: unknown): Promise<string> => (await fetch(`${base}/p/${slugA}${path}`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify(body) })).text();
+    const looked = await post("/api/connect", { kind: "jira", site: `https://127.0.0.1:${await freePort()}`, project: "DEMO", deployment: "datacenter" });
+    assert.match(looked, /"problems":\["/);
+    assert.doesNotMatch(looked, /is not set/);
+    const hooks = join(folder, "alpha", "scopesoup-repo", ".git", "hooks");
+    mkdirSync(hooks, { recursive: true });
+    // Written whole before it has its name, so it is never read half written.
+    writeFileSync(join(hooks, "pre-push"), ["#!/bin/sh", 'out="$(git rev-parse --git-dir)/hook-env"', `env | sed "s/=.*//" > "$out.tmp" && mv "$out.tmp" "$out"`, ""].join("\n"), { mode: 0o755 });
+    await post("/api/items", { title: "A synthetic item", as: "Ada" });
+    const names = await until("the hook of a push", async () => readFileSync(join(hooks, "..", "hook-env"), "utf8").split(/\r?\n/));
+    assert.ok(names.includes("SCOPESOUP_CONFIG"));
+    assert.deepEqual(names.filter((name) => /^SCOPESOUP_\w*TOKEN$/i.test(name)), []);
 
     // `scopesoup open` in A while both run: nothing new starts, A's tab opens.
     const again = await openApp({ cwd: join(folder, "alpha"), env: { ...env, SCOPESOUP_CONFIG: configA }, home, platform: process.platform }, { ...realDeps, show: async (url) => void opened.push(url) });

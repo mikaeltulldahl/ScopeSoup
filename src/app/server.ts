@@ -4,12 +4,13 @@
 // with the prefix taken off. Requests keep their Host and Origin headers, so a project's server sees them as its own.
 //
 // Like the board's server it has no login: it listens on loopback only, refuses a Host header that is not a loopback name
-// (a page on another site that points its own name at 127.0.0.1 is refused), and a POST from another origin.
+// (a page on another site that points its own name at 127.0.0.1 is refused), a POST from another origin, and any API request from a page of another site.
 
 import { existsSync } from "node:fs";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { createServer, get, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
+import { isCrossSite, isLoopbackHost, sameOrigin } from "../server/local.ts";
 import { serveStatic } from "../server/static.ts";
 import { ICON_SVG, iconPng } from "./icon.ts";
 import type { ProjectEntry } from "./projects.ts";
@@ -90,21 +91,9 @@ self.addEventListener("fetch", (event) => {
 });
 `;
 
-export function isLoopbackHost(hostHeader: string | undefined): boolean {
-  if (!hostHeader) return false;
-  const name = hostHeader.toLowerCase().replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
-  return name === "localhost" || name === "::1" || /^127(\.\d{1,3}){3}$/.test(name);
-}
-
-function sameOrigin(request: IncomingMessage): boolean {
-  const origin = request.headers.origin;
-  if (!origin) return true;
-  try {
-    return new URL(origin).host === request.headers.host;
-  } catch {
-    return false;
-  }
-}
+/** Why a switch that the app was started without cannot be switched. */
+const NO_TRAY = "There is no tray icon here.";
+const NO_STARTUP = "Run on startup cannot be switched here.";
 
 function sendJson(response: ServerResponse, status: number, body: unknown): void {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
@@ -144,6 +133,10 @@ function proxy(request: IncomingMessage, response: ServerResponse, port: number,
   const upstream = httpRequest({ host: "127.0.0.1", port, method: request.method, path, headers: request.headers }, (answer) => {
     response.writeHead(answer.statusCode ?? 502, answer.headers);
     answer.pipe(response);
+    // The project's server ended in the middle (a restart, a crash): the board's side ends too, or its event stream would stay open in silence.
+    answer.on("close", () => {
+      if (!answer.complete) response.destroy();
+    });
   });
   upstream.on("error", () => {
     if (response.headersSent) response.destroy();
@@ -172,15 +165,24 @@ export function createAppServer(options: AppServerOptions): AppServer {
     return why || !port ? { available: false, why: why ?? missing } : { available: true, on: port.isOn(), ...(problem ? { problem } : {}) };
   };
 
+  /** A POST that turns one of the app's switches on or off. */
+  function flip(port: StartupPort | undefined, missing: string, code: string, on: unknown, response: ServerResponse): void {
+    if (typeof on !== "boolean") return sendError(response, 400, "BAD_FIELD", 'Give { "on": true | false }.');
+    const why = port ? port.unavailable() : missing;
+    if (why || !port) return sendError(response, 409, `${code}_UNAVAILABLE`, why ?? missing);
+    const done = port.set(on);
+    if (!done.ok) return sendError(response, 500, `${code}_FAILED`, done.error);
+    return sendJson(response, 200, { on: port.isOn() });
+  }
+
   function status(): unknown {
-    const unavailable = options.startup.unavailable();
     return {
       app: "scopesoup",
       version: options.version,
       projects: supervisor.list().map(({ slug, name, state, error, logFile, pid }) => ({ slug, name, state, ...(error ? { error } : {}), logFile, pid })),
       pid: process.pid,
-      startup: unavailable ? { available: false, why: unavailable } : { available: true, on: options.startup.isOn() },
-      tray: switchOf(options.tray, "There is no tray icon here."),
+      startup: switchOf(options.startup, NO_STARTUP),
+      tray: switchOf(options.tray, NO_TRAY),
       ...(options.listProblem?.() ? { listProblem: options.listProblem() } : {}),
       ...(shown ? { shown } : {}),
     };
@@ -225,22 +227,8 @@ export function createAppServer(options: AppServerOptions): AppServer {
       options.openWindow?.();
       return sendJson(response, 200, { shown });
     }
-    if (path === "/app/api/tray") {
-      if (typeof body.on !== "boolean") return sendError(response, 400, "BAD_FIELD", 'Give { "on": true | false }.');
-      const why = options.tray ? options.tray.unavailable() : "There is no tray icon here.";
-      if (why || !options.tray) return sendError(response, 409, "TRAY_UNAVAILABLE", why ?? "There is no tray icon here.");
-      const done = options.tray.set(body.on);
-      if (!done.ok) return sendError(response, 500, "TRAY_FAILED", done.error);
-      return sendJson(response, 200, { on: options.tray.isOn() });
-    }
-    if (path === "/app/api/startup") {
-      if (typeof body.on !== "boolean") return sendError(response, 400, "BAD_FIELD", 'Give { "on": true | false }.');
-      const why = options.startup.unavailable();
-      if (why) return sendError(response, 409, "STARTUP_UNAVAILABLE", why);
-      const done = options.startup.set(body.on);
-      if (!done.ok) return sendError(response, 500, "STARTUP_FAILED", done.error);
-      return sendJson(response, 200, { on: options.startup.isOn() });
-    }
+    if (path === "/app/api/tray") return flip(options.tray, NO_TRAY, "TRAY", body.on, response);
+    if (path === "/app/api/startup") return flip(options.startup, NO_STARTUP, "STARTUP", body.on, response);
     return sendError(response, 404, "NOT_FOUND", `No such endpoint: POST ${path}`);
   }
 
@@ -271,6 +259,10 @@ export function createAppServer(options: AppServerOptions): AppServer {
     }
 
     if (path.startsWith("/app/api/")) {
+      if (isCrossSite(request)) {
+        request.resume();
+        return sendError(response, 403, "CROSS_ORIGIN", "Requests from another site are refused.");
+      }
       if (method === "POST") {
         if (!sameOrigin(request)) {
           request.resume();
@@ -283,7 +275,7 @@ export function createAppServer(options: AppServerOptions): AppServer {
         return sendJson(response, 200, status());
       }
       // Run on startup alone, for the tray: `{ available, on }` or `{ available: false, why }`, nothing else to mistake it for.
-      if (method === "GET" && path === "/app/api/startup") return sendJson(response, 200, switchOf(options.startup, "Run on startup cannot be switched here."));
+      if (method === "GET" && path === "/app/api/startup") return sendJson(response, 200, switchOf(options.startup, NO_STARTUP));
       return sendError(response, 404, "NOT_FOUND", `No such endpoint: ${method} ${path}`);
     }
 

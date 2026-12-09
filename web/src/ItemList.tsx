@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { ItemListRow } from "./api.ts";
 import { fetchItems, useNow, useView } from "./api.ts";
 import { ago, dateOf, laneWord } from "./format.ts";
-import { itemHref } from "./route.ts";
+import { itemHref, parseRoute } from "./route.ts";
 import { fill, itemNoun, words } from "./theme.ts";
 import { storageKey } from "./base.ts";
 
@@ -95,7 +95,24 @@ export function ItemList({ query }: { query: string }) {
     sent.set("keys", readRecent().join(",") || "none");
   }
   const { data, error } = useView(() => fetchItems(sent.toString()), `items:${sent}`);
-  useEffect(() => () => window.clearTimeout(timer.current), []);
+  /** Shows exactly these filters; a filter typed a moment ago is not written into the address any more. */
+  const show = (query: string) => {
+    window.clearTimeout(timer.current);
+    setParams(new URLSearchParams(query));
+  };
+  // A view's link whose filters the page was opened with: the route is the same as then (the filters set here replace the address quietly), so it is read here.
+  // A link to the address the list is at gives no hashchange (filters typed within the wait are not in it yet): the link's click shows its view.
+  useEffect(() => {
+    const follow = () => {
+      const route = parseRoute(location.hash);
+      if (route.view === "items") show(route.query);
+    };
+    window.addEventListener("hashchange", follow);
+    return () => {
+      window.removeEventListener("hashchange", follow);
+      window.clearTimeout(timer.current);
+    };
+  }, []);
 
   const get = (name: string) => params.get(name) ?? "";
   const select = (name: string, title: string, options: string[], labelOf?: (option: string) => string) => (
@@ -114,7 +131,7 @@ export function ItemList({ query }: { query: string }) {
     <section class="item-list-page" aria-label={`All ${itemNoun(true)}`}>
       <nav class="list-views" aria-label="Ready-made views">
         {VIEWS.map((view) => (
-          <a key={view.name} href={`#/items${view.query ? `?${view.query}` : ""}`} aria-current={canonical(view.query) === canonical(text) ? "true" : undefined}>
+          <a key={view.name} href={`#/items${view.query ? `?${view.query}` : ""}`} onClick={() => show(view.query)} aria-current={canonical(view.query) === canonical(text) ? "true" : undefined}>
             {view.name}
           </a>
         ))}

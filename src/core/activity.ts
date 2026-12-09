@@ -9,6 +9,8 @@ import { asProposedRestructuring, opsWords } from "../model/restructure.ts";
 import type { Batch, Change, LogRecord, ScopeSoupEvent, Session, WorkItem } from "../model/types.ts";
 import { asOptions, optionText, refKey } from "../model/types.ts";
 import { type SettingChangeLike, settingsWords } from "./settingsWords.ts";
+import { totalUse, useWords } from "./usage.ts";
+import type { SessionUse } from "./usage.ts";
 import type { ActivityItem, ActivityRow, ActivityView, FoldedActivityRow } from "./views.ts";
 
 /** One save of the shared settings, as their log has it. */
@@ -27,6 +29,8 @@ export interface ActivityInput {
   /** The store's events of `ACTIVITY_EVENTS` kinds, in any order. */
   events: ScopeSoupEvent[];
   settings: SettingsSave[];
+  /** What this machine's sessions used where their plan counts no dollars (decision 209), by session id; from the server. */
+  uses?: ReadonlyMap<string, SessionUse>;
 }
 
 const SWITCH_NAMES: Record<string, string> = { triage: "triage", implement: "the implementors", review: "review", merge_queue: "the merge queue" };
@@ -66,13 +70,12 @@ export function duration(ms: number): string {
   const hours = Math.floor(minutes / 60);
   return minutes % 60 === 0 ? `${hours} h` : `${hours} h ${minutes % 60} min`;
 }
-const cost = (usd: number | undefined): string => (usd === undefined ? "" : `$${usd.toFixed(2)}`);
-
-/** A session in words: "Session (Sonnet) done in 35 min, $1.42". */
-function sessionText(input: { model?: string; outcome: string; ms?: number; usd?: number; chat?: boolean; running?: boolean }): string {
+/** A session in words: "Session (Sonnet) done in 35 min, $1.42" (an API key), "..., ≈ 4 % of 5 h · 0.6 % of week" (a plan's windows). */
+function sessionText(input: { model?: string; outcome: string; ms?: number; use?: SessionUse; chat?: boolean; running?: boolean }): string {
   const model = modelName(input.model);
   const head = input.chat ? `Chat reply${model ? ` (${model})` : ""}` : `Session${model ? ` (${model})` : ""}`;
-  const tail = [input.ms !== undefined && input.ms > 0 ? `in ${duration(input.ms)}` : "", input.usd !== undefined ? `${cost(input.usd)}${input.running ? " so far" : ""}` : ""].filter(Boolean).join(", ");
+  const used = input.use ? useWords(input.use) : "";
+  const tail = [input.ms !== undefined && input.ms > 0 ? `in ${duration(input.ms)}` : "", used ? `${used}${input.running ? " so far" : ""}` : ""].filter(Boolean).join(", ");
   return `${head} ${input.outcome}${tail ? `${tail.startsWith("in ") ? " " : ", "}${tail}` : ""}`;
 }
 
@@ -173,11 +176,14 @@ export function buildActivity(input: ActivityInput, now: string, limit = MAX_ACT
           if (sessionId && summary) summaries.set(sessionId, summary);
           loggedSessions.push({ key, role, at: Date.parse(line.at), id: sessionId });
           const { outcome, bad } = logOutcome(str(f.outcome));
+          // Dollars when the line has them (an API key), else what this machine knows of the session.
+          const usd = num(f.costUsd);
+          const use: SessionUse | undefined = usd !== undefined ? { kind: "usd", usd } : sessionId ? input.uses?.get(sessionId) : undefined;
           add({
             ...base, id, kind: "session", who: ROLE_WHO[role] ?? (role || "agent"), agent: true,
-            text: sessionText({ model: str(f.model) || undefined, outcome, ms: num(f.durationMs), usd: num(f.costUsd) }),
+            text: sessionText({ model: str(f.model) || undefined, outcome, ms: num(f.durationMs), ...(use ? { use } : {}) }),
             ...(summary ? { detail: clip(summary) } : {}), ...(bad ? { tone: "bad" as const } : {}),
-            session: { role: role || "agent", ...(num(f.durationMs) !== undefined ? { ms: num(f.durationMs)! } : {}), ...(num(f.costUsd) !== undefined ? { usd: num(f.costUsd)! } : {}) },
+            session: { role: role || "agent", ...(num(f.durationMs) !== undefined ? { ms: num(f.durationMs)! } : {}), ...(use ? { use } : {}) },
           });
           break;
         }
@@ -234,12 +240,13 @@ export function buildActivity(input: ActivityInput, now: string, limit = MAX_ACT
     const { outcome, bad, running } = storedOutcome(session);
     const ms = session.finishedAt ? Date.parse(session.finishedAt) - Date.parse(session.startedAt) : undefined;
     const summary = summaries.get(session.ref.id);
+    const use: SessionUse | undefined = session.costUsd !== undefined ? { kind: "usd", usd: session.costUsd } : input.uses?.get(session.ref.id);
     add({
       id: `session:${session.ref.id}`, at: running ? session.startedAt : session.finishedAt ?? session.startedAt, kind: "session",
       who: ROLE_WHO[session.role] ?? session.role, agent: true, items: link(key),
-      text: sessionText({ model: session.model, outcome, ...(running ? {} : { ms }), usd: session.costUsd, chat: session.chat === true, running }),
+      text: sessionText({ model: session.model, outcome, ...(running ? {} : { ms }), ...(use ? { use } : {}), chat: session.chat === true, running }),
       ...(summary ? { detail: clip(summary) } : {}), ...(bad ? { tone: "bad" as const } : {}),
-      session: { role: session.role, ...(!running && ms !== undefined && ms > 0 ? { ms } : {}), ...(session.costUsd !== undefined ? { usd: session.costUsd } : {}) },
+      session: { role: session.role, ...(!running && ms !== undefined && ms > 0 ? { ms } : {}), ...(use ? { use } : {}) },
     });
   }
 
@@ -421,7 +428,7 @@ export function buildActivity(input: ActivityInput, now: string, limit = MAX_ACT
 
 /**
  * Folds consecutive session rows on one Item (newest first, as `buildActivity` gives them) into one row: "3 sessions on
- * #63: triage, implement, review · 1 h 20 min · $1.40". The folded row holds its sessions, newest first. A lone session
+ * #63: triage, implement, review · 1 h 20 min · $1.40" (what they used, added up by kind). The folded row holds its sessions, newest first. A lone session
  * stays as it is.
  */
 export function foldSessions(rows: ActivityRow[]): FoldedActivityRow[] {
@@ -456,10 +463,10 @@ function foldRun(run: ActivityRow[]): FoldedActivityRow {
     else roles.push(role);
   }
   const ms = run.reduce((sum, row) => sum + (row.session!.ms ?? 0), 0);
-  const usd = run.some((row) => row.session!.usd !== undefined) ? run.reduce((sum, row) => sum + (row.session!.usd ?? 0), 0) : undefined;
+  const used = totalUse(run.map((row) => row.session!.use)).map(useWords);
   const first = run[0]!;
   const item = first.items[0]!;
-  const text = [`${run.length} sessions on #${item.id}: ${roles.join(", ")}`, ms > 0 ? duration(ms) : "", usd !== undefined ? cost(usd) : ""].filter(Boolean).join(" · ");
+  const text = [`${run.length} sessions on #${item.id}: ${roles.join(", ")}`, ms > 0 ? duration(ms) : "", ...used].filter(Boolean).join(" · ");
   return {
     id: `fold:${first.id}`, at: first.at, kind: "session", who: "agents", agent: true, items: first.items, text,
     ...(run.some((row) => row.tone === "bad") ? { tone: "bad" as const } : {}), folded: run,

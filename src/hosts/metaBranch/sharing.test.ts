@@ -417,6 +417,23 @@ test("a moved item claims this machine's references along, the move is remembere
   await assert.rejects(port(again).appendLog(work("Q-1"), claim), /Q-1 is another machine's item now: this machine's Q-1 was moved to Q-3 .* Write to Q-3\./);
 });
 
+test("a damaged record of moved ids does not stop an item from being moved, and the move is remembered", async () => {
+  const origin = remote();
+  const a = laptop(origin, "laptop-a", "Q");
+  const c = laptop(origin, "laptop-c", "Q");
+  await writer(c).share();
+  await port(a).createWork({ title: "From a" });
+  c.offline.on = true;
+  await port(c).createWork({ title: "From c" });
+  c.offline.on = false;
+  const dir = join(c.clone.dir, ".git", "scopesoup");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "moved-ids.json"), "{}\n");
+  const report = await writer(c).share();
+  assert.deepEqual([report.state, report.problem, report.renamed], ["shared", undefined, [{ from: "Q-1", to: "Q-2" }]]);
+  await assert.rejects(port(c).appendLog(work("Q-1"), claim), /Q-1 was moved to Q-2/);
+});
+
 test("stop() ends a push in flight with everything its hook started", async () => {
   const origin = remote();
   const a = laptop(origin, "laptop-a", "A", {}, cloneTestRepo(origin), false);

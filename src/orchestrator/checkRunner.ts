@@ -1,10 +1,12 @@
 // The project's check command as a process, for the merge queue (`queueDriver.ts`), which merges at level 4: it runs the
 // check on each chain and pushes only a commit the check passed, fast-forward only. The safety rules of the run are here:
 // - started without a shell, never with git's hooks skipped;
+// - without Scope Soup's own tokens in its environment;
 // - ended (with its whole process tree) on its time limit or once Stop is pressed: `stop` is asked every second.
 
 import type { ChildProcess } from "node:child_process";
 import { isAbsolute, resolve } from "node:path";
+import { withoutTokens } from "../config/tokens.ts";
 import { resolveExecutable } from "./executable.ts";
 import type { ProcessControl } from "./process.ts";
 
@@ -38,9 +40,10 @@ function errorText(error: unknown): string {
  * same way an agent CLI is), its whole process tree ended on timeout or when Stop is pressed.
  */
 export function createCheckRunner(processes: ProcessControl, env: NodeJS.ProcessEnv = process.env, now: () => number = Date.now, advice: { shim: string; missing: string } = CHECK_ADVICE): RunCheck {
+  const own = withoutTokens(env);
   return (command, cwd, timeoutMs, stop, extraEnv) => new Promise<CheckRun>((done) => {
     const started = now();
-    const childEnv = extraEnv ? { ...env, ...extraEnv } : env;
+    const childEnv = { ...own, ...extraEnv };
     const [program = "", ...args] = command;
     let child: ChildProcess;
     try {

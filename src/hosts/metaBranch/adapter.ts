@@ -64,8 +64,6 @@ export interface MetaBranchConfig {
   pushAttempts?: number;
   /** With writes: the most a log may hold after one of this machine's appends. Default 768 KB. */
   maxAppendLogBytes?: number;
-  /** With writes: how old a lock file of Scope Soup's refs must be to count as left behind. Default 10 minutes. */
-  staleLockMs?: number;
   /** The time limit of fetch, push and ls-remote (a pre-push hook may be slow). Default 5 minutes. */
   networkTimeoutMs?: number;
   /** The time limit of each git call of `work.fetch`, which a person waits for. Default `FETCH_WITHIN_MS`. */
@@ -222,7 +220,6 @@ export function createMetaBranchHost(config: MetaBranchConfig): MetaBranchHost {
       ...(config.fetchOnly ? { fetchOnly: true } : {}),
       ...(config.pushAttempts === undefined ? {} : { pushAttempts: config.pushAttempts }),
       ...(config.maxAppendLogBytes === undefined ? {} : { maxAppendLogBytes: config.maxAppendLogBytes }),
-      ...(config.staleLockMs === undefined ? {} : { staleLockMs: config.staleLockMs }),
     });
     capabilities.add("write");
   }

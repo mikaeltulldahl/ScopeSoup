@@ -313,3 +313,12 @@ export function onThemeChange(listener: (id: ThemeId) => void): () => void {
   listeners.add(listener);
   return () => void listeners.delete(listener);
 }
+
+// A pick in another page of this address (a board in the app's tab, the app's bar) reaches this one, as the person's does (person.ts).
+(globalThis as { addEventListener?: (type: "storage", listener: (event: { key: string | null }) => void) => void }).addEventListener?.("storage", (event) => {
+  if (event.key !== THEME_KEY && event.key !== null) return;
+  const next = readTheme(browserStorage());
+  if (next === currentTheme()) return;
+  current = next;
+  for (const listener of listeners) listener(next);
+});

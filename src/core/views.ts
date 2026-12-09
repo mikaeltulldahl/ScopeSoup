@@ -5,7 +5,7 @@ import type { OpProblem } from "./restructure.ts";
 import type { Actor, Assumption, BatchMemberState, BatchStatus, DraftRole, ConflictVersions, HistoryLine, LinkType, LogWriter, OpenQuestion, Priority, Ref, Parked, RunStatus, SessionRole, SessionStatus, TurnActor, UsageWindowKind, VerdictValue, WorkState } from "../model/types.ts";
 import type { BisectMark } from "./bisect.ts";
 import type { AllowanceUse, AllowanceWords } from "./allowanceBudget.ts";
-import type { ForecastPoint, UsageAttribution, UsagePlot } from "./usage.ts";
+import type { ForecastPoint, SessionUse, UsageAttribution, UsagePlot } from "./usage.ts";
 import type { UsageForecast } from "./forecast.ts";
 import type { Progress } from "./estimates.ts";
 import type { Lane } from "./lanes.ts";
@@ -51,7 +51,8 @@ export interface SessionView {
   startedAt: string;
   lastEventAt?: string;
   finishedAt?: string;
-  costUsd?: number;
+  /** What it used, in what its plan counts (decision 209); the windows' estimate is filled in by the server where it is asked for. */
+  use?: SessionUse;
   endReason?: string;
   /** A turn of a person's chat with the session, not a step. */
   chat?: true;
@@ -89,7 +90,8 @@ export interface RoundRow {
   /** The commits it made (full ids), oldest first. */
   commits: string[];
   durationMs?: number;
-  costUsd?: number;
+  /** What the session used (decision 209): dollars from its log line when it ran on an API key, else from this machine's records. */
+  use?: SessionUse;
   /** "good" (ready, approved, passed, merged), "bad" (changes asked, failed, escalated), "wait" (a person's turn, running). */
   tone?: "good" | "bad" | "wait";
   /** The session ended otherwise than it should: "failed", "cancelled", "limit". */
@@ -747,7 +749,7 @@ export interface ActivityRow {
   items: ActivityItem[];
   tone?: "good" | "bad";
   /** A session row's role, duration and cost, for folding sessions together. */
-  session?: { role: string; ms?: number; usd?: number };
+  session?: { role: string; ms?: number; use?: SessionUse };
 }
 
 /** A row as shown: consecutive sessions on one Item folded into one row that holds them (newest first). */
