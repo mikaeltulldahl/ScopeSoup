@@ -7,7 +7,7 @@ import { itemStamp } from "../core/item-page.ts";
 import { T0, work } from "../core/testing.ts";
 import type { ItemPage } from "../core/views.ts";
 import type { Job, Recheck } from "../orchestrator/jobs.ts";
-import { loadJobs, saveJobs, owesHandOver, parkedOf, pickedFor, sessionIdOf, stepAt, atStep, waitingOf } from "../orchestrator/jobs.ts";
+import { loadJobs, saveJobs, owesHandOver, parkedOf, pickedFor, sessionIdOf, stepAt, atStep, plainParked, waitingOf } from "../orchestrator/jobs.ts";
 import { refKey } from "../model/types.ts";
 import type { Store } from "../store/store.ts";
 import { openStore } from "../store/store.ts";
@@ -93,7 +93,7 @@ describe("the rules", () => {
 
   test("a job parked on a question waits for its answer: no review or merge queue from the menu", () => {
     for (const as of ["needs-decision", "escalated", "not-ready"] as const) {
-      const parked = job({ at: { kind: "parked", step: "review", parked: { as, reason: "which?", at: T0 } }, head: "abc", reviewedHead: "abc", review: { verdict: "approve", findings: [] } });
+      const parked = job({ at: { kind: "parked", step: "review", parked: plainParked(as, "which?", T0) }, head: "abc", reviewedHead: "abc", review: { verdict: "approve", findings: [] } });
       assert.equal(moveWhys(input({ job: parked }))["in-review"]!.why, "it waits for an answer on this page", as);
       assert.equal(moveWhys(input({ job: parked }))["merge-queue"]!.why, "it waits for an answer on this page", as);
     }

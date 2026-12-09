@@ -29,8 +29,8 @@ import type { Store } from "../store/store.ts";
 import type { Context } from "./context.ts";
 import { SCOPESOUP } from "./hostActions.ts";
 import { plainText } from "./hostText.ts";
-import type { Ask, Decision, Finding, Job, JobStep, ParkedAs } from "./jobs.ts";
-import { atStep, editParked, owesHandOver, parkJob, parkedOf, pick, proposing, stepAt, APPROVED, WRAPPED_UP } from "./jobs.ts";
+import type { Ask, Decision, Finding, Job, JobParked, JobStep, ParkedAs } from "./jobs.ts";
+import { atStep, editParked, owesHandOver, parkJob, parkedOf, pick, plainParked, proposing, stepAt, APPROVED, WRAPPED_UP } from "./jobs.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 import { approves, personFindings } from "../core/personReview.ts";
 import { asksForSplit } from "./scope.ts";
@@ -81,7 +81,14 @@ export function jobFromLog(item: WorkItem): Job | null {
       if (sessions[sessions.length - 1]?.fields.role === "review") job.at = atStep("review");
       else toImplement(job, line, approved);
     }
-    parkJob(job, { as, reason: asked.question, at: fromSet(job, asked), ...(line?.fields.retry === "hand-over" ? { retry: "hand-over" as const } : {}), ...(byStep ? { byStep: true as const } : {}) }, as === "needs-decision" ? askedOne(job, item, asked) : undefined);
+    // The line says how it was parked: a failed hand-over is an escalation, and only a question or an escalation is the implement step's.
+    const reason = asked.question;
+    const at = fromSet(job, asked);
+    const state: JobParked = line?.fields.retry === "hand-over" ? { as: "escalated", retry: "hand-over", reason, at }
+      : byStep && as === "needs-decision" ? { as, byStep: true, reason, at }
+      : byStep && as === "escalated" ? { as, byStep: true, reason, at }
+      : plainParked(as, reason, at);
+    parkJob(job, state, as === "needs-decision" ? askedOne(job, item, asked) : undefined);
     return job;
   }
   // A person started it again since the last session (To do, Triage, Start over; #271, #277): from there, not from what that session named.
@@ -252,7 +259,8 @@ export function jobFromHost(item: WorkItem): Job | null {
     if (set.length > 1) parkOnDecisions(job, set);
     else parkJob(job, { as: "needs-decision", reason: asked.question, at: asked.at }, askedOne(job, item, asked));
     const ids = (set.length > 1 ? set : [asked]).flatMap((question) => (question.id ? [question.id] : []));
-    editParked(job, { ...parkedOf(job)!, questions: ids, askedAt: asked.at });
+    const parked = parkedOf(job)!;
+    if (parked.as === "needs-decision") editParked(job, { ...parked, questions: ids, askedAt: asked.at });
     return job;
   }
   return resumeFromLines(job, log, sessions, approved);

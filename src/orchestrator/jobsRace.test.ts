@@ -104,7 +104,7 @@ test("a map that was not loaded with loadJobs is saved as it is", () => {
 
 test("a hand-over release (the job stays, owes set) survives the tick's save", () => {
   const store = openStore(":memory:");
-  store.tx(() => saveJobs(store, { [K1]: job("1", { at: parkedAt({ ...parked, retry: "hand-over" }) }), [K2]: job("2") }));
+  store.tx(() => saveJobs(store, { [K1]: job("1", { at: parkedAt({ as: "escalated", retry: "hand-over", reason: parked.reason, at: parked.at }) }), [K2]: job("2") }));
   const tick = loadJobs(store);
   nextStep(tick[K2]!, "review");
   assert.equal(releaseJob(store, { host: "h", kind: "work", id: "1" }, "Ada", "2026-11-20T10:05:00Z", "again"), true);

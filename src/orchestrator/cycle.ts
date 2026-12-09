@@ -26,8 +26,8 @@ import type { OwedPush } from "./owedPushes.ts";
 import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
 import { ACTOR, errorText, thrownData } from "./context.ts";
-import type { Ask, AskedText, Decision, ItemLinkAnswer, Job, JobParked, Keeps, Rewrite, SettledRewrite, JobStep, ParkedAs, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
-import { postingReason, ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobNow, jobQuestions, naming, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, keepingAnswers, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
+import type { Ask, AskedText, Decision, ItemLinkAnswer, Job, JobParked, Keeps, Rewrite, SettledRewrite, JobStep, ParkedAs, Parking, ReviewAnswer, TakenDecision, TriageAnswer, Finding } from "./jobs.ts";
+import { plainParked, postingReason, ACCEPT_LINK, REJECT_LINK, ASK_PERSON, answerIn, answeredInLog, askedInLog, jobNow, jobQuestions, naming, nextPark, parkSet, asImplement, asReview, asTriage, formatFindings, hasMarkup, recoverFields, keepsRecommendations, keepingAnswers, picks, questionsSettled, releaseIn, parkedRewrite, changedRewrite, sameText, atStep, stepAt, parkedOf, mergeApproved, shouldRoundOf, parkJob, editParked, setKeeps, release, nextStep, endSession, wait, oweHandOver, handOverTaken, markMerged, toTriage, dropMark, pickDone, pickedFor, proposing, askOf, rewriteOf, answeredOf, takeSettled, settleAsked, rewriteSettle, adoptWritten, rewritePosted, notePosted, sessionIdOf, APPROVED, WRAPPED_UP, pushNotice, pushFailing, PUSH_EVERY_TICK_MS, PUSH_BACKOFF_MS } from "./jobs.ts";
 import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
@@ -106,12 +106,14 @@ export function holdUntil(config: ProjectConfig, stopped: string): string {
 const LIST: Record<Exclude<ParkedAs, "queued">, Parameters<Actions["answerTurn"]>[1]> = { "needs-decision": "decision", "needs-review": "decision", escalated: "escalation", "not-ready": "not-ready", "handed-over": "handover" };
 
 /**
- * Ends the cycle for now, and tells a person (`LIST`) unless it is queued or `silent`. `asks` is what a park on a decision asks (none:
- * its reason is the question). Nothing is parked or asked when a person changed the job since the tick took it: their change stands, and
- * what led here is looked at again from it (#451).
+ * Ends the cycle for now, and tells a person (`LIST`) unless it is queued or `silent`. `how`: the park's case, or only its `as` for one
+ * with nothing more. `asks` is what a park on a decision asks (none: its reason is the question). Nothing is parked or asked when a
+ * person changed the job since the tick took it: their change stands, and what led here is looked at again from it (#451).
  */
-export async function park(ctx: Context, job: Job, as: ParkedAs, reason: string, marks: { retry?: "hand-over"; byStep?: true; verdict?: true; asks?: Ask; hold?: string; silent?: true } = {}): Promise<void> {
+export async function park(ctx: Context, job: Job, how: ParkedAs | Parking, reason: string, marks: { asks?: Ask; hold?: string; silent?: true } = {}): Promise<void> {
   const key = refKey(job.item);
+  const parked: JobParked = typeof how === "string" ? plainParked(how, reason, ctx.at) : { ...how, reason, at: ctx.at };
+  const as = parked.as;
   // An implementor that stopped to ask holds the Item for a quick answer (#5): claim, worktree, slot and its session stay here. Any other
   // wait with work only here keeps the claim until that work is pushed (`saveWork`), also across a restart before the push (#271).
   // `marks.hold` is when the session that asked stopped: the hold lasts while its prompt cache stays warm (`holdUntil`, #338).
@@ -120,14 +122,14 @@ export async function park(ctx: Context, job: Job, as: ParkedAs, reason: string,
     : undefined;
   if (!keeps && !job.unpushed && as !== "queued" && as !== "handed-over" && (await hasLocalWork(ctx, job))) job.unpushed = { owed: true };
   if (changedSince(ctx, job)) return;
-  parkJob(job, { as, reason, at: ctx.at, ...(marks.retry ? { retry: marks.retry } : {}), ...(marks.byStep ? { byStep: true } : {}), ...(marks.verdict ? { verdict: true } : {}) }, marks.asks, keeps);
+  parkJob(job, parked, marks.asks, keeps);
   job.parks = nextPark(job, ctx.deps.store.get<WorkItem>(job.item)?.log);
   // A person's ask was for the step that ended here (decision 104). One whose session is still to be ended (a lost claim parks the job
   // while the pick waits for it) stays until that is over, so a session that does not go is still reported (`endingOver` drops it then).
   if (!job.pick?.ending) pickDone(job, "triage", "in-review", "merge-queue", "implement");
   ctx.commit(PARK_EVENT[as], reason, key, { step: stepAt(job) });
   const { runner } = ctx.deps;
-  if (as !== "queued" && !marks.silent) await tellPeople(ctx, job, as, reason, marks.retry);
+  if (as !== "queued" && !marks.silent) await tellPeople(ctx, job, as, reason, parked.retry === "hand-over" ? parked.retry : undefined);
   if (keeps?.is === "holding") return;
   // A wait for a person's answers holds no claim (#271): the tick lets it go once its questions are posted and its work is pushed
   // (`waitsForAnswer`), and whichever machine wins the claim after the answer goes on (`holdFor`). Work handed on (queued, with a person)
@@ -464,7 +466,7 @@ export async function dropForOther(ctx: Context, job: Job, why: string, data: Re
  */
 export async function retryPost(ctx: Context, job: Job): Promise<void> {
   const parked = parkedOf(job)!;
-  await tellPeople(ctx, job, "needs-decision", parked.posting ?? parked.reason);
+  await tellPeople(ctx, job, "needs-decision", parked.retry === "post" ? parked.posting : parked.reason);
   // Through at last: the parked Item went from an escalation (the host could not be written) to a person's question, which is a change.
   const posted = parkedOf(job);
   if (posted && posted.retry !== "post") {
@@ -536,8 +538,7 @@ async function tellPeople(ctx: Context, job: Job, as: Exclude<ParkedAs, "queued"
 /** The parked state once its questions are posted: a post that was retried shows the parked state's own reason again. */
 function postedParked(parked: JobParked): JobParked {
   if (parked.retry !== "post") return parked;
-  const { retry: _retry, posting, ...rest } = parked;
-  return { ...rest, as: "needs-decision", reason: posting ?? rest.reason };
+  return { as: "needs-decision", reason: parked.posting, at: parked.at, ...(parked.byStep ? { byStep: true } : {}) };
 }
 
 /** What was posted, in order: each question's text and its number on the host. */
@@ -565,7 +566,10 @@ async function askOnHost(ctx: Context, job: Job, questions: readonly (Decision &
     return true;
   }
   if (!asked) return false;
-  editParked(job, { ...postedParked(parkedOf(job)!), questions: asked.ids, texts: textsOf(asking, asked.numbers), ...(asked.at ? { askedAt: asked.at } : {}) });
+  // Questions are posted only for a park on a decision (`tellPeople`), which is what a post tried again is once it is through.
+  const parked = postedParked(parkedOf(job)!);
+  if (parked.as !== "needs-decision") throw new Error(`askOnHost: questions posted for a park as ${parked.as}`);
+  editParked(job, { ...parked, questions: asked.ids, texts: textsOf(asking, asked.numbers), ...(asked.at ? { askedAt: asked.at } : {}) });
   ctx.commit("orchestrator.questions_asked", `Asked ${asked.ids.length} question${asked.ids.length > 1 ? "s" : ""} on ${job.item.host} (comment${asked.ids.length > 1 ? "s" : ""} ${asked.ids.join(", ")}); the answers are read from there.`, key, { questions: asked.ids });
   return true;
 }
@@ -587,18 +591,19 @@ async function hostFailed(ctx: Context, job: Job, what: string, error: unknown, 
   const key = refKey(job.item);
   const problem = errorText(error);
   const was = parkedOf(job)!;
-  const { retry: _retry, posting, ...rest } = was;
+  // What it was parked on keeps whether the implement step parked it; nothing else of it carries over to the escalation.
+  const byStep = was.byStep ? { byStep: true as const } : {};
   if (error instanceof WriteLater) {
     const reason = postingReason(job.item.host, problem, said);
     if (was.retry === "post" && was.reason === reason) return;
     ctx.commit("orchestrator.host_write_failed", `Could not post ${what} on ${job.item.host}: ${problem} It is tried again at the next tick.`, key);
-    editParked(job, { ...rest, as: "escalated", reason, retry: "post", posting: posting ?? was.reason });
+    editParked(job, { as: "escalated", reason, at: was.at, ...byStep, retry: "post", posting: was.posting ?? was.reason });
     ctx.commit(PARK_EVENT.escalated, reason, key, { step: stepAt(job) });
     return;
   }
   ctx.commit("orchestrator.host_write_failed", `Could not post ${what} on ${job.item.host}: ${problem}`, key);
   const reason = `${job.item.host} could not be written: ${problem} ${said} Answer here to start again.`;
-  editParked(job, { ...rest, as: "escalated", reason });
+  editParked(job, { as: "escalated", reason, at: was.at, ...byStep });
   ctx.commit(PARK_EVENT.escalated, reason, key, { step: stepAt(job) });
   await ctx.act("put the item on a person's list", key, () => ctx.deps.actions.answerTurn(job.item, "escalation", reason));
 }
@@ -887,8 +892,8 @@ function parkTools(ctx: Context, job: Job, who: string, refused: string): Promis
 }
 
 /** Parks the item for a reason the implement step itself raised: an answer resumes that step (`resumesStep`). */
-function parkByStep(ctx: Context, job: Job, as: ParkedAs, reason: string, asks?: Ask): Promise<void> {
-  return park(ctx, job, as, reason, { byStep: true, ...(asks ? { asks } : {}) });
+function parkByStep(ctx: Context, job: Job, as: "needs-decision" | "escalated", reason: string, asks?: Ask): Promise<void> {
+  return park(ctx, job, { as, byStep: true }, reason, asks ? { asks } : {});
 }
 
 /**
@@ -923,7 +928,7 @@ async function ask(ctx: Context, job: Job, who: string, decision: Decision | und
     ? `${question.question} Options: ${question.options.map(optionText).join(" | ") || "none given"}. Recommended: ${question.recommendation || "nothing"}.`
     : `The ${who} stopped: ${fallback || "no reason given"}`;
   // The implementor's own question holds the Item for a quick answer (#5); one stopped without a question is a plain wait.
-  if (who === "implementer" && question) return park(ctx, job, "needs-decision", text, { byStep: true, asks: { is: "question", decision: question }, hold: stopped });
+  if (who === "implementer" && question) return park(ctx, job, { as: "needs-decision", byStep: true }, text, { asks: { is: "question", decision: question }, hold: stopped });
   return parkByStep(ctx, job, "needs-decision", text, question ? { is: "question", decision: question } : undefined);
 }
 
@@ -1317,14 +1322,14 @@ async function settleSessionMerge(ctx: Context, job: Job, item: WorkItem | null,
     if (contains !== true && said && base && onBase !== true && runner.squashed) squash = await runner.squashed(job.branch, said, base, head, tip);
   } catch (error) {
     if (late) return false;
-    await park(ctx, job, "escalated", `The implementor said ${job.branch} is done, but Scope Soup could not read whether ${name} contains it: ${errorText(error)} Answer here to look again.`, { retry: "hand-over" });
+    await park(ctx, job, { as: "escalated", retry: "hand-over" }, `The implementor said ${job.branch} is done, but Scope Soup could not read whether ${name} contains it: ${errorText(error)} Answer here to look again.`);
     return true;
   }
   // A branch here made at a newer main for a step of this machine's, which the hand-over could not move to the work (it is checked out
   // in a worktree, or has commits of its own): on main, but not the work, so no merge; and no revision is written from it (#354).
   if (branchHere === "not-the-work") {
     if (late) return false;
-    await park(ctx, job, "escalated", `The implementor said ${job.branch} is done, but ${job.branch} here (at ${head.slice(0, 7)}) does not hold its work, revision ${job.head!.slice(0, 7)}, which ${name} does not contain either. The branch here could not be moved to it: it is checked out in a worktree, or has commits of its own. Free it, and answer here to look again.`, { retry: "hand-over" });
+    await park(ctx, job, { as: "escalated", retry: "hand-over" }, `The implementor said ${job.branch} is done, but ${job.branch} here (at ${head.slice(0, 7)}) does not hold its work, revision ${job.head!.slice(0, 7)}, which ${name} does not contain either. The branch here could not be moved to it: it is checked out in a worktree, or has commits of its own. Free it, and answer here to look again.`);
     return true;
   }
   // The head was in main before the work started: nothing was committed, whatever the answer says.
@@ -1341,7 +1346,7 @@ async function settleSessionMerge(ctx: Context, job: Job, item: WorkItem | null,
   if (merged && mayMerge === "never") {
     // Its instructions said to commit and stop: a merge nobody reviewed, or at level 4 one the merge queue's check never saw.
     await park(
-      ctx, job, "escalated",
+      ctx, job, { as: "escalated", retry: "hand-over" },
       `The implementor merged ${job.branch} to ${main} (${name} contains ${merged.slice(0, 7)}) although its instructions said to commit and stop, not to merge (its session started at level ${job.sessionStart?.level ?? "?"}; the level is ${ctx.config.level} now). The change is on ${main} without the review or the merge queue's check. Look at it; close the Item if it is fine, or answer here to have it looked at again.`,
     );
     return true;
@@ -1375,7 +1380,6 @@ async function settleSessionMerge(ctx: Context, job: Job, item: WorkItem | null,
   await park(
     ctx, job, "escalated",
     `The implementor said the work is done, but ${name} (at ${tip.slice(0, 7)}) does not contain ${job.branch} (at ${head.slice(0, 7)}), and its answer names no pull request${said ? ` (it said: ${clipText(said, 200)})` : ""}. The change is not lost: ${whereIsIt(ctx.config.remote, job.branch, null, where)} Answer here once it is merged, and Scope Soup looks again.`,
-    { retry: "hand-over" },
   );
   return true;
 }
@@ -2105,7 +2109,7 @@ export async function endHeldForSplit(ctx: Context, job: Job, item: WorkItem): P
 
 /** Triage's own not-ready verdict: a person may overrule it with Implement anyway (`verdict`; not on a person's own stop). */
 function parkVerdict(ctx: Context, job: Job, reason: string): Promise<void> {
-  return park(ctx, job, "not-ready", reason, { verdict: true });
+  return park(ctx, job, { as: "not-ready", verdict: true }, reason);
 }
 
 /** The Item a triage's link names (`#12`, `12`, `A-3` or a ref key), on the subject's own host; null when the store has none. */
