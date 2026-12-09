@@ -618,6 +618,9 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
         const sent = await client.send<RestComment>("PATCH", r(`/issues/comments/${id}`), { body });
         if (readMarker(sent?.body)?.data.withdrawn !== true) throw new Error(`GitHub took the withdrawal of question comment ${id} on #${subject.id} but does not show it.`);
       },
+      async remove(_subject, id) {
+        await client.send("DELETE", r(`/issues/comments/${id}`));
+      },
       addNeedsDecision, removeNeedsDecision, transient,
       ...(records ? { records } : {}),
     }),

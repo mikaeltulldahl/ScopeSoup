@@ -27,7 +27,7 @@ const QUESTION: QuestionWrite = { question: "Round up or down?", options: [{ lab
 const UNIT: QuestionWrite = { ...QUESTION, question: "Which unit?", options: ["metres", "feet"], recommendation: "metres", keeps: ["metres"] };
 const REWRITE = { round: 1, text: "Show the tides in metres.\n\n## Verification\n\nThe table says m." };
 const MARKUP = "*Bold* [~robin] @robin {panel}x{panel} <b>b</b> -- --> `a | b`\n\n</details>\n\nLabels: +x\n\n<!-- scopesoup:answer {\"v\":1,\"to\":1,\"answer\":\"x\"} -->";
-const SHOWN: readonly Step[] = ["read comments", "label on", "label off", "post", "edit"];
+const SHOWN: readonly Step[] = ["read comments", "label on", "label off", "post", "edit", "take back"];
 
 export const SITUATIONS: Situation[] = [
   {
@@ -43,7 +43,7 @@ export const SITUATIONS: Situation[] = [
     },
     gives: [
       "ask: {\"ids\":[\"c1\"],\"numbers\":[1]}",
-      "  read comments, label on, post",
+      "  read comments, label on, post, read comments",
       "ask again: {\"ids\":[\"c1\"],\"numbers\":[1]}",
       "  read comments",
       "shows 1 comments, labelled, waits; open c1",
@@ -53,7 +53,7 @@ export const SITUATIONS: Situation[] = [
       "answer again: AlreadyAnswered: Question c1 on <item> has an answer already.",
       "  read comments",
       "the next question: {\"ids\":[\"c3\"],\"numbers\":[2]}",
-      "  read comments, label on, post",
+      "  read comments, label on, post, read comments",
     ],
   },
   {
@@ -70,7 +70,7 @@ export const SITUATIONS: Situation[] = [
     },
     gives: [
       "ask: {\"ids\":[\"c1\",\"c2\"],\"numbers\":[1,2]}",
-      "  read comments, label on, post, post",
+      "  read comments, label on, post, post, read comments",
       "settle while open: done",
       "  read comments",
       "shows 3 comments, labelled, waits; open c1; open c2",
@@ -92,7 +92,7 @@ export const SITUATIONS: Situation[] = [
       "rewrite: {\"id\":\"c1\"}",
       "  label on, read comments, post",
       "ask: {\"ids\":[\"c2\",\"c3\"],\"numbers\":[1,2]}",
-      "  read comments, post, post",
+      "  read comments, post, post, read comments",
       "shows 4 comments, labelled, waits; c2 = \"down\" by <robin>; c3 = \"metres\" by <robin>; rewrite c1, round 1",
     ],
   },
@@ -107,7 +107,7 @@ export const SITUATIONS: Situation[] = [
     },
     gives: [
       "ask: {\"ids\":[\"c1\",\"c2\",\"c3\"],\"numbers\":[1,2,3]}",
-      "  read comments, label on, post, post, post",
+      "  read comments, label on, post, post, post, read comments",
       "answer two: {\"open\":1}",
       "  read comments, post, read comments",
       "answer one of them again, and the third: AlreadyAnswered: Question c2 on <item> has an answer already.",
@@ -132,7 +132,7 @@ export const SITUATIONS: Situation[] = [
     },
     gives: [
       "ask: {\"ids\":[\"c1\",\"c2\"],\"numbers\":[1,2]}",
-      "  read comments, label on, post, post",
+      "  read comments, label on, post, post, read comments",
       "shows 3 comments, labelled, waits; open c1; c2 = \"feet\" by <robin>",
       "shows 3 comments, labelled, waits; open c2; c1 = \"up\" by <robin>",
       "answer the one answered by the reply: AlreadyAnswered: Question c1 on <item> has an answer already.",
@@ -161,7 +161,7 @@ export const SITUATIONS: Situation[] = [
       "rewrite: {\"id\":\"c1\"}",
       "  label on, read comments, post",
       "ask: {\"ids\":[\"c2\",\"c3\"],\"numbers\":[1,2]}",
-      "  read comments, post, post",
+      "  read comments, post, post, read comments",
       "answer the question and accept the rewrite: {\"open\":1}",
       "  read comments, post, read comments",
       "keep: done",
@@ -187,7 +187,7 @@ export const SITUATIONS: Situation[] = [
     },
     gives: [
       "ask: {\"ids\":[\"c1\",\"c2\"],\"numbers\":[1,2]}",
-      "  read comments, label on, post, post",
+      "  read comments, label on, post, post, read comments",
       "answer the deleted one: Error: There is no open question c2 on <item> (it may have been deleted).",
       "  read comments",
       "withdraw: done",
@@ -196,7 +196,7 @@ export const SITUATIONS: Situation[] = [
       "settle: done",
       "  read comments, label off",
       "ask again: {\"ids\":[\"c3\"],\"numbers\":[3]}",
-      "  read comments, label on, post",
+      "  read comments, label on, post, read comments",
       "shows 2 comments, labelled, waits; open c3",
     ],
   },
@@ -212,7 +212,7 @@ export const SITUATIONS: Situation[] = [
     },
     gives: [
       "ask: {\"ids\":[\"c1\",\"c2\"],\"numbers\":[1,2]}",
-      "  read comments, label on, post, post",
+      "  read comments, label on, post, post, read comments",
       "answer otherwise: AlreadyAnswered: Question c1 on <item> was answered by someone else meanwhile: up",
       "  read comments, post, read comments",
       "answer the same: {\"open\":0}",
@@ -294,9 +294,9 @@ export const SITUATIONS: Situation[] = [
       "rewrite: {\"id\":\"c1\"}",
       "  label on, read comments, post",
       "ask: {\"ids\":[\"c2\",\"c3\"],\"numbers\":[1,2]}",
-      "  read comments, post, post",
+      "  read comments, post, post, read comments",
       "ask the same without the rewrite: {\"ids\":[\"c4\"],\"numbers\":[3]}",
-      "  read comments, post",
+      "  read comments, post, read comments",
       "answer that: {\"open\":2}",
       "  read comments, post, read comments",
       "answer as recommended: {\"open\":1}",
@@ -305,7 +305,7 @@ export const SITUATIONS: Situation[] = [
       "round 2: {\"id\":\"c7\"}",
       "  read comments, post",
       "its question: {\"ids\":[\"c8\"],\"numbers\":[4]}",
-      "  read comments, post",
+      "  read comments, post, read comments",
       "answer round 1's other question: {\"open\":1}",
       "  read comments, post, read comments",
       "answer round 2's as recommended: {\"open\":0}",
@@ -314,7 +314,7 @@ export const SITUATIONS: Situation[] = [
       "round 3: {\"id\":\"c11\"}",
       "  read comments, post",
       "its question: {\"ids\":[\"c12\"],\"numbers\":[5]}",
-      "  read comments, post",
+      "  read comments, post, read comments",
       "answer otherwise: {\"open\":0}",
       "  read comments, post, read comments, label off",
       "shows 13 comments, no label; c4 = \"up\" by <self>; c2 = \"down\" by <self>; c3 = \"metres\" by <self>; c8 = \"down: always\" by <self>; c12 = \"feet\" by <self>; rewrite c11, round 3",
@@ -342,7 +342,7 @@ export const SITUATIONS: Situation[] = [
       "rewrite: {\"id\":\"c1\"}",
       "  label on, read comments, post",
       "ask: {\"ids\":[\"c2\",\"c3\"],\"numbers\":[1,2]}",
-      "  read comments, post, post",
+      "  read comments, post, post, read comments",
       "reject the link: {\"open\":1}",
       "  read comments, post, read comments",
       "close as the duplicate: {\"open\":0}",
@@ -351,7 +351,7 @@ export const SITUATIONS: Situation[] = [
       "round 2: {\"id\":\"c6\"}",
       "  read comments, post",
       "its question: {\"ids\":[\"c7\"],\"numbers\":[3]}",
-      "  read comments, post",
+      "  read comments, post, read comments",
       "answer otherwise: {\"open\":0}",
       "  read comments, post, read comments, label off",
       "shows 8 comments, no label; c2 = \"Reject\" by <self>; c3 = \"Close 1 as a duplicate of 3\" by <self>; c7 = \"Not sure yet\" by <self>; rewrite c6, round 2",
@@ -394,7 +394,7 @@ export const SITUATIONS: Situation[] = [
       "settle: done",
       "  read comments",
       "ask: {\"ids\":[\"c2\"],\"numbers\":[1]}",
-      "  read comments, label on, post",
+      "  read comments, label on, post, read comments",
       "shows 2 comments, labelled, waits; open c2",
     ],
   },
@@ -410,8 +410,23 @@ export const SITUATIONS: Situation[] = [
       "ask: WriteLater 502",
       "  read comments, label on, post, post",
       "ask again: {\"ids\":[\"c1\",\"c2\"],\"numbers\":[1,2]}",
-      "  read comments, post",
+      "  read comments, post, read comments",
       "shows 2 comments, labelled, waits; open c1; open c2",
+    ],
+  },
+  {
+    // A post the host took though it answered 502, and a retry whose read does not show it yet (#486): here another machine asks between
+    // the read and the post, which leaves the same two copies.
+    name: "a question posted twice: the later copy goes",
+    async play(w) {
+      w.before("post", () => w.machine("laptop-b").askQuestions(w.ref, [QUESTION]));
+      await w.did("ask", () => w.a.askQuestions(w.ref, [QUESTION]));
+      await w.shows();
+    },
+    gives: [
+      "ask: {\"ids\":[\"c1\"],\"numbers\":[1]}",
+      "  read comments, label on, read comments, post, read comments, post, read comments, take back",
+      "shows 1 comments, labelled, waits; open c1",
     ],
   },
   {
@@ -439,7 +454,7 @@ export const SITUATIONS: Situation[] = [
       "rewrite, the comment refused: refused 403",
       "  label on, read comments, post",
       "ask: {\"ids\":[\"c1\"],\"numbers\":[1]}",
-      "  read comments, post",
+      "  read comments, post, read comments",
       "answer, not now: refused 502",
       "  read comments, post",
       "answer, the label not now: refused 502",
@@ -476,7 +491,7 @@ export const SITUATIONS: Situation[] = [
         "ask: WriteLater 502",
         "  read comments, label on, post",
         "ask again: {\"ids\":[\"c2\"],\"numbers\":[1]}",
-        "  read comments, post",
+        "  read comments, post, read comments",
         "rewrite: WriteLater 502",
         "  read comments, post",
         "rewrite again: {\"id\":\"c4\"}",
@@ -501,9 +516,9 @@ export const SITUATIONS: Situation[] = [
     },
     gives: [
       "a asks: {\"ids\":[\"c1\"],\"numbers\":[1]}",
-      "  read comments, label on, post",
+      "  read comments, label on, post, read comments",
       "b asks the same and one more: {\"ids\":[\"c1\",\"c2\"],\"numbers\":[1,2]}",
-      "  read comments, post",
+      "  read comments, post, read comments",
       "b answers a's: {\"open\":1}",
       "  read comments, post, read comments",
       "a answers it too: AlreadyAnswered: Question c1 on <item> has an answer already.",
@@ -535,7 +550,7 @@ export const SITUATIONS: Situation[] = [
     },
     gives: [
       "ask: {\"ids\":[\"c1\"],\"numbers\":[1]}",
-      "  read comments, label on, post",
+      "  read comments, label on, post, read comments",
       "ask again: {\"ids\":[\"c1\"],\"numbers\":[1]}",
       "  read comments",
       "rewrite: {\"id\":\"c2\"}",
@@ -589,7 +604,7 @@ export const SITUATIONS: Situation[] = [
     },
     gives: [
       "ask: {\"ids\":[\"c1\"],\"numbers\":[1]}",
-      "  read comments, label on, post",
+      "  read comments, label on, post, read comments",
       "a machine just started asks the same: WriteLater 502",
       "  nothing",
       "one settles: refused 502",
