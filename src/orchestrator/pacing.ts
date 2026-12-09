@@ -16,8 +16,8 @@ import { refKey } from "../model/types.ts";
 import { KEYS } from "../store/keys.ts";
 import type { Store } from "../store/store.ts";
 import type { Jobs } from "./jobs.ts";
-import { DEFAULT_BUDGETS, newestReading, STALE_MS } from "./machineStore.ts";
-import type { Budgets, MachineStore, ProjectShare } from "./machineStore.ts";
+import { DEFAULT_BUDGETS, HISTORY_MS as SHARED_HISTORY_MS, newestReading, STALE_MS, thinReadings } from "./machineStore.ts";
+import type { Budgets, MachineStore, ProjectHistory, ProjectShare } from "./machineStore.ts";
 import { readSessionResult } from "./runner.ts";
 import { providerFor, providerNamed } from "./providers/index.ts";
 import { parkedForPerson } from "../core/phase.ts";
@@ -49,6 +49,28 @@ export function ownShare(store: Store, at: string): ProjectShare {
   });
   const reading = store.latestUsageSample();
   return { pid: process.pid, at, ...(reading ? { reading } : {}), running, allowance };
+}
+
+/**
+ * What this project tells the other projects' Usage tabs (decision 215): its name, and over the last `SHARED_HISTORY_MS` (38 days) its sessions'
+ * times (every session, as its own Usage tab counts them) and its readings, thinned.
+ */
+export function ownHistory(store: Store, at: string, name: string): ProjectHistory {
+  const from = Date.parse(at) - SHARED_HISTORY_MS;
+  const sessions = store.list<Session>("session")
+    .filter((session) => session.finishedAt === undefined || Date.parse(session.finishedAt) >= from)
+    .map((session) => ({ startedAt: session.startedAt, ...(session.finishedAt ? { finishedAt: session.finishedAt } : {}) }));
+  return { at, name, sessions, readings: thinReadings(store.usageSamplesSince(new Date(from).toISOString()), from) };
+}
+
+/** Writes this project's history; one that cannot be written is left for the next try. */
+export function historyWithMachine(store: Store, machine: MachineStore | undefined, at: string, name: string): void {
+  if (!machine) return;
+  try {
+    machine.writeHistory(ownHistory(store, at, name));
+  } catch {
+    // The next interval writes it again.
+  }
 }
 
 /**

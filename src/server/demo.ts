@@ -37,7 +37,8 @@ import { draftId, draftMarker } from "../orchestrator/drafts.ts";
 import { workspaceKey } from "../orchestrator/paths.ts";
 import { allowancePlans } from "../orchestrator/allowance.ts";
 import { allowanceReserve } from "../orchestrator/tick.ts";
-import { memoryMachine } from "../orchestrator/machineStore.ts";
+import { memoryMachine, thinReadings } from "../orchestrator/machineStore.ts";
+import type { MachineStore } from "../orchestrator/machineStore.ts";
 import { demoUsage } from "./demoUsage.ts";
 import { allowanceDemo } from "../orchestrator/providers/index.ts";
 import { sessionResultKey } from "../orchestrator/runner.ts";
@@ -619,6 +620,17 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
   seedDemoActivity(store, now, versionOf(resolve(dirname(fileURLToPath(import.meta.url)), "../..")));
 }
 
+/**
+ * Another project on the demo's machine (decision 215): its history (the sessions `demoUsage` made for it and the same readings) and
+ * its share, so the Usage tab splits the account's use between two projects.
+ */
+export function seedDemoMachine(other: MachineStore, now: Date): void {
+  const usage = demoUsage(now);
+  const at = now.toISOString();
+  other.writeHistory({ at, name: "website", sessions: usage.elsewhere, readings: thinReadings(usage.samples, now.getTime() - 38 * 24 * 3600_000) });
+  other.write({ pid: process.pid, at, running: [], allowance: [] });
+}
+
 /** Items the Usage page's synthetic sessions ran on: done ones, so the open Items' rounds stay as the demo sets them. */
 const USAGE_ITEMS = [30, 31, 33];
 
@@ -1096,8 +1108,10 @@ async function main(): Promise<void> {
   if (!process.env.DEMO_EMPTY) seedDemo(store, new Date(), dir);
   const staticDir = resolve(dirname(fileURLToPath(import.meta.url)), "../../web/dist");
   if (!existsSync(staticDir)) console.warn("web/dist is missing: run `pnpm web:build` first. Serving the API only.");
-  // The demo's machine store, in memory: it shares the usage windows with nobody, so its budgets are 90 %.
-  const machineStore = memoryMachine({ five_hour: 0.9, seven_day: 0.9 }).project("demo");
+  // The demo's machine store, in memory, with one other project on the machine; its budgets are 90 %.
+  const machine = memoryMachine({ five_hour: 0.9, seven_day: 0.9 });
+  const machineStore = machine.project("demo");
+  if (!process.env.DEMO_EMPTY) seedDemoMachine(machine.project("website"), new Date());
   const server = createServer({
     store,
     machineStore,

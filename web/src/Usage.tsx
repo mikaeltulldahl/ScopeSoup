@@ -1,5 +1,6 @@
-// The Usage page, from /api/usage: how full each usage window is now (a bar by role, with the forecast and the draggable budget marker), a line plot per
-// window of how full it got over the span by who used it, and who used how much. Inline SVG and CSS only; the maths (plot
+// The Usage page, from /api/usage. For the account (decision 215): how full each usage window is now (a bar by project, with the
+// forecast and the draggable budget marker), a line plot per window of how full it got over the span by project, and who used how
+// much. Then this project's part: what runs now, "N of M at once", and its use by role. Inline SVG and CSS only; the maths (plot
 // points, forecast line, ticks, stacking) is in src/core/usage.ts.
 
 import { useEffect, useState } from "preact/hooks";
@@ -11,10 +12,7 @@ import { clockTime, span as spanWords } from "./format.ts";
 import { expectedAtReset, paceInView, resetMarks, snapBudget, stackPlot, timeTicks, usageBar, usageParts, WINDOW_MS } from "../../src/core/usage.ts";
 import type { UsageKey, UsagePlotKey } from "../../src/core/usage.ts";
 
-/**
- * Left to right on the bars, bottom to top in the plot, top to bottom in the table: after what was used before the readings, the use
- * outside Scope Soup, then Scope Soup's roles.
- */
+/** This project's roles, as the server splits its use; the allowance's bar is by role too. */
 const ROLES: UsageKey[] = ["outside", "implement", "review", "triage"];
 const STACK: UsagePlotKey[] = ["earlier", ...ROLES];
 const COLOR: Record<UsagePlotKey, string> = {
@@ -25,8 +23,45 @@ const COLOR: Record<UsagePlotKey, string> = {
   outside: "var(--use-outside)",
 };
 const LABEL: Record<UsagePlotKey, string> = { earlier: "Before the readings", implement: "Implement", review: "Review", triage: "Triage", outside: "Outside Scope Soup" };
-/** The plot's direct labels are short: the table spells them out. */
-const SHORT: Record<UsagePlotKey, string> = { ...LABEL, earlier: "Earlier", outside: "Outside" };
+const OWN_ROLES = ["implement", "review", "triage"] as const;
+
+/** A part of the account's use: on the bars, in the plot and in the table. */
+interface Part {
+  key: string;
+  label: string;
+  /** The plot's direct labels are short: the table spells them out. */
+  short: string;
+  color: string;
+}
+
+/** This project's use, all roles together, among the account's parts. */
+const HERE = "here";
+/** The other projects' colours, in turn. */
+const OTHER_COLORS = ["var(--use-review)", "var(--use-triage)", "var(--moving)", "var(--yours)", "var(--use-implement)"];
+
+/**
+ * The account's parts, left to right on the bars, bottom to top in the plot, top to bottom in the table: what was used before the
+ * readings, outside Scope Soup (a person, or another machine), this project, then the other projects on this machine by name.
+ */
+function accountParts(view: UsageView): Part[] {
+  const name = view.project ?? "This project";
+  return [
+    { key: "earlier", label: LABEL.earlier, short: "Earlier", color: COLOR.earlier },
+    { key: "outside", label: LABEL.outside, short: "Outside", color: COLOR.outside },
+    { key: HERE, label: `${name} (this project)`, short: name, color: "var(--accent)" },
+    ...(view.projects ?? []).map((project, index) => ({ key: project.who, label: project.name, short: project.name, color: OTHER_COLORS[index % OTHER_COLORS.length]! })),
+  ];
+}
+
+/** Per part as the server gives them (this project by role), with this project's roles added up under `HERE`. */
+function byProject(values: Partial<Record<string, number>>): Partial<Record<string, number>> {
+  const out: Partial<Record<string, number>> = {};
+  for (const [key, value] of Object.entries(values)) {
+    const at = (OWN_ROLES as readonly string[]).includes(key) ? HERE : key;
+    out[at] = (out[at] ?? 0) + (value ?? 0);
+  }
+  return out;
+}
 const SPANS = [
   { id: "5h", label: "5 hours" },
   { id: "1d", label: "1 day" },
@@ -92,11 +127,14 @@ function useSaver(onSaved: () => void): Saver {
 }
 
 /** What the colours of the meters' bars mean; the same colours draw the plots below. */
-function Legend() {
+function Legend({ parts }: { parts: Part[] }) {
   return (
     <ul class="usage-legend" aria-label="Colours of the bars">
-      {STACK.map((key) => (
-        <li key={key}><span class="usage-dot" style={{ background: COLOR[key] }} /> {key === "earlier" ? "Used before the readings began" : `Used by ${LABEL[key]}`}</li>
+      {parts.map((part) => (
+        <li key={part.key}>
+          <span class="usage-dot" style={{ background: part.color }} />{" "}
+          {part.key === "earlier" ? "Used before the readings began" : part.key === "outside" ? "Used outside Scope Soup: by a person, or on another machine" : `Used by ${part.label}`}
+        </li>
       ))}
       <li><span class="usage-dot usage-dot-forecast" /> Forecast up to the reset</li>
       <li><span class="usage-dot usage-dot-forecast warn" /> Forecast past the budget</li>
@@ -197,7 +235,7 @@ function useHint(): [boolean, () => void] {
 /** Room a label needs on the bar, in pixels, by its length. */
 const labelWidth = (text: string) => text.length * 7 + 8;
 
-function Meter({ window, now, saver, picked, pick, hint, dismissHint }: { window: UsagePageWindow; now: number; saver: Saver; picked: Picked | null; pick: (picked: Picked | null) => void; hint: boolean; dismissHint: () => void }) {
+function Meter({ window, parts, now, saver, picked, pick, hint, dismissHint }: { window: UsagePageWindow; parts: Part[]; now: number; saver: Saver; picked: Picked | null; pick: (picked: Picked | null) => void; hint: boolean; dismissHint: () => void }) {
   const [trackRef, track, width] = useWidth();
   const current = window.current;
   const draggable = canDrag(saver.view);
@@ -217,7 +255,8 @@ function Meter({ window, now, saver, picked, pick, hint, dismissHint }: { window
   const used = Math.min(1, current.utilization);
   const resetsIn = Date.parse(current.resetsAt) - now;
   const last = window.plot.points.at(-1);
-  const bar = usageBar(last?.parts ?? {}, current.utilization, STACK, limit, expectedAtReset(current.utilization, current.forecast));
+  const bar = usageBar(byProject(last?.parts ?? {}), current.utilization, parts.map((part) => part.key), limit, expectedAtReset(current.utilization, current.forecast));
+  const partOf = (key: string) => parts.find((part) => part.key === key) ?? parts[0]!;
   const percent = (share: number) => `${(share * 100).toFixed(2)}%`;
   const place = (span: { from: number; to: number }) => ({ left: percent(span.from), width: percent(span.to - span.from) });
   const move = (event: PointerEvent) => {
@@ -258,7 +297,7 @@ function Meter({ window, now, saver, picked, pick, hint, dismissHint }: { window
         <div class="usage-track" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(used * 100)} aria-label={`${TITLE[window.kind]} used`}>
           {bar.reserve && <div class="usage-track-reserve" style={place(bar.reserve)} />}
           {bar.used.map((segment) => (
-            <div key={segment.key} class="usage-seg" style={{ ...place(segment), background: COLOR[segment.key] }} title={`${LABEL[segment.key]} ${pct(segment.to - segment.from)}`} />
+            <div key={segment.key} class="usage-seg" style={{ ...place(segment), background: partOf(segment.key).color }} title={`${partOf(segment.key).label} ${pct(segment.to - segment.from)}`} />
           ))}
           {bar.forecast.map((segment) => (
             <div key={segment.from} class={`usage-seg usage-seg-forecast${segment.warn ? " warn" : ""}`} style={place(segment)} title={segment.warn ? "Forecast: past the budget" : "Forecast up to the reset"} />
@@ -333,10 +372,11 @@ function spread(labels: Label[], gap: number, top: number, bottom: number): Labe
 const H = 190;
 const M = { top: 18, right: 96, bottom: 24, left: 42 };
 
-function Plot({ window, from, to }: { window: UsagePageWindow; from: number; to: number }) {
+function Plot({ window, parts, from, to }: { window: UsagePageWindow; parts: Part[]; from: number; to: number }) {
   const [ref, , width] = useWidth();
   const [hover, setHover] = useState<number | null>(null);
-  const plot = window.plot;
+  const plot = { ...window.plot, points: window.plot.points.map((point) => ({ ...point, parts: byProject(point.parts) })) };
+  const partOf = (key: string) => parts.find((part) => part.key === key) ?? parts[0]!;
   const line = window.forecastLine;
   // Room after now for the forecast, up to half the span; a reset further away is cut off at the edge.
   const resetAt = line.length > 0 ? Date.parse(line[line.length - 1]!.at) : to;
@@ -345,7 +385,7 @@ function Plot({ window, from, to }: { window: UsagePageWindow; from: number; to:
   const x = (ms: number) => M.left + ((ms - from) / (end - from)) * inner;
   const y = (share: number) => M.top + (1 - Math.min(1.05, share)) * (H - M.top - M.bottom);
   const times = plot.points.map((point) => Date.parse(point.at));
-  const bands = stackPlot(plot.points, STACK);
+  const bands = stackPlot(plot.points, parts.map((part) => part.key));
   const first = plot.firstAt ? Math.max(from, Date.parse(plot.firstAt)) : to;
   const budget = window.budget;
   // The stop at the budget, drawn while it is under a full window.
@@ -360,7 +400,7 @@ function Plot({ window, from, to }: { window: UsagePageWindow; from: number; to:
 
   // Direct labels at the right: each band at its middle now, and the forecast at its end.
   const last = plot.points.length - 1;
-  const labels: Label[] = last < 0 ? [] : bands.filter((band) => band.hi[last]! - band.lo[last]! > 0.001).map((band) => ({ y: y((band.lo[last]! + band.hi[last]!) / 2), text: SHORT[band.key], color: COLOR[band.key] }));
+  const labels: Label[] = last < 0 ? [] : bands.filter((band) => band.hi[last]! - band.lo[last]! > 0.001).map((band) => ({ y: y((band.lo[last]! + band.hi[last]!) / 2), text: partOf(band.key).short, color: partOf(band.key).color }));
   let forecastEnd: number | undefined;
   if (line.length > 1) {
     // The forecast's level at the plot's edge: at its end, or where the edge cuts it.
@@ -420,7 +460,7 @@ function Plot({ window, from, to }: { window: UsagePageWindow; from: number; to:
             {bands.map((band) => {
               const top = times.map((at, i) => `${x(at).toFixed(1)},${y(band.hi[i]!).toFixed(1)}`);
               const bottom = times.map((at, i) => `${x(at).toFixed(1)},${y(band.lo[i]!).toFixed(1)}`).reverse();
-              return <polygon key={band.key} class={`usage-band${band.key === "earlier" ? " earlier" : ""}`} points={[...top, ...bottom].join(" ")} fill={COLOR[band.key]} />;
+              return <polygon key={band.key} class={`usage-band${band.key === "earlier" ? " earlier" : ""}`} points={[...top, ...bottom].join(" ")} fill={partOf(band.key).color} />;
             })}
             {times.length > 0 && <polyline class={`usage-total${times.length > inner / 3 ? " dense" : ""}`} points={times.map((at, i) => `${x(at).toFixed(1)},${y(total(i)).toFixed(1)}`).join(" ")} />}
             {pace.map((segment) => (
@@ -466,9 +506,9 @@ function Plot({ window, from, to }: { window: UsagePageWindow; from: number; to:
       {hovered && hover !== null && (
         <div class="usage-tip" style={{ left: `${Math.min(width - 190, Math.max(0, x(times[hover]!) + 10))}px` }}>
           <b>{clockTime(hovered.at, to)}</b>: {pct(total(hover))} full
-          {STACK.filter((key) => hovered.parts[key]).map((key) => (
-            <div key={key}>
-              <span class="usage-dot" style={{ background: COLOR[key] }} /> {LABEL[key]} {pct(hovered.parts[key]!)}
+          {parts.filter((part) => hovered.parts[part.key]).map((part) => (
+            <div key={part.key}>
+              <span class="usage-dot" style={{ background: part.color }} /> {part.label} {pct(hovered.parts[part.key]!)}
             </div>
           ))}
         </div>
@@ -477,15 +517,17 @@ function Plot({ window, from, to }: { window: UsagePageWindow; from: number; to:
   );
 }
 
-function WindowBlock({ window, view }: { window: UsagePageWindow; view: UsageView }) {
-  const rows = ROLES.filter((key) => window.shares[key] > 0.0005);
+function WindowBlock({ window, view, parts: all }: { window: UsagePageWindow; view: UsageView; parts: Part[] }) {
+  const shares = byProject(window.shares);
+  const counts = byProject(window.sessions);
+  const rows = all.filter((part) => part.key !== "earlier" && (shares[part.key] ?? 0) > 0.0005);
   const methods = (Object.keys(METHOD) as (keyof typeof METHOD)[]).filter((method) => window.methods[method] > 0);
-  const parts = usageParts(window, rows);
-  const sessions = rows.reduce((sum, key) => sum + (key === "outside" ? 0 : window.sessions[key]), 0);
+  const parts = usageParts({ ...window, shares }, rows.map((part) => part.key));
+  const sessions = rows.reduce((sum, part) => sum + (part.key === "outside" ? 0 : counts[part.key] ?? 0), 0);
   return (
     <section class="panel usage-window">
       <h3>{TITLE[window.kind]}</h3>
-      <Plot window={window} from={Date.parse(view.from)} to={Date.parse(view.to)} />
+      <Plot window={window} parts={all} from={Date.parse(view.from)} to={Date.parse(view.to)} />
       <h4>Who used it</h4>
       {rows.length === 0 ? (
         <p class="empty">{window.readings < 2 ? "Too few readings in this span." : "No use in this span."}</p>
@@ -499,13 +541,13 @@ function WindowBlock({ window, view }: { window: UsagePageWindow; view: UsageVie
             </tr>
           </thead>
           <tbody>
-            {rows.map((key) => (
-              <tr key={key}>
+            {rows.map((part) => (
+              <tr key={part.key}>
                 <th scope="row">
-                  <span class="usage-dot" style={{ background: COLOR[key] }} /> {LABEL[key]}
+                  <span class="usage-dot" style={{ background: part.color }} /> {part.label}
                 </th>
-                <td class="num">{parts.several ? `${parts.percents[key]} %` : pct(window.shares[key])}</td>
-                <td class="num">{key === "outside" ? "" : window.sessions[key]}</td>
+                <td class="num">{parts.several ? `${parts.percents[part.key]} %` : pct(shares[part.key] ?? 0)}</td>
+                <td class="num">{part.key === "outside" ? "" : counts[part.key] ?? 0}</td>
               </tr>
             ))}
           </tbody>
@@ -522,8 +564,9 @@ function WindowBlock({ window, view }: { window: UsagePageWindow; view: UsageVie
       <details class="usage-how">
         <summary>How this is counted</summary>
         <p>
-          Between two readings the rise of the window is spread evenly over the time and given to whoever ran then: one session gets it all; several share it by run time,
-          or by tokens when every one of them has a token count. Use while no session ran counts as outside Scope Soup. After a reset, what is read counts from the reset.
+          Between two readings the rise of the window is spread evenly over the time and given to whoever ran then, of every Scope Soup project on this machine: one session
+          gets it all; several share it by run time, or by tokens when every one of them has a token count. Use while no session of any project ran counts as outside Scope
+          Soup: a person's own use, or another machine on the same account. After a reset, what is read counts from the reset.
           {" "}Over several windows the shares are of all use in the span.
         </p>
         {methods.length > 0 && (
@@ -532,9 +575,48 @@ function WindowBlock({ window, view }: { window: UsagePageWindow; view: UsageVie
           </p>
         )}
         <p>
-          {view.sessions} session{view.sessions === 1 ? "" : "s"} ran in this span, {view.withTokens} with token counts.
+          {view.sessions} session{view.sessions === 1 ? "" : "s"} of this project ran in this span, {view.withTokens} with token counts.
         </p>
       </details>
+    </section>
+  );
+}
+
+/** This project's part (decision 215): what runs now and "N of M at once", and its use in the span by role, of each window. */
+function OwnPart({ view, saver }: { view: UsageView; saver: Saver }) {
+  const several = view.windows.some((window) => usageParts(window, OWN_ROLES).several);
+  const used = OWN_ROLES.filter((role) => view.windows.some((window) => window.shares[role] > 0.0005));
+  return (
+    <section class="panel usage-own">
+      <h3>{view.project ? `${view.project}: this project` : "This project"}</h3>
+      <Pacing saver={saver} pacing={view.pacing} />
+      <h4>By role, in this span</h4>
+      {used.length === 0 ? (
+        <p class="empty">No use by this project's sessions in this span.</p>
+      ) : (
+        <table class="usage-table">
+          <thead>
+            <tr>
+              <th scope="col">Role</th>
+              {view.windows.map((window) => <th key={window.kind} scope="col" class="num">{TITLE[window.kind]}</th>)}
+              <th scope="col" class="num">Sessions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {used.map((role) => (
+              <tr key={role}>
+                <th scope="row">{LABEL[role]}</th>
+                {view.windows.map((window) => {
+                  const parts = usageParts(window, [role]);
+                  return <td key={window.kind} class="num">{parts.several ? `${Math.round((window.shares[role] / window.total) * 100)} %` : pct(window.shares[role])}</td>;
+                })}
+                <td class="num">{Math.max(...view.windows.map((window) => window.sessions[role]))}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {several && <p class="muted">Where a window reset in the span, a role's share is of all use in the span, as in that window's "Who used it" below; else it is of the window.</p>}
     </section>
   );
 }
@@ -571,7 +653,7 @@ function AllowanceSection({ plan, now }: { plan: AllowanceView; now: number }) {
               <div class="usage-track" role="meter" aria-valuemin={0} aria-valuemax={allowance} aria-valuenow={Math.round(plan.used)} aria-label="Used this month">
                 {bar.reserve && <div class="usage-track-reserve" style={place(bar.reserve)} />}
                 {bar.used.map((segment) => (
-                  <div key={segment.key} class="usage-seg" style={{ ...place(segment), background: COLOR[segment.key] }} title={`${LABEL[segment.key]} ${requests(Math.round(((segment.to - segment.from) * allowance) * 10) / 10)} ${plan.unit}`} />
+                  <div key={segment.key} class="usage-seg" style={{ ...place(segment), background: COLOR[segment.key as UsagePlotKey] }} title={`${LABEL[segment.key as UsagePlotKey]} ${requests(Math.round(((segment.to - segment.from) * allowance) * 10) / 10)} ${plan.unit}`} />
                 ))}
               </div>
               <span class={`usage-used-out${warnNow ? " warn" : ""}`} style={{ left: `${usedLeft}px` }}>{usedText}</span>
@@ -652,11 +734,12 @@ export function Usage() {
   useEffect(() => {
     if (data && !saver.busy) pick((current) => (current?.dragging ? current : null));
   }, [data]);
+  const parts = data ? accountParts(data) : [];
   return (
     <section class="usage">
       <div class="panel">
         <div class="usage-top">
-          <h3>Now</h3>
+          <h3>Now, for the account</h3>
           <div class="usage-spans" role="group" aria-label="Span of the plots">
             <span class="muted">Show:</span>
             {SPANS.map((each, index) => (
@@ -686,14 +769,14 @@ export function Usage() {
         {!data && !error && <p class="empty">Loading…</p>}
         {data && !onAllowance && (
           <div class="usage-meters">
-            {data.windows.map((window) => <Meter key={window.kind} window={window} now={now} saver={saver} picked={picked} pick={pick} hint={hint} dismissHint={dismissHint} />)}
+            {data.windows.map((window) => <Meter key={window.kind} window={window} parts={parts} now={now} saver={saver} picked={picked} pick={pick} hint={hint} dismissHint={dismissHint} />)}
           </div>
         )}
-        {data && !onAllowance && <Legend />}
-        {data && !onAllowance && <Pacing saver={saver} pacing={data.pacing} />}
+        {data && !onAllowance && <Legend parts={parts} />}
       </div>
       {data && plan && <AllowanceSection plan={plan} now={now} />}
-      {data && !onAllowance && data.windows.map((window) => <WindowBlock key={window.kind} window={window} view={data} />)}
+      {data && !onAllowance && <OwnPart view={data} saver={saver} />}
+      {data && !onAllowance && data.windows.map((window) => <WindowBlock key={window.kind} window={window} view={data} parts={parts} />)}
     </section>
   );
 }

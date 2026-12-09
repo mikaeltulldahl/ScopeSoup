@@ -784,7 +784,7 @@ export interface UsagePageWindow extends UsageAttribution {
   current?: { utilization: number; resetsAt: string; at: string; reset?: true; forecast?: UsageForecast };
   /** The window's budget, a share of its even pace (0 to 2): its pace line ends there at the reset, and no session starts once the window is at it. Absent without a configuration. */
   budget?: number;
-  /** How full the window got over the span, split by role. */
+  /** How full the window got over the span, split by this project's roles, each other project (its `who`) and outside Scope Soup. */
   plot: UsagePlot;
   /** The forecast from now to the reset; empty without one. */
   forecastLine: ForecastPoint[];
@@ -823,6 +823,10 @@ export interface UsageView {
   allowances?: AllowanceView[];
   /** What the orchestrator's last tick decided about how many run at once and why (decision 133); absent before the first tick. */
   pacing?: PacingView;
+  /** This project's name (decision 215). */
+  project?: string;
+  /** The other projects on the machine that told their history, by name: their use is in the shares and the plot under `who`. */
+  projects?: { who: string; name: string }[];
 }
 
 /** Sessions running now by role, the cap in use and why, and what waits for a person (`orchestrator/pacing.ts`). */

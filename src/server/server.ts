@@ -4280,7 +4280,14 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         const snapshot = snapshotHere();
         const plan = options.planning?.();
         if (plan?.plannedSessions !== undefined) snapshot.plannedSessions = plan.plannedSessions;
-        return sendJson(response, 200, buildUsageView(store, snapshot, span, now(), plan?.budget, plan?.allowances, options.machineStore?.others()));
+        let name: string | undefined;
+        try {
+          name = options.project?.()?.name;
+        } catch {
+          // The page names no project.
+        }
+        const machine = options.machineStore;
+        return sendJson(response, 200, buildUsageView(store, snapshot, span, now(), plan?.budget, plan?.allowances, { ...(machine ? { others: machine.others(), histories: machine.histories() } : {}), ...(name ? { name } : {}) }));
       }
       if (path === "/api/history") {
         if (!options.history) return sendJson(response, 200, { now: now().toISOString(), available: false, reason: "Commits show when Scope Soup runs with a project configuration; this board reads no repository." });
