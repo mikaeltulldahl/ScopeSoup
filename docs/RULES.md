@@ -10,7 +10,13 @@ Scope Soup keeps a small core that is always on and enforced in code, because ru
 4. **An append-only log.** Every action the tool takes is an event with who or what did it and on whose authority. Events are never edited or removed.
 5. **People's decisions are surfaced, not made.** An Item an agent proposes is a draft that waits for a person's Approve; agents create none. When an item needs a decision, the tool asks with options and a recommendation and waits. Scope Soup never takes the recommendation itself. This is the one core rule that is parked on judgement; the tool provides the place to put decisions and the list that shows them.
 
-Enforced on the command line: every session is refused `git push --force*`, `git push -f*` and `*--no-verify*`, and from level 4 any `git push`. A role on GitHub Copilot CLI cannot refuse a flag; branch protection on the remote is the guard there (decision 85). After every session Scope Soup checks that the remote's main moved only fast-forward; if not, it pauses the three agent roles.
+Refused on the command line (Claude Code's deny rules, `disallowedTools` in `src/orchestrator/providers/claude/command.ts`), also with options before the subcommand (`git -C <folder> push`):
+
+- for every session: a force push (`--force`, `--force-with-lease`, `-f`, `-uf`, a `+` refspec, `--mirror`), deleting a branch on the remote (`--delete`, `-d`, `:branch`, `--prune`; Scope Soup deletes the branches it merged itself), and a skipped hook (`--no-verify` on any command, `git commit -n`, `git -c core.hooksPath=...`);
+- from level 4, any `git push`;
+- for triage and review, git's `--output` option, which writes a file.
+
+These rules stop mistakes in the ordinary spellings; they are no wall. A session that means to get past them can: an implementor may run every git command, and git can start other programs (an alias, a hook, a `-c` option), so in effect it can run programs; a project command it may run (a script, the test command) can push too. A role on GitHub Copilot CLI cannot refuse a flag at all (decision 85). The guard that holds is branch protection on the remote: no force pushes and no deletion of the main branch, and from level 4 no direct pushes to it but the merge queue's. After every session Scope Soup checks that the remote's main moved only fast-forward; if not, it pauses the three agent roles (decision 208).
 
 ## Levels
 
