@@ -258,13 +258,46 @@ export interface ReviewConfig {
   personPaths: string[];
   /** With "criteria": a criterion in a person's words, judged by the agent reviewer. */
   personCriteria: string;
+  /**
+   * Focused reviewers (#463): each review of a revision runs one session per role, each with its own focus, and all must approve.
+   * Absent or empty: one reviewer, as before roles existed.
+   */
+  roles?: ReviewRole[];
+  /**
+   * "serial" (default): a reviewer is shown the earlier sessions on the Item, the earlier reviewers of its own round among them.
+   * "parallel": each reviewer sees only the Item and the diff. Either way an Item runs one review session at a time.
+   */
+  roleMode?: RoleMode;
 }
+
+/** One focused reviewer: its name, its focus as text or as a file in the repository (read from the main branch), and its model. */
+export interface ReviewRole {
+  name: string;
+  prompt?: string;
+  /** A path from the repository's root, read on the main branch the review compares with, never on the branch under review. */
+  promptFile?: string;
+  /** In place of `roles.review.model`. */
+  model?: string;
+}
+
+export type RoleMode = "serial" | "parallel";
+export const ROLE_MODES: readonly RoleMode[] = ["serial", "parallel"];
 
 export const SHOULD_FINDINGS: readonly ReviewConfig["shouldFindings"][] = ["fix", "draft"];
 
 /** The review setting in use: "fix" when the settings say nothing. */
 export function reviewSettings(config: Pick<ProjectConfig, "review">): ReviewConfig {
   return config.review ?? { shouldFindings: "fix", personReviews: "never", personPaths: [], personCriteria: "" };
+}
+
+/** The review roles in use; none: one reviewer, as before roles existed. */
+export function reviewRoles(config: Pick<ProjectConfig, "review">): readonly ReviewRole[] {
+  return config.review?.roles ?? [];
+}
+
+/** Whether the review roles each see only the Item and the diff (`review.roleMode` "parallel"). */
+export function parallelReviewers(config: Pick<ProjectConfig, "review">): boolean {
+  return reviewRoles(config).length > 0 && config.review?.roleMode === "parallel";
 }
 
 /** The label on Items an AI made or rewrote (#129; decision 97). A project setting. Absent: off. */

@@ -244,6 +244,13 @@ export interface ReviewAnswer {
   person?: string;
 }
 
+/** One review role's verdict (#463): the role, the revision it read (`job.head`, "" for an empty branch) and its answer. */
+export interface ReviewerVerdict {
+  role: string;
+  head: string;
+  review: ReviewAnswer;
+}
+
 /** A job parked: why, since when, and what it asked on the host. */
 export interface JobParked {
   as: ParkedAs; reason: string; at: string;
@@ -359,6 +366,11 @@ export interface Job {
    */
   answerArrived?: string;
   review?: ReviewAnswer;
+  /**
+   * The review roles' verdicts so far in this round (`review.roles`, #463): kept until every role has one on the same revision, then
+   * made one `review`. A verdict on another revision than `head` no longer counts.
+   */
+  reviewers?: ReviewerVerdict[];
   /** The branch head `review` was given on, so an approval counts only for that revision (a person's "Merge queue" on the board). */
   reviewedHead?: string;
   /** The revision a person approved into the merge queue after the agent reviewer did (decision 212): only that one needs no person again. */

@@ -159,6 +159,17 @@ test("a model in place of the role's (the implementor's by size, decision 105) g
   await w.runner.releaseWorkspace(workspaceKey(ITEM));
 });
 
+test("a review role's session carries its name, and its focus goes into the prompt (#463)", async () => {
+  const w = world("ok", { env: { FAKE_CLAUDE_OUTPUT: '{"verdict":"approve","findings":[]}' }, raw: { review: { roles: [{ name: "security", prompt: "Look for injection." }, { name: "style", prompt: "Names." }] } } });
+  const session = await w.runner.finished((await w.runner.start(request({ role: "review", reviewer: { name: "security", prompt: "Look for injection." } }))).ref.id);
+  assert.equal(session.reviewer, "security");
+  assert.equal(w.store.get<Session>(session.ref)?.reviewer, "security");
+  const prompt = String(fakeEvents(session).find((event) => event.subtype === "fake")?.prompt);
+  assert.match(prompt, /You are the "security" reviewer: judge the change for this focus alone\. Other reviewers/);
+  assert.match(prompt, /<focus>\nLook for injection\.\n<\/focus>/);
+  await w.runner.releaseWorkspace(workspaceKey(ITEM));
+});
+
 test("a session that succeeds: worktree, arguments, stream file, store, usage", async () => {
   // On a key from an apiKeyHelper (none in the child's environment), so its cost is money and is kept.
   const w = world("ok", { env: { FAKE_CLAUDE_OUTPUT: '{"done":true,"summary":"did it"}', FAKE_CLAUDE_KEY_SOURCE: "apiKeyHelper" } });

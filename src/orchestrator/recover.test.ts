@@ -607,3 +607,24 @@ test("an implementer's question with options survives a deleted store, and the a
   assert.match(second.requests[0]?.vars.history ?? "", /Implement 1: [^\n]*\nA person answered "Digits or letters\?": digits\n/);
 });
 });
+
+test("a store lost in the middle of a round of review roles: the roles' verdicts on the newest revision are read back, older rounds' not (#463)", () => {
+  const SHA2 = "2".repeat(40);
+  const line = (kind: string, fields: Record<string, unknown>): LogRecord => ({ at: "2026-11-18T09:00:00.000Z", by: { who: "scopesoup", machine: "laptop-a", agent: true }, kind, fields });
+  const workItem = (log: LogRecord[]): WorkItem => ({ ref: { host: "metaBranch", kind: "work", id: "A-9" }, title: "Synthetic", state: "todo", hostState: "todo", labels: [], blockedBy: [], openChildren: 0, updatedAt: "2026-11-18T09:00:00Z", log });
+  const job = jobFromLog(workItem([
+    line("session", { role: "implement", outcome: "succeeded", summary: "Added it.", next: "review" }),
+    line("revision", { sha: SHA1, branch: "scopesoup/A-9" }),
+    line("reviewer", { sha: SHA1, reviewer: "security", verdict: "fail", findings: ["[must] src/a.ts: Quote it."] }),
+    line("reviewer", { sha: SHA1, reviewer: "style", verdict: "pass", findings: [] }),
+    line("review", { sha: SHA1, verdict: "fail", findings: ["[must] src/a.ts: (security) Quote it."] }),
+    line("session", { role: "review", reviewer: "style", outcome: "succeeded", summary: "approve, 0 findings", next: "implement" }),
+    line("session", { role: "implement", outcome: "succeeded", summary: "Quoted.", next: "review" }),
+    line("revision", { sha: SHA2, branch: "scopesoup/A-9" }),
+    line("reviewer", { sha: SHA2, reviewer: "security", verdict: "pass", findings: ["[should] Name it."], person: "no" }),
+    line("session", { role: "review", reviewer: "security", outcome: "succeeded", summary: "approve, 1 finding", next: "review" }),
+  ]));
+  assert.equal(stepAt(job!), "review");
+  assert.equal(job?.fixRounds, 1, "a round counts once, by its own line");
+  assert.deepEqual(job?.reviewers, [{ role: "security", head: SHA2, review: { verdict: "approve", findings: [{ severity: "should", text: "Name it." }], person: "no" } }]);
+});

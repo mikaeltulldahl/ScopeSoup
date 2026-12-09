@@ -535,6 +535,8 @@ export function foldLog(log: ParsedLog): LogPicture {
       // A person began to decide on a restructuring (decision 183); read by `toWork`, in the file's order.
       case "restructuring":
       case "session":
+      // One review role's verdict (#463); the round's own `review` line is the one that counts.
+      case "reviewer":
       case "assumption":
       // A person's verdict on an implementor's recorded decision; read by `assumptionsOf` (map.ts).
       case "accepted":

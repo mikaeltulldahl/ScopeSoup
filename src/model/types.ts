@@ -433,6 +433,8 @@ export interface Session {
   mainAtStart?: string;
   /** A turn of a person's chat with an earlier session of the item (`agentSessionId`); never a step of the cycle. */
   chat?: true;
+  /** A review session of one of the project's review roles (`review.roles`, #463): the role's name. */
+  reviewer?: string;
   /** The project's setup failed in the folder, so no agent ran: the setup's failure, not the agent's. */
   setupFailed?: true;
   /** Left by an earlier run of Scope Soup: no process of this run backs it (a restart). Its step starts again, not counted as a failure. */

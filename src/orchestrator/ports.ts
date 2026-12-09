@@ -1,5 +1,6 @@
 // What the tick needs from the runner and from the hosts, as interfaces the caller injects.
 
+import type { ReviewRole } from "../config/types.ts";
 import type { Hierarchy } from "../model/restructure.ts";
 import type { LabelChange, Ref, RepoLabel, Session, SessionRole } from "../model/types.ts";
 import type { AnswerWrite, RewriteWrite, QuestionWrite, WorkPatch } from "../ports/host.ts";
@@ -34,8 +35,10 @@ export interface SessionRequest {
    * machine pushed, and the checkout is not brought up to the remote's branch (#284).
    */
   held?: true;
-  /** The model in place of the role's (the implementor's model by size, or its step-up). */
+  /** The model in place of the role's (the implementor's model by size, or its step-up, or a review role's). */
   model?: string;
+  /** A review session of one of the project's review roles (`review.roles`, #463): its focus goes into the prompt as `{{focus}}`. */
+  reviewer?: ReviewRole;
   /** The environment variables of the resource units the session holds (taken by the caller; the runner gives them back). */
   env?: Record<string, string>;
 }

@@ -39,14 +39,18 @@ const ROLE_WORDS: Record<string, string> = { triage: "Triage", implement: "Imple
 export function earlierText(log: readonly LogRecord[], answers: readonly RecordedAnswer[], options: EarlierOptions): Earlier {
   const steps: Step[] = [];
   const rounds: Record<string, number> = {};
-  let review: { verdict: string; findings: string[] } | undefined;
+  let review: { verdict: string; findings: string[]; role?: string } | undefined;
   let asked: string[] = [];
   let decided: string[] = [];
   for (const line of log) {
     const f = line.fields;
     switch (line.kind) {
+      // A review role's own verdict (#463); the round's `review` line after the last role's does not replace it.
+      case "reviewer":
+        review = { verdict: flat(f.verdict), findings: texts(f.findings), role: flat(f.reviewer) };
+        break;
       case "review":
-        review = { verdict: flat(f.verdict), findings: texts(f.findings) };
+        if (!review?.role) review = { verdict: flat(f.verdict), findings: texts(f.findings) };
         break;
       case "question":
         // A person's question to answer, not a parked verdict, a restructuring or a rewrite (whose questions come back as answers).
@@ -66,7 +70,7 @@ export function earlierText(log: readonly LogRecord[], answers: readonly Recorde
         // Only a session that answered: one cut off or failed left nothing to go on.
         if (flat(f.outcome) === "succeeded" && ROLE_WORDS[role]) {
           rounds[role] = (rounds[role] ?? 0) + 1;
-          const head = `${ROLE_WORDS[role]} ${rounds[role]}`;
+          const head = `${ROLE_WORDS[role]} ${rounds[role]}${flat(f.reviewer) ? ` (${flat(f.reviewer)})` : ""}`;
           const lines: string[] = [];
           const list = (label: string, items: readonly string[]) => {
             for (const each of items.slice(0, EARLIER_LIST)) lines.push(`  ${label}${clip(each, EARLIER_TEXT_CHARS)}`);

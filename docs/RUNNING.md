@@ -352,6 +352,16 @@ An item may carry a priority (`priority: blocker | critical | major | minor` in 
 
 From level 3 a built change goes straight to a review session on the strong model. "Changes requested" resumes the implementor's own session with the findings. This goes on within the limit of rounds (`persistence`); then the item goes to you with the open findings, or sooner when a round gets nowhere ([`AUTONOMY.md`](AUTONOMY.md), "Two guards against wandering"). Before review, the fence compares the change with the triage's paths and size and stops one well beyond them with a proposed split. An approval's `should` findings follow `review.shouldFindings`: `"fix"` (default) sends them back once before the merge, `"draft"` merges at once and makes them one draft. At level 2 there is no review.
 
+### Focused reviewers
+
+One reviewer asked to look at everything may skip some of it. `review.roles` in the shared settings (Settings, Reviewers) makes each review a round of focused reviewers instead (decision 216). Each has a `name`, its focus as `prompt` (words) or `promptFile` (a path from the repository's root, read from the main branch, never from the branch under review; a missing file fails the session's start), and optionally a `model` in place of `roles.review.model`. At most 6.
+
+```json
+"review": { "roles": [{ "name": "security", "promptFile": "docs/review/security.md" }, { "name": "style", "prompt": "Names, layout and comments as CLAUDE.md asks.", "model": "haiku" }], "roleMode": "serial" }
+```
+
+The roles review a revision one after another, each in a session of its own, so an Item holds one session slot at a time, as with one reviewer. A round approves only when every role approves; the findings of all, each marked with its role, go to the implementor in one message, and the round counts once toward the limit of rounds. A verdict on an older revision does not count: a branch that moved during a round is read again by the roles that saw the old one. `review.roleMode` `"serial"` (default) shows each role the earlier sessions on the Item, the earlier roles of its round among them, as a later review sees the earlier ones; that keeps rounds from going in circles. `"parallel"` shows each role only the Item and the change. With a person's review by the criteria, every role is asked the criterion, and one that judges it to hold is enough. Without roles the review is one reviewer, as before. Each role's verdict is a `reviewer` line in the Item's log, so a lost store does not run a finished role again; the Rounds table has a row per role.
+
 ### A person's review before the merge queue
 
 At level 4 a change the agent reviewer approved may wait for a person before the merge queue takes it (decision 212). Below level 4 nobody waits: the implementor merges after the review, as the project's CLAUDE.md says. A person reviews when any one of these holds:

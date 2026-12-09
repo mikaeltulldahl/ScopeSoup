@@ -82,8 +82,10 @@ export interface RoundRow {
   step: string;
   /** Why an implement step ran again: "with the review's findings", "with the failing check", "to merge it". */
   resumed?: string;
-  /** For a review and an implement: the round, 1 for the first. */
+  /** For a review and an implement: the round, 1 for the first. The review roles of one round (#463) share it. */
   round?: number;
+  /** A review role's row (#463): the role's name. */
+  reviewer?: string;
   /** The model the session ran on; for a check, the command (or "every check on GitHub"). */
   model?: string;
   /** When the row's step ended (a session's log line, the check's line), or since when the Item parked. */

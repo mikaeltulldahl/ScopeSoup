@@ -51,7 +51,7 @@ it("random runs keep the lifecycle rules, apart from the known failures, and rea
     totals.rejected += result.seen.get("rewrite-reject") ?? 0;
     totals.closed += (result.seen.get("close-done") ?? 0) + (result.seen.get("close-abandoned") ?? 0);
     for (const w of result.waits) waits.add(w);
-    for (const what of ["hold-timeout", "wrap-up-fallback", "restart-mid-hold", "push-failed", "answer-in-hold", "answer-in-wrap-up", "drop-in-hold", "branch-delete", "branch-keep", "scope-set", "assign"]) holds.set(what, (holds.get(what) ?? 0) + (result.seen.get(what) ?? 0));
+    for (const what of ["hold-timeout", "wrap-up-fallback", "restart-mid-hold", "push-failed", "answer-in-hold", "answer-in-wrap-up", "drop-in-hold", "branch-delete", "branch-keep", "scope-set", "assign", "reviewer-serial", "reviewer-parallel"]) holds.set(what, (holds.get(what) ?? 0) + (result.seen.get(what) ?? 0));
     // Triages Scope Soup took again on its own (#217): within the share while the Item waits in To do, or just before it starts.
     totals.retriagedInShare += result.seen.get("retriage-share") ?? 0;
     totals.retriagedBeforeStart += result.seen.get("retriage-before-start") ?? 0;
@@ -104,8 +104,9 @@ it("random runs keep the lifecycle rules, apart from the known failures, and rea
     // A hold that ran out and wrapped up; in the long run also a wrap-up that could not be had, and a restart while one held (#5).
     // Push failures only where claims are shared (the multiplayer runs): one machine here pushes nothing.
     // In the long run both answers to an abandoned Item's question about its branch, Delete and Keep (#342).
-    // In the long run also a person's size and paths and an assign that went through, for the L rules (#369, #370).
-    for (const what of ["hold-timeout", ...(LONG ? ["scope-set", "assign", "wrap-up-fallback", "restart-mid-hold", "answer-in-hold", "answer-in-wrap-up", "drop-in-hold", "branch-delete", "branch-keep"] : [])]) assert.ok((holds.get(what) ?? 0) > 0, `no ${what} in the runs`);
+    // In the long run also a person's size and paths and an assign that went through, for the L rules (#369, #370), and review roles
+    // that ran serial and parallel (#463).
+    for (const what of ["hold-timeout", ...(LONG ? ["scope-set", "assign", "wrap-up-fallback", "restart-mid-hold", "answer-in-hold", "answer-in-wrap-up", "drop-in-hold", "branch-delete", "branch-keep", "reviewer-serial", "reviewer-parallel"] : [])]) assert.ok((holds.get(what) ?? 0) > 0, `no ${what} in the runs`);
   }
 });
 

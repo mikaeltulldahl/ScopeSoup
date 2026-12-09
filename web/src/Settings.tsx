@@ -78,6 +78,8 @@ interface Draft {
   shouldFindings: "fix" | "draft";
   /** Whether a person reviews an approved change before the merge queue (decision 212), its paths one per line, and its criterion in words. */
   person: { reviews: "never" | "criteria" | "always"; paths: string; criteria: string };
+  /** Focused reviewers (#463): each role's name, its focus in words or a file of the repository, its model ("" for the reviewer's); and how they run. */
+  reviewers: { roles: { name: string; prompt: string; promptFile: string; model: string }[]; mode: "serial" | "parallel" };
   /** How long the sessions' prompt cache stays warm, which a held implementor's hold for a quick answer follows (#338). */
   promptCacheTtl: "5m" | "1h";
   /** The label on Items an AI made or rewrote ("" for none). */
@@ -140,7 +142,7 @@ function draftOf(config: ProjectConfig, raw: unknown, mergeQueue: { remoteUrl?: 
   // The command as the shared file holds it, with {{ownClone}} unexpanded (the configuration in use has this machine's path in it).
   const command = (raw as { setupCommand?: unknown } | null)?.setupCommand;
   const setup = { command: Array.isArray(command) ? commandText(command as string[]) : config.setupCommand ? commandText(config.setupCommand) : "", watch: (config.setupWatch ?? []).join("\n") };
-  return { level: config.level, settings: { maxParallelSessions: setting("maxParallelSessions"), budgetFiveHour: setting("budgetFiveHour"), budgetSevenDay: setting("budgetSevenDay"), waitingCapTriage: setting("waitingCapTriage"), waitingCapWork: setting("waitingCapWork"), retriageShare: setting("retriageShare") }, roles, mergeQueue: asked, setup, resources: resourceDrafts(config), media: { push: config.media?.push ?? false, keepDays: config.media?.keepDaysAfterClose === null || config.media?.keepDaysAfterClose === undefined ? "" : String(config.media.keepDaysAfterClose), keepMode: config.media?.keepDaysAfterClose === null || config.media?.keepDaysAfterClose === undefined ? "never" : "after" }, multiplayer: config.multiplayer, shouldFindings: config.review?.shouldFindings ?? "fix", person: { reviews: config.review?.personReviews ?? "never", paths: (config.review?.personPaths ?? []).join("\n"), criteria: config.review?.personCriteria ?? "" }, promptCacheTtl: config.promptCacheTtl ?? "1h", aiLabel: config.labels?.aiGenerated || "", jira: { filter: config.host?.kind === "jira" ? config.host.filter ?? "" : "", components: config.host?.kind === "jira" ? (config.host.components ?? []).join(", ") : "" } };
+  return { level: config.level, settings: { maxParallelSessions: setting("maxParallelSessions"), budgetFiveHour: setting("budgetFiveHour"), budgetSevenDay: setting("budgetSevenDay"), waitingCapTriage: setting("waitingCapTriage"), waitingCapWork: setting("waitingCapWork"), retriageShare: setting("retriageShare") }, roles, mergeQueue: asked, setup, resources: resourceDrafts(config), media: { push: config.media?.push ?? false, keepDays: config.media?.keepDaysAfterClose === null || config.media?.keepDaysAfterClose === undefined ? "" : String(config.media.keepDaysAfterClose), keepMode: config.media?.keepDaysAfterClose === null || config.media?.keepDaysAfterClose === undefined ? "never" : "after" }, multiplayer: config.multiplayer, shouldFindings: config.review?.shouldFindings ?? "fix", person: { reviews: config.review?.personReviews ?? "never", paths: (config.review?.personPaths ?? []).join("\n"), criteria: config.review?.personCriteria ?? "" }, reviewers: { roles: (config.review?.roles ?? []).map((role) => ({ name: role.name, prompt: role.prompt ?? "", promptFile: role.promptFile ?? "", model: role.model ?? "" })), mode: config.review?.roleMode ?? "serial" }, promptCacheTtl: config.promptCacheTtl ?? "1h", aiLabel: config.labels?.aiGenerated || "", jira: { filter: config.host?.kind === "jira" ? config.host.filter ?? "" : "", components: config.host?.kind === "jira" ? (config.host.components ?? []).join(", ") : "" } };
 }
 
 /** The watched files as the file holds them: one per line, blank lines dropped. */
@@ -392,6 +394,13 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
     }
     if (Object.keys(change).length === 0) return void mark(key, null);
     submit({ key, change });
+  };
+  /** The reviewers as one list (#463), once each has a name and a focus; the server checks the rest and says why it refuses. */
+  const saveReviewers = (roles: Draft["reviewers"]["roles"]) => {
+    const list = roles.map((role) => ({ name: role.name.trim(), ...(role.prompt.trim() ? { prompt: role.prompt.trim() } : {}), ...(role.promptFile.trim() ? { promptFile: role.promptFile.trim() } : {}), ...(role.model.trim() ? { model: role.model.trim() } : {}) }));
+    if (list.some((role) => !role.name || (!role.prompt && !role.promptFile))) return void mark("reviewers", { text: "Each reviewer needs a name and a focus, in words or in a file.", bad: true });
+    if (JSON.stringify(list) === JSON.stringify(base.reviewers.roles.map((role) => ({ name: role.name, ...(role.prompt ? { prompt: role.prompt } : {}), ...(role.promptFile ? { promptFile: role.promptFile } : {}), ...(role.model ? { model: role.model } : {}) })))) return void mark("reviewers", null);
+    submit({ key: "reviewers", change: { review: { roles: list } } });
   };
   const saveRole = (name: string, patch: { model?: string; effort?: string }) => {
     submit({ key: `role:${name}:${Object.keys(patch)[0]}`, change: { roles: { [name]: patch } } });
@@ -784,6 +793,49 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
                 <Marked k="personCriteria" />
               </label>
             </>
+          )}
+        </div>
+
+        <h4>Reviewers</h4>
+        <p class="muted">Without reviewers one agent reviews each change for everything. With them, each reviewer is a session of its own with one focus, one after the other on an Item; every one must approve, and the findings of all go back to the implementor together, as one round. A focus in a file is read from the main branch, never from the branch under review.</p>
+        {draft.reviewers.roles.map((role, index) => {
+          const roles = (): Draft["reviewers"]["roles"] => draftRef.current!.reviewers.roles;
+          const set = (patch: Partial<Draft["reviewers"]["roles"][number]>) => update({ reviewers: { ...draftRef.current!.reviewers, roles: roles().map((each, n) => (n === index ? { ...each, ...patch } : each)) } });
+          return (
+            <div class="settings-grid reviewer-role" key={index}>
+              <label>
+                <b>Name</b>
+                <input type="text" value={role.name} placeholder="security" onInput={(event) => set({ name: (event.target as HTMLInputElement).value })} onBlur={() => saveReviewers(roles())} onKeyDown={leave} />
+              </label>
+              <label>
+                <b>Focus, in words</b>
+                <textarea rows={2} value={role.prompt} placeholder="Look for injection, secrets in code and unchecked input." onInput={(event) => set({ prompt: (event.target as HTMLTextAreaElement).value })} onBlur={() => saveReviewers(roles())} />
+              </label>
+              <label>
+                <b>Or a file with it</b>
+                <input type="text" value={role.promptFile} placeholder="docs/review/security.md" onInput={(event) => set({ promptFile: (event.target as HTMLInputElement).value })} onBlur={() => saveReviewers(roles())} onKeyDown={leave} />
+              </label>
+              <label>
+                <b>Model</b>
+                <input type="text" value={role.model} placeholder={view.config?.roles.review.model ?? ""} onInput={(event) => set({ model: (event.target as HTMLInputElement).value })} onBlur={() => saveReviewers(roles())} onKeyDown={leave} />
+              </label>
+              <button type="button" onClick={() => { const left = roles().filter((_, n) => n !== index); update({ reviewers: { ...draftRef.current!.reviewers, roles: left } }); saveReviewers(left); }}>Remove</button>
+            </div>
+          );
+        })}
+        <Marked k="reviewers" />
+        <div class="settings-grid">
+          <button type="button" onClick={() => update({ reviewers: { ...draftRef.current!.reviewers, roles: [...draftRef.current!.reviewers.roles, { name: "", prompt: "", promptFile: "", model: "" }] } })}>Add a reviewer</button>
+          {draft.reviewers.roles.length > 1 && (
+            <label>
+              <b>What each reviewer sees</b>
+              <select value={draft.reviewers.mode} onChange={(event) => { const mode = (event.target as HTMLSelectElement).value as Draft["reviewers"]["mode"]; update({ reviewers: { ...draftRef.current!.reviewers, mode } }); submit({ key: "roleMode", change: { review: { roleMode: mode } }, undo: (b) => ({ reviewers: { ...draftRef.current!.reviewers, mode: b.reviewers.mode } }) }); }}>
+                <option value="serial">Serial: the earlier reviews too</option>
+                <option value="parallel">Parallel: only the Item and the change</option>
+              </select>
+              <span class="muted">Serial reviewers see what the earlier reviewers and rounds found, which keeps rounds from going in circles. Parallel ones each look afresh. Either way an Item runs one reviewer at a time.</span>
+              <Marked k="roleMode" />
+            </label>
           )}
         </div>
 

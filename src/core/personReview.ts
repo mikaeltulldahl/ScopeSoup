@@ -172,6 +172,17 @@ export interface PersonReviewFacts {
 /** Whether the reviewer's word on the criterion says it does not hold. */
 const saysNo = (says: string): boolean => /^no[\s.!]*$/i.test(says.trim());
 
+/**
+ * Several reviewers' words on the criterion as one (#463), failing closed: each that judged it to hold, with its name; else nothing when
+ * one did not say; else "no".
+ */
+export function combinedSays(reviewers: readonly { who: string; says?: string }[]): string | undefined {
+  const holds = reviewers.filter((each) => each.says?.trim() && !saysNo(each.says));
+  if (holds.length > 0) return holds.map((each) => `${each.who}: ${each.says!.trim()}`).join("; ");
+  if (reviewers.length === 0 || reviewers.some((each) => !each.says?.trim())) return undefined;
+  return "no";
+}
+
 /** Why a person reviews the change before the merge queue, one reason per line; empty when nothing asks for it. */
 export function personReviewWhy({ setting, files, labels, reviewerSays, askedCriterion }: PersonReviewFacts): string[] {
   const out: string[] = [];

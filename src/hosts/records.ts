@@ -225,7 +225,7 @@ const clip = (text: string, chars: number): string => (text.length > chars ? `${
 function clipped(kind: string, fields: Record<string, unknown>): Record<string, unknown> {
   const out = { ...fields };
   if (kind === "session" && typeof out.summary === "string") out.summary = clip(out.summary, SUMMARY_CHARS);
-  if ((kind === "review" || kind === "check") && Array.isArray(out.findings)) {
+  if ((kind === "review" || kind === "reviewer" || kind === "check") && Array.isArray(out.findings)) {
     let left = FINDINGS_CHARS;
     const kept: string[] = [];
     for (const finding of out.findings) {

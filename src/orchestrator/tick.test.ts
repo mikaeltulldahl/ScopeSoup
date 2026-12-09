@@ -226,6 +226,7 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
       const session: Session = {
         ref: { host: "scopesoup", kind: "session", id: `s${++count}` }, role: request.role, subject: request.subject, status: "running",
         attempt: request.attempt, startedAt: now(), pid: 1000 + count, model: `model-of-${request.role}`, mainAtStart: runner.main,
+        ...(request.reviewer ? { reviewer: request.reviewer.name } : {}),
       };
       runner.requests.push(request);
       sessions.set(request.subject.id, session);
@@ -347,7 +348,7 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
       }
       // As the meta branch: a session line is the log's once it is read back (`readBack`, below), at the time it was owed.
       // So is a question line, which the log's fold then holds open (#337 step 3), and a revision, review, check or merged line (3d).
-      if (["session", "question", "revision", "review", "check", "merged"].includes(kind)) unread.push({ id: target.id, line: { at: at ?? now(), by: { who: "scopesoup", machine: "laptop-a", agent: true }, kind, fields } });
+      if (["session", "question", "revision", "review", "reviewer", "check", "merged"].includes(kind)) unread.push({ id: target.id, line: { at: at ?? now(), by: { who: "scopesoup", machine: "laptop-a", agent: true }, kind, fields } });
       // The progress lines are kept apart, so the tests of the other actions read as before.
       if (kind === "session" || kind === "question" || kind === "assumption") lines.push(`${target.id} ${kind} ${JSON.stringify(fields)}`);
       else calls.push(`appendLog ${target.id} ${kind} ${JSON.stringify(fields)}`);
@@ -672,6 +673,81 @@ test("below level 4 nobody waits for a person's review: the implementor merges a
   w.queue = fakeQueue();
   await toHandOver(w);
   assert.equal(parkedOf(w.job("1"))?.as, "queued");
+});
+
+const ROLES_463 = [{ name: "security", prompt: "Look for injection." }, { name: "style", prompt: "Names and layout.", model: "haiku" }];
+
+test("review roles: each reviews in turn, the findings of all go back in one message as one round, and only all approving merges (#463)", async () => {
+  const queue = fakeQueue();
+  const w = world(config({ level: 4, ...MERGES, review: { roles: ROLES_463 } }), [item("1")]);
+  w.queue = queue;
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  await step(w, "1", "succeeded", IMPLEMENT_OK);
+  const first = w.runner.requests.at(-1)!;
+  assert.equal(first.reviewer?.name, "security");
+  assert.equal(first.model, undefined, "a role without a model runs on the reviewer's");
+  await step(w, "1", "succeeded", { verdict: "changes", findings: [{ severity: "must", file: "src/a.ts", text: "Quote the input." }] });
+  assert.equal(stepAt(w.job("1")!), "review", "the next role reviews before anything goes back");
+  assert.equal(w.job("1")!.fixRounds, 0);
+  const second = w.runner.requests.at(-1)!;
+  assert.deepEqual([second.role, second.reviewer?.name, second.model], ["review", "style", "haiku"]);
+  await step(w, "1", "succeeded", { verdict: "approve", findings: [{ severity: "should", text: "Rename x." }] });
+  assert.equal(stepAt(w.job("1")!), "implement");
+  assert.equal(w.job("1")!.fixRounds, 1, "one round for both reviewers");
+  assert.equal(w.job("1")!.reviewers, undefined);
+  const message = w.runner.requests.at(-1)?.message ?? "";
+  assert.match(message, /\[must\] src\/a\.ts: \(security\) Quote the input\./);
+  assert.match(message, /\[should\] \(style\) Rename x\./);
+  assert.ok(w.calls.some((line) => /^appendLog 1 reviewer \{"sha":"[0-9a-f]+","reviewer":"security","verdict":"fail"/.test(line)), w.calls.join("\n"));
+  assert.ok(w.calls.some((line) => /^appendLog 1 reviewer \{.*"reviewer":"style","verdict":"pass"/.test(line)));
+  assert.equal(w.calls.filter((line) => line.startsWith("appendLog 1 review ")).length, 1, "one line for the round's verdict");
+  assert.ok(w.lines.some((line) => /^1 session \{"role":"review","reviewer":"style"/.test(line)));
+  // A new revision: both review it again, both approve, and it goes to the queue.
+  w.runner.headSha = "5".repeat(40);
+  await step(w, "1", "succeeded", IMPLEMENT_OK);
+  assert.equal(w.runner.requests.at(-1)?.reviewer?.name, "security", "a new revision is reviewed by every role again");
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.deepEqual(queue.enqueued, [], "one approval is not enough");
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.equal(parkedOf(w.job("1"))?.as, "queued");
+  assert.deepEqual(roles(w), ["triage", "implement", "review", "review", "implement", "review", "review"]);
+});
+
+test("review roles and a person's review: the criterion holds when any role judges it to, and fails closed when one did not say (#463, decision 212)", async () => {
+  const run = async (says: (string | undefined)[]) => {
+    const w = world(config({ level: 4, ...MERGES, review: { roles: ROLES_463, personReviews: "criteria", personCriteria: "production code" } }), [item("1")]);
+    w.queue = fakeQueue();
+    w.store.addUsageSample(usage(0.1, 0.1));
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    await step(w, "1", "succeeded", IMPLEMENT_OK);
+    for (const each of says) await step(w, "1", "succeeded", { ...REVIEW_OK, ...(each ? { person: each } : {}) });
+    return { as: parkedOf(w.job("1"))?.as, reason: parkedOf(w.job("1"))?.reason ?? "" };
+  };
+  assert.equal((await run(["no", "no"])).as, "queued");
+  const holds = await run(["no", "It changes production code."]);
+  assert.equal(holds.as, "needs-review");
+  assert.match(holds.reason, /the reviewer judged the project's criterion to hold: style: It changes production code\./);
+  assert.match((await run(["no", undefined])).reason, /the reviewer did not say whether the project's criterion holds/);
+});
+
+test("review roles: a verdict on an earlier revision does not count; that role reviews the new one (#463)", async () => {
+  const w = world(config({ level: 4, ...MERGES, review: { roles: ROLES_463 } }), [item("1")]);
+  w.queue = fakeQueue();
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  await step(w, "1", "succeeded", IMPLEMENT_OK);
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.deepEqual(w.job("1")!.reviewers?.map((each) => each.role), ["security"]);
+  // The branch moved before the style review ended (another machine's work it caught up with): security reads it again.
+  w.runner.headSha = "7".repeat(40);
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.equal(stepAt(w.job("1")!), "review");
+  assert.deepEqual(w.job("1")!.reviewers?.map((each) => each.role), ["style"]);
+  assert.equal(w.runner.requests.at(-1)?.reviewer?.name, "security");
 });
 
 test("a review that started on a branch its catch-up moved (another machine's pushed work merged in) approves the head it saw (#282)", async () => {

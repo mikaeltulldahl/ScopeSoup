@@ -19,6 +19,7 @@
 // from its question comments. `jobFromHost` reads those. Its answers stay on the host and are read from there, so none is restored into the store.
 
 import { restructuringNow } from "../core/restructure.ts";
+import { parseFinding } from "../core/rounds.ts";
 import { personScope, triageScope } from "../core/scope.ts";
 import type { LogRecord, OpenQuestion, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
@@ -296,6 +297,20 @@ function fromLines(item: WorkItem, log: readonly LogRecord[], startedAt: string)
     if (str(review.fields.criterion)) job.personAsked = str(review.fields.criterion);
     // No revision line (a host outage lost it): the revision the review read is the newest known (#268).
     if (!newest && str(review.fields.sha)) job.head = str(review.fields.sha);
+  }
+  // A round of review roles not finished (#463): the roles' verdicts since the last round's own line, on the newest revision.
+  const roundStart = log.findLastIndex((line) => line.kind === "review" || line.kind === "revision");
+  const verdicts = log.slice(roundStart + 1).filter((line) => line.kind === "reviewer" && str(line.fields.reviewer) && (job.head === undefined || str(line.fields.sha) === job.head));
+  if (verdicts.length > 0) {
+    // A role read twice (its line written again after a restart): its newest verdict.
+    const newest = [...new Map(verdicts.map((line) => [str(line.fields.reviewer), line])).values()];
+    job.reviewers = newest.map((line) => {
+      const findings: Finding[] = (Array.isArray(line.fields.findings) ? line.fields.findings : []).filter((text): text is string => typeof text === "string").map((text) => {
+        const parsed = parseFinding(text);
+        return { severity: parsed.severity ?? "must", text: parsed.text };
+      });
+      return { role: str(line.fields.reviewer), head: job.head ?? "", review: { verdict: line.fields.verdict === "pass" ? "approve" : "changes", findings, ...(str(line.fields.person) ? { person: str(line.fields.person) } : {}) } };
+    });
   }
   // The newest revision has a passing review. A revision line a host outage lost: the review names the revision it read (#268).
   const approved = review?.fields.verdict === "pass" && (newest ? review.fields.sha === newest.fields.sha : str(review.fields.sha) !== "");

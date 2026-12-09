@@ -49,11 +49,12 @@ import { findingKey, noProgress, shouldDraft } from "./progress.ts";
 import type { ProposedDraft, ProposedResult } from "./drafts.ts";
 import { proposeDrafts } from "./drafts.ts";
 import type { ProjectConfig } from "../config/types.ts";
-import { aiLabelOf, reviewSettings } from "../config/types.ts";
+import { aiLabelOf, reviewRoles, reviewSettings } from "../config/types.ts";
 import { busyWhy, duplicateAsked, duplicatePairSettled, isOpenItem, keepAboutOthers, linkedItem as namedItem, proposeRewrite, readWaitingAbouts, reportedDuplicates, writeWaitingAbouts } from "./aboutOthers.ts";
 import type { WaitingAbout } from "./aboutOthers.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 import { plural } from "../model/plural.ts";
+import { combineReviews, nextReviewer, passes, reviewersLeft } from "./reviewers.ts";
 import { branchAnswer, branchQuestion } from "../model/branchQuestion.ts";
 import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
@@ -1448,17 +1449,53 @@ async function writeRevision(ctx: Context, job: Job): Promise<void> {
   });
 }
 
+/**
+ * One review role's verdict (#463): a `reviewer` line on the revision it read, and its drafts, kept on the job. While another role has
+ * none on that revision the review step goes on with the next role, and undefined is returned; the last role's makes the round's one
+ * verdict (`combineReviews`), which goes on as a single reviewer's does.
+ */
+async function reviewerDone(ctx: Context, job: Job, session: Session, own: ReviewAnswer): Promise<ReviewAnswer | undefined> {
+  const roles = reviewRoles(ctx.config);
+  const name = session.reviewer ?? nextReviewer(ctx.config, job)!.name;
+  // The head this role read (a catch-up may have moved it, #282); an empty branch's check that nothing is left has none.
+  if (job.nothingLeft === undefined || (await emptyBranch(ctx, job)) === null) await writeRevision(ctx, job);
+  if (changedSince(ctx, job)) return undefined;
+  const head = job.head ?? "";
+  await ctx.act("write the reviewer's verdict to the item's log", refKey(job.item), async () => {
+    const sha = job.head ?? (await ctx.deps.runner.head(job.branch));
+    if (changedSince(ctx, job)) return;
+    await logLine(ctx, job.item, "reviewer", { sha, reviewer: name, ...reviewFields(own), ...(session.model ? { model: session.model } : {}) }, `The ${name} review of ${sha.slice(0, 7)} ${passes(own) ? "passed" : "asks for changes"}.`);
+  });
+  if (changedSince(ctx, job)) return undefined;
+  await keepDrafts(ctx, job, "reviewer", own.drafts);
+  if (changedSince(ctx, job)) return undefined;
+  const { drafts: _kept, ...verdict } = own;
+  job.reviewers = [...(job.reviewers ?? []).filter((each) => each.head === head && each.role !== name), { role: name, head, review: verdict }];
+  const left = reviewersLeft(ctx.config, job);
+  if (left.length > 0) {
+    next(ctx, job, "review", `The ${name} review ${passes(own) ? "approves" : `asks for changes (${plural(own.findings.length, "finding")})`}. Next: the ${left[0]!.name} review, ${roles.length - left.length} of ${roles.length} reviewers done.`);
+    return undefined;
+  }
+  const combined = combineReviews(roles, job.reviewers);
+  delete job.reviewers;
+  return combined;
+}
+
+/** A review's verdict as its log line has it: pass or fail, and its findings marked `[must]` or `[should]`. */
+function reviewFields(answer: ReviewAnswer): { verdict: "pass" | "fail"; findings: string[]; person?: string } {
+  const findings = answer.findings.slice(0, 20).map((finding) => clipText(`[${finding.severity}]${finding.file ? ` ${finding.file}:` : ""} ${finding.text}`, 600));
+  return { verdict: passes(answer) ? "pass" : "fail", findings, ...(answer.person ? { person: clipText(answer.person, 600) } : {}) };
+}
+
 /** A `review` line on the head the reviewer saw, as `writeRevision`. */
 async function writeReview(ctx: Context, job: Job, answer: ReviewAnswer): Promise<void> {
   const { runner } = ctx.deps;
   await ctx.act("write the review to the item's log", refKey(job.item), async () => {
     const sha = job.head ?? (await runner.head(job.branch));
     if (changedSince(ctx, job)) return;
-    const pass = answer.verdict === "approve" && !answer.findings.some((finding) => finding.severity === "must");
-    const findings = answer.findings.slice(0, 20).map((finding) => clipText(`[${finding.severity}]${finding.file ? ` ${finding.file}:` : ""} ${finding.text}`, 600));
+    const fields = reviewFields(answer);
     // The reviewer's word on a person's review criterion (decision 212) goes with it, so a machine without the store reads it back.
-    const person = { ...(answer.person ? { person: clipText(answer.person, 600) } : {}), ...(job.personAsked ? { criterion: job.personAsked } : {}) };
-    await logLine(ctx, job.item, "review", { sha, verdict: pass ? "pass" : "fail", findings, model: ctx.config.roles.review.model, ...person }, `The review of ${sha.slice(0, 7)} ${pass ? "passed" : "asks for changes"}.`);
+    await logLine(ctx, job.item, "review", { sha, ...fields, model: ctx.config.roles.review.model, ...(job.personAsked ? { criterion: job.personAsked } : {}) }, `The review of ${sha.slice(0, 7)} ${fields.verdict === "pass" ? "passed" : "asks for changes"}.`);
   });
 }
 
@@ -1481,6 +1518,8 @@ async function writeSession(ctx: Context, job: Job, session: Session, record: Se
     : session.endReason ?? "";
   const fields: Record<string, unknown> = {
     role: session.role,
+    // Which review role it was (#463): the Rounds table shows each reviewer's row.
+    ...(session.reviewer ? { reviewer: session.reviewer } : {}),
     ...(session.model ? { model: session.model } : {}),
     outcome: session.status,
     summary: clipText(summary, 4000),
@@ -1785,8 +1824,11 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     dropMark(job, "shouldRound");
     // A person's In review pick (decision 104) was for this step; what comes next goes as the level says.
     pickDone(job, "in-review");
-    const answer = asReview(record.output);
-    if (!answer) return failed(ctx, job, "The reviewer's answer does not have the expected shape, or has tool-call markup inside a string.");
+    const own = asReview(record.output);
+    if (!own) return failed(ctx, job, "The reviewer's answer does not have the expected shape, or has tool-call markup inside a string.");
+    // With review roles (#463), each role's verdict waits for the others on the same revision; the last one makes the round's verdict.
+    const answer = reviewRoles(ctx.config).length > 0 ? await reviewerDone(ctx, job, session, own) : own;
+    if (!answer) return;
     job.review = answer;
     // A review of nothing committed (decision 175) while the branch still has nothing: there is no revision to write or approve.
     const checkedNothing = job.nothingLeft !== undefined;

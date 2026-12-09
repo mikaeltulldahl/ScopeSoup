@@ -77,7 +77,8 @@ export function simRunner(ctx: RunnerContext, firstId = 1): SimRunner {
     async start(request) {
       const session: Session = {
         ref: { host: "scopesoup", kind: "session", id: `s${++count}` }, role: request.role, subject: request.subject, status: "running",
-        attempt: request.attempt, startedAt: now(), pid: 1000 + count, model: `model-of-${request.role}`, cwd: request.workspace,
+        attempt: request.attempt, startedAt: now(), pid: 1000 + count, model: request.model ?? `model-of-${request.role}`, cwd: request.workspace,
+        ...(request.reviewer ? { reviewer: request.reviewer.name } : {}),
       };
       // Where claims are shared the real runner reads the remote's branch before every start (to make the worktree from it, or to bring
       // the worktree up to it, #271): not while the remote cannot be read. It throws before anything is recorded.

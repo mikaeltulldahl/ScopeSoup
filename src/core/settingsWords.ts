@@ -143,6 +143,14 @@ export function settingsWords(changes: readonly SettingChangeLike[]): string[] {
       out.push(typeof change.to === "string" && change.to.trim() !== "" ? `A person reviews a change when: ${change.to.trim()}` : "No criterion in words for a person's review");
       continue;
     }
+    if (top === "review" && second === "roles") {
+      out.push("The reviewers changed");
+      continue;
+    }
+    if (top === "review" && second === "roleMode" && parts.length === 2) {
+      out.push(change.to === "parallel" ? "Each reviewer sees only the Item and the change" : "Each reviewer sees the earlier reviews too");
+      continue;
+    }
     if (top === "labels" && second === "aiGenerated" && parts.length === 2) {
       out.push(typeof change.to === "string" ? `Items an AI made or rewrote get the label "${change.to}"` : "Items an AI made or rewrote get no label");
       continue;
