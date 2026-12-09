@@ -1,7 +1,8 @@
 // The machine's store (decision 213): what the projects on one machine share for the pace, since the usage windows, the budgets and
 // a provider's monthly allowance are the account's, not a project's. A folder, `pace` in Scope Soup's home (in the project's data folder when there
 // is no home: a development checkout), holding:
-// - `budgets.json`: the two budgets, set once per machine (Settings or the Usage tab of any project);
+// - `budgets.json`: the two budgets, set once per machine (Settings or the Usage tab of any project); each a number from 0 to 2,
+//   or null for no cap (decision 226);
 // - `projects/<key>.json`, one per project, written only by that project's server: its newest usage reading, its sessions running
 //   now with its process id, and its sessions on a provider with a monthly allowance in the last month, with what each used.
 // Each server writes its own file whole (a temporary file renamed over it), so servers writing at once never lose each other's
@@ -14,12 +15,12 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, wri
 import { basename, join, resolve } from "node:path";
 import { recordInManifest } from "../config/manifest.ts";
 import type { AllowanceSessionUse } from "../core/allowanceBudget.ts";
-import type { SessionRole, UsageSample, UsageWindowKind } from "../model/types.ts";
+import type { Budget, SessionRole, UsageSample, UsageWindowKind } from "../model/types.ts";
 
-export type Budgets = Record<UsageWindowKind, number>;
+export type Budgets = Record<UsageWindowKind, Budget>;
 
 /** 80 % of each window's even pace: the rest is kept for people's own use. */
-export const DEFAULT_BUDGETS: Budgets = { five_hour: 0.8, seven_day: 0.8 };
+export const DEFAULT_BUDGETS = { five_hour: 0.8, seven_day: 0.8 } satisfies Budgets;
 
 /**
  * A project's running sessions count while its file is younger than this. Each server writes its file at least every
@@ -67,7 +68,7 @@ export const HISTORY_EVERY_MS = 5 * 60_000;
 
 export interface MachineStore {
   budgets(): Budgets;
-  /** Sets one budget or both, each 0 to 2; returns both as they are now. */
+  /** Sets one budget or both, each 0 to 2 or null for no cap; returns both as they are now. */
   setBudgets(change: Partial<Budgets>): Budgets;
   /** The other projects' shares, with no running sessions for a project whose server is gone. */
   others(): ProjectShare[];
@@ -92,19 +93,24 @@ export function projectKey(dataDir: string, platform: NodeJS.Platform = process.
   return `${name}-${hash}`;
 }
 
-/** Each budget from 0 to 2; anything else is the default. */
+/** A budget as saved: a number from 0 to 2, or null for no cap. */
+function isBudget(value: unknown): value is Budget {
+  return value === null || (typeof value === "number" && value >= 0 && value <= 2);
+}
+
+/** Each budget from 0 to 2 or null (no cap); anything else, or none, is the default. */
 function budgetsOf(raw: unknown): Budgets {
   const given = (raw ?? {}) as Partial<Record<UsageWindowKind, unknown>>;
-  const one = (kind: UsageWindowKind): number => {
+  const one = (kind: UsageWindowKind): Budget => {
     const value = given[kind];
-    return typeof value === "number" && value >= 0 && value <= 2 ? value : DEFAULT_BUDGETS[kind];
+    return isBudget(value) ? value : DEFAULT_BUDGETS[kind];
   };
   return { five_hour: one("five_hour"), seven_day: one("seven_day") };
 }
 
-/** A budget that is no number from 0 to 2, named; null when every given one is. */
-export function budgetProblem(change: Partial<Budgets>): string | null {
-  for (const [kind, value] of Object.entries(change)) if (typeof value !== "number" || !(value >= 0 && value <= 2)) return `The ${kind === "five_hour" ? "5-hour" : "weekly"} budget must be a number from 0 to 2.`;
+/** A budget that is neither a number from 0 to 2 nor null (no cap), named; null when every given one is. */
+export function budgetProblem(change: Partial<Record<UsageWindowKind, unknown>>): string | null {
+  for (const [kind, value] of Object.entries(change)) if (!isBudget(value)) return `The ${kind === "five_hour" ? "5-hour" : "weekly"} budget must be a number from 0 to 2, or null for no cap.`;
   return null;
 }
 

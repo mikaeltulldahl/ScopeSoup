@@ -259,7 +259,7 @@ export interface ServerOptions {
   recordShare?: (report: SharingReport, machine: string) => void;
   /** Why nothing is written to the project's host, decided once at start; the board's status line says it. Absent while writes are on. */
   readOnly?: string;
-  planning?: () => { bugLabels: string[]; plannedSessions?: number; level?: number; resources?: ResourceConfig[]; budget?: Record<UsageWindowKind, number>; allowances?: AllowancePlan[]; pickNeeds?: () => { triage?: string; review?: string; implement?: string } };
+  planning?: () => { bugLabels: string[]; plannedSessions?: number; level?: number; resources?: ResourceConfig[]; budget?: Record<UsageWindowKind, number | null>; allowances?: AllowancePlan[]; pickNeeds?: () => { triage?: string; review?: string; implement?: string } };
   /** Reads the diff of an item's branch for `GET /api/diff`. Absent in board-only mode. */
   diff?: (ref: Ref) => Promise<DiffView>;
   /** Opens an Item's change, or one of its files, in the person's own diff tool for `POST /api/open-diff` (`src/orchestrator/diffTool.ts`). Absent in board-only mode. */
@@ -641,12 +641,12 @@ function readBody(request: IncomingMessage, limit: number): Promise<string> {
   });
 }
 
-/** The page saves a budget as `settings.budgetFiveHour` or `settings.budgetSevenDay`: the window and its value, or undefined when none is given. */
+/** The page saves a budget as `settings.budgetFiveHour` or `settings.budgetSevenDay`: the window and its value (null: no cap), or undefined when none is given. */
 function budgetsIn(change: Record<string, unknown>): Partial<Budgets> | undefined {
   const settings = change.settings as Record<string, { value?: unknown } | undefined> | undefined;
   if (typeof settings !== "object" || settings === null) return undefined;
   const out: Partial<Budgets> = {};
-  for (const [name, kind] of BUDGET_SETTINGS) if (settings[name] !== undefined) out[kind] = settings[name]?.value as number;
+  for (const [name, kind] of BUDGET_SETTINGS) if (settings[name] !== undefined) out[kind] = settings[name]?.value as Budgets[typeof kind];
   return Object.keys(out).length > 0 ? out : undefined;
 }
 

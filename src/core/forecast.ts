@@ -1,7 +1,7 @@
 // Where a usage window is heading. Pure: the readings and the time come in as arguments.
 // Per account from the start: pass one account's readings (today there is one account).
 
-import type { UsageSample, UsageWindowKind } from "../model/types.ts";
+import type { Budget, UsageSample, UsageWindowKind } from "../model/types.ts";
 
 /** How far back the rate is taken from: the last hour (5-hour window) or the last day (weekly). */
 export const FORECAST_LOOKBACK_MS: Record<UsageWindowKind, number> = {
@@ -160,8 +160,8 @@ export interface PaceInput {
   /** The newest usage reading; pacing needs one (the usage check probes without it). */
   sample: UsageSample | null;
   now: number;
-  /** Each window's budget, a share of its even pace (0 to 2). */
-  budget: Record<UsageWindowKind, number>;
+  /** Each window's budget, a share of its even pace (0 to 2), or null for no cap: that window never holds a session back. */
+  budget: Record<UsageWindowKind, Budget>;
   /** The sessions running now, each with its estimate and start; their use since the reading is expected to come on top. */
   running: readonly { estimate: SessionEstimate; startedAt: number }[];
   /** The session that would start. */
@@ -213,13 +213,17 @@ export function paceCheck(input: PaceInput): PaceDecision {
     const resetsAt = Date.parse(window.resetsAt);
     if (window.utilization === undefined || Number.isNaN(resetsAt) || resetsAt <= input.now) continue;
     const kind = window.kind;
+    const budget = input.budget[kind];
+    if (budget === null) {
+      parts.push(`${PACE_NAMES[kind]} ${pct(window.utilization)} with no cap`);
+      continue;
+    }
     if (idle) {
-      const line = paceLevel(input.budget[kind], resetsAt, kind, input.now);
+      const line = paceLevel(budget, resetsAt, kind, input.now);
       parts.push(`${PACE_NAMES[kind]} ${pct(window.utilization)} of its ${pct(line)}`);
       if (window.utilization > line && window.utilization > FRESH_USE[kind]) {
         if (!worst || window.utilization - line > worst.over) worst = { kind, over: window.utilization - line, expect: window.utilization, line, end: input.now, used: window.utilization };
         // The line reaches the use at this time, or the window resets first.
-        const budget = input.budget[kind];
         const caught = budget > 0 ? resetsAt - PACE_WINDOW_MS[kind] + (window.utilization / budget) * PACE_WINDOW_MS[kind] : resetsAt;
         resumeAt = Math.max(resumeAt ?? 0, Math.min(resetsAt, caught));
       }
@@ -228,7 +232,7 @@ export function paceCheck(input: PaceInput): PaceDecision {
     // What the running sessions have not shown in the reading yet: the share of each one's expected run still ahead of the reading.
     const ahead = input.running.reduce((sum, each) => sum + each.estimate.use[kind] * Math.min(1, Math.max(0, 1 - (readAt - each.startedAt) / each.estimate.durationMs)), 0);
     const end = Math.min(input.now + input.next.durationMs, resetsAt);
-    const line = paceLevel(input.budget[kind], resetsAt, kind, end);
+    const line = paceLevel(budget, resetsAt, kind, end);
     const expect = window.utilization + ahead + input.next.use[kind];
     parts.push(`${PACE_NAMES[kind]} ${pct(expect)} of its ${pct(line)}`);
     if (expect > line && (!worst || expect - line > worst.over)) worst = { kind, over: expect - line, expect, line, end, used: window.utilization };

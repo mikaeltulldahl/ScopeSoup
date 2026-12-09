@@ -29,9 +29,25 @@ import { ConnectDialog, type DialogKind, HOST_NAMES } from "./Connect.tsx";
 
 const ONBOARDING = "https://github.com/mikaeltulldahl/scopesoup/blob/main/docs/ONBOARDING.md";
 
-/** A budget in words: a share of the window's even pace; above 100 % it outruns the window. */
-function budgetWords(budget: number): string {
-  const percent = Math.round(budget * 100);
+/** A budget with no cap, as the page's draft holds it (the server's null, decision 226). */
+const NO_CAP = "none";
+/** The budget slider's far end, one step past 200 %: no cap. */
+const NO_CAP_STEP = 205;
+
+/** The slider's position of a budget in the draft. */
+function budgetSlider(text: string): number {
+  return text === NO_CAP ? NO_CAP_STEP : Math.round(Number(text) * 100);
+}
+
+/** The budget in the draft at a slider position. */
+function budgetOfSlider(position: number): string {
+  return position > 200 ? NO_CAP : String(position / 100);
+}
+
+/** A budget in words: a share of the window's even pace; above 100 % it outruns the window; at the slider's end, no cap. */
+function budgetWords(text: string): string {
+  if (text === NO_CAP) return "No cap: Scope Soup never holds a session back for this window; it runs until the window is full";
+  const percent = Math.round(Number(text) * 100);
   if (percent > 100) return `${percent} % of the window's even pace: faster than the window lasts, so it may run out before its reset`;
   return `${percent} % of the window's even pace; the rest is kept for you, and nothing starts once the window is at ${percent} %`;
 }
@@ -42,6 +58,11 @@ type SettingName = (typeof SETTINGS)[number];
 
 /** The machine's budgets when the server names none: 80 % of each window's even pace. */
 const DEFAULT_BUDGETS = { five_hour: 0.8, seven_day: 0.8 };
+
+/** A budget from the server in the draft: its number, or `NO_CAP` for null. */
+function budgetText(budget: number | null): string {
+  return budget === null ? NO_CAP : String(budget);
+}
 
 /** What a role set to the Copilot provider is told (`COPILOT_WARNING` in src/orchestrator/providers/copilot/command.ts; the board reads no server code). */
 const COPILOT_WARNING = "Copilot's rules name a program and its first word only (such as git push), never a flag. So --no-verify and --force cannot be refused on Copilot: this role may use them on any git command it may run, and only its prompt says not to. Protect the main branch on the remote (no force push) to be safe.";
@@ -131,9 +152,9 @@ function pinnedRoles(raw: unknown): Set<string> {
 }
 
 /** A role's model in the draft: its own when the file sets it, "" when the role runs on its default. */
-function draftOf(config: ProjectConfig, raw: unknown, mergeQueue: { remoteUrl?: string | null } | null | undefined, budgets: { five_hour: number; seven_day: number } = DEFAULT_BUDGETS): Draft {
+function draftOf(config: ProjectConfig, raw: unknown, mergeQueue: { remoteUrl?: string | null } | null | undefined, budgets: { five_hour: number | null; seven_day: number | null } = DEFAULT_BUDGETS): Draft {
   // The budgets are the machine's (decision 213), saved under the same names; the rest are the project's settings.
-  const setting = (name: SettingName) => String(name === "budgetFiveHour" ? budgets.five_hour : name === "budgetSevenDay" ? budgets.seven_day : config.settings[name].value);
+  const setting = (name: SettingName) => (name === "budgetFiveHour" ? budgetText(budgets.five_hour) : name === "budgetSevenDay" ? budgetText(budgets.seven_day) : String(config.settings[name].value));
   const roles: Draft["roles"] = {};
   const pinned = pinnedRoles(raw);
   for (const [name] of ROLES) roles[name] = { model: pinned.has(name) ? (config.roles as Record<string, { model: string } | undefined>)[name]?.model ?? "" : "", effort: (config.roles as Record<string, { effort?: string } | undefined>)[name]?.effort ?? "" };
@@ -334,7 +355,7 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
   const setAsked = (name: AskedField, value: string) => update({ mergeQueue: { ...draftRef.current!.mergeQueue, [name]: value } });
   const sliderSetting = (name: SettingName, value: string) => {
     const current = draftRef.current!;
-    slide(name, { settings: { ...current.settings, [name]: value } }, { key: name, change: { settings: { [name]: { value: Number(value) } } }, undo: (b) => ({ settings: { ...draftRef.current!.settings, [name]: b.settings[name] } }) });
+    slide(name, { settings: { ...current.settings, [name]: value } }, { key: name, change: { settings: { [name]: { value: value === NO_CAP ? null : Number(value) } } }, undo: (b) => ({ settings: { ...draftRef.current!.settings, [name]: b.settings[name] } }) });
   };
 
   const pickLevel = (level: number) => {
@@ -558,16 +579,16 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
             <div class="settings-row">
               <label>
                 <b>Budget of the 5-hour window</b>
-                <input type="range" min={0} max={200} step={5} value={Math.round(Number(draft.settings.budgetFiveHour) * 100)} onInput={(event) => sliderSetting("budgetFiveHour", String(Number((event.target as HTMLInputElement).value) / 100))} />
-                <span>{budgetWords(Number(draft.settings.budgetFiveHour))}</span>
+                <input type="range" min={0} max={NO_CAP_STEP} step={5} value={budgetSlider(draft.settings.budgetFiveHour)} onInput={(event) => sliderSetting("budgetFiveHour", budgetOfSlider(Number((event.target as HTMLInputElement).value)))} />
+                <span>{budgetWords(draft.settings.budgetFiveHour)}</span>
                 <Marked k="budgetFiveHour" />
               </label>
             </div>
             <div class="settings-row">
               <label>
                 <b>Budget of the weekly window</b>
-                <input type="range" min={0} max={200} step={5} value={Math.round(Number(draft.settings.budgetSevenDay) * 100)} onInput={(event) => sliderSetting("budgetSevenDay", String(Number((event.target as HTMLInputElement).value) / 100))} />
-                <span>{budgetWords(Number(draft.settings.budgetSevenDay))}</span>
+                <input type="range" min={0} max={NO_CAP_STEP} step={5} value={budgetSlider(draft.settings.budgetSevenDay)} onInput={(event) => sliderSetting("budgetSevenDay", budgetOfSlider(Number((event.target as HTMLInputElement).value)))} />
+                <span>{budgetWords(draft.settings.budgetSevenDay)}</span>
                 <Marked k="budgetSevenDay" />
               </label>
             </div>

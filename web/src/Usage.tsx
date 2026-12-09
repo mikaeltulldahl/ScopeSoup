@@ -241,8 +241,9 @@ function Meter({ window, parts, now, saver, picked, pick, hint, dismissHint }: {
   const draggable = canDrag(saver.view);
   const dragged = picked?.kind === window.kind ? picked.value : null;
   // While the marker is dragged (or its saving is on its way) it shows the picked budget. The bar is the window, 0 to 100 %: a budget
-  // above 100 % sits at its end, and is dragged past it.
-  const budget = draggable && dragged !== null ? dragged : window.budget;
+  // above 100 % sits at its end, and is dragged past it. With no cap (decision 226) there is no marker: Settings sets it back.
+  const noCap = window.budget === null && dragged === null;
+  const budget = draggable && dragged !== null ? dragged : window.budget ?? undefined;
   const limit = budget === undefined ? undefined : Math.min(1, budget);
   if (!current) {
     return (
@@ -291,6 +292,7 @@ function Meter({ window, parts, now, saver, picked, pick, hint, dismissHint }: {
     <div class="usage-meter">
       <div class="usage-meter-head">
         <b>{TITLE[window.kind]}</b>
+        {noCap && <span class="muted" title="Scope Soup never holds a session back for this window; it runs until the window is full. Set a budget on Settings.">No cap</span>}
         <span class="muted" title={`Resets ${clockTime(current.resetsAt, now)}`}>{current.reset ? `reset ${clockTime(current.resetsAt, now)}` : `resets in ${spanWords(resetsIn)}`}</span>
       </div>
       <div class={`usage-bar${forecastLow ? " two-rows" : ""}`} ref={trackRef}>
@@ -388,15 +390,16 @@ function Plot({ window, parts, from, to }: { window: UsagePageWindow; parts: Par
   const bands = stackPlot(plot.points, parts.map((part) => part.key));
   const first = plot.firstAt ? Math.max(from, Date.parse(plot.firstAt)) : to;
   const budget = window.budget;
-  // The stop at the budget, drawn while it is under a full window.
-  const limit = budget === undefined || budget >= 1 ? undefined : budget;
+  // The stop at the budget, drawn while it is under a full window; none with no cap (decision 226).
+  const limit = budget === undefined || budget === null || budget >= 1 ? undefined : budget;
   const ticks = width > 0 ? timeTicks(from, end, Math.max(2, Math.floor(inner / 72)), (ms) => -new Date(ms).getTimezoneOffset() * 60_000) : [];
   const total = (index: number) => bands.at(-1)?.hi[index] ?? 0;
   // Each reset in the plot (those passed, and the coming one if it is in view), and per window in view a pace line from 0 at its
   // start to the budget at its reset, also when the reset is past the plot's edge (the clip cuts it there).
   const allResets = [...plot.resets, ...(window.current ? [window.current.resetsAt] : [])];
   const resets = resetMarks(allResets, from, end);
-  const pace = paceInView(allResets, from, end, WINDOW_MS[window.kind], budget ?? 1);
+  // With no cap there is no pace line.
+  const pace = budget === null ? [] : paceInView(allResets, from, end, WINDOW_MS[window.kind], budget ?? 1);
 
   // Direct labels at the right: each band at its middle now, and the forecast at its end.
   const last = plot.points.length - 1;

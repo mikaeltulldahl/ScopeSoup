@@ -628,6 +628,9 @@ export interface RecordedAnswer {
 
 export type UsageWindowKind = "five_hour" | "seven_day";
 
+/** A window's budget: a share of its even pace from 0 to 2, or null for no cap (pacing never holds a session back for that window). */
+export type Budget = number | null;
+
 export interface UsageWindow {
   kind: UsageWindowKind;
   /** 0 to 1. Undefined when the source did not say. */
