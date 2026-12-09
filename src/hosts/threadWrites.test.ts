@@ -143,6 +143,37 @@ export const SITUATIONS: Situation[] = [
     ],
   },
   {
+    name: "answers the work went on from are kept: their comments deleted, the questions and the rewrite stay answered (#472)",
+    async play(w) {
+      const posted = await w.did("rewrite", () => w.a.postRewrite(w.ref, REWRITE));
+      const asked = await w.did("ask", () => w.a.askQuestions(w.ref, [{ ...QUESTION, rewrite: posted!.id }, UNIT]));
+      await w.did("answer the question and accept the rewrite", () => w.a.answerQuestions(w.ref, [{ to: asked!.ids[0]!, answer: { answer: "down", by: "Ada" } }, { to: posted!.id, answer: { answer: "Accepted.", by: "Ada", proposal: "accepted" } }]));
+      const reply = await w.says("robin", "A2: feet");
+      await w.did("keep", () => w.a.keepAnswers(w.ref));
+      await w.did("keep again", () => w.a.keepAnswers(w.ref));
+      // The board's answer comment and the reply.
+      for (const id of w.comments().slice(3)) w.deletes(id);
+      void reply;
+      await w.shows();
+      await w.did("answer the kept one again", () => w.a.answerQuestion(w.ref, asked!.ids[1]!, { answer: "metres" }));
+    },
+    gives: [
+      "rewrite: {\"id\":\"c1\"}",
+      "  label on, read comments, post",
+      "ask: {\"ids\":[\"c2\",\"c3\"],\"numbers\":[1,2]}",
+      "  read comments, post, post",
+      "answer the question and accept the rewrite: {\"open\":1}",
+      "  read comments, post, read comments",
+      "keep: done",
+      "  read comments",
+      "keep again: done",
+      "  read comments",
+      "shows 3 comments, labelled; c2 = \"down\" by Ada; c3 = \"feet\" by <robin>; c1 = \"Accepted.\" by Ada (accepted)",
+      "answer the kept one again: AlreadyAnswered: Question c3 on <item> has an answer already.",
+      "  read comments",
+    ],
+  },
+  {
     name: "a question is deleted: its answer is refused, the others are withdrawn, no number is used again",
     async play(w) {
       const asked = await w.did("ask", () => w.a.askQuestions(w.ref, [QUESTION, UNIT]));

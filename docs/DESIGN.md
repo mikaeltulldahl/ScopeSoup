@@ -346,7 +346,7 @@ On a host that keeps a log per item (meta branch), the local store is never the 
 4. The newest revision has a passing review and has not merged: the hand-over is done again, without a session.
 5. Anything else: the item starts as a new item, with the answers from the log in its sessions.
 
-The step and the review round live in the job, not in the log, so an answered question or escalation from implement has no job to resume after `data/` is deleted, and the item restarts at triage with the answer in its prompt. Lines are read back by `who` (`scopesoup`), not by machine, so with a pool of clones a hand-over rebuilt this way takes a clone again on the item's branch (and waits, saying so, while none is free). On GitHub and Jira the same is read from the issue's record and its comments ([`github-mapping.md`](github-mapping.md)).
+The step and the review round live in the job, not in the log, so an answered question or escalation from implement has no job to resume after `data/` is deleted, and the item restarts at triage with the answer in its prompt. Lines are read back by `who` (`scopesoup`), not by machine, so with a pool of clones a hand-over rebuilt this way takes a clone again on the item's branch (and waits, saying so, while none is free). On GitHub and Jira the same is read from the issue's record and its comments ([`github-mapping.md`](github-mapping.md)); a triage rewrite comment with no decision waits again only while no session ended after it and named the next step (#458), and an answer the work went on from is the record's when its comment is gone (`answered`, decision 214).
 
 ## Design rules
 

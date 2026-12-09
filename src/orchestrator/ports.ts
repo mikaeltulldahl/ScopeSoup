@@ -262,6 +262,8 @@ export interface Actions {
   rewriteThere?(item: Ref, id: string): Promise<boolean | null>;
   /** Removes the needs-decision label once no question is open on the item (answered by a reply on the host). */
   settleQuestions?(item: Ref): Promise<void>;
+  /** The work went on from the answers on the item's host (GitHub, Jira): its record keeps them, so a deleted answer comment opens nothing again (#472). */
+  keepAnswers?(item: Ref): Promise<void>;
   /**
    * Adds a line to the item's own log, on a host that keeps one (meta branch). On GitHub a `session`, `revision`, `review`,
    * `check` or `edited` line goes into the item's record; a failed write there is `orchestrator.host_write_failed` and

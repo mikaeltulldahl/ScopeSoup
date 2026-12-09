@@ -22,7 +22,7 @@ export type Step = "whoami" | "read issue" | "read comments" | "label on" | "lab
 /** Robin belongs to the project, so what she answers counts; Sam does not. */
 export type Person = "robin" | "sam";
 
-type Machine = Required<Pick<WritePort, "askQuestions" | "withdrawQuestions" | "answerQuestion" | "answerQuestions" | "postRewrite" | "checkRewrite" | "settleQuestions" | "postAssumptions">> & { host: Host };
+type Machine = Required<Pick<WritePort, "askQuestions" | "withdrawQuestions" | "answerQuestion" | "answerQuestions" | "postRewrite" | "checkRewrite" | "settleQuestions" | "keepAnswers" | "postAssumptions">> & { host: Host };
 
 export interface World {
   ref: Ref;
