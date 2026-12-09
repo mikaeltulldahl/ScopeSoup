@@ -190,6 +190,9 @@ export function othersLines(claimant: string | undefined, item: WorkItem | null 
   return (item.log ?? []).filter((line) => ((line.kind === "session" && line.fields.wrapUp !== true) || line.kind === "blocked") && isScopeSoup(line) && line.by.machine !== undefined && `${line.by.who}@${line.by.machine}` !== claimant).length;
 }
 
+/** How many sizes people set in the Item's log. Pure. */
+const personScopes = (item: WorkItem): number => (item.log ?? []).filter((line) => line.kind === "scope" && !line.by.agent).length;
+
 /**
  * How many triage rewrite rounds the Item has had: the highest round Scope Soup's question lines in its log name (`rewrite`, meta branch),
  * or its rewrite comments on an issue host (GitHub, Jira). A new rewrite is the round after it. Read from the Item, never kept on the job
@@ -449,7 +452,7 @@ function questionSet(open: readonly OpenQuestion[], lineOf: (question: OpenQuest
   return open.filter((question) => question.set === newest.set && !question.proposal && lineOf(question)?.fields.parked === "needs-decision" && question.question.trim() !== "");
 }
 
-/** The Items whose log was read, by key: how many lines of other machines' work (`othersLines`) it had then. */
+/** The Items whose log was read, by key: how many lines of other machines' work (`othersLines`) and of people's sizes it had then. */
 function readSeen(store: Store): Record<string, number> {
   try {
     const value: unknown = JSON.parse(store.getValue(SEEN_KEY) ?? "{}");
@@ -506,7 +509,8 @@ export function recoverFromLogs(ctx: Context, items: readonly WorkItem[]): strin
     const key = refKey(item.ref);
     const read = known[key];
     if (read === undefined && heldElsewhere(item)) continue;
-    const lines = othersLines(claimant, item);
+    // A person's size counts too: set after the log was read, it may take an answered question about a split past triage (#485).
+    const lines = othersLines(claimant, item) + personScopes(item);
     // With a job here the tick itself looks at what other machines wrote (`outOfDate`). On GitHub or Jira, an open issue whose question
     // or rewrite comments of Scope Soup's wait with no job here (it was closed and reopened there, say) waits on them again: a rewrite
     // no job is parked on could be decided by nobody.

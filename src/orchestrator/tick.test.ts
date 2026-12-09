@@ -4155,6 +4155,29 @@ test("held for a split: another machine's question about the park is ended here 
   assert.equal(w.events("orchestrator.recovered").length, 0);
 });
 
+test("a person's smaller size, read after this machine read the log of an answered question about a split, sends the Item to implement, not triage (#485)", async () => {
+  const w = world(config(), [item("1")]);
+  w.claimant = "scopesoup@laptop-a";
+  w.claims = true;
+  w.store.addUsageSample(usage(0.1, 0.1));
+  const at = new Date(T0).toISOString();
+  const other = { who: "scopesoup", machine: "laptop-b", agent: true as const };
+  const log: LogRecord[] = [
+    { at, by: other, kind: "question", fields: { question: TOO_LARGE, parked: "not-ready", set: `1@${at}` } },
+    { at, by: { who: "Ada", agent: false }, kind: "answer", fields: { answer: "Go on with it.", toSet: `1@${at}`, toQuestion: TOO_LARGE } },
+    { at, by: other, kind: "session", fields: { role: "triage", outcome: "succeeded", sessionId: "b1", ready: true, size: "large", paths: [] } },
+  ];
+  // Read here while in Backlog: the answer asks for a triage that proposes the split, and nothing starts there.
+  w.store.put(item("1", { backlog: true, log }), "sync", at);
+  await w.run();
+  assert.deepEqual(roles(w), []);
+  // Then a person sets its size to medium on laptop-b's board and moves it to To do; this machine reads both.
+  w.clock.ms += 60_000;
+  w.store.put(item("1", { log: [...log, { at, by: { who: "Ada", agent: false }, kind: "scope", fields: { size: "medium", paths: [] } }] }), "sync", at);
+  await w.run();
+  assert.deepEqual(roles(w), ["implement"]);
+});
+
 test("claims across machines: a job waiting at a step while another machine's questions are open on the Item is out of date and dropped without acting (#271)", async () => {
   const w = world(config(), [item("1")]);
   w.claimant = "scopesoup@laptop-a";

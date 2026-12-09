@@ -47,3 +47,9 @@ it("seed 384: an untold merge is escalated though a Triage pick dropped the sess
 it("seed 402: lines owed in the second of the claim are written under it (#485)", async () => {
   await holds150([402], ["M9"]);
 });
+
+// Laptop-b read A-3's log while its question about a split was answered and no size was set: a triage to propose the split came next.
+// A person's medium size read later did not make it read the log again, and it started that triage (#485). M16 failed on seed 453.
+it("seed 453: a person's size read after the log was read takes an answered split question to implement (#485)", async () => {
+  await holds150([453], ["M16"]);
+});
