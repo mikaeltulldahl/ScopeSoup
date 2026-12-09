@@ -55,7 +55,7 @@ import { isSha } from "../orchestrator/history.ts";
 import { readMergeQueueNote } from "../orchestrator/mergeQueueLease.ts";
 import { letGoOwedClaim, readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { descriptionChanged } from "../core/rewriteBody.ts";
-import { acceptedLinks, REJECT_LINK, LINK_TYPES, naming, parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, noteLinksWritten, startLinksWriting, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
+import { acceptedLinks, rewriteGiven, sameAnswerTo, REJECT_LINK, LINK_TYPES, naming, parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, noteLinksWritten, startLinksWriting, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
 import { restartedSince, workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { applyMove, childPlan, isMove, MOVES, moveWhys, openDescendants, pickTarget, ROLE_WORDS, runningRole } from "./moves.ts";
@@ -70,7 +70,7 @@ import type { PickRequest, RequestStep } from "../hosts/metaBranch/requests.ts";
 import { aheadWhy, requestable, requestState } from "../hosts/metaBranch/requests.ts";
 import { randomUUID } from "node:crypto";
 import type { Move, MoveInput } from "./moves.ts";
-import type { AnswerRefusal, ProposedLink, RewriteRefusal, Rewrite, Job } from "../orchestrator/jobs.ts";
+import type { AnswerRefusal, ProposedLink, RewritePosted, RewriteRefusal, Rewrite, Job } from "../orchestrator/jobs.ts";
 import { workBranch } from "../orchestrator/paths.ts";
 import type { Media } from "../orchestrator/media.ts";
 import type { Chat } from "../orchestrator/chat.ts";
@@ -397,6 +397,119 @@ function answerEntry(given: { answer?: unknown; to?: unknown; question?: unknown
   if (to !== undefined && (typeof to !== "string" || (Number.isNaN(Date.parse(to)) && !/^\d+$/.test(to)))) return "to must be the `at` (or the host's id) of an open question.";
   if (question !== undefined && !(typeof question === "number" && Number.isInteger(question) && question >= 0)) return "question must be the index of an open question (0, 1, ...).";
   return { text: answer.trim(), ...(typeof to === "string" ? { to } : {}), ...(typeof question === "number" ? { index: question } : {}) };
+}
+
+/** A question as an answer names it: its text and options, and its answer so far (one of the park's several). */
+type AskedQuestion = Pick<ParkedQuestion, "question" | "options" | "answer">;
+
+/** One of the questions a park numbers (`question` in `POST /api/answer(s)`): its question comment (GitHub, Jira), or its text (meta branch). */
+interface AnswerSlot {
+  id?: string;
+  decision?: AskedQuestion;
+  /** One of the parked rewrite's questions, not of the park's own. */
+  ofRewrite?: true;
+}
+
+/** One answer as `answerAll` worked it out before anything is written. */
+interface ResolvedAnswer {
+  text: string;
+  /** Its place among the questions the park numbers, else -1. */
+  index: number;
+  /** One of the park's several questions, or of the parked rewrite's (meta branch). */
+  target?: AskedQuestion;
+  ofRewrite?: true;
+  /** The open question it answers, in the item's log or on its host. */
+  asked?: OpenQuestion;
+  /** The question comment it answers (GitHub, Jira). */
+  to?: string;
+  /** The question's text as the store records it. */
+  question?: string;
+}
+
+/** What a write of answers took: the first `taken` of them, the rest with the `problem` that stopped them. */
+interface AnswersWritten {
+  taken: number;
+  shared?: WriteOutcome["shared"];
+  problem?: string;
+}
+
+/**
+ * Where an Item's answers are written before they are settled (#444): its log on the meta branch, or answer comments on GitHub or Jira.
+ * The only part of an answer that differs by host. A write that took none is refused with the reply to send, and nothing is recorded.
+ */
+interface AnswerSink {
+  /** "host": the host keeps the answers and the write reads them back into the store; "log": this store records them too. */
+  on: "log" | "host";
+  write(answers: readonly ResolvedAnswer[], basis: (each: ResolvedAnswer) => Pick<RecordedAnswer, "textHash" | "options">): Promise<AnswersWritten | { refused: { status: number; code: string; message: string } }>;
+}
+
+/** A person's decision on the triage rewrite an Item is parked on, as `rewriteRequest` worked it out before anything is written. */
+interface RewriteDecision {
+  item: WorkItem;
+  rewrite: Rewrite;
+  /** One per question of the rewrite, in order. */
+  answers: string[];
+  /** The answers given by index before (meta branch): recorded already, so not again. */
+  given: readonly (string | undefined)[];
+  action: "accept" | "edit" | "reject";
+  /** Every answer kept the recommendation: the rewrite is settled as `action`, else the triage runs again. */
+  keeps: boolean;
+  /** The description to write, if any. */
+  newText: string | undefined;
+  labelChange: LabelChange | undefined;
+  /** The park's reason, which its line in the item's log asks, and its set. */
+  parkReason: string;
+  set: string;
+}
+
+/** What a write of a rewrite decision did. */
+interface RewriteWritten {
+  /** The description was written by this request: the next step waits until the store reads it back. */
+  described: boolean;
+  /** Anything of the Item was written (the description, or labels in the same edit). */
+  wrote: boolean;
+  /** The decision as this store records it, where it records the answers (not on GitHub or Jira). */
+  decision?: string;
+  labels?: { added: string[]; removed: string[] };
+  /** Why the description or the labels could not be written, where that does not stop the decision. */
+  replaceProblem?: string;
+  labelProblem?: string;
+  /** In the item's log (meta branch). */
+  logged?: true;
+}
+
+/**
+ * Where a decision on a triage rewrite is written before it is settled (#444): answer comments on GitHub or Jira, else the Item itself
+ * (its log and description on the meta branch). The only part of the decision that differs by host, the order of its writes included.
+ * A write that is refused leaves the rewrite waiting, with the reply to send.
+ */
+interface RewriteSink {
+  /** "host": the host keeps the answers; "log": the item's log has them too; "store": only this store. */
+  on: "host" | "log" | "store";
+  write(): Promise<RewriteWritten | { refused: { status: number; code: string; message: string } }>;
+}
+
+/** The decision on a rewrite in words, as an answer records it: how the description went (`describedHere`: it is the new text), and the labels. */
+function rewriteDecisionWords(decision: RewriteDecision, describedHere: boolean, replaceProblem: string | undefined, labels: { added: string[]; removed: string[] } | undefined, labelsFailed: string): string {
+  const { action, newText } = decision;
+  const said = newText === undefined
+    ? action === "accept" ? ACCEPTED_NO_TEXT : "Rejected the triage's rewrite: work from the description as it stands."
+    : describedHere
+      ? `${action === "edit" ? "Edited and accepted" : "Accepted"} the triage's rewrite: the description above is the new text.`
+      : replaceProblem !== undefined
+        ? `${action === "edit" ? "Edited and accepted" : "Accepted"} the triage's rewrite, but Scope Soup could not write it to the issue (${replaceProblem}). Use this description instead of the one written above:\n${newText}`
+        : `${action === "edit" ? "Edited and accepted" : "Accepted"} the triage's rewrite. Use this description instead of the one written above (the item is edited on its host, not here):\n${newText}`;
+  const labelsSaid = labels && (labels.added.length > 0 || labels.removed.length > 0) ? ` Labels: ${changeText({ add: labels.added, remove: labels.removed })}.` : "";
+  return `${said}${labelsSaid}${labelsFailed}`;
+}
+
+/** The answers a rewrite decision records: one per question not answered by index before, and the decision when there is one. */
+function rewriteAnswers(decision: RewriteDecision, said: string | undefined): Pick<RecordedAnswer, "question" | "answer" | "textHash" | "options">[] {
+  const { rewrite, answers, given, item } = decision;
+  return [
+    ...rewrite.questions.flatMap((question, index) => (given[index] !== undefined ? [] : [{ question: question.question, answer: answers[index]!, textHash: itemTextHash(item), ...(question.options.length > 0 ? { options: optionTexts(question.options) } : {}) }])),
+    ...(said !== undefined ? [{ question: `Triage rewrite, round ${rewrite.round}`, answer: said }] : []),
+  ];
 }
 
 /** Thrown inside the store transaction that records answers, so a refused one rolls back the others. */
@@ -817,9 +930,15 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /**
-   * The answers, recorded together. Each names its question as `POST /api/answer` does: `index` into the parked state's several
-   * questions, `to` a question in the item's log (its `at`, or the host's id), or neither: the question the parked state waits on, else the
-   * newest open one. Two answers to one question are refused.
+   * The answers, recorded together. Each names its question as `POST /api/answer` does: `index` into the questions the park numbers (its
+   * several; on GitHub and Jira each is a question comment, a single one too; on a parked rewrite, the rewrite's in the order asked,
+   * #459), `to` a question open in the item's log or on its host (its `at`, or the host's id), or neither: the question the parked state
+   * waits on, else the newest open one. Two answers to one question are refused.
+   *
+   * One path on every host (#444): the answers are checked, then written (`answerSink`: the Item's log on the meta branch, answer
+   * comments on GitHub or Jira, nothing where this store is their only record), then settled. The write comes first everywhere: an
+   * answer the host does not take is not recorded, so a job is never released while its question stays open there (#230). What
+   * this store would refuse is refused before the write; what the log took is recorded (#238).
    */
   async function answerAll(response: ServerResponse, ref: string, entries: AnswerEntry[], parkedAt: string | undefined): Promise<void> {
     const snapshot = snapshotHere();
@@ -832,51 +951,70 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     // Its Approve or Deny sent after the draft was decided elsewhere (a page read before), naming no question: not another Item's answer.
     // A person's review of its change asks Approve too, and takes it (decision 212).
     if (item.proposedBy && parked?.as !== "needs-review" && entries.some((each) => each.to === undefined && each.index === undefined && draftAction(each.text) !== undefined)) return sendError(response, 409, "NOT_A_DRAFT", `${item.ref.id} is not a draft any more: reload it.`);
-    if (options.questions && subject.host === options.questions.host) return answerOnHost(response, item, parked, entries, parkedAt);
-    // Naming a question in the log (`to`) answers that one, whoever asked it; one that is not open is refused below.
+    const job = loadJobs(store)[ref];
+    const sink = answerSink(item, parked, job);
+    // Where the host keeps the answers (GitHub, Jira), they are read back from it; elsewhere this store records them.
+    const onHost = sink?.on === "host";
+
+    // 1. Check: which question each answer names, and what refuses it, before anything is written.
+    // Naming a question (`to`) answers that one, whoever asked it; one that is not open is refused below.
     if (parked?.ask?.is === "answered-elsewhere" && entries.some((each) => each.to === undefined)) return sendError(response, 409, "ALREADY_ANSWERED", parked.reason);
-    const several = parked?.ask?.is === "questions" ? parked.ask.list : [];
-    const decision = parked?.ask?.is === "question" ? parked.ask.decision : undefined;
     const open = item.openQuestions ?? [];
-    const resolved: { text: string; index: number; target?: ParkedQuestion; asked?: OpenQuestion; question?: string }[] = [];
-    // The newest open question the store reads, unless it is an earlier park's while this park's question is not read back yet (a lost
-    // read-back after an answer, #268): then the answer names this park's set instead.
-    const parkedJob = loadJobs(store)[ref];
+    // The park's own questions, numbered: on GitHub and Jira its question comments; on the meta branch its several (one question is not numbered).
+    const ofPark: AnswerSlot[] = onHost ? (parkedOf(job)?.questions ?? []).map((id) => ({ id })) : parked?.ask?.is === "questions" ? parked.ask.list.map((decision) => ({ decision })) : [];
+    // On a parked rewrite, its questions: they are answered with the rewrite, or one by one by their index (#459).
+    const ofRewrite: AnswerSlot[] = onHost ? (rewritePosted(job)?.questions ?? []).map((id) => ({ id, ofRewrite: true as const })) : (parkedRewrite(job)?.questions ?? []).map((decision) => ({ decision, ofRewrite: true as const }));
+    const numbered = ofPark.length > 0 ? ofPark : ofRewrite;
+    const decision = parked?.ask?.is === "question" ? parked.ask.decision : undefined;
+    // The newest open question, unless it is an earlier park's while this park's question is not read back yet (a lost read-back after an
+    // answer, #268): then the answer names this park's set instead.
     const newestOpen = open[open.length - 1];
-    const newest = newestOpen && !(parkedJob && parkedOf(parkedJob) && earlierPark(newestOpen, parkedJob.parks)) ? newestOpen : undefined;
+    const newest = newestOpen && !(parkedOf(job) && earlierPark(newestOpen, job!.parks)) ? newestOpen : undefined;
+    const resolved: ResolvedAnswer[] = [];
     for (const { text, to, index: given } of entries) {
-      // `question` only means something while the item parked on several questions; a stale page or a re-triage is refused below.
-      if (given !== undefined && several.length === 0) return sendError(response, 409, "NO_OPEN_QUESTIONS", `${ref} does not wait on several questions (any more): reload the item.`);
-      if (several.length > 0 && given === undefined && to === undefined) return sendError(response, 400, "QUESTION_MISSING", `${ref} waits for answers to ${several.length} questions: give "question", the index of the one answered.`);
-      // The question in the item's log: the one named by `to`, else the newest open one.
-      const named = to !== undefined ? open.find((question) => Date.parse(question.at) === Date.parse(to)) : undefined;
-      if (to !== undefined && !named) return sendError(response, 404, "QUESTION_NOT_FOUND", `No open question at ${to} on ${ref}.`);
-      // A `to` naming the log line park wrote for one of the several questions answers that question; any other log question is answered only in the log.
-      const index = given !== undefined ? given : named && !named.proposal ? several.findIndex((each) => each.question === named.question) : -1;
-      if (index >= several.length) return sendError(response, 404, "QUESTION_NOT_FOUND", `No open question ${index} on ${ref}.`);
-      const target = index >= 0 ? several[index] : undefined;
-      // For one of several, the log's question line written for it, so the answer closes it there too.
-      const asked = named ?? (target ? open.find((question) => !question.proposal && question.question === target.question) : newest);
+      let index = -1;
+      let asked: OpenQuestion | undefined;
+      if (given !== undefined) {
+        // A stale page, a re-triage, or a park that numbers no questions (any more).
+        if (given >= numbered.length) return sendError(response, 409, "NO_OPEN_QUESTIONS", `${ref} does not wait on question ${given + 1} (any more): reload the item.`);
+        index = given;
+      } else if (to !== undefined) {
+        // The question in the item's log or on its host: by the host's id, or by its `at`.
+        asked = open.find((question) => question.id === to) ?? open.find((question) => !Number.isNaN(Date.parse(to)) && Date.parse(question.at) === Date.parse(to));
+        if (!asked) return sendError(response, 404, "QUESTION_NOT_FOUND", `No open question ${to} on ${ref}.`);
+        // Naming one of the park's questions answers that one; any other question is answered only where it was asked.
+        const named = asked;
+        index = ofPark.findIndex((slot) => (slot.id !== undefined ? slot.id === named.id : !named.proposal && slot.decision!.question === named.question));
+      } else if (ofPark.length > (onHost ? 1 : 0)) {
+        return sendError(response, 400, "QUESTION_MISSING", `${ref} waits for answers to ${ofPark.length} questions: give "question", the index of the one answered.`);
+      } else if (ofPark.length === 1) index = 0;
+      else asked = newest;
+      const slot = index >= 0 ? numbered[index] : undefined;
+      const target = slot?.decision;
+      // The question it answers where it was asked: the host's comment, or, for one of the park's several, the log's line written for it,
+      // so the answer closes it there too. A rewrite's questions have no line of their own: its one line waits for the rewrite's decision.
+      asked ??= slot?.id !== undefined ? open.find((question) => question.id === slot.id) : target && !slot!.ofRewrite ? open.find((question) => !question.proposal && question.question === target.question) : undefined;
+      const onComment = slot?.id ?? asked?.id;
+      if (onComment !== undefined && (item.answers ?? []).some((answer) => answer.to === onComment)) return sendError(response, 409, "ALREADY_ANSWERED", `That question on ${ref} has an answer already.`);
       const question = target?.question ?? asked?.question ?? decision?.question;
-      resolved.push({ text, index, ...(target ? { target } : {}), ...(asked ? { asked } : {}), ...(question ? { question } : {}) });
+      resolved.push({ text, index, ...(slot?.ofRewrite ? { ofRewrite: true as const } : {}), ...(target ? { target } : {}), ...(asked ? { asked } : {}), ...(onComment !== undefined ? { to: onComment } : {}), ...(question ? { question } : {}) });
     }
-    const keys = resolved.map((each) => (each.index >= 0 ? `#${each.index}` : each.asked ? each.asked.at : "parked"));
+    const keys = resolved.map((each) => each.to ?? (each.index >= 0 ? `#${each.index}` : each.asked ? each.asked.at : "parked"));
     if (new Set(keys).size !== keys.length) return sendError(response, 400, "DUPLICATE_ANSWER", "Give one answer to each question.");
+    const set = parkedOf(job) ? parkSet(job!) : undefined;
     const at = now().toISOString();
-    type Outcome = { released: boolean; open?: number } | { refused: AnswerRefusal; index: number };
-    type Resolved = (typeof resolved)[number];
     /** What the answer rests on, in the store and in the log alike, so every machine can reuse it (`reusableAnswer`). */
-    const basis = (each: Resolved): Pick<RecordedAnswer, "textHash" | "options"> => {
+    const basis = (each: ResolvedAnswer): Pick<RecordedAnswer, "textHash" | "options"> => {
       const asking = each.target?.options ?? each.asked?.options ?? decision?.options;
       return { textHash: itemTextHash(item), ...(asking && asking.length > 0 ? { options: optionTexts(asking) } : {}) };
     };
-    const addOne = (each: Resolved): void => {
-      addAnswer(store, { subject, answer: each.text, by: by().who, at, ...basis(each), ...(parkedOf(parkedJob) ? { set: parkSet(parkedJob!) } : {}), ...(each.question ? { question: each.question } : {}) });
+    const addOne = (each: ResolvedAnswer): void => {
+      addAnswer(store, { subject, answer: each.text, by: by().who, at, ...basis(each), ...(set !== undefined ? { set } : {}), ...(each.question ? { question: each.question } : {}) });
     };
     // Each answer is in the store already: sent again after it was recorded (the first reply was lost), it is not refused (#238).
     const already = (): boolean => {
       const known = loadAnswers(store).filter((answer) => refKey(answer.subject) === ref);
-      return resolved.every((each) => known.some((answer) => answer.answer === each.text && (answer.question ?? "") === (each.question ?? "")));
+      return !onHost && resolved.every((each) => known.some((answer) => answer.answer === each.text && (answer.question ?? "") === (each.question ?? "")));
     };
     const refuse = (refused: AnswerRefusal, index: number): void => {
       if (already()) {
@@ -891,74 +1029,57 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const [code, message] = refusals[refused];
       sendError(response, 409, code, message);
     };
-    // In the item's log too (meta branch), naming the question, so the answer outlives the local store. One write for all of them, and
-    // first, as on GitHub: an answer the log does not take is not recorded, so the job is never released while its question stays open
-    // there (#230). What the store would refuse is refused before the write; what the log took is recorded (#238).
-    const write = metaOf(subject)?.write;
     // The same answers given again to the park they answered already (its questions not read back yet, so the job still waits): they
     // are recorded once. The log's fold would drop a second line identical to the first, and every machine must read the same answers.
-    const set = parkedOf(parkedJob) ? parkSet(parkedJob!) : undefined;
-    if (set !== undefined && resolved.every((each) => loadAnswers(store).some((answer) => refKey(answer.subject) === ref && answer.set === set && answer.answer === each.text && (answer.question ?? "") === (each.question ?? "")))) {
+    // A rewrite's question answered by index may be in the log only (a lost store, or a crash before the settle).
+    const given = onHost ? [] : givenToRewrite(job, item);
+    const sameGiven = (each: ResolvedAnswer): boolean => !!each.ofRewrite && given[each.index] !== undefined && sameAnswerTo(each.target!, given[each.index]!, each.text);
+    if (!onHost && set !== undefined && resolved.every((each) => sameGiven(each) || loadAnswers(store).some((answer) => refKey(answer.subject) === ref && answer.set === set && answer.answer === each.text && (answer.question ?? "") === (each.question ?? "")))) {
       options.onRefresh?.();
       return sendJson(response, 200, { recorded: true, released: false, already: true });
     }
-    let logged: WriteOutcome | undefined;
-    let taken: readonly Resolved[] = resolved;
-    let problem: string | undefined;
-    let wrote = false;
-    if (write?.appendLog) {
-      const job = loadJobs(store)[ref];
-      if (!resolved.some((each) => each.target) && parkedAt !== undefined && !sameParked(job, parkedAt)) return refuse("parked-changed", -1);
-      for (const each of resolved) {
-        // Answered in the job, or on another machine's board, which the job does not have before the tick.
-        const refused = each.target ? answerRefusal(job, each.index, parkedAt) ?? (each.target.answer !== undefined ? "answered" : undefined) : undefined;
-        if (refused) return refuse(refused, each.index);
-      }
-      // A question the store has not read back is named by the park that asked it (`toSet`) and its text.
-      const set = job && parkedOf(job) ? parkSet(job) : undefined;
-      // The question as the store records it, when the line does not name it otherwise, so every machine reads the same answer back.
-      const lines = resolved.map((each) => {
-        const named = each.asked?.question ?? (set ? each.target?.question : undefined);
-        return { kind: "answer", by: by(), fields: { answer: each.text, ...basis(each), ...(each.asked ? naming(each.asked) : set ? { toSet: set, ...(each.target ? { toQuestion: each.target.question } : {}) } : {}), ...(each.question && each.question !== named ? { question: each.question } : {}) } };
-      });
-      let written = 0;
-      try {
-        if (lines.length > 1 && write.appendLogs) {
-          logged = await write.appendLogs(subject, lines);
-          written = lines.length;
-        } else {
-          for (const line of lines) {
-            logged = await write.appendLog(subject, line);
-            written++;
-          }
-        }
-      } catch (error) {
-        const said = error instanceof Error ? error.message : String(error);
-        if (written === 0) {
-          options.onRefresh?.();
-          return sendError(response, 502, "WRITE_REFUSED", `The answer is not recorded: it could not be written to ${subject.id}'s log (${said}). Try again.`);
-        }
-        // The answers the log took are recorded; the rest are not, and the reply says so.
-        problem = `Only ${written} of ${lines.length} answers could be written to the log (${said}); the others are not recorded. Send them again.`;
-      }
-      taken = resolved.slice(0, written);
-      wrote = true;
+    // The parked state the page read; one of the park's several is checked with its answer.
+    const ofSeveral = resolved.some((each) => each.target && !each.ofRewrite);
+    if (!ofSeveral && parkedAt !== undefined && !sameParked(job, parkedAt)) return refuse("parked-changed", -1);
+    for (const each of resolved) {
+      // Answered in the job, or on another machine's board, which the job does not have before the tick.
+      const refused = !each.target ? undefined : each.ofRewrite ? rewriteQuestionRefusal(job, each.index, parkedAt, given) : answerRefusal(job, each.index, parkedAt) ?? (each.target.answer !== undefined ? "answered" : undefined);
+      if (refused) return refuse(refused, each.index);
     }
+
+    // 2. Write, where the host keeps the answers: all of them or the first ones it took; none taken is a refusal, and nothing is recorded.
+    let taken: readonly ResolvedAnswer[] = resolved;
+    let written: AnswersWritten | undefined;
+    if (sink) {
+      const wrote = await sink.write(resolved, basis);
+      if ("refused" in wrote) return sendError(response, wrote.refused.status, wrote.refused.code, wrote.refused.message);
+      written = wrote;
+      taken = resolved.slice(0, wrote.taken);
+    }
+
+    // 3. Settle.
+    if (onHost) return settleFromHost(response, item, job, taken);
+    type Outcome = { released: boolean; open?: number } | { refused: AnswerRefusal; index: number };
     let outcome: Outcome;
     try {
       outcome = store.tx((): Outcome => {
-        const job = loadJobs(store)[ref];
-        if (!resolved.some((each) => each.target) && parkedAt !== undefined && !sameParked(job, parkedAt)) return { refused: "parked-changed", index: -1 };
+        const fresh = loadJobs(store)[ref];
+        if (!ofSeveral && parkedAt !== undefined && !sameParked(fresh, parkedAt)) return { refused: "parked-changed", index: -1 };
         let released = false;
         let left: number | undefined;
         for (const each of taken) {
+          // Checked again here, so two answers cannot race.
+          const late = each.ofRewrite ? rewriteQuestionRefusal(fresh, each.index, parkedAt, given) : null;
+          if (late) throw new AnswerRefused(late, each.index);
           addOne(each);
-          if (several.length > 0) {
+          // A rewrite's question answered alone leaves the rewrite waiting for its decision.
+          if (each.ofRewrite) continue;
+          if (ofPark.length > 0) {
             if (!each.target) {
-              left ??= several.filter((one) => one.answer === undefined).length;
+              left ??= ofPark.filter((one) => one.decision!.answer === undefined).length;
               continue;
             }
-            // Kept in the job, and released with the last open answer; checked again here, so two answers cannot race.
+            // Kept in the job, and released with the last open answer.
             const done = answerQuestion(store, subject, each.index, each.text, by().who, at, parkedAt);
             // Thrown, so the answers recorded before it in this transaction are rolled back too.
             if ("refused" in done) throw new AnswerRefused(done.refused, each.index);
@@ -967,8 +1088,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
             continue;
           }
           // An answer to another park's question (another machine's, read by a sync) is that park's: the job here waits on its own (#299).
-          const ownPark = !each.asked?.set || (!!job && parkedOf(job) !== undefined && each.asked.set === parkSet(job));
-          const picksUp = !released && !!parked && !!job && ownPark && parkedForAnswer(phaseOf(job));
+          const ownPark = !each.asked?.set || (!!fresh && parkedOf(fresh) !== undefined && each.asked.set === parkSet(fresh));
+          const picksUp = !released && !!parked && !!fresh && ownPark && parkedForAnswer(phaseOf(fresh));
           if (picksUp) released = releaseJob(store, subject, by().who, at, `${by().who} answered: ${each.text}`, "go-on", each.text);
         }
         return { released, ...(left !== undefined ? { open: left } : {}) };
@@ -977,94 +1098,164 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (!(error instanceof AnswerRefused)) throw error;
       outcome = { refused: error.refused, index: error.index };
     }
+    const problem = written?.problem !== undefined ? { problem: written.problem } : {};
     if ("refused" in outcome) {
-      if (!wrote) return refuse(outcome.refused, outcome.index);
+      if (!written) return refuse(outcome.refused, outcome.index);
       // The log has them already (the Item changed while they were written): they are recorded as answers, and the job is left as it is.
       store.tx(() => taken.forEach(addOne));
       await options.syncNow?.();
-      return sendJson(response, 200, { recorded: true, released: false, logged: true, stale: outcome.refused, ...(problem ? { problem } : {}) });
+      return sendJson(response, 200, { recorded: true, released: false, logged: true, stale: outcome.refused, ...problem });
     }
     const released = outcome.released;
     const left = outcome.open !== undefined ? { open: outcome.open } : {};
-    if (wrote) {
+    if (written) {
       await options.syncNow?.();
-      return sendJson(response, 200, { recorded: true, released, ...left, logged: true, shared: logged?.shared, ...(problem ? { problem } : {}) });
+      return sendJson(response, 200, { recorded: true, released, ...left, logged: true, shared: written.shared, ...problem });
     }
     options.onRefresh?.();
     return sendJson(response, 200, { recorded: true, released, ...left });
   }
 
   /**
-   * A person answers on a GitHub Item. The question is a comment: the one `to` names (its `at` or id), question `index` of
-   * the parked state's several, the one the parked state waits on, or else the newest open one; with none (an escalation) the answer names no
-   * question. The answer comment is written through first; only then is the Item picked up, once every question it waits on has
-   * its answer. A failed write leaves the store as it was. Several answers go in one comment, and the Item is picked up once.
+   * Why an answer to question `index` of the rewrite parked on `job` is refused: the rewrite is not parked (any more) or has no such
+   * question, the page read another parked state, or it has an answer already (`given`, `givenToRewrite`). Null when it may.
    */
-  async function answerOnHost(response: ServerResponse, item: WorkItem, parked: Parked | undefined, entries: AnswerEntry[], parkedAt: string | undefined): Promise<void> {
-    const ref = refKey(item.ref);
-    const job = loadJobs(store)[ref];
-    const waits = parkedOf(job)?.questions ?? [];
-    // `question` names one of the parked state's question comments, or, on a parked rewrite, one of the rewrite's (#459), in the order asked.
-    const numbered = waits.length > 0 ? waits : rewritePosted(job)?.questions ?? [];
+  function rewriteQuestionRefusal(job: Job | undefined, index: number, parkedAt: string | undefined, given: readonly (string | undefined)[]): AnswerRefusal | null {
+    const rewrite = parkedRewrite(job);
+    if (!job || !rewrite || index >= rewrite.questions.length) return "no-questions";
+    if (parkedAt !== undefined && !sameParked(job, parkedAt)) return "parked-changed";
+    const question = rewrite.questions[index]!.question;
+    const set = parkSet(job);
+    return given[index] !== undefined || loadAnswers(store).some((answer) => refKey(answer.subject) === refKey(job.item) && answer.set === set && answer.question === question) ? "answered" : null;
+  }
+
+  /**
+   * The answers a person gave by index to the questions of the rewrite parked on `job` (meta branch, #444), in order: in this store, else
+   * in the item's log (`rewriteGiven`), which has them also when this store lost them.
+   */
+  function givenToRewrite(job: Job | undefined, item: WorkItem): (string | undefined)[] {
+    const rewrite = parkedRewrite(job);
+    if (!job || !rewrite) return [];
+    const set = parkSet(job);
+    const kept = loadAnswers(store).filter((answer) => refKey(answer.subject) === refKey(item.ref) && answer.set === set);
+    const logged = rewriteGiven(job, item);
+    return rewrite.questions.map((question, index) => kept.find((answer) => answer.question === question.question)?.answer ?? logged[index]);
+  }
+
+  /**
+   * Where an Item's answers are written before they are settled (#444): answer comments where its host keeps questions as comments
+   * (GitHub, Jira with writes on), else its log (meta branch); none where this store is their only record.
+   */
+  function answerSink(item: WorkItem, parked: Parked | undefined, job: Job | undefined): AnswerSink | undefined {
+    if (options.questions && item.ref.host === options.questions.host) return hostAnswers(item, parked);
+    const write = metaOf(item.ref)?.write;
+    return write?.appendLog ? logAnswers(item.ref, write, job) : undefined;
+  }
+
+  /**
+   * The answers as lines in the Item's log, one write for all of them where the log takes several, naming their questions so the answers
+   * outlive the local store. The log may take the first ones only: those are recorded, and the reply says the rest are not.
+   */
+  function logAnswers(subject: Ref, write: WritePort, job: Job | undefined): AnswerSink {
+    return {
+      on: "log",
+      async write(answers, basis) {
+        // A question the store has not read back is named by the park that asked it (`toSet`) and its text.
+        const set = job && parkedOf(job) ? parkSet(job) : undefined;
+        // The question as the store records it, when the line does not name it otherwise, so every machine reads the same answer back.
+        const lines = answers.map((each) => {
+          const named = each.asked?.question ?? (set ? each.target?.question : undefined);
+          return { kind: "answer", by: by(), fields: { answer: each.text, ...basis(each), ...(each.asked ? naming(each.asked) : set ? { toSet: set, ...(each.target ? { toQuestion: each.target.question } : {}) } : {}), ...(each.question && each.question !== named ? { question: each.question } : {}) } };
+        });
+        let logged: WriteOutcome | undefined;
+        let written = 0;
+        try {
+          if (lines.length > 1 && write.appendLogs) {
+            logged = await write.appendLogs(subject, lines);
+            written = lines.length;
+          } else {
+            for (const line of lines) {
+              logged = await write.appendLog!(subject, line);
+              written++;
+            }
+          }
+        } catch (error) {
+          const said = error instanceof Error ? error.message : String(error);
+          if (written === 0) {
+            options.onRefresh?.();
+            return { refused: { status: 502, code: "WRITE_REFUSED", message: `The answer is not recorded: it could not be written to ${subject.id}'s log (${said}). Try again.` } };
+          }
+          return { taken: written, ...(logged?.shared ? { shared: logged.shared } : {}), problem: `Only ${written} of ${lines.length} answers could be written to the log (${said}); the others are not recorded. Send them again.` };
+        }
+        return { taken: written, ...(logged?.shared ? { shared: logged.shared } : {}) };
+      },
+    };
+  }
+
+  /**
+   * The answers as answer comments on the Item's host (GitHub, Jira): to the question comment each names, or, with none (an escalation),
+   * naming no question. Several go in one comment. A failed write leaves the store as it was.
+   */
+  function hostAnswers(item: WorkItem, parked: Parked | undefined): AnswerSink {
+    const host = options.questions!;
     const open = item.openQuestions ?? [];
-    if (parkedAt !== undefined && !sameParked(job, parkedAt)) return sendError(response, 409, "PARKED_CHANGED", `${ref} parked on other questions now: reload the item.`);
     // Several questions that are no comments there (yet) are answered as their first.
     const decision = parked?.ask?.is === "question" ? parked.ask.decision : parked?.ask?.is === "questions" ? parked.ask.list[0] : undefined;
-    const posts: { to: string | null; answer: AnswerWrite; text: string }[] = [];
-    for (const { text, to, index } of entries) {
-      let target: string | undefined;
-      if (index !== undefined) {
-        if (index >= numbered.length) return sendError(response, 409, "NO_OPEN_QUESTIONS", `${ref} does not wait on question ${index + 1} (any more): reload the item.`);
-        target = numbered[index];
-      } else if (to !== undefined) {
-        target = (open.find((question) => question.id === to) ?? open.find((question) => !Number.isNaN(Date.parse(to)) && Date.parse(question.at) === Date.parse(to)))?.id;
-        if (!target) return sendError(response, 404, "QUESTION_NOT_FOUND", `No open question ${to} on ${ref}.`);
-      } else if (waits.length > 1) {
-        return sendError(response, 400, "QUESTION_MISSING", `${ref} waits for answers to ${waits.length} questions: give "question", the index of the one answered.`);
-      } else target = waits[0] ?? open[open.length - 1]?.id;
-      if (target !== undefined && (item.answers ?? []).some((answer) => answer.to === target)) return sendError(response, 409, "ALREADY_ANSWERED", `That question on ${ref} has an answer already.`);
-      if (posts.some((each) => each.to === (target ?? null))) return sendError(response, 400, "DUPLICATE_ANSWER", "Give one answer to each question.");
-      const question = target !== undefined ? open.find((each) => each.id === target) : undefined;
-      const asked = question ?? (target === undefined ? decision : undefined);
-      posts.push({
-        to: target ?? null, text,
-        answer: {
-          answer: text, textHash: itemTextHash(item),
-          ...(target === undefined && (asked?.question ?? parked?.reason) ? { question: asked?.question ?? parked!.reason } : {}),
-          ...(asked && asked.options.length > 0 ? { options: optionTexts(asked.options) } : {}),
-        },
-      });
-    }
+    return {
+      on: "host",
+      async write(answers) {
+        const posts = answers.map((each) => {
+          const question = each.to !== undefined ? open.find((one) => one.id === each.to) : undefined;
+          const asked = question ?? (each.to === undefined ? decision : undefined);
+          const answer: AnswerWrite = {
+            answer: each.text, textHash: itemTextHash(item),
+            ...(each.to === undefined && (asked?.question ?? parked?.reason) ? { question: asked?.question ?? parked!.reason } : {}),
+            ...(asked && asked.options.length > 0 ? { options: optionTexts(asked.options) } : {}),
+            by: by().who,
+          };
+          return { to: each.to ?? null, answer };
+        });
+        try {
+          if (posts.length > 1 && host.answerMany) await host.answerMany(item.ref, posts);
+          else for (const post of posts) await host.answer(item.ref, post.to, post.answer);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          if (error instanceof AlreadyAnswered) return { refused: { status: 409, code: "ALREADY_ANSWERED", message: reason } };
+          store.appendEvent({ kind: "orchestrator.host_write_failed", subject: refKey(item.ref), actor: by().who, data: { reason: `Could not post the answer${posts.length > 1 ? "s" : ""} on ${item.ref.id} on ${item.ref.host}: ${reason}` } }, now().toISOString());
+          return { refused: { status: 400, code: "WRITE_REFUSED", message: reason } };
+        }
+        return { taken: posts.length };
+      },
+    };
+  }
+
+  /**
+   * The settle where the answers are the host's (GitHub, Jira): they were read back into the store with the write, so the job goes on once
+   * every question comment it waits on has its answer there (`questionsSettled`), and the record keeps them (#472). This store records
+   * none of them (`person.answered` events only). A rewrite's questions are followed by the tick (`followRewrite`), as replies on the host are.
+   */
+  async function settleFromHost(response: ServerResponse, item: WorkItem, job: Job | undefined, answers: readonly ResolvedAnswer[]): Promise<void> {
+    const ref = refKey(item.ref);
     const at = now().toISOString();
-    const host = options.questions!;
-    try {
-      if (posts.length > 1 && host.answerMany) await host.answerMany(item.ref, posts.map(({ to, answer }) => ({ to, answer: { ...answer, by: by().who } })));
-      else for (const post of posts) await host.answer(item.ref, post.to, { ...post.answer, by: by().who });
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      if (error instanceof AlreadyAnswered) return sendError(response, 409, "ALREADY_ANSWERED", reason);
-      store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: by().who, data: { reason: `Could not post the answer${posts.length > 1 ? "s" : ""} on ${item.ref.id} on ${item.ref.host}: ${reason}` } }, at);
-      return sendError(response, 400, "WRITE_REFUSED", reason);
-    }
-    // The answers are on GitHub and read back into the store: the Item is picked up once every question it waits on has an answer.
+    const waits = parkedOf(job)?.questions ?? [];
     const after = store.get<WorkItem>(item.ref) ?? item;
     store.tx(() => {
-      for (const post of posts) store.appendEvent({ kind: "person.answered", subject: ref, actor: by().who, data: { reason: `${by().who} answered on ${item.ref.host}: ${post.text}`, answer: post.text, ...(post.to ? { to: post.to } : {}) } }, at);
+      for (const each of answers) store.appendEvent({ kind: "person.answered", subject: ref, actor: by().who, data: { reason: `${by().who} answered on ${item.ref.host}: ${each.text}`, answer: each.text, ...(each.to !== undefined ? { to: each.to } : {}) } }, at);
     });
     let released = false;
     const left = waits.filter((id) => (after.openQuestions ?? []).some((each) => each.id === id)).length;
-    // Posts that failed may have reached GitHub all the same: what they asked is moot once the person's answer starts the Item again.
+    // Posts that failed may have reached the host all the same: what they asked is moot once the person's answer starts the Item again.
     const posting = parkedOf(job)?.retry === "post";
+    const said = answers.map((each) => each.text);
     if (job && parkedOf(job)) {
       const settled = questionsSettled(job, after);
       if (settled && !settled.withdrawn) {
-        released = releaseJob(store, item.ref, by().who, at, settled.reason, "go-on", posts.map((post) => post.text).join("\n"));
-        // The job went on from the question comments' answers: the record keeps them (#472).
+        released = releaseJob(store, item.ref, by().who, at, settled.reason, "go-on", said.join("\n"));
         if (released) await keepAnswers(item.ref);
       }
-      // A rewrite's questions are followed by the tick (`followRewrite`), as replies on the host are: all the recommendations leave the rewrite for Accept.
+      // All the recommendations of a rewrite's questions leave the rewrite for Accept.
       else if (waits.length === 0 && !rewritePosted(job) && parkedForAnswer(phaseOf(job))) {
-        released = releaseJob(store, item.ref, by().who, at, `${by().who} answered: ${posts.map((post) => post.text).join(" | ")}`, "go-on", posts.map((post) => post.text).join("\n"));
+        released = releaseJob(store, item.ref, by().who, at, `${by().who} answered: ${said.join(" | ")}`, "go-on", said.join("\n"));
       }
     }
     if (released && posting) {
@@ -1614,6 +1805,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    *; when that fails, or the item cannot be written here at all, the text is recorded as the answer and given to
    * the agents in place of the host's, with the failure in it so the Item page shows it. Any other answer is recorded and the first
    * look runs again with it (no round cap). The answers are recorded either way, and every later session gets them.
+   * One path on every host (#444): checked, written (`RewriteSink`: answer comments where the rewrite was posted on GitHub or Jira,
+   * `postedRewrite`; else the Item itself, `itemRewrite`), then settled. Each sink keeps its own order of writes (#230, #238).
    * Refusals: 400 BAD_FIELD, 404 ITEM_NOT_FOUND, 409 NO_REWRITE (none, or settled already), 409 PARKED_CHANGED (another park now),
    * 400 ANSWERS_MISSING, 409 BODY_CHANGED (Accept when the host's description is neither the rewrite nor the text it was made from:
    * another board answered the park, or a person edited it, and this board's store has not read it; nothing is written, #285), 502 or
@@ -1645,6 +1838,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       "parked-changed": [409, "PARKED_CHANGED", `${ref} parked on another rewrite now: reload the item.`],
       answers: [400, "ANSWERS_MISSING", "Give one answer, not empty, to each question of the rewrite, in order."],
     };
+    // 1. Check, the same on every host: the rewrite the page read still waits, and one answer to each of its questions.
     const job = loadJobs(store)[ref];
     // A link proposal about a closed Item is not shown (`asksNow`), so it has no answer: it counts as rejected, as when the tick withdraws it.
     const unasked = (parkedRewrite(job)?.questions ?? []).map((each) => {
@@ -1674,151 +1868,233 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const labelChange: LabelChange | undefined = aiLabel && !(item.labels ?? []).some((name) => name.toLowerCase() === aiLabel.toLowerCase())
       ? { add: [...new Set([...(proposedLabels?.add ?? []), aiLabel])], remove: (proposedLabels?.remove ?? []).filter((name) => name.toLowerCase() !== aiLabel.toLowerCase()) }
       : proposedLabels;
-    // A rewrite posted on GitHub is answered there.
+    // A rewrite posted as comments on GitHub or Jira is answered there; else in the item's log (meta branch), or as this store's answers.
     const posted = options.questions && subject.host === options.questions.host ? rewritePosted(job) : undefined;
-    if (posted) return rewriteOnHost(response, item, rewrite, posted, answers, action, newText, parkedAt, labelChange);
-    const write = metaOf(subject)?.write;
-    const writable = !!write?.editWork;
-    // The line park wrote for the rewrite is answered in the item's log (meta branch) first: a log that does not take it leaves the rewrite
-    // waiting, so no question stays open there for a job that goes on (#230).
-    const logs = !!write?.appendLog;
-    // The edit is worked out before anything is written, so the log's answer line can say what the store records. On the meta branch
-    // the labels go in the same edit: the proposed changes that still make sense on the Item now.
-    const patch: WorkPatch = {};
-    let labelsPlanned: { added: string[]; removed: string[] } | undefined;
-    if (writable && (newText !== undefined || !isEmptyChange(labelChange))) {
-      // The Item as the host has it now: another machine's board may have answered this park, or a person edited the description,
-      // before this board's store read it (#285).
-      const current = (await items!.work?.getWork(subject).catch(() => null)) ?? item;
-      const body = (current.body ?? "").trim();
-      // Accept never writes over a description changed since the rewrite was made from it. An Edit is a person's own text.
-      if (action === "accept" && newText !== undefined && descriptionChanged(rewrite, current)) {
-        // The board shows the Item as the host has it now.
-        if (options.syncNow) await options.syncNow();
-        else options.onRefresh?.();
-        return sendError(response, 409, "BODY_CHANGED", `The description of ${subject.id} changed since the rewrite was written (on another board, or by an edit), so it cannot be accepted as it is: edit or reject it with the new text in view.`);
-      }
-      if (newText !== undefined && newText !== body) patch.body = newText;
-      if (!isEmptyChange(labelChange)) {
-        const next = applyChange(current.labels, labelChange!);
-        if (next.add.length > 0 || next.remove.length > 0) {
-          patch.labels = next.labels;
-          labelsPlanned = { added: next.add, removed: next.remove };
-        }
-      }
-    }
-    // On GitHub only the issue's body is replaced (below). The issue already reads so: nothing is sent, and the description above is the text.
-    const describe = options.description;
-    const describable = newText !== undefined && !writable && describe !== undefined && subject.host === describe.host;
-    const unchanged = describable && newText === (item.body ?? "").trim();
-    // Where the board writes the description itself (an issue host, the rewrite not posted as comments), Accept never writes over one that
-    // changed since the rewrite, as on the meta branch. An Edit is a person's own text.
-    if (describable && action === "accept" && descriptionChanged(rewrite, item)) {
-      options.onRefresh?.();
-      return sendError(response, 409, "BODY_CHANGED", `The description of ${subject.id} changed since the rewrite was written, so it cannot be accepted as it is: edit or reject it with the new text in view.`);
-    }
-    /** The decision, recorded as an answer when every recommendation was kept, with how the description and labels went. */
-    const decided = (replacedNow: boolean, replaceProblem: string | undefined, labels: { added: string[]; removed: string[] } | undefined, labelsFailed: string): string => {
-      const said = newText === undefined
-        ? action === "accept" ? ACCEPTED_NO_TEXT : "Rejected the triage's rewrite: work from the description as it stands."
-        : writable || replacedNow || unchanged
-          ? `${action === "edit" ? "Edited and accepted" : "Accepted"} the triage's rewrite: the description above is the new text.`
-          : replaceProblem !== undefined
-            ? `${action === "edit" ? "Edited and accepted" : "Accepted"} the triage's rewrite, but Scope Soup could not write it to the issue (${replaceProblem}). Use this description instead of the one written above:\n${newText}`
-            : `${action === "edit" ? "Edited and accepted" : "Accepted"} the triage's rewrite. Use this description instead of the one written above (the item is edited on its host, not here):\n${newText}`;
-      const labelsSaid = labels && (labels.added.length > 0 || labels.removed.length > 0) ? ` Labels: ${changeText({ add: labels.added, remove: labels.removed })}.` : "";
-      return `${said}${labelsSaid}${labelsFailed}`;
-    };
-    /** The answers recorded: one per question, and the decision when there is one. */
-    const recorded = (decision: string | undefined): Pick<RecordedAnswer, "question" | "answer" | "textHash" | "options">[] => [
-      ...rewrite.questions.map((question, index) => ({ question: question.question, answer: answers[index]!, textHash: itemTextHash(item), ...(question.options.length > 0 ? { options: optionTexts(question.options) } : {}) })),
-      ...(decision !== undefined ? [{ question: `Triage rewrite, round ${rewrite.round}`, answer: decision }] : []),
-    ];
-    // On the meta branch the store records the answers the log's line names (`answers`), so every machine reads back the same ones.
-    const loggedDecision = logs && keeps ? decided(false, undefined, labelsPlanned, "") : undefined;
-    if (logs) {
-      const asked = (item.openQuestions ?? []).filter((question) => !question.proposal && question.question === parkedReason).pop();
-      const said = !keeps ? `Answered the triage's questions: ${answers.join(" | ")}` : `${action === "reject" ? "Rejected" : action === "edit" ? "Edited and accepted" : "Accepted"} the triage's rewrite${answers.length > 0 ? `, keeping the recommendations: ${answers.join(" | ")}` : ""}.`;
-      try {
-        await write!.appendLog!(subject, { kind: "answer", by: by(), fields: { answer: said, answers: recorded(loggedDecision), ...(asked ? naming(asked) : { toSet: parkSet(job!) }) } });
-      } catch (error) {
-        return sendError(response, 502, "WRITE_REFUSED", `The answer is not recorded: it could not be written to ${subject.id}'s log (${error instanceof Error ? error.message : String(error)}). Try again.`);
-      }
-    }
-    // The description is written next: when the host refuses, nothing is recorded and the rewrite still waits.
-    let written = false;
-    // The description itself was written here (not only labels): the job then waits until the store reads it back.
-    let bodyWritten = false;
-    let labelsDone: { added: string[]; removed: string[] } | undefined;
-    if (Object.keys(patch).length > 0) {
-      try {
-        const done = await write!.editWork!(subject, patch);
-        labelsDone = labelsPlanned;
-        const changed = [...(patch.body !== undefined ? ["description"] : []), ...(patch.labels !== undefined ? ["labels"] : [])];
-        if (write!.appendLog) await write!.appendLog(done.work, { kind: "edited", by: by(), fields: { changed, via: `triage, round ${rewrite.round}`, ...(patch.body !== undefined ? { was: rewrite.original } : {}), ...(labelsDone ? { labels: changeText({ add: labelsDone.added, remove: labelsDone.removed }) } : {}) } });
-        written = true;
-        bodyWritten = patch.body !== undefined;
-      } catch (error) {
-        return sendError(response, 400, "WRITE_REFUSED", error instanceof Error ? error.message : String(error));
-      }
-    }
-    // A refusal does not stop the answer: the text is kept as the answer.
-    let replaced = false;
-    let replaceProblem: string | undefined;
-    if (describable && !unchanged) {
-      try {
-        replaced = await describe!.replace(subject, newText!);
-      } catch (error) {
-        replaceProblem = error instanceof Error ? error.message : String(error);
-      }
-    }
-    // And the label changes, one call per label; a refusal is noted like the description's.
-    let labelProblem: string | undefined;
-    if (!writable && !isEmptyChange(labelChange) && options.labels && subject.host === options.labels.host) {
-      try {
-        labelsDone = (await options.labels.change(subject, labelChange!)) ?? undefined;
-      } catch (error) {
-        labelProblem = error instanceof Error ? error.message : String(error);
-      }
-    }
-    const labelsFailed = labelProblem !== undefined ? ` Scope Soup could not change the labels (${labelProblem}): ${changeText(labelChange)}.` : "";
+    // One answer per question: one given by its index before (meta branch, #444) stands, and the decision takes it as given; one that
+    // says otherwise is refused. (On GitHub and Jira such an answer is a reply the tick follows, `followRewrite`.)
+    const byIndex = posted ? [] : givenToRewrite(job, item);
+    const contradicted = rewrite.questions.findIndex((question, index) => byIndex[index] !== undefined && !sameAnswerTo(question, byIndex[index]!, answers[index]!));
+    if (contradicted >= 0) return sendError(response, 409, "ALREADY_ANSWERED", `Question ${contradicted + 1} of the rewrite on ${ref} has an answer already: ${byIndex[contradicted]}. Decide with that answer, or reload the item.`);
+    const decision: RewriteDecision = { item, rewrite, answers, given: byIndex, action, keeps, newText, labelChange, parkReason: parkedReason, set: parkSet(job!) };
+    const sink = posted ? postedRewrite(decision, posted) : itemRewrite(decision);
+    // Where the host keeps the answers (GitHub, Jira), they are read back from it; elsewhere this store records them.
+    const onHost = sink.on === "host";
+    // 2. Write: what the description would be written over is checked first, and a refused write leaves the rewrite waiting.
+    const wrote = await sink.write();
+    if ("refused" in wrote) return sendError(response, wrote.refused.status, wrote.refused.code, wrote.refused.message);
+    // 3. Settle.
     const at = now().toISOString();
     const outcome = store.tx(() => {
       const refused = rewriteRefusal(loadJobs(store)[ref], parkedAt, answers);
       if (refused) return { refused };
-      // As the log's line names them (meta branch), else as the writes went.
-      const decision = !keeps ? undefined : (loggedDecision ?? decided(replaced, replaceProblem, labelsDone, labelsFailed));
-      for (const each of recorded(decision)) addAnswer(store, { subject, by: by().who, at, ...each });
-      if (labelProblem !== undefined) {
-        store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: by().who, data: { reason: `Could not change the labels of ${subject.id} on ${subject.host}: ${labelProblem}.` } }, at);
+      if (!onHost) for (const each of rewriteAnswers(decision, keeps ? wrote.decision : undefined)) addAnswer(store, { subject, by: by().who, at, ...each });
+      if (wrote.labelProblem !== undefined) {
+        store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: by().who, data: { reason: `Could not change the labels of ${subject.id} on ${subject.host}: ${wrote.labelProblem}.` } }, at);
       }
-      if (replaceProblem !== undefined) {
-        store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: by().who, data: { reason: `Could not replace the description of ${subject.id} on ${subject.host}: ${replaceProblem}. The accepted text is kept as the answer.` } }, at);
+      if (wrote.replaceProblem !== undefined) {
+        store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: by().who, data: { reason: `Could not replace the description of ${subject.id} on ${subject.host}: ${wrote.replaceProblem}. The accepted text is kept as the answer.` } }, at);
       }
-      return settleRewrite(store, subject, answers, action, by().who, at, parkedAt, newText === undefined ? [] : [newText, inertText(newText)], bodyWritten || replaced);
+      return settleRewrite(store, subject, answers, action, by().who, at, parkedAt, newText === undefined ? [] : [newText, inertText(newText)], wrote.described);
     });
     if ("refused" in outcome) {
       options.onRefresh?.();
       const [status, code, message] = refusals[outcome.refused];
-      return sendError(response, status, code, `${message}${written || replaced ? " The description was written already." : ""}`);
+      return sendError(response, status, code, `${message}${wrote.wrote ? " The description was written already." : ""}${onHost ? ` Your answers are on ${subject.host}.` : ""}`);
     }
+    // The job went on from the answers on the host: its record keeps them (#472).
+    if (onHost) await keepAnswers(subject);
     // The links the person accepted are written once the answer is taken (#368), whether it settles the rewrite or the triage runs again.
     await finishAccepted(item, rewrite, answers);
     const result = {
       recorded: true,
       ...("rerun" in outcome ? { rerun: true } : { settled: outcome.settled }),
-      ...(written || replaced ? { written: true } : {}),
-      ...(replaceProblem !== undefined ? { written: false, problem: `Could not write the description to the issue: ${replaceProblem}. It is kept as your answer.` } : {}),
-      ...(labelsDone ? { labels: labelsDone } : {}),
-      ...(labelProblem !== undefined ? { labelProblem: `Could not change the labels: ${labelProblem}.` } : {}),
+      ...(wrote.wrote ? { written: true } : {}),
+      ...(wrote.replaceProblem !== undefined ? { written: false, problem: `Could not write the description to the issue: ${wrote.replaceProblem}. It is kept as your answer.` } : {}),
+      ...(wrote.labels ? { labels: wrote.labels } : {}),
+      ...(wrote.labelProblem !== undefined ? { labelProblem: `Could not change the labels: ${wrote.labelProblem}.` } : {}),
+      ...(wrote.logged ? { logged: true } : {}),
     };
-    if (logs) {
-      await options.syncNow?.();
-      return sendJson(response, 200, { ...result, logged: true });
-    }
-    if (written || replaced) await options.syncNow?.();
-    options.onRefresh?.();
+    // The board shows the item as its host has it now. (Labels alone written on an issue host whose rewrite was not posted are read at the
+    // next sync, as before #444.)
+    if (wrote.logged || wrote.wrote || (onHost && wrote.labels)) await options.syncNow?.();
+    if (!wrote.logged) options.onRefresh?.();
     return sendJson(response, 200, result);
+  }
+
+  /**
+   * A decision on a triage rewrite posted as comments on GitHub or Jira (#444). The description first (Accept checks that the issue's body is
+   * still the one the rewrite read: else 409 BODY_CHANGED, and the board shows the new body next to the rewrite), then the labels, then the
+   * answer comments: one to each of the rewrite's questions the host has no answer to yet and, keeping every recommendation, the decision
+   * on the rewrite, all in one comment. The decision comes last: another machine settles from it (`followRewrite`), so it never stands for a
+   * description not written. A failed write leaves the rewrite waiting; pressing again skips what the host has.
+   */
+  function postedRewrite(decision: RewriteDecision, posted: RewritePosted): RewriteSink {
+    const { item, rewrite, answers, action, keeps, newText, labelChange } = decision;
+    const subject = item.ref;
+    return {
+      on: "host",
+      async write() {
+        const host = options.questions!;
+        let written = false;
+        let labelsDone: { added: string[]; removed: string[] } | undefined;
+        // The page does not offer an Accept for a description that changed since the rewrite (`descriptionChanged`); a press of one is refused
+        // alike, unless an earlier press wrote the rewrite already (the issue reads it, made inert).
+        if (action === "accept" && newText !== undefined && descriptionChanged(rewrite, item, true) && !sameText(inertText(newText), item.body ?? "")) {
+          await options.syncNow?.();
+          options.onRefresh?.();
+          return { refused: { status: 409, code: "BODY_CHANGED", message: `The description of ${subject.id} changed since the rewrite was written, so it cannot be accepted as it is: edit or reject it with the new text in view.` } };
+        }
+        try {
+          // The issue reads so already (an earlier press wrote it): nothing to check or send.
+          if (newText !== undefined && newText !== (item.body ?? "").trim() && inertText(newText) !== (item.body ?? "").trim()) {
+            // Only Accept: an Edit is a person's own text, written with the new description in view.
+            if (action === "accept") await host.checkRewrite?.(subject, posted.id);
+            if (!options.description || !(await options.description.replace(subject, newText))) throw new Error(`Scope Soup cannot write the description of ${subject.id} on ${subject.host}.`);
+            written = true;
+          }
+          // The label changes, after the description and before the decision: one call per label that still makes sense, then a re-read.
+          if (!isEmptyChange(labelChange)) {
+            if (!options.labels || subject.host !== options.labels.host) throw new Error(`Scope Soup cannot change the labels of ${subject.id} on ${subject.host}.`);
+            labelsDone = (await options.labels.change(subject, labelChange!)) ?? undefined;
+          }
+          const given = new Set((store.get<WorkItem>(subject)?.answers ?? []).map((each) => each.to));
+          const posts: { to: string; answer: AnswerWrite }[] = [];
+          for (const [index, id] of posted.questions.entries()) {
+            const question = rewrite.questions[index];
+            if (given.has(id) || !question) continue;
+            posts.push({ to: id, answer: { answer: answers[index]!, textHash: itemTextHash(item), ...(question.options.length > 0 ? { options: optionTexts(question.options) } : {}) } });
+          }
+          if (keeps) {
+            const settled = action === "accept" ? "accepted" : action === "edit" ? "edited" : "rejected";
+            posts.push({ to: posted.id, answer: { answer: rewriteDecisionWords(decision, true, undefined, labelsDone, ""), proposal: settled } });
+          }
+          // The answers to the rewrite's questions and the decision on the rewrite go in one comment.
+          if (posts.length > 1 && host.answerMany) await host.answerMany(subject, posts.map(({ to, answer }) => ({ to, answer: { ...answer, by: by().who } })));
+          else for (const post of posts) await host.answer(subject, post.to, { ...post.answer, by: by().who });
+        } catch (error) {
+          // The board shows the issue as the host has it now: the new body next to the rewrite, or the description written already.
+          if (written || labelsDone || error instanceof BodyChanged) await options.syncNow?.();
+          options.onRefresh?.();
+          const reason = error instanceof Error ? error.message : String(error);
+          const already = `${written ? " The description was written already." : ""}${labelsDone ? " The labels were changed already." : ""}`;
+          if (error instanceof BodyChanged) return { refused: { status: 409, code: "BODY_CHANGED", message: `${reason} Read the new description next to the rewrite, then edit or reject it.` } };
+          if (error instanceof AlreadyAnswered) return { refused: { status: 409, code: "ALREADY_ANSWERED", message: `${reason}${already}` } };
+          store.appendEvent({ kind: "orchestrator.host_write_failed", subject: refKey(subject), actor: by().who, data: { reason: `Could not settle the triage's rewrite of ${subject.id} on ${subject.host}: ${reason}` } }, now().toISOString());
+          return { refused: { status: 400, code: "WRITE_REFUSED", message: `${reason}${already}` } };
+        }
+        return { described: written, wrote: written, ...(labelsDone ? { labels: labelsDone } : {}) };
+      },
+    };
+  }
+
+  /**
+   * A decision on a triage rewrite where the board writes the Item itself (#444): the meta branch, or an issue host whose rewrite was not
+   * posted as comments, or neither. On the meta branch the answer line for the rewrite's line goes to the log first: a log that does not
+   * take it leaves the rewrite waiting, so no question stays open there for a job that goes on (#230). Then the description and the labels
+   * in one edit, with its `edited` line; a host that refuses it leaves the rewrite waiting too. On an issue host the description and labels
+   * are written after; a refusal there does not stop the decision: the text is kept as the answer, with the failure in it. Elsewhere the
+   * text is kept as the answer and given to the agents in place of the host's.
+   */
+  function itemRewrite(decision: RewriteDecision): RewriteSink {
+    const { item, rewrite, answers, action, keeps, newText, labelChange } = decision;
+    const subject = item.ref;
+    const write = metaOf(subject)?.write;
+    const writable = !!write?.editWork;
+    const logs = !!write?.appendLog;
+    return {
+      on: logs ? "log" : "store",
+      async write() {
+        // The edit is worked out before anything is written, so the log's answer line can say what the store records. On the meta branch
+        // the labels go in the same edit: the proposed changes that still make sense on the Item now.
+        const patch: WorkPatch = {};
+        let labelsPlanned: { added: string[]; removed: string[] } | undefined;
+        if (writable && (newText !== undefined || !isEmptyChange(labelChange))) {
+          // The Item as the host has it now: another machine's board may have answered this park, or a person edited the description,
+          // before this board's store read it (#285).
+          const current = (await items!.work?.getWork(subject).catch(() => null)) ?? item;
+          const body = (current.body ?? "").trim();
+          // Accept never writes over a description changed since the rewrite was made from it. An Edit is a person's own text.
+          if (action === "accept" && newText !== undefined && descriptionChanged(rewrite, current)) {
+            // The board shows the Item as the host has it now.
+            if (options.syncNow) await options.syncNow();
+            else options.onRefresh?.();
+            return { refused: { status: 409, code: "BODY_CHANGED", message: `The description of ${subject.id} changed since the rewrite was written (on another board, or by an edit), so it cannot be accepted as it is: edit or reject it with the new text in view.` } };
+          }
+          if (newText !== undefined && newText !== body) patch.body = newText;
+          if (!isEmptyChange(labelChange)) {
+            const next = applyChange(current.labels, labelChange!);
+            if (next.add.length > 0 || next.remove.length > 0) {
+              patch.labels = next.labels;
+              labelsPlanned = { added: next.add, removed: next.remove };
+            }
+          }
+        }
+        // On an issue host only the issue's body is replaced (below). The issue already reads so: nothing is sent, and the description above is the text.
+        const describe = options.description;
+        const describable = newText !== undefined && !writable && describe !== undefined && subject.host === describe.host;
+        const unchanged = describable && newText === (item.body ?? "").trim();
+        // Where the board writes the description itself (an issue host, the rewrite not posted as comments), Accept never writes over one
+        // that changed since the rewrite, as on the meta branch. An Edit is a person's own text.
+        if (describable && action === "accept" && descriptionChanged(rewrite, item)) {
+          options.onRefresh?.();
+          return { refused: { status: 409, code: "BODY_CHANGED", message: `The description of ${subject.id} changed since the rewrite was written, so it cannot be accepted as it is: edit or reject it with the new text in view.` } };
+        }
+        // On the meta branch the store records the answers the log's line names (`answers`), so every machine reads back the same ones.
+        const logged = logs && keeps ? rewriteDecisionWords(decision, writable || unchanged, undefined, labelsPlanned, "") : undefined;
+        if (logs) {
+          const asked = (item.openQuestions ?? []).filter((question) => !question.proposal && question.question === decision.parkReason).pop();
+          const said = !keeps ? `Answered the triage's questions: ${answers.join(" | ")}` : `${action === "reject" ? "Rejected" : action === "edit" ? "Edited and accepted" : "Accepted"} the triage's rewrite${answers.length > 0 ? `, keeping the recommendations: ${answers.join(" | ")}` : ""}.`;
+          try {
+            await write!.appendLog!(subject, { kind: "answer", by: by(), fields: { answer: said, answers: rewriteAnswers(decision, logged), ...(asked ? naming(asked) : { toSet: decision.set }) } });
+          } catch (error) {
+            return { refused: { status: 502, code: "WRITE_REFUSED", message: `The answer is not recorded: it could not be written to ${subject.id}'s log (${error instanceof Error ? error.message : String(error)}). Try again.` } };
+          }
+        }
+        // The description is written next: when the host refuses, nothing is recorded and the rewrite still waits.
+        let written = false;
+        // The description itself was written here (not only labels): the job then waits until the store reads it back.
+        let bodyWritten = false;
+        let labelsDone: { added: string[]; removed: string[] } | undefined;
+        if (Object.keys(patch).length > 0) {
+          try {
+            const done = await write!.editWork!(subject, patch);
+            labelsDone = labelsPlanned;
+            const changed = [...(patch.body !== undefined ? ["description"] : []), ...(patch.labels !== undefined ? ["labels"] : [])];
+            if (write!.appendLog) await write!.appendLog(done.work, { kind: "edited", by: by(), fields: { changed, via: `triage, round ${rewrite.round}`, ...(patch.body !== undefined ? { was: rewrite.original } : {}), ...(labelsDone ? { labels: changeText({ add: labelsDone.added, remove: labelsDone.removed }) } : {}) } });
+            written = true;
+            bodyWritten = patch.body !== undefined;
+          } catch (error) {
+            return { refused: { status: 400, code: "WRITE_REFUSED", message: error instanceof Error ? error.message : String(error) } };
+          }
+        }
+        // A refusal does not stop the answer: the text is kept as the answer.
+        let replaced = false;
+        let replaceProblem: string | undefined;
+        if (describable && !unchanged) {
+          try {
+            replaced = await describe!.replace(subject, newText!);
+          } catch (error) {
+            replaceProblem = error instanceof Error ? error.message : String(error);
+          }
+        }
+        // And the label changes, one call per label; a refusal is noted like the description's.
+        let labelProblem: string | undefined;
+        if (!writable && !isEmptyChange(labelChange) && options.labels && subject.host === options.labels.host) {
+          try {
+            labelsDone = (await options.labels.change(subject, labelChange!)) ?? undefined;
+          } catch (error) {
+            labelProblem = error instanceof Error ? error.message : String(error);
+          }
+        }
+        const labelsFailed = labelProblem !== undefined ? ` Scope Soup could not change the labels (${labelProblem}): ${changeText(labelChange)}.` : "";
+        // As the log's line names it (meta branch), else as the writes went.
+        const recorded = logged ?? rewriteDecisionWords(decision, writable || replaced || unchanged, replaceProblem, labelsDone, labelsFailed);
+        return {
+          described: bodyWritten || replaced, wrote: written || replaced, decision: recorded,
+          ...(labelsDone ? { labels: labelsDone } : {}), ...(replaceProblem !== undefined ? { replaceProblem } : {}), ...(labelProblem !== undefined ? { labelProblem } : {}), ...(logs ? { logged: true } : {}),
+        };
+      },
+    };
   }
 
   /**
@@ -1899,78 +2175,6 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (written) await options.syncNow?.();
     options.onRefresh?.();
     return sendJson(response, 200, { recorded: true, settled, ...(written ? { written: true } : {}) });
-  }
-
-  /**
-   * A person settles a triage rewrite posted on GitHub. Accept first checks that the issue's body is still the one the
-   * rewrite read (else 409 BODY_CHANGED, and the board shows the new body next to the rewrite). Accept and Edit replace the description
-   *. Then an answer comment goes to each of the rewrite's questions and, keeping every recommendation, one to the rewrite with
-   * `proposal`. Nothing is kept in `person.answers`. A failed write leaves the rewrite waiting; pressing again skips what GitHub has.
-   */
-  async function rewriteOnHost(response: ServerResponse, item: WorkItem, rewrite: Rewrite, posted: { id: string; questions: string[] }, answers: string[], action: "accept" | "edit" | "reject", newText: string | undefined, parkedAt: string, labelChange: LabelChange | undefined): Promise<void> {
-    const subject = item.ref;
-    const ref = refKey(subject);
-    const host = options.questions!;
-    const keeps = keepsRecommendations(rewrite, answers);
-    const at = now().toISOString();
-    let written = false;
-    let labelsDone: { added: string[]; removed: string[] } | undefined;
-    // The page does not offer an Accept for a description that changed since the rewrite (`descriptionChanged`); a press of one is refused alike,
-    // unless an earlier press wrote the rewrite already (the issue reads it, made inert).
-    if (action === "accept" && newText !== undefined && descriptionChanged(rewrite, item, true) && !sameText(inertText(newText), item.body ?? "")) {
-      await options.syncNow?.();
-      options.onRefresh?.();
-      return sendError(response, 409, "BODY_CHANGED", `The description of ${subject.id} changed since the rewrite was written, so it cannot be accepted as it is: edit or reject it with the new text in view.`);
-    }
-    try {
-      // The issue reads so already (an earlier press wrote it): nothing to check or send.
-      if (newText !== undefined && newText !== (item.body ?? "").trim() && inertText(newText) !== (item.body ?? "").trim()) {
-        // Only Accept: an Edit is a person's own text, written with the new description in view.
-        if (action === "accept") await host.checkRewrite?.(subject, posted.id);
-        if (!options.description || !(await options.description.replace(subject, newText))) throw new Error(`Scope Soup cannot write the description of ${subject.id} on ${subject.host}.`);
-        written = true;
-      }
-      // The label changes, after the description and before the decision: one call per label that still makes sense, then a re-read.
-      if (!isEmptyChange(labelChange)) {
-        if (!options.labels || subject.host !== options.labels.host) throw new Error(`Scope Soup cannot change the labels of ${subject.id} on ${subject.host}.`);
-        labelsDone = (await options.labels.change(subject, labelChange!)) ?? undefined;
-      }
-      const given = new Set((store.get<WorkItem>(subject)?.answers ?? []).map((each) => each.to));
-      const posts: { to: string; answer: AnswerWrite }[] = [];
-      for (const [index, id] of posted.questions.entries()) {
-        const question = rewrite.questions[index];
-        if (given.has(id) || !question) continue;
-        posts.push({ to: id, answer: { answer: answers[index]!, textHash: itemTextHash(item), ...(question.options.length > 0 ? { options: optionTexts(question.options) } : {}) } });
-      }
-      if (keeps) {
-        const settled = action === "accept" ? "accepted" : action === "edit" ? "edited" : "rejected";
-        const said = newText === undefined
-          ? action === "accept" ? ACCEPTED_NO_TEXT : "Rejected the triage's rewrite: work from the description as it stands."
-          : `${action === "edit" ? "Edited and accepted" : "Accepted"} the triage's rewrite: the description above is the new text.`;
-        const labelsSaid = labelsDone && (labelsDone.added.length > 0 || labelsDone.removed.length > 0) ? ` Labels: ${changeText({ add: labelsDone.added, remove: labelsDone.removed })}.` : "";
-        posts.push({ to: posted.id, answer: { answer: `${said}${labelsSaid}`, proposal: settled } });
-      }
-      // The answers to the rewrite's questions and the decision on the rewrite go in one comment.
-      if (posts.length > 1 && host.answerMany) await host.answerMany(subject, posts.map(({ to, answer }) => ({ to, answer: { ...answer, by: by().who } })));
-      else for (const post of posts) await host.answer(subject, post.to, { ...post.answer, by: by().who });
-    } catch (error) {
-      // The board shows the issue as GitHub has it now: the new body next to the rewrite, or the description written already.
-      if (written || labelsDone || error instanceof BodyChanged) await options.syncNow?.();
-      options.onRefresh?.();
-      const reason = error instanceof Error ? error.message : String(error);
-      const already = `${written ? " The description was written already." : ""}${labelsDone ? " The labels were changed already." : ""}`;
-      if (error instanceof BodyChanged) return sendError(response, 409, "BODY_CHANGED", `${reason} Read the new description next to the rewrite, then edit or reject it.`);
-      if (error instanceof AlreadyAnswered) return sendError(response, 409, "ALREADY_ANSWERED", `${reason}${already}`);
-      store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: by().who, data: { reason: `Could not settle the triage's rewrite of ${subject.id} on ${subject.host}: ${reason}` } }, at);
-      return sendError(response, 400, "WRITE_REFUSED", `${reason}${already}`);
-    }
-    const outcome = store.tx(() => settleRewrite(store, subject, answers, action, by().who, at, parkedAt, newText === undefined ? [] : [newText, inertText(newText)], written));
-    options.onRefresh?.();
-    if ("refused" in outcome) return sendError(response, 409, outcome.refused === "parked-changed" ? "PARKED_CHANGED" : "NO_REWRITE", `${ref} parked on another rewrite now, or none: reload the item. Your answers are on ${subject.host}.`);
-    await keepAnswers(subject);
-    await finishAccepted(item, rewrite, answers);
-    if (written || labelsDone) await options.syncNow?.();
-    return sendJson(response, 200, { recorded: true, ...("rerun" in outcome ? { rerun: true } : { settled: outcome.settled }), ...(written ? { written: true } : {}), ...(labelsDone ? { labels: labelsDone } : {}) });
   }
 
   /**

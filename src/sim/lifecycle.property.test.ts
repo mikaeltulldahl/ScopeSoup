@@ -28,7 +28,7 @@ it("random runs keep the lifecycle rules, apart from the known failures, and rea
   // The first failure not on the known list, per rule; and every failure as rule and seed, for the list's entries.
   const first = new Map<string, RunResult>();
   const failed = new Set<string>();
-  const totals = { steps: 0, merges: 0, answers: 0, restarts: 0, accepted: 0, rejected: 0, closed: 0, retriagedInShare: 0, retriagedBeforeStart: 0 };
+  const totals = { steps: 0, merges: 0, answers: 0, restarts: 0, accepted: 0, rejected: 0, byIndex: 0, closed: 0, retriagedInShare: 0, retriagedBeforeStart: 0 };
   const waits = new Set<string>();
   // What the holds for a quick answer reached (#5).
   const holds = new Map<string, number>();
@@ -49,6 +49,7 @@ it("random runs keep the lifecycle rules, apart from the known failures, and rea
     totals.restarts += result.seen.get("restart") ?? 0;
     totals.accepted += result.seen.get("rewrite-accept") ?? 0;
     totals.rejected += result.seen.get("rewrite-reject") ?? 0;
+    totals.byIndex += result.seen.get("rewrite-answered-by-index") ?? 0;
     totals.closed += (result.seen.get("close-done") ?? 0) + (result.seen.get("close-abandoned") ?? 0);
     for (const w of result.waits) waits.add(w);
     for (const what of ["hold-timeout", "wrap-up-fallback", "restart-mid-hold", "push-failed", "answer-in-hold", "answer-in-wrap-up", "drop-in-hold", "branch-delete", "branch-keep", "scope-set", "assign", "reviewer-serial", "reviewer-parallel"]) holds.set(what, (holds.get(what) ?? 0) + (result.seen.get(what) ?? 0));
@@ -62,7 +63,7 @@ it("random runs keep the lifecycle rules, apart from the known failures, and rea
       if (n > 0) sum.seeds++;
     }
   }
-  t.diagnostic(`${seeds.length} seeds, ${totals.steps} steps, ${totals.merges} merges, ${totals.answers} answers, ${totals.accepted} rewrites accepted and ${totals.rejected} rejected, ${totals.closed} closes, ${totals.restarts} restarts, ${totals.retriagedInShare} triages taken again within the share and ${totals.retriagedBeforeStart} before a start`);
+  t.diagnostic(`${seeds.length} seeds, ${totals.steps} steps, ${totals.merges} merges, ${totals.answers} answers, ${totals.accepted} rewrites accepted and ${totals.rejected} rejected (${totals.byIndex} rewrite questions answered by index first), ${totals.closed} closes, ${totals.restarts} restarts, ${totals.retriagedInShare} triages taken again within the share and ${totals.retriagedBeforeStart} before a start`);
   const said = (each: string): string => `${busy.get(each)!.times} (${busy.get(each)!.seeds} seeds)`;
   t.diagnostic(`while busy: Merge queue picks over a running session ${said("queue-pick-over-session")}, a review among them ${said("queue-pick-over-review")}; picks over a session ${said("pick-over-session")}, a parked job ${said("pick-over-parked")}, an owed hand-over ${said("pick-over-hand-over")}; rewrites accepted and written over a session ${said("accept-over-session")}, a parked job ${said("accept-over-parked")}, an owed hand-over ${said("accept-over-hand-over")}`);
 

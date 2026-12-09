@@ -201,6 +201,76 @@ test("a triage's rewrite: keeping the recommendation accepts it in one action, t
   assert.equal((await post("/api/rewrite", { ref, parkedAt: at, answers: ["Metric"], action: "accept" })).status, 409);
 });
 
+test("meta branch: a parked rewrite's question answered by its index is recorded in the log and the store, and the rewrite stays parked, as on GitHub and Jira (#444, #459)", async () => {
+  const made = await post("/api/items", { title: "Tide heights", body: "Tide heights." });
+  const ref = made.body.ref as string;
+  const subject = { host: "metaBranch", kind: "work" as const, id: ref.split(":").pop()! };
+  const at = clock();
+  const questions = [
+    { question: "Metric or imperial?", options: [{ label: "Metric", description: "Metres." }, { label: "Imperial", description: "Feet." }], recommendation: "Metric" },
+    { question: "Round up or down?", options: [{ label: "down", description: "as the tables do" }, { label: "up", description: "safer" }], recommendation: "down" },
+  ];
+  const job: Job = {
+    item: subject, workspace: "w", branch: `scopesoup/${subject.id}`, failures: 0, fixRounds: 0, startedAt: at,
+    triage: { ready: true, size: "small", paths: [], decisions: questions, rewrite: "Show the tide heights in metres." },
+    at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage, round 1.", at }, ask: { is: "rewrite", rewrite: { original: "Tide heights.", text: "Show the tide heights in metres.", questions, round: 1 } } },
+  };
+  store.tx(() => saveJobs(store, { ...loadJobs(store), [ref]: job }));
+  const answered = await post("/api/answers", { ref, parkedAt: at, answers: [{ question: 1, answer: "up: safer" }] });
+  assert.equal(answered.status, 200, JSON.stringify(answered.body));
+  assert.equal(answered.body.recorded, true);
+  assert.equal(answered.body.released, false);
+  // In the log, naming the rewrite's question by its text and the park's set: no question line of the log is closed by it.
+  const line = store.get<WorkItem>(subject)?.log?.filter((each) => each.kind === "answer").pop();
+  assert.deepEqual([line?.fields.answer, line?.fields.toSet, line?.fields.toQuestion], ["up: safer", parkSet(job), "Round up or down?"]);
+  assert.deepEqual(loadAnswers(store).filter((each) => each.answer === "up: safer").map((each) => each.question), ["Round up or down?"]);
+  // The rewrite waits as it did, for its decision.
+  assert.equal(rewriteOf(loadJobs(store)[ref])?.round, 1);
+  assert.equal(parkedOf(loadJobs(store)[ref])?.at, at);
+  // The same answer sent again is not recorded twice; another one to the same question is refused, as is a question the rewrite does not have.
+  const again = await post("/api/answers", { ref, parkedAt: at, answers: [{ question: 1, answer: "up: safer" }] });
+  assert.deepEqual([again.status, again.body.already], [200, true]);
+  const other = await post("/api/answers", { ref, parkedAt: at, answers: [{ question: 1, answer: "down" }] });
+  assert.deepEqual([other.status, (other.body.error as { code: string }).code], [409, "ALREADY_ANSWERED"]);
+  const past = await post("/api/answers", { ref, parkedAt: at, answers: [{ question: 2, answer: "down" }] });
+  assert.deepEqual([past.status, (past.body.error as { code: string }).code], [409, "NO_OPEN_QUESTIONS"]);
+  assert.equal(loadAnswers(store).filter((each) => each.question === "Round up or down?").length, 1);
+  // The page shows the answer given, and the decision takes it: one answer per question. One that contradicts it is refused.
+  await refresh();
+  const shown = askOfParked((await page(ref)).parked, "rewrite").rewrite.questions.map((each) => each.answer);
+  assert.deepEqual(shown, [undefined, "up: safer"]);
+  const contradicting = await post("/api/rewrite", { ref, parkedAt: at, answers: ["Metric", "down"], action: "accept" });
+  assert.deepEqual([contradicting.status, (contradicting.body.error as { code: string }).code], [409, "ALREADY_ANSWERED"]);
+  // The same answer (by its option's label) is taken; not the recommendation, so the triage runs again, and the answer is kept once.
+  const decided = await post("/api/rewrite", { ref, parkedAt: at, answers: ["Metric", "up"], action: "accept" });
+  assert.equal(decided.status, 200, JSON.stringify(decided.body));
+  assert.equal(decided.body.rerun, true);
+  await refresh();
+  assert.deepEqual(knownAnswers(store).filter((each) => each.question === "Round up or down?").map((each) => each.answer), ["up: safer"]);
+});
+
+test("meta branch: a rewrite's question answered by index in the log, which this store does not have, is answered all the same (#444)", async () => {
+  const made = await post("/api/items", { title: "Tide depths", body: "Tide depths." });
+  const ref = made.body.ref as string;
+  const subject = { host: "metaBranch", kind: "work" as const, id: ref.split(":").pop()! };
+  const at = clock();
+  const questions = [{ question: "Chart datum?", options: [{ label: "Lowest", description: "Lowest tide." }, { label: "Mean", description: "Mean sea level." }], recommendation: "Lowest" }];
+  const job: Job = {
+    item: subject, workspace: "w", branch: `scopesoup/${subject.id}`, failures: 0, fixRounds: 0, startedAt: at,
+    triage: { ready: true, size: "small", paths: [], decisions: questions, rewrite: "Show depths below chart datum." },
+    at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage, round 1.", at }, ask: { is: "rewrite", rewrite: { original: "Tide depths.", text: "Show depths below chart datum.", questions, round: 1 } } },
+  };
+  store.tx(() => saveJobs(store, { ...loadJobs(store), [ref]: job }));
+  // Written to the log, and the store lost it (a crash before the settle, or a lost store).
+  await host.write!.appendLog!(subject, { kind: "answer", by: { who: "Ada", agent: false }, fields: { answer: "Mean", toSet: parkSet(job), toQuestion: "Chart datum?" } });
+  await refresh();
+  const other = await post("/api/answers", { ref, parkedAt: at, answers: [{ question: 0, answer: "Lowest" }] });
+  assert.deepEqual([other.status, (other.body.error as { code: string }).code], [409, "ALREADY_ANSWERED"]);
+  const again = await post("/api/answers", { ref, parkedAt: at, answers: [{ question: 0, answer: "Mean" }] });
+  assert.deepEqual([again.status, again.body.already], [200, true]);
+  assert.equal(store.get<WorkItem>(subject)?.log?.filter((each) => each.kind === "answer").length, 1);
+});
+
 test("another answer to a rewrite is recorded and sends the item back to its triage; the description is not changed", async () => {
   const made = await post("/api/items", { title: "Harbour names", body: "Harbour names." });
   const ref = made.body.ref as string;

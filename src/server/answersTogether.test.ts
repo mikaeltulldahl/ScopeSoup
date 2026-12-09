@@ -237,3 +237,63 @@ describe("a parked rewrite's question answered by its index (#459)", () => {
     });
   }
 });
+
+describe("GitHub: what one answer path checks as the meta branch does (#444)", () => {
+  const QUESTION: Decision = { question: "Metric or imperial?", options: [{ label: "Metric", description: "Metres." }, { label: "Imperial", description: "Feet." }], recommendation: "Metric" };
+  const board = async (ids: number[]) => {
+    const own = openStore(":memory:");
+    const result = validateConfig({ project: "tides", machineName: "laptop-a", repoPath: "/srv/clone" }, "/srv/scopesoup");
+    if (!result.ok) assert.fail(result.errors.join("\n"));
+    const gh = fakeIssues("harbour/tides", ids);
+    const ghHost = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: gh.fetch, allowWrites: true, conventions: true, records: gh.records.machine("laptop-a"), login: "scopesoup-bot" });
+    const onHost = createHostActions({ host: ghHost, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => result.config, store: own });
+    const server = createServer({ store: own, port: 0, questions: { host: "github", answer: onHost.answerQuestion!, answerMany: onHost.answerQuestions!, checkRewrite: onHost.checkRewrite! } });
+    const url = (await server.start()).url;
+    const send = (path: string, body: Record<string, unknown>) => fetch(`${url}${path}`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify(body) });
+    const read = async (id: string) => own.put((await ghHost.work.getWork(ref(id)))!, "sync", at);
+    return { own, gh, onHost, send, read, stop: async () => { await server.stop(); own.close(); } };
+  };
+  const codeOf = async (response: Response) => [response.status, ((await response.json()) as { error?: { code: string } }).error?.code];
+
+  test("a rewrite decided on GitHub asks nothing: an answer that names no question is refused, and nothing is posted", async () => {
+    const b = await board([7]);
+    try {
+      await b.read("7");
+      const rewrite = await b.onHost.postRewrite!(ref("7"), { round: 1, text: "Show the tides in metres." });
+      const asked = await b.onHost.askQuestions!(ref("7"), [{ ...QUESTION, parked: "needs-decision", step: "triage", rewrite: rewrite!.id }]);
+      saveJobs(b.own, {
+        [key("7")]: jobFor(ref("7"), {
+          at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage, round 1.", at }, ask: { is: "rewrite", rewrite: { original: "", text: "Show the tides in metres.", questions: [QUESTION], round: 1 }, posted: { id: rewrite!.id, questions: asked!.ids } } },
+          triage: { ready: true, size: "small", paths: [], decisions: [QUESTION], rewrite: "Show the tides in metres." },
+        }),
+      });
+      // Decided on another board: the question and the rewrite have their answers on GitHub.
+      await b.onHost.answerQuestions!(ref("7"), [{ to: asked!.ids[0]!, answer: { answer: "Metric" } }, { to: rewrite!.id, answer: { answer: "Rejected the triage's rewrite.", proposal: "rejected" } }]);
+      await b.read("7");
+      b.gh.clear();
+      assert.deepEqual(await codeOf(await b.send("/api/answer", { ref: key("7"), answer: "Go on with it." })), [409, "ALREADY_ANSWERED"]);
+      assert.deepEqual(b.gh.sent.filter((each) => each.call.startsWith("POST ")), []);
+    } finally {
+      await b.stop();
+    }
+  });
+
+  test("a stale page's answer to a question answered already is refused as answered, as on the meta branch", async () => {
+    const b = await board([8]);
+    try {
+      await b.read("8");
+      const asked = await b.onHost.askQuestions!(ref("8"), DECISIONS.map((each) => ({ ...each, parked: "needs-decision" as const, step: "triage" as const })));
+      saveJobs(b.own, {
+        [key("8")]: jobFor(ref("8"), {
+          at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Two questions.", at, questions: asked!.ids, askedAt: asked!.at }, ask: { is: "questions", list: DECISIONS } },
+          triage: { ready: true, size: "small", paths: [], decisions: DECISIONS },
+        }),
+      });
+      assert.equal((await b.send("/api/answers", { ref: key("8"), parkedAt: at, answers: [{ question: 0, answer: "down" }] })).status, 200);
+      assert.deepEqual(await codeOf(await b.send("/api/answers", { ref: key("8"), parkedAt: "2026-11-22T08:00:00Z", answers: [{ question: 0, answer: "up" }] })), [409, "ALREADY_ANSWERED"]);
+      assert.deepEqual(await codeOf(await b.send("/api/answers", { ref: key("8"), parkedAt: "2026-11-22T08:00:00Z", answers: [{ question: 1, answer: "metres" }] })), [409, "PARKED_CHANGED"]);
+    } finally {
+      await b.stop();
+    }
+  });
+});

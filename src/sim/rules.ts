@@ -117,8 +117,12 @@ function parkAnswered(i: ItemObs): boolean {
   if (!parked || !i.host) return false;
   const set = `${i.job!.parks ?? 0}@${parked.at}`;
   const log = i.host.log ?? [];
-  const asked = log.filter((line) => line.kind === "question" && line.fields.set === set).map((line) => Date.parse(line.at));
-  return log.some((line) => line.kind === "answer" && !line.by.agent && (line.fields.toSet === set || (typeof line.fields.to === "string" && asked.includes(Date.parse(line.fields.to)))));
+  const lines = log.filter((line) => line.kind === "question" && line.fields.set === set);
+  const asked = lines.map((line) => Date.parse(line.at));
+  // By its set, an answer with `toQuestion` answers only a question line of that text: one to a rewrite's question by its index (#444)
+  // names a question the rewrite's one line does not ask, and leaves the park waiting for its decision.
+  const ofSet = (line: (typeof log)[number]): boolean => line.fields.toSet === set && (typeof line.fields.toQuestion !== "string" || lines.some((one) => one.fields.question === line.fields.toQuestion));
+  return log.some((line) => line.kind === "answer" && !line.by.agent && (ofSet(line) || (typeof line.fields.to === "string" && asked.includes(Date.parse(line.fields.to)))));
 }
 
 /** Whether a person on another machine's board answered every question of the set this machine's job is parked on, as its store reads the log. */
@@ -159,7 +163,7 @@ function answersElsewhere(item: ItemObs["item"], machine: string | undefined, jo
   // An answer that names its set is that set's only: two parks of one instant (a park, its answer and the next park in one second, #284)
   // have questions at the same time, as the product reads it (`askedInLog`).
   return log.filter((line) => line.kind === "answer" && !line.by.agent && !!line.by.machine && line.by.machine !== machine
-    && (typeof line.fields.toSet === "string" ? line.fields.toSet === set : typeof line.fields.to === "string" && ofSet.some((q) => Date.parse(q.at) === Date.parse(line.fields.to as string))))
+    && (typeof line.fields.toSet === "string" ? line.fields.toSet === set && (typeof line.fields.toQuestion !== "string" || ofSet.some((q) => q.fields.question === line.fields.toQuestion)) : typeof line.fields.to === "string" && ofSet.some((q) => Date.parse(q.at) === Date.parse(line.fields.to as string))))
     .map((line) => `${line.at} ${String(line.fields.toSet ?? line.fields.to)} ${String(line.fields.answer)}`);
 }
 

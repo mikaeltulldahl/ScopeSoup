@@ -438,7 +438,8 @@ test("POST /api/answer with two open questions: the page lists both, the first a
   assert.equal((await post({ ref: key, answer: "Down" })).status, 400);
   assert.equal((await post({ ref: key, answer: "Down", question: -1 })).status, 400);
   assert.equal((await post({ ref: key, answer: "Down", question: "0" })).status, 400);
-  assert.equal((await post({ ref: key, answer: "Down", question: 2, parkedAt: T0 })).status, 404);
+  // An index past the questions is a stale page, refused with a 409 as on GitHub and Jira (one answer path, #444; was 404 here).
+  assert.equal((await post({ ref: key, answer: "Down", question: 2, parkedAt: T0 })).status, 409);
   // The index is tied to the parked state the page read: without it, refused; from another parked, a 409.
   assert.equal((await post({ ref: key, answer: "Down", question: 0 })).status, 400);
   const otherParked = await post({ ref: key, answer: "Down", question: 0, parkedAt: at(-30) });

@@ -1703,7 +1703,22 @@ export class SimWorld {
     const parked = page.parked;
     const ask = parked?.ask;
     if (ask?.is === "rewrite" && parkedAt) {
-      const choices = ask.rewrite.questions.map((q) => choose(q));
+      // Now and then a person answers one of the rewrite's questions by its index first, and decides on the rewrite later (#444, #459).
+      const unanswered = ask.rewrite.questions.filter((q) => q.answer === undefined);
+      if (!this.fair && unanswered.length > 0 && ((v >> 6) & 3) === 0) {
+        const q = unanswered[0]!;
+        const choice = choose(q);
+        const got = await this.request("POST", "/api/answers", { ref: key, parkedAt, answers: [{ question: q.index, answer: choice.text }] }, id);
+        if (got.status === 200 && !(got.json as { already?: boolean } | null)?.already) {
+          this.count("rewrite-answered-by-index");
+          this.ledger.answers.push({ step: this.step, item: key, text: choice.text });
+        }
+        return;
+      }
+      // One answered by its index already is decided with that answer, and is not a new answer.
+      const labelOf = (q: { options?: DecisionOption[] }, text: string): string | undefined =>
+        (q.options ?? []).map((o) => (typeof o === "string" ? o : o.label)).find((label) => text === label || text.startsWith(`${label}:`));
+      const choices = ask.rewrite.questions.map((q) => (q.answer !== undefined ? { text: q.answer, label: labelOf(q, q.answer), given: true } : { ...choose(q), given: false }));
       // Each answer at its question's place: one about an Item that is closed now is not asked, and has none (decision 184).
       const answers: string[] = [];
       const labels: (string | undefined)[] = [];
@@ -1737,7 +1752,7 @@ export class SimWorld {
         const proposes = ask.rewrite.text.replace(/\s+/g, " ").trim() !== ask.rewrite.original.replace(/\s+/g, " ").trim();
         if (settled === "accepted" && !same && proposes) this.ledger.texts.set(key, { title: page.item.title, body: ask.rewrite.text.trim() });
         if (settled === "edited") this.ledger.texts.set(key, { title: page.item.title, body: text });
-        choices.forEach(({ text }) => this.ledger.answers.push({ step: this.step, item: key, text }));
+        choices.forEach(({ text, given }) => given || this.ledger.answers.push({ step: this.step, item: key, text }));
         noteClose(Array.from(labels), decisions.map((decision) => (decision.duplicateOf ? decision.stopsOn : undefined)));
       }
       return;
