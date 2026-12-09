@@ -226,7 +226,8 @@ export function jobFromHost(item: WorkItem): Job | null {
     });
     job.triage ??= { ready: true, size: "medium", paths: [] };
     const ids = rewrite.questions.flatMap((question) => (question.id ? [question.id] : []));
-    const askedAt = rewrite.questions[rewrite.questions.length - 1]?.at;
+    // With no questions, the rewrite comment's own time, as `rewriteOnHost` keeps it: a read since then that lacks it says it was deleted.
+    const askedAt = rewrite.questions[rewrite.questions.length - 1]?.at ?? rewrite.at;
     const asks: Ask = {
       is: "rewrite",
       rewrite: { original: (item.body ?? "").trim(), text: rewrite.text, questions, round: rewrite.round, ...(rewrite.labels ? { labels: rewrite.labels } : {}) },

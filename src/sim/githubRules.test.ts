@@ -89,6 +89,24 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
     ]);
   });
 
+  test("P7: a rewrite with no questions rebuilt from GitHub after a lost store is released once its deleted comment is read (review of #452)", async () => {
+    await holdsOn("P7", { items: 4, level: 3, slots: 3, steps: 80, profile: "calm", on: "github" }, [
+      { kind: "tick" },
+      { kind: "end", item: "1002", v: 101 },
+      { kind: "tick" },
+      { kind: "lose-store" },
+      { kind: "switch", to: "resume" },
+      { kind: "tick" },
+      { kind: "on-github", item: "1002", act: "delete-comment", v: 19947 },
+      // The poll that reads every open issue again (the twelfth) is the one that sees the comment gone.
+      ...Array.from({ length: 12 }, (): Action => ({ kind: "sync" })),
+      { kind: "tick" },
+      { kind: "tick" },
+      { kind: "tick" },
+      { kind: "tick" },
+    ]);
+  });
+
   test("P1: seed 8, shrunk: a question deleted on GitHub is read at the next poll, also after a board's answer read the comments first", async () => {
     await holdsOn("P1", { items: 5, level: 3, slots: 1, steps: 80, profile: "normal", on: "github" }, [
       { kind: "tick" },
