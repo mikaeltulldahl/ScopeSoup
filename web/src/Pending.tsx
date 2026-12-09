@@ -41,6 +41,16 @@ let notice: string | null = null;
 const watchers = new Set<() => void>();
 const tell = () => watchers.forEach((watcher) => watcher());
 
+/** Renders the component again whenever the wait, a failure or a notice changes. */
+function useWait(): void {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const watcher = () => setTick((count) => count + 1);
+    watchers.add(watcher);
+    return () => void watchers.delete(watcher);
+  }, []);
+}
+
 /** The pick as one request: the server runs its steps in order and checks `seen` once, before the first (`POST /api/item/pick`). */
 const body = (change: Change): Record<string, unknown> => ({ ref: change.itemKey, seen: change.seen, steps: change.steps, ...(change.blockedBy ? { blockedBy: change.blockedBy } : {}) });
 
@@ -164,23 +174,13 @@ if (typeof window !== "undefined") window.addEventListener("pagehide", flush);
 
 /** The state picked for the Item that waits to be sent, if any; re-renders when the wait changes. */
 export function usePendingState(itemKey: string): StateKey | undefined {
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    const watcher = () => setTick((count) => count + 1);
-    watchers.add(watcher);
-    return () => void watchers.delete(watcher);
-  }, []);
+  useWait();
   return pending.filter((change) => change.itemKey === itemKey && change.state !== undefined).at(-1)?.state;
 }
 
 /** Whether the change queued as `id` still stands: from the press on, until it is undone or refused; re-renders when that changes. */
 export function useAsked(id: number | undefined): boolean {
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    const watcher = () => setTick((count) => count + 1);
-    watchers.add(watcher);
-    return () => void watchers.delete(watcher);
-  }, []);
+  useWait();
   return stillAsked(id, dropped);
 }
 
@@ -189,12 +189,7 @@ export function useAsked(id: number | undefined): boolean {
  * finished; re-renders when the wait changes.
  */
 export function usePendingMoves(board: object): Shown[] {
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    const watcher = () => setTick((count) => count + 1);
-    watchers.add(watcher);
-    return () => void watchers.delete(watcher);
-  }, []);
+  useWait();
   flying.board(board);
   return [...flying.list(), ...pending].flatMap((change) => (change.shown ? [change.shown] : []));
 }
@@ -207,12 +202,7 @@ export function showNotice(text: string): void {
 
 /** The toasts at the foot of the page: each pick that waits with its Undo, and a pick the server refused. */
 export function Toasts() {
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    const watcher = () => setTick((count) => count + 1);
-    watchers.add(watcher);
-    return () => void watchers.delete(watcher);
-  }, []);
+  useWait();
   if (pending.length === 0 && !failure && !notice) return null;
   const theme = words();
   return (
