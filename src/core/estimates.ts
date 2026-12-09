@@ -1,7 +1,7 @@
 // Estimates and progress, after Zuul (mean of the last 10 passed runs of the same job) and
 // Jenkins (bar capped at 99 %, "likely stuck" beyond 10 x the estimate).
 
-import type { Batch, Ref, Run } from "../model/types.ts";
+import type { Batch, BisectProbe, Ref, Run } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { durationWords, ms } from "./snapshot.ts";
 
@@ -71,8 +71,15 @@ function cleanBatchDuration(batch: Batch): number | null {
   return end - start;
 }
 
+/** The median: a batch that spanned a Stop, a restart or a sleep is one long outlier, and does not move it. */
+function median(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return Math.round(sorted.length % 2 === 1 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2);
+}
+
 /**
- * Mean duration of the last up-to-10 batches that were checked on this machine and merged at once: the whole batch, from its start
+ * Median duration of the last up-to-10 batches that were checked on this machine and merged at once: the whole batch, from its start
  * (building the chain) to its merge, which is also what the bar's clock counts. Null with no history. A batch checked locally has no
  * runs, so its estimate comes from here.
  */
@@ -82,8 +89,29 @@ export function localBatchEstimate(batches: readonly Batch[]): number | null {
     .sort((a, b) => (b.finishedAt ?? "").localeCompare(a.finishedAt ?? ""))
     .slice(0, HISTORY_SIZE)
     .map((batch) => cleanBatchDuration(batch) as number);
-  if (durations.length === 0) return null;
-  return Math.round(durations.reduce((sum, value) => sum + value, 0) / durations.length);
+  return durations.length === 0 ? null : median(durations);
+}
+
+function probeDuration(probe: BisectProbe): number | null {
+  if (probe.ms !== undefined) return probe.ms > 0 ? probe.ms : null;
+  const start = ms(probe.startedAt);
+  const end = ms(probe.finishedAt);
+  if (start === null || end === null || end <= start) return null;
+  return end - start;
+}
+
+/**
+ * Median duration of the last up-to-10 passed checks of the whole chain that the merge queue ran on this machine. A batch that bisects or
+ * reruns is not measured as a whole (it takes several checks): its bar follows the check that runs now against these.
+ */
+export function localCheckEstimate(batches: readonly Batch[]): number | null {
+  const durations = batches
+    .flatMap((batch) => batch.probes)
+    .filter((probe) => probe.status === "passed" && probe.run === undefined && !probe.reused && !probe.rerun && probeDuration(probe) !== null)
+    .sort((a, b) => (b.finishedAt ?? "").localeCompare(a.finishedAt ?? ""))
+    .slice(0, HISTORY_SIZE)
+    .map((probe) => probeDuration(probe) as number);
+  return durations.length === 0 ? null : median(durations);
 }
 
 /** History first, then the host's own estimate (Jenkins has one), else none. */
@@ -166,7 +194,7 @@ export function activeRuns(batch: Batch, runByKey: ReadonlyMap<string, Run>): Ru
 }
 
 /**
- * One bar for a batch. With no host runs (checked on this machine) it follows the whole batch, against the mean of the
+ * One bar for a batch. With no host runs (checked on this machine) it follows the whole batch, against the median of the
  * earlier ones (`batches` is that history). Otherwise it follows the run that will finish last. The ETA is the largest
  * remaining time over the batch's runs, and is given only once all of them have started
  * and all have an estimate (Zuul's rule).
@@ -177,8 +205,12 @@ export function batchProgress(batch: Batch, runByKey: ReadonlyMap<string, Run>, 
   const active = activeRuns(batch, runByKey);
   if (active.length === 0) {
     // Checked on this machine: the bar is the whole batch (its chain, the check, the merge): the clock from its start, the estimate
-    // the mean of the earlier batches measured the same way. Never the check alone: the time around it would count and not be estimated.
-    return running(batch.startedAt, localBatchEstimate(batches), now);
+    // the median of the earlier batches measured the same way. Never the check alone: the time around it would count and not be estimated.
+    const whole = batch.status === "testing" && !batch.probes.some((probe) => probe.status === "failed" || probe.rerun);
+    if (whole) return running(batch.startedAt, localBatchEstimate(batches), now);
+    // A batch that bisects or reruns takes several checks: the bar is the check that runs now.
+    const check = batch.probes.find((probe) => (probe.status === "queued" || probe.status === "running") && probe.run === undefined);
+    return running(check?.startedAt ?? batch.startedAt, localCheckEstimate(batches), now);
   }
   const started = active.filter((run) => run.status === "running");
   if (started.length === 0) {

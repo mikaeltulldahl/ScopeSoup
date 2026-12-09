@@ -146,6 +146,20 @@ test("a batch checked on this machine is measured and estimated as a whole: from
   assert.equal(alone.state, "indeterminate");
 });
 
+test("a batch that spanned a sleep does not move the estimate, and a batch that bisects is measured per check", () => {
+  const done = (id: number, seconds: number) =>
+    batch(id, [member(id, "merged")], { status: "merged", startedAt: at(-300 + id), finishedAt: new Date(Date.parse(at(-300 + id)) + seconds * 1000).toISOString(), probes: [{ prefix: 1, status: "passed", startedAt: at(-300 + id), finishedAt: new Date(Date.parse(at(-300 + id)) + 2_000).toISOString() }] });
+  const history = [...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((id) => done(id, 6)), done(10, 8 * 3600)];
+  const testing = batch(11, [member(11)], { startedAt: new Date(now.getTime() - 3_000).toISOString() });
+  assert.equal(batchProgress(testing, new Map(), [], [...history, testing], now).estimateMs, 6_000);
+  // Bisecting: the clock is the check that runs now (2 min ago), against the median of the earlier checks (2 s), not the batch's start.
+  const bisecting = batch(12, [member(12), member(13)], { status: "bisecting", startedAt: at(-30), probes: [{ prefix: 2, status: "failed", startedAt: at(-30), finishedAt: at(-20) }, { prefix: 1, status: "running", startedAt: new Date(now.getTime() - 5_000).toISOString() }] });
+  const progress = batchProgress(bisecting, new Map(), [], [...history, bisecting], now);
+  assert.equal(progress.elapsedMs, 5_000);
+  assert.equal(progress.estimateMs, 2_000);
+  assert.equal(progress.likelyStuck, false);
+});
+
 test("what the bar says of batches of 6 s (a check of 0.3 s), 26 s (20 s) and 10 min on this machine", () => {
   const words = (seconds: number, elapsedMs: number) => {
     const history = [1, 2, 3].map((id) => batch(id, [member(id, "merged")], { status: "merged", startedAt: at(-30 + id), finishedAt: new Date(Date.parse(at(-30 + id)) + seconds * 1000).toISOString(), probes: [{ prefix: 1, status: "passed", ms: 100 }] }));
