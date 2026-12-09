@@ -86,6 +86,7 @@ export function githubWorld(): World {
     if (call === `GET ${R}/3/comments`) return "read comments";
     if (call === `POST ${R}/3/comments`) return "post";
     if (call.startsWith(`PATCH ${R}/comments/`)) return "edit";
+    if (call.startsWith(`DELETE ${R}/comments/`)) return "take back";
     if (call === `POST ${R}/3/labels` && body.includes(GITHUB_LABEL)) return "label on";
     if (call.startsWith(`DELETE ${R}/3/labels/`)) return "label off";
     return "other";

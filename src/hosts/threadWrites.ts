@@ -36,6 +36,8 @@ export interface ThreadHost {
   post(subject: Ref, body: string): Promise<{ id: string; at: string }>;
   /** Puts the withdrawn question's `body` in the place of comment `id`. */
   withdraw(subject: Ref, id: string, body: string): Promise<void>;
+  /** Deletes Scope Soup's own comment `id`: a later copy of a question (`askQuestions`). */
+  remove(subject: Ref, id: string): Promise<void>;
   addNeedsDecision(subject: Ref): Promise<void>;
   /** Nothing when the label is not on. */
   removeNeedsDecision(subject: Ref): Promise<void>;
@@ -45,6 +47,31 @@ export interface ThreadHost {
 }
 
 export type ThreadWrites = Required<Pick<WritePort, "askQuestions" | "withdrawQuestions" | "answerQuestion" | "answerQuestions" | "postRewrite" | "checkRewrite" | "settleQuestions" | "keepAnswers">>;
+
+/** What `askQuestions` is asked, as far as a question comment's marker says it. */
+type Asked = { question: string; rewrite?: string };
+
+/**
+ * Scope Soup's open question comments asking these, oldest first: one for each question in turn (`found`), and the later copies of the
+ * same question (`extra`), which a post that landed though it failed and a read from before it can leave (#486).
+ */
+function copies(read: ThreadRead, questions: readonly Asked[]): { found: (RestComment | undefined)[]; extra: RestComment[] } {
+  const open = new Set(read.thread.openQuestions.map((question) => question.id));
+  const same = (comment: RestComment, question: Asked): boolean => {
+    if (!open.has(String(comment.id))) return false;
+    const data = readMarker(comment.body)?.data ?? {};
+    return data.question === question.question.trim() && data.rewrite === (question.rewrite ? Number(question.rewrite) : undefined);
+  };
+  const sorted = [...read.comments].sort((a, b) => a.id - b.id);
+  const taken = new Set<number>();
+  const found = questions.map((question) => {
+    const comment = sorted.find((each) => !taken.has(each.id) && same(each, question));
+    if (comment) taken.add(comment.id);
+    return comment;
+  });
+  const extra = sorted.filter((comment) => !taken.has(comment.id) && questions.some((question) => same(comment, question)));
+  return { found, extra };
+}
 
 export function threadWrites(source: ThreadHost): ThreadWrites {
   // Every write reads the thread with the answers the record keeps (#472), as the board does.
@@ -74,38 +101,37 @@ export function threadWrites(source: ThreadHost): ThreadWrites {
      * The label first (a token without the rights fails here, before anything is posted), then one comment per question, numbered on from
      * the issue's earlier questions (`Qn:`, never reused; nor a deleted one's, which the record keeps). A comment over the limit (a large
      * split) throws `TooLarge` before anything is written. A question still open with the same text and rewrite is the one already posted
-     * (a retry after a post the host took before it failed): it is not posted again.
+     * (a retry after a post the host took before it failed): it is not posted again. A post the host took though it answered with an
+     * error, and a read from before it, can still leave a question there twice: the thread is read again after posting, the oldest copy
+     * is the question, and the later copies are deleted (#486).
      */
     askQuestions: (subject, questions) => orLater(async () => {
-      const { comments, self, thread } = await host.read(subject);
-      const open = new Set(thread.openQuestions.map((question) => question.id));
-      const taken = new Set<number>();
-      const already = questions.map((question) => {
-        const found = comments.find((comment) => {
-          if (taken.has(comment.id) || !open.has(String(comment.id))) return false;
-          const data = readMarker(comment.body)?.data ?? {};
-          return data.question === question.question.trim() && data.rewrite === (question.rewrite ? Number(question.rewrite) : undefined);
-        });
-        if (found) taken.add(found.id);
-        return found;
-      });
+      const read = await host.read(subject);
+      const { comments, self } = read;
+      const before = copies(read, questions);
       let next = nextQuestionNumber(comments, self?.toLowerCase() ?? null, recordIn((await host.records?.read()) ?? null, subject).asked);
-      const asks = questions.map((question, index) => {
-        const found = already[index];
+      const asks = questions.map((question, index): { n: number; body?: string; posted?: { id: string; at: string } } => {
+        const found = before.found[index];
         if (found) return { n: questionNumber(found) ?? 0, posted: { id: String(found.id), at: found.created_at } };
         const n = next++;
         return { n, body: questionBody(n, question) };
       });
       for (const ask of asks) if (ask.body !== undefined) host.checkSize(subject, "A question", ask.body);
       await host.addNeedsDecision(subject);
+      for (const ask of asks) if (ask.body !== undefined) ask.posted = await host.post(subject, ask.body);
+      const after = asks.some((ask) => ask.body !== undefined) ? copies(await host.read(subject), questions) : before;
+      for (const extra of after.extra) await host.remove(subject, String(extra.id));
       const ids: string[] = [];
+      const numbers: number[] = [];
       let at = "";
-      for (const ask of asks) {
-        const posted = ask.body === undefined ? ask.posted : await host.post(subject, ask.body);
+      asks.forEach((ask, index) => {
+        const found = after.found[index];
+        const posted = found ? { id: String(found.id), at: found.created_at } : ask.posted!;
         ids.push(posted.id);
+        numbers.push(found ? questionNumber(found) ?? ask.n : ask.n);
         if (posted.at > at) at = posted.at;
-      }
-      return { ids, at, numbers: asks.map((ask) => ask.n) };
+      });
+      return { ids, at, numbers };
     }),
 
     /**

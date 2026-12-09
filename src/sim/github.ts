@@ -64,7 +64,7 @@ export interface Posted {
   issue: number;
   comment: RestComment;
   step: number;
-  /** Deleted by a person, at this step. */
+  /** Deleted, by a person or by Scope Soup (a later copy of a question, #486), at this step. */
   deleted?: number;
 }
 
@@ -232,7 +232,12 @@ export class SimGithub {
 
   private note(): void {
     const known = new Set(this.posted.map((each) => each.comment.id));
-    for (const [number, list] of this.fake.comments) for (const comment of list) if (!known.has(comment.id)) this.posted.push({ issue: Number(number), comment, step: this.ctx.step() });
+    const there = new Set<number>();
+    for (const [number, list] of this.fake.comments) for (const comment of list) {
+      there.add(comment.id);
+      if (!known.has(comment.id)) this.posted.push({ issue: Number(number), comment, step: this.ctx.step() });
+    }
+    for (const each of this.posted) if (each.deleted === undefined && !there.has(each.comment.id)) each.deleted = this.ctx.step();
   }
 
   /** Scope Soup edits and deletes only its own comments, and sets nobody's assignment. */
