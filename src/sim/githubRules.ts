@@ -56,7 +56,11 @@ const READINGS: Record<string, Reading> = {
   },
   B4: closedAsksNothing("the close of the Item a question names is read at the next poll"),
   C3: closedAsksNothing("a close on GitHub is read at the next poll"),
-  F2: boardOnly("what a person does on GitHub is in GitHub's own history with their name, and an edit at the board is there with the account's, beside a line `via: board` in the records", (r) => r.path === "/api/item/edit" || r.path === "/api/item/link"),
+  F2: {
+    why: "what a person does on GitHub is in GitHub's own history with their name, and an edit at the board is there with the account's, beside a line `via: board` in the records",
+    // At the first step the first read of the issues stands beside the request, and its events name nobody.
+    as: (o) => ({ ...o, requests: o.requests.filter((r) => !r.onGithub && r.path !== "/api/item/edit" && r.path !== "/api/item/link" && o.step > 0) }),
+  },
   B5: boardOnly("a close on GitHub during a tick is read at the next poll"),
   J3: {
     why: "a person files an issue on GitHub with the To do label, or puts it on before this machine has read the issue",
@@ -184,8 +188,9 @@ const P: Rule[] = [
           : [`words ${comment.body ?? ""}`];
         // Other words count twice only one right after the other: the same notice again after an answer is the next round's.
         const last = (memo.last ??= {}) as Record<string, string>;
-        if (names[0]!.startsWith("words ") && last[issue] !== names[0]) for (const key of Object.keys(had)) if (key.startsWith(`${issue} words `)) delete had[key];
-        last[issue] = names[0]!;
+        const said = names[0] ?? "";
+        if (said.startsWith("words ") && last[issue] !== said) for (const key of Object.keys(had)) if (key.startsWith(`${issue} words `)) delete had[key];
+        last[issue] = said;
         return first(names, (name) => {
           const key = `${issue} ${name}`;
           const before = posted.find((each) => each.comment.id === had[key]);
@@ -251,6 +256,21 @@ const P: Rule[] = [
         else if (isTick(o)) since[i.key]!++;
         void since;
         return null;
+      });
+    },
+  },
+  {
+    id: "P7",
+    why: "A triage rewrite that waits on GitHub can be decided: within two ticks it is what a job here is parked on, as only such a job takes Accept, Edit or Reject; a rewrite left with no job would wait for ever.",
+    check(o, _prev, memo) {
+      const since = (memo.since ??= {}) as Record<string, number>;
+      return first(o.items, (i) => {
+        const waiting = i.item.hostRecord?.rewrite;
+        const orphan = !!waiting && !closed(i) && i.item.needsDecision === true && rewritePosted(i.job)?.id !== waiting.id && i.w.kind !== "session" && !o.remote.down;
+        if (!orphan) delete since[i.key];
+        else if (!(i.key in since)) since[i.key] = 0;
+        else if (isTick(o)) since[i.key]!++;
+        return (since[i.key] ?? 0) > 2 ? `${i.id}'s rewrite comment ${waiting!.id} waits on GitHub, and no job here is parked on it, after ${since[i.key]} ticks` : null;
       });
     },
   },

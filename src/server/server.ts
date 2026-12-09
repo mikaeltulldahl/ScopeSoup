@@ -1027,6 +1027,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     });
     let released = false;
     const left = waits.filter((id) => (after.openQuestions ?? []).some((each) => each.id === id)).length;
+    // Posts that failed may have reached GitHub all the same: what they asked is moot once the person's answer starts the Item again.
+    const posting = parkedOf(job)?.retry === "post";
     if (job && parkedOf(job)) {
       const settled = questionsSettled(job, after);
       if (settled && !settled.withdrawn) released = releaseJob(store, item.ref, by().who, at, settled.reason);
@@ -1034,6 +1036,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       else if (waits.length === 0 && !rewritePosted(job) && parkedForAnswer(phaseOf(job))) {
         released = releaseJob(store, item.ref, by().who, at, `${by().who} answered: ${posts.map((post) => post.text).join(" | ")}`);
       }
+    }
+    if (released && posting) {
+      const problem = await answerByMove(store.get<WorkItem>(item.ref) ?? after, posts.map((post) => post.text).join(" | "));
+      if (problem) store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: by().who, data: { reason: `Could not answer what the failed post left on ${item.ref.host}: ${problem}` } }, at);
     }
     options.onRefresh?.();
     return sendJson(response, 200, { recorded: true, released, ...(waits.length > 1 ? { open: left } : {}) });

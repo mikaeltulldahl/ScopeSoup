@@ -46,4 +46,17 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { kind: "edit", item: "1002", v: 993367 },
     ]);
   });
+
+  test("P7: seed 12, shrunk: an answer to a post that failed starts the Item again and answers the rewrite that reached GitHub", async () => {
+    await holdsOn("P7", { items: 6, level: 3, slots: 2, steps: 80, profile: "calm", on: "github" }, [
+      { kind: "tick" },
+      { kind: "network", how: "lost", after: 10 },
+      { kind: "end", item: "1001", v: 235308 },
+      { kind: "tick" },
+      { kind: "answer", item: "1001", v: 245389 },
+      { kind: "tick" },
+      { kind: "tick" },
+      { kind: "tick" },
+    ]);
+  });
 });
