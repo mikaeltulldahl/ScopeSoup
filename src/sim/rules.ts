@@ -416,8 +416,10 @@ export const RULES: Rule[] = [
         if (given.has(k) && had.get(k)! > given.get(k)!) return `the answer "${a.answer}" on ${a.subject.id} is in the store's answers ${had.get(k)} times, but was given ${given.get(k)}`;
       }
       return first(o.started, (s) => {
-        const prompt = JSON.stringify(s.request.vars) + (s.request.message ?? "");
-        const missing = o.ledger.answers.find((a) => a.item === s.item && a.step < o.step && !prompt.includes(a.text));
+        // Line breaks aside: a prompt's history shows an answer of several lines (a reply on GitHub) on one.
+        const flat = (text: string): string => text.replace(/\\[nrt]|\s/g, " ").replace(/ +/g, " ");
+        const prompt = flat(JSON.stringify(s.request.vars) + (s.request.message ?? ""));
+        const missing = o.ledger.answers.find((a) => a.item === s.item && a.step < o.step && !prompt.includes(flat(a.text)));
         return missing ? `the ${s.role} session on ${s.item.split(":").pop()} is not told the answer "${missing.text}" (step ${missing.step})` : null;
       });
     },

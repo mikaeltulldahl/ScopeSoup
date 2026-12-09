@@ -47,6 +47,9 @@ const shownRing = (why: string): Reading => ({
   },
 });
 
+/** A tick while GitHub cannot be reached or refuses every request after a rate limit does not count as one that could have done it. */
+const unreachedTicks = (why: string): Reading => ({ why, as: (o) => (isTick(o) && (o.github?.limited || o.remote.down) ? { ...o, action: { kind: "sync" } } : o) });
+
 /**
  * Each write to GitHub takes 300 ms of the clock, also inside a tick, which reads the time once at its start: an Item whose timer ran out
  * during the tick waited for it when the tick looked.
@@ -91,6 +94,7 @@ const READINGS: Record<string, Reading> = {
     why: "a line in the records is this machine's once written, also while GitHub cannot be read back (and one the records' remote could not take yet is owed: this machine has it, waiting, and shares it at the next read that reaches the remote)",
     as: (o) => ({ ...o, items: o.items.map((i) => (o.github ? { ...i, item: { ...i.item, log: [...(i.item.log ?? []), ...o.github.mine(i.item.ref)] } } : i)) }),
   },
+  C2: unreachedTicks("the close goes to GitHub, and waits while GitHub cannot be reached or refuses after a rate limit"),
   A6: tickTime("each write to GitHub takes time, and a timer may run out while the tick writes"),
   H5: tickTime("as A6; and while GitHub refuses every request after a rate limit, nothing can be claimed to start"),
   A5: { why: "a reopen on GitHub is in the store after the next poll, so an Item whose state there is another is left out", as: (o) => ({ ...o, items: o.items.filter((i) => !i.host || closed(i) === closed({ ...i, item: i.host })) }) },
