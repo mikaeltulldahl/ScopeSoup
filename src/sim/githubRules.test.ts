@@ -145,4 +145,16 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { kind: "sync" },
     ]);
   });
+
+  test("B7: seed 60, shrunk: a rewrite whose question comment was deleted on GitHub is not rebuilt as waiting", async () => {
+    await holdsOn("B7", { items: 4, level: 2, slots: 2, steps: 80, profile: "normal", on: "github" }, [
+      { kind: "tick" },
+      { kind: "end", item: "1002", v: 187182 },
+      { kind: "tick" },
+      { kind: "on-github", item: "1002", act: "delete-comment", v: 965589 },
+      { kind: "answer", item: "1002", v: 147225 },
+      { kind: "tick" },
+      { kind: "tick" },
+    ]);
+  });
 });

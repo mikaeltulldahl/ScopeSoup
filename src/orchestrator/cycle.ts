@@ -715,6 +715,8 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
   if (gone.length > 0) {
     // The wait held no claim: only the machine that wins it goes on and writes to the host (#271).
     if (!(await holdFor(ctx, job))) return false;
+    // The rewrite comment and its other questions are answered, so the rewrite no longer waits there for a job to be rebuilt on it.
+    if ((await endOpenQuestions(ctx, job, item, `A question comment of the triage's rewrite (round ${rewrite.round}) was deleted on ${job.item.host}`)) === "failed") return false;
     const was = releaseIn(ctx.jobs, key, ACTOR, "start-over");
     if (!was) return false;
     ctx.commit("orchestrator.job_released", `A question comment of the triage's rewrite (round ${rewrite.round}) was deleted on ${job.item.host}: the Item is no longer parked, and it starts again at its triage.`, key, { was });
