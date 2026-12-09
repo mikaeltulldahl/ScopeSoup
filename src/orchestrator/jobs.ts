@@ -1549,7 +1549,15 @@ export function picks(answer: string | undefined, label: string): boolean {
  * change the description): then the rewrite, written for the recommendations, can be settled.
  */
 export function keepsRecommendations(rewrite: Rewrite, answers: readonly string[]): boolean {
-  return rewrite.questions.every((question, index) => picks(answers[index], question.recommendation) || (question.stopsOn !== undefined && picks(answers[index], question.stopsOn)) || (question.link !== undefined && picks(answers[index], REJECT_LINK)));
+  return rewrite.questions.every((question, index) => keepingAnswers(question).some((label) => picks(answers[index], label)));
+}
+
+/**
+ * The answers to a rewrite's question that keep the rewrite as written: its recommendation, its stopping answer, and a link proposal's
+ * Reject. The question's comment on an issue host carries them (`keeps`), so the host's needs-decision label follows the same rule.
+ */
+export function keepingAnswers(question: Decision): string[] {
+  return [question.recommendation, ...(question.stopsOn !== undefined ? [question.stopsOn] : []), ...(question.link !== undefined ? [REJECT_LINK] : [])].filter((label) => label.trim() !== "");
 }
 
 /** The link proposals of a rewrite the answers accept, in order. */
