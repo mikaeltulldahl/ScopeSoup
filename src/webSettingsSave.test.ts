@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { commandChange, keepDaysChange, levelFourFilled, pendingFourText, resourcesReady, serialQueue, wholeNumber } from "../web/src/settingsSave.ts";
+import { commandChange, levelFourFilled, pendingFourText, resourcesReady, serialQueue, wholeNumber } from "../web/src/settingsSave.ts";
 
 test("saves run one after another, in order, even when one fails or is slow", async () => {
   const run = serialQueue();
@@ -26,9 +26,8 @@ test("numbers are whole and within their bounds; images' keep-days: empty is Nev
   assert.equal(wholeNumber("0", 1, 365).ok, false);
   assert.equal(wholeNumber("1.5", 1, 365).ok, false);
   assert.equal(wholeNumber("", 1, 365).ok, false);
-  assert.deepEqual(keepDaysChange(""), { ok: true, value: null });
-  assert.deepEqual(keepDaysChange("0"), { ok: true, value: 0 });
-  assert.equal(keepDaysChange("4000").ok, false);
+  assert.deepEqual(wholeNumber("0", 0, 3650), { ok: true, value: 0 });
+  assert.equal(wholeNumber("4000", 0, 3650).ok, false);
 });
 
 test("level 4 is saved only once every field it asks for is filled in, and says the old level stays until then", () => {

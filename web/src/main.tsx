@@ -21,7 +21,7 @@ import { MachineSetupNote } from "./Connect.tsx";
 import { useRoute } from "./route.ts";
 import { StatusLine, UnsharedNotice } from "./StatusLine.tsx";
 import { Toasts } from "./Pending.tsx";
-import { allPaused, pausedSwitches, pausedText, switchesAt, switchPath } from "./switches.ts";
+import { allPaused, pausedSwitches, pausedText, switchPath } from "./switches.ts";
 import { mergeLane, queueShown } from "./mergeLane.ts";
 import { THEMES, taglineAt } from "./theme.ts";
 import { startThemes, useThemeId } from "./useTheme.ts";
@@ -39,9 +39,6 @@ function ItemDialog({ closeHref, children }: { closeHref: string; children: Comp
   );
 }
 
-/** Where the New item button sits in the top bar: "after-nav" (after Settings), "before-nav" (between "You are" and the tabs) or "after-project" (before "You are"). */
-const NEW_ITEM_AT: "after-nav" | "before-nav" | "after-project" = "before-nav";
-
 function App() {
   const { route: current, below: route, belowHash } = useRoute();
   const { data: board, error, reload } = useView(fetchBoard, "board");
@@ -52,16 +49,18 @@ function App() {
   const theme = THEMES[themeId];
   useProjectTab(board?.project, themeId);
 
-  const act = (path: Parameters<typeof post>[0]) => {
+  const act = (...paths: Parameters<typeof post>[0][]) => {
     setBusy(true);
-    post(path)
-      .then(() => setFailed(null), (problem: unknown) => setFailed(problem instanceof Error ? problem.message : String(problem)))
-      .finally(() => {
-        setBusy(false);
-        reload();
-      });
+    void Promise.allSettled(paths.map((path) => post(path))).then((settled) => {
+      const refused = settled.find((each) => each.status === "rejected");
+      setFailed(!refused ? null : refused.reason instanceof Error ? refused.reason.message : String(refused.reason));
+      setBusy(false);
+      reload();
+    });
   };
   const canWrite = board?.canWrite === true;
+  // The views drawn from the board itself; the others load what they show.
+  const onBoard = route.view === "overview" || route.view === "queue";
   const status = board?.status;
   // No level: board only (no project configuration), so there is no orchestrator to start.
   const level = status?.level;
@@ -85,9 +84,8 @@ function App() {
         </a>}
         {!IN_APP && board?.project && <ProjectHeader project={board.project} onError={setFailed} onRenamed={reload} />}
         {IN_APP && board?.project?.folders.includes("checkout") && <FolderButton folder="checkout" onError={setFailed} iconOnly title={checkoutHover(board.project)} />}
-        {canWrite && NEW_ITEM_AT === "after-project" && <NewItem />}
         {!IN_APP && <PersonPicker known={board?.people ?? []} names={board?.peopleNames} />}
-        {canWrite && NEW_ITEM_AT === "before-nav" && <NewItem />}
+        {canWrite && <NewItem />}
         <nav aria-label="Views">
           <a href="#/" aria-current={route.view === "overview" ? "page" : undefined}>{theme.words.startPage}</a>
           <a href="#/items" aria-current={route.view === "items" ? "page" : undefined}>{theme.words.itemMany.replace(/^./, (first) => first.toUpperCase())}</a>
@@ -104,7 +102,6 @@ function App() {
             </svg>
           </a>
         </nav>
-        {canWrite && NEW_ITEM_AT === "after-nav" && <NewItem />}
         <div class="actions">
           <button type="button" disabled={busy} onClick={() => act("/api/refresh")}>Sync now</button>
           {level !== undefined && (
@@ -131,7 +128,7 @@ function App() {
           ) : (
             <b>{pausedText(pausedList)}</b>
           )}{" "}
-          <button type="button" id="resume-all" class="lane-switch primary" disabled={busy} title="Resume every paused switch shown here, as the buttons on the lanes do." onClick={() => pausedList.forEach((name) => act(switchPath(name, switches[name])))}>
+          <button type="button" id="resume-all" class="lane-switch primary" disabled={busy} title="Resume every paused switch shown here, as the buttons on the lanes do." onClick={() => act(...pausedList.map((name) => switchPath(name, switches[name])))}>
             Resume all
           </button>
         </p>
@@ -158,8 +155,8 @@ function App() {
       ))}
       {board?.unshared && <UnsharedNotice notice={board.unshared} />}
       <main>
-        {board && route.view !== "settings" && route.view !== "stop" && route.view !== "activity" && route.view !== "commits" && route.view !== "usage" && route.view !== "items" && <StatusLine status={board.status} unshared={board.unshared !== undefined} />}
-        {!board && !error && route.view !== "settings" && route.view !== "stop" && route.view !== "activity" && route.view !== "commits" && route.view !== "usage" && route.view !== "items" && <p class="empty">Loading…</p>}
+        {board && onBoard && <StatusLine status={board.status} unshared={board.unshared !== undefined} />}
+        {!board && !error && onBoard && <p class="empty">Loading…</p>}
         {board && route.view === "overview" && <Overview board={board} busy={busy} onSwitch={act} />}
         {board && route.view === "queue" && <Queue board={board} />}
         {route.view === "items" && <ItemList key={route.query} query={route.query} />}

@@ -64,12 +64,18 @@ export function proposeCheckCommand(repoPath: string, options: MergeQueueOptions
   const manager = packageManager(repoPath, manifest);
   const words = [manager, "run", script];
   const from = `the ${script} script in package.json, run with ${manager}`;
-  if ((options.platform ?? process.platform) !== "win32") return { command: words, from };
+  if (!isShim(manager, options)) return { command: words, from };
+  return { command: ["cmd.exe", "/d", "/c", ...words], from: `${from} (through cmd.exe, since ${manager} is a shell shim here)` };
+}
+
+/** Whether the package manager is a .cmd file here, which starts only through a shell (Windows). */
+function isShim(manager: string, options: MergeQueueOptions): boolean {
+  if ((options.platform ?? process.platform) !== "win32") return false;
   try {
     resolveExecutable(manager, { env: options.env, platform: "win32" });
-    return { command: words, from };
+    return false;
   } catch {
-    return { command: ["cmd.exe", "/d", "/c", ...words], from: `${from} (through cmd.exe, since ${manager} is a shell shim here)` };
+    return true;
   }
 }
 
@@ -137,14 +143,7 @@ export function checkCandidates(repoPath: string, options: MergeQueueOptions = {
       const scripts = typeof manifest.scripts === "object" && manifest.scripts !== null ? (manifest.scripts as Record<string, unknown>) : {};
       const names = likelyFirst(Object.keys(scripts).filter((name) => typeof scripts[name] === "string" && !/^(pre|post)/.test(name) && !/^(start|dev|serve|watch|prepare)$/.test(name)));
       const manager = packageManager(repoPath, manifest);
-      let shim = false;
-      if ((options.platform ?? process.platform) === "win32") {
-        try {
-          resolveExecutable(manager, { env: options.env, platform: "win32" });
-        } catch {
-          shim = true;
-        }
-      }
+      const shim = isShim(manager, options);
       for (const name of names.slice(0, MAX_PER_KIND)) add([...(shim ? ["cmd.exe", "/d", "/c"] : []), manager, "run", name], `the ${name} script in package.json`);
     }
   } catch {
