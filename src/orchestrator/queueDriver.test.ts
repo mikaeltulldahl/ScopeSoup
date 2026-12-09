@@ -156,6 +156,20 @@ test("failedFiles reads a file right after a cross, not one a test's name mentio
   assert.deepEqual(failedFiles("\u2716 reads main.ts again (1ms)\n"), [WHOLE_CHECK]);
 });
 
+test("failedFiles names the whole check when one failure names no file, and never takes a test's name for a file", () => {
+  // The dot reporter: a file that failed as a whole and a test whose file is not named. Rerunning b alone would leave the test red.
+  assert.deepEqual(failedFiles("..X\n\u2716 t\\b.test.mjs (73ms)\n\u2716 reads main.ts again (0.4ms)\n"), [WHOLE_CHECK]);
+  assert.deepEqual(failedFiles("\u2716 src/config/validate.ts: rejects an empty list (0.9ms)\n"), [WHOLE_CHECK]);
+  // Node's spec report: each failure in its summary has the place it was defined just above it.
+  const spec = "\u2716 x (1ms)\n\u2716 failing tests:\n\ntest at src/a.test.ts:3:1\n\u2716 x (1ms)\n  AssertionError\n\n\u2716 y (2ms)\n  Error\n";
+  assert.deepEqual(failedFiles(spec), [WHOLE_CHECK]);
+  assert.deepEqual(failedFiles(spec.replace("\n\u2716 y", "\ntest at src/c.test.ts:9:1\n\u2716 y")), ["src/a.test.ts", "src/c.test.ts"]);
+  // TAP: a failure's place is in the block under it.
+  const tap = "not ok 1 - reads main.ts\n  ---\n  location: '/w/q/src/a.test.ts:4:1'\n  ...\nnot ok 2 - other\n  ---\n  duration_ms: 1\n  ...\n";
+  assert.deepEqual(failedFiles(tap, "/w/q"), [WHOLE_CHECK]);
+  assert.deepEqual(failedFiles(tap.replace("duration_ms: 1", "location: '/w/q/src/c.test.ts:2:3'"), "/w/q"), ["src/a.test.ts", "src/c.test.ts"]);
+});
+
 test("failedFiles reads the N failed: block of Scope Soup's own runner", () => {
   const out = [
     "100 passed",

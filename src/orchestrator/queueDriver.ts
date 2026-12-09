@@ -171,7 +171,11 @@ const tail = (text: string, chars: number): string => {
 
 const slashed = (path: string): string => path.replace(/\\/g, "/");
 
-/** The test files a failed check names: node's `test at <file>:<line>:<column>`, a file on a line that starts with FAIL or not ok, and one right after a cross (a cross also starts a test's name, which may mention any file). Never empty. */
+/**
+ * The test files a failed check names: node's `test at <file>:<line>:<column>`, TAP's `location:`, a file on a line that starts with
+ * FAIL or not ok, and one right after a cross (a cross also starts a test's name, which may mention any file). The whole check when
+ * a failure names no file, so that rerunning the files named never passes over one. Never empty.
+ */
 export function failedFiles(output: string, cwd = ""): string[] {
   const files: string[] = [];
   const add = (raw: string): void => {
@@ -187,11 +191,30 @@ export function failedFiles(output: string, cwd = ""): string[] {
     file = file.replace(/^\.\//, "");
     if (file !== "" && !files.includes(file)) files.push(file);
   };
+  const lines = output.split(/\r?\n/);
   for (const match of output.matchAll(/^\s*test at (\S+?):\d+:\d+\s*$/gm)) add(match[1] ?? "");
-  for (const line of output.split(/\r?\n/)) {
-    const match = /^\s*(?:FAIL|not ok)\b/.test(line) ? line.match(/([\w@.:/\\-]+\.[cm]?[jt]sx?)\b/) : line.match(/^\s*[✖×]\s+([\w@.:/\\-]+\.[cm]?[jt]sx?)(?=\s*(?:[(>:]|$))/);
-    if (match) add(match[1] ?? "");
-  }
+  // A failure whose file cannot be told: only the whole check reruns it.
+  let unknown = false;
+  // Node's spec report lists every failure again under `failing tests:`, each with the place it was defined just above it; only that list counts.
+  // TAP's place of a failure (`location:`) comes before a file its name may mention.
+  const summary = lines.findIndex((line) => /^\s*[✖×] failing tests:\s*$/.test(line));
+  /** TAP's place of the failure on line `at`: in the block under it, up to its `...`. */
+  const placeOf = (at: number): string | undefined => {
+    const end = lines.findIndex((each, index) => index > at && /^\s*(?:\.\.\.|(?:not )?ok\b)/.test(each));
+    return lines.slice(at + 1, end < 0 ? undefined : end).map((each) => /^\s*location: '?(.+?):\d+:\d+'?\s*$/.exec(each)?.[1]).find((each) => each !== undefined);
+  };
+  lines.forEach((line, at) => {
+    if (at <= summary) return;
+    let file: string | undefined;
+    if (/^\s*not ok\b/.test(line)) file = placeOf(at) ?? line.match(/([\w@.:/\\-]+\.[cm]?[jt]sx?)\b/)?.[1];
+    else if (/^\s*FAIL\b/.test(line)) file = line.match(/([\w@.:/\\-]+\.[cm]?[jt]sx?)\b/)?.[1];
+    else if (/^\s*[✖×]\s/.test(line)) file = line.match(/^\s*[✖×]\s+([\w@.:/\\-]+\.[cm]?[jt]sx?)(?=\s*(?:[(>]|$))/)?.[1];
+    else return;
+    if (file !== undefined) return add(file);
+    const above = lines.slice(0, at).findLast((each) => each.trim() !== "") ?? "";
+    if (summary < 0 || !/^\s*test at \S+:\d+:\d+\s*$/.test(above)) unknown = true;
+  });
+  if (unknown) return [WHOLE_CHECK];
   // A runner's `N failed:` block: indented `<path>:<line>  <name>` lines, each with the detail lines indented deeper below it.
   let inBlock = false;
   for (const line of output.split(/\r?\n/)) {
