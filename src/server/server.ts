@@ -826,9 +826,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const subject: Ref = item.ref;
     // A draft's one question, Approve or Deny (decision 173): the answer is the decision, nothing else is recorded.
     if (item.draft) return answerDraft(response, item, entries);
-    // Its Approve or Deny sent after the draft was decided elsewhere (a page read before), naming no question: not another Item's answer.
-    if (item.proposedBy && entries.some((each) => each.to === undefined && each.index === undefined && draftAction(each.text) !== undefined)) return sendError(response, 409, "NOT_A_DRAFT", `${item.ref.id} is not a draft any more: reload it.`);
     const parked = (snapshot.parked ?? []).find((each) => refKey(each.subject) === ref);
+    // Its Approve or Deny sent after the draft was decided elsewhere (a page read before), naming no question: not another Item's answer.
+    // A person's review of its change asks Approve too, and takes it (decision 212).
+    if (item.proposedBy && parked?.as !== "needs-review" && entries.some((each) => each.to === undefined && each.index === undefined && draftAction(each.text) !== undefined)) return sendError(response, 409, "NOT_A_DRAFT", `${item.ref.id} is not a draft any more: reload it.`);
     if (options.questions && subject.host === options.questions.host) return answerOnHost(response, item, parked, entries, parkedAt);
     // Naming a question in the log (`to`) answers that one, whoever asked it; one that is not open is refused below.
     if (parked?.ask?.is === "answered-elsewhere" && entries.some((each) => each.to === undefined)) return sendError(response, 409, "ALREADY_ANSWERED", parked.reason);
@@ -966,7 +967,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
           // An answer to another park's question (another machine's, read by a sync) is that park's: the job here waits on its own (#299).
           const ownPark = !each.asked?.set || (!!job && parkedOf(job) !== undefined && each.asked.set === parkSet(job));
           const picksUp = !released && !!parked && !!job && ownPark && parkedForAnswer(phaseOf(job));
-          if (picksUp) released = releaseJob(store, subject, by().who, at, `${by().who} answered: ${each.text}`);
+          if (picksUp) released = releaseJob(store, subject, by().who, at, `${by().who} answered: ${each.text}`, "go-on", each.text);
         }
         return { released, ...(left !== undefined ? { open: left } : {}) };
       });
@@ -1052,10 +1053,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const posting = parkedOf(job)?.retry === "post";
     if (job && parkedOf(job)) {
       const settled = questionsSettled(job, after);
-      if (settled && !settled.withdrawn) released = releaseJob(store, item.ref, by().who, at, settled.reason);
+      if (settled && !settled.withdrawn) released = releaseJob(store, item.ref, by().who, at, settled.reason, "go-on", posts.map((post) => post.text).join("\n"));
       // A rewrite's questions are followed by the tick (`followRewrite`), as replies on the host are: all the recommendations leave the rewrite for Accept.
       else if (waits.length === 0 && !rewritePosted(job) && parkedForAnswer(phaseOf(job))) {
-        released = releaseJob(store, item.ref, by().who, at, `${by().who} answered: ${posts.map((post) => post.text).join(" | ")}`);
+        released = releaseJob(store, item.ref, by().who, at, `${by().who} answered: ${posts.map((post) => post.text).join(" | ")}`, "go-on", posts.map((post) => post.text).join("\n"));
       }
     }
     if (released && posting) {

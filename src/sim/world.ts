@@ -164,6 +164,8 @@ export interface WorldOptions {
   on?: "github";
   /** Triage now and then proposes a restructuring (decision 179), and the person decides on it, with the connection breaking halfway. */
   restructures?: true;
+  /** A person reviews every approved change before the merge queue (`review.personReviews: "always"`, decision 212). */
+  personReviews?: true;
 }
 
 /** Another machine's person with the same restructuring on their page: the list they see, their Accept of it, and time that passes for every machine. */
@@ -213,7 +215,7 @@ export interface SimCaps {
   work: number;
 }
 
-function makeConfig(level: number, slots: number, machine = "laptop-a", caps?: SimCaps): ProjectConfig {
+function makeConfig(level: number, slots: number, machine = "laptop-a", caps?: SimCaps, personReviews = false): ProjectConfig {
   const result = validateConfig({
     project: "synthetic", machineName: machine, repoPath: "/srv/clone", level,
     settings: {
@@ -221,6 +223,7 @@ function makeConfig(level: number, slots: number, machine = "laptop-a", caps?: S
       ...(caps ? { waitingCapTriage: { value: caps.triage, reason: "simulator" }, waitingCapWork: { value: caps.work, reason: "simulator" } } : {}),
     },
     remoteUrl: "git@git.example.invalid:team/project.git", checkCommand: ["node", "check.js"],
+    ...(personReviews ? { review: { personReviews: "always" } } : {}),
   }, "/srv/scopesoup");
   if (!result.ok) throw new Error(result.errors.join("\n"));
   return result.config;
@@ -327,6 +330,8 @@ export class SimWorld {
   lastTick: TickReport | null = null;
   readonly ageing: boolean;
   readonly restructures: boolean;
+  /** A person reviews every approved change before the merge queue (decision 212). */
+  readonly personReviews: boolean;
   /** An Item the person closed and opens again soon (`restructuring`). */
   wantedBack: string | undefined;
   /** By the ref key of the Item: the texts its triage started with, when it proposed a restructuring. */
@@ -383,7 +388,8 @@ export class SimWorld {
     this.remote = machine?.remote ?? new MetaRemote();
     this.git = machine?.git ?? new FakeGit();
     this.requests = machine?.requests;
-    this.configNow = makeConfig(options.level, options.slots, this.machine);
+    this.personReviews = options.personReviews === true;
+    this.configNow = makeConfig(options.level, options.slots, this.machine, undefined, this.personReviews);
     this.source = { load: () => ({ config: this.configNow, changed: false }) };
     this.github = options.on === "github" ? new SimGithub({
       ms: () => this.ms, pass: (ms) => void (this.ms += ms), step: () => this.step, down: () => this.remote.down > 0, machine: this.machine, count: (what) => this.count(what),
@@ -854,14 +860,14 @@ export class SimWorld {
         return;
       }
       case "level":
-        this.configNow = makeConfig(action.to, this.configNow.settings.maxParallelSessions.value, this.machine, this.caps());
+        this.configNow = makeConfig(action.to, this.configNow.settings.maxParallelSessions.value, this.machine, this.caps(), this.personReviews);
         this.count("level");
         return;
       case "slots":
-        this.configNow = makeConfig(this.configNow.level, action.to, this.machine, this.caps());
+        this.configNow = makeConfig(this.configNow.level, action.to, this.machine, this.caps(), this.personReviews);
         return;
       case "caps":
-        this.configNow = makeConfig(this.configNow.level, this.configNow.settings.maxParallelSessions.value, this.machine, { triage: action.triage, work: action.work });
+        this.configNow = makeConfig(this.configNow.level, this.configNow.settings.maxParallelSessions.value, this.machine, { triage: action.triage, work: action.work }, this.personReviews);
         this.count("caps");
         return;
       case "sync":
@@ -961,7 +967,7 @@ export class SimWorld {
         this.usage(false);
         applyControl(this.store, "resume", this.now(), "simulator", PERSON);
         for (const role of ["triage", "implement", "review", "mergeQueue"] as const) applyControl(this.store, `${role}.start`, this.now(), "simulator", PERSON);
-        if (this.configNow.level < 2) this.configNow = makeConfig(2, this.configNow.settings.maxParallelSessions.value, this.machine, this.caps());
+        if (this.configNow.level < 2) this.configNow = makeConfig(2, this.configNow.settings.maxParallelSessions.value, this.machine, this.caps(), this.personReviews);
         return;
     }
   }

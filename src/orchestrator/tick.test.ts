@@ -580,6 +580,100 @@ test("level 4 (Autopilot): triage, implement and review start, and the reviewed 
   assert.equal(w.runner.main, MAIN_START, "the session did not merge: Scope Soup merges at level 4");
 });
 
+test("level 4 with a person's review always (decision 212): the approved change waits for a person; Approve hands it to the merge queue", async () => {
+  const queue = fakeQueue();
+  const w = world(config({ level: 4, ...MERGES, review: { personReviews: "always" } }), [item("1")]);
+  w.queue = queue;
+  await toHandOver(w);
+  assert.deepEqual(queue.enqueued, [], "nothing goes to the queue before a person's review");
+  assert.equal(parkedOf(w.job("1"))?.as, "needs-review");
+  assert.match(parkedOf(w.job("1"))?.reason ?? "", /A person reviews it before the merge queue: the project's setting is that a person reviews every change\. Approve, or write findings/);
+  assert.equal(loadSnapshot(w.store, new Date(w.clock.ms).toISOString()).parked?.[0]?.ask?.is, "question");
+  assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "Ada approved.", "go-on", "Approve: into the merge queue"));
+  answerInLog(w, "1", "Approve: into the merge queue");
+  await w.run();
+  assert.deepEqual(queue.enqueued, ["1 scopesoup/1"]);
+  assert.equal(parkedOf(w.job("1"))?.as, "queued");
+  assert.deepEqual(roles(w), ["triage", "implement", "review"]);
+});
+
+test("a commit made while the change waits for a person (a push, a turn) is not what they approved: back to review, not to the queue (decision 212)", async () => {
+  const queue = fakeQueue();
+  const w = world(config({ level: 4, ...MERGES, review: { personReviews: "always" } }), [item("1")]);
+  w.queue = queue;
+  await toHandOver(w);
+  assert.equal(parkedOf(w.job("1"))?.as, "needs-review");
+  const reviewed = w.job("1")!.reviewedHead;
+  w.runner.headSha = "6".repeat(40);
+  assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "Ada approved.", "go-on", "Approve: into the merge queue"));
+  answerInLog(w, "1", "Approve: into the merge queue");
+  await w.run();
+  assert.deepEqual(queue.enqueued, [], "the new commit is not handed over");
+  assert.equal(stepAt(w.job("1")!), "review");
+  assert.notEqual(reviewed, "6".repeat(40));
+  w.clock.ms += 1000;
+  await w.run();
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.equal(parkedOf(w.job("1"))?.as, "needs-review", "the reviewed new revision waits for the person again");
+  assert.deepEqual(queue.enqueued, []);
+});
+
+test("a person's findings on the approved change go back to the implementor, then review, then the person again (decision 212)", async () => {
+  const queue = fakeQueue();
+  const w = world(config({ level: 4, ...MERGES, review: { personReviews: "always" } }), [item("1")]);
+  w.queue = queue;
+  await toHandOver(w);
+  assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "Ada answered.", "go-on", "Rename the function."));
+  answerInLog(w, "1", "Rename the function.");
+  await w.run();
+  assert.equal(stepAt(w.job("1")!), "implement");
+  assert.match(w.runner.requests.at(-1)?.message ?? "", /A person reviewed the change the reviewer approved, and asks for these changes:\nRename the function\.\nFix them and commit\./);
+  w.runner.headSha = "5".repeat(40);
+  await step(w, "1", "succeeded", IMPLEMENT_OK);
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.deepEqual(roles(w), ["triage", "implement", "review", "implement", "review"]);
+  assert.equal(parkedOf(w.job("1"))?.as, "needs-review", "the new revision waits for the person again");
+  assert.deepEqual(queue.enqueued, []);
+});
+
+test("a person's review by the criteria: a guarded path, the reviewer's verdict on the words, or the Item's label; else straight to the queue (decision 212)", async () => {
+  const run = async (review: Record<string, unknown>, opts: { paths?: string[]; person?: string; labels?: string[] } = {}) => {
+    const queue = fakeQueue();
+    const w = world(config({ level: 4, ...MERGES, review }), [item("1", { labels: opts.labels ?? [] })]);
+    w.queue = queue;
+    if (opts.paths) w.runner.paths = opts.paths;
+    w.store.addUsageSample(usage(0.1, 0.1));
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    await step(w, "1", "succeeded", IMPLEMENT_OK);
+    await step(w, "1", "succeeded", { ...REVIEW_OK, ...(opts.person ? { person: opts.person } : {}) });
+    return { as: parkedOf(w.job("1"))?.as, reason: parkedOf(w.job("1"))?.reason ?? "", w };
+  };
+  const guarded = await run({ personReviews: "criteria", personPaths: ["/src/billing/"] }, { paths: ["src/billing/pay.ts", "README.md"] });
+  assert.equal(guarded.as, "needs-review");
+  assert.match(guarded.reason, /it changes src\/billing\/pay\.ts, which the project's paths for a person's review match/);
+  assert.equal((await run({ personReviews: "criteria", personPaths: ["/src/billing/"] }, { paths: ["docs/billing/x.md"] })).as, "queued");
+  const words = await run({ personReviews: "criteria", personCriteria: "a person reviews all production code" }, { person: "It changes production code." });
+  assert.equal(words.as, "needs-review");
+  assert.match(words.reason, /the reviewer judged the project's criterion to hold: It changes production code\./);
+  assert.equal(words.w.job("1")?.personAsked, "a person reviews all production code", "what the reviewer was asked is kept with its review");
+  assert.match(words.w.runner.requests.find((each) => each.role === "review")?.vars.personReview ?? "", /<criterion>a person reviews all production code<\/criterion>/);
+  // The reviewer answers "no" when it does not hold; no answer at all is a person's review (it fails closed).
+  assert.equal((await run({ personReviews: "criteria", personCriteria: "a person reviews all production code" }, { person: "No." })).as, "queued", "the reviewer said it does not hold");
+  const silent = await run({ personReviews: "criteria", personCriteria: "a person reviews all production code" });
+  assert.equal(silent.as, "needs-review");
+  assert.match(silent.reason, /the reviewer did not say whether the project's criterion holds/);
+  assert.equal((await run({ personReviews: "never" }, { person: "It changes production code." })).as, "queued", "no criterion to judge: the reviewer's word alone asks for nobody");
+  assert.equal((await run({ personReviews: "never" }, { labels: ["person-review"] })).as, "needs-review", "the label asks for a person whatever the setting");
+});
+
+test("below level 4 nobody waits for a person's review: the implementor merges after the agent review (decision 212)", async () => {
+  const w = world(config({ level: 3, ...MERGES, review: { personReviews: "always" } }), [item("1")]);
+  w.queue = fakeQueue();
+  await toHandOver(w);
+  assert.equal(parkedOf(w.job("1"))?.as, "queued");
+});
+
 test("a review that started on a branch its catch-up moved (another machine's pushed work merged in) approves the head it saw (#282)", async () => {
   const queue = fakeQueue();
   const w = world(config({ level: 4, ...MERGES }), [item("1")]);

@@ -10,6 +10,6 @@ Title: {{itemTitle}}
 Verification: {{verification}}
 </item>{{history}}
 
-{{allowedCommands}} {{media}} {{decisions}} {{nothingCommitted}}
+{{allowedCommands}} {{media}} {{decisions}} {{nothingCommitted}} {{personReview}}
 
 Answer: `verdict` (approve, or changes when something must be fixed first), `findings` (each `must` or `should`, the `file`, and what to change; `ask` true for a decision that should have been a question), and `drafts` only for separate work you found that no Item covers (a title, description and verification each); a person approves them before they become Items.

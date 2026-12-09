@@ -389,7 +389,7 @@ function testTurn(situation: Situation, ctx: TurnContext): Draft {
 function parkedTurn(parked: Parked, situation: Situation, now: Date): Draft {
   const { as, ask, reason, at: since } = parked;
   const { change, item } = situation;
-  const person = as === "needs-decision" || as === "not-ready" ? undefined : personOf(situation);
+  const person = as === "needs-decision" || as === "needs-review" || as === "not-ready" ? undefined : personOf(situation);
   const base = { ...(person ? { actor: "person" as const, person } : { actor: "anyone" as const }), tone: "yours" as const, since };
   switch (ask?.is) {
     case "answered-elsewhere":
@@ -398,6 +398,8 @@ function parkedTurn(parked: Parked, situation: Situation, now: Date): Draft {
     case "posting":
       return { actor: "nobody", tone: "waiting", since, reason };
     case "question": {
+      // A person's review of the approved change (decision 212): Approve, or findings in their own words.
+      if (as === "needs-review") return { ...base, waits: "a review", reason: `Review the change: ${reason}` };
       // An implementor holding the Item for a quick answer (#5, #338): how long its session still waits, warm, for the answer.
       const left = ask.holdUntil ? Date.parse(ask.holdUntil) - now.getTime() : undefined;
       const hold = left === undefined ? "" : left > 0 ? ` (its session waits ${durationWords(left)} more for a quick answer, then sums up and stops)` : " (its session's wait for a quick answer is over; it sums up and stops)";

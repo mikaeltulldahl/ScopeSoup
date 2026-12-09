@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -26,7 +26,7 @@ import { realGit } from "./process.ts";
 import { triagedNow, triagedText, staleWithoutGit, usablePaths } from "./recheck.ts";
 import { sessionResultKey } from "./runner.ts";
 import { tick } from "./tick.ts";
-import { changeStat, commitsTouching } from "./worktree.ts";
+import { changedPaths, changeStat, commitsTouching } from "./worktree.ts";
 import { withoutTriageKeys } from "../server/triage.ts";
 import { loadSnapshot } from "../server/snapshot.ts";
 
@@ -443,6 +443,27 @@ test("changeStat: each path the branch changes against where it left main, with 
     git("commit", "-q", "-m", "main moves on");
     const stat = await changeStat(realGit, dir, "main", "origin", "scopesoup/1");
     assert.deepEqual(stat.sort((a, b) => a.path.localeCompare(b.path)), [{ path: "a.txt", lines: 3 }, { path: "b c.txt", lines: 1 }]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test("changedPaths: a moved file counts at both paths, and a name with letters outside ASCII is read as it is (decision 212)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "scopesoup-paths-"));
+  try {
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: dir, encoding: "utf8" }).trim();
+    git("init", "-q", "-b", "main");
+    mkdirSync(join(dir, "billing"));
+    writeFileSync(join(dir, "billing", "pay.ts"), "export const pay = 1;\n".repeat(20));
+    git("add", ".");
+    git("commit", "-q", "-m", "start");
+    git("checkout", "-q", "-b", "scopesoup/1");
+    git("mv", "billing/pay.ts", "pay.ts");
+    writeFileSync(join(dir, "såg.ts"), "x\n");
+    git("add", ".");
+    git("commit", "-q", "-m", "work");
+    const paths = await changedPaths(realGit, dir, "main", "origin", "scopesoup/1");
+    assert.deepEqual([...paths].sort(), ["billing/pay.ts", "pay.ts", "såg.ts"]);
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   }
