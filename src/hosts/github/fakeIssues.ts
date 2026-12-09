@@ -65,6 +65,8 @@ export interface FakeIssues {
    * it. A login not set here that has commented as an owner, member or collaborator has write; any other has read.
    */
   permissions: Map<string, string>;
+  /** A custom repository role's base (`read`, `triage`, `write`, `maintain`), by its name in `permissions`. */
+  customBase: Map<string, string>;
   /** A comment from someone else on issue `number` (`association` OWNER, COLLABORATOR, NONE, ...). */
   reply(number: number, login: string, association: string, body: string): RestComment;
   /** Deletes a comment, as a person can on GitHub. */
@@ -177,7 +179,7 @@ export function fakeIssues(repo: string, numbers: number[], others: { repo: stri
 
   const fake: FakeIssues = {
     calls: [], sent: [], issues, records: memoryRecords(() => fake.clock), blockedBy: new Map(), dropsDependencies: false, refuses: new Set(),
-    comments: new Map(), labels: new Set(), labelDescriptions: new Map(), permissions: new Map(), login: "scopesoup-bot", clock: "2026-11-22T09:00:00Z", dropsLabels: false, notModified: 0, refusesSubIssues: false, refusesComments: false,
+    comments: new Map(), labels: new Set(), labelDescriptions: new Map(), permissions: new Map(), customBase: new Map(), login: "scopesoup-bot", clock: "2026-11-22T09:00:00Z", dropsLabels: false, notModified: 0, refusesSubIssues: false, refusesComments: false,
     reply: (number, login, association, body) => addComment(number, login, association, body),
     timeline: new Map(),
     reopen(number) {
@@ -227,7 +229,9 @@ export function fakeIssues(repo: string, numbers: number[], others: { repo: stri
         const login = decodeURIComponent(path.slice(`/repos/${repo}/collaborators/`.length, -"/permission".length));
         const commented = [...fake.comments.values()].flat().some((each) => each.user?.login === login && ["OWNER", "MEMBER", "COLLABORATOR"].includes(each.author_association ?? ""));
         const role = fake.permissions.get(login) ?? (login === fake.login ? "admin" : commented ? "write" : "read");
-        answer = [200, { permission: role === "maintain" ? "write" : role === "triage" ? "read" : role, role_name: role }];
+        // `permission` is the role's base, said in the older words: maintain is write, triage is read.
+        const base = fake.customBase.get(role) ?? role;
+        answer = [200, { permission: base === "maintain" ? "write" : base === "triage" ? "read" : base, role_name: role }];
       }
       else if (method === "GET" && path.startsWith(`/repos/${repo}/pulls?`)) answer = [200, []];
       else if (method === "GET" && path.startsWith(`/repos/${repo}/actions/`)) answer = [200, { total_count: 0, workflow_runs: [], workflows: [], runners: [] }];

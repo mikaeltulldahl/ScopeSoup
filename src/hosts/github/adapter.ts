@@ -50,6 +50,8 @@ export interface GitHubConfig {
   records?: Records;
   /** Told the name of each label Scope Soup created (not one that existed), for offboarding's manifest. */
   onLabelCreated?: (name: string) => void;
+  /** Where a problem that does not stop the host is said (the token may not read who has push rights). Default `console.warn`. */
+  log?: (line: string) => void;
 }
 
 export interface GitHubHost extends Host {
@@ -247,7 +249,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
   };
 
   // Who may answer: people with push rights, asked of GitHub and kept a while (decision 221).
-  const rights = pushRights(client, now);
+  const rights = pushRights(client, now, config.log ?? ((line: string) => console.warn(line)));
   const commented = config.conventions
     ? withConventions(plainWork, { client, scope, ownLogin, now, pushRights: rights, bodySha: (id) => bodyShas.get(id), ...(records ? { records } : {}) })
     : plainWork;
@@ -571,7 +573,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     const self = await ownLogin();
     const comments = (await client.list<RestComment>(r(`/issues/${subject.id}/comments?per_page=100`))).data;
     const own = self?.toLowerCase() ?? null;
-    return { comments, self, thread: readThread(subject, comments, own, await rights.mayAnswer(comments, own)) };
+    return { comments, self, thread: readThread(subject, comments, own, (await rights.mayAnswer(comments, own)).may) };
   }
 
   /** A comment over the limit is refused before anything is written. */

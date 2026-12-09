@@ -95,7 +95,7 @@ export const byAssociation: MayAnswer = (comment) => ANSWERING_ASSOCIATIONS.has(
  * The trust rule: any marker counts from the token's own login (`self`, lower case); an answer marker
  * or a reply also from whom `mayAnswer` names. Everything else is a plain comment.
  */
-export function trusted(comment: RestComment, self: string | null, as: "marker" | "answer", mayAnswer: MayAnswer = byAssociation): boolean {
+export function trusted(comment: RestComment, self: string | null, as: "marker" | "answer", mayAnswer: MayAnswer): boolean {
   const login = comment.user?.login?.toLowerCase();
   if (!login) return false;
   if (self !== null && login === self) return true;
@@ -380,13 +380,14 @@ export function hostRecordOf(thread: Thread, kept: ItemRecord, bodyKnown: (sha: 
 
 /**
  * The number the next question on the issue gets: one more than any its trusted question or answer markers name, so none is reused.
- * And more than `used` (the record's highest, which counts deleted questions).
+ * And more than `used` (the record's highest, which counts deleted questions). A number counts here from more people than may answer
+ * (by association): a number too high only skips one.
  */
 export function nextQuestionNumber(comments: RestComment[], self: string | null, used = 0): number {
   let highest = used;
   for (const comment of comments) {
     const marker = readMarker(comment.body);
-    if (!marker || (marker.kind !== "question" && marker.kind !== "answer") || !trusted(comment, self, marker.kind === "answer" ? "answer" : "marker")) continue;
+    if (!marker || (marker.kind !== "question" && marker.kind !== "answer") || !trusted(comment, self, marker.kind === "answer" ? "answer" : "marker", byAssociation)) continue;
     const n = marker.data.n;
     if (typeof n === "number" && Number.isInteger(n) && n > highest) highest = n;
   }
@@ -581,6 +582,8 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
 
   /** Issues with an open question. Their comments are listed again each poll, so a deleted one is seen (a free 304 when none changed). */
   const parkedIssues = new Set<string>();
+  /** Issues whose last read could not tell whether a reply's author may answer (`pushRights`): read again at the next poll. */
+  const unsure = new Set<string>();
 
   /**
    * The time of the issue's last `reopened` event, if it is newer than its `merged` marker. Read only for an open issue with
@@ -597,7 +600,11 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
   const fill = async (item: WorkItem, comments: Iterable<RestComment> | undefined, records: RecordsView | null): Promise<WorkItem> => {
     const list = [...(comments ?? [])];
     const self = await selfLogin();
-    const thread = readThread(item.ref, list, self, await deps.pushRights.mayAnswer(list, self));
+    const rule = await deps.pushRights.mayAnswer(list, self);
+    // A reader's push rights that could not be read: the issue is read again at the next poll, though its comments did not change.
+    if (rule.failed) unsure.add(item.ref.id);
+    else unsure.delete(item.ref.id);
+    const thread = readThread(item.ref, list, self, rule.may);
     const record = recordIn(records, item.ref);
     const filled = applyThread(item, thread, record, item.hostState === "open", deps.now(), (sha) => !!sha && deps.bodySha?.(item.ref.id) === sha);
     // GitHub does not say which issue a duplicate duplicates; the record does.
@@ -655,6 +662,7 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
       const changed = await pollComments(since);
       const gone = new Set<string>();
       for (const id of await relistParked(gone)) changed.add(id);
+      for (const id of unsure) changed.add(id);
       // A parkedIssues issue that was transferred or deleted leaves the board now, not at the next full sync.
       const removed: Ref[] = [];
       const movedTo: Record<string, string> = {};

@@ -137,7 +137,7 @@ export function createHosts(settings: HostSettings, env: Env, log: (line: string
   if (gh) {
     const token = env.SCOPESOUP_GITHUB_TOKEN;
     if (!token) throw new Error(`The GitHub host ${gh.repo} is configured but SCOPESOUP_GITHUB_TOKEN is not set. The token is only read from the environment.`);
-    configured.push(createGitHubHost({ token, repo: gh.repo, allowWrites: gh.write, conventions: true, ...(records ? { records } : {}), ...(onLabelCreated ? { onLabelCreated: (name: string) => onLabelCreated(gh.repo, name) } : {}) }));
+    configured.push(createGitHubHost({ token, repo: gh.repo, allowWrites: gh.write, conventions: true, log, ...(records ? { records } : {}), ...(onLabelCreated ? { onLabelCreated: (name: string) => onLabelCreated(gh.repo, name) } : {}) }));
   }
   const jira = settings.jira;
   if (jira) {

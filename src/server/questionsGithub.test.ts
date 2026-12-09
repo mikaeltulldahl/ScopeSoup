@@ -23,7 +23,7 @@ import { createServer } from "./server.ts";
 const at = "2026-11-22T09:00:00Z";
 const R = "/repos/harbour/tides/issues";
 const LABEL = "scopesoup:needs-decision";
-const fake = fakeIssues("harbour/tides", [1, 2, 3, 4, 5]);
+const fake = fakeIssues("harbour/tides", [1, 2, 3, 4, 5, 6]);
 const hostOf = () => createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
 const ref = (id: string): Ref => ({ host: "github", kind: "work", id });
 const key = (id: string): string => `github:work:${id}`;
@@ -168,6 +168,22 @@ describe("questions and answers as comments", () => {
     assert.deepEqual(three.answers?.map((each) => each.answer), ["down", "metres"]);
     assert.deepEqual(knownAnswers(fresh).map((each) => `${each.subject.id} ${each.answer}`), ["2 down", "2 metres", "3 down", "3 metres"]);
     fresh.close();
+  });
+
+  test("a reply whose author's push rights could not be read counts at a later poll, though no comment changed (decision 221)", async () => {
+    await actions.askQuestions!(ref("6"), [asking[0]!]);
+    const host = hostOf();
+    const first = await host.work.listWork();
+    assert.deepEqual(first.items.find((each) => each.ref.id === "6")?.openQuestions?.map((each) => each.question), ["Round up or down?"]);
+    fake.permissions.set("mender", "write");
+    fake.reply(6, "mender", "NONE", "A1: down");
+    fake.fail((call) => call.includes("/collaborators/mender/"), 502);
+    // Another issue changes later, so the next poll's listing does not bring issue 6 again by itself.
+    fake.reply(5, "passer-by", "NONE", "Plain talk.");
+    const second = await host.work.listWork(first.cursor);
+    assert.equal(second.items.find((each) => each.ref.id === "6")?.answers, undefined);
+    const third = await host.work.listWork(second.cursor);
+    assert.deepEqual(third.items.find((each) => each.ref.id === "6")?.answers?.map((each) => [each.answer, each.by]), [["down", "mender"]]);
   });
 
   test("a reply answers only from a person with push rights: not a read-only member, a triager, a bot or a stranger; rights are asked once a while (decision 221)", async () => {

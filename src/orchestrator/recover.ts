@@ -295,7 +295,7 @@ function reviewAnswered(item: WorkItem, log: readonly LogRecord[]): string | und
   const sha = at < 0 ? "" : str(log[at]!.fields.sha);
   if (sha.length < 7 || !(newest.question ?? "").includes(sha.slice(0, 7))) return undefined;
   const since = log.slice(at + 1);
-  if (since.some((line) => resetsWork(line) || line.kind === "revision" || line.kind === "review")) return undefined;
+  if (since.some((line) => resetsWork(line) || line.kind === "revision")) return undefined;
   const ended = since.filter((line) => line.kind === "session" && line.fields.wrapUp !== true);
   if (ended.length > 1 || ended.some((line) => line.fields.next !== undefined || line.fields.role !== "review")) return undefined;
   return newest.answer;
@@ -307,10 +307,11 @@ function reviewAnswered(item: WorkItem, log: readonly LogRecord[]): string | und
  */
 function afterPersonReview(job: Job, approved: boolean, text: string | undefined): Job {
   // Answered by a move on the board: that move, not findings (decision 221). Its pick was the job's, lost with the store.
+  // A move needs no approved revision; an Approve (or a Merge queue move) does, else the change is reviewed again.
   const move = reviewMove(text);
-  if (!approved || move === "in-review") job.at = atStep("review");
-  else if (move === "todo" || move === "triage") job.at = atStep("triage");
+  if (move === "todo" || move === "triage") job.at = atStep("triage");
   else if (move === "implement") job.at = { kind: "implement", run: { is: "waiting" } };
+  else if (!approved || move === "in-review") job.at = atStep("review");
   else if (approves(text) || move === "merge-queue") {
     job.at = { kind: "hand-over", step: "review" };
     if (job.reviewedHead !== undefined) job.personApproved = job.reviewedHead;

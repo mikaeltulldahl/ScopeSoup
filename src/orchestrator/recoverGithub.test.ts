@@ -25,7 +25,7 @@ import { recoverFromLogs, rewriteRounds } from "./recover.ts";
 
 const at = "2026-11-22T09:00:00Z";
 const R = "/repos/harbour/tides/issues";
-const fake = fakeIssues("harbour/tides", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+const fake = fakeIssues("harbour/tides", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
 const records = fake.records.machine("laptop-a");
 const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records, login: "scopesoup-bot", now: () => Date.parse(fake.clock) });
 const ref = (id: string): Ref => ({ host: "github", kind: "work", id });
@@ -294,6 +294,9 @@ describe("recovery from GitHub", () => {
     fake.reply(13, "robin", "OWNER", "A1: Approve");
     await actions.appendLog(ref("13"), "revision", { sha: newer, branch: "scopesoup/13" });
     await actions.appendLog(ref("13"), "review", { sha: newer, verdict: "pass", findings: [] });
+    // A move needs no approved revision: Implement anyway, on a review that did not pass, is that move.
+    await upTo("14", "fail");
+    fake.reply(14, "robin", "OWNER", "A1: Implement anyway");
     const { jobs } = await deletedStore();
     assert.equal(parkedOf(jobs[key("10")]), undefined);
     assert.equal(stepAt(jobs[key("10")]!), "review");
@@ -302,5 +305,7 @@ describe("recovery from GitHub", () => {
     assert.equal(stepAt(jobs[key("12")]!), "review");
     assert.equal(jobs[key("12")]?.resumeWith, undefined);
     assert.equal(jobs[key("13")]?.personApproved, undefined);
+    assert.equal(stepAt(jobs[key("14")]!), "implement");
+    assert.equal(jobs[key("14")]?.resumeWith, undefined);
   });
 });

@@ -560,6 +560,11 @@ async function askOnHost(ctx: Context, job: Job, questions: readonly (Decision &
   const asking = questions.map((each): QuestionWrite => ({
     ...questionFields(each), parked: review ? "needs-review" : "needs-decision", step: stepAt(job), ...(each.proposal ? { proposal: each.proposal } : {}),
   }));
+  // An earlier person's review still open there asks about a revision this one replaces (a job rebuilt without its park, say, when that
+  // revision had no passing review): it is withdrawn first, so no answer to it is taken for this one (decision 221).
+  const stale = review && (ctx.deps.store.get<WorkItem>(job.item)?.openQuestions ?? []).some((question) => question.review);
+  const withdraw = actions.withdrawQuestions;
+  if (stale && withdraw) await ctx.act("withdraw the earlier person's review", key, () => withdraw(job.item, []));
   let asked: { ids: string[]; at: string; numbers?: number[] } | null;
   try {
     asked = await actions.askQuestions!(job.item, asking);
