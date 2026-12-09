@@ -219,8 +219,21 @@ function waitsInBacklogTurn(situation: Situation, ctx: TurnContext): Draft {
   if (session) return nextStepTurn(situation, ctx, sessionTurn(session, ctx));
   if (item.holder && holdStands(item.holder, ctx.now.getTime()) && !item.holder.actor.bot) return heldTurn(item, ctx);
   const backlog: Draft = { actor: "nobody", tone: "waiting", reason: "in Backlog: waits for a person to move it to To do" };
+  const job = ctx.index.jobByWork.get(refKey(item.ref));
   // A person's one-off triage (or the triage again after their answer) runs there: its wait for written text, or its timer, is said.
-  return ctx.index.jobByWork.get(refKey(item.ref))?.step === "triage" ? (textWaitTurn(situation, ctx) ?? nextStepTurn(situation, ctx, backlog)) : backlog;
+  if (job?.step !== "triage") return backlog;
+  return textWaitTurn(situation, ctx) ?? nextStepTurn(situation, ctx, job.picked ? askedTriageTurn(ctx) : backlog);
+}
+
+/** A triage a person asked for in Backlog that has not started: why not yet, as a To do card's triage says it (the card's "Triage asked"). */
+function askedTriageTurn(ctx: TurnContext): Draft {
+  const { snapshot } = ctx.index;
+  // A pick runs whatever the switches below the level that shows the triage switch (decision 104).
+  const switches = (snapshot.level ?? STEP_LEVEL.triage) >= STEP_LEVEL.triage;
+  if (snapshot.paused && switches) return { actor: "nobody", tone: "blocked", reason: "triage asked; agents are paused (press Resume all)" };
+  if (snapshot.usage?.status === "rejected") return { actor: "nobody", tone: "blocked", reason: `triage asked; the usage limit is reached${resetWords(ctx)}` };
+  if (snapshot.triage !== "started" && switches) return { actor: "nobody", tone: "blocked", reason: "triage asked; triage is paused (Resume on To do)" };
+  return { actor: "agent", tone: "waiting", reason: `triage asked; ${slotWords(ctx, "waiting for a free agent slot")}` };
 }
 
 function todoTurn(situation: Situation, ctx: TurnContext): Draft {

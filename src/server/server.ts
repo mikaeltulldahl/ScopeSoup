@@ -58,7 +58,7 @@ import { descriptionChanged } from "../core/rewriteBody.ts";
 import { acceptedLinks, rewriteGiven, sameAnswerTo, REJECT_LINK, LINK_TYPES, naming, parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, noteLinksWritten, startLinksWriting, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
 import { restartedSince, workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
-import { applyMove, childPlan, isMove, MOVES, moveWhys, openDescendants, pickTarget, ROLE_WORDS, runningRole } from "./moves.ts";
+import { applyMove, childPlan, isMove, MOVES, moveWhys, openDescendants, pickTarget, ROLE_WORDS, runningRole, takeBackTriage } from "./moves.ts";
 import { personScope, readScope, scopeInUse, scopeProposal } from "../core/scope.ts";
 import { freeingForSplit as freeing, heldForSplit } from "../orchestrator/cycle.ts";
 import { asksForSplit, logOf } from "../orchestrator/scope.ts";
@@ -1385,12 +1385,15 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const problem = await logRestart(work, to, MOVE_ANSWERS[to]);
       if (problem) return sendError(response, 502, "WRITE_REFUSED", `${work.ref.id} is not moved: the restart could not be written to its log (${problem}). Try again.`);
     }
+    // Activity says "again" only for an Item that was triaged before, and that one asked in Backlog stays there.
+    const triagedBefore = to === "triage" && (!!(loadJobs(store)[ref]?.triage ?? loadJobs(store)[ref]?.triaged) || (work.log ?? []).some((line) => line.kind === "session" && line.fields.role === "triage"));
+    const triageWords = to === "triage" ? { ...(triagedBefore ? {} : { first: true }), ...(work.backlog ? { backlog: true } : {}) } : {};
     const done = store.tx(() => {
       const jobs = loadJobs(store);
       const result = applyMove(jobs, ref, to, { ...moveInput(work, lane), job: jobs[ref] }, who, at);
       if (!result.ok) return result;
       saveJobs(store, jobs);
-      store.appendEvent({ kind: "person.moved", subject: ref, actor: who, data: { to, reason: result.reason, via: "board" } }, at);
+      store.appendEvent({ kind: "person.moved", subject: ref, actor: who, data: { to, reason: result.reason, via: "board", ...triageWords } }, at);
       return result;
     });
     if (!done.ok) return sendError(response, 409, "REFUSED", `${work.ref.id}: ${done.why}.`);
@@ -1401,6 +1404,38 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const moved = await inProcess(editItem, { ref, lane: "todo" });
       store.appendEvent({ kind: "person.moved", subject: ref, actor: who, data: { to: "todo", reason: moved.status < 400 ? `${work.ref.id} moved from Backlog to To do: ${who}'s Implement anyway puts work under way.` : `${work.ref.id} could not be moved from Backlog to To do for ${who}'s Implement anyway: ${moved.message ?? `the server answered ${moved.status}`}`, via: "board" } }, now().toISOString());
     }
+    options.onRefresh?.();
+    return sendJson(response, 200, { ref, message: done.reason });
+  }
+
+  /**
+   * A person takes back their Triage ask before it runs (`{ ref }`; the card's "Triage asked" pressed again, `takeBackTriage`): the tick
+   * drops the job before it starts anything, and the Item stays in its lane.
+   */
+  async function untriage(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    let body: Record<string, unknown>;
+    try {
+      body = await readJson(request);
+    } catch (error) {
+      return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
+    }
+    const { ref } = body;
+    if (typeof ref !== "string") return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id" }.');
+    const snapshot = snapshotHere();
+    const work = snapshot.works.find((each) => refKey(each.ref) === ref);
+    if (!work) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
+    const lane = buildItemPage(snapshot, ref, now())?.lane ?? null;
+    const at = now().toISOString();
+    const who = by().who;
+    const done = store.tx(() => {
+      const jobs = loadJobs(store);
+      const result = takeBackTriage(jobs, ref, { ...moveInput(work, lane), job: jobs[ref] }, who);
+      if (!result.ok) return result;
+      saveJobs(store, jobs);
+      store.appendEvent({ kind: "person.moved", subject: ref, actor: who, data: { to: "untriage", reason: result.reason, via: "board" } }, at);
+      return result;
+    });
+    if (!done.ok) return sendError(response, 409, "REFUSED", `${work.ref.id}: ${done.why}.`);
     options.onRefresh?.();
     return sendJson(response, 200, { ref, message: done.reason });
   }
@@ -4199,7 +4234,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   };
 
   /** The POST endpoints that record who did it; the board names its picked person, or the request is refused. */
-  const NEEDS_PERSON = new Set(["/api/answer", "/api/answers", "/api/proposal", "/api/rewrite", "/api/proposed-rewrite", "/api/start-over", "/api/chat", "/api/decisions", "/api/item/edit", "/api/item/link", "/api/item/vote", "/api/item/place", "/api/item/resolve", "/api/item/media/delete", "/api/item/move", "/api/item/pick"]);
+  const NEEDS_PERSON = new Set(["/api/answer", "/api/answers", "/api/proposal", "/api/rewrite", "/api/proposed-rewrite", "/api/start-over", "/api/chat", "/api/decisions", "/api/item/edit", "/api/item/link", "/api/item/vote", "/api/item/place", "/api/item/resolve", "/api/item/media/delete", "/api/item/move", "/api/item/pick", "/api/item/untriage"]);
 
   /** The Item a request names by its key, as the store has it. */
   const workByKey = (key: string): WorkItem | undefined => snapshotHere().works.find((work) => refKey(work.ref) === key);
@@ -4338,6 +4373,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (path === "/api/item/place") return place(request, response);
         if (path === "/api/item/move") return withChildren(moveItem, request, response);
         if (path === "/api/item/pick") return pickState(request, response);
+        if (path === "/api/item/untriage") return untriage(request, response);
         if (path === "/api/item/resolve") return resolve(request, response);
         if (path === "/api/item/media/delete") return deleteMedia(request, response);
         if (path === "/api/item/claim") return person(request, response, "claim");

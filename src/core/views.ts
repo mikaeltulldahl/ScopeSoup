@@ -149,6 +149,11 @@ export interface CardView extends ItemLink {
   needsDecision: boolean;
   /** A draft an agent proposed (decision 173): the card has a dashed border. */
   draft?: true;
+  /**
+   * A person asked for this Item's triage (decision 104) and it has not started: the card's triage button reads "Triage asked", and
+   * pressing it takes the ask back. `reason` says why it waits.
+   */
+  triageAsked?: true;
   /** To do only: 1 is the item the orchestrator starts next. */
   position?: number;
   /**

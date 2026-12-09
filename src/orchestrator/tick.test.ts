@@ -63,8 +63,8 @@ import type { ControlAction } from "../store/control.ts";
 import { KEYS } from "../store/keys.ts";
 import { QUEUE_KEY, readQueueHealth, requestQueueResume } from "./queueHealth.ts";
 import { defaultConfig, initialState, step as queueStep } from "../queue/index.ts";
-import type { Job, JobFields, JobParked } from "./jobs.ts";
-import { applyMove, moveWhys } from "../server/moves.ts";
+import type { Job, JobFields, JobParked, Jobs } from "./jobs.ts";
+import { applyMove, moveWhys, takeBackTriage } from "../server/moves.ts";
 import { createServer } from "../server/server.ts";
 
 /** The sha of the job's change on main, once it merged. */
@@ -7622,6 +7622,23 @@ test("Backlog (decision 121): nothing starts there; a person's triage runs and t
   w.clock.ms += 60_000;
   await w.run();
   assert.deepEqual(roles(w), ["triage", "implement"]);
+});
+
+test("a Triage ask taken back before it ran never starts: the job is dropped, and the Item waits in Backlog", async () => {
+  const w = world(config(), [item("1", { backlog: true })]);
+  w.store.addUsageSample(usage(0.1, 0.1));
+  const key = refKey(ref("1"));
+  const jobs: Jobs = { [key]: { item: ref("1"), workspace: workspaceKey(ref("1")), branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: new Date(T0).toISOString(), pick: { by: "Ada", to: "triage" as const }, at: atStep("triage") } };
+  const item1 = w.store.get<WorkItem>(ref("1"))!;
+  const taken = takeBackTriage(jobs, key, { item: item1, job: jobs[key], lane: "backlog", level: 4, mergeQueueOn: true, at: w.clock.ms }, "Ada");
+  assert.equal(taken.ok, true);
+  saveJobs(w.store, jobs);
+  await w.run();
+  w.clock.ms += 60_000;
+  const report = await w.run();
+  assert.deepEqual(roles(w), []);
+  assert.equal(w.job("1"), undefined);
+  assert.equal(report.idle, "Nothing was started because To do is empty (1 item waits in Backlog for a person to move it to To do).");
 });
 
 test("Backlog read at a fetch (#243): a job no person put under way is dropped, not started; a person's triage there stays", async () => {

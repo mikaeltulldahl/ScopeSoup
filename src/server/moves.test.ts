@@ -14,7 +14,7 @@ import { openStore } from "../store/store.ts";
 import type { ScopeSoupServer } from "./server.ts";
 import { createServer } from "./server.ts";
 import type { MoveInput } from "./moves.ts";
-import { applyMove, moveWhys } from "./moves.ts";
+import { applyMove, moveWhys, takeBackTriage } from "./moves.ts";
 import { memoryRequests } from "../hosts/metaBranch/requests.ts";
 import { readOwedPushes, writeOwedPushes } from "../orchestrator/owedPushes.ts";
 
@@ -601,5 +601,59 @@ describe("a start over on the machine that keeps its claim only for a push it ow
     assert.equal(whys.triage?.why, "an agent on scopesoup on laptop-b is on it");
     const own = moveWhys(input({ item: { ...item, holder: { actor: { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true }, until: "2099-01-01T00:00:00Z" } }, job: undefined, owesPush: true, claimant: "scopesoup@laptop-a", level: 2 }));
     assert.deepEqual([own.todo, own.triage], [{}, {}], "its own claim kept for the push");
+  });
+});
+
+describe("a Triage ask taken back before it runs (the card's \"Triage asked\" pressed again)", () => {
+  test("the rule: only a person's triage that has not started; the job is marked put back, for the tick to drop", () => {
+    const backlogItem = { ...item, backlog: true as const };
+    const asked = (): Job => job({ triage: undefined, at: atStep("triage"), pick: { by: "Ada", to: "triage" } });
+    const jobs = { [key]: asked() };
+    const done = takeBackTriage(jobs, key, input({ item: backlogItem, job: jobs[key], lane: "backlog" }), "Ada");
+    assert.deepEqual(done, { ok: true, reason: "Ada took back the triage ask on 7: it does not run, and the Item stays in Backlog." });
+    assert.deepEqual([pickedFor(jobs[key], "todo"), pickedFor(jobs[key], "triage")], ["Ada", undefined]);
+    // Nothing asked, a triage Scope Soup chose, one that runs, and one on another machine are refused, and the job is left as it was.
+    const refused = (start: Job | undefined, extra: Partial<MoveInput> = {}) => {
+      const here = start ? { [key]: start } : {};
+      const result = takeBackTriage(here, key, input({ item: backlogItem, job: here[key], lane: "backlog", ...extra }), "Ada");
+      assert.equal(result.ok, false);
+      assert.deepEqual(here[key], start);
+      return result.ok ? "" : result.why;
+    };
+    assert.equal(refused(undefined), "no triage is asked on it");
+    assert.equal(refused(job({ triage: undefined, at: atStep("triage") })), "no triage is asked on it");
+    assert.equal(refused(job({ triage: undefined, at: atStep("triage", { is: "running", session: "s1" }), pick: { by: "Ada", to: "triage" } })), "its triage runs already");
+    assert.equal(refused(asked(), { liveRole: "triage" }), "its triage runs already");
+    assert.equal(refused(asked(), { elsewhere: "laptop-b" }), "its work runs on laptop-b");
+  });
+
+  test("POST /api/item/untriage takes it back, and Activity names the ask and its taking back; \"again\" only after an earlier triage", async () => {
+    const store = openStore(":memory:");
+    store.put({ ...item, backlog: true }, "sync", T0);
+    const server = createServer({ store, now: () => new Date(T0), port: 0, heartbeatMs: 20, configFile: "scopesoup.config.json", planning: () => ({ bugLabels: [], level: 4 }) });
+    const base = (await server.start()).url;
+    try {
+      const post = (path: string, body: unknown) => fetch(`${base}${path}`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify(body) });
+      assert.equal((await post("/api/item/untriage", { ref: key })).status, 409, "nothing asked yet");
+      assert.equal((await post("/api/item/move", { ref: key, to: "triage" })).status, 200);
+      assert.equal(pickedFor(loadJobs(store)[key], "triage"), "Ada");
+      const board = (await (await fetch(`${base}/api/board`)).json()) as { lanes: { cards: { key: string; triageAsked?: true }[] }[] };
+      assert.equal(board.lanes.flatMap((lane) => lane.cards).find((card) => card.key === key)?.triageAsked, true);
+      const back = await post("/api/item/untriage", { ref: key });
+      assert.equal(back.status, 200);
+      assert.deepEqual([pickedFor(loadJobs(store)[key], "todo"), pickedFor(loadJobs(store)[key], "triage")], ["Ada", undefined]);
+      const after = (await (await fetch(`${base}/api/board`)).json()) as { lanes: { cards: { key: string; triageAsked?: true }[] }[] };
+      assert.equal(after.lanes.flatMap((lane) => lane.cards).find((card) => card.key === key)?.triageAsked, undefined);
+      assert.equal((await post("/api/item/untriage", { ref: key })).status, 409, "taken back already");
+      // An Item triaged before: asked again.
+      saveJobs(store, {});
+      store.put({ ...item, backlog: true, log: [{ at: T0, by: { who: "scopesoup", machine: "a", agent: true }, kind: "session", fields: { role: "triage", outcome: "succeeded" } }] }, "sync", T0);
+      assert.equal((await post("/api/item/move", { ref: key, to: "triage" })).status, 200);
+      const activity = (await (await fetch(`${base}/api/activity`)).json()) as { rows: { text: string; who?: string }[] };
+      assert.deepEqual(activity.rows.filter((row) => row.who === "Ada").map((row) => row.text), ["Sent the Item to triage again on the board (stays in Backlog)", "Took back the triage ask", "Asked for one triage (stays in Backlog)"]);
+    } finally {
+      await server.stop();
+      store.close();
+    }
   });
 });
