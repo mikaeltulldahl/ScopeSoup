@@ -65,7 +65,7 @@ test("issues become work items; pull requests in the issues list are left out", 
   assert.equal(page.cursor, "2026-11-10T09:00:00Z");
 });
 
-test("listWork with a cursor asks with since, maps closed issues, and a 304 is free and unchanged", async () => {
+test("listWork with a cursor asks with since, maps closed issues, and a 304 is free; unchanged once the cursor it gave is the one asked with", async () => {
   const cursor = "2026-11-10T09:00:00Z";
   const { fake, host } = setup({
     [since(cursor)]: [
@@ -80,9 +80,19 @@ test("listWork with a cursor asks with since, maps closed issues, and a 304 is f
   ]);
   assert.equal(page.cursor, "2026-11-10T10:05:00Z");
 
+  // Asked again with the old cursor (the poll that read it failed before it could keep the new one): the same items again, for free.
   const budget = fake.remaining;
   const again = await host.work.listWork(cursor);
-  assert.deepEqual(again, { items: [], cursor, unchanged: true });
+  assert.deepEqual([again.items.map((item) => item.ref.id), again.cursor, again.unchanged], [["11", "16"], "2026-11-10T10:05:00Z", undefined]);
+  assert.equal(fake.remaining, budget);
+});
+
+test("a 304 for a list whose newest update is the cursor asked with is unchanged", async () => {
+  const cursor = "2026-11-10T10:05:00Z";
+  const { fake, host } = setup({ [since(cursor)]: [issue(16, { state: "closed", state_reason: "not_planned", updated_at: cursor })] });
+  assert.deepEqual((await host.work.listWork(cursor)).items.map((item) => item.ref.id), ["16"]);
+  const budget = fake.remaining;
+  assert.deepEqual(await host.work.listWork(cursor), { items: [], cursor, unchanged: true });
   assert.equal(fake.remaining, budget);
 });
 

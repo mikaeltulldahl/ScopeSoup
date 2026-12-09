@@ -129,4 +129,20 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { kind: "tick" },
     ]);
   });
+
+  test("P1: seed 49, shrunk: a poll that failed after it read the issues list does not lose what the list had", async () => {
+    await holdsOn("P1", { items: 6, level: 2, slots: 3, steps: 80, profile: "calm", on: "github" }, [
+      { kind: "close", item: "1001", state: "abandoned" },
+      { kind: "tick" },
+      { kind: "end", item: "1002", v: 927752 },
+      { kind: "tick" },
+      { kind: "answer", item: "1002", v: 412537 },
+      { kind: "clock", ms: 10800000 },
+      { kind: "on-github", item: "1001", act: "reopen", v: 872793 },
+      { kind: "tick" },
+      { kind: "network", how: "unsent", after: 3 },
+      { kind: "sync" },
+      { kind: "sync" },
+    ]);
+  });
 });

@@ -187,13 +187,16 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     return issueToWork(scope, issue, await blockers(issue));
   };
 
+  /** The cursor each issues list last gave, by its query. */
+  const served = new Map<string, string>();
   const plainWork: WorkPort = {
     async listWork(since) {
       const query = since
         ? `state=all&since=${encodeURIComponent(since)}&sort=updated&direction=asc&per_page=100`
         : "state=open&sort=updated&direction=asc&per_page=100";
       const got = await client.list<RestIssue>(r(`/issues?${query}`));
-      if (since && got.unchanged) return { items: [], cursor: since, unchanged: true };
+      // A 304 is nothing new only when the cursor this answer gave was taken: a poll that failed after the read asks with the old one again.
+      if (since && got.unchanged && (served.get(query) ?? since) === since) return { items: [], cursor: since, unchanged: true };
       const issues = got.data.filter((issue) => !issue.pull_request);
       const items = await pool(issues, concurrency, toWork);
       // `since` is inclusive, so the newest item comes once more next time and is then a free 304.
@@ -201,6 +204,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
       for (const issue of got.data) if (issue.updated_at > cursor) cursor = issue.updated_at;
       // Nothing to take a time from: start a minute back, to allow for a clock that runs ahead of GitHub's.
       if (!cursor) cursor = new Date(now() - 60_000).toISOString();
+      served.set(query, cursor);
       return { items, cursor };
     },
 
