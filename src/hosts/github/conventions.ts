@@ -126,14 +126,15 @@ export interface ThreadRewrite {
   answered: boolean;
   at: string;
   text: string;
-  questions: { question: OpenQuestion; answer?: string }[];
+  /** Each question, its answer, and the answers that keep the rewrite as written (its marker's `keeps`). */
+  questions: { question: OpenQuestion; answer?: string; keeps: string[] }[];
   /** The label changes the marker proposes. */
   labels?: LabelChange;
 }
 
 /** One issue's questions and answers from its comments. Pure. */
 export function readThread(subject: Ref, comments: RestComment[], self: string | null): Thread {
-  const questions: { id: number; n?: number; question: OpenQuestion; optionTexts: string[]; answered: boolean; rewrite?: number; answer?: string }[] = [];
+  const questions: { id: number; n?: number; question: OpenQuestion; optionTexts: string[]; answered: boolean; rewrite?: number; keeps?: string[]; answer?: string }[] = [];
   const answers: RecordedAnswer[] = [];
   const rewrites: ThreadRewrite[] = [];
   let merged: Merged | null = null;
@@ -177,7 +178,7 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
         if (proposal) question.proposal = proposal;
         const n = typeof data.n === "number" && Number.isInteger(data.n) && data.n > 0 ? data.n : undefined;
         const rewrite = typeof data.rewrite === "number" ? data.rewrite : undefined;
-        questions.push({ id: comment.id, ...(n ? { n } : {}), question, optionTexts: question.options.map(optionText), answered: false, ...(rewrite !== undefined ? { rewrite } : {}) });
+        questions.push({ id: comment.id, ...(n ? { n } : {}), question, optionTexts: question.options.map(optionText), answered: false, ...(rewrite !== undefined ? { rewrite, keeps: strs(data.keeps) } : {}) });
       } else if (marker.kind === "answer") {
         // One comment may carry several answers (`answers`, one per question, sharing `by` and `textHash`).
         const entries = Array.isArray(data.answers)
@@ -237,7 +238,7 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
   }
   for (const each of questions) {
     const rewrite = each.rewrite !== undefined ? rewrites.find((one) => Number(one.id) === each.rewrite) : undefined;
-    if (rewrite) rewrite.questions.push({ question: each.question, ...(each.answer !== undefined ? { answer: each.answer } : {}) });
+    if (rewrite) rewrite.questions.push({ question: each.question, keeps: each.keeps ?? [], ...(each.answer !== undefined ? { answer: each.answer } : {}) });
   }
   const newest = rewrites[rewrites.length - 1];
   const later = !!newest && questions.some((each) => each.id > Number(newest.id) && each.rewrite !== Number(newest.id));
@@ -324,17 +325,18 @@ export function rewriteText(body: string | null | undefined): string {
 /**
  * The Item waits for an answer, so `scopesoup:needs-decision` is on: a Scope Soup question is open, or a triage rewrite waits for
  * Accept, Edit or Reject (with no question too, or only labels proposed). A rewrite still waits once each of
- * its questions is answered with the recommendation; an answer otherwise than recommended starts a new round, so it no longer waits.
+ * its questions is answered with one of the answers its marker says keep the rewrite (`keeps`, written by the orchestrator when it
+ * asked); any other answer starts a new round, so it no longer waits.
  */
 export function waitsForAnswer(thread: Thread): boolean {
   const rewrite = thread.waiting;
-  return thread.openQuestions.length > 0 || (!!rewrite && rewrite.questions.every((each) => each.answer === undefined || picksRecommendation(each.answer, each.question.recommendation)));
+  return thread.openQuestions.length > 0 || (!!rewrite && rewrite.questions.every((each) => each.answer === undefined || each.keeps.some((label) => picksLabel(each.answer!, label))));
 }
 
-/** The answer names the recommendation: its label, or `label: ...` (as `picks` in the orchestrator). */
-function picksRecommendation(answer: string, recommendation: string | undefined): boolean {
+/** The answer names the option `label`: the label, or `label: ...` (as `picks` in the orchestrator). */
+function picksLabel(answer: string, label: string): boolean {
   const given = answer.trim().toLowerCase();
-  const wanted = (recommendation ?? "").trim().toLowerCase();
+  const wanted = label.trim().toLowerCase();
   return wanted !== "" && (given === wanted || given.startsWith(`${wanted}:`));
 }
 
@@ -377,7 +379,7 @@ export function questionNumber(comment: RestComment | undefined): number | undef
 }
 
 /** What a question comment says: `**Qn: question**`, the context, the options, how to answer; then its marker. The text is inert already. */
-export function questionBody(n: number, ask: { question: string; options: DecisionOption[]; recommendation?: string; context?: string; multiSelect?: true; parked: string; step: string; rewrite?: string; proposal?: ProposedRestructuring }): string {
+export function questionBody(n: number, ask: { question: string; options: DecisionOption[]; recommendation?: string; context?: string; multiSelect?: true; parked: string; step: string; rewrite?: string; keeps?: string[]; proposal?: ProposedRestructuring }): string {
   const option = (each: DecisionOption): string => {
     const label = typeof each === "string" ? each : each.label;
     const description = typeof each === "string" ? "" : each.description;
@@ -396,7 +398,7 @@ export function questionBody(n: number, ask: { question: string; options: Decisi
     n, question: ask.question.trim(), options: ask.options,
     ...(ask.recommendation ? { recommendation: ask.recommendation } : {}), ...(ask.context?.trim() ? { context: ask.context.trim() } : {}), ...(ask.multiSelect ? { multiSelect: true } : {}),
     parked: ask.parked, step: ask.step,
-    ...(ask.rewrite ? { rewrite: Number(ask.rewrite) } : {}),
+    ...(ask.rewrite ? { rewrite: Number(ask.rewrite), keeps: ask.keeps ?? [] } : {}),
     ...(ask.proposal ? { proposal: proposedOf(ask.proposal) } : {}),
   });
 }

@@ -364,6 +364,7 @@ export function createHostActions(deps: HostActionsDeps): Actions {
           const asked = await write.askQuestions!(item, questions.map((each) => ({
             ...each, question: inertText(each.question), options: each.options.map(inertOption),
             ...(each.recommendation ? { recommendation: inertText(each.recommendation) } : {}), ...(each.context ? { context: inertText(each.context) } : {}),
+            ...(each.keeps ? { keeps: each.keeps.map(inertText) } : {}),
             ...(each.proposal ? { proposal: mapTexts(each.proposal, inertText) } : {}),
           })));
           await readAfterWrite(item);
