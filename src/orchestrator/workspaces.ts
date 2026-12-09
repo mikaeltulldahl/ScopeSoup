@@ -101,13 +101,12 @@ export function checkHoldings(store: Store, at: string): boolean {
   return false;
 }
 
-/** Changes the holdings and writes the event in one transaction. Does nothing, and returns false, while the record is unreadable. */
-function commit(store: Store, at: string, change: (holdings: Holdings) => void, kind: string, subject: string, reason: string, data: Record<string, unknown>): boolean {
+/** Changes the holdings and writes the event in one transaction. Does nothing, and returns false, while the record is unreadable or when `change` returns false. */
+function commit(store: Store, at: string, change: (holdings: Holdings) => void | false, kind: string, subject: string, reason: string, data: Record<string, unknown>): boolean {
   let done = false;
   store.tx(() => {
     const state = readHoldings(store);
-    if (!state.readable) return;
-    change(state.holdings);
+    if (!state.readable || change(state.holdings) === false) return;
     const text = JSON.stringify(state.holdings);
     store.setValue(HOLDINGS_KEY, text);
     store.setValue(LAST_GOOD_KEY, text);
@@ -340,12 +339,10 @@ export async function takeClone(deps: PoolDeps, item: Ref, workspace: string, br
       }
     }
     const key = refKey(item);
-    let taken = false;
-    commit(store, at, (holdings) => {
+    const taken = commit(store, at, (holdings) => {
       // Nothing else may have taken it in the meantime.
-      if (Object.entries(holdings).some(([other, holding]) => other !== workspace && holding.held && samePath(holding.clone, clone))) return;
+      if (Object.entries(holdings).some(([other, holding]) => other !== workspace && holding.held && samePath(holding.clone, clone))) return false;
       holdings[workspace] = { item: key, clone, branch, held: true, at };
-      taken = true;
     }, "orchestrator.workspace_taken", key,
     `${item.id} took the clone ${clone}; its sessions work in ${repo} on ${branch}.${own ? ` The clone holds ${item.id}'s newest revision ${seek?.slice(0, 12)} (from the item's log), so it is the item's own.` : ""}${refused.length > 0 ? ` Passed over: ${refused.join("; ")}.` : ""}`,
     { workspace, clone, branch });

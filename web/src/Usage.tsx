@@ -2,7 +2,7 @@
 // window of how full it got over the span by who used it, and who used how much. Inline SVG and CSS only; the maths (plot
 // points, forecast line, ticks, stacking) is in src/core/usage.ts.
 
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import type { AllowanceView, UsagePageWindow, UsageView } from "./api.ts";
 import type { PacingView } from "../../src/core/views.ts";
 import type { ConfigView } from "./api.ts";
@@ -38,19 +38,18 @@ const TITLE = { five_hour: "5-hour window", seven_day: "Weekly window" } as cons
 
 const pct = (share: number) => `${(share * 100).toFixed(share >= 0.095 || share === 0 ? 0 : 1)} %`;
 
-/** The element's width in CSS pixels, kept up to date. */
-function useWidth(): [{ current: HTMLDivElement | null }, number] {
-  const ref = useRef<HTMLDivElement>(null);
+/** An element and its width in CSS pixels, kept up to date: the `ref` to give it, the element, the width. It may be drawn later than its component (a first reading). */
+function useWidth(): [(element: HTMLDivElement | null) => void, HTMLDivElement | null, number] {
+  const [element, setElement] = useState<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(0);
   useEffect(() => {
-    const element = ref.current;
     if (!element) return;
     setWidth(element.clientWidth);
     const observer = new ResizeObserver(() => setWidth(element.clientWidth));
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
-  return [ref, width];
+  }, [element]);
+  return [setElement, element, width];
 }
 
 /** The configuration as the Settings page saves it, so a shared setting is saved for every machine and History says who changed it. */
@@ -199,7 +198,7 @@ function useHint(): [boolean, () => void] {
 const labelWidth = (text: string) => text.length * 7 + 8;
 
 function Meter({ window, now, saver, picked, pick, hint, dismissHint }: { window: UsagePageWindow; now: number; saver: Saver; picked: Picked | null; pick: (picked: Picked | null) => void; hint: boolean; dismissHint: () => void }) {
-  const [track, width] = useWidth();
+  const [trackRef, track, width] = useWidth();
   const current = window.current;
   const draggable = canDrag(saver.view);
   const dragged = picked?.kind === window.kind ? picked.value : null;
@@ -222,7 +221,7 @@ function Meter({ window, now, saver, picked, pick, hint, dismissHint }: { window
   const percent = (share: number) => `${(share * 100).toFixed(2)}%`;
   const place = (span: { from: number; to: number }) => ({ left: percent(span.from), width: percent(span.to - span.from) });
   const move = (event: PointerEvent) => {
-    const box = track.current?.getBoundingClientRect();
+    const box = track?.getBoundingClientRect();
     if (!box || !draggable || box.width <= 0) return;
     pick({ kind: window.kind, value: snapBudget((event.clientX - box.left) / box.width), dragging: true });
   };
@@ -254,7 +253,7 @@ function Meter({ window, now, saver, picked, pick, hint, dismissHint }: { window
         <b>{TITLE[window.kind]}</b>
         <span class="muted" title={`Resets ${clockTime(current.resetsAt, now)}`}>{current.reset ? `reset ${clockTime(current.resetsAt, now)}` : `resets in ${spanWords(resetsIn)}`}</span>
       </div>
-      <div class={`usage-bar${forecastLow ? " two-rows" : ""}`} ref={track}>
+      <div class={`usage-bar${forecastLow ? " two-rows" : ""}`} ref={trackRef}>
         <div class="usage-track" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(used * 100)} aria-label={`${TITLE[window.kind]} used`}>
           {bar.reserve && <div class="usage-track-reserve" style={place(bar.reserve)} />}
           {bar.used.map((segment) => (
@@ -334,7 +333,7 @@ const H = 190;
 const M = { top: 18, right: 96, bottom: 24, left: 42 };
 
 function Plot({ window, from, to }: { window: UsagePageWindow; from: number; to: number }) {
-  const [ref, width] = useWidth();
+  const [ref, , width] = useWidth();
   const [hover, setHover] = useState<number | null>(null);
   const plot = window.plot;
   const line = window.forecastLine;
@@ -543,7 +542,7 @@ const requests = (n: number) => `${Number.isInteger(n) ? n : n.toFixed(1)}`;
 
 /** A provider with no window: the month's use against the plan's allowance, by role. */
 function AllowanceSection({ plan, now }: { plan: AllowanceView; now: number }) {
-  const [track, width] = useWidth();
+  const [trackRef, , width] = useWidth();
   const allowance = plan.allowance;
   const limit = allowance === undefined ? undefined : 1 - plan.reserve;
   const used = allowance === undefined ? 0 : Math.min(1, plan.used / allowance);
@@ -567,7 +566,7 @@ function AllowanceSection({ plan, now }: { plan: AllowanceView; now: number }) {
           {allowance === undefined ? (
             <p class="empty">{requests(plan.used)} {plan.unit} used this month. {plan.label} reports no limit: set <code>{plan.setting}</code> in this machine's configuration file (and the reset day beside it) to see the meter and to pace {plan.label} sessions.</p>
           ) : (
-            <div class="usage-bar" ref={track}>
+            <div class="usage-bar" ref={trackRef}>
               <div class="usage-track" role="meter" aria-valuemin={0} aria-valuemax={allowance} aria-valuenow={Math.round(plan.used)} aria-label="Used this month">
                 {bar.reserve && <div class="usage-track-reserve" style={place(bar.reserve)} />}
                 {bar.used.map((segment) => (
