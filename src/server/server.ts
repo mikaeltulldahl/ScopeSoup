@@ -1018,6 +1018,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     });
     let released = false;
     const left = waits.filter((id) => (after.openQuestions ?? []).some((each) => each.id === id)).length;
+    // Posts that failed may have reached GitHub all the same: what they asked is moot once the person's answer starts the Item again.
+    const posting = parkedOf(job)?.retry === "post";
     if (job && parkedOf(job)) {
       const settled = questionsSettled(job, after);
       if (settled && !settled.withdrawn) released = releaseJob(store, item.ref, by().who, at, settled.reason, "go-on", posts.map((post) => post.text).join("\n"));
@@ -1025,6 +1027,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       else if (waits.length === 0 && !rewritePosted(job) && parkedForAnswer(phaseOf(job))) {
         released = releaseJob(store, item.ref, by().who, at, `${by().who} answered: ${posts.map((post) => post.text).join(" | ")}`, "go-on", posts.map((post) => post.text).join("\n"));
       }
+    }
+    if (released && posting) {
+      const problem = await answerByMove(store.get<WorkItem>(item.ref) ?? after, `${by().who} started the Item again: what could not be posted is asked anew if it still applies.`);
+      if (problem) store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: by().who, data: { reason: `Could not answer what the failed post left on ${item.ref.host}: ${problem}` } }, at);
     }
     options.onRefresh?.();
     return sendJson(response, 200, { recorded: true, released, ...(waits.length > 1 ? { open: left } : {}) });
@@ -1195,6 +1201,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * `which` "split" (a size that is not large) only the one about the split is. Returns why the write failed, if it did.
    */
   async function answerByMove(work: WorkItem, said: string, which: "all" | "split" = "all"): Promise<string | undefined> {
+    if (options.questions && work.ref.host === options.questions.host) return answerByMoveOnHost(work, said, which);
     const write = metaOf(work.ref)?.write;
     const onLog = !!write?.appendLog && !(options.questions && work.ref.host === options.questions.host);
     const open = onLog ? (work.openQuestions ?? []).filter((each) => which === "all" || (each.by.agent && asksForSplit(each.question))) : [];
@@ -1213,6 +1220,28 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       }
     }
     if (asked.length > 0) await options.syncNow?.();
+    return undefined;
+  }
+
+  /**
+   * The same where questions are comments on the issue: each open one gets the move's words as its answer, in one comment, and a triage
+   * rewrite that waits is rejected with them. Else the issue would ask on for work that is dropped, and the agents would wait for it.
+   */
+  async function answerByMoveOnHost(work: WorkItem, said: string, which: "all" | "split"): Promise<string | undefined> {
+    const host = options.questions!;
+    const open = (work.openQuestions ?? []).filter((each) => each.id !== undefined && each.by.agent && (which === "all" || asksForSplit(each.question)));
+    const posts = open.map((each) => ({ to: each.id!, answer: { answer: said, by: by().who, ...(each.proposal ? { proposal: "rejected" as const } : {}) } }));
+    const rewrite = which === "all" ? work.hostRecord?.rewrite?.id : undefined;
+    if (rewrite !== undefined) posts.push({ to: rewrite, answer: { answer: said, by: by().who, proposal: "rejected" as const } });
+    if (posts.length === 0) return undefined;
+    try {
+      if (posts.length > 1 && host.answerMany) await host.answerMany(work.ref, posts);
+      else for (const post of posts) await host.answer(work.ref, post.to, post.answer);
+    } catch (error) {
+      // Answered there meanwhile, or the comment went: the board shows it after the read, and a second try finds it so.
+      await options.syncNow?.();
+      return error instanceof Error ? error.message : String(error);
+    }
     return undefined;
   }
 
@@ -3398,6 +3427,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
           await hostEdit!.edit(current.ref, patch);
         });
         if (closing) return sendError(response, 409, "RING", `${after}${closing}`);
+        // As on the meta branch below: a question from before the close asks nothing now.
+        if (reopens) await answerByMove(store.get<WorkItem>(current.ref) ?? current, "Reopened");
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         // The store is not touched: the next poll shows what the host has.

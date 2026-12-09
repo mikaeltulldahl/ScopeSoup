@@ -3,13 +3,16 @@
 
 import type { Rule } from "./rules.ts";
 import { RULES } from "./rules.ts";
+import { GITHUB_RULES } from "./githubRules.ts";
 import type { Observation } from "./observe.ts";
 import { observe } from "./observe.ts";
 import type { Rng } from "./random.ts";
 import { random } from "./random.ts";
 import { wText } from "./waits.ts";
 import type { Action, WorldOptions } from "./world.ts";
-import { SimWorld } from "./world.ts";
+import { numberOf, SimWorld } from "./world.ts";
+import type { WorkItem } from "../model/types.ts";
+import { refKey } from "../model/types.ts";
 import { keepsOf, owesHandOver, parkedOf, pickedFor } from "../orchestrator/jobs.ts";
 import { readProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { mergeQueueOn, switchState } from "../store/control.ts";
@@ -83,6 +86,22 @@ const WEIGHTS: Record<Profile, Record<string, number>> = {
   rough: { tick: 28, end: 18, answer: 16, other: 16, sync: 6, clock: 6, world: 8, restart: 2, inside: 2 },
 };
 
+/** Where the Items are on GitHub (src/sim/github.ts): what people do there, and what the network does to Scope Soup's requests. */
+const GITHUB: Record<Profile, Record<string, number>> = {
+  calm: { people: 8, network: 2 },
+  normal: { people: 14, network: 5 },
+  rough: { people: 18, network: 12 },
+};
+
+function drawOnGithub(rnd: Rng, items: WorkItem[], asking: string[]): Action {
+  const v = rnd.int(1_000_000);
+  if (asking.length > 0 && rnd.chance(0.5)) return { kind: "on-github", item: rnd.pick(asking)!, act: rnd.chance(0.85) ? "reply" : "delete-comment", v };
+  const act = rnd.pick(["describe", "describe", "close", "reopen", "delete-comment", "edit-comment", "label", "label", "link", "link", "assign", "comment"] as const)!;
+  const open = items.filter((i) => i.state !== "done" && i.state !== "abandoned").map((i) => i.ref.id);
+  const closed = items.filter((i) => i.state === "done" || i.state === "abandoned").map((i) => i.ref.id);
+  return { kind: "on-github", item: rnd.pick(act === "reopen" ? closed : open) ?? items[0]?.ref.id ?? "", act, v };
+}
+
 /** Draws the next action from what the world shows now. Targets are named by id, so a list replays with parts taken out. */
 export function draw(world: SimWorld, rnd: Rng, options: RunOptions): Action {
   const items = world.items();
@@ -93,7 +112,7 @@ export function draw(world: SimWorld, rnd: Rng, options: RunOptions): Action {
   const live = [...world.runner.live.values()].map((l) => l.session.subject.id);
   // What a person may do while an Item's work is busy (#268): its session runs, it is parked, or it owes a hand-over.
   const busy = open.filter((i) => {
-    const job = jobs[`metaBranch:work:${i.ref.id}`];
+    const job = jobs[refKey(i.ref)];
     return live.includes(i.ref.id) || parkedOf(job) !== undefined || owesHandOver(job);
   }).map((i) => i.ref.id);
   const proposed = world.shared ? [] : Object.keys(readProposedRewrites(world.store)).map((key) => key.split(":").pop()!).filter((id) => open.some((i) => i.ref.id === id));
@@ -101,21 +120,21 @@ export function draw(world: SimWorld, rnd: Rng, options: RunOptions): Action {
   // A change the reviewer approved at the head it is at, not in the merge queue and not picked for it yet: the person asks for its review
   // again, or for the merge queue, also while that review runs again (a Merge queue pick over a review on an approved head, #211 step 3).
   const approved = open.filter((i) => {
-    const job = jobs[`metaBranch:work:${i.ref.id}`];
+    const job = jobs[refKey(i.ref)];
     return job?.review?.verdict === "approve" && job.head !== undefined && job.reviewedHead === job.head && parkedOf(job)?.as !== "queued" && job.at.kind !== "merged" && pickedFor(job, "merge-queue") === undefined;
   }).map((i) => i.ref.id);
   const reviewing = approved.filter((id) => [...world.runner.live.values()].some((l) => l.session.subject.id === id && l.session.role === "review"));
   // The person watches the board: while such a moment lasts (a proposed rewrite on a busy Item, an approved change), they act sooner.
   const hot = both.length > 0 || approved.length > 0;
-  const weights: Record<string, number> = { ...WEIGHTS[options.profile], ...(options.meanwhile ? { tick: 12, inside: 20 } : {}), ...(options.long ? { lose: 0.3 } : {}), ...(world.shared || !options.long ? {} : { busy: reviewing.length > 0 ? 4 * HOT : hot ? HOT : BUSY[options.profile] }) };
+  const weights: Record<string, number> = { ...WEIGHTS[options.profile], ...(options.meanwhile ? { tick: 12, inside: 20 } : {}), ...(options.long ? { lose: 0.3 } : {}), ...(world.github ? GITHUB[options.profile] : {}), ...(world.shared || !options.long ? {} : { busy: reviewing.length > 0 ? 4 * HOT : hot ? HOT : BUSY[options.profile] }) };
   // A person's Merge queue pick over a session that still runs: the tick that ends that session for it mostly comes before the session
   // ends by itself, so the hand-over owed beside the running session is what the tick reads (#211 step 3, #268).
-  const owedOverSession = !world.shared && options.long === true && open.some((i) => owesHandOver(jobs[`metaBranch:work:${i.ref.id}`]) && live.includes(i.ref.id));
+  const owedOverSession = !world.shared && options.long === true && open.some((i) => owesHandOver(jobs[refKey(i.ref)]) && live.includes(i.ref.id));
   if (owedOverSession && rnd.chance(0.8)) return { kind: "tick" };
   if (world.wantedBack !== undefined && rnd.chance(0.3)) return { kind: "reopen", item: world.wantedBack };
   const kind = rnd.weighted(weights);
   // An abandoned Item asks whether to throw its branch away (#342): its question is answered as any other.
-  const asking = [...open.filter((i) => parkedOf(jobs[`metaBranch:work:${i.ref.id}`]) || (i.openQuestions ?? []).length > 0), ...items.filter((i) => i.state === "abandoned" && openBranchQuestion(i))].map((i) => i.ref.id);
+  const asking = [...open.filter((i) => parkedOf(jobs[refKey(i.ref)]) || (i.openQuestions ?? []).length > 0), ...items.filter((i) => i.state === "abandoned" && openBranchQuestion(i))].map((i) => i.ref.id);
   // Drafts agents proposed (decision 173): a person acts on one now and then. No draw while there is none, so runs without stay as they were.
   const drafts = open.filter((i) => i.draft).map((i) => i.ref.id);
   const person = (): Action => {
@@ -179,6 +198,10 @@ export function draw(world: SimWorld, rnd: Rng, options: RunOptions): Action {
       if (approved.length > 0 && rnd.chance(0.5)) return { kind: "move", item: rnd.pick(approved)!, v: v(), keen: true };
       return busy.length > 0 ? { kind: "move", item: rnd.pick(busy)!, v: v(), ...(rnd.chance(0.5) ? { keen: true as const } : {}) } : { kind: "tick" };
     }
+    case "people":
+      return drawOnGithub(rnd, items, asking);
+    case "network":
+      return rnd.chance(0.1) ? { kind: "records-down", steps: 1 + rnd.int(3) } : { kind: "network", how: rnd.pick(["unsent", "lost", "lost", "lost-502", "busy", "limit", "behind", "behind", "behind"] as const)!, after: rnd.int(12) };
     case "restart":
       return { kind: "restart" };
     case "lose":
@@ -187,7 +210,7 @@ export function draw(world: SimWorld, rnd: Rng, options: RunOptions): Action {
       const inner = rnd.chance(0.5) && asking.length > 0 ? { kind: "answer" as const, item: rnd.pick(asking)!, v: v() } : person();
       // Mostly on an Item whose session is over or that is parked: the tick is about to move it. A start is an await as any other.
       if (options.meanwhile && rnd.chance(0.9)) {
-        const moving = open.filter((i) => jobs[`metaBranch:work:${i.ref.id}`]).map((i) => i.ref.id);
+        const moving = open.filter((i) => jobs[refKey(i.ref)]).map((i) => i.ref.id);
         const onMoving = moving.length > 0 && inner.kind !== "answer" && rnd.chance(0.6);
         return { kind: "inside-tick", inner: onMoving ? (rnd.chance(0.5) ? { kind: "move", item: rnd.pick(moving)!, v: v() } : { kind: "lane", item: rnd.pick(moving)!, to: rnd.chance(0.5) ? "backlog" : "todo" }) : inner, after: 1 + rnd.int(12) };
       }
@@ -204,18 +227,18 @@ export function fairRound(world: SimWorld, round: number): Action[] {
   const jobs = world.jobs();
   // A hold for a quick answer (#5), which under Fair each Item's implementor asks once: by the Item, Scope Soup restarts while it holds
   // (its wrap-up then runs while the answer arrives), a person drops it to Backlog and pulls it back, or the answer arrives in the hold.
-  const holding = world.items().filter((i) => keepsOf(jobs[`metaBranch:work:${i.ref.id}`])?.is === "holding").map((i) => i.ref.id);
-  if (holding.some((id) => Number(id.slice(2)) % 3 === 0)) out.push({ kind: "restart" }, { kind: "fair" });
-  for (const id of holding.filter((each) => Number(each.slice(2)) % 3 === 1)) out.push({ kind: "lane", item: id, to: "backlog" }, { kind: "lane", item: id, to: "todo" });
+  const holding = world.items().filter((i) => keepsOf(jobs[refKey(i.ref)])?.is === "holding").map((i) => i.ref.id);
+  if (holding.some((id) => numberOf(id) % 3 === 0)) out.push({ kind: "restart" }, { kind: "fair" });
+  for (const id of holding.filter((each) => numberOf(each) % 3 === 1)) out.push({ kind: "lane", item: id, to: "backlog" }, { kind: "lane", item: id, to: "todo" });
   // A hold that runs out (#338): with the default 1-hour prompt cache a hold lasts about an hour, longer than the round's own steps of
   // the clock, so for half the Items that would be answered within it the clock first runs past it (the answer then meets the wrap-up).
-  if (holding.some((id) => Number(id.slice(2)) % 6 === 2)) out.push({ kind: "clock", ms: 61 * 60_000 }, { kind: "tick" });
+  if (holding.some((id) => numberOf(id) % 6 === 2)) out.push({ kind: "clock", ms: 61 * 60_000 }, { kind: "tick" });
   for (const item of world.items()) {
     // An abandoned Item's question about its branch (#342) is answered too.
     if (item.state === "abandoned" && openBranchQuestion(item)) out.push({ kind: "answer", item: item.ref.id, v: round });
     if (item.state === "done" || item.state === "abandoned") continue;
     const id = item.ref.id;
-    const job = jobs[`metaBranch:work:${id}`];
+    const job = jobs[world.key(id)];
     if (item.holder && item.holder.actor.bot !== true) out.push({ kind: "release", item: id });
     // A draft (decision 173): under Fair a person first pulls it into To do, where it waits six rounds of ticks without being started (N1);
     // then they approve two of three, and deny the rest.
@@ -225,13 +248,15 @@ export function fairRound(world: SimWorld, round: number): Action[] {
       else if (round >= 6) out.push({ kind: "draft", item: id, v: round, decide: deny ? "deny" : "approve" });
       continue;
     }
-    // Backlog and To do (#221): under Fair a person pulls every Item into To do.
-    if (round === 0) out.push({ kind: "lane", item: id, to: "todo" });
-    if (world.liveFor(id)) out.push({ kind: "end", item: id, v: round * 31 + Number(id.slice(2)) });
+    // Backlog and To do (#221): under Fair a person pulls every Item into To do, again where GitHub still refuses requests at first.
+    if (round === 0 || (world.github && item.backlog)) out.push({ kind: "lane", item: id, to: "todo" });
+    if (world.liveFor(id)) out.push({ kind: "end", item: id, v: round * 31 + numberOf(id) });
     if (parkedOf(job)?.as === "handed-over") out.push({ kind: "person-merge", item: id });
     // An answer given already waits in the log while the work is pushed (#271): the person does not answer it again.
+    // On GitHub the person answers every other Item there.
+    else if (world.github && numberOf(id) % 2 === 0 && world.github.open(id).length > 0) out.push({ kind: "on-github", item: id, act: "reply", v: round });
     else if ((parkedOf(job) && !(job?.unpushed && (item.openQuestions ?? []).length === 0)) || (item.openQuestions ?? []).length > 0) out.push({ kind: "answer", item: id, v: round });
-    if (world.queue.waiting.has(`metaBranch:work:${id}`)) out.push({ kind: "queue", item: id, merge: true });
+    if (world.queue.waiting.has(world.key(id))) out.push({ kind: "queue", item: id, merge: true });
   }
   out.push({ kind: "sync" }, { kind: "tick" }, { kind: "clock", ms: round % 3 === 2 ? 31 * 60_000 : 1000 }, { kind: "tick" });
   return out;
@@ -242,11 +267,14 @@ export interface Played {
   observations?: Observation[];
 }
 
+/** The rules of the world the options make. */
+export const rulesFor = (options: Pick<RunOptions, "on">): Rule[] => (options.on === "github" ? GITHUB_RULES : RULES);
+
 /**
  * Plays a run. With `given`, the actions are replayed as they are (the fair tail included), and an action whose target is
  * gone does nothing; without, they are drawn from the seed. `stopAt` ends the run after that step (shrinking).
  */
-export async function play(seed: number, options: RunOptions, given?: Action[], rules: Rule[] = RULES, stopAt = Infinity): Promise<RunResult> {
+export async function play(seed: number, options: RunOptions, given?: Action[], rules: Rule[] = rulesFor(options), stopAt = Infinity): Promise<RunResult> {
   const world = new SimWorld(options);
   await world.init(options.items);
   const rnd = random(seed);
@@ -272,7 +300,7 @@ export async function play(seed: number, options: RunOptions, given?: Action[], 
       }
       if (!message) continue;
       failures.push({ rule: rule.id, step: o.step, message });
-      reports.set(rule.id, report(seed, o, rule.id, message, recent, options.long === true));
+      reports.set(rule.id, report(seed, o, rule.id, message, recent, options.long === true, options.on === "github" ? "github" : "lifecycle"));
     }
   };
   const run = async (action: Action): Promise<void> => {
@@ -334,13 +362,13 @@ export function actionText(action: Action): string {
   }
 }
 
-function report(seed: number, o: Observation, rule: string, message: string, recent: string[], long: boolean): string {
+function report(seed: number, o: Observation, rule: string, message: string, recent: string[], long: boolean, file: string): string {
   return [
     `seed ${seed}, step ${o.step}, rule ${rule}: ${message}`,
     `step ${o.step}: ${actionText(o.action)}`,
     `last steps: ${recent.join(" · ")}`,
     `Items: ${o.items.map((i) => `${i.id} W=${wText(i.w)} lane=${i.card?.lane ?? "-"}`).join(" · ")}`,
-    `replay: ${long ? "SCOPESOUP_LONG=1 " : ""}SCOPESOUP_SIM_SEED=${seed} node --test src/sim/lifecycle.property.test.ts`,
+    `replay: ${long ? "SCOPESOUP_LONG=1 " : ""}SCOPESOUP_SIM_SEED=${seed} node --test src/sim/${file}.property.test.ts`,
   ].join("\n");
 }
 
@@ -349,7 +377,7 @@ function report(seed: number, o: Observation, rule: string, message: string, rec
  * removal when the rule still fails. At most 200 replays or 5 s.
  */
 export async function shrink(result: RunResult, rule: string): Promise<Action[]> {
-  const rules = RULES.filter((r) => r.id === rule);
+  const rules = rulesFor(result.options).filter((r) => r.id === rule);
   const failing = result.failures.find((f) => f.rule === rule);
   if (!failing) return result.actions;
   let list = result.actions.slice(0, failing.step + 1);
@@ -373,10 +401,10 @@ export async function shrink(result: RunResult, rule: string): Promise<Action[]>
 
 /** The shrunk steps as a test to paste into `src/sim/rules.test.ts`. */
 export function pasteable(result: RunResult, rule: string, actions: Action[]): string {
-  const { items, level, slots, steps, profile, ageing, restructures, personReviews } = result.options;
+  const { items, level, slots, steps, profile, ageing, restructures, on, personReviews } = result.options;
   return [
     `test("${rule}: seed ${result.seed}, shrunk", async () => {`,
-    `  await failsOn("${rule}", ${JSON.stringify({ items, level, slots, steps, profile, ...(ageing ? { ageing } : {}), ...(restructures ? { restructures } : {}), ...(personReviews ? { personReviews } : {}) })}, [`,
+    `  await failsOn("${rule}", ${JSON.stringify({ items, level, slots, steps, profile, ...(ageing ? { ageing } : {}), ...(restructures ? { restructures } : {}), ...(on ? { on } : {}), ...(personReviews ? { personReviews } : {}) })}, [`,
     ...actions.map((a) => `    ${JSON.stringify(a)},`),
     "  ]);",
     "});",

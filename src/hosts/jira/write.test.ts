@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { BodyChanged, TooLarge } from "../../ports/host.ts";
+import { BodyChanged, TooLarge, WriteLater } from "../../ports/host.ts";
 import { FAKE_DC_SITE, FAKE_SITE } from "./fakeJira.ts";
 import { CUSTOM_ISSUE_TYPES, STANDARD_ISSUE_TYPES } from "./fakeJiraWrites.ts";
 import { writable } from "./testHost.ts";
@@ -17,6 +17,12 @@ for (const deployment of ["cloud", "datacenter"] as const) {
       assert.equal(host.write?.openChange, undefined);
       assert.equal(host.write?.merge, undefined);
       assert.equal(host.info.commentLimit, 32_000);
+    });
+
+    test("a claim while Jira cannot be reached (it reads the assignee first) is a failure that can pass by itself", async () => {
+      const { fake, write, ref } = writable(deployment);
+      fake.fail(/\/issue\/DEMO-1/, 503, 20, "GET");
+      await assert.rejects(write.claim!(ref("DEMO-1"), { until: "2026-11-21T10:00:00Z" }), WriteLater);
     });
 
     test("creates an issue with its description, verification, labels and priority; the text is the deployment's format", async () => {

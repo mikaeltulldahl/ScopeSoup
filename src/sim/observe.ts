@@ -16,12 +16,14 @@ import { knownAnswers } from "../store/answers.ts";
 import { switchState } from "../store/control.ts";
 import type { Commit, FakeGit, StashEntry, Worktree } from "./git.ts";
 import type { Role, W } from "./waits.ts";
-import { isBusy, pathsInUse, personHolds, unreadChild, unreadChildKey, waitsFor } from "./waits.ts";
+import { isBusy, pathsInUse, personHolds, unreadChild, unreadChildKey, recordOf, waitsFor } from "./waits.ts";
 import type { Wait } from "../core/waits.ts";
 import { waitsFor as productWaitsFor } from "../core/waits.ts";
 import { itemTextHash } from "../core/answerReuse.ts";
 import { phaseOf, pickOf } from "../orchestrator/phase.ts";
 import type { Action, Ledger, PageJson, SimWorld } from "./world.ts";
+import type { Posted, SimGithub } from "./github.ts";
+import { labelsOf } from "./github.ts";
 import { keepsOf, parkedOf, sessionIdOf } from "../orchestrator/jobs.ts";
 
 export interface ItemObs {
@@ -76,8 +78,36 @@ export interface StartObs {
   request: SessionRequest;
 }
 
+export interface GithubObs {
+  /** Every comment ever made there, in order. */
+  posted: readonly Posted[];
+  /** Per issue, Scope Soup's questions that stand, each with the first answer that names it. */
+  asked: Map<string, ReturnType<SimGithub["answered"]>>;
+  /** The issues' labels. */
+  labels: Map<string, string[]>;
+  /** The texts of the issues, as they are there. */
+  bodies: Map<string, string>;
+  /** What Scope Soup changed of other people's, in words. */
+  touched: readonly string[];
+  login: string;
+  /** A poll ended in this step with everything read, and no request of the step failed or was answered from before a write. */
+  polled: boolean;
+  /** The last of them read every issue again. */
+  full: boolean;
+  /** GitHub refuses every request now, after a rate limit. */
+  limited: boolean;
+  /** How many of Scope Soup's requests so far failed, were refused or were answered from before a write. */
+  troubles: number;
+  /** The issues closed there now, whatever this machine could read. */
+  closed: Set<string>;
+  /** The records' lines of an Item as this machine has them: shared, and its own still waiting for the remote. */
+  mine: (item: Ref) => readonly LogRecord[];
+}
+
 export interface Observation {
   seed: number;
+  /** The id of the Items' host. */
+  host: string;
   /** The machine observed (one of several in the multiplayer profile). */
   machine?: string;
   step: number;
@@ -142,6 +172,8 @@ export interface Observation {
   queued: string[];
   /** A drain of this machine's queue runs. */
   draining: boolean;
+  /** Where the Items are on GitHub: what it holds beyond the Items read from it, and whether this step's polls all came through. */
+  github?: GithubObs;
   /** The run's end, after the fair tail: the liveness rules read it. */
   final?: true;
   /** The run has been in the fair tail for this many ticks. */
@@ -171,8 +203,8 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   // The host is read again only when the remote moved.
   let hostItems: Map<string, WorkItem> | null = null;
   if (world.remote.down === 0) {
-    if (previous?.hostRead && previous.hostRead.version === world.remote.version) hostItems = previous.hostRead.items;
-    else hostItems = new Map(((await world.host.work!.listWork()).items).map((item) => [refKey(item.ref), item]));
+    if (previous?.hostRead && previous.hostRead.version === world.hostVersion()) hostItems = previous.hostRead.items;
+    else hostItems = await world.readHost();
   }
   const switches = {
     triage: switchState(store, "triage"), implement: switchState(store, "implement"), review: switchState(store, "review"), mergeQueue: switchState(store, "mergeQueue"),
@@ -206,7 +238,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   // A separate transliteration of the product's rule (`namedInLog`, `holdsBack`), not an independent one: H1 guards against a wait for each other.
   const newestTriage = (log: readonly LogRecord[]): number => log.findLastIndex((line) => line.kind === "session" && line.fields.role === "triage" && typeof line.fields.ready === "boolean");
   const elsewhere = items.filter((item) => open.has(refKey(item.ref)) && !jobs[refKey(item.ref)] && item.holder?.actor.bot === true && item.holder.actor.id !== claimant && (!item.holder.until || item.holder.until > at)).flatMap((item) => {
-    const log = item.log ?? [];
+    const log = recordOf(item);
     const t = newestTriage(log);
     // Before any triage, a person's paths are the Item's, from when they were set (decision 170).
     if (t < 0) {
@@ -239,7 +271,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     return false;
   };
   const busyFor = (item: WorkItem): { key: string; paths: string[]; conflicts: string[] }[] => {
-    const log = item.log ?? [];
+    const log = recordOf(item);
     const t = newestTriage(log);
     // A time that is not one (not known, or not a time) sorts after every time; two such go by ref key.
     const mine = t < 0 ? NaN : Date.parse(log[t]!.at);
@@ -259,7 +291,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   // git as it is now.
   const workElsewhere = (job: Job | undefined, item: WorkItem): boolean => {
     if (!job?.head || !world.claims) return false;
-    const log = item.log ?? [];
+    const log = recordOf(item);
     const named = log.findLastIndex((line) => (line.kind === "revision" || line.kind === "review") && line.fields.sha === job.head);
     const reset = log.slice(named + 1).some((line) => line.kind === "edited" && (typeof line.fields.state === "string" || (!line.by.agent && (line.fields.restart === "todo" || line.fields.restart === "triage"))));
     if (named < 0 || reset) return false;
@@ -317,7 +349,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   });
   const requestsBefore = previous ? previous.ledger.requests.filter((r) => r.step < world.step).length : 0;
   return {
-    seed, machine: world.machine, step: world.step, action, at, level: world.configNow.level, ...(world.personReviews ? { personReviews: true } : {}), slots: world.configNow.settings.maxParallelSessions.value, switches, usageReserve, overPace, kickBlocked, waiting, caps, retriageShare: settings.retriageShare.value, fair: world.fair,
+    seed, host: world.host.info.id, machine: world.machine, step: world.step, action, at, level: world.configNow.level, ...(world.personReviews ? { personReviews: true } : {}), slots: world.configNow.settings.maxParallelSessions.value, switches, usageReserve, overPace, kickBlocked, waiting, caps, retriageShare: settings.retriageShare.value, fair: world.fair,
     items: itemObs, sessions: store.list<Session>("session"), started, liveCount: live.length, events, lastSeq,
     ...(first ? { firstEvent: JSON.stringify(first) } : {}),
     answers: knownAnswers(store), tick: action.kind === "tick" || action.kind === "inside-tick" ? world.lastTick : null, tickError: world.tickError,
@@ -328,14 +360,20 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     },
     ledger: world.ledger,
     requests: world.ledger.requests.slice(requestsBefore).filter((r) => r.step === world.step),
-    remote: { refusedRewrites: world.remote.refusedRewrites.length, down: world.remote.down > 0 || world.wasDown, items: world.remote.files.size, retries: world.remote.retries, refusing: world.refusingNow() },
+    remote: { refusedRewrites: world.remote.refusedRewrites.length, down: world.remote.down > 0 || world.wasDown, items: world.github?.fake.issues.size ?? world.remote.files.size, retries: world.remote.retries, refusing: world.refusingNow() },
     owed: readOwedPushes(store).map(({ branch, since, error }) => ({ branch, since, error })),
     owing: Object.keys(loadOutbox(store)),
     // While the host does not answer, the last read stands: Items are never removed from it, so what it had still exists (I1).
-    ...(hostItems ? { hostRead: { version: world.remote.version, items: hostItems } } : previous?.hostRead ? { hostRead: previous.hostRead } : {}),
+    ...(hostItems ? { hostRead: { version: world.hostVersion(), items: hostItems } } : previous?.hostRead ? { hostRead: previous.hostRead } : {}),
     lanes: board.lanes.map((lane) => lane.lane),
     draining: world.queue.draining,
     queued: [...world.queue.waiting.keys(), ...world.queue.notices.flatMap((n) => (n.kind === "mark-merged" ? n.members.map((m) => refKey(m.change)) : n.kind === "send-back" ? [refKey(n.change)] : []))],
+    ...(world.github ? { github: {
+      mine: (await world.github.records.read("none")).of,
+      posted: world.github.posted, asked: new Map([...world.github.fake.issues.keys()].map((id) => [id, world.github!.answered(id)])),
+      labels: new Map([...world.github.fake.issues].map(([id, issue]) => [id, labelsOf(issue)])), bodies: new Map([...world.github.fake.issues].map(([id, issue]) => [id, issue.body ?? ""])),
+      touched: world.github.touched, login: world.github.fake.login, polled: world.polled === "all" || world.polled === "full", full: world.polled === "full", limited: world.github.refusing, troubles: world.github.troubles, closed: new Set([...world.github.fake.issues].filter(([, issue]) => issue.state === "closed").map(([id]) => id)),
+    } } : {}),
     fairTicks: world.fair && previous ? previous.fairTicks + (action.kind === "tick" ? 1 : 0) : 0,
   };
 }
