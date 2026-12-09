@@ -955,7 +955,7 @@ export class SimWorld {
         this.fair = true;
         this.fairSince = Math.min(this.fairSince, this.ms);
         this.remote.down = 0;
-        this.github?.mend();
+        this.ms += this.github?.mend() ?? 0;
         this.usage(false);
         applyControl(this.store, "resume", this.now(), "simulator", PERSON);
         for (const role of ["triage", "implement", "review", "mergeQueue"] as const) applyControl(this.store, `${role}.start`, this.now(), "simulator", PERSON);

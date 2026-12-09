@@ -80,6 +80,11 @@ export class SimGithub {
   private ctx: GithubContext;
   private faults: { how: NetworkFault; after: number }[] = [];
   private limitedUntil = 0;
+
+  get refusing(): boolean {
+    return this.ctx.ms() < this.limitedUntil;
+  }
+
   private before: { at: number; state: FakeState } | null = null;
   /** Every comment ever made, in order. */
   readonly posted: Posted[] = [];
@@ -126,11 +131,13 @@ export class SimGithub {
     this.faults.push({ how, after });
   }
 
-  /** The network behaves from here on. */
-  mend(): void {
+  /** The network behaves from here on. How long a rate limit GitHub set still holds, which the adapter waits out as told. */
+  mend(): number {
+    const left = Math.max(0, this.limitedUntil - this.ctx.ms());
     this.faults = [];
     this.limitedUntil = 0;
     this.recordsDown = 0;
+    return left;
   }
 
   private reachRecords(): void {

@@ -57,6 +57,7 @@ const tickTime = (why: string): Reading => ({
     const began = (memo.at as string | undefined) ?? o.at;
     memo.at = o.at;
     const timer = (i: ItemObs): string | undefined => /"notBefore":"([^"]+)"/.exec(JSON.stringify(i.job?.at ?? null))?.[1];
+    if (isTick(o) && o.github?.limited) return { ...o, items: [] };
     return isTick(o) ? { ...o, items: o.items.filter((i) => { const t = timer(i); return !t || Date.parse(t) <= Date.parse(began); }) } : o;
   },
 });
@@ -77,7 +78,7 @@ const READINGS: Record<string, Reading> = {
     as: (o) => ({ ...o, items: o.items.filter((i) => { const ask = askOf(i.job); return !(ask?.is === "rewrite" && ask.posted && squash(ask.rewrite.original) !== squash(ask.rewrite.text) && squash(i.item.body ?? "") === squash(ask.rewrite.text)); }) }),
   },
   A6: tickTime("each write to GitHub takes time, and a timer may run out while the tick writes"),
-  H5: tickTime("as A6"),
+  H5: tickTime("as A6; and while GitHub refuses every request after a rate limit, nothing can be claimed to start"),
   A5: { why: "a reopen on GitHub is in the store after the next poll, so an Item whose state there is another is left out", as: (o) => ({ ...o, items: o.items.filter((i) => !i.host || closed(i) === closed({ ...i, item: i.host })) }) },
   B1: {
     why: "a reply is the Item's answer from the poll that reads it (P4), for as long as its comment stands",
@@ -313,7 +314,9 @@ const P: Rule[] = [
       return first(o.items, (i) => {
         // The other way round: the job waits on a rewrite comment that is gone from GitHub, with no decision.
         const posted = rewritePosted(i.job);
-        const gone = !!posted && !!i.host && !closed(i) && i.host.hostRecord?.rewrite?.id !== posted.id && !(i.host.answers ?? []).some((answer) => answer.to === posted.id);
+        // Counted from when this machine has read it gone: a poll that cannot reach GitHub reads nothing.
+        const goneFrom = (item: ItemObs["item"]): boolean => item.state !== "done" && item.state !== "abandoned" && item.hostRecord?.rewrite?.id !== posted!.id && !(item.answers ?? []).some((answer) => answer.to === posted!.id);
+        const gone = !!posted && !!i.host && goneFrom(i.host) && goneFrom(i.item);
         const goneKey = `${i.key} gone`;
         if (!gone || o.remote.down) delete since[goneKey];
         else if (!(goneKey in since)) since[goneKey] = 0;
