@@ -19,6 +19,9 @@ import { useTheme } from "./useTheme.ts";
 import { laneSwitch, switchPath, switchTitle, SWITCH_WORDS } from "./switches.ts";
 import type { SwitchName, SwitchState } from "./switches.ts";
 import { storageKey } from "./base.ts";
+import { browserStorage } from "./heldAnswers.ts";
+import { DONE_WINDOWS, DONE_WINDOW_WORDS, hideOld, readDoneWindow, writeDoneWindow } from "./doneWindow.ts";
+import type { DoneWindow } from "./doneWindow.ts";
 
 const STORE_KEY = storageKey("scopesoup.closedLanes");
 
@@ -41,7 +44,7 @@ interface LaneControl {
 }
 
 /** One lane's frame: the title row with the count and the switch, then the body. */
-function LaneFrame({ id, title, count, closed, toggle, control, drag, children }: { id: string; title: string; count: number; closed: boolean; toggle: () => void; control: LaneControl; drag?: LaneLook; children: ComponentChildren }) {
+function LaneFrame({ id, title, count, closed, toggle, control, drag, extra, children }: { id: string; title: string; count: number; closed: boolean; toggle: () => void; control: LaneControl; drag?: LaneLook; extra?: ComponentChildren; children: ComponentChildren }) {
   const { own, states } = control;
   const ownState = own ? states[own] : null;
   const paused = ownState !== null && ownState !== "started";
@@ -55,6 +58,7 @@ function LaneFrame({ id, title, count, closed, toggle, control, drag, children }
           {title}
           <span class="count num">{count}</span>
         </button>
+        {extra}
         {drag?.look === "checking" && <span class="spinner" role="status" aria-label="checking" title="Checking whether this lane takes the card" />}
         {/* The Pause / Resume button says it all; only a stopped switch is also named. */}
         {own && ownState === "stopped" && (
@@ -93,15 +97,34 @@ const shownCards = (cards: readonly CardView[], drag: LaneLook | undefined): Car
 /** Whether the slot goes last: above no card drawn. */
 const slotLast = (cards: readonly CardView[], drag: LaneLook | undefined): boolean => drag?.slot !== undefined && (drag.slot.before === null || !cards.some((card) => card.key === drag.slot!.before));
 
-function Lane({ lane, closed, toggle, control, drag }: { lane: LaneView; closed: boolean; toggle: () => void; control: LaneControl; drag?: LaneLook }) {
+/** The Done lane's drop-down: how far back it reaches. The choice is the viewer's own, kept in this browser. */
+function DoneWindowPicker({ value, onPick }: { value: DoneWindow; onPick: (value: DoneWindow) => void }) {
+  return (
+    <select class="lane-window" aria-label="Show done items finished within" title="Hide the done items finished longer ago than this (for you only, kept in this browser)" value={value} onChange={(event) => onPick(event.currentTarget.value as DoneWindow)}>
+      {DONE_WINDOWS.map((each) => (
+        <option key={each} value={each}>{DONE_WINDOW_WORDS[each].option}</option>
+      ))}
+    </select>
+  );
+}
+
+function Lane({ lane, closed, toggle, control, drag, now }: { lane: LaneView; closed: boolean; toggle: () => void; control: LaneControl; drag?: LaneLook; now: number }) {
+  const [span, setSpan] = useState(readDoneWindow);
+  const pick = (value: DoneWindow) => {
+    setSpan(value);
+    writeDoneWindow(browserStorage(), value);
+  };
+  const isDone = lane.lane === "done";
+  const { shown, hidden } = isDone ? hideOld(lane.cards, span, now) : { shown: lane.cards, hidden: 0 };
+  const left = lane.total - shown.length;
   // From level 1 To do's last cards are the Items not triaged yet, below a divider.
   const below = lane.notTriaged ?? 0;
   const divideAt = lane.notTriaged === undefined ? -1 : lane.cards.length - below;
-  const cards = shownCards(lane.cards, drag);
+  const cards = shownCards(shown, drag);
   // The divider goes above the first card not triaged yet that is drawn (a carried one is not).
   const firstBelow = divideAt < 0 ? undefined : lane.cards.slice(divideAt).find((card) => cards.includes(card))?.key;
   return (
-    <LaneFrame id={lane.lane} title={`${laneIcon(lane.lane)}${laneLabel(lane.lane)}`} count={lane.total} closed={closed} toggle={toggle} control={control} drag={drag}>
+    <LaneFrame id={lane.lane} title={`${laneIcon(lane.lane)}${laneLabel(lane.lane)}`} count={lane.total} closed={closed} toggle={toggle} control={control} drag={drag} extra={isDone ? <DoneWindowPicker value={span} onPick={pick} /> : undefined}>
       {cards.map((card) => {
         // A slot right above this card: above the divider when it ends the band above (the card is in another band).
         const slot = drag?.slot?.before === card.key ? drag.slot : undefined;
@@ -116,7 +139,7 @@ function Lane({ lane, closed, toggle, control, drag }: { lane: LaneView; closed:
         );
       })}
       {slotLast(cards, drag) && <Slot height={drag!.slot!.height} />}
-      {lane.total > lane.cards.length && <p class="empty">and {lane.total - lane.cards.length} older</p>}
+      {left > 0 && <p class="empty">{isDone && span !== "all" && hidden === left ? `${left} hidden: finished more than ${DONE_WINDOW_WORDS[span].ago} ago` : `and ${left} older`}</p>}
     </LaneFrame>
   );
 }
@@ -233,7 +256,7 @@ export function Overview({ board: loaded, busy, onSwitch }: { board: BoardView; 
             !queueShown(board.status.level, mergeLane(lane, board.lanes.find((each) => each.lane === "checking"), board.queue).count) ? null :
             <MergeQueueLane key={MERGE_LANE} board={board} closed={closed.includes(MERGE_LANE)} toggle={() => toggle(MERGE_LANE)} control={control(MERGE_LANE)} drag={drag.look(MERGE_LANE)} />
           ) : (
-            <Lane key={lane.lane} lane={lane} closed={closed.includes(lane.lane)} toggle={() => toggle(lane.lane)} control={control(lane.lane)} drag={drag.look(lane.lane)} />
+            <Lane key={lane.lane} lane={lane} now={Date.parse(board.now)} closed={closed.includes(lane.lane)} toggle={() => toggle(lane.lane)} control={control(lane.lane)} drag={drag.look(lane.lane)} />
           ),
         )}
       </div>
