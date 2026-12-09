@@ -63,6 +63,8 @@ export async function serveStatic(root: string, urlPath: string, response: Serve
     "Content-Type": contentType(file),
     "Cache-Control": hashed ? "public, max-age=31536000, immutable" : "no-cache",
     "X-Content-Type-Options": "nosniff",
+    // The app's page frames a board at its own address (/p/<slug>/, passed through), so the same origin is all that is needed.
+    "Content-Security-Policy": "frame-ancestors 'self'",
   });
   if (headOnly) {
     response.end();

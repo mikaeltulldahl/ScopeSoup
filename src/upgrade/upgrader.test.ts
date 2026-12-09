@@ -27,16 +27,21 @@ interface Rig {
   resumed: Resume[];
 }
 
-function rig(work: string, options: { digest?: "right" | "wrong" | "none"; launcher?: boolean } = {}): Rig {
+/** `checksum`: the text of a `.sha256` file attached to the release ("right": the zip's). */
+function rig(work: string, options: { digest?: "right" | "wrong" | "none"; checksum?: string; launcher?: boolean } = {}): Rig {
   const home = join(work, "home");
   const root = fakeReleaseFolder(home, "0.1.0");
   writePointer(home, "scopesoup-0.1.0");
   const { bytes, sha } = fakeReleaseZip(work, "0.2.0");
   const digest = options.digest === "wrong" ? "00".repeat(32) : options.digest === "none" ? undefined : sha;
   const asked: { url: string; headers: Record<string, string> }[] = [];
+  const release = apiRelease("0.2.0", `${API}/assets/7`, bytes.length, digest);
+  const checksum = options.checksum === "right" ? `${sha}  scopesoup-0.2.0.zip\n` : options.checksum;
+  if (checksum !== undefined) (release.assets as unknown[]).push({ name: "scopesoup-0.2.0.zip.sha256", url: `${API}/assets/8`, size: checksum.length });
   const fetch = fakeFetch({
-    [LATEST]: () => Response.json(apiRelease("0.2.0", `${API}/assets/7`, bytes.length, digest)),
+    [LATEST]: () => Response.json(release),
     [`${API}/assets/7`]: () => new Response(bytes),
+    [`${API}/assets/8`]: () => new Response(checksum),
   }, asked);
   const events: Rig["events"] = [];
   const timers: Rig["timers"] = [];
@@ -288,8 +293,42 @@ describe("Get latest and Go back", { concurrency: 2 }, () => {
     assert.equal(r.pauses.length, 0, "nothing paused for a bad download");
   }));
 
+  test("a release with no checksum is not downloaded, and the board says what to do", withWork(async (work) => {
+    const r = rig(work, { digest: "none" });
+    const upgrader = createUpgrader(r.deps);
+    await upgrader.check();
+    const { getLatest } = upgrader.view();
+    assert.equal(getLatest.can, false);
+    assert.match(getLatest.why ?? "", /0\.2\.0 gives no SHA-256 .*Wait for the next release/);
+    upgrader.getLatest();
+    await upgrader.settled();
+    assert.ok(!r.asked.some((each) => each.url.includes("/assets/")), "nothing downloaded");
+    assert.equal(readPointer(r.home), "scopesoup-0.1.0");
+    assert.equal(r.pauses.length, 0);
+  }));
+
+  test("the .sha256 file stands in for GitHub's digest; one that holds no SHA-256 is refused", withWork(async (work) => {
+    const r = rig(work, { digest: "none", checksum: "right" });
+    const upgrader = createUpgrader(r.deps);
+    await upgrader.check();
+    upgrader.getLatest();
+    await upgrader.settled();
+    assert.equal(readPointer(r.home), "scopesoup-0.2.0");
+    for (const checksum of ["\n", "not a checksum\n"]) {
+      const bad = rig(join(work, `bad-${checksum.length}`), { digest: "none", checksum });
+      const refused = createUpgrader(bad.deps);
+      await refused.check();
+      refused.getLatest();
+      await refused.settled();
+      assert.equal(refused.view().task?.state, "failed");
+      assert.match(refused.view().task?.text ?? "", /SHA-256/);
+      assert.equal(readPointer(bad.home), "scopesoup-0.1.0");
+      assert.ok(!existsSync(join(bad.home, "scopesoup-0.2.0")));
+    }
+  }));
+
   test("without the launcher the pointer is switched and the person restarts", withWork(async (work) => {
-    const r = rig(work, { launcher: false, digest: "none" });
+    const r = rig(work, { launcher: false });
     const upgrader = createUpgrader(r.deps);
     await upgrader.check();
     upgrader.getLatest();

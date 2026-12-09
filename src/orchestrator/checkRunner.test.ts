@@ -24,6 +24,12 @@ describe("check runner", { concurrency: 4 }, () => {
     assert.match(result.tail, /all good/);
   });
 
+  test("the check has none of Scope Soup's tokens, and the rest of the environment", async () => {
+    const env = { ...process.env, SCOPESOUP_GITHUB_TOKEN: "synthetic-g", SCOPESOUP_JIRA_TOKEN: "synthetic-j", SCOPESOUP_UPDATE_TOKEN: "synthetic-u", DEMO_LICENCE: "synthetic-l" };
+    const result = await createCheckRunner(realProcesses, env)([process.execPath, "-e", "console.log(Object.keys(process.env).filter((name) => /^(SCOPESOUP_.*TOKEN|DEMO_.*)$/.test(name)).join())"], dir, 60_000, () => false);
+    assert.equal(result.tail.trim(), "DEMO_LICENCE");
+  });
+
   test("a failing check fails with its exit code and output", async () => {
     const broken = mkdtempSync(join(dir, "broken-"));
     writeFileSync(join(broken, "broken.txt"), "x");

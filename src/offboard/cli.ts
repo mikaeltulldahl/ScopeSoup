@@ -34,6 +34,8 @@ export interface PlanOptions {
   git?: Git;
   /** Made from the GitHub repository the setup names; default: the real one with SCOPESOUP_GITHUB_TOKEN, or none. */
   github?: (repo: string) => OffboardGitHub | null;
+  /** Where the token is read; default: this process's environment. */
+  env?: Record<string, string | undefined>;
   dataDir?: string;
   install?: string;
   /** Scope Soup's home, whose list of configs the config is taken off; default `installHome()`, null for none. */
@@ -46,7 +48,7 @@ export interface PlanOptions {
 export async function planFor(configFile: string, options: PlanOptions = {}): Promise<{ setup: OffboardSetup; plan: OffboardPlan; github: OffboardGitHub | null }> {
   const git = options.git ?? realGit;
   const setup = await readSetup(configFile, git);
-  const token = process.env.SCOPESOUP_GITHUB_TOKEN;
+  const token = (options.env ?? process.env).SCOPESOUP_GITHUB_TOKEN;
   const github = setup.githubRepo ? (options.github ? options.github(setup.githubRepo) : token ? githubPort(token, setup.githubRepo) : null) : null;
   const found = await scan(setup, { git, github, install: options.install ?? INSTALL, home: options.home === undefined ? installHome() : options.home, ...(options.shortcutFolders ? { shortcutFolders: options.shortcutFolders } : {}), ...(options.dataDir ? { dataDir: options.dataDir } : {}) });
   const plan = offboardPlan(found);
