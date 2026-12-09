@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
+import { backupRef } from "./edit.ts";
 import { linesToAdd, manifestPath, parseManifest, readManifest, recordInManifest } from "./manifest.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "scopesoup-manifest-"));
@@ -50,6 +51,16 @@ describe("manifest", () => {
     assert.equal(manifestPath(file), join(config, "scopesoup.manifest.jsonl"));
     assert.equal(readFileSync(manifestPath(file), "utf8").trim().split("\n").length, 2);
     assert.deepEqual(readManifest(manifestPath(file)).map((entry) => [entry.kind, entry.at]), [["folder", "t1"], ["label", "t2"]]);
+  });
+
+  test("the copy of the meta ref that Join theirs keeps in this clone is on the manifest, once", () => {
+    const config = join(dir, "joined-scopesoup");
+    mkdirSync(config);
+    const file = join(config, "scopesoup.config.json");
+    const kept = { kind: "ref" as const, ref: backupRef("0123456789abcdef"), what: "this clone's meta ref" };
+    recordInManifest(file, [kept], "scopesoup", "t1");
+    assert.deepEqual(recordInManifest(file, [kept], "scopesoup", "t2"), []);
+    assert.deepEqual(readManifest(manifestPath(file)), [{ ...kept, at: "t1", by: "scopesoup" }]);
   });
 
   test("recordInManifest never throws, even when the config folder is not there", () => {

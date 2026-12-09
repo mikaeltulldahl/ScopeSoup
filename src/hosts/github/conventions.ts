@@ -3,7 +3,7 @@
 
 import { branchAsked } from "../../model/branchQuestion.ts";
 import { asLabelChange, changeText, isEmptyChange } from "../../model/labels.ts";
-import type { Actor, Assumption, DecisionOption, HostRewrite, LabelChange, HostRecord, OpenQuestion, RecordedAnswer, Ref, WorkItem } from "../../model/types.ts";
+import type { Assumption, DecisionOption, HostRewrite, LabelChange, HostRecord, OpenQuestion, RecordedAnswer, Ref, WorkItem } from "../../model/types.ts";
 import type { ProposedRestructuring } from "../../model/restructure.ts";
 import { asProposedRestructuring, opWords, proposedOf } from "../../model/restructure.ts";
 import { asOptions, optionText } from "../../model/types.ts";
@@ -287,7 +287,7 @@ export function assumptionBody(decisions: readonly AssumptionEntry[]): string {
 }
 
 /** The proposed description inside a rewrite comment's `<details>`, or the visible part as it is. */
-function rewriteText(body: string | null | undefined): string {
+export function rewriteText(body: string | null | undefined): string {
   const lines = (body ?? "").trimEnd().split(/\r?\n/);
   const visible = lines.slice(0, -1).join("\n").trim();
   const match = /^<details><summary>[^\n]*<\/summary>\n\n([\s\S]*)\n\n<\/details>(?:\n\nLabels: [^\n]*)?$/.exec(visible);
@@ -463,7 +463,8 @@ const issueNumberOf = (url: string | undefined): string | null => /\/issues\/(\d
 export interface ConventionsDeps {
   client: Client;
   scope: Scope;
-  whoami(): Promise<Actor>;
+  /** The token's own login; null when the token cannot say it. Throws when that can change by itself. */
+  ownLogin(): Promise<string | null>;
   /** Milliseconds since the epoch. */
   now(): number;
   /** The sha256 of the issue's body as last read, if known (a rewrite's `original` is that body when the hashes match). */
@@ -484,14 +485,9 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
   let cursor = "";
   let self: string | null | undefined;
 
+  /** Asked before anything is read: a read that fails later would not list the same issues again. */
   async function selfLogin(): Promise<string | null> {
-    if (self !== undefined) return self;
-    try {
-      self = (await deps.whoami()).id.toLowerCase();
-    } catch {
-      // A token that cannot say who it is: only answers from owners, members and collaborators count.
-      self = null;
-    }
+    if (self === undefined) self = (await deps.ownLogin())?.toLowerCase() ?? null;
     return self;
   }
 
@@ -599,6 +595,7 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
 
   return {
     async listWork(since) {
+      await selfLogin();
       const page = await work.listWork(since);
       const changed = await pollComments(since);
       const gone = new Set<string>();
@@ -636,6 +633,7 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
 
     // One issue: its own comments, conditionally, so a deleted comment is seen too.
     async getWork(ref) {
+      await selfLogin();
       const item = await work.getWork(ref);
       if (!item) return null;
       const { comments } = await commentsOf(ref.id);

@@ -7,6 +7,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { Dialog } from "./Dialog.tsx";
 import { type ConfigView, fetchMachineSetup, type MachineSetupView, type MovableItem, postConnect } from "./api.ts";
+import { componentList } from "./settingsSave.ts";
 
 export type ConnectKind = "github" | "jira";
 /** What a dialog goes to: GitHub or Jira, or back to the meta branch. */
@@ -42,7 +43,7 @@ function bodyOf(kind: DialogKind, fields: Fields, join: boolean, move: string[])
     kind, site: fields.site, project: fields.project, deployment: fields.deployment, write: fields.write,
     ...(fields.deployment === "cloud" ? { email: fields.email } : {}),
     filter: fields.filter,
-    components: fields.components.split(",").map((each) => each.trim()).filter((each) => each !== ""),
+    components: componentList(fields.components),
     move,
   };
 }

@@ -2,16 +2,17 @@
 // No project-specific conventions here.
 
 import { createHash } from "node:crypto";
-import { changeText } from "../../model/labels.ts";
 import type { Actor, Change, Ref, RepoLabel, Run, Runner, WorkItem } from "../../model/types.ts";
 import { refKey } from "../../model/types.ts";
-import type { AnswerWrite, Capability, ChangePort, CiPort, Cursor, ExternalCheck, Host, HostEvent, HostInfo, Page, QueueCiPort, RepositoryPort, WatchPort, WorkPort, WritePort } from "../../ports/host.ts";
-import { AlreadyAnswered, BodyChanged, COMMENT_LIMIT, NotPermitted, NotScopeSoups, PartlyAssigned, TooLarge, WorkGone, WriteLater } from "../../ports/host.ts";
+import type { Capability, ChangePort, CiPort, Cursor, ExternalCheck, Host, HostEvent, HostInfo, Page, QueueCiPort, RepositoryPort, WatchPort, WorkPort, WritePort } from "../../ports/host.ts";
+import { COMMENT_LIMIT, NotPermitted, NotScopeSoups, PartlyAssigned, TooLarge, WorkGone, WriteLater } from "../../ports/host.ts";
 import type { Client, FetchLike } from "./client.ts";
 import { GitHubError, createClient, transient } from "./client.ts";
 import type { Records } from "../records.ts";
-import { besideHost, checkVerdicts, keepDeleted, recordIn, recordWrites, withRecords, writeVerdicts } from "../records.ts";
-import { answersBody, assumptionBody, batchBody, rewriteBody, mergedBody, nextQuestionNumber, questionBody, questionNumber, readMarker, readThread, waitsForAnswer, withConventions, withdrawnBody } from "./conventions.ts";
+import { besideHost, checkVerdicts, recordWrites, withRecords, writeVerdicts } from "../records.ts";
+import type { ThreadRead } from "../threadWrites.ts";
+import { threadWrites } from "../threadWrites.ts";
+import { assumptionBody, batchBody, mergedBody, readMarker, readThread, withConventions } from "./conventions.ts";
 import type { Scope } from "./map.ts";
 import { actorOf, ASSUMPTION_LABEL, changeRef, CHECK_GREEN, hasLabel, issueRefFromUrl, issueToWork, labelNames, NEEDS_DECISION_LABEL, pullToChange, runToRun, runnerToRunner, spliceBody, TODO_LABEL, workRef } from "./map.ts";
 import { relationshipsReader } from "./relationships.ts";
@@ -163,6 +164,20 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     },
   };
 
+  /**
+   * The token's own login; null when the token cannot say it: then only people's answers count. A failure that can change by
+   * itself is thrown: without the login Scope Soup's own questions and rewrites read as nobody's, so they would be posted again, or the
+   * label taken off.
+   */
+  async function ownLogin(): Promise<string | null> {
+    try {
+      return (await info.whoami()).id;
+    } catch (error) {
+      if (transient(error)) throw error;
+      return null;
+    }
+  }
+
   // --- work ---
 
   const issueRef = (issue: RestIssue): Ref => {
@@ -223,7 +238,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
   };
 
   const commented = config.conventions
-    ? withConventions(plainWork, { client, scope, whoami: () => info.whoami(), now, bodySha: (id) => bodyShas.get(id), ...(records ? { records } : {}) })
+    ? withConventions(plainWork, { client, scope, ownLogin, now, bodySha: (id) => bodyShas.get(id), ...(records ? { records } : {}) })
     : plainWork;
   const work = records ? withRecords(commented, records, scope.host) : commented;
 
@@ -541,15 +556,15 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
   };
 
   /** The issue's comments (the path the conventions layer lists too, so they share one ETag) and its questions and answers. */
-  async function threadOf(subject: Ref): Promise<{ comments: RestComment[]; self: string | null; thread: ReturnType<typeof readThread> }> {
-    let self: string | null;
-    try {
-      self = (await info.whoami()).id.toLowerCase();
-    } catch {
-      self = null;
-    }
+  async function threadOf(subject: Ref): Promise<ThreadRead> {
+    const self = await ownLogin();
     const comments = (await client.list<RestComment>(r(`/issues/${subject.id}/comments?per_page=100`))).data;
-    return { comments, self, thread: readThread(subject, comments, self) };
+    return { comments, self, thread: readThread(subject, comments, self?.toLowerCase() ?? null) };
+  }
+
+  /** A comment over the limit is refused before anything is written. */
+  function checkSize(subject: Ref, what: string, body: string): void {
+    if (body.length > COMMENT_LIMIT) throw new TooLarge(`${what} on #${subject.id} is over ${COMMENT_LIMIT} characters.`);
   }
 
   /** The needs-decision label on, before a question or rewrite is posted; the re-read must show it. */
@@ -559,46 +574,17 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     failIf(subject, notApplied(await reread(subject), { add: [NEEDS_DECISION_LABEL], remove: [] }));
   }
 
-  /**
-   * Once the Item no longer waits for an answer (`waitsForAnswer`: no question open, no rewrite waiting for Accept, Edit
-   * or Reject), the needs-decision label goes; the re-read must show it gone.
-   */
-  async function settleQuestions(subject: Ref, thread: ReturnType<typeof readThread>): Promise<void> {
-    if (waitsForAnswer(thread)) return;
+  async function removeNeedsDecision(subject: Ref): Promise<void> {
     const label = hasLabel(labelNames((await reread(subject)).labels), NEEDS_DECISION_LABEL);
     if (!label) return;
     await removeLabels(subject, [label]);
     failIf(subject, notApplied(await reread(subject), { add: [], remove: [label] }));
   }
 
-  /**
-   * The answers in one comment, after a fresh look that each question is still open (or, with `proposal`, that
-   * the rewrite waits); the re-read must count each as its question's answer. Nothing is posted when one of them is refused.
-   */
-  async function answerQuestions(subject: Ref, entries: readonly { to: string | null; answer: AnswerWrite }[]): Promise<{ open: number }> {
-    if (entries.length === 0) throw new Error(`No answer to post on #${subject.id}.`);
-    const { comments, self, thread } = await threadOf(subject);
-    const numbered = entries.map(({ to, answer: given }) => {
-      if (to === null) return { to: null, given };
-      if (thread.answers.some((answer) => answer.to === to)) throw new AlreadyAnswered(`Question ${to} on #${subject.id} has an answer already.`);
-      // A person's decision on a triage rewrite answers the rewrite comment.
-      const rewrite = given.proposal !== undefined && thread.rewrites.some((each) => each.id === to && !each.answered);
-      if (!rewrite && !thread.openQuestions.some((question) => question.id === to)) throw new Error(`There is no open question ${to} on #${subject.id} (it may have been deleted).`);
-      const n = questionNumber(comments.find((comment) => String(comment.id) === to));
-      return { to: Number(to), ...(n ? { n } : {}), given };
-    });
-    // The answer names the person who gave it on the board; the account that writes it is Scope Soup's.
-    const by = entries.find((each) => each.answer.by)?.answer.by ?? (self !== null ? (await info.whoami()).id : "someone");
-    await client.send("POST", r(`/issues/${subject.id}/comments`), { body: answersBody(numbered, by) });
-    const after = (await threadOf(subject)).thread;
-    for (const { to, answer: given } of entries) {
-      if (to === null) continue;
-      const counted = after.answers.find((answer) => answer.to === to);
-      if (!counted) throw new Error(`GitHub took the answer to question ${to} on #${subject.id}, but it does not show as the answer.`);
-      if (counted.answer !== given.answer.trim()) throw new AlreadyAnswered(`Question ${to} on #${subject.id} was answered by someone else meanwhile: ${counted.answer}`);
-    }
-    await settleQuestions(subject, after);
-    return { open: after.openQuestions.length };
+  async function postComment(subject: Ref, body: string): Promise<RestComment> {
+    const posted = await client.send<RestComment>("POST", r(`/issues/${subject.id}/comments`), { body });
+    if (!posted?.id) throw new Error(`GitHub took a comment on #${subject.id} but did not describe it.`);
+    return posted;
   }
 
   /** Whether this token's account has a comment with this text on the issue. */
@@ -609,111 +595,35 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
   };
 
   const write: WritePort = {
-    /**
-     * The label first (a token without push access fails here, before anything is posted), then one comment per question,
-     * numbered on from the issue's earlier questions (`Qn:`, never reused; nor a deleted one's, which the record keeps).
-     * A comment over the limit (a large split) throws `TooLarge` before anything is written. A question still open with
-     * the same text and rewrite is the one already posted (a retry after a post GitHub took before it failed): it is not posted
-     * again. A failure that can change by itself is `WriteLater`.
-     */
-    async askQuestions(subject, questions) {
-      try {
-        const { comments, self, thread } = await threadOf(subject);
-        const open = new Set(thread.openQuestions.map((question) => question.id));
-        const taken = new Set<number>();
-        const already = questions.map((question) => {
-          const found = comments.find((comment) => {
-            if (taken.has(comment.id) || !open.has(String(comment.id))) return false;
-            const data = readMarker(comment.body)?.data ?? {};
-            return data.question === question.question.trim() && data.rewrite === (question.rewrite ? Number(question.rewrite) : undefined);
-          });
-          if (found) taken.add(found.id);
-          return found;
-        });
-        let next = nextQuestionNumber(comments, self, recordIn((await records?.read()) ?? null, subject).asked);
-        const numbers = already.map((found) => (found ? questionNumber(found) ?? 0 : next++));
-        const bodies = questions.map((question, index) => (already[index] ? null : questionBody(numbers[index]!, question)));
-        if (bodies.some((body) => body !== null && body.length > COMMENT_LIMIT)) throw new TooLarge(`A question on #${subject.id} is over ${COMMENT_LIMIT} characters.`);
-        await addNeedsDecision(subject);
-        const ids: string[] = [];
-        let at = "";
-        for (const [index, body] of bodies.entries()) {
-          const found = already[index];
-          const posted = body === null ? found! : await client.send<RestComment>("POST", r(`/issues/${subject.id}/comments`), { body });
-          if (!posted?.id) throw new Error(`GitHub took question ${numbers[index]} on #${subject.id} but did not describe the comment.`);
-          ids.push(String(posted.id));
-          if (posted.created_at > at) at = posted.created_at;
-        }
-        return { ids, at, numbers };
-      } catch (error) {
-        throw later(error);
-      }
-    },
-    /**
-     * Questions deleted on GitHub: every other open question of Scope Soup's is edited to withdrawn (its marker keeps its
-     * number), then the record keeps the deleted ones and the highest number used, so neither is asked or used again.
-     */
-    async withdrawQuestions(subject, deleted) {
-      const { comments, self, thread } = await threadOf(subject);
-      const open = new Set(thread.openQuestions.map((question) => question.id));
-      for (const comment of comments) {
-        const marker = readMarker(comment.body);
-        if (!open.has(String(comment.id)) || marker?.kind !== "question") continue;
-        const sent = await client.send<RestComment>("PATCH", r(`/issues/comments/${comment.id}`), { body: withdrawnBody(marker.data) });
-        if (readMarker(sent?.body)?.data.withdrawn !== true) throw new Error(`GitHub took the withdrawal of question comment ${comment.id} on #${subject.id} but does not show it.`);
-      }
-      await keepDeleted(records!, subject, deleted, nextQuestionNumber(comments, self) - 1);
-    },
-    /** The answer comment, after a fresh look that the question is still open; the re-read must count it as the answer. */
-    async answerQuestion(subject, to, given) {
-      return answerQuestions(subject, [{ to, answer: given }]);
-    },
-    /** Several answers in one comment (`answersBody`); every question is checked first, and the re-read must count each. */
-    answerQuestions: (subject, entries) => answerQuestions(subject, entries),
-    /**
-     * The rewrite comment, with the hash of the issue's body as read now; over the limit it throws `TooLarge` and posts nothing.
-     * The same rewrite already there and unanswered (a retry after a post GitHub took before it failed) is not posted again. A
-     * failure that can change by itself is `WriteLater`. A rewrite waits for an answer even with no question, so the
-     * needs-decision label goes on first (a token without push access fails here, before anything is posted).
-     */
-    async postRewrite(subject, rewrite) {
-      try {
-        const bodySha = sha256((await reread(subject)).body ?? "");
-        const body = rewriteBody(rewrite.round, rewrite.text, bodySha, rewrite.labels);
-        if (body.length > COMMENT_LIMIT) throw new TooLarge(`The rewrite for #${subject.id} is over ${COMMENT_LIMIT} characters.`);
-        await addNeedsDecision(subject);
-        const same = (await threadOf(subject)).thread.rewrites.find((each) => !each.answered && each.round === rewrite.round && each.bodySha === bodySha && each.text === rewrite.text.trim() && changeText(each.labels) === changeText(rewrite.labels));
-        if (same) return { id: same.id, at: same.at };
-        const posted = await client.send<RestComment>("POST", r(`/issues/${subject.id}/comments`), { body });
-        if (!posted?.id) throw new Error(`GitHub took the rewrite on #${subject.id} but did not describe the comment.`);
+    ...threadWrites({
+      name: "GitHub",
+      nameOf: refLabelOf,
+      read: threadOf,
+      descriptionSha: async (subject) => sha256((await reread(subject)).body ?? ""),
+      checkSize,
+      async post(subject, body) {
+        const posted = await postComment(subject, body);
         return { id: String(posted.id), at: posted.created_at };
-      } catch (error) {
-        throw later(error);
-      }
-    },
-    /** The rewrite comment is there and unanswered, and the issue's body is still the one it read. */
-    async checkRewrite(subject, id) {
-      const { thread } = await threadOf(subject);
-      const rewrite = thread.rewrites.find((each) => each.id === id);
-      if (!rewrite) throw new Error(`The rewrite comment ${id} on #${subject.id} is gone (it may have been deleted).`);
-      if (rewrite.answered) throw new AlreadyAnswered(`The rewrite of round ${rewrite.round} on #${subject.id} has an answer already.`);
-      if (sha256((await reread(subject)).body ?? "") !== rewrite.bodySha) throw new BodyChanged(`The description of #${subject.id} changed on GitHub since the rewrite of round ${rewrite.round} was written.`);
-    },
-    async settleQuestions(subject) {
-      await settleQuestions(subject, (await threadOf(subject)).thread);
-    },
+      },
+      async withdraw(subject, id, body) {
+        const sent = await client.send<RestComment>("PATCH", r(`/issues/comments/${id}`), { body });
+        if (readMarker(sent?.body)?.data.withdrawn !== true) throw new Error(`GitHub took the withdrawal of question comment ${id} on #${subject.id} but does not show it.`);
+      },
+      addNeedsDecision, removeNeedsDecision, transient,
+      ...(records ? { records } : {}),
+    }),
     /**
      * The label first (a token without push access fails here, before anything is posted), then one comment with the
      * decisions; the answer must carry the marker. Over the comment limit it throws `TooLarge` and posts nothing.
      */
     async postAssumptions(subject, decisions) {
       const body = assumptionBody(decisions);
-      if (body.length > COMMENT_LIMIT) throw new TooLarge(`The decisions on #${subject.id} are over ${COMMENT_LIMIT} characters.`);
+      checkSize(subject, "The list of decisions", body);
       await ensureLabel(ASSUMPTION_LABEL);
       await client.send("POST", r(`/issues/${subject.id}/labels`), { labels: [ASSUMPTION_LABEL] });
       failIf(subject, notApplied(await reread(subject), { add: [ASSUMPTION_LABEL], remove: [] }));
-      const posted = await client.send<RestComment>("POST", r(`/issues/${subject.id}/comments`), { body });
-      if (!posted?.id || readMarker(posted.body)?.kind !== "assumption") throw new Error(`GitHub took the decisions on #${subject.id} but does not show them.`);
+      const posted = await postComment(subject, body);
+      if (readMarker(posted.body)?.kind !== "assumption") throw new Error(`GitHub took the decisions on #${subject.id} but does not show them.`);
       return { id: String(posted.id) };
     },
     checkVerdicts: (subject, ids) => checkVerdicts(records!, subject, ids),

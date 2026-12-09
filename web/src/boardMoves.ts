@@ -90,6 +90,12 @@ const cardOf = (lanes: readonly LaneView[], key: string) => lanes.flatMap((lane)
 /** The lane a card is drawn in: Queued and Checking are the merge queue's lane. */
 const drawnLane = (lane: string): string => (laneState(lane) === "merge-queue" ? MERGE_LANE : lane);
 
+/** Whether the card is drawn in `lane` now. */
+function drawnIn(lanes: readonly LaneView[], key: string, lane: string): boolean {
+  const at = cardOf(lanes, key)?.lane;
+  return typeof at === "string" && drawnLane(at) === lane;
+}
+
 /** A move planned: the change to queue, or why the card stays (`text` is the sentence for a lone card). */
 type Planned = { change: Omit<Change, "id" | "at">; label: string } | { stay: { label: string; why: string; text: string } } | undefined;
 
@@ -102,7 +108,7 @@ function planMove(judged: Judged | undefined, lanes: readonly LaneView[], key: s
   const theme = words();
   const card = cardOf(lanes, key);
   const label = judged?.page.item.label ?? card?.label ?? key;
-  const own = typeof card?.lane === "string" && drawnLane(card.lane) === lane;
+  const own = drawnIn(lanes, key, lane);
   const verdict: Verdict = judged ? judged.verdict(lane) : own ? { ok: true } : { ok: false, why: "its page did not answer" };
   if (!verdict.ok) return { stay: { label, why: verdict.why, text: `${label} can't go to ${laneName(lane)}: ${verdict.why}.` } };
   const ordered = ORDERED_LANES.includes(lane) && before !== undefined;
@@ -133,20 +139,16 @@ function planMove(judged: Judged | undefined, lanes: readonly LaneView[], key: s
 function moveCards(said: readonly (readonly [string, Judged | Error | undefined])[], lanes: readonly LaneView[], lane: string, before: string | null | undefined, grabbed?: string): void {
   const moves: { change: Omit<Change, "id" | "at">; label: string }[] = [];
   const stays: { label: string; why: string; text: string }[] = [];
+  const inLane = (key: string): boolean => drawnIn(lanes, key, lane);
   // Several cards dropped at a place in an ordered lane: only those of the grabbed card's band there go to the place. The others,
   // already in the lane, stay where they are, as Alt+arrow leaves them; from another lane they come too, to where the order puts them.
   const bandIn = (key: string, judged: Judged | Error | undefined): number | undefined => {
-    const card = cardOf(lanes, key);
-    if (typeof card?.lane === "string" && drawnLane(card.lane) === lane) return card.band;
+    if (inLane(key)) return cardOf(lanes, key)?.band;
     if (!judged || judged instanceof Error) return undefined;
     const verdict = judged.verdict(lane);
     return verdict.ok ? droppedBand(judged.page.bands, lane, verdict.option?.steps) : undefined;
   };
   const bands = new Map(said.map(([key, judged]) => [key, bandIn(key, judged)]));
-  const inLane = (key: string): boolean => {
-    const card = cardOf(lanes, key);
-    return typeof card?.lane === "string" && drawnLane(card.lane) === lane;
-  };
   const keys = said.map(([key]) => key);
   const what = ORDERED_LANES.includes(lane) && before !== undefined ? groupPlaces(keys, grabbed, (key) => bands.get(key), inLane) : new Map(keys.map((key) => [key, "place" as const]));
   for (const [key, judged] of said) {

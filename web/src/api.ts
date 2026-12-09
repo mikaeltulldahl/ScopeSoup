@@ -26,12 +26,19 @@ export function usePerson(): string {
   return person;
 }
 
-async function getJson<T>(path: string): Promise<T> {
-  const response = await call(path, { headers: { Accept: "application/json" } });
-  const body = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
+/** The answer's JSON (null when it has none); rejects with the server's reason when it refused. */
+async function answerOf<T>(response: Response): Promise<T | null> {
+  const body = (await response.json().catch(() => null)) as (T & { error?: { message?: string } }) | null;
   if (!response.ok) throw new Error(body?.error?.message ?? `The server answered ${response.status}.`);
-  return body as T;
+  return body;
 }
+
+const getJson = async <T>(path: string): Promise<T> => (await answerOf<T>(await call(path, { headers: { Accept: "application/json" } }))) as T;
+
+const callJson = (path: string, body: unknown, init: RequestInit = {}): Promise<Response> => call(path, { ...init, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+/** Sends `body` as JSON; resolves with the answer, rejects with the server's reason. */
+const sendJson = async <T>(path: string, body: unknown): Promise<T | null> => answerOf<T>(await callJson(path, body));
 
 export const fetchBoard = () => getJson<BoardView>("/api/board");
 /** The item list; `query` is the filters as a URL query string. */
@@ -64,11 +71,7 @@ export const fetchSession = (id: string) => getJson<SessionDetailsView>(`/api/se
 
 /** One message to a session of the item. Resolves once the turn is started; the reply follows on `fetchChat`. */
 export async function postChat(ref: string, session: string, message: string): Promise<void> {
-  const response = await call("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref, session, message }) });
-  if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
-    throw new Error(body?.error?.message ?? `The server answered ${response.status}.`);
-  }
+  await sendJson("/api/chat", { ref, session, message });
 }
 
 /** The offboarding plan for "Stop using Scope Soup", read only. */
@@ -133,29 +136,17 @@ export async function post(path: ControlPath | "/api/refresh"): Promise<void> {
 
 /** Opens one of the project's folders in the file manager on the server's machine. The page names it; the server knows the path. */
 export async function postOpenFolder(folder: FolderName): Promise<void> {
-  const response = await call("/api/open-folder", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ folder }) });
-  if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
-    throw new Error(body?.error?.message ?? `The server answered ${response.status}.`);
-  }
+  await sendJson("/api/open-folder", { folder });
 }
 
 /** Opens an item's change, or one of its files, in the person's own diff tool on the server's machine. The page sends the item and a file of the diff, never a command. */
 export async function postOpenDiff(ref: string, file?: string): Promise<void> {
-  const response = await call("/api/open-diff", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref, ...(file === undefined ? {} : { file }) }) });
-  if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
-    throw new Error(body?.error?.message ?? `The server answered ${response.status}.`);
-  }
+  await sendJson("/api/open-diff", { ref, ...(file === undefined ? {} : { file }) });
 }
 
 /** Asks the next tick to let a queue that the engine paused go on. */
 export async function postQueueResume(): Promise<void> {
-  const response = await call("/api/queue/resume", { method: "POST" });
-  if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
-    throw new Error(body?.error?.message ?? `The server answered ${response.status}.`);
-  }
+  await answerOf(await call("/api/queue/resume", { method: "POST" }));
 }
 
 /**
@@ -165,34 +156,24 @@ export async function postQueueResume(): Promise<void> {
  * picked up again.
  */
 export async function postAnswers(ref: string, answers: { answer: string; to?: string; question?: number }[], parkedAt?: string): Promise<{ released: boolean }> {
-  const response = await call("/api/answers", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref, answers, ...(parkedAt ? { parkedAt } : {}) }) });
-  const body = (await response.json().catch(() => null)) as { released?: boolean; error?: { message?: string } } | null;
-  if (!response.ok) throw new Error(body?.error?.message ?? `The server answered ${response.status}.`);
+  const body = await sendJson<{ released?: boolean }>("/api/answers", { ref, answers, ...(parkedAt ? { parkedAt } : {}) });
   return { released: body?.released === true };
 }
 
 /** A person starts an item over at triage, dropping the work of its implement or fix step. */
 export async function postStartOver(ref: string): Promise<void> {
-  const response = await call("/api/start-over", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref }) });
-  if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
-    throw new Error(body?.error?.message ?? `The server answered ${response.status}.`);
-  }
+  await sendJson("/api/start-over", { ref });
 }
 
 /** Settles the triage's rewrite, or sends answers that run the triage again. */
 export async function postRewrite(ref: string, parkedAt: string, answers: string[], action: "accept" | "edit" | "reject", text?: string, labels?: { add: string[]; remove: string[] }): Promise<{ rerun: boolean; settled?: string }> {
-  const response = await call("/api/rewrite", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref, parkedAt, answers, action, ...(text !== undefined ? { text } : {}), ...(labels !== undefined ? { labels } : {}) }) });
-  const body = (await response.json().catch(() => null)) as { rerun?: boolean; settled?: string; error?: { message?: string } } | null;
-  if (!response.ok) throw new Error(body?.error?.message ?? `The server answered ${response.status}.`);
+  const body = await sendJson<{ rerun?: boolean; settled?: string }>("/api/rewrite", { ref, parkedAt, answers, action, ...(text !== undefined ? { text } : {}), ...(labels !== undefined ? { labels } : {}) });
   return { rerun: body?.rerun === true, ...(body?.settled ? { settled: body.settled } : {}) };
 }
 
 /** A person's decision on a rewrite another Item's triage proposed with no question (decision 110), naming the one shown by its `at`. */
 export async function postProposedRewrite(ref: string, at: string, action: "accept" | "edit" | "reject", text?: string): Promise<void> {
-  const response = await call("/api/proposed-rewrite", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref, at, action, ...(text !== undefined ? { text } : {}) }) });
-  const body = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
-  if (!response.ok) throw new Error(body?.error?.message ?? `The server answered ${response.status}.`);
+  await sendJson("/api/proposed-rewrite", { ref, at, action, ...(text !== undefined ? { text } : {}) });
 }
 
 /**
@@ -200,9 +181,7 @@ export async function postProposedRewrite(ref: string, at: string, action: "acce
  * the list they were shown (`proposal.id`).
  */
 export async function postProposal(ref: string, action: "accept" | "edit" | "reject" | "stop", id: string, ops?: RestructureOp[]): Promise<{ released: boolean }> {
-  const response = await call("/api/proposal", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref, id, action, ...(ops ? { ops } : {}) }) });
-  const body = (await response.json().catch(() => null)) as { released?: boolean; error?: { message?: string } } | null;
-  if (!response.ok) throw new Error(body?.error?.message ?? `The server answered ${response.status}.`);
+  const body = await sendJson<{ released?: boolean }>("/api/proposal", { ref, id, action, ...(ops ? { ops } : {}) });
   return { released: body?.released === true };
 }
 
@@ -219,9 +198,7 @@ export interface ItemFields {
 }
 
 async function postJson(path: string, body: unknown): Promise<{ ref: string; message?: string }> {
-  const response = await call(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  const answer = (await response.json().catch(() => null)) as { ref?: string; message?: string; error?: { message?: string } } | null;
-  if (!response.ok) throw new Error(answer?.error?.message ?? `The server answered ${response.status}.`);
+  const answer = await sendJson<{ ref?: string; message?: string }>(path, body);
   return { ref: answer?.ref ?? "", ...(answer?.message ? { message: answer.message } : {}) };
 }
 
@@ -241,13 +218,8 @@ export const postLink = (ref: string, change: { add?: { type: LinkKind; item: st
  * One call of the State menu (#154), after its Undo wait: `path` with `body` as JSON, as the board's person. `keepalive` lets it
  * go out while the page unloads. Rejects with the server's reason.
  */
-export async function postStep(path: string, body: Record<string, unknown>, keepalive = false): Promise<number> {
-  const response = await call(path, { method: "POST", keepalive, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  if (!response.ok) {
-    const answer = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
-    throw new Error(answer?.error?.message ?? `The server answered ${response.status}.`);
-  }
-  return response.status;
+export async function postStep(path: string, body: Record<string, unknown>, keepalive = false): Promise<void> {
+  await answerOf(await callJson(path, body, { keepalive }));
 }
 
 /** What the server did with a parent's open children when the pick moved the parent (#362). */
@@ -258,11 +230,8 @@ export interface ChildrenMoved {
 
 /** A pick (`POST /api/item/pick`): the status, and which children came along or stayed when it moved a parent (#362). Rejects with the server's reason. */
 export async function postPick(body: Record<string, unknown>): Promise<{ status: number; children?: ChildrenMoved }> {
-  const response = await call("/api/item/pick", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  const answer = (await response.json().catch(() => null)) as { children?: ChildrenMoved; error?: { code?: string; message?: string } } | null;
-  if (!response.ok) {
-    throw new Error(answer?.error?.message ?? `The server answered ${response.status}.`);
-  }
+  const response = await callJson("/api/item/pick", body);
+  const answer = await answerOf<{ children?: ChildrenMoved }>(response);
   return { status: response.status, ...(answer?.children ? { children: answer.children } : {}) };
 }
 
@@ -280,9 +249,7 @@ export async function postVote(ref: string, direction: "up" | "down"): Promise<v
  * just moved there. Resolves with the server's note when it kept the Item at the edge of its group instead.
  */
 export async function postPlace(ref: string, before: string | null, lane: string): Promise<string | undefined> {
-  const response = await call("/api/item/place", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref, before, lane }) });
-  const answer = (await response.json().catch(() => null)) as { note?: string; error?: { message?: string } } | null;
-  if (!response.ok) throw new Error(answer?.error?.message ?? `The server answered ${response.status}.`);
+  const answer = await sendJson<{ note?: string }>("/api/item/place", { ref, before, lane });
   return answer?.note;
 }
 
@@ -439,7 +406,7 @@ export const fetchConfig = () => getJson<ConfigView>("/api/config");
  * saved for every machine, by whom, as which meta commit.
  */
 export async function postConfig(change: Record<string, unknown>): Promise<ConfigView & { shared?: string; playersNote?: string }> {
-  const response = await call("/api/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change) });
+  const response = await callJson("/api/config", change);
   const body = (await response.json().catch(() => null)) as (ConfigView & { errors?: string[]; error?: { message?: string }; players?: PlayersDiffer["players"]; filter?: FilterWidens["filter"] }) | null;
   if (response.status === 409 && body?.players) throw new PlayersDiffer(body.errors?.join("\n") ?? "", body.players);
   if (response.status === 409 && body?.filter) throw new FilterWidens(body.errors?.join("\n") ?? "", body.filter);
@@ -469,7 +436,7 @@ export interface ConnectAnswer {
  * with it, connects, and `view` is the configuration after. Rejects only when the server refused the request itself.
  */
 export async function postConnect(body: Record<string, unknown>): Promise<ConnectAnswer> {
-  const response = await call("/api/connect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const response = await callJson("/api/connect", body);
   const answer = (await response.json().catch(() => null)) as (Omit<ConnectAnswer, "view"> & { error?: { message?: string } } & Partial<ConfigView>) | null;
   if (!answer || (!response.ok && !answer.problems)) throw new Error(answer?.error?.message ?? `The server answered ${response.status}.`);
   const { lines = [], problems = [], items, moved, done, shared } = answer;
@@ -519,7 +486,5 @@ export function useNow(): number {
  * recorded together or not at all.
  */
 export async function postDecisions(ref: string, decisions: PickEntry[]): Promise<void> {
-  const response = await call("/api/decisions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ref, decisions }) });
-  const body = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
-  if (!response.ok) throw new Error(body?.error?.message ?? `The server answered ${response.status}.`);
+  await sendJson("/api/decisions", { ref, decisions });
 }
