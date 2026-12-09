@@ -1,6 +1,7 @@
 // What one tick carries around: the dependencies, the configuration in use, the jobs, and
 // the two ways of writing to the log.
 
+import type { MachineStore } from "./machineStore.ts";
 import type { ConfigSource } from "../config/loader.ts";
 import type { ProjectConfig } from "../config/types.ts";
 import { AlreadyAnswered, BodyChanged, NotScopeSoups, TooLarge, WorkGone, WriteLater } from "../ports/host.ts";
@@ -38,6 +39,8 @@ export interface TickDeps {
   wakeTick?: () => void;
   /** Where agents' drafts are made (decision 173): a meta branch with writes on. Without it a proposed draft is dropped, with an event. */
   drafts?: DraftsHost;
+  /** The machine's store (decision 213): the budgets, and the readings and running sessions of every project here. Absent: the defaults, this project alone. */
+  machine?: MachineStore;
 }
 
 export interface Context {

@@ -43,17 +43,16 @@ test("a first save of many values is one phrase; an unknown key is spelled out",
   const first = ["project", "level", "bugLabels", "checkCommand"].map((key) => ({ key, to: 1 }));
   assert.deepEqual(settingsWords(first), ["Saved the project's settings for the first time (4 values)"]);
   assert.deepEqual(settingsWords([{ key: "someNewThing.innerPart", from: true, to: false }]), ["Some new thing inner part on → off"]);
-  assert.deepEqual(settingsWords([{ key: "settings.budgetFiveHour.reason", from: "x", to: "y" }]), ["Budget of the 5-hour window: reason changed"]);
+  assert.deepEqual(settingsWords([{ key: "settings.retriageShare.reason", from: "x", to: "y" }]), ["Share of usage for triage again: reason changed"]);
 });
 
-test("the usage budgets and shares are kept as fractions and read as percentages", () => {
+test("the shares are kept as fractions and read as percentages (the budgets are the machine's store's, no setting: decision 213)", () => {
   assert.deepEqual(
     settingsWords([
-      { key: "settings.budgetFiveHour.value", from: 0.8, to: 0.65 },
-      { key: "settings.budgetSevenDay.value", from: 0.8, to: 1.2 },
+      { key: "settings.retriageShare.value", from: 0.05, to: 0.1 },
       { key: "settings.retriageShare.value", to: 0.05 },
     ]),
-    ["Budget of the 5-hour window 80 → 65 %", "Budget of the weekly window 80 → 120 %", "Share of usage for triage again set to 5 %"],
+    ["Share of usage for triage again 5 → 10 %", "Share of usage for triage again set to 5 %"],
   );
 });
 

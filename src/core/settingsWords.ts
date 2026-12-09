@@ -23,8 +23,6 @@ const NUMBERS: Record<string, [string, string]> = {
   queueRerunCost: ["Cost of a rerun in the merge queue", ""],
   queueMinOutcomes: ["Outcomes the merge queue waits for", ""],
   maxParallelSessions: ["Sessions at once", ""],
-  budgetFiveHour: ["Budget of the 5-hour window", "%"],
-  budgetSevenDay: ["Budget of the weekly window", "%"],
   waitingCapTriage: ["Waiting things that stop new triage", ""],
   waitingCapWork: ["Waiting things that stop new work", ""],
   retriageShare: ["Share of usage for triage again", "%"],

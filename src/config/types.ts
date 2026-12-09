@@ -20,13 +20,6 @@ export interface Settings {
   stallTimeoutMinutes: NumberSetting;
   /** Hard limit on one session, whatever it is doing. */
   sessionTimeoutMinutes: NumberSetting;
-  /**
-   * The share of the 5-hour window's even pace Scope Soup may use, 0 to 2 (the board sets it in steps of 0.05): its pace line rises
-   * from 0 at the window's start to this at its reset. Above 1 it paces faster than the window lasts; the provider's limit stops it.
-   */
-  budgetFiveHour: NumberSetting;
-  /** The same for the weekly window. */
-  budgetSevenDay: NumberSetting;
   /** No new triage starts while this many things wait for a person (asks, drafts, decisions to look at). */
   waitingCapTriage: NumberSetting;
   /** No new work (a first implement step) starts while this many things wait for a person. */

@@ -228,7 +228,8 @@ function Meter({ window, now, saver, picked, pick, hint, dismissHint }: { window
   const drop = (event: PointerEvent) => {
     (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId);
     const name = BUDGET_SETTING[window.kind];
-    const saved = saver.view?.present && saver.view.config ? saver.view.config.settings[name].value : undefined;
+    // The budgets are the machine's (decision 213): the configuration view carries them beside the project's settings.
+    const saved = saver.view?.present ? saver.view.budgets?.[window.kind] : undefined;
     if (dragged === null || dragged === saved) return pick(null);
     pick({ kind: window.kind, value: dragged, dragging: false });
     void saver.save(name, dragged).then((ok) => {
@@ -586,7 +587,7 @@ function AllowanceSection({ plan, now }: { plan: AllowanceView; now: number }) {
       </div>
       <section class="panel usage-window">
         <h3>Who used it</h3>
-        {rows.length === 0 ? (
+        {rows.length === 0 && !plan.elsewhere ? (
           <p class="empty">No {plan.label} sessions this month.</p>
         ) : (
           <table class="usage-table">
@@ -605,6 +606,13 @@ function AllowanceSection({ plan, now }: { plan: AllowanceView; now: number }) {
                   <td class="num">{plan.byRole[key].sessions}</td>
                 </tr>
               ))}
+              {plan.elsewhere ? (
+                <tr>
+                  <th scope="row">Other projects on this machine</th>
+                  <td class="num">{requests(plan.elsewhere)}</td>
+                  <td class="num" />
+                </tr>
+              ) : null}
             </tbody>
             <tfoot>
               <tr>

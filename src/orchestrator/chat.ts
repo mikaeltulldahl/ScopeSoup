@@ -20,6 +20,7 @@ import { workspacePath } from "./paths.ts";
 import { heldSlot, holderOf, lastSlotPath, slotPathFor } from "./slots.ts";
 import type { AgentRunner } from "./ports.ts";
 import { usageDecision } from "./tick.ts";
+import type { MachineStore } from "./machineStore.ts";
 import { providerNamed } from "./providers/index.ts";
 import { poolRepoPath, readHoldings, samePath } from "./workspaces.ts";
 import { phaseOf } from "./phase.ts";
@@ -53,6 +54,8 @@ export interface ChatDeps {
   newId?: () => string;
   /** The limited resources the role needs: a turn takes a unit like any session, or is refused while none is free. */
   resources?: Resources;
+  /** The machine's store (decision 213): the usage check counts every project's reading and running sessions. */
+  machine?: MachineStore;
 }
 
 export type ChatSendResult =
@@ -204,7 +207,7 @@ export function createChat(deps: ChatDeps): Chat {
     if (holder && !holder.actor.bot) {
       return `${holder.actor.name} holds this Item, so Scope Soup leaves it alone.`;
     }
-    const budget = usageDecision(store, current, stepAt(job), at, runner.running());
+    const budget = usageDecision(store, current, stepAt(job), at, runner.running(), deps.machine);
     if (!budget.allow) return `The usage stop: ${budget.reason}`;
     return null;
   }

@@ -36,7 +36,8 @@ import { atStep, postingReason, loadJobs, saveJobs } from "../orchestrator/jobs.
 import { draftId, draftMarker } from "../orchestrator/drafts.ts";
 import { workspaceKey } from "../orchestrator/paths.ts";
 import { allowancePlans } from "../orchestrator/allowance.ts";
-import { allowanceReserve, usageBudget } from "../orchestrator/tick.ts";
+import { allowanceReserve } from "../orchestrator/tick.ts";
+import { memoryMachine } from "../orchestrator/machineStore.ts";
 import { demoUsage } from "./demoUsage.ts";
 import { allowanceDemo } from "../orchestrator/providers/index.ts";
 import { sessionResultKey } from "../orchestrator/runner.ts";
@@ -654,8 +655,6 @@ export async function writeDemoConfig(dir: string, settings: MetaSettings = meta
     ownClone: join(dir, "tidepool"),
     settings: {
       maxParallelSessions: { value: 2, reason: "Two sessions at a time on the demo machine." },
-      budgetFiveHour: { value: 0.9, reason: "The demo shares the usage window with nobody." },
-      budgetSevenDay: { value: 0.9, reason: "The demo shares the usage window with nobody." },
     },
     // The plan's monthly allowance of the provider that triage runs on.
     ...allowanceDemo.machine(new Date()),
@@ -1097,8 +1096,11 @@ async function main(): Promise<void> {
   if (!process.env.DEMO_EMPTY) seedDemo(store, new Date(), dir);
   const staticDir = resolve(dirname(fileURLToPath(import.meta.url)), "../../web/dist");
   if (!existsSync(staticDir)) console.warn("web/dist is missing: run `pnpm web:build` first. Serving the API only.");
+  // The demo's machine store, in memory: it shares the usage windows with nobody, so its budgets are 90 %.
+  const machineStore = memoryMachine({ five_hour: 0.9, seven_day: 0.9 }).project("demo");
   const server = createServer({
     store,
+    machineStore,
     staticDir,
     host: "127.0.0.1",
     port: process.env.PORT ? Number(process.env.PORT) : DEMO_PORT,
@@ -1115,7 +1117,7 @@ async function main(): Promise<void> {
     },
     planning: () => {
       const loaded = loader.load().config;
-      return loaded ? { bugLabels: loaded.bugLabels, plannedSessions: loaded.settings.maxParallelSessions.value, budget: usageBudget(loaded), allowances: allowancePlans(loaded, allowanceReserve(loaded)), level: loaded.level, ...(loaded.resources ? { resources: loaded.resources } : {}) } : { bugLabels: ["bug"] };
+      return loaded ? { bugLabels: loaded.bugLabels, plannedSessions: loaded.settings.maxParallelSessions.value, budget: machineStore.budgets(), allowances: allowancePlans(loaded, allowanceReserve(machineStore.budgets())), level: loaded.level, ...(loaded.resources ? { resources: loaded.resources } : {}) } : { bugLabels: ["bug"] };
     },
     chat: createDemoChat(store, configFile, dir, undefined, settings),
     assumptions: [demoAssumptionHost(store)],

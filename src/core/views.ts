@@ -801,8 +801,9 @@ export interface AllowanceView extends AllowanceWords {
   allowance?: number;
   /** The share of the allowance kept for people's own use. */
   reserve: number;
-  /** Used this month, in all and per role. */
+  /** Used this month on the machine (decision 213): this project's sessions by role, and `elsewhere`, the other projects'. */
   used: number;
+  elsewhere?: number;
   byRole: AllowanceUse["byRole"];
   sessions: number;
 }
