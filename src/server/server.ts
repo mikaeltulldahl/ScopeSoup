@@ -1038,7 +1038,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       }
     }
     if (released && posting) {
-      const problem = await answerByMove(store.get<WorkItem>(item.ref) ?? after, posts.map((post) => post.text).join(" | "));
+      const problem = await answerByMove(store.get<WorkItem>(item.ref) ?? after, `${by().who} started the Item again: what could not be posted is asked anew if it still applies.`);
       if (problem) store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: by().who, data: { reason: `Could not answer what the failed post left on ${item.ref.host}: ${problem}` } }, at);
     }
     options.onRefresh?.();
