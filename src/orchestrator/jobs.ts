@@ -255,28 +255,58 @@ export interface ReviewerVerdict {
   review: ReviewAnswer;
 }
 
-/** A job parked: why, since when, and what it asked on the host. */
-export interface JobParked {
-  as: ParkedAs; reason: string; at: string;
+/**
+ * A job parked: why, since when, and what its case carries (#444 part 3). Each case has only its own fields; the others read as absent.
+ * An escalation has three cases, told apart by `retry`.
+ */
+export type JobParked = { reason: string; at: string } & ParkedCase;
+
+/** What a park is beside its reason and time: one case per `as`, and the escalation's three. */
+export type ParkedCase =
+  /** The good ends of the cycle, and a person's review of the approved change (decision 212): nothing more. */
+  | Only<"queued" | "handed-over" | "needs-review", {}>
+  /** `verdict`: parked by triage's verdict (not ready, or too large): a person may overrule it with Implement anyway. */
+  | Only<"not-ready", { verdict?: true }>
   /**
-   * "hand-over": the work is finished; only the hand-over failed and is retried when a person answers. "post": the parked state's
-   * questions or rewrite could not be posted on an issue host (GitHub) for a reason that can change (down, a 5xx, a rate limit); each
-   * tick posts them again by itself. On the meta branch the log's question lines are owed in the outbox instead (decision 163).
+   * A question for a person. `byStep`: the implement step itself was parked here (a question, a refused tool, failed attempts), not the
+   * hand-over, merging or a person closing the change; only such a parked Item is resumed by an answer. `questions`: the question
+   * comments on the host (GitHub) it waits on, in the order asked, their answers read from the host; `texts` the text and number of each,
+   * in the same order, so a deleted one can be named and its number kept; `askedAt` the host's time of the last one, so an older read of
+   * the item is not taken for a deletion.
    */
-  retry?: "hand-over" | "post";
-  /** With `retry: "post"`, the parked state's own reason, which it shows again once the post is through. */
-  posting?: string;
-  /** Parked "not-ready" by triage's verdict (not ready, or too large): a person may overrule it with Implement anyway. */
-  verdict?: true;
-  /** The implement step itself was parked here (a question, a refused tool, failed attempts), not the hand-over, merging or a person closing the change. Only such a parked Item is resumed by an answer. */
-  byStep?: true;
-  /** The question comments on the host (GitHub) this parked state waits on, in the order asked; their answers are read from the host. */
-  questions?: string[];
-  /** The text and number of each of `questions`, in the same order, so a deleted one can be named and its number kept. */
-  texts?: AskedText[];
-  /** The host's time of the last question comment, so an older read of the item is not taken for a deletion. */
-  askedAt?: string;
+  | Only<"needs-decision", { byStep?: true; questions?: string[]; texts?: AskedText[]; askedAt?: string }>
+  /** Stuck for a person; `byStep` as for a question. */
+  | Only<"escalated", { byStep?: true }>
+  /** The work is finished; only the hand-over failed, and it is tried again when a person answers. */
+  | Only<"escalated", { retry: "hand-over" }>
+  /**
+   * A question whose questions or rewrite could not be posted on an issue host (GitHub) for a reason that can change (down, a 5xx, a rate
+   * limit): each tick posts them again by itself, and then it is the question again, with its own reason (`posting`). On the meta branch
+   * the log's question lines are owed in the outbox instead (decision 163). `byStep` as for the question.
+   */
+  | Only<"escalated", { byStep?: true; retry: "post"; posting: string }>;
+
+/** What a park can start as: any case but a post tried again, which only a failed post makes. */
+export type Parking = Exclude<ParkedCase, { retry: "post" }>;
+
+/** A park as `as` with nothing beside its reason and time. */
+export const plainParked = (as: ParkedAs, reason: string, at: string): JobParked =>
+  // An escalation has three cases: the plain one is meant, which a union of every `as` does not pick by itself.
+  as === "escalated" ? { as, reason, at } : { as, reason, at };
+
+/** Every field a case of `JobParked` may have beyond `as`, `reason` and `at`. */
+interface ParkedFields {
+  retry: "hand-over" | "post";
+  posting: string;
+  verdict: true;
+  byStep: true;
+  questions: string[];
+  texts: AskedText[];
+  askedAt: string;
 }
+
+/** A case of `JobParked`: `as`, its own fields, and the other cases' fields absent. */
+type Only<As extends ParkedAs, Has extends Partial<ParkedFields>> = { as: As } & Has & { [K in Exclude<keyof ParkedFields, keyof Has>]?: undefined };
 
 /**
  * What a parked job keeps on this machine, with its claim (#5): kept beside what the job is parked on (#337 step 4), so the hold's end

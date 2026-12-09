@@ -194,7 +194,7 @@ test("of several questions each is read on its own; another park's lines and oth
   assert.equal(askedInLog(parkedJob(false), { log: [question("Something else?", set), answer("yes", { toSet: set })], openQuestions: [] }), null);
   // Nothing in the log (a GitHub Item, or a post tried again): nothing to read.
   assert.equal(askedInLog(parkedJob(false), { openQuestions: [] }), null);
-  assert.equal(askedInLog({ ...parkedJob(false), at: { kind: "parked", step: "triage", parked: { ...parkedOf(parkedJob(false))!, retry: "post" } } }, { log: [first!], openQuestions: [] }), null);
+  assert.equal(askedInLog({ ...parkedJob(false), at: { kind: "parked", step: "triage", parked: { as: "escalated", reason: "GitHub could not be written", at: ASKED_AT, retry: "post", posting: decisions[0]!.question } } }, { log: [first!], openQuestions: [] }), null);
 });
 
 test("an answer for a park whose questions were never posted does not release a later park in the same instant (#278)", () => {
@@ -348,4 +348,31 @@ test("a wait answered on another machine says when the work goes on, and only a 
   const ended = (who: LogRecord["by"], fields: object) => answeredElsewhere(job, { log: [{ at, by, kind: "question", fields: { question: "Split it.", set: `1@${at}`, proposal: { id: "r1" } } }, { at, by: who, kind: "answer", fields: { to: at, toBy: by, ...fields } }], openQuestions: [] }, "scopesoup@laptop-a");
   assert.match(ended(ada, { answer: "Rejected.", proposal: "rejected" })!, /^Ada answered on laptop-b: Rejected\. /);
   assert.equal(ended({ ...by, machine: "laptop-b" }, { answer: "Ended." }), undefined, "Scope Soup ended it");
+});
+
+test("a parked state has only the fields of its case (#444 part 3)", () => {
+  const at = "2026-11-20T10:00:00Z";
+  const valid: JobParked[] = [
+    { as: "queued", reason: "r", at },
+    { as: "not-ready", reason: "r", at, verdict: true },
+    { as: "needs-decision", reason: "r", at, byStep: true, questions: ["c1"], texts: [{ question: "q", n: 1 }], askedAt: at },
+    { as: "escalated", reason: "r", at, byStep: true },
+    { as: "escalated", reason: "r", at, retry: "hand-over" },
+    { as: "escalated", reason: "r", at, byStep: true, retry: "post", posting: "asks" },
+  ];
+  const invalid: JobParked[] = [
+    // @ts-expect-error only triage's not-ready park is its verdict
+    { as: "queued", reason: "r", at, verdict: true },
+    // @ts-expect-error a person's review is not the implement step's
+    { as: "needs-review", reason: "r", at, byStep: true },
+    // @ts-expect-error a post tried again keeps the reason it shows once it is through
+    { as: "escalated", reason: "r", at, retry: "post" },
+    // @ts-expect-error only a park on a decision is posted again
+    { as: "needs-decision", reason: "r", at, retry: "post", posting: "asks" },
+    // @ts-expect-error a failed hand-over is not the implement step's
+    { as: "escalated", reason: "r", at, retry: "hand-over", byStep: true },
+    // @ts-expect-error only a question waits on question comments
+    { as: "escalated", reason: "r", at, questions: ["c1"] },
+  ];
+  assert.equal(valid.length + invalid.length, 12);
 });

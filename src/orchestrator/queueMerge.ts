@@ -29,14 +29,13 @@ export async function handOverToQueue(ctx: Context, job: Job): Promise<void> {
   const missing = github ? (queue?.checkMissing() ?? null) : config.checkCommand ? null : "the project names no checkCommand";
   if (missing) {
     await park(
-      ctx, job, "escalated",
+      ctx, job, { as: "escalated", retry: "hand-over" },
       `The change on ${job.branch} is ready, but ${missing}, so nothing merges through the queue. ${github ? "Give Scope Soup a GitHub host with writes on" : "Set checkCommand in the project's configuration"} and answer here to merge it, or merge it by hand.`,
-      { retry: "hand-over" },
     );
     return;
   }
   if (!queue) {
-    await park(ctx, job, "escalated", "The project merges through the merge queue, but this Scope Soup was started without one.", { retry: "hand-over" });
+    await park(ctx, job, { as: "escalated", retry: "hand-over" }, "The project merges through the merge queue, but this Scope Soup was started without one.");
     return;
   }
   let enqueued;
@@ -48,7 +47,7 @@ export async function handOverToQueue(ctx: Context, job: Job): Promise<void> {
     enqueued = { ok: false as const, reason: errorText(error) };
   }
   if (!enqueued.ok) {
-    await park(ctx, job, "escalated", `${job.branch} could not be handed to the merge queue: ${enqueued.reason} Answering here makes Scope Soup try again.`, { retry: "hand-over" });
+    await park(ctx, job, { as: "escalated", retry: "hand-over" }, `${job.branch} could not be handed to the merge queue: ${enqueued.reason} Answering here makes Scope Soup try again.`);
     return;
   }
   job.queued = enqueued.sha;
@@ -182,7 +181,7 @@ async function apply(ctx: Context, notice: Notice): Promise<void> {
           continue;
         }
         delete job.queued;
-        await park(ctx, job, "escalated", notice.message, { retry: "hand-over" });
+        await park(ctx, job, { as: "escalated", retry: "hand-over" }, notice.message);
       }
       return;
   }

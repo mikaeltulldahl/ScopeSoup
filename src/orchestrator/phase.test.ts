@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { Ask, Job, JobAt, JobParked, JobStep } from "./jobs.ts";
+import type { Ask, Job, JobAt, JobParked, JobStep, ParkedAs, ParkedCase } from "./jobs.ts";
 import { phaseOf, pickOf } from "./phase.ts";
-import { atStep } from "./jobs.ts";
+import { atStep, plainParked } from "./jobs.ts";
 
 const base: Job = { item: { host: "meta", kind: "work", id: "A-1" }, workspace: "w", branch: "scopesoup/A-1", failures: 0, fixRounds: 0, startedAt: "2026-01-01T00:00:00Z", at: atStep("triage") };
 const job = (at: JobAt, more: Partial<Job> = {}): Job => ({ ...base, ...more, at });
 const why = (j: Job): string | undefined => (phaseOf(j) as { why?: string }).why;
 const ask = (j: Job): unknown => (phaseOf(j) as { ask?: unknown }).ask;
-const parked = (as: JobParked["as"], more: Partial<JobParked> = {}): JobParked => ({ as, reason: "r", at: "2026-01-01T00:00:00Z", ...more });
-const parkedAt = (step: JobStep, as: JobParked["as"], more: Partial<JobParked> = {}, ask?: Ask): JobAt => ({ kind: "parked", step, parked: parked(as, more), ...(ask ? { ask } : {}) });
+const parked = (how: ParkedAs | ParkedCase): JobParked => (typeof how === "string" ? plainParked(how, "r", "2026-01-01T00:00:00Z") : { ...how, reason: "r", at: "2026-01-01T00:00:00Z" });
+const parkedAt = (step: JobStep, how: ParkedAs | ParkedCase, ask?: Ask): JobAt => ({ kind: "parked", step, parked: parked(how), ...(ask ? { ask } : {}) });
 
 describe("phaseOf: where the job is, read as one phase", { concurrency: 4 }, () => {
   it("a step waiting or running", () => {
@@ -39,20 +39,20 @@ describe("phaseOf: where the job is, read as one phase", { concurrency: 4 }, () 
   it("each parked kind", () => {
     assert.deepEqual(phaseOf(job(parkedAt("review", "queued"))), { at: "queued" });
     assert.deepEqual(phaseOf(job(parkedAt("review", "handed-over"))), { at: "with-person" });
-    assert.deepEqual(phaseOf(job(parkedAt("triage", "not-ready", { verdict: true }))), { at: "not-ready", verdict: true });
-    assert.deepEqual(phaseOf(job(parkedAt("implement", "escalated", { byStep: true }))), { at: "stuck", from: "implement" });
-    assert.deepEqual(phaseOf(job(parkedAt("implement", "escalated", { retry: "hand-over" }))), { at: "stuck", from: "hand-over" });
+    assert.deepEqual(phaseOf(job(parkedAt("triage", { as: "not-ready", verdict: true }))), { at: "not-ready", verdict: true });
+    assert.deepEqual(phaseOf(job(parkedAt("implement", { as: "escalated", byStep: true }))), { at: "stuck", from: "implement" });
+    assert.deepEqual(phaseOf(job(parkedAt("implement", { as: "escalated", retry: "hand-over" }))), { at: "stuck", from: "hand-over" });
     assert.deepEqual(phaseOf(job(parkedAt("implement", "escalated"))), { at: "stuck", from: "change" });
   });
 
   it("what a parked job asks", () => {
     const q = { question: "Q?", options: [], recommendation: "" };
     const several = { is: "questions" as const, list: [q, { ...q, question: "R?" }], answered: [{ index: 0, answer: "a", at: "t" }] };
-    assert.deepEqual(phaseOf(job(parkedAt("triage", "needs-decision", {}, several))), { at: "asked", from: "triage", ask: { is: "questions", n: 2, answered: 1 }, posting: false });
-    assert.deepEqual(phaseOf(job(parkedAt("implement", "needs-decision", { byStep: true }, { is: "question", decision: q }))), { at: "asked", from: "implement", ask: { is: "question" }, posting: false });
-    assert.deepEqual(ask(job(parkedAt("triage", "needs-decision", {}, { is: "rewrite", rewrite: { original: "o", text: "t", questions: [], round: 1 } }))), { is: "rewrite" });
+    assert.deepEqual(phaseOf(job(parkedAt("triage", "needs-decision", several))), { at: "asked", from: "triage", ask: { is: "questions", n: 2, answered: 1 }, posting: false });
+    assert.deepEqual(phaseOf(job(parkedAt("implement", { as: "needs-decision", byStep: true }, { is: "question", decision: q }))), { at: "asked", from: "implement", ask: { is: "question" }, posting: false });
+    assert.deepEqual(ask(job(parkedAt("triage", "needs-decision", { is: "rewrite", rewrite: { original: "o", text: "t", questions: [], round: 1 } }))), { is: "rewrite" });
     // A post retried is the parked state it could not post.
-    assert.deepEqual(phaseOf(job(parkedAt("triage", "escalated", { retry: "post" }))), { at: "asked", from: "triage", ask: { is: "question" }, posting: true });
+    assert.deepEqual(phaseOf(job(parkedAt("triage", { as: "escalated", retry: "post", posting: "p" }))), { at: "asked", from: "triage", ask: { is: "question" }, posting: true });
   });
 
   it("a settled rewrite or a recheck is a triage of its own kind", () => {
