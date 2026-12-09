@@ -98,6 +98,8 @@ export interface GithubObs {
   limited: boolean;
   /** How many of Scope Soup's requests so far failed, were refused or were answered from before a write. */
   troubles: number;
+  /** The records' lines of an Item as this machine has them: shared, and its own still waiting for the remote. */
+  mine: (item: Ref) => readonly LogRecord[];
 }
 
 export interface Observation {
@@ -363,6 +365,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     draining: world.queue.draining,
     queued: [...world.queue.waiting.keys(), ...world.queue.notices.flatMap((n) => (n.kind === "mark-merged" ? n.members.map((m) => refKey(m.change)) : n.kind === "send-back" ? [refKey(n.change)] : []))],
     ...(world.github ? { github: {
+      mine: (await world.github.records.read("none")).of,
       posted: world.github.posted, asked: new Map([...world.github.fake.issues.keys()].map((id) => [id, world.github!.answered(id)])),
       labels: new Map([...world.github.fake.issues].map(([id, issue]) => [id, labelsOf(issue)])), bodies: new Map([...world.github.fake.issues].map(([id, issue]) => [id, issue.body ?? ""])),
       touched: world.github.touched, login: world.github.fake.login, polled: world.polled === "all" || world.polled === "full", full: world.polled === "full", limited: world.github.refusing, troubles: world.github.troubles,

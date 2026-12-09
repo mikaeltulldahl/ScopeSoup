@@ -87,6 +87,10 @@ const READINGS: Record<string, Reading> = {
       return before ? { ...o, action: { kind: "sync" } } : o;
     },
   },
+  B12: {
+    why: "a line in the records is this machine's once written, also while GitHub cannot be read back (and one the records' remote could not take yet is owed: this machine has it, waiting, and shares it at the next read that reaches the remote)",
+    as: (o) => ({ ...o, items: o.items.map((i) => (o.github ? { ...i, item: { ...i.item, log: [...(i.item.log ?? []), ...o.github.mine(i.item.ref)] } } : i)) }),
+  },
   A6: tickTime("each write to GitHub takes time, and a timer may run out while the tick writes"),
   H5: tickTime("as A6; and while GitHub refuses every request after a rate limit, nothing can be claimed to start"),
   A5: { why: "a reopen on GitHub is in the store after the next poll, so an Item whose state there is another is left out", as: (o) => ({ ...o, items: o.items.filter((i) => !i.host || closed(i) === closed({ ...i, item: i.host })) }) },
@@ -143,7 +147,8 @@ function decidedLately(i: ItemObs, at: string): boolean {
 
 /** Each Item with its log, which is in Scope Soup's records beside GitHub, where the rules look for it. */
 function withLogs(o: Observation): Observation {
-  const logged = (item: ItemObs["item"]): ItemObs["item"] => ({ ...item, log: recordOf(item) });
+  // The records' lines, and what this machine owes them (its outbox, which the observation adds as a log of the Item's own).
+  const logged = (item: ItemObs["item"]): ItemObs["item"] => ({ ...item, log: [...recordOf(item), ...(item.log ?? [])] });
   return { ...o, items: o.items.map((i) => ({ ...i, item: logged(i.item), host: i.host && logged(i.host) })) };
 }
 
