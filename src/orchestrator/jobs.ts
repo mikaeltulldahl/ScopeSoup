@@ -244,9 +244,13 @@ export interface ReviewAnswer {
   person?: string;
 }
 
-/** One review role's verdict (#463): the role, the revision it read (`job.head`, "" for an empty branch) and its answer. */
+/**
+ * One review role's verdict (#463): the role ("" for the one reviewer, when roles came in the settings while it ran), the role's
+ * definition it ran under (`roleKey`, "" for the one reviewer), the revision it read (`job.head`, "" for an empty branch) and its answer.
+ */
 export interface ReviewerVerdict {
   role: string;
+  key: string;
   head: string;
   review: ReviewAnswer;
 }

@@ -157,7 +157,7 @@ The kinds and their own fields (all optional unless named):
 | `accepted` / `overturned` | `to` (the `at` of the `assumption` line), `n` (the decision's place in it, from 0); `overturned` adds `answer` and either `item` (the new Item that reworks it) or `work: true` (the change had not merged, so the answer went into the running work) | Settles that decision; the first verdict counts |
 | `revision` | `sha` (required, full), `branch` | The change |
 | `review` | `sha`, `verdict` (`pass` or `fail`) (required), `findings` | The change's review verdicts |
-| `reviewer` | `sha`, `reviewer` (a review role's name), `verdict`, `findings`, `model`, `person`: one review role's verdict (decision 216); the round's own `review` line follows the last role's | Nothing; the restart and the Rounds table read it |
+| `reviewer` | `sha`, `reviewer` (a review role's name), `focus` (a short hash of the role's definition it ran under), `verdict`, `findings` (`must` first), `model` (the one it ran on), `person`: one review role's verdict (decision 216); the round's own `review` line follows the last role's, with no `model` | Nothing; the restart and the Rounds table read it |
 | `check` | `sha`, `verdict` (required), `command`, `findings`, `batch` | The change's `ci` verdicts |
 | `merged` | `sha` (required, full), `target` | The change's state |
 

@@ -1998,6 +1998,19 @@ export const RULES: Rule[] = [
     },
   },
   {
+    id: "R5",
+    why: "A person's In review pick holds for the whole round of review roles (#463): while the roles' verdicts of a round under way are kept, the pick is not taken, unless a person changed the job; so no level's no-review path skips the other roles or drops a finding.",
+    check(o, prev) {
+      if (!prev) return null;
+      return first(o.items, (i) => {
+        const was = prevOf(prev, i.key)?.job;
+        if (!i.job || pickedFor(was, "in-review") === undefined || pickedFor(i.job, "in-review") !== undefined || !(i.job.reviewers?.length)) return null;
+        if (o.requests.some((r) => r.status === 200 && r.item !== undefined && i.key.endsWith(`:${r.item}`))) return null;
+        return `${i.id}'s In review pick was taken while its round of review roles is under way (${i.job.reviewers.map((each) => each.role || "the one reviewer").join(", ")} done)`;
+      });
+    },
+  },
+  {
     id: "R4",
     why: "With review roles, every review session is one role's, on that role's model; parallel ones see only the Item and the diff, no earlier session (#463).",
     check(o) {

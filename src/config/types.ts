@@ -295,9 +295,9 @@ export function reviewRoles(config: Pick<ProjectConfig, "review">): readonly Rev
   return config.review?.roles ?? [];
 }
 
-/** Whether the review roles each see only the Item and the diff (`review.roleMode` "parallel"). */
+/** Whether the review roles each see only the Item and the diff (`review.roleMode` "parallel"); one role alone is always serial. */
 export function parallelReviewers(config: Pick<ProjectConfig, "review">): boolean {
-  return reviewRoles(config).length > 0 && config.review?.roleMode === "parallel";
+  return reviewRoles(config).length > 1 && config.review?.roleMode === "parallel";
 }
 
 /** The label on Items an AI made or rewrote (#129; decision 97). A project setting. Absent: off. */

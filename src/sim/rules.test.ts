@@ -1076,6 +1076,16 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const passing = [line("reviewer", { reviewer: "security", verdict: "pass" }), line("reviewer", { reviewer: "style", verdict: "pass" }), line("review", { verdict: "pass" })];
     assert.match(fires("R3", withLog([...passing, line("review", { verdict: "pass" })], "serial")) ?? "", /has no verdict of security, style/);
   });
+  it("R5", "a person's In review pick taken while a round of review roles is under way (#463)", () => {
+    const verdict = { role: "security", key: "k", head: "1".repeat(40), review: { verdict: "changes" as const, findings: [{ severity: "must" as const, text: "Quote it." }] } };
+    const at = (over: Partial<Job>) => obs({ items: [item("A-1", NOTHING, { job: job("A-1", { at: atStep("review"), head: "1".repeat(40), ...over }) })] });
+    const picked = at({ pick: { by: "Ada", to: "in-review" } });
+    assert.match(fires("R5", picked, at({ reviewers: [verdict] })) ?? "", /A-1's In review pick was taken while its round of review roles is under way \(security done\)/);
+    assert.equal(fires("R5", picked, at({ reviewers: [verdict], pick: { by: "Ada", to: "in-review" } })), null);
+    assert.equal(fires("R5", picked, at({})), null, "the round's verdict takes it");
+    const asked = obs({ items: at({ reviewers: [verdict] }).items, requests: [{ step: 1, path: "/api/item/move", body: { to: "todo" }, status: 200, response: {}, item: "A-1" }] });
+    assert.equal(fires("R5", picked, asked), null, "a person's own change");
+  });
   it("R4", "a review session that is no role's, on another model, or a parallel one shown earlier sessions (#463)", () => {
     const review = (over: Partial<SessionRequest>, reviewers: "serial" | "parallel" = "parallel") => obs({ reviewers, started: [started("A-1", "review", over)] });
     assert.match(fires("R4", review({})) ?? "", /started as no review role's/);

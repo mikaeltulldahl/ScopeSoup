@@ -7,11 +7,12 @@ import type { LogRecord, WorkItem } from "../model/types.ts";
 import type { Job } from "./jobs.ts";
 import { atStep } from "./jobs.ts";
 import type { Git } from "./process.ts";
-import { combineReviews, focusText, nextReviewer, reviewersLeft } from "./reviewers.ts";
+import { combineReviews, focusText, nextReviewer, reviewersLeft, roleKey } from "./reviewers.ts";
 import { loadRole, renderTemplate } from "./roles.ts";
 import { promptVars } from "./tick.ts";
 
 const ROLES = [{ name: "security", prompt: "Look for injection." }, { name: "style", promptFile: "docs/review/style.md", model: "haiku" }];
+const KEY = { security: roleKey(ROLES[0]!), style: roleKey(ROLES[1]!) };
 const configOf = (review: Record<string, unknown>) => {
   const result = validateConfig({ project: "synthetic", machineName: "laptop-a", repoPath: "/srv/clone", review }, "/srv/scopesoup");
   if (!result.ok) assert.fail(result.errors.join("\n"));
@@ -44,24 +45,30 @@ test("the next review role is the first without a verdict on the present revisio
   const config = configOf({ roles: ROLES });
   assert.equal(nextReviewer(config, job)?.name, "security");
   const verdict = { verdict: "approve" as const, findings: [] };
-  const one = { ...job, reviewers: [{ role: "security", head: job.head!, review: verdict }] };
+  const one = { ...job, reviewers: [{ role: "security", key: KEY.security, head: job.head!, review: verdict }] };
   assert.equal(nextReviewer(config, one)?.name, "style");
   assert.equal(nextReviewer(config, { ...one, head: "b".repeat(40) })?.name, "security", "a verdict on another revision does not count");
-  const both = { ...one, reviewers: [...one.reviewers, { role: "style", head: job.head!, review: verdict }] };
+  const both = { ...one, reviewers: [...one.reviewers, { role: "style", key: KEY.style, head: job.head!, review: verdict }] };
   assert.deepEqual(reviewersLeft(config, both), []);
   assert.equal(nextReviewer(config, both)?.name, "security");
   assert.equal(nextReviewer(configOf({}), job), undefined);
+  const changed = configOf({ roles: [{ name: "security", prompt: "Look for secrets." }, ROLES[1]] });
+  assert.deepEqual(reviewersLeft(changed, both).map((role) => role.prompt), ["Look for secrets."], "a role defined anew has no verdict yet");
 });
 
 test("the round's verdict approves only when every role approves; the findings name their role; the criterion fails closed (#463)", () => {
   const combined = combineReviews(ROLES, [
-    { role: "style", head: "", review: { verdict: "approve", findings: [{ severity: "should", text: "Rename x." }], person: "no" } },
-    { role: "security", head: "", review: { verdict: "approve", findings: [{ severity: "must", file: "a.ts", text: "Quote it." }], person: "no" } },
-  ]);
+    { role: "style", key: KEY.style, head: "", review: { verdict: "approve", findings: [{ severity: "should", text: "Rename x." }], person: "no" } },
+    { role: "security", key: KEY.security, head: "", review: { verdict: "approve", findings: [{ severity: "must", file: "a.ts", text: "Quote it." }], person: "no" } },
+  ], "");
   assert.equal(combined.verdict, "changes", "an approval with a must finding is no approval");
   assert.deepEqual(combined.findings, [{ severity: "must", file: "a.ts", text: "(security) Quote it." }, { severity: "should", text: "(style) Rename x." }]);
   assert.equal(combined.person, "no");
-  assert.equal(combineReviews(ROLES, [{ role: "security", head: "", review: { verdict: "approve", findings: [] } }, { role: "style", head: "", review: { verdict: "approve", findings: [] } }]).verdict, "approve");
+  assert.equal(combineReviews(ROLES, [{ role: "security", key: KEY.security, head: "", review: { verdict: "approve", findings: [] } }, { role: "style", key: KEY.style, head: "", review: { verdict: "approve", findings: [] } }], "").verdict, "approve");
+  // A verdict of a role since removed, or of the role defined otherwise: its approval does not count, its must findings still go.
+  const gone = { role: "ux", key: "old", head: "", review: { verdict: "changes" as const, findings: [{ severity: "must" as const, text: "Label it." }, { severity: "should" as const, text: "Tidy." }] } };
+  const kept = combineReviews(ROLES, [gone, { role: "security", key: KEY.security, head: "", review: { verdict: "approve", findings: [] } }, { role: "style", key: KEY.style, head: "", review: { verdict: "approve", findings: [] } }], "");
+  assert.deepEqual([kept.verdict, kept.findings.map((finding) => finding.text)], ["changes", ["(ux) Label it."]]);
   assert.equal(combinedSays([{ who: "a", says: "no" }, { who: "b", says: "It touches billing." }]), "b: It touches billing.");
   assert.equal(combinedSays([{ who: "a", says: "No." }, { who: "b" }]), undefined, "one did not say: a person reviews it");
   assert.equal(combinedSays([{ who: "a", says: "no" }, { who: "b", says: "no" }]), "no");
@@ -95,6 +102,7 @@ test("serial review roles see the earlier sessions, the earlier roles of their r
   assert.match(serial, /Implement 1: Added the Enter key\./);
   const parallel = promptVars(configOf({ roles: ROLES, roleMode: "parallel" }), { ...item, log }, job);
   assert.equal(parallel.history, "");
+  assert.match(promptVars(configOf({ roles: [ROLES[0]], roleMode: "parallel" }), { ...item, log }, job).history ?? "", /Review 1 \(security\)/, "one role alone is serial: it sees its own last round");
   assert.equal(promptVars(configOf({ roleMode: "parallel" }), { ...item, log }, job).history !== "", true, "no roles: the one reviewer sees the history, as before");
   assert.match(promptVars(configOf({ roles: ROLES, roleMode: "parallel" }), { ...item, log }, { ...job, at: atStep("implement") }).history ?? "", /Review 1 \(security\)/, "the implementor still sees every review");
 });

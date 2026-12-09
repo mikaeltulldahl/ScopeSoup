@@ -39,3 +39,21 @@ test("the newest sessions only, long texts clipped, and older answers left to th
   assert.match(earlier.text, /Implement 8: [^\n]*\nA person answered "New\?": No\.\nReview 1: asked for changes\./);
   assert.equal(body[body.length - 1], "</earlier>");
 });
+
+test("with review roles the window counts rounds: a round's role sessions are kept together, so a role still sees its own last finding (#463)", () => {
+  const log: LogRecord[] = [];
+  let minute = 0;
+  const roles = ["security", "style", "docs"];
+  for (let round = 1; round <= 3; round++) {
+    log.push(line(++minute, "session", { role: "implement", outcome: "succeeded", summary: `Change ${round}.`, next: "review" }));
+    roles.forEach((role, n) => {
+      log.push(line(++minute, "reviewer", { reviewer: role, verdict: "fail", findings: [`[must] ${role} finding of round ${round}.`] }));
+      log.push(line(minute, "session", { role: "review", reviewer: role, outcome: "succeeded", next: n < roles.length - 1 ? "review" : "implement" }));
+    });
+  }
+  // 12 sessions in 6 rounds (3 implement, 3 review): all of them are kept.
+  const text = earlierText(log, [], { role: "review" }).text;
+  assert.match(text, /security finding of round 2\./);
+  assert.match(text, /security finding of round 1\./);
+  assert.doesNotMatch(text, /left out/);
+});

@@ -26,7 +26,7 @@ import type { Git, ProcessControl } from "./process.ts";
 import type { AgentProvider, EventReader, Launch } from "./agent.ts";
 import { providerFor } from "./providers/index.ts";
 import { loadRole, renderTemplate } from "./roles.ts";
-import { focusText } from "./reviewers.ts";
+import { focusText, roleKey } from "./reviewers.ts";
 import { restoreWip, wipPatchPath } from "./wip.ts";
 import { workOutsideBranch } from "./workLog.ts";
 import { baseRef, changedPaths, changeStat, commitAll, commitsAhead, commitsTouching, deleteBranch, deleteRemoteBranch, catchUpBranch, catchUpDetached, fetchMain, followRemoteMain, hasUncommitted, isAncestor, localBranches, mergeBaseOf, MergeConflict, pushBranch, PushBehind, pushedBranches, fetchWork, remoteBranch, RemoteUnread, squashedOnMain, unpushedCommits } from "./worktree.ts";
@@ -220,7 +220,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       ...(extra.setupFailed ? { setupFailed: true as const } : {}),
       ...(extra.setupOutcome ? { setupOutcome: extra.setupOutcome } : {}),
       ...(extra.cwd ? { cwd: extra.cwd } : {}),
-      ...(request.reviewer ? { reviewer: request.reviewer.name } : {}),
+      ...(request.reviewer ? { reviewer: request.reviewer.name, reviewerKey: roleKey(request.reviewer) } : {}),
     };
     store.tx(() => {
       store.put(session, ACTOR, at);
@@ -441,7 +441,7 @@ export function createRunner(deps: RunnerDeps): Runner {
     // The board and the session list see the session from now on, not only once its folder is ready (a clone, a fetch can take a while): the Item is held from the claim.
     const id = newId();
     provisional.set(refKey(request.subject), id);
-    store.put({ ref: { host: SESSION_HOST, kind: "session", id }, role: request.role, subject: request.subject, status: "starting", attempt: request.attempt, startedAt: iso(now()), ...(request.reviewer ? { reviewer: request.reviewer.name } : {}) } satisfies Session, ACTOR, iso(now()));
+    store.put({ ref: { host: SESSION_HOST, kind: "session", id }, role: request.role, subject: request.subject, status: "starting", attempt: request.attempt, startedAt: iso(now()), ...(request.reviewer ? { reviewer: request.reviewer.name, reviewerKey: roleKey(request.reviewer) } : {}) } satisfies Session, ACTOR, iso(now()));
     const streamPath = join(config.streamsDir, `${id}.ndjson`);
     let cwd: string;
     let command: Launch;
@@ -483,7 +483,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       deps.media?.prepare(cwd);
       // A resumed session with a message (findings, a failed merging) is sent only the message: it has the prompt already.
       // A review role's focus (#463), its file read as the main branch has it.
-      const focus = request.reviewer ? await focusText(git, cwd, base, request.reviewer, reviewRoles(config).length) : "";
+      const focus = request.reviewer ? await focusText(git, cwd, `refs/remotes/${config.remote}/${config.mainBranch}`, request.reviewer, reviewRoles(config).length) : "";
       const rendered = request.resume && request.message ? request.message : renderTemplate(spec.template, { setup: setupPromptLine(config), decisions: NO_DECISIONS, recheck: "", children: "", hierarchy: "", history: "", nothingCommitted: "", personReview: "", media: mediaPromptText(mediaShared(config)), ...request.vars, base, focus });
       const told = request.message && rendered !== request.message ? `${rendered}\n\n${request.message}` : rendered;
       // What it must know about its branch first (another machine's work it could not be merged with, #271). Only an implementor may
@@ -534,7 +534,7 @@ export function createRunner(deps: RunnerDeps): Runner {
       streamPath,
       cwd,
       ...(mainAtStart ? { mainAtStart } : {}),
-      ...(request.reviewer ? { reviewer: request.reviewer.name } : {}),
+      ...(request.reviewer ? { reviewer: request.reviewer.name, reviewerKey: roleKey(request.reviewer) } : {}),
     };
     if (request.resume) session.agentSessionId = request.resume;
     if (request.chat) session.chat = true;
