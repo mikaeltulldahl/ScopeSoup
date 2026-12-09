@@ -22,9 +22,10 @@ import { isSelfPerson } from "../core/holdings.ts";
 import { knownPeople, peopleNames, PERSON_HEADER, readPersonHeader } from "./person.ts";
 import { buildItemList, parseListQuery } from "../core/item-list.ts";
 import { buildItemPage, busyWords, itemStamp } from "../core/item-page.ts";
-import { buildIndex } from "../core/snapshot.ts";
+import { buildIndex, emptySnapshot } from "../core/snapshot.ts";
 import type { ShareState } from "../core/snapshot.ts";
 import type { SharingReport } from "../hosts/metaBranch/writer.ts";
+import type { MetaHistory } from "../hosts/metaBranch/history.ts";
 import { toStatusView } from "../core/status.ts";
 import { PRIORITIES, isPriority } from "../model/priority.ts";
 import type { CommitView, DiffView, DropView, HistoryView, ItemBranchState, ItemPage } from "../core/views.ts";
@@ -352,6 +353,8 @@ export interface ServerOptions {
    * Absent: the page shows none.
    */
   media?: Pick<Media, "list" | "read" | "remove" | "pushing">;
+  /** The Items as they were, for Replay (#454): with Items on the meta branch only. Absent: no replay. */
+  replay?: MetaHistory;
   /** The board's warning about an unprotected main branch on the GitHub remote (`branchProtection.ts`). Absent: no GitHub host, so none. */
   branchProtection?: BranchProtection;
   /** The board's warning about a private tracker beside a public code repository (`publicCode.ts`, decision 178). Absent: none. */
@@ -4046,7 +4049,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
         const without = withoutTriageNow(snapshot);
         const project = projectNow();
-        return sendJson(response, 200, { ...boardNow(), ...(project ? { project: { ...projectView(project), ...(options.configFile !== undefined ? { renamable: true } : {}) } } : {}), canWrite: items?.write.createWork !== undefined, people: knownPeople(snapshot.works, loadAnswers(store), options.jiraItems?.host), ...(Object.keys(peopleNames(snapshot.works, options.jiraItems?.host)).length > 0 ? { peopleNames: peopleNames(snapshot.works, options.jiraItems?.host) } : {}), ...(without > 0 ? { withoutTriage: without } : {}) });
+        return sendJson(response, 200, { ...boardNow(), ...(project ? { project: { ...projectView(project), ...(options.configFile !== undefined ? { renamable: true } : {}) } } : {}), canWrite: items?.write.createWork !== undefined, ...(options.replay ? { replay: true } : {}), people: knownPeople(snapshot.works, loadAnswers(store), options.jiraItems?.host), ...(Object.keys(peopleNames(snapshot.works, options.jiraItems?.host)).length > 0 ? { peopleNames: peopleNames(snapshot.works, options.jiraItems?.host) } : {}), ...(without > 0 ? { withoutTriage: without } : {}) });
       }
       if (path === "/api/items") return sendJson(response, 200, (({ snapshot, notTriaged }) => buildItemList(snapshot, parseListQuery(url.searchParams), now(), picked(), notTriaged))(triageView()));
       // The item commands' list: who holds what, as one person sees it (`?as=name`).
@@ -4131,6 +4134,13 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (path === "/api/upgrade") {
         if (!options.upgrade) return sendError(response, 404, "NO_UPGRADE", "This server has no upgrade.");
         return sendJson(response, 200, options.upgrade.view());
+      }
+      // Replay (#454): the meta branch's steps, and the board at one, built from its Items alone as a board without jobs is.
+      if (path === "/api/replay" && options.replay) return sendJson(response, 200, { steps: await options.replay.steps() });
+      if (path === "/api/replay/board" && options.replay) {
+        const past = await options.replay.at(url.searchParams.get("commit") ?? "");
+        if (!past) return sendError(response, 404, "NO_SUCH_STEP", "That step is not in the meta branch's history.");
+        return sendJson(response, 200, buildBoard({ ...emptySnapshot(), works: past.works, changes: past.changes }, new Date(past.at)));
       }
       if (path === "/api/activity") {
         let settings: SettingsLogEntry[] = [];

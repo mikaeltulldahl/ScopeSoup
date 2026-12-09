@@ -497,6 +497,8 @@ async function main(): Promise<void> {
     ...(setup ? { machineSetup: setup } : {}),
     upgrade: upgrader,
     media,
+    // Replay (#454): only when all Items are on the meta branch.
+    ...(configured.length === 1 && "history" in configured[0]! ? { replay: (configured[0] as MetaBranchHost).history } : {}),
     ...(branchProtection ? { branchProtection } : {}),
     store,
     project,

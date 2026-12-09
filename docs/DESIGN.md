@@ -268,6 +268,7 @@ Hash routes (`web/src/route.ts`), a header with the seven views and the Sync now
 - **Items** (`#/items?...`): every item, open and closed, with search, filters and ready-made views (`src/core/item-list.ts`).
 - **Queue** (`#/queue`): batches as boxes around their changes with one progress bar each; a bisect drawn as a tree under a failed batch.
 - **Activity** (`#/activity`, `src/core/activity.ts`): a timeline, newest first, filtered by Item, person or agent and kind, built from what is already recorded (the Items' logs, stored sessions, merge queue batches, decisions, the store's events and the settings' log).
+- **Replay** (`#/replay`, `web/src/Replay.tsx`): with Items on the meta branch only, the board at each commit of the meta ref that changed an Item (`src/hosts/metaBranch/history.ts`), built from those Items with no store (`GET /api/replay`, `GET /api/replay/board?commit=`), inert and at that commit's time.
 - **Commits** (`#/commits`): the commits of the main branch and the item branches as lanes, read with git from `repoPath` (`src/orchestrator/history.ts`); a main commit links to the Item that merged it (`src/core/commitLinks.ts`).
 - **Usage** (`#/usage`, `GET /api/usage?span=`): a meter per window (used, the reserve mark, the reset, the forecast), a line plot of how full each window got over the span stacked by role, and "Who used it". The maths is pure, in `src/core/usage.ts`.
 - **Settings** (`#/settings`): the level and the settings listed in [`RUNNING.md`](RUNNING.md), "The Settings page and the sliders".
