@@ -2,15 +2,21 @@
 
 import type { IncomingMessage } from "node:http";
 
-/** Whether an address or name is this machine's own (loopback). */
+/** An octet as browsers write it: 0 to 255, no leading zero. */
+const OCTET = "(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
+const LOOPBACK_V4 = new RegExp(`^127(?:\\.${OCTET}){3}$`);
+const loopbackName = (name: string): boolean => name === "localhost" || LOOPBACK_V4.test(name);
+
+/** Whether an address to listen on is this machine's own (loopback): IPv6 with or without its brackets. */
 export function isLoopback(host: string): boolean {
-  const name = host.toLowerCase().replace(/^\[|\]$/g, "");
-  return name === "localhost" || name === "::1" || /^127(\.\d{1,3}){3}$/.test(name);
+  const name = host.toLowerCase();
+  return name === "::1" || name === "[::1]" || loopbackName(name);
 }
 
 /** Whether a request's Host header, with or without a port, names this machine's own address. */
 export function isLoopbackHost(hostHeader: string | undefined): boolean {
-  return hostHeader !== undefined && isLoopback(hostHeader.replace(/:\d+$/, ""));
+  const found = /^(?:(\[::1\])|([^:[\]]+))(?::\d+)?$/.exec(hostHeader?.toLowerCase() ?? "");
+  return found !== null && (found[1] !== undefined || loopbackName(found[2]!));
 }
 
 /**

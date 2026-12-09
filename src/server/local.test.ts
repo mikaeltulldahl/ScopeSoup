@@ -13,7 +13,7 @@ import type { AppServer } from "../app/server.ts";
 import type { Supervisor } from "../app/supervisor.ts";
 import { openStore } from "../store/store.ts";
 import type { Store } from "../store/store.ts";
-import { isLoopbackHost } from "./local.ts";
+import { isLoopback, isLoopbackHost } from "./local.ts";
 import { createServer } from "./server.ts";
 import type { ScopeSoupServer } from "./server.ts";
 
@@ -74,6 +74,11 @@ describe("which Host a server answers", { concurrency: 4 }, () => {
   test("the names of this machine's own address, with and without a port", () => {
     for (const name of ["localhost", "LOCALHOST:4310", "127.0.0.1", "127.0.0.1:4310", "[::1]", "[::1]:4310"]) assert.equal(isLoopbackHost(name), true, name);
     for (const name of [undefined, "", "elsewhere.example", "elsewhere.example:4310", "127.0.0.1.elsewhere.example", "localhost.elsewhere.example", "192.0.2.7:4310", "0.0.0.0"]) assert.equal(isLoopbackHost(name), false, String(name));
+    // Brackets go around an IPv6 address only, and as a pair; an IPv4 address is written as browsers write it.
+    for (const name of ["::1", "::1:4310", "localhost]", "[localhost", "[localhost]", "[127.0.0.1]", "[::1", "::1]", "127.0.0.999", "127.256.0.1", "127.000.000.001", "127.0.0.01", "127.0.0.1:"]) assert.equal(isLoopbackHost(name), false, name);
+    // The address to listen on is written without a port, and IPv6 with or without brackets.
+    for (const host of ["::1", "[::1]", "127.255.255.254"]) assert.equal(isLoopback(host), true, host);
+    for (const host of ["[::1", "localhost]", "[127.0.0.1]", "127.0.0.999", "127.000.000.001"]) assert.equal(isLoopback(host), false, host);
   });
 
   test("a project's server refuses any other name on every path, before anything is done", async () => {
