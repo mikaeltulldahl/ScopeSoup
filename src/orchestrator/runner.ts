@@ -8,6 +8,7 @@ import type { ChildProcess } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync } from "node:fs";
 import type { WriteStream } from "node:fs";
 import { join } from "node:path";
+import { itemToken, withoutTokens } from "../config/tokens.ts";
 import type { ProjectConfig } from "../config/types.ts";
 import { mediaShared } from "../config/types.ts";
 import { mediaPromptText } from "../core/media.ts";
@@ -497,8 +498,9 @@ export function createRunner(deps: RunnerDeps): Runner {
         : request.role === "review" ? (behind ? `${said.join("\n")} You review the branch as it is here: do not approve it; request changes, so the implementor merges that work first.` : said.join("\n"))
         : undefined;
       const prompt = first ? `${first}\n\n${told}` : told;
+      const env = deps.env ?? process.env;
       command = provider.launch({
-        config, role: spec.role, prompt: restored ? `${prompt}\n\n${restored}\n` : prompt, partial: request.chat === true, env: { ...(deps.env ?? process.env) }, streamPath, nodePath: process.execPath,
+        config, role: spec.role, prompt: restored ? `${prompt}\n\n${restored}\n` : prompt, partial: request.chat === true, env: withoutTokens(env, itemToken(config, env)), streamPath, nodePath: process.execPath,
         ...(spec.schema ? { schema: spec.schema } : {}), ...(request.resume ? { resume: request.resume } : {}),
       });
       mkdirSync(config.streamsDir, { recursive: true });

@@ -4,12 +4,13 @@
 // with the prefix taken off. Requests keep their Host and Origin headers, so a project's server sees them as its own.
 //
 // Like the board's server it has no login: it listens on loopback only, refuses a Host header that is not a loopback name
-// (a page on another site that points its own name at 127.0.0.1 is refused), and a POST from another origin.
+// (a page on another site that points its own name at 127.0.0.1 is refused), a POST from another origin, and any API request from a page of another site.
 
 import { existsSync } from "node:fs";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { createServer, get, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
+import { isCrossSite, isLoopbackHost, sameOrigin } from "../server/local.ts";
 import { serveStatic } from "../server/static.ts";
 import { ICON_SVG, iconPng } from "./icon.ts";
 import type { ProjectEntry } from "./projects.ts";
@@ -93,22 +94,6 @@ self.addEventListener("fetch", (event) => {
 /** Why a switch that the app was started without cannot be switched. */
 const NO_TRAY = "There is no tray icon here.";
 const NO_STARTUP = "Run on startup cannot be switched here.";
-
-export function isLoopbackHost(hostHeader: string | undefined): boolean {
-  if (!hostHeader) return false;
-  const name = hostHeader.toLowerCase().replace(/:\d+$/, "").replace(/^\[|\]$/g, "");
-  return name === "localhost" || name === "::1" || /^127(\.\d{1,3}){3}$/.test(name);
-}
-
-function sameOrigin(request: IncomingMessage): boolean {
-  const origin = request.headers.origin;
-  if (!origin) return true;
-  try {
-    return new URL(origin).host === request.headers.host;
-  } catch {
-    return false;
-  }
-}
 
 function sendJson(response: ServerResponse, status: number, body: unknown): void {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
@@ -274,6 +259,10 @@ export function createAppServer(options: AppServerOptions): AppServer {
     }
 
     if (path.startsWith("/app/api/")) {
+      if (isCrossSite(request)) {
+        request.resume();
+        return sendError(response, 403, "CROSS_ORIGIN", "Requests from another site are refused.");
+      }
       if (method === "POST") {
         if (!sameOrigin(request)) {
           request.resume();

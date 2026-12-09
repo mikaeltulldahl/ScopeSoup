@@ -37,7 +37,7 @@ emit({ type: "active_goal" });
 // As Claude Code says: "ANTHROPIC_API_KEY" when the key reached it, "none" for a sign-in to a plan. FAKE_CLAUDE_KEY_SOURCE overrides it.
 const apiKeySource = process.env.FAKE_CLAUDE_KEY_SOURCE ?? (process.env.ANTHROPIC_API_KEY !== undefined ? "ANTHROPIC_API_KEY" : "none");
 emit({ type: "system", subtype: "init", session_id: sessionId, model: "fake", apiKeySource });
-emit({ type: "system", subtype: "fake", args: process.argv.slice(2), cwd: process.cwd(), prompt, hasApiKey: process.env.ANTHROPIC_API_KEY !== undefined, ...(process.env.FAKE_CLAUDE_UNIT ? { unit: process.env.FAKE_CLAUDE_UNIT } : {}) });
+emit({ type: "system", subtype: "fake", args: process.argv.slice(2), cwd: process.cwd(), prompt, hasApiKey: process.env.ANTHROPIC_API_KEY !== undefined, scopesoupEnv: Object.keys(process.env).filter((name) => /^SCOPESOUP_(CONFIG$|\w*TOKEN$)/.test(name)).sort(), ...(process.env.FAKE_CLAUDE_UNIT ? { unit: process.env.FAKE_CLAUDE_UNIT } : {}) });
 
 // The readings are on the real clock while a test runs on its own: they show fresh windows (about one session's worth used), which
 // the pace lets one session at a time start in whatever the test's clock (decision 133).

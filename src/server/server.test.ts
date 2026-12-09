@@ -10,7 +10,8 @@ import type { BoardView, ItemPage, StatusView, UsageView } from "../core/views.t
 import type { Store } from "../store/store.ts";
 import { openStore } from "../store/store.ts";
 import type { ScopeSoupServer } from "./server.ts";
-import { createServer, isLoopback } from "./server.ts";
+import { isLoopback } from "./local.ts";
+import { createServer } from "./server.ts";
 import { refKey } from "../model/types.ts";
 import { loadJobs, saveJobs, parkedOf, atStep, answeredOf } from "../orchestrator/jobs.ts";
 import { loadSnapshot } from "./snapshot.ts";

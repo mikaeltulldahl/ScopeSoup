@@ -6,6 +6,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { withoutTokens } from "../config/tokens.ts";
 
 /** The installed app's name, as the manifest (src/app/server.ts) gives it and the browser names its shortcut. */
 export const APP_NAME = "Scope Soup";
@@ -53,7 +54,7 @@ export function openWindow(url: string, env: Record<string, string | undefined>,
 }
 
 function detached(command: string, args: string[]): void {
-  const child = spawn(command, args, { detached: true, windowsHide: true, stdio: "ignore" });
+  const child = spawn(command, args, { detached: true, windowsHide: true, stdio: "ignore", env: withoutTokens(process.env) });
   child.on("error", () => undefined);
   child.unref();
 }
