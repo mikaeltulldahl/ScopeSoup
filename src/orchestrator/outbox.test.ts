@@ -453,3 +453,22 @@ test("a merge owed after its revision went stale still waits behind it, and both
   await flushOutbox(s.ctx(T2));
   assert.deepEqual(s.remote.filter((each) => each.kind !== "edited").map((each) => each.kind), ["revision", "merged"]);
 });
+
+test("job lines owed in one second, the later a millisecond on, are written under a claim written in that second (#485)", async () => {
+  // A park's question and its session line owed in the tick that wrote the claim: the question at the whole second, the session line a
+  // millisecond on (a time of its own). The claim names its second only, so it was written since both (multiplayer seed 402).
+  const s = setup();
+  const parked: Job = { item: ref("1"), workspace: "w1", branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: T0, parks: 1, at: { kind: "parked", step: "triage", parked: { as: "not-ready", reason: "Too large.", at: T0 } } };
+  const ctx = (at: string): Context => {
+    const base = s.ctx(at);
+    return { ...base, jobs: { [KEY]: parked }, deps: { ...base.deps, actions: { ...base.deps.actions, claims: true, claimant: "scopesoup@laptop-a" } } };
+  };
+  s.state.fails = { kind: "question", error: new WriteLater("the remote did not answer") };
+  await writeLine(ctx(T0), ref("1"), "question", { question: "Too large.", options: [], parked: "not-ready", set: parkSet(parked) }, "1 asks a person.");
+  await writeLine(ctx(T0), ref("1"), "session", session("s1"), "A session ended.");
+  assert.deepEqual(loadOutbox(s.store)[KEY]!.lines.map((line) => line.since), [T0, "2026-12-02T09:00:00.001Z"]);
+  s.store.put({ ...s.store.get<WorkItem>(ref("1"))!, holder: { actor: { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true }, until: "2026-12-02T11:00:00.000Z" } }, "sync", T0);
+  s.state.fails = undefined;
+  await flushOutbox(ctx(T1));
+  assert.deepEqual(s.remote.map((each) => each.kind).sort(), ["question", "session"]);
+});

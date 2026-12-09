@@ -41,3 +41,9 @@ it("seeds 445 and 453: what another board changed, read before the first tick af
 it("seed 384: an untold merge is escalated though a Triage pick dropped the session's result (#485)", async () => {
   await holds150([384], ["E4"]);
 });
+
+// A park's question and its session line owed in the second the claim was written, the session line a millisecond on: the flush took the
+// claim for older than that line and held both back, the claim kept for good on a wait for a person (#485). M9 failed on seed 402.
+it("seed 402: lines owed in the second of the claim are written under it (#485)", async () => {
+  await holds150([402], ["M9"]);
+});
