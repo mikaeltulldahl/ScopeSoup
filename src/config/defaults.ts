@@ -13,8 +13,6 @@ export function defaultSettings(): Settings {
     tickSeconds: { value: 30, reason: GUESS },
     stallTimeoutMinutes: { value: 5, reason: GUESS },
     sessionTimeoutMinutes: { value: 60, reason: GUESS },
-    budgetFiveHour: { value: 0.8, reason: "80% of the 5-hour window's even pace: the rest is kept for people's own use." },
-    budgetSevenDay: { value: 0.8, reason: "80% of the weekly window's even pace: the rest is kept for people's own use." },
     waitingCapTriage: { value: 2, reason: "New triage stops first, so an implementor's questions are not crowded out." },
     waitingCapWork: { value: 5, reason: "No more new work than a person can answer for." },
     retriageShare: { value: 0.05, reason: "A twentieth of what Scope Soup uses keeps To do's triages fresh, however long the list (#217)." },

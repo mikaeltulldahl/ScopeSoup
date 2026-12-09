@@ -79,7 +79,7 @@ test("hardBudgetStop and claims in an old file load, are dropped by the migratio
   }, BASE);
   if (!result.ok) return assert.fail(result.errors.join("\n"));
   assert.equal(result.notices.length, 2);
-  assert.match(result.notices.join("\n"), /^rules\.hardBudgetStop was dropped: from level 1 Scope Soup paces to settings\.budgetFiveHour and settings\.budgetSevenDay/m);
+  assert.match(result.notices.join("\n"), /^rules\.hardBudgetStop was dropped: from level 1 Scope Soup paces to the machine's budgets/m);
   assert.match(result.notices.join("\n"), /^rules\.claims was dropped: Scope Soup claims the Items it starts by itself .* fixed expiry of 120 minutes/m);
   assert.equal("rules" in result.config, false);
   // Even values the earlier loader refused (no reason, an expiry of 0) only give the notice now.
@@ -399,16 +399,18 @@ test("host: mistakes are refused in words", () => {
   assert.match(bad({ ...base, host: { kind: "metaBranch", repo: "owner/name" } }), /unknown key "repo" for kind "metaBranch"/);
 });
 
-test("budgetFiveHour and budgetSevenDay: each from 0 to 2, 80 % by default; the waiting caps 2 and 5; the removed reserves are unknown keys", () => {
+test("the waiting caps are 2 and 5 by default; the budgets are the machine's, no project setting (decision 213); the removed reserves are unknown keys", () => {
   const own = { version: 4, project: "p", machineName: "laptop-a", repoPath: "/srv/clone" };
   const defaults = good(own).settings;
-  assert.deepEqual([defaults.budgetFiveHour.value, defaults.budgetSevenDay.value, defaults.waitingCapTriage.value, defaults.waitingCapWork.value], [0.8, 0.8, 2, 5]);
-  assert.match(bad({ ...own, settings: { budgetFiveHour: { value: 2.05, reason: "x" } } }), /budgetFiveHour\.value/);
+  assert.deepEqual([defaults.waitingCapTriage.value, defaults.waitingCapWork.value], [2, 5]);
+  assert.equal("budgetFiveHour" in defaults || "budgetSevenDay" in defaults, false);
   assert.match(bad({ ...own, settings: { waitingCapWork: { value: 0, reason: "x" } } }), /waitingCapWork\.value/);
   assert.match(bad({ ...own, settings: { waitingCapTriage: { value: 6, reason: "x" } } }), /settings\.waitingCapTriage \(6\) is larger than settings\.waitingCapWork \(5\)/);
   assert.match(bad({ ...own, settings: { reserveFiveHour: { value: 0.2, reason: "x" } } }), /unknown key "reserveFiveHour"/);
-  const set = good({ ...own, settings: { budgetFiveHour: { value: 1.5, reason: "x" }, budgetSevenDay: { value: 0, reason: "x" } } });
-  assert.deepEqual([set.settings.budgetFiveHour.value, set.settings.budgetSevenDay.value], [1.5, 0]);
+  // A private file that still sets a budget (older files and their migration wrote them there) loads, the key ignored: the machine's store decides.
+  const files = validateFiles({ version: 4, machineName: "laptop-a", repoPath: "/srv/clone", settings: { budgetFiveHour: { value: 1.5, reason: "x" }, budgetSevenDay: { value: 0 } } }, { project: "p" }, BASE);
+  if (!files.ok) return assert.fail(files.errors.join("\n"));
+  assert.equal("budgetFiveHour" in files.config.settings, false);
 });
 
 test("role models default to opus for triage and review and sonnet for implement; a model in roles wins", () => {
@@ -508,10 +510,10 @@ test("migration: a file's level is kept, and an old reviewer rule and string mer
 });
 
 test("a number in settings needs no reason: without one it loads with an empty reason; a reason that is not text is refused", () => {
-  const config = good({ project: "demo", machineName: "laptop-a", repoPath: "repo", settings: { maxParallelSessions: { value: 2 }, budgetSevenDay: { value: 0.4, reason: " Room. " } } });
+  const config = good({ project: "demo", machineName: "laptop-a", repoPath: "repo", settings: { maxParallelSessions: { value: 2 }, retriageShare: { value: 0.4, reason: " Room. " } } });
   assert.deepEqual(config.settings.maxParallelSessions, { value: 2, reason: "" });
-  assert.deepEqual(config.settings.budgetSevenDay, { value: 0.4, reason: "Room." });
-  assert.match(bad({ project: "demo", machineName: "laptop-a", repoPath: "repo", settings: { budgetSevenDay: { value: 0.4, reason: 3 } } }), /settings\.budgetSevenDay\.reason must be text/);
+  assert.deepEqual(config.settings.retriageShare, { value: 0.4, reason: "Room." });
+  assert.match(bad({ project: "demo", machineName: "laptop-a", repoPath: "repo", settings: { retriageShare: { value: 0.4, reason: 3 } } }), /settings\.retriageShare\.reason must be text/);
 });
 
 test("setupCommand and setupWatch are optional keys of format 1, checked for their form", () => {

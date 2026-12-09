@@ -16,6 +16,7 @@ import type { Store } from "../store/store.ts";
 import { openStore } from "../store/store.ts";
 import type { ScopeSoupServer } from "./server.ts";
 import { createServer } from "./server.ts";
+import { memoryMachine } from "../orchestrator/machineStore.ts";
 
 const restore = isolateGitConfig();
 let store: Store;
@@ -31,6 +32,9 @@ let settings: MetaSettings;
 let changes = 0;
 /** The sharing reports the Settings page handed on, as main.ts records them (decision 160). */
 const recorded: { state: string; machine: string }[] = [];
+/** The machine's store (decision 213): the budgets every project here shares, and what another project on the machine sees. */
+const machine = memoryMachine();
+const machineStore = machine.project("demo");
 
 before(async () => {
   dir = mkdtempSync(join(tmpdir(), "scopesoup-config-api-"));
@@ -45,7 +49,7 @@ before(async () => {
   const first = await settings.save({ repoPath: repo, remote: "origin", machine: "laptop-a", by: "Ada", update: () => ({ project: "demo", checkCommand: ["node", "--test"] }) });
   assert.ok(first.ok);
   store = openStore(":memory:");
-  server = createServer({ store, now: () => new Date(T0), port: 0, configFile: file, onConfigChanged: () => changes++, programFound: () => true, sharedSettings: settings, settingsLog: () => settings.log(repo), recordShare: (report, machine) => void recorded.push({ state: report.state, machine }) });
+  server = createServer({ store, machineStore, now: () => new Date(T0), port: 0, configFile: file, onConfigChanged: () => changes++, programFound: () => true, sharedSettings: settings, settingsLog: () => settings.log(repo), recordShare: (report, machine) => void recorded.push({ state: report.state, machine }) });
   bare = createServer({ store, now: () => new Date(T0), port: 0 });
   base = (await server.start()).url;
   bareBase = (await bare.start()).url;
@@ -121,6 +125,25 @@ test("POST /api/config saves this machine's own setting into its file, with no c
   assert.deepEqual([body.changed, body.shared, body.config.settings.maxParallelSessions.value], [true, undefined, 3]);
   assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).settings, { maxParallelSessions: { value: 3 } });
   assert.equal(git(origin, "for-each-ref"), refs);
+});
+
+test("POST /api/config saves a budget in the machine's store for every project, not in this project's file; GET shows the machine's budgets", async () => {
+  const before = state();
+  assert.deepEqual(((await (await fetch(`${base}/api/config`)).json()) as { budgets: unknown }).budgets, { five_hour: 0.8, seven_day: 0.8 });
+  const response = await post({ settings: { budgetFiveHour: { value: 0.65 } } });
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as { changed: boolean; budgets: unknown; config: { settings: Record<string, unknown> } };
+  assert.deepEqual([body.changed, body.budgets, "budgetFiveHour" in body.config.settings], [true, { five_hour: 0.65, seven_day: 0.8 }, false]);
+  assert.equal(state(), before, "neither the file nor the shared settings changed");
+  assert.deepEqual(machine.project("other").budgets(), { five_hour: 0.65, seven_day: 0.8 }, "another project on the machine paces to it");
+  // With another setting in the same save, each goes to its place; a budget out of range is refused and nothing is saved.
+  const both = await post({ settings: { budgetSevenDay: { value: 1.2 }, maxParallelSessions: { value: 2 } } });
+  assert.equal(both.status, 200);
+  assert.deepEqual([machineStore.budgets().seven_day, JSON.parse(readFileSync(file, "utf8")).settings.maxParallelSessions.value], [1.2, 2]);
+  const wrong = await post({ settings: { budgetFiveHour: { value: 2.5 }, maxParallelSessions: { value: 4 } } });
+  assert.equal(wrong.status, 400);
+  assert.match(((await wrong.json()) as { errors: string[] }).errors[0] ?? "", /5-hour budget must be a number from 0 to 2/);
+  assert.deepEqual([machineStore.budgets().five_hour, JSON.parse(readFileSync(file, "utf8")).settings.maxParallelSessions.value], [0.65, 2]);
 });
 
 test("POST /api/config refuses level 4 while a need is missing, and leaves both files", async () => {

@@ -4,6 +4,7 @@
 import { loadOutbox, withOutbox } from "../orchestrator/outbox.ts";
 import { buildBoard } from "../core/board.ts";
 import { buildIndex } from "../core/snapshot.ts";
+import { DEFAULT_BUDGETS } from "../orchestrator/machineStore.ts";
 import type { CardView } from "../core/views.ts";
 import type { LogRecord, RecordedAnswer, Ref, ScopeSoupEvent, Session, UsageSample, UsageWindowKind, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
@@ -210,8 +211,8 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   const sample = store.latestUsageSample();
   const usageReserve = (sample?.windows ?? []).some((window) => (window.utilization ?? 0) >= 0.9);
   const settings = world.configNow.settings;
-  const overPace = overThePace(sample, Date.parse(at), { five_hour: settings.budgetFiveHour.value, seven_day: settings.budgetSevenDay.value }, settings.sessionTimeoutMinutes.value * 60_000);
-  const kickBlocked = overThePace(sample, Date.parse(at), { five_hour: settings.budgetFiveHour.value, seven_day: settings.budgetSevenDay.value }, 0, FRESH);
+  const overPace = overThePace(sample, Date.parse(at), DEFAULT_BUDGETS, settings.sessionTimeoutMinutes.value * 60_000);
+  const kickBlocked = overThePace(sample, Date.parse(at), DEFAULT_BUDGETS, 0, FRESH);
   const caps = { triage: settings.waitingCapTriage.value, work: settings.waitingCapWork.value };
   const waiting = items.filter((item) => !closedState(item)).filter((item) => {
     const job = jobs[refKey(item.ref)];
