@@ -88,4 +88,21 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { kind: "tick" },
     ]);
   });
+
+  test("P1: seed 8, shrunk: a question deleted on GitHub is read at the next poll, also after a board's answer read the comments first", async () => {
+    await holdsOn("P1", { items: 5, level: 3, slots: 1, steps: 80, profile: "normal", on: "github" }, [
+      { kind: "tick" },
+      { kind: "end", item: "1001", v: 321017 },
+      { kind: "on-github", item: "1003", act: "assign", v: 323995 },
+      { kind: "slots", to: 2 },
+      { kind: "tick" },
+      { kind: "end", item: "1004", v: 59174 },
+      { kind: "tick" },
+      { kind: "on-github", item: "1004", act: "delete-comment", v: 30966 },
+      { kind: "answer", item: "1004", v: 614874 },
+      { kind: "end", item: "1002", v: 535157 },
+      { kind: "tick" },
+      { kind: "answer", item: "1002", v: 28060 },
+    ]);
+  });
 });

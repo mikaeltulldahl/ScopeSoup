@@ -4,7 +4,7 @@
 import { readMarker } from "../hosts/github/conventions.ts";
 import { refKey } from "../model/types.ts";
 import { DECIDED_WAIT_MS } from "../orchestrator/cycle.ts";
-import { parkedOf, rewritePosted } from "../orchestrator/jobs.ts";
+import { parkedOf, questionsSettled, rewritePosted } from "../orchestrator/jobs.ts";
 import { askedIn, MEMBER, NEEDS_DECISION } from "./github.ts";
 import type { ItemObs, Observation } from "./observe.ts";
 import type { Rule } from "./rules.ts";
@@ -48,7 +48,10 @@ const shownRing = (why: string): Reading => ({
 });
 
 const READINGS: Record<string, Reading> = {
-  A3: asRead("a reply or a deleted comment on GitHub settles the question there before this machine has read it"),
+  A3: {
+    why: "a reply or a deleted comment on GitHub settles the question there before this machine has read it, and the tick after the read follows it (P4)",
+    as: (o) => ({ ...o, items: o.items.filter((i) => !(i.job && questionsSettled(i.job, i.item))).map((i) => ({ ...i, host: i.host && i.item })) }),
+  },
   A7: {
     why: "a rewrite decided on GitHub is settled by the board that decided it; when that board's request broke after its comment landed, this machine goes on once DECIDED_WAIT_MS is over (#432)",
     as: (o) => ({ ...o, items: o.items.filter((i) => !decidedLately(i, o.at)) }),
@@ -129,6 +132,9 @@ function onGithub(rule: Rule): Rule {
   };
 }
 
+/** Who holds the Item now: a claim that ran out holds nothing, whenever it was read. */
+const standing = (item: ItemObs["item"], at: string): string => (item.holder && (!item.holder.until || Date.parse(item.holder.until) > Date.parse(at)) ? item.holder.actor.id : "");
+
 const first = <T>(list: Iterable<T>, f: (each: T) => string | null): string | null => {
   for (const each of list) {
     const found = f(each);
@@ -155,7 +161,7 @@ const P: Rule[] = [
           ?? differs("state", i.item.state === "doing" ? "todo" : i.item.state, i.host.state === "doing" ? "todo" : i.host.state)
           ?? differs("labels", [...i.item.labels].sort().join(), [...i.host.labels].sort().join())
           ?? differs("lane", String(i.item.backlog === true), String(i.host.backlog === true))
-          ?? differs("holder", i.item.holder?.actor.id ?? "", i.host.holder?.actor.id ?? "");
+          ?? differs("holder", standing(i.item, o.at), standing(i.host, o.at));
         if (found) return found;
         // A deleted comment moves nothing on GitHub: a question that waits is looked for at each poll, anything else at the next full one.
         if (o.github!.full || asks(i.item) !== "") {
@@ -213,7 +219,7 @@ const P: Rule[] = [
   },
   {
     id: "P4",
-    why: "Every answer of a person's is taken exactly once: the first answer to each question, in whatever words the reply was made, is the one answer the Item has to it, and within two ticks of reading it no job waits on that question.",
+    why: "Every answer of a person's is taken exactly once: the first answer to each question, in whatever words the reply was made, is the one answer the Item has to it, and within two ticks of reading that each question a job waits on is answered or deleted, the job no longer waits.",
     check(o, _prev, memo) {
       const since = (memo.since ??= {}) as Record<string, number>;
       return first(o.items, (i) => {
@@ -225,14 +231,13 @@ const P: Rule[] = [
             if (taken.join("|") !== given.join("|")) return `${i.id}'s question ${each.asked.n} has the answer ${given[0] === undefined ? "nobody gave" : `"${given[0]}"`} on GitHub, and Scope Soup took ${taken.length === 0 ? "none" : taken.map((text) => `"${text}"`).join(" and ")}`;
           }
         }
-        const waits = [...(parkedOf(i.job)?.questions ?? [])];
-        const all = waits.length > 0 && waits.every((id) => (i.item.answers ?? []).some((answer) => answer.to === id));
+        const all = !!i.job && questionsSettled(i.job, i.item) !== null;
         // Work only here, or a wrap-up, is seen to first (#271).
         const held = i.job?.unpushed || o.remote.down || o.action.kind === "inside-tick" || i.w.kind === "session";
         if (!all || held) delete since[i.key];
         else if (!(i.key in since)) since[i.key] = 0;
         else if (isTick(o)) since[i.key]!++;
-        return (since[i.key] ?? 0) > 2 ? `${i.id} still waits on questions that are all answered, after ${since[i.key]} ticks` : null;
+        return (since[i.key] ?? 0) > 2 ? `${i.id} still waits on questions that are all answered or deleted, after ${since[i.key]} ticks` : null;
       });
     },
   },
