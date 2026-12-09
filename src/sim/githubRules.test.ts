@@ -92,6 +92,21 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
     ]);
   });
 
+  test("P7: a rewrite comment deleted before any read showed it (the read-back after the post was refused) is read gone once GitHub answers (review of #452)", async () => {
+    await holdsOn("P7", { items: 4, level: 3, slots: 3, steps: 80, profile: "calm", on: "github" }, [
+      { kind: "tick" },
+      { kind: "end", item: "1002", v: 756936 },
+      { kind: "network", how: "limit", after: 6 },
+      { kind: "tick" },
+      { kind: "on-github", item: "1002", act: "delete-comment", v: 474968 },
+      { kind: "clock", ms: 120000 },
+      { kind: "tick" },
+      { kind: "tick" },
+      { kind: "tick" },
+      { kind: "tick" },
+    ]);
+  });
+
   test("P7: a rewrite with no questions rebuilt from GitHub after a lost store is released once its deleted comment is read (review of #452)", async () => {
     await holdsOn("P7", { items: 4, level: 3, slots: 3, steps: 80, profile: "calm", on: "github" }, [
       { kind: "tick" },

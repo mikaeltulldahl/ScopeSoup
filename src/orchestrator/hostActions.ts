@@ -455,6 +455,12 @@ export function createHostActions(deps: HostActionsDeps): Actions {
         async checkRewrite(item: Ref, id: string) {
           if (mine(item)) await write.checkRewrite!(item, id);
         },
+        async rewriteThere(item: Ref, id: string) {
+          if (!mine(item)) return null;
+          await reread(item);
+          const read = deps.store.get<WorkItem>(item);
+          return read?.hostRecord?.rewrite?.id === id || (read?.answers ?? []).some((answer) => answer.to === id);
+        },
       }
       : {}),
 

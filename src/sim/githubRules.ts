@@ -363,13 +363,14 @@ const P: Rule[] = [
       return first(o.items, (i) => {
         // The other way round: the job waits on a rewrite comment that is gone from GitHub, with no decision.
         const posted = rewritePosted(i.job);
-        // Counted from when this machine has read it gone: a poll that cannot reach GitHub reads nothing.
+        // Counted from when this machine has read it gone: a poll that cannot reach GitHub reads nothing, and a tick while GitHub refuses
+        // every request after a rate limit cannot read it either (as `unreachedTicks`).
         const goneFrom = (item: ItemObs["item"]): boolean => item.state !== "done" && item.state !== "abandoned" && item.hostRecord?.rewrite?.id !== posted!.id && !(item.answers ?? []).some((answer) => answer.to === posted!.id);
         const gone = !!posted && !!i.host && goneFrom(i.host) && goneFrom(i.item);
         const goneKey = `${i.key} gone`;
         if (!gone || o.remote.down) delete since[goneKey];
         else if (!(goneKey in since)) since[goneKey] = 0;
-        else if (isTick(o)) since[goneKey]!++;
+        else if (isTick(o) && !o.github?.limited) since[goneKey]!++;
         if ((since[goneKey] ?? 0) > 2) return `${i.id} is parked on the rewrite comment ${posted!.id}, which is gone from GitHub, after ${since[goneKey]} ticks`;
         const waiting = i.item.hostRecord?.rewrite;
         const orphan = !!waiting && !closed(i) && i.item.needsDecision === true && rewritePosted(i.job)?.id !== waiting.id && i.w.kind !== "session" && !o.remote.down;

@@ -255,6 +255,11 @@ export interface Actions {
   changeLabels?(item: Ref, change: LabelChange): Promise<{ added: string[]; removed: string[] } | null>;
   /** Throws `BodyChanged` when the item's body changed since the rewrite comment `id` was written, `AlreadyAnswered` when it has an answer. */
   checkRewrite?(item: Ref, id: string): Promise<void>;
+  /**
+   * Reads the item from its host into the store now, and says whether the rewrite comment `id` is there (waiting, or with its
+   * decision); null when the item is not on this host. Throws when the read fails.
+   */
+  rewriteThere?(item: Ref, id: string): Promise<boolean | null>;
   /** Removes the needs-decision label once no question is open on the item (answered by a reply on the host). */
   settleQuestions?(item: Ref): Promise<void>;
   /**

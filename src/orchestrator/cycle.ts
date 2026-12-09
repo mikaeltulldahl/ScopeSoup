@@ -704,16 +704,32 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
   if (posted.askedAt && Date.parse(item.updatedAt) < Date.parse(posted.askedAt)) return false;
   const key = refKey(job.item);
   // As the store has it now: the tick's own read of the Item can be from before this tick posted the rewrite.
-  const onHost = (ctx.deps.store.get<WorkItem>(job.item) ?? item).hostRecord?.rewrite?.id === posted.id;
-  // The post's read-back failed: the first read that has the comment is the one after which a read without it is a deletion.
-  if (!posted.shown && onHost) {
-    notePosted(job, { ...posted, shown: true });
-    ctx.commit("orchestrator.rewrite_read", `Read the triage's rewrite comment (round ${rewrite.round}) on ${job.item.host} after its post (comment ${posted.id}).`, key, { rewrite: posted.id });
-    return followRewrite(ctx, job, item);
+  let onHost = (ctx.deps.store.get<WorkItem>(job.item) ?? item).hostRecord?.rewrite?.id === posted.id;
+  let readNow = false;
+  // The post's read-back failed, so no read has shown the comment yet, and one without it may be from before the post (`updated_at` has
+  // whole seconds): the issue is read now, surely after the post. One that has the comment marks it shown; one without it is a deletion.
+  if (!posted.shown) {
+    if (!onHost) {
+      const there = ctx.deps.actions.rewriteThere;
+      let read: boolean | null = null;
+      try {
+        read = there ? await there(job.item, posted.id) : null;
+      } catch (error) {
+        ctx.say("orchestrator.host_read_failed", `Could not read ${job.item.id} on ${job.item.host} to see whether the triage's rewrite comment (round ${rewrite.round}) is there: ${errorText(error)}`, key, thrownData(error));
+      }
+      if (read === null) return false;
+      onHost = read;
+      readNow = true;
+    }
+    if (onHost) {
+      notePosted(job, { ...posted, shown: true });
+      ctx.commit("orchestrator.rewrite_read", `Read the triage's rewrite comment (round ${rewrite.round}) on ${job.item.host} after its post (comment ${posted.id}).`, key, { rewrite: posted.id });
+      return followRewrite(ctx, job, item);
+    }
   }
   // The rewrite comment was deleted on the host, as a question comment can be: the Item starts again at its triage, and the rewrite's
   // questions still open there are answered, so the next triage does not ask them beside these.
-  if (posted.shown && !onHost) {
+  if ((posted.shown || readNow) && !onHost) {
     if (!(await holdFor(ctx, job))) return false;
     if ((await endOpenQuestions(ctx, job, item, `The triage's rewrite comment (round ${rewrite.round}) was deleted on ${job.item.host}`)) === "failed") return false;
     const was = releaseIn(ctx.jobs, key, ACTOR, "start-over");
