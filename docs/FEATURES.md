@@ -148,4 +148,4 @@ Words on the board come from a theme (the picker offers "Default", "Plain" and "
 
 - `src/core/lanes.ts` says lanes are "derived, never dragged", but the board lets you drag cards between lanes and the drop sends the State menu's steps. Followed the code. `evidence: web/src/drag.ts`
 - `docs/RULES.md` and `README.md` say the merge queue is the only writer of main at level 4; the code enforces that for sessions by refusing any `git push` there. `evidence: src/orchestrator/providers/claude/command.ts`
-- `src/core/settingsWords.ts` still treats keys starting with `reserve` as percentages, and still names `budgetFiveHour` and `budgetSevenDay`, which are the machine's store's now (decision 213). Harmless leftover. `evidence: src/core/settingsWords.ts`
+- `src/core/settingsWords.ts` still treats keys starting with `reserve` as percentages; no setting starts with it any more. Harmless leftover. `evidence: src/core/settingsWords.ts`
