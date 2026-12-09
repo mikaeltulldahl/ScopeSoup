@@ -138,6 +138,8 @@ a.status-item { text-decoration: underline; text-decoration-color: var(--line); 
 .meter span { display: block; height: 100%; background: var(--accent); }
 .meter-mid span { background: var(--yours); }
 .meter-high span { background: var(--blocked); }
+.status-rewind { margin-left: auto; align-self: center; display: inline-flex; align-items: center; gap: 5px; padding: 2px 10px; font-size: 0.85rem; }
+.status-rewind svg { width: 1.05em; height: 1.05em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .status-idle { flex-basis: 100%; margin: 0; }
 .alerts { flex-basis: 100%; color: var(--blocked); font-weight: 550; }
 

@@ -1,4 +1,4 @@
-// Hash routing: #/ (overview), #/queue, #/items?<filters> (the list), #/settings, #/settings/history (with its History of settings open), #/settings/stop, #/activity, #/replay (the board as it was), #/commits, #/item/<refKey>.
+// Hash routing: #/ (overview), #/queue, #/items?<filters> (the list), #/settings, #/settings/history (with its History of settings open), #/settings/stop, #/activity, #/replay (the Overview rewound), #/commits, #/item/<refKey>.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 
