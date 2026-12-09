@@ -11,10 +11,10 @@ import type { ProjectConfig } from "../config/types.ts";
 import { ref, session } from "../core/testing.ts";
 import type { UsageSample } from "../model/types.ts";
 import { openStore } from "../store/store.ts";
-import { DEFAULT_BUDGETS, folderMachineStore, machineStoreDir, memoryMachine, openMachineStore, projectFile, projectKey } from "./machineStore.ts";
+import { DEFAULT_BUDGETS, folderMachineStore, historyPath, machineStoreDir, memoryMachine, openMachineStore, projectFile, projectKey, READING_STEP_MS, thinReadings } from "./machineStore.ts";
 import { manifestPath, readManifest } from "../config/manifest.ts";
 import type { ProjectShare } from "./machineStore.ts";
-import { ownShare, pacer } from "./pacing.ts";
+import { ownHistory, ownShare, pacer } from "./pacing.ts";
 import { sessionResultKey } from "./runner.ts";
 import { usageDecision } from "./tick.ts";
 
@@ -278,7 +278,7 @@ describe("the machine's store, read by projects at once", { concurrency: 4 }, ()
     store.close();
   });
 
-  test("a project's file is on its offboarding manifest", () => {
+  test("a project's file and its history are on its offboarding manifest", () => {
     const home = folder();
     const configDir = folder();
     const configFile = join(configDir, "scopesoup.config.json");
@@ -286,6 +286,52 @@ describe("the machine's store, read by projects at once", { concurrency: 4 }, ()
     const dataDir = join(configDir, "data");
     openMachineStore(home, dataDir, configFile).write(share());
     const entries = readManifest(manifestPath(configFile));
-    assert.deepEqual(entries.map((each) => each.kind === "folder" ? each.path : ""), [projectFile(machineStoreDir(home, dataDir), projectKey(dataDir))]);
+    // The history (decision 215) is a file of the project's in the store too.
+    const dir = machineStoreDir(home, dataDir);
+    assert.deepEqual(entries.map((each) => each.kind === "folder" ? each.path : ""), [projectFile(dir, projectKey(dataDir)), historyPath(dir, projectKey(dataDir))]);
+  });
+});
+
+describe("the projects' histories, for the Usage tab (decision 215)", { concurrency: 4 }, () => {
+  test("a project writes its name, its sessions' times and its readings; the others read them, not their own nor the same config under another name", () => {
+    const dir = folder();
+    const a = folderMachineStore(dir, "a", { config: "/srv/a/scopesoup.config.json" });
+    const b = folderMachineStore(dir, "b", { config: "/srv/b/scopesoup.config.json" });
+    const history = { at: NOW, name: "shop", sessions: [{ startedAt: "2026-11-25T10:00:00.000Z", finishedAt: "2026-11-25T10:30:00.000Z" }, { startedAt: "2026-11-25T11:50:00.000Z" }], readings: [reading("2026-11-25T10:40:00.000Z", 0.3, 0.2)] };
+    a.writeHistory(history);
+    assert.deepEqual(a.histories(), []);
+    const read = b.histories();
+    assert.equal(read.length, 1);
+    assert.deepEqual({ ...read[0], readings: read[0]!.readings.map((each) => ({ at: each.at, windows: each.windows })) }, { ...history, key: "a", config: read[0]!.config, readings: history.readings.map((each) => ({ at: each.at, windows: each.windows })) });
+    assert.deepEqual(folderMachineStore(dir, "a-moved", { config: "/srv/a/scopesoup.config.json" }).histories(), []);
+    // The shares are apart: the pace never reads a history.
+    assert.deepEqual(b.others(), []);
+  });
+
+  test("entries that are not well formed are left out of a history; a file that is no history is none", () => {
+    const dir = folder();
+    const path = historyPath(dir, "a");
+    folderMachineStore(dir, "a").writeHistory({ at: NOW, name: "shop", sessions: [], readings: [] });
+    writeFileSync(path, JSON.stringify({ at: NOW, name: "shop", sessions: [[1, null], ["x", 2], [3]], readings: [[1, [0.2, 9], null], [2, null, null], ["y", [0.1, 1], null]] }));
+    const [history] = folderMachineStore(dir, "b").histories();
+    assert.deepEqual(history?.sessions, [{ startedAt: new Date(1).toISOString() }]);
+    assert.deepEqual(history?.readings, [{ at: new Date(1).toISOString(), windows: [{ kind: "five_hour", utilization: 0.2, resetsAt: new Date(9).toISOString() }] }]);
+    writeFileSync(path, "{ not json");
+    assert.deepEqual(folderMachineStore(dir, "b").histories(), []);
+  });
+
+  test("a project's history: every session of the last 38 days and its readings, at most one per ten minutes and the newest", () => {
+    const store = openStore(":memory:");
+    store.put(session("old", ref("work", 1), { role: "implement", status: "succeeded", startedAt: "2026-10-01T10:00:00.000Z", finishedAt: "2026-10-01T11:00:00.000Z" }), "test", NOW);
+    store.put(session("done", ref("work", 1), { role: "review", status: "succeeded", startedAt: "2026-11-25T10:00:00.000Z", finishedAt: "2026-11-25T10:30:00.000Z" }), "test", NOW);
+    store.put(session("live", ref("work", 2), { role: "implement", status: "running", startedAt: "2026-11-25T11:00:00.000Z" }), "test", NOW);
+    for (let minute = 0; minute <= 25; minute += 5) store.addUsageSample(reading(new Date(Date.parse("2026-11-25T11:00:00.000Z") + minute * 60_000).toISOString(), 0.1 + minute / 100));
+    const history = ownHistory(store, NOW, "shop");
+    assert.equal(history.name, "shop");
+    assert.deepEqual(history.sessions.sort((x, y) => x.startedAt.localeCompare(y.startedAt)), [{ startedAt: "2026-11-25T10:00:00.000Z", finishedAt: "2026-11-25T10:30:00.000Z" }, { startedAt: "2026-11-25T11:00:00.000Z" }]);
+    assert.deepEqual(history.readings.map((each) => each.at.slice(11, 16)), ["11:00", "11:10", "11:20", "11:25"]);
+    assert.equal(READING_STEP_MS, 10 * 60_000);
+    assert.deepEqual(thinReadings([], 0), []);
+    store.close();
   });
 });

@@ -75,12 +75,12 @@ Words on the board come from a theme (the picker offers "Default", "Plain" and "
 
 ## 5. Usage limits (Claude 5-hour and weekly windows)
 
-- **Usage page** — how full each window is now by who used it (before the readings, "Outside Scope Soup", then Implement, Review, Triage), a plot over 5 hours, 1 day, week or 30 days, and a forecast of when a window is used up. `evidence: web/src/Usage.tsx`
+- **Usage page** — for the account: how full each window is now by who used it (before the readings, "Outside Scope Soup", this project, then each other project on the machine), a plot over 5 hours, 1 day, week or 30 days split the same way, and a forecast of when a window is used up; then this project's part: what runs now, "N of M at once" and its use by role. `evidence: web/src/Usage.tsx`
 - **Budget of the 5-hour window / Budget of the weekly window** (Settings; draggable marker on Usage) — a share of the window's even pace (default 80 %, up to 200 %), set once for every project on the machine; no session starts once a window is at it, so the rest is kept for your own use. `evidence: src/orchestrator/usageCheck.ts`
 - **One pace for the projects on a machine** — the projects share the newest reading, the budgets, the count of running sessions and Copilot's month through a small store in Scope Soup's home, so N projects together start no more than the pace allows. `evidence: src/orchestrator/machineStore.ts`
 - **At most, at once** (Settings) — ceiling on parallel sessions of every role of this project on this machine (default 1); pacing stays below it to fit the budgets. `evidence: src/orchestrator/pacing.ts`
 - **Stops when the limit is hit or paid extra usage is drawn** — waits for the reset after a rejection; if the reading says overage is being drawn it stops running sessions too until a person looks. `evidence: src/orchestrator/usageCheck.ts`
-- **Usage from the sessions themselves** — readings come from `rate_limit_event` lines in Claude's stream; with none yet, one session is started to get a reading. Use by anything else on the account is inferred from rises between readings and shown as "Outside Scope Soup". `evidence: src/core/usage.ts`
+- **Usage from the sessions themselves** — readings come from `rate_limit_event` lines in Claude's stream; with none yet, one session is started to get a reading. Use by anything else on the account (a person, another machine) is inferred from rises between readings while no project on this machine ran a session, and shown as "Outside Scope Soup". `evidence: src/core/usage.ts`
 - **Monthly allowance for Copilot** — a role on Copilot (no windows) is paced against a monthly request count the config sets (`monthlyRequests`, `resetDay`). `evidence: src/core/allowanceBudget.ts`
 - **Effort** (Settings, per role) — lower effort uses less of the windows; the UI says so beside the control. `evidence: web/src/Settings.tsx`
 

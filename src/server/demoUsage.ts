@@ -1,5 +1,6 @@
 // The demo's usage history: 28 days of synthetic readings of both windows and the finished sessions that filled them, so the
-// Usage page shows every part (several 5-hour resets, weekly resets, all four roles). Made up from a fixed seed; no real data.
+// Usage page shows every part (several 5-hour resets, weekly resets, all four roles, and another project on the machine). Made up
+// from a fixed seed; no real data.
 
 import { at as plus, ref, session } from "../core/testing.ts";
 import type { Session, SessionRole, UsageSample } from "../model/types.ts";
@@ -29,10 +30,12 @@ interface Run {
   to: number;
   /** How hard it used the window, around 1. */
   weight: number;
+  /** A session of another project on the same machine (decision 215). */
+  elsewhere?: true;
 }
 
-/** The demo's usage over the 28 days before `now`: readings every ten minutes and the sessions that ran. */
-export function demoUsage(now: Date): { samples: UsageSample[]; sessions: Session[] } {
+/** The demo's usage over the 28 days before `now`: readings every ten minutes, the sessions that ran, and another project's sessions. */
+export function demoUsage(now: Date): { samples: UsageSample[]; sessions: Session[]; elsewhere: { startedAt: string; finishedAt: string }[] } {
   const end = now.getTime();
   const rand = random(85);
   const between = (lo: number, hi: number) => lo + rand() * (hi - lo);
@@ -40,13 +43,13 @@ export function demoUsage(now: Date): { samples: UsageSample[]; sessions: Sessio
   // The sessions seeded elsewhere run now: no made-up session in the last quarter hour, but their use goes on.
   const quiet = end - 15 * MINUTE;
   runs.push({ role: "implement", from: quiet, to: end, weight: 1 }, { role: "review", from: end - 3 * MINUTE, to: end, weight: 1 });
-  const lane = (from: number, to: number, pick: (index: number) => { role: SessionRole; minutes: [number, number] } | null) => {
+  const lane = (from: number, to: number, pick: (index: number) => { role: SessionRole; minutes: [number, number] } | null, elsewhere = false) => {
     let t = from + between(0, 10) * MINUTE;
     for (let index = 0; t < to; index++) {
       const next = pick(index);
       if (next) {
         const stop = Math.min(to, t + between(...next.minutes) * MINUTE);
-        if (stop - t > 2 * MINUTE) runs.push({ role: next.role, from: t, to: stop, weight: between(0.7, 1.3) });
+        if (stop - t > 2 * MINUTE) runs.push({ role: next.role, from: t, to: stop, weight: between(0.7, 1.3), ...(elsewhere ? { elsewhere: true as const } : {}) });
         t = stop;
       }
       t += between(2, 10) * MINUTE;
@@ -66,6 +69,8 @@ export function demoUsage(now: Date): { samples: UsageSample[]; sessions: Sessio
     for (const [from, to] of blocks) {
       lane(from, to, () => ({ role: "implement", minutes: [35, 65] }));
       lane(from, to, (index) => (rand() < 0.2 ? null : index % 2 === 0 ? { role: "triage", minutes: [4, 8] } : { role: "review", minutes: [10, 22] }));
+      // Another project on the machine works some afternoons.
+      if (day % 3 === 1 && from > dayEnd - 5 * HOUR) lane(from, to, () => ({ role: "implement", minutes: [30, 60] }), true);
     }
   }
   // The first reading is 28 days ago, so the 30-day plot shows its "no readings" part.
@@ -110,8 +115,9 @@ export function demoUsage(now: Date): { samples: UsageSample[]; sessions: Sessio
   }
 
   const base = now.toISOString();
+  const elsewhere = live.filter((each) => each.elsewhere).map((each) => ({ startedAt: new Date(each.from).toISOString(), finishedAt: new Date(each.to).toISOString() }));
   const sessions = live
-    .filter((each): each is Run & { role: SessionRole } => each.role !== "outside" && each.to <= quiet)
+    .filter((each): each is Run & { role: SessionRole } => each.role !== "outside" && !each.elsewhere && each.to <= quiet)
     .map((each, index) =>
       session(`u-${index + 1}`, ref("work", 1 + (index % 30)), {
         role: each.role,
@@ -122,5 +128,5 @@ export function demoUsage(now: Date): { samples: UsageSample[]; sessions: Sessio
         finishedAt: plus((each.to - end) / MINUTE, base),
       }),
     );
-  return { samples, sessions };
+  return { samples, sessions, elsewhere };
 }
