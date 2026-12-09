@@ -1,5 +1,5 @@
 // The machine's store (decision 213): what the projects on one machine share for the pace, since the usage windows, the budgets and
-// Copilot's month are the account's, not a project's. A folder, `pace` in Scope Soup's home (in the project's data folder when there
+// a provider's monthly allowance are the account's, not a project's. A folder, `pace` in Scope Soup's home (in the project's data folder when there
 // is no home: a development checkout), holding:
 // - `budgets.json`: the two budgets, set once per machine (Settings or the Usage tab of any project);
 // - `projects/<key>.json`, one per project, written only by that project's server: its newest usage reading, its sessions running
