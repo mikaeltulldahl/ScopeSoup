@@ -96,6 +96,8 @@ export interface GithubObs {
   full: boolean;
   /** GitHub refuses every request now, after a rate limit. */
   limited: boolean;
+  /** How many of Scope Soup's requests so far failed, were refused or were answered from before a write. */
+  troubles: number;
 }
 
 export interface Observation {
@@ -363,7 +365,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     ...(world.github ? { github: {
       posted: world.github.posted, asked: new Map([...world.github.fake.issues.keys()].map((id) => [id, world.github!.answered(id)])),
       labels: new Map([...world.github.fake.issues].map(([id, issue]) => [id, labelsOf(issue)])), bodies: new Map([...world.github.fake.issues].map(([id, issue]) => [id, issue.body ?? ""])),
-      touched: world.github.touched, login: world.github.fake.login, polled: world.polled === "all" || world.polled === "full", full: world.polled === "full", limited: world.github.refusing,
+      touched: world.github.touched, login: world.github.fake.login, polled: world.polled === "all" || world.polled === "full", full: world.polled === "full", limited: world.github.refusing, troubles: world.github.troubles,
     } } : {}),
     fairTicks: world.fair && previous ? previous.fairTicks + (action.kind === "tick" ? 1 : 0) : 0,
   };

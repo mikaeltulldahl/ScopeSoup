@@ -77,6 +77,16 @@ const READINGS: Record<string, Reading> = {
     why: "an Accept whose connection broke after the description was written leaves the rewrite waiting over the new text; pressed again it posts only the decision",
     as: (o) => ({ ...o, items: o.items.filter((i) => { const ask = askOf(i.job); return !(ask?.is === "rewrite" && ask.posted && squash(ask.rewrite.original) !== squash(ask.rewrite.text) && squash(i.item.body ?? "") === squash(ask.rewrite.text)); }) }),
   },
+  F3: {
+    why: "a tick in which a request to GitHub failed, was refused or read from before a write could not do what it meant to, as a tick with the host down (which the rule excuses): the next one does",
+    as: (o, memo) => {
+      const seen = (memo.troubles ??= []) as number[];
+      seen.push(o.github?.troubles ?? 0);
+      if (seen.length > 3) seen.shift();
+      const before = seen.length === 3 && seen[1]! > seen[0]!;
+      return before ? { ...o, action: { kind: "sync" } } : o;
+    },
+  },
   A6: tickTime("each write to GitHub takes time, and a timer may run out while the tick writes"),
   H5: tickTime("as A6; and while GitHub refuses every request after a rate limit, nothing can be claimed to start"),
   A5: { why: "a reopen on GitHub is in the store after the next poll, so an Item whose state there is another is left out", as: (o) => ({ ...o, items: o.items.filter((i) => !i.host || closed(i) === closed({ ...i, item: i.host })) }) },

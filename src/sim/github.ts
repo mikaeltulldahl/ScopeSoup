@@ -96,6 +96,8 @@ export class SimGithub {
   disturbed = false;
   /** Since the last poll began: every open issue was listed. */
   listedAll = false;
+  /** Requests of Scope Soup's that failed, were refused or were answered from before a write. */
+  troubles = 0;
   /** Writes that took effect though the connection then broke or GitHub answered 502. */
   landed = 0;
 
@@ -161,17 +163,22 @@ export class SimGithub {
     const reads = method === "GET" || url.endsWith("/graphql");
     if (this.ctx.down()) {
       this.disturbed = true;
+      this.troubles += 1;
       throw new TypeError("fetch failed");
     }
     if (this.ctx.ms() < this.limitedUntil) {
       this.disturbed = true;
+      this.troubles += 1;
       return this.limited();
     }
     const due = this.faults.findIndex((each) => each.after <= 0 && (each.how !== "behind" || reads) && (!each.how.startsWith("lost") || !reads));
     for (const each of this.faults) each.after -= 1;
     const how = due >= 0 ? this.faults.splice(due, 1)[0]!.how : undefined;
     if (how) this.ctx.count(`net-${how}`);
-    if (how) this.disturbed = true;
+    if (how) {
+      this.disturbed = true;
+      this.troubles += 1;
+    }
     if (how === "unsent") throw new TypeError("fetch failed");
     if (how === "busy") return { status: 502, headers: { get: () => null }, json: async () => ({ message: "Server Error" }), text: async () => "Server Error" };
     if (how === "limit") {
