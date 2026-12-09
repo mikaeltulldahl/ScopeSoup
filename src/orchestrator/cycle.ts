@@ -1194,14 +1194,17 @@ async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?:
     setting: reviewSettings(ctx.config), files: paths, labels: (item ?? ctx.deps.store.get<WorkItem>(job.item))?.labels ?? [],
     ...(job.review?.person ? { reviewerSays: job.review.person } : {}), ...(job.personAsked ? { askedCriterion: job.personAsked } : {}),
   });
-  if (why.length > 0) {
-    // The person reviews (and approves) the revision the reviewer approved: a commit since (a push, a turn) goes to review first.
+  // The queue takes the branch as it is: only the revision the reviewer approved goes to it, and a person reviews (and approves) that one.
+  // A commit since (a push, a turn; one made while a person's review waited, say, and the setting no longer asks for one) goes to
+  // review first (decision 221).
+  if (why.length > 0 || job.reviewedHead !== undefined) {
     const now = head ?? (await headOf(ctx, job));
     if (now === null || now !== job.reviewedHead) {
       if (now !== null) job.head = now;
       const what = now === null ? `${job.branch} could not be read` : `${job.branch} is at ${now.slice(0, 7)}, not at the revision the reviewer approved (${job.reviewedHead?.slice(0, 7) ?? "none"})`;
       delete job.personApproved;
-      return next(ctx, job, "review", `A person reviews ${job.branch} before the merge queue, but ${what}. Next: review.`);
+      const goes = why.length > 0 ? `A person reviews ${job.branch} before the merge queue` : `Only the revision the reviewer approved goes to the merge queue`;
+      return next(ctx, job, "review", `${goes}, but ${what}. Next: review.`);
     }
   }
   if (why.length > 0 && (job.personApproved === undefined || job.personApproved !== job.reviewedHead)) {

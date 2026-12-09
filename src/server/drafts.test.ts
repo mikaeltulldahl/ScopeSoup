@@ -117,7 +117,9 @@ describe("draft Items on a meta branch project", { concurrency: 1 }, () => {
       assert.equal((await s.decide(key, "mira", "approve")).status, 200);
       const ref = s.store.list<WorkItem>("work").find((work) => refKey(work.ref) === key)!.ref;
       const head = "2".repeat(40);
-      saveJobs(s.store, { [key!]: { item: ref, workspace: "w", branch: `scopesoup/${ref.id}`, failures: 0, fixRounds: 0, startedAt: AT, reviewedHead: head, at: { kind: "parked", step: "review", parked: { as: "needs-review", reason: "A person reviews it before the merge queue.", at: AT } } } });
+      // Parked as a person's review is parked: on the reviewer's approval of that revision, without which an Approve counts for nothing
+      // (decision 221).
+      saveJobs(s.store, { [key!]: { item: ref, workspace: "w", branch: `scopesoup/${ref.id}`, failures: 0, fixRounds: 0, review: { verdict: "approve", findings: [] }, startedAt: AT, reviewedHead: head, at: { kind: "parked", step: "review", parked: { as: "needs-review", reason: "A person reviews it before the merge queue.", at: AT } } } });
       const got = await s.call("/api/answers", "mira", { ref: key, answers: [{ answer: "Approve: into the merge queue" }] });
       assert.equal(got.status, 200, JSON.stringify(got.body));
       assert.equal(loadJobs(s.store)[key!]?.personApproved, head);

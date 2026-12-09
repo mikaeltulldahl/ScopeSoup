@@ -15,6 +15,7 @@ import type { Client } from "./client.ts";
 import { GitHubError } from "./client.ts";
 import type { Scope } from "./map.ts";
 import { workRef } from "./map.ts";
+import type { PushRights } from "./pushRights.ts";
 import type { RestComment, RestTimelineEvent } from "./rest.ts";
 
 export type MarkerKind = "question" | "answer" | "rewrite" | "merged" | "batch" | "assumption" | "moved";
@@ -78,18 +79,27 @@ export function readReplies(body: string | null | undefined): { n?: number; answ
   });
 }
 
-/** Besides the token's own login, these may answer (marker or reply). */
+/**
+ * Who besides the token's own login may answer (an answer marker or a reply); `review` when the answer is to a person's review of the
+ * approved change. On GitHub: people with push rights (`pushRights`), the same for every answer. On Jira: its own rule, never a review.
+ */
+export type MayAnswer = (comment: RestComment, review?: boolean) => boolean;
+
+/** The associations Jira's reader gives a person who may answer there (`mayAnswerAs`), and only numbering reads them on GitHub. */
 export const ANSWERING_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+
+/** By the comment's association: Jira's reader sets it from its own rule. GitHub's own associations do not say who may push. */
+export const byAssociation: MayAnswer = (comment) => ANSWERING_ASSOCIATIONS.has(comment.author_association ?? "");
 
 /**
  * The trust rule: any marker counts from the token's own login (`self`, lower case); an answer marker
- * or a reply also from an owner, member or collaborator. Everything else is a plain comment.
+ * or a reply also from whom `mayAnswer` names. Everything else is a plain comment.
  */
-export function trusted(comment: RestComment, self: string | null, as: "marker" | "answer"): boolean {
+export function trusted(comment: RestComment, self: string | null, as: "marker" | "answer", mayAnswer: MayAnswer = byAssociation): boolean {
   const login = comment.user?.login?.toLowerCase();
   if (!login) return false;
   if (self !== null && login === self) return true;
-  return as === "answer" && ANSWERING_ASSOCIATIONS.has(comment.author_association ?? "");
+  return as === "answer" && mayAnswer(comment);
 }
 
 /** Worth keeping between polls: a comment that may carry a marker or be a reply. */
@@ -133,7 +143,7 @@ export interface ThreadRewrite {
 }
 
 /** One issue's questions and answers from its comments. Pure. */
-export function readThread(subject: Ref, comments: RestComment[], self: string | null): Thread {
+export function readThread(subject: Ref, comments: RestComment[], self: string | null, mayAnswer: MayAnswer): Thread {
   const questions: { id: number; n?: number; question: OpenQuestion; optionTexts: string[]; answered: boolean; rewrite?: number; keeps?: string[]; answer?: string }[] = [];
   const answers: RecordedAnswer[] = [];
   const rewrites: ThreadRewrite[] = [];
@@ -158,9 +168,13 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
     answers.push(record);
   };
 
+  // A person's review counts from whom `mayAnswer` names for a review (decision 221), or from the token's own login (the board's answer).
+  const reviewBy = (comment: RestComment, target: (typeof questions)[number]): boolean =>
+    !target.question.review || (self !== null && comment.user?.login?.toLowerCase() === self) || mayAnswer(comment, true);
+
   for (const comment of [...comments].sort((a, b) => a.id - b.id)) {
     const marker = readMarker(comment.body);
-    const markerCounts = marker !== null && trusted(comment, self, marker.kind === "answer" ? "answer" : "marker");
+    const markerCounts = marker !== null && trusted(comment, self, marker.kind === "answer" ? "answer" : "marker", mayAnswer);
     if (marker && markerCounts) {
       const data = marker.data;
       if (marker.kind === "question") {
@@ -204,7 +218,9 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
             answer(comment, text, undefined, { ...extra, question: str(entry.question) });
             continue;
           }
-          const target = questions.find((each) => each.id === entry.to && !each.answered);
+          const found = questions.find((each) => each.id === entry.to && !each.answered);
+          const target = found && reviewBy(comment, found) ? found : undefined;
+          if (found && !target) continue;
           if (target) answer(comment, text, target, extra);
           // A person's decision on a triage rewrite.
           const rewrite = target ? undefined : rewrites.find((each) => Number(each.id) === entry.to && !each.answered);
@@ -229,13 +245,14 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
       continue;
     }
     const replies = readReplies(comment.body);
-    if (replies.length === 0 || !trusted(comment, self, "answer")) continue;
+    if (replies.length === 0 || !trusted(comment, self, "answer", mayAnswer)) continue;
     // One reply may answer several questions, `A1:` and `A2:` on lines of their own.
     for (const reply of replies) {
       const open = questions.filter((each) => !each.answered);
       const target = reply.n === undefined ? open[open.length - 1] : open.find((each) => each.n === reply.n);
-      // A reply naming an answered or unknown number stays a plain comment.
-      if (target) answer(comment, reply.answer, target);
+      // A reply naming an answered or unknown number stays a plain comment, as does one to a person's review from someone who may not
+      // give it.
+      if (target && reviewBy(comment, target)) answer(comment, reply.answer, target);
     }
   }
   for (const each of questions) {
@@ -505,6 +522,8 @@ export interface ConventionsDeps {
   bodySha?(id: string): string | undefined;
   /** Scope Soup's records of the issues; absent on a board with no project configuration. */
   records?: Records;
+  /** Who besides the token may answer: people with push rights to the repository (decision 221). */
+  pushRights: PushRights;
 }
 
 /**
@@ -576,7 +595,9 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
   const recordsHere = async (): Promise<RecordsView | null> => (await deps.records?.read("none")) ?? null;
 
   const fill = async (item: WorkItem, comments: Iterable<RestComment> | undefined, records: RecordsView | null): Promise<WorkItem> => {
-    const thread = readThread(item.ref, [...(comments ?? [])], await selfLogin());
+    const list = [...(comments ?? [])];
+    const self = await selfLogin();
+    const thread = readThread(item.ref, list, self, await deps.pushRights.mayAnswer(list, self));
     const record = recordIn(records, item.ref);
     const filled = applyThread(item, thread, record, item.hostState === "open", deps.now(), (sha) => !!sha && deps.bodySha?.(item.ref.id) === sha);
     // GitHub does not say which issue a duplicate duplicates; the record does.

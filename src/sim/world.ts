@@ -143,6 +143,8 @@ export interface Ledger {
   answers: { step: number; item: string; text: string }[];
   /** How many times each item was asked something (an answer step found something offered), in the fair tail. */
   asksInFair: Map<string, number>;
+  /** The items of those asks that were a person's review of the approved change (decision 212): one ask more is allowed them. */
+  reviewsInFair: Set<string>;
   /** Steps that were tried but had nothing to act on (skipped). */
   skipped: number;
   /** Things the world saw happen, counted for the coverage guard. */
@@ -353,7 +355,7 @@ export class SimWorld {
   private unshared: NewWork[] = [];
   /** The tick threw: the rules read it (G2). */
   tickError: string | null = null;
-  ledger: Ledger = { requests: [], closesAsked: new Map(), duplicatesClosed: new Map(), texts: new Map(), ended: [], answers: [], asksInFair: new Map(), skipped: 0, seen: new Map() };
+  ledger: Ledger = { requests: [], closesAsked: new Map(), duplicatesClosed: new Map(), texts: new Map(), ended: [], answers: [], asksInFair: new Map(), reviewsInFair: new Set(), skipped: 0, seen: new Map() };
   restarts = 0;
   /** The host did not answer during the last tick. */
   wasDown = false;
@@ -1040,7 +1042,7 @@ export class SimWorld {
       case "reply": {
         const way = await github.replyTo(id, r, this.fair);
         if (!way) return this.skip();
-        if (this.fair) this.ledger.asksInFair.set(this.key(id), (this.ledger.asksInFair.get(this.key(id)) ?? 0) + 1);
+        if (this.fair) this.fairAsk(this.key(id));
         for (const { answer } of github.answered(id)) if (answer?.reply) this.ledger.answers.push({ step: this.step, item: this.key(id), text: answer.text });
         this.did(id, "/api/answer", { answer: way });
         return done(`reply-${way}`);
@@ -1665,6 +1667,12 @@ export class SimWorld {
     for (const as of before) this.count(`accept-over-${as}`);
   }
 
+  /** One ask of the fair tail, a person's review or not. */
+  private fairAsk(key: string): void {
+    this.ledger.asksInFair.set(key, (this.ledger.asksInFair.get(key) ?? 0) + 1);
+    if (parkedOf(this.jobs()[key])?.as === "needs-review") this.ledger.reviewsInFair.add(key);
+  }
+
   /** The person answers what the page asks: the recommendation half the time, another option, free text, or a stale request. */
   async answer(id: string, v: number): Promise<void> {
     const page = await this.page(id);
@@ -1693,7 +1701,7 @@ export class SimWorld {
       if (labels.some((label, index) => closesThis(label, stops[index]))) this.ledger.duplicatesClosed.set(key, this.step);
     };
     const fairCount = (): void => {
-      if (this.fair) this.ledger.asksInFair.set(key, (this.ledger.asksInFair.get(key) ?? 0) + 1);
+      if (this.fair) this.fairAsk(key);
     };
     if (page.proposal) {
       fairCount();

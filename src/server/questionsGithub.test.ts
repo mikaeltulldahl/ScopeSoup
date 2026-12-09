@@ -23,7 +23,7 @@ import { createServer } from "./server.ts";
 const at = "2026-11-22T09:00:00Z";
 const R = "/repos/harbour/tides/issues";
 const LABEL = "scopesoup:needs-decision";
-const fake = fakeIssues("harbour/tides", [1, 2, 3, 4]);
+const fake = fakeIssues("harbour/tides", [1, 2, 3, 4, 5]);
 const hostOf = () => createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
 const ref = (id: string): Ref => ({ host: "github", kind: "work", id });
 const key = (id: string): string => `github:work:${id}`;
@@ -168,6 +168,33 @@ describe("questions and answers as comments", () => {
     assert.deepEqual(three.answers?.map((each) => each.answer), ["down", "metres"]);
     assert.deepEqual(knownAnswers(fresh).map((each) => `${each.subject.id} ${each.answer}`), ["2 down", "2 metres", "3 down", "3 metres"]);
     fresh.close();
+  });
+
+  test("a reply answers only from a person with push rights: not a read-only member, a triager, a bot or a stranger; rights are asked once a while (decision 221)", async () => {
+    await actions.askQuestions!(ref("5"), [asking[0]!]);
+    fake.permissions.set("reader", "read");
+    fake.permissions.set("sorter", "triage");
+    fake.permissions.set("helper[bot]", "write");
+    fake.reply(5, "reader", "MEMBER", "A1: up");
+    fake.reply(5, "sorter", "COLLABORATOR", "A1: up");
+    fake.reply(5, "helper[bot]", "NONE", "A1: up").user!.type = "Bot";
+    fake.reply(5, "passer-by", "NONE", "A1: up");
+    const read = async (): Promise<WorkItem> => (await hostOf().work.listWork()).items.find((each) => each.ref.id === "5")!;
+    const before = await read();
+    assert.deepEqual(before.openQuestions?.map((each) => each.question), ["Round up or down?"]);
+    assert.equal(before.answers, undefined);
+    fake.permissions.set("keeper", "maintain");
+    fake.reply(5, "keeper", "NONE", "A1: down");
+    fake.clear();
+    const host = hostOf();
+    const after = (await host.work.listWork()).items.find((each) => each.ref.id === "5")!;
+    assert.deepEqual(after.answers?.map((each) => [each.answer, each.by]), [["down", "keeper"]]);
+    assert.equal(after.openQuestions, undefined);
+    // The same host asks each login once, and not the bot.
+    await host.work.listWork();
+    const asked = fake.calls.filter((call) => call.includes("/permission"));
+    assert.deepEqual([...new Set(asked)].length, asked.length);
+    assert.ok(!asked.some((call) => call.includes("helper")));
   });
 
   test("a person's review answered on the board while the push fails: the answer is on GitHub, and the job goes on from it once the push went through (decision 221)", async () => {

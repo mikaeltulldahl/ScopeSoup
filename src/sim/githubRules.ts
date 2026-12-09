@@ -5,7 +5,7 @@ import { readMarker } from "../hosts/github/conventions.ts";
 import { refKey } from "../model/types.ts";
 import { DECIDED_WAIT_MS } from "../orchestrator/cycle.ts";
 import { askOf, parkedOf, questionsSettled, rewritePosted } from "../orchestrator/jobs.ts";
-import { askedIn, MEMBER, NEEDS_DECISION, TODO } from "./github.ts";
+import { askedIn, BOT, MEMBER, NEEDS_DECISION, READER, STRANGER, TODO } from "./github.ts";
 import type { ItemObs, Observation } from "./observe.ts";
 import type { Rule } from "./rules.ts";
 import { RULES } from "./rules.ts";
@@ -387,6 +387,14 @@ const P: Rule[] = [
     why: "To do is a lane of open issues (decision 121): an issue Scope Soup itself closed has no `scopesoup:todo` label, unless a request of the close failed (#459).",
     check: (o) => first(o.github?.soupClosed ?? [], ([id, troubles]) =>
       o.github!.closed.has(id) && troubles === o.github!.troubles && (o.github!.labels.get(id) ?? []).includes(TODO) ? `issue ${id} was closed by Scope Soup and keeps the label ${TODO}` : null),
+  },
+  {
+    id: "P9",
+    why: "Only a person with push rights answers on GitHub (decision 221): no answer in the store is by a passer-by, a read-only member or an app's account.",
+    check: (o) => first(o.items, (i) => {
+      const answer = (i.item.answers ?? []).find((each) => each.by === STRANGER || each.by === READER || each.by === BOT);
+      return answer ? `${i.id} has the answer "${answer.answer}" by ${answer.by}, who has no push rights` : null;
+    }),
   },
 ];
 

@@ -58,6 +58,7 @@ import { descriptionChanged } from "../core/rewriteBody.ts";
 import { acceptedLinks, rewriteGiven, sameAnswerTo, REJECT_LINK, LINK_TYPES, naming, parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, noteLinksWritten, startLinksWriting, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
 import { restartedSince, workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
+import { MOVE_ANSWERS as MOVE_WORDS } from "../core/personReview.ts";
 import { applyMove, childPlan, isMove, MOVES, moveWhys, openDescendants, pickTarget, ROLE_WORDS, runningRole } from "./moves.ts";
 import { personScope, readScope, scopeInUse, scopeProposal } from "../core/scope.ts";
 import { freeingForSplit as freeing, heldForSplit } from "../orchestrator/cycle.ts";
@@ -387,8 +388,8 @@ interface AnswerEntry {
   index?: number;
 }
 
-/** The answer a person's move writes to the questions the Item's log still holds open. */
-const MOVE_ANSWERS: Record<Move, string> = { implement: "Implement anyway", todo: "Put back in To do", triage: "Triage again", "in-review": "Review again", "merge-queue": "To the merge queue" };
+/** The answer a person's move writes to the questions the Item's log still holds open (`MOVE_ANSWERS` of core). */
+const MOVE_ANSWERS: Record<Move, string> = MOVE_WORDS;
 
 /** One entry of `POST /api/answer(s)` read, or why it cannot be. */
 function answerEntry(given: { answer?: unknown; to?: unknown; question?: unknown }): AnswerEntry | string {

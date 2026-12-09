@@ -16,7 +16,7 @@ const ref = { host: "metaBranch", kind: "work", id: "A-1" } as const;
 const KEY = "metaBranch:work:A-1";
 
 function ledger(over: Partial<Ledger> = {}): Ledger {
-  return { requests: [], closesAsked: new Map(), duplicatesClosed: new Map(), texts: new Map(), ended: [], answers: [], asksInFair: new Map(), skipped: 0, seen: new Map(), ...over };
+  return { requests: [], closesAsked: new Map(), duplicatesClosed: new Map(), texts: new Map(), ended: [], answers: [], asksInFair: new Map(), reviewsInFair: new Set(), skipped: 0, seen: new Map(), ...over };
 }
 
 const item: WorkItem = { ref, title: "Item 1", state: "todo", hostState: "todo", labels: [], blockedBy: [], openChildren: 0, updatedAt: iso(0) };

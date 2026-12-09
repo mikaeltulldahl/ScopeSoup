@@ -32,7 +32,7 @@ import { plainText } from "./hostText.ts";
 import type { Ask, Decision, Finding, Job, JobParked, JobStep, ParkedAs } from "./jobs.ts";
 import { atStep, editParked, owesHandOver, parkJob, parkedOf, pick, plainParked, proposing, stepAt, APPROVED, WRAPPED_UP } from "./jobs.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
-import { approves, personFindings } from "../core/personReview.ts";
+import { approves, personFindings, reviewMove } from "../core/personReview.ts";
 import { asksForSplit } from "./scope.ts";
 
 const SEEN_KEY = "orchestrator.logs_read";
@@ -254,9 +254,11 @@ export function jobFromHost(item: WorkItem): Job | null {
   }
 
   const asked = open[open.length - 1];
-  // A person's review of the approved change waits again at the review step, its comment's answer read from the host (decision 221).
+  // A person's review of the approved change waits again at the review step, its comment's answer read from the host (decision 221);
+  // only for a revision the reviewer approved, the newest. Else the change is reviewed again, and a person asked again after that.
   if (asked?.review) {
     job.at = atStep("review");
+    if (!approved) return job;
     parkJob(job, { as: "needs-review", reason: asked.question, at: asked.at, ...(asked.id ? { questions: [asked.id] } : {}), askedAt: asked.at });
     return job;
   }
@@ -277,14 +279,19 @@ export function jobFromHost(item: WorkItem): Job | null {
 
 /**
  * The answer to a person's review of the approved change on a GitHub or Jira Item (decision 221), when that review is the newest question
- * answered there and the work did not go on since it was asked: no restart, close or reopen, no new revision or review, and no session
- * after it but the review's own, which names no next step. Pure.
+ * answered there, it asked about the revision of the log's newest review, and the work did not go on since that review: no restart,
+ * close or reopen, no new revision or review, and no session after it but the review's own, which names no next step. The log's times
+ * are its machines' clocks and the comment's the host's, so they are not compared: the log's order and the revision the question names
+ * say it (fail closed: a question that names no revision is not taken). Pure.
  */
 function reviewAnswered(item: WorkItem, log: readonly LogRecord[]): string | undefined {
   const answered = (item.answers ?? []).filter((answer) => answer.askedAt !== undefined && !Number.isNaN(Date.parse(answer.askedAt)));
   const newest = answered.reduce<RecordedAnswer | undefined>((last, each) => (!last || Date.parse(each.askedAt!) >= Date.parse(last.askedAt!) ? each : last), undefined);
   if (!newest?.review) return undefined;
-  const since = log.filter((line) => Date.parse(line.at) > Date.parse(newest.askedAt!));
+  const at = log.findLastIndex((line) => line.kind === "review");
+  const sha = at < 0 ? "" : str(log[at]!.fields.sha);
+  if (sha.length < 7 || !(newest.question ?? "").includes(sha.slice(0, 7))) return undefined;
+  const since = log.slice(at + 1);
   if (since.some((line) => resetsWork(line) || line.kind === "revision" || line.kind === "review")) return undefined;
   const ended = since.filter((line) => line.kind === "session" && line.fields.wrapUp !== true);
   if (ended.length > 1 || ended.some((line) => line.fields.next !== undefined || line.fields.role !== "review")) return undefined;
@@ -296,8 +303,12 @@ function reviewAnswered(item: WorkItem, log: readonly LogRecord[]): string | und
  * implementor, whatever the setting says now. A revision newer than the approved one is reviewed first.
  */
 function afterPersonReview(job: Job, approved: boolean, text: string | undefined): Job {
-  if (!approved) job.at = atStep("review");
-  else if (approves(text)) {
+  // Answered by a move on the board: that move, not findings (decision 221). Its pick was the job's, lost with the store.
+  const move = reviewMove(text);
+  if (!approved || move === "in-review") job.at = atStep("review");
+  else if (move === "todo" || move === "triage") job.at = atStep("triage");
+  else if (move === "implement") job.at = { kind: "implement", run: { is: "waiting" } };
+  else if (approves(text) || move === "merge-queue") {
     job.at = { kind: "hand-over", step: "review" };
     if (job.reviewedHead !== undefined) job.personApproved = job.reviewedHead;
   } else {

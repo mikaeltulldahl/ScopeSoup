@@ -16,6 +16,15 @@ export const PERSON_REVIEWS: readonly PersonReviews[] = ["never", "criteria", "a
 /** The answer that approves a change into the merge queue; any other answer is findings for the implementor. */
 export const APPROVE = "Approve";
 
+/** The answer a person's move on the board writes to the questions the Item still holds open, by the lane it moved to. */
+export const MOVE_ANSWERS = { implement: "Implement anyway", todo: "Put back in To do", triage: "Triage again", "in-review": "Review again", "merge-queue": "To the merge queue" } as const;
+
+/** The move a person's review was answered with (`MOVE_ANSWERS`), read back as that move and not as findings (decision 221). */
+export function reviewMove(answer: string | undefined): keyof typeof MOVE_ANSWERS | undefined {
+  const said = answer?.trim();
+  return (Object.keys(MOVE_ANSWERS) as (keyof typeof MOVE_ANSWERS)[]).find((move) => MOVE_ANSWERS[move] === said);
+}
+
 /** The one option of a person's review; their own words instead are findings. */
 export const APPROVE_OPTION = { label: APPROVE, description: "into the merge queue" } satisfies DecisionOption;
 

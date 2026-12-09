@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createGitHubHost } from "./adapter.ts";
-import { answerBody, answersBody, applyThread, hostRecordOf, keepAnswered, readMarker, readReplies, readReply, readThread, rewriteBody, withMarker, writeMarker } from "./conventions.ts";
+import { answerBody, answersBody, applyThread, byAssociation, hostRecordOf, keepAnswered, readMarker, readReplies, readReply, readThread, rewriteBody, withMarker, writeMarker } from "./conventions.ts";
 import { FAKE_API, fakeGitHub } from "./fakeFetch.ts";
 import { fakeIssues, ISSUES_API } from "./fakeIssues.ts";
 import { R, REPO, issue } from "./fixtures.ts";
@@ -63,7 +63,7 @@ test("questions and answers from trusted authors; a marker from an untrusted aut
     // An answer marker from a stranger does not count either.
     comment(withMarker("SQLite", "answer", { to: 1, answer: "SQLite" }), { id: 3, user: { login: "stranger" }, author_association: "CONTRIBUTOR" }),
     comment("A1: JSON files", { id: 4, user: { login: "stranger" }, author_association: "NONE" }),
-  ], SELF);
+  ], SELF, byAssociation);
   assert.deepEqual(thread.openQuestions.map((each) => [each.id, each.question]), [["1", "Which store format?"]]);
   assert.deepEqual(thread.openQuestions[0]?.by, { who: "scopesoup", agent: true });
   assert.equal(thread.openQuestions[0]?.recommendation, "SQLite");
@@ -75,7 +75,7 @@ test("an answer comment marked migrated still counts as given at its own at; not
   const thread = readThread(SUBJECT, [
     comment(withMarker("Asked: Which unit?\n\n**Answer:** Metric", "answer", marked), { id: 1 }),
     comment(withMarker("Asked: Which unit?\n\n**Answer:** Metric", "answer", { ...marked, at: "not a time" }), { id: 2 }),
-  ], SELF);
+  ], SELF, byAssociation);
   assert.deepEqual(thread.answers.map((each) => [each.answer, each.by, each.at, each.question]), [
     ["Metric", "Ada", "2026-10-01T12:00:00Z", "Which unit?"],
     ["Metric", "Ada", "2026-11-10T08:00:00Z", "Which unit?"],
@@ -85,14 +85,14 @@ test("an answer comment marked migrated still counts as given at its own at; not
 test("a person's review is a question comment marked needs-review, and its answer says so; a kept answer whose comment went keeps its place by time (decision 221)", () => {
   const review = comment(withMarker("**Q1: Review it.**", "question", { n: 1, question: "Review it.", options: [{ label: "Approve", description: "into the merge queue" }], parked: "needs-review", step: "review" }), { id: 1 });
   const other = question(2, "Which store format?", { id: 2, created_at: "2026-11-10T09:00:00Z" });
-  const thread = readThread(SUBJECT, [review, other, comment("A2: SQLite", { id: 4, user: { login: "kim" }, author_association: "COLLABORATOR", created_at: "2026-11-10T09:30:00Z" })], SELF);
+  const thread = readThread(SUBJECT, [review, other, comment("A2: SQLite", { id: 4, user: { login: "kim" }, author_association: "COLLABORATOR", created_at: "2026-11-10T09:30:00Z" })], SELF, byAssociation);
   assert.deepEqual(thread.openQuestions.map((each) => [each.id, each.review]), [["1", true]]);
   assert.equal(thread.answers[0]?.review, undefined);
   // The answer to Q1 was given at 09:10 and its comment deleted since: the record's copy goes before the 09:30 answer, as it stood.
   const kept = keepAnswered(SUBJECT, thread, new Map([["1", { answer: "Approve", by: "robin", at: "2026-11-10T09:10:00Z", review: true as const }]]));
   assert.deepEqual(kept.answers.map((each) => [each.to, each.answer, each.review]), [["1", "Approve", true], ["2", "SQLite", undefined]]);
   assert.deepEqual(kept.openQuestions, []);
-  const answered = readThread(SUBJECT, [review, comment("A1: Approve", { id: 3, user: { login: "kim" }, author_association: "COLLABORATOR" })], SELF);
+  const answered = readThread(SUBJECT, [review, comment("A1: Approve", { id: 3, user: { login: "kim" }, author_association: "COLLABORATOR" })], SELF, byAssociation);
   assert.deepEqual(answered.answers.map((each) => [each.answer, each.review]), [["Approve", true]]);
 });
 
@@ -105,7 +105,7 @@ test("answers: a marker from a collaborator, An: by number, a bare A: for the ne
     comment("A7: nothing to answer", { id: 5, user: { login: "kim" }, author_association: "COLLABORATOR" }),
     comment("A1: answered twice", { id: 6, user: { login: "kim" }, author_association: "COLLABORATOR" }),
     comment("A: the newest", { id: 7, user: { login: "kim" }, author_association: "MEMBER" }),
-  ], SELF);
+  ], SELF, byAssociation);
   assert.deepEqual(thread.openQuestions.map((each) => each.question), ["Second?"]);
   assert.deepEqual(thread.answers, [
     { subject: SUBJECT, answer: "SQLite", by: "robin", at: "2026-11-10T08:00:00Z", to: "1", question: "First?", askedAt: "2026-11-10T08:00:00Z", options: ["SQLite: one file", "JSON files"], textHash: "abc" },
@@ -143,8 +143,10 @@ test("the poll: one comments request fills questions, a changed comment shows ne
   const reply = comment("A1: SQLite", { id: 503, user: { login: "kim" }, author_association: "COLLABORATOR", created_at: "2026-11-10T10:00:00Z", updated_at: "2026-11-10T10:00:00Z" });
   // While an issue has an open question its own comments are listed again each poll, so a deletion shows too.
   fake.set(`${R}/issues/11/comments?per_page=100`, [asked, reply]);
+  fake.set(`${R}/collaborators/kim/permission`, { body: { permission: "write", role_name: "write" } });
   const second = await host.work.listWork(cursor);
-  assert.deepEqual(fake.take(), [`200 ${issuesSince(cursor)}`, `200 ${commentsSince("2026-11-10T09:00:00Z")}`, `200 ${R}/issues/11/comments?per_page=100`]);
+  // The replier's push rights are read once (decision 221): a request more, kept for later polls.
+  assert.deepEqual(fake.take(), [`200 ${issuesSince(cursor)}`, `200 ${commentsSince("2026-11-10T09:00:00Z")}`, `200 ${R}/issues/11/comments?per_page=100`, `200 ${R}/collaborators/kim/permission`]);
   const answered = second.items.find((each) => each.ref.id === "11");
   assert.equal(answered?.openQuestions, undefined);
   assert.equal(answered?.needsDecision, undefined);
@@ -190,7 +192,7 @@ test("one answer comment with A1 and A2 answers both questions; an old one-answe
   const body = answersBody([{ to: 501, n: 1, given: { answer: "SQLite", textHash: "h", options: ["SQLite: one file", "JSON files"] } }, { to: 502, n: 2, given: { answer: "Plain text, as written" } }], "scopesoup-bot");
   assert.match(body, /^\*\*A1:\*\* SQLite\n\n\*\*A2:\*\* Plain text, as written\n\n<!-- scopesoup:answer /);
   const old = answerBody(503, 3, { answer: "8080", by: "scopesoup-bot" });
-  const thread = readThread(SUBJECT, [q1, q2, q3, comment(body, { id: 504 }), comment(old, { id: 505 })], SELF);
+  const thread = readThread(SUBJECT, [q1, q2, q3, comment(body, { id: 504 }), comment(old, { id: 505 })], SELF, byAssociation);
   assert.deepEqual(thread.openQuestions, []);
   assert.deepEqual(thread.answers.map((each) => [each.to, each.answer, each.by, each.textHash ?? null]), [
     ["501", "SQLite", "scopesoup-bot", "h"],
@@ -208,12 +210,12 @@ test("a reply may answer several questions, A1: and A2: on lines of their own; a
   const q1 = question(1, "Which store?", { id: 601 });
   const q2 = question(2, "Which format?", { id: 602 });
   const reply = comment("A1: SQLite\nA2: JSON files", { id: 603, user: { login: "kim", type: "User" }, author_association: "COLLABORATOR" });
-  const thread = readThread(SUBJECT, [q1, q2, reply], SELF);
+  const thread = readThread(SUBJECT, [q1, q2, reply], SELF, byAssociation);
   assert.deepEqual(thread.answers.map((each) => [each.to, each.answer]), [["601", "SQLite"], ["602", "JSON files"]]);
 });
 
 test("a question marked multi-select says so and reads back so", () => {
-  const thread = readThread(SUBJECT, [comment(withMarker("**Q1: Which?**", "question", { n: 1, question: "Which?", options: ["a", "b"], multiSelect: true }), { id: 701 })], SELF);
+  const thread = readThread(SUBJECT, [comment(withMarker("**Q1: Which?**", "question", { n: 1, question: "Which?", options: ["a", "b"], multiSelect: true }), { id: 701 })], SELF, byAssociation);
   assert.equal(thread.openQuestions[0]!.multiSelect, true);
 });
 
@@ -239,7 +241,7 @@ test("the question whether to delete a closed Item's branch asks nothing once th
 
 test("the rounds so far are the highest rewrite round, so a deleted earlier rewrite comment does not lower the next one (#337 step 5)", () => {
   // Rounds 1 and 2 were posted; a person deleted round 1's comment.
-  const thread = readThread(SUBJECT, [comment(rewriteBody(2, "Show the tides in metres.", "a".repeat(64)), { id: 802 })], SELF);
+  const thread = readThread(SUBJECT, [comment(rewriteBody(2, "Show the tides in metres.", "a".repeat(64)), { id: 802 })], SELF, byAssociation);
   assert.equal(thread.rewrites.length, 1);
   assert.equal(hostRecordOf(thread, foldRecord(SUBJECT, []), () => true).rewriteRounds, 2);
 });

@@ -12,6 +12,7 @@ import type { Records } from "../records.ts";
 import { besideHost, checkVerdicts, recordWrites, withRecords, writeVerdicts } from "../records.ts";
 import type { ThreadRead } from "../threadWrites.ts";
 import { threadWrites } from "../threadWrites.ts";
+import { pushRights } from "./pushRights.ts";
 import { assumptionBody, batchBody, mergedBody, readMarker, readThread, withConventions } from "./conventions.ts";
 import type { Scope } from "./map.ts";
 import { actorOf, ASSUMPTION_LABEL, changeRef, CHECK_GREEN, hasLabel, issueRefFromUrl, issueToWork, labelNames, NEEDS_DECISION_LABEL, pullToChange, runToRun, runnerToRunner, spliceBody, TODO_LABEL, workRef } from "./map.ts";
@@ -245,8 +246,10 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     },
   };
 
+  // Who may answer: people with push rights, asked of GitHub and kept a while (decision 221).
+  const rights = pushRights(client, now);
   const commented = config.conventions
-    ? withConventions(plainWork, { client, scope, ownLogin, now, bodySha: (id) => bodyShas.get(id), ...(records ? { records } : {}) })
+    ? withConventions(plainWork, { client, scope, ownLogin, now, pushRights: rights, bodySha: (id) => bodyShas.get(id), ...(records ? { records } : {}) })
     : plainWork;
   const work = records ? withRecords(commented, records, scope.host) : commented;
 
@@ -567,7 +570,8 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
   async function threadOf(subject: Ref): Promise<ThreadRead> {
     const self = await ownLogin();
     const comments = (await client.list<RestComment>(r(`/issues/${subject.id}/comments?per_page=100`))).data;
-    return { comments, self, thread: readThread(subject, comments, self?.toLowerCase() ?? null) };
+    const own = self?.toLowerCase() ?? null;
+    return { comments, self, thread: readThread(subject, comments, own, await rights.mayAnswer(comments, own)) };
   }
 
   /** A comment over the limit is refused before anything is written. */

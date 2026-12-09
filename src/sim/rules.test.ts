@@ -39,7 +39,7 @@ function gitObs(g: FakeGit = new FakeGit()): GitObs {
 }
 
 function ledger(over: Partial<Ledger> = {}): Ledger {
-  return { requests: [], closesAsked: new Map(), duplicatesClosed: new Map(), texts: new Map(), ended: [], answers: [], asksInFair: new Map(), skipped: 0, seen: new Map(), ...over };
+  return { requests: [], closesAsked: new Map(), duplicatesClosed: new Map(), texts: new Map(), ended: [], answers: [], asksInFair: new Map(), reviewsInFair: new Set(), skipped: 0, seen: new Map(), ...over };
 }
 
 function workItem(id: string, over: Partial<WorkItem> = {}): WorkItem {
@@ -299,9 +299,10 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const again = (step: number) => obs({ step, ledger: ledger({ ended: [{ step: step - 1, item: key("A-1"), role: "triage", session: "s-A-1", status: "succeeded", settled: true }] }), started: [started("A-1", "triage")] });
     assert.match(fires("B7", obs({ started: [started("A-1", "triage")] }), dropped, again(3), again(5)) ?? "", /same input/);
     assert.match(fires("B7", obs({ ledger: ledger({ asksInFair: new Map([[key("A-1"), 4]]) }) })) ?? "", /asked 4 times/);
-    // Where a person reviews every change, their review is one ask more (decision 221).
-    assert.equal(fires("B7", obs({ personReviews: true, ledger: ledger({ asksInFair: new Map([[key("A-1"), 4]]) }) })), null);
-    assert.match(fires("B7", obs({ personReviews: true, ledger: ledger({ asksInFair: new Map([[key("A-1"), 5]]) }) })) ?? "", /asked 5 times/);
+    // A person's review is one ask more, only when one of the asks was one (decision 221).
+    assert.match(fires("B7", obs({ personReviews: true, ledger: ledger({ asksInFair: new Map([[key("A-1"), 4]]) }) })) ?? "", /asked 4 times/);
+    assert.equal(fires("B7", obs({ ledger: ledger({ asksInFair: new Map([[key("A-1"), 4]]), reviewsInFair: new Set([key("A-1")]) }) })), null);
+    assert.match(fires("B7", obs({ ledger: ledger({ asksInFair: new Map([[key("A-1"), 5]]), reviewsInFair: new Set([key("A-1")]) }) })) ?? "", /asked 5 times/);
     const shown = (text: string, body: string, questions: number): string | null => {
       const rewrite = { original: body.trim(), text, questions: Array.from({ length: questions }, () => ({ question: "?", options: [], recommendation: "" })), round: 1 };
       const parked = job("A-1", { at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "", at: AT }, ask: { is: "rewrite", rewrite } } });

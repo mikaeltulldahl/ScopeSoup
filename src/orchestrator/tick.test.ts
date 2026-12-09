@@ -620,6 +620,40 @@ test("a commit made while the change waits for a person (a push, a turn) is not 
   assert.deepEqual(queue.enqueued, []);
 });
 
+test("a commit made while a person's review waits, and the setting no longer asks for one: the commit is not handed over unreviewed (decision 221)", async () => {
+  const queue = fakeQueue();
+  const cfg = (personReviews: string) => config({ level: 4, ...MERGES, review: { personReviews } });
+  let state: ReturnType<ConfigSource["load"]> = { config: cfg("always"), changed: true };
+  const w = world({ load: () => state }, [item("1")]);
+  w.queue = queue;
+  await toHandOver(w);
+  assert.equal(parkedOf(w.job("1"))?.as, "needs-review");
+  w.runner.headSha = "6".repeat(40);
+  state = { config: cfg("never"), changed: true };
+  assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "Ada approved.", "go-on", "Approve: into the merge queue"));
+  answerInLog(w, "1", "Approve: into the merge queue");
+  await w.run();
+  assert.deepEqual(queue.enqueued, [], "the new commit is not handed over");
+  assert.equal(stepAt(w.job("1")!), "review");
+});
+
+test("a person's Approve with no approving verdict here is no approval: the change is reviewed again (decision 221)", async () => {
+  const queue = fakeQueue();
+  const w = world(config({ level: 4, ...MERGES, review: { personReviews: "always" } }), [item("1")]);
+  w.queue = queue;
+  await toHandOver(w);
+  assert.equal(parkedOf(w.job("1"))?.as, "needs-review");
+  const jobs = loadJobs(w.store);
+  jobs[refKey(ref("1"))]!.review = { verdict: "changes", findings: [] };
+  saveJobs(w.store, jobs);
+  assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "Ada approved.", "go-on", "Approve: into the merge queue"));
+  assert.equal(w.job("1")?.personApproved, undefined);
+  assert.equal(stepAt(w.job("1")!), "review");
+  answerInLog(w, "1", "Approve: into the merge queue");
+  await w.run();
+  assert.deepEqual(queue.enqueued, []);
+});
+
 test("a person's findings on the approved change go back to the implementor, then review, then the person again (decision 212)", async () => {
   const queue = fakeQueue();
   const w = world(config({ level: 4, ...MERGES, review: { personReviews: "always" } }), [item("1")]);

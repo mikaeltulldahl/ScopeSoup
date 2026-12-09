@@ -536,7 +536,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "B7",
-    why: "No repeat without new input: no session of a role twice on the same input after a settled result; under Fair at most 3 asks per Item, 4 where a person reviews every change (#171, #196, #197, decision 221).",
+    why: "No repeat without new input: no session of a role twice on the same input after a settled result; under Fair at most 3 asks per Item, 4 when one was a person's review of the approved change (#171, #196, #197, decision 221).",
     check(o, prev, memo) {
       // The session that last started on each input, and the step it started at: session ids start again with a new store.
       const seen = (memo.inputs ??= {}) as Record<string, { session: string; step: number }>;
@@ -564,9 +564,8 @@ export const RULES: Rule[] = [
         if (before && beforeSettled && last?.settled && !dropped && !picked) return `a ${s.role} session started again on ${s.item.split(":").pop()} with the same input as session ${before.session}, after it succeeded`;
         seen[key] = { session: s.session, step: o.step };
       }
-      // A person's review of the approved change is one ask more, where a person reviews every change (decision 212; GitHub seed 20).
-      const most = o.personReviews ? 4 : 3;
-      for (const [key, n] of o.ledger.asksInFair) if (n > most) return `under Fair, ${key.split(":").pop()} was asked ${n} times`;
+      // A person's review of the approved change is one ask more, when one of the asks was one (decision 212; GitHub seed 20).
+      for (const [key, n] of o.ledger.asksInFair) if (n > (o.ledger.reviewsInFair.has(key) ? 4 : 3)) return `under Fair, ${key.split(":").pop()} was asked ${n} times`;
       return first(o.items, (i) => {
         const asked = askOf(i.job);
         const rewrite = i.w.kind === "person" && i.w.why === "rewrite" && asked?.is === "rewrite" ? asked.rewrite : undefined;

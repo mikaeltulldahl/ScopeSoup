@@ -1305,9 +1305,18 @@ export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" 
  * implementor reads the Item's answers in its prompt.
  */
 function personReviewed(job: Job, answer: string | undefined): void {
+  // An Approve counts only for a revision the reviewer approved (decision 221): with no approving verdict here (a job rebuilt from what
+  // it could read, say), the change is reviewed again first.
+  if (approves(answer) && (job.review?.verdict !== "approve" || job.reviewedHead === undefined)) {
+    release(job);
+    delete job.personApproved;
+    job.failures = 0;
+    nextStep(job, "review");
+    return;
+  }
   if (approves(answer)) {
     release(job, "hand-over");
-    if (job.reviewedHead !== undefined) job.personApproved = job.reviewedHead;
+    job.personApproved = job.reviewedHead;
     return;
   }
   release(job);

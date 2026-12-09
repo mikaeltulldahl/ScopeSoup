@@ -36,6 +36,21 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
     ]);
   });
 
+  test("P9: an `A1:` reply from a read-only member or from an app's account answers nothing (decision 221)", async () => {
+    // v 76 replies as the read-only member, v 7 as the app.
+    for (const v of [76, 7]) {
+      await holdsOn("P9", { items: 6, level: 2, slots: 2, steps: 80, profile: "normal", on: "github" }, [
+        { kind: "tick" },
+        { kind: "end", item: "1001", v: 690708 },
+        { kind: "clock", ms: 1860000 },
+        { kind: "tick" },
+        { kind: "on-github", item: "1001", act: "reply", v },
+        { kind: "sync" },
+        { kind: "tick" },
+      ]);
+    }
+  });
+
   test("A7: seed 3, shrunk: a question answered by a reply on GitHub is no person's turn once it is read", async () => {
     await holdsOn("A7", { items: 6, level: 2, slots: 2, steps: 80, profile: "normal", on: "github" }, [
       { kind: "tick" },
