@@ -1588,19 +1588,18 @@ function Status({ page, waits, now }: { page: ItemPage; waits: { name: string; s
   return status.kind === "text" ? <p class="reason reason-big">{status.text}</p> : null;
 }
 
-/** The place in To do in one line, with the score's why and Vote up / Vote down as ▲ ▼. */
+/**
+ * The place in To do for the card's meta row: "1st of To do ▲ ▼ — minor, small", the ▲ ▼ (Vote up / Vote down) beside the place
+ * they change. A button that is off says why in its tooltip.
+ */
 function Place({ page }: { page: ItemPage }) {
   const { place, why } = placeText(page.why!);
   return (
-    <div class="place">
-      <p>
-        <b>Place in To do:</b> {place ? <span class="num">{place}</span> : null}
-        {place && why ? " — " : ""}
-        {why}
-      </p>
+    <span class="place">
+      <span>{place ? <><span class="num">{place}</span> of To do</> : "To do"}</span>
       {page.canVote && <VoteButtons itemKey={page.item.key} off={page.voteOff} small />}
-      {page.canVote && (page.voteOff?.up || page.voteOff?.down) && <span class="vote-off">{[page.voteOff.up, page.voteOff.down].filter(Boolean).join(" ")}</span>}
-    </div>
+      {why && <span>— {why}</span>}
+    </span>
   );
 }
 
@@ -1717,7 +1716,7 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
 
       <section class="panel" hidden={editing}>
         <div class="panel-head">
-          <h3>{itemNoun(false, true)}</h3>
+          <h3>Description</h3>
           {page.canEdit && (
             <button type="button" onClick={() => setEditing(true)}>
               Edit
@@ -1727,12 +1726,15 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
         {item.body ? <Markdown text={item.body} /> : <p class="empty">No description.</p>}
         {item.verification && (
           <p class="verification">
-            <b>Verification:</b> {item.verification}
+            <span class="muted">Verification:</span> {item.verification}
           </p>
         )}
-        {page.why && <Place page={page} />}
-        {/* The State menu stands alone, with no label (decision 104): the dropdown says the state. */}
-        <StateMenu page={page} />
+        {/* The facts about the Item, quieter than its description. The State menu has no label (decision 104): the dropdown says the state. */}
+        <div class="item-meta">
+          <StateMenu page={page} />
+          {page.why && <Place page={page} />}
+          <span class="num">Updated {ago(item.updatedAt, now)}</span>
+        </div>
         <dl class="facts">
           {facts.host !== null && (
             <>
@@ -1740,8 +1742,6 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
               <dd>{facts.host}</dd>
             </>
           )}
-          <dt>Updated</dt>
-          <dd class="num">{ago(item.updatedAt, now)}</dd>
           {item.holder && (
             <>
               <dt>Held by</dt>

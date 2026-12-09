@@ -44,8 +44,8 @@ export function SessionChip({ session }: { session: SessionView }) {
 }
 
 /**
- * Vote up and Vote down: each moves the Item one place. At the edge of its group a button is off, with the reason as its title
- * (and, on the Item page, in words beside it). `small`: the card's ▲ ▼ at its side.
+ * Vote up and Vote down: each moves the Item one place. At the edge of its group a button is off, with the reason as its title.
+ * `small`: the ▲ ▼ at a card's side, and on the Item page beside its place in To do.
  */
 export function VoteButtons({ itemKey, off, small = false, board = false }: { itemKey: string; off?: { up?: string; down?: string }; small?: boolean; board?: boolean }) {
   // A vote waits its Undo wait like a drop (#372): on the board it is the place one up or down as the board shows it, drawn at

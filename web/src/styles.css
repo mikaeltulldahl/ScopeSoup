@@ -325,8 +325,10 @@ a.mini-member:hover { border-color: var(--accent); }
 /* A section with nothing in it yet: the heading and one line, side by side. */
 .panel-empty { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 6px 12px; }
 .panel-empty .empty { padding: 0; }
-/* The Item section's place in To do: the line, then ▲ ▼ side by side. */
-.place { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+/* The Item section's meta row under the description: State menu, place in To do with its ▲ ▼, and Updated, small and muted. */
+.item-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; font-size: 0.86rem; color: var(--muted); }
+.item-meta .state-menu { margin: 0; }
+.place { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
 .place .vote-small { flex-direction: row; align-self: center; }
 .body-text { white-space: pre-wrap; }
 .verification { padding: 6px 8px; background: var(--sunken); border-radius: 6px; font-size: 0.9rem; }
