@@ -105,4 +105,14 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { kind: "answer", item: "1002", v: 28060 },
     ]);
   });
+
+  test("A3: seed 16, shrunk: an Item moved to Backlog on GitHub while it waits has its questions answered there", async () => {
+    await holdsOn("A3", { items: 5, level: 2, slots: 1, steps: 80, profile: "calm", on: "github" }, [
+      { kind: "tick" },
+      { kind: "end", item: "1001", v: 19686 },
+      { kind: "on-github", item: "1001", act: "label", v: 819982 },
+      { kind: "tick" },
+      { kind: "tick" },
+    ]);
+  });
 });

@@ -356,6 +356,22 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | unde
  */
 export async function endOpenQuestions(ctx: Context, job: Job, item: WorkItem | null, why: string, askedBy: "this-machine" | "any-machine" = "this-machine"): Promise<number | "failed"> {
   if (!item || !parkedOf(job)) return 0;
+  // On GitHub the questions are comments of the Item's own, whichever machine asked: each is answered there, and the rewrite waiting with them.
+  const { answerQuestion, answerQuestions } = ctx.deps.actions;
+  if (answerQuestion) {
+    const posts = (item.openQuestions ?? []).filter((question) => question.id !== undefined && question.by.agent).map((question) => ({ to: question.id!, answer: { answer: why, ...(question.proposal ? { proposal: "rejected" as const } : {}) } }));
+    const rewrite = item.hostRecord?.rewrite?.id;
+    if (rewrite !== undefined) posts.push({ to: rewrite, answer: { answer: why, proposal: "rejected" as const } });
+    if (posts.length === 0) return 0;
+    try {
+      if (posts.length > 1 && answerQuestions) await answerQuestions(job.item, posts);
+      else for (const post of posts) await answerQuestion(job.item, post.to, post.answer);
+    } catch (error) {
+      ctx.say("orchestrator.host_write_failed", `${why}, but its questions could not be answered on ${job.item.host}, so its job here stays until they are: ${errorText(error)}`, refKey(job.item), thrownData(error));
+      return "failed";
+    }
+    return posts.length;
+  }
   const set = parkSet(job);
   const claimant = ctx.deps.actions.claimant;
   const own = (by: { who: string; machine?: string }): boolean => by.machine !== undefined && (claimant === undefined || `${by.who}@${by.machine}` === claimant);
