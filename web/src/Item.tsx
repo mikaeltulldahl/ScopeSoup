@@ -11,6 +11,7 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useId, useRef, useState } from "preact/hooks";
 import type { LinkKind } from "./api.ts";
 import { newChild } from "./NewItem.tsx";
+import { NEW, NamePrompt } from "./PersonPicker.tsx";
 import { fetchChat, fetchDiff, fetchItem, fetchItemBranch, fetchItems, fetchSession, postAnswers, postChat, postRewrite, postEdit, postLink, postHandBack, postOpenDiff, postProposal, postProposedRewrite, postRelease, postResolve, postStartOver, postClaim, postAssign, postScope, postMediaDelete, useNow, usePerson, useView } from "./api.ts";
 import { actorClass, actorWords, Mention, VoteButtons } from "./Card.tsx";
 import { placeText, statusText } from "./cardText.ts";
@@ -1392,11 +1393,11 @@ function Command({ text }: { text: string }) {
 }
 
 /**
- * Claim, hand back and release the Item as the board's person, by the item commands' rules (the server says which buttons
- * apply, and why one cannot be pressed). The holder sees the Item's branch and the commands to work on it; Hand back is one
+ * Assign, hand back and release the Item as the board's person, by the item commands' rules (the server says what applies, and
+ * why not). The holder sees the Item's branch and the commands to work on it; Done (the hand-back) is one
  * button: Scope Soup reads the branch from the remote and records its newest commit, or says why it cannot.
  */
-function Hold({ page, reload, claimPrimary }: { page: ItemPage; reload: () => void; claimPrimary: boolean }) {
+function Hold({ page, reload }: { page: ItemPage; reload: () => void }) {
   const { item } = page;
   // The server routes the calls by the Item's host: the ref key names it.
   const key = `${item.ref.host}:work:${item.ref.id}`;
@@ -1406,9 +1407,9 @@ function Hold({ page, reload, claimPrimary }: { page: ItemPage; reload: () => vo
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
   const [note, setNote] = useState("");
-  // Who the Item is given to (#370): a name typed or picked from the people offered.
-  const [assignee, setAssignee] = useState("");
-  const peopleList = useId();
+  // Who the Item is given to (#370): picked in the Assignee dropdown; "Someone new…" asks for a name.
+  const [naming, setNaming] = useState(false);
+  const assigneeId = useId();
   // Whether the branch is on the remote: undefined while asking, null when the remote could not be asked.
   const [onRemote, setOnRemote] = useState<boolean | null | undefined>(undefined);
   const [asked, setAsked] = useState(0);
@@ -1456,11 +1457,31 @@ function Hold({ page, reload, claimPrimary }: { page: ItemPage; reload: () => vo
     );
   const why = [...new Set([hold.claim, hold.handBack, hold.release, hold.assign].map((action) => action?.why).filter((text): text is string => text !== undefined))];
   const assign = hold.assign;
-  const giveTo = () => {
-    const to = assignee.trim();
-    if (!to) return;
+  // The assignee dropdown (#370): picking is the action. "Assign to me" is the old Claim where it applies (it also takes a Backlog Item
+  // into To do, decision 169), an assign where someone else holds the Item; "Unassigned" is the old Release.
+  const holder = item.holder;
+  const people = assign?.people ?? [];
+  const sameAs = (each: { id: string; name: string }, name: string) => each.id === name || each.name === name;
+  const meEntry = person ? (people.find((each) => sameAs(each, person)) ?? { id: person, name: person }) : undefined;
+  const others = people.filter((each) => each !== meEntry && !(meEntry && sameAs(each, meEntry.id)));
+  const holderEntry = holder ? [...(meEntry ? [meEntry] : []), ...others].find((each) => each.id === holder.actor.id || each.name === holder.actor.name) ?? { id: holder.actor.id, name: holder.actor.name } : undefined;
+  const extra = holderEntry && holderEntry !== meEntry && !others.includes(holderEntry) ? [holderEntry] : [];
+  const NONE = "";
+  const chosen = holderEntry?.id ?? NONE;
+  const pick = (value: string) => {
+    if (value === NEW) {
+      setNaming(true);
+      return;
+    }
     setSaid(null);
-    run(postAssign(key, to), () => setAssignee(""));
+    if (value === chosen) return;
+    if (value === NONE) return run(postRelease(key));
+    if (meEntry && value === meEntry.id && hold.claim && hold.claim.why === undefined) return run(postClaim(key));
+    run(postAssign(key, value));
+  };
+  const giveToNew = (name: string) => {
+    setSaid(null);
+    run(postAssign(key, name), () => setNaming(false));
   };
   const where = !branch ? "" : onRemote === undefined ? `Looking for it on ${branch.remote}…` : onRemote ? `It is on ${branch.remote}: switch to it.` : onRemote === false ? `It is not on ${branch.remote} yet: start it from ${branch.mainBranch}.` : `${branch.remote} could not be asked whether it has it.`;
   return (
@@ -1479,7 +1500,7 @@ function Hold({ page, reload, claimPrimary }: { page: ItemPage; reload: () => vo
           )}
           <p>Commit the work on it and push it with</p>
           <Command text={branch.push} />
-          <p>then press Hand back: Scope Soup fetches the branch and hands back its newest commit.</p>
+          <p>then press Done: Scope Soup fetches the branch and hands back its newest commit.</p>
         </div>
       )}
       {hold.handBack && hold.handBack.why === undefined && (
@@ -1489,34 +1510,30 @@ function Hold({ page, reload, claimPrimary }: { page: ItemPage; reload: () => vo
         </label>
       )}
       <div class="hold-buttons">
-        {button("Claim", hold.claim, `Claim the ${itemNoun(false, true)} as ${person}: Scope Soup leaves it alone until you hand it back or release it.`, () => run(postClaim(key)), claimPrimary)}
-        {button(handing ? "Reading the branch…" : "Hand back", hold.handBack, branch ? `Scope Soup fetches ${branch.name} from ${branch.remote} and hands back its newest commit; it reviews it next, then checks and merges it.` : "Hand the work back on its branch.", handBack)}
-        {button("Release", hold.release, `Release the hold as ${person}: Scope Soup may then start the ${itemNoun(false, true)}. The log says who released whose.`, () => run(postRelease(key)))}
+        {button(handing ? "Reading the branch…" : "Done", hold.handBack, branch ? `Scope Soup fetches ${branch.name} from ${branch.remote} and records its newest commit. Your part is done: Scope Soup reviews it next, then checks and merges it.` : "Your part is done: Scope Soup takes it from here.", handBack, true)}
       </div>
-      {assign && (
-        <form
-          class="hold-assign"
-          onSubmit={(event) => {
-            event.preventDefault();
-            giveTo();
-          }}
-        >
-          <label>
-            Assign to
-            <input type="text" list={peopleList} value={assignee} placeholder="Anyone" disabled={busy || assign.why !== undefined} onInput={(event) => setAssignee((event.target as HTMLInputElement).value)} />
-          </label>
-          <datalist id={peopleList}>
-            {assign.people.map((each) => (
-              <option key={each.id} value={each.id}>
-                {each.name !== each.id ? each.name : undefined}
-              </option>
-            ))}
-          </datalist>
-          <button type="submit" disabled={busy || assign.why !== undefined || assignee.trim() === ""} title={assign.why ?? `They hold the ${itemNoun(false, true)}, as their own claim would: Scope Soup leaves it alone. Release gives it back to the agents.`}>
-            Assign
-          </button>
-        </form>
-      )}
+      {assign &&
+        (naming ? (
+          <NamePrompt label="Assignee" id={`${assigneeId}-name`} placeholder="a name" disabled={busy} onAdd={giveToNew} onCancel={() => setNaming(false)} />
+        ) : (
+          <div class="hold-assign">
+            <label for={assigneeId}>Assignee</label>
+            <select id={assigneeId} value={chosen} disabled={busy || assign.why !== undefined} title={assign.why ?? `Picking someone gives them the ${itemNoun(false, true)}, as their own claim would: Scope Soup leaves it alone. Unassigned gives it back to the agents.`} onChange={(event) => {
+              const value = event.currentTarget.value;
+              if (value === NEW) event.currentTarget.value = chosen;
+              pick(value);
+            }}>
+              <option value={NONE}>Unassigned</option>
+              {meEntry && <option value={meEntry.id}>{meEntry.name} (Assign to me)</option>}
+              {[...others, ...extra].map((each) => (
+                <option key={each.id} value={each.id}>
+                  {each.name}
+                </option>
+              ))}
+              <option value={NEW}>Someone new…</option>
+            </select>
+          </div>
+        ))}
       {why.map((text) => (
         <p class="muted" key={text}>
           {text}
@@ -1739,7 +1756,7 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
           )}
         </dl>
         {holdWords && <p class="muted">{holdWords}.</p>}
-        {page.hold && <Hold page={page} reload={reload} claimPrimary={primary === undefined} />}
+        {page.hold && <Hold page={page} reload={reload} />}
       </section>
 
       <Relationships page={page} reload={reload} />
