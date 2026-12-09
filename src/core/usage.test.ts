@@ -109,6 +109,20 @@ test("the plot rises with the readings, split the same way as the shares, and ho
   near(result.points[6]!.parts.triage!, shares.triage);
 });
 
+test("another project's session counts under its `who`, in the shares, the sessions and the plot, not as outside (decision 215)", () => {
+  // 0.4 over 0-60: here an implementor 0-60, another project's session 30-60 (split by run time), nobody before 0.
+  const sessions = [run(1, "implement", 0, 60), { ...run(2, "implement", 30, 60), who: "project:other" }];
+  const result = attributeUsage([reading(0, 0), reading(60, 0.4)], sessions, "five_hour", options);
+  near(result.shares.implement, 0.3);
+  near(result.shares["project:other"]!, 0.1);
+  near(result.shares.outside, 0);
+  assert.equal(result.sessions.implement, 1);
+  assert.equal(result.sessions["project:other"], 1);
+  const last = plot([reading(0, 0), reading(60, 0.4)], sessions).points.at(-1)!;
+  near(last.parts["project:other"]!, 0.1);
+  near(last.parts.implement!, 0.3);
+});
+
 test("the plot drops to empty at a reset, with the full level and the empty one at the reset's time", () => {
   const result = plot([reading(0, 0.5, 30), reading(20, 0.7, 30), reading(40, 0.2, 330)], []);
   assert.deepEqual(result.resets, [at(30)]);
@@ -254,7 +268,7 @@ test("a week of readings: the weekly forecast line continues the slope the plot 
   const forecast = forecastWindow(samples, "seven_day", now, { paused: false, workReady: true }) ?? undefined;
   const line = forecastLine(t(0), 0.26, t(36 * hour), forecast);
   const plotted = usagePlot(samples, sessions, "seven_day", { from: t(-7 * 24 * hour), to: t(0), steps: 132 });
-  const level = (point: (typeof plotted.points)[number]) => Object.values(point.parts).reduce((sum, value) => sum + (value ?? 0), 0);
+  const level = (point: (typeof plotted.points)[number]) => Object.values(point.parts).reduce<number>((sum, value) => sum + (value ?? 0), 0);
   const dayAgo = plotted.points.find((point) => point.at === at(-24 * hour))!;
   const plotSlope = (level(plotted.points.at(-1)!) - level(dayAgo)) / (24 * 3600_000);
   const lineSlope = (line[1]!.value - line[0]!.value) / (Date.parse(line[1]!.at) - Date.parse(line[0]!.at));

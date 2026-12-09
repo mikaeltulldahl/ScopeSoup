@@ -11,11 +11,11 @@ import { attributeUsage, forecastLine, sessionUse, usagePlot } from "../core/usa
 import type { SessionUse, UsageSession } from "../core/usage.ts";
 import type { AllowanceView, UsageView, UsagePageWindow } from "../core/views.ts";
 import { refKey } from "../model/types.ts";
-import type { Session, UsageWindowKind } from "../model/types.ts";
+import type { Session, UsageSample, UsageWindowKind } from "../model/types.ts";
 import type { Store } from "../store/store.ts";
 import { allowanceElsewhere, allowanceSessionUse } from "../orchestrator/allowance.ts";
-import { newestReading } from "../orchestrator/machineStore.ts";
-import type { ProjectShare } from "../orchestrator/machineStore.ts";
+import { HISTORY_EVERY_MS, newestReading } from "../orchestrator/machineStore.ts";
+import type { ProjectHistory, ProjectShare } from "../orchestrator/machineStore.ts";
 import type { AllowancePlan } from "../orchestrator/allowance.ts";
 import { drawsOnWindows, readPacing } from "../orchestrator/pacing.ts";
 import { providerNamed } from "../orchestrator/providers/index.ts";
@@ -106,11 +106,42 @@ function plotSteps(ms: number): number {
   return Math.min(720, Math.round(ms / HOUR));
 }
 
+/** What the machine's store tells the Usage page (decisions 213 and 215). */
+export interface MachineUsage {
+  /** The other projects' shares: their newest readings and their month's requests. */
+  others?: readonly ProjectShare[];
+  /** The other projects' histories: their sessions and readings, so the account's use is split by project. */
+  histories?: readonly (ProjectHistory & { key: string })[];
+  /** This project's name. */
+  name?: string;
+}
+
+/** The part another project's use counts under in the attribution (`who`). */
+export const projectWho = (key: string): string => `project:${key}`;
+
 /**
- * The Usage page: per window the newest reading with the status line's forecast (planned with the snapshot's sessions, pause
- * and planned sessions), the budget, how full it got over the span by role, and the share each role used.
+ * The other projects' sessions, as the attribution takes them: each under its project. A session still running in a history older
+ * than two of its writes ended when the history was written (its server stopped).
  */
-export function buildUsageView(store: Store, snapshot: Snapshot, span: { span: string; ms: number }, now: Date, budget?: Record<UsageWindowKind, number>, plans: readonly AllowancePlan[] = [], others: readonly ProjectShare[] = []): UsageView {
+export function sessionsElsewhere(histories: readonly (ProjectHistory & { key: string })[], to: number): UsageSession[] {
+  return histories.flatMap((history) => {
+    const written = Date.parse(history.at);
+    const stopped = to - written > 2 * HISTORY_EVERY_MS;
+    return history.sessions.map((session, index): UsageSession => {
+      const finishedAt = session.finishedAt ?? (stopped ? history.at : undefined);
+      return { ref: { host: "machine", kind: "session", id: `${history.key}:${index}` }, role: "implement", who: projectWho(history.key), startedAt: session.startedAt, ...(finishedAt ? { finishedAt } : {}) };
+    });
+  });
+}
+
+/**
+ * The Usage page, for the account (decision 215): per window the newest reading with the status line's forecast (planned with the
+ * snapshot's sessions, pause and planned sessions), the budget, how full it got over the span, and who used it: this project's
+ * roles, each other project on the machine, and outside Scope Soup (no session of any project ran).
+ */
+export function buildUsageView(store: Store, snapshot: Snapshot, span: { span: string; ms: number }, now: Date, budget?: Record<UsageWindowKind, number>, plans: readonly AllowancePlan[] = [], machine: MachineUsage = {}): UsageView {
+  const others = machine.others ?? [];
+  const histories = machine.histories ?? [];
   const to = now.getTime();
   const from = to - span.ms;
   // Readings from before the span too, so the first step of the span has its start and the plot knows who filled the
@@ -126,12 +157,17 @@ export function buildUsageView(store: Store, snapshot: Snapshot, span: { span: s
   });
   const inSpan = usage.filter((session) => (session.finishedAt === undefined ? to : Date.parse(session.finishedAt)) > from);
   const samples = store.usageSamplesSince(new Date(since).toISOString()).filter((sample) => Date.parse(sample.at) <= to);
+  // The account's readings: this project's and the other projects' (each reads the same windows), and every project's sessions.
+  const inTime = (sample: UsageSample) => Date.parse(sample.at) >= since && Date.parse(sample.at) <= to;
+  const accountSamples = histories.length === 0 ? samples : [...samples, ...histories.flatMap((history) => history.readings.filter(inTime))].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  const elsewhere = sessionsElsewhere(histories, to).filter((session) => Date.parse(session.startedAt) < to && (session.finishedAt === undefined || Date.parse(session.finishedAt) > since));
+  const accountSessions = [...usage, ...elsewhere];
   // The newest reading of any project on the machine (decision 213): the windows are the account's.
   const latest = newestReading([samples.at(-1), ...others.map((share) => share.reading)], to) ?? undefined;
   const load = forecastLoad(buildIndex(snapshot));
   const windows = (["five_hour", "seven_day"] as const).map((kind): UsagePageWindow => {
-    const attribution = attributeUsage(samples, usage, kind, { from, to });
-    const plot = usagePlot(samples, usage, kind, { from, to, steps: plotSteps(span.ms) });
+    const attribution = attributeUsage(accountSamples, accountSessions, kind, { from, to });
+    const plot = usagePlot(accountSamples, accountSessions, kind, { from, to, steps: plotSteps(span.ms) });
     const reading = latest?.windows.find((window) => window.kind === kind);
     const view: UsagePageWindow = { ...attribution, plot, forecastLine: [] };
     if (budget) view.budget = budget[kind];
@@ -156,5 +192,7 @@ export function buildUsageView(store: Store, snapshot: Snapshot, span: { span: s
     };
   });
   const pacing = readPacing(store);
-  return { ...(pacing ? { pacing } : {}), now: now.toISOString(), span: span.span, from: new Date(from).toISOString(), to: now.toISOString(), windows, sessions: inSpan.length, withTokens: inSpan.filter((session) => session.tokens !== undefined).length, ...(allowances.length > 0 ? { allowances } : {}) };
+  // The other projects by name, for the parts the attribution counts under their `who`.
+  const projects = histories.map((history) => ({ who: projectWho(history.key), name: history.name })).sort((a, b) => a.name.localeCompare(b.name) || a.who.localeCompare(b.who));
+  return { ...(pacing ? { pacing } : {}), ...(machine.name ? { project: machine.name } : {}), ...(projects.length > 0 ? { projects } : {}), now: now.toISOString(), span: span.span, from: new Date(from).toISOString(), to: now.toISOString(), windows, sessions: inSpan.length, withTokens: inSpan.filter((session) => session.tokens !== undefined).length, ...(allowances.length > 0 ? { allowances } : {}) };
 }

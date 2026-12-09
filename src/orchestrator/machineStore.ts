@@ -43,6 +43,28 @@ export interface ProjectShare {
   allowance: (AllowanceSessionUse & { provider: string })[];
 }
 
+/**
+ * What a project tells the others for the Usage tab's history (decision 215): its name, and over the last `HISTORY_MS` its sessions'
+ * times and its readings (at most one per `READING_STEP_MS`). Kept apart from the share, in `history/<key>.json`, since only the
+ * Usage tab reads it and the pace reads the shares at every check.
+ */
+export interface ProjectHistory {
+  at: string;
+  config?: string;
+  /** The project's name, as its board's header shows it. */
+  name: string;
+  /** Its sessions' starts and ends (none while one runs). */
+  sessions: { startedAt: string; finishedAt?: string }[];
+  readings: UsageSample[];
+}
+
+/** How far back a project's history goes: the Usage tab's longest span (30 days) and the week before it, which its plot reads. */
+export const HISTORY_MS = 38 * 24 * 3600_000;
+/** A project's readings in its history, at most one per this; the newest always. */
+export const READING_STEP_MS = 10 * 60_000;
+/** How often a project writes its history (main.ts); a session without an end in an older history ended by then. */
+export const HISTORY_EVERY_MS = 5 * 60_000;
+
 export interface MachineStore {
   budgets(): Budgets;
   /** Sets one budget or both, each 0 to 2; returns both as they are now. */
@@ -51,6 +73,10 @@ export interface MachineStore {
   others(): ProjectShare[];
   /** Writes this project's share. */
   write(share: ProjectShare): void;
+  /** The other projects' histories, each with its file's key. */
+  histories(): (ProjectHistory & { key: string })[];
+  /** Writes this project's history. */
+  writeHistory(history: ProjectHistory): void;
 }
 
 /** Where the machine's store is: `pace` in Scope Soup's home, else in the project's data folder (then it is the project's alone). */
@@ -108,9 +134,9 @@ export function processAlive(pid: number): boolean {
   }
 }
 
-function writeWhole(path: string, value: unknown): void {
+function writeWhole(path: string, value: unknown, pretty = true): void {
   const temp = `${path}.${process.pid}.tmp`;
-  writeFileSync(temp, JSON.stringify(value, null, 2) + "\n");
+  writeFileSync(temp, (pretty ? JSON.stringify(value, null, 2) : JSON.stringify(value)) + "\n");
   // On Windows a reader holding the file open can refuse the rename for a moment.
   for (let attempt = 1; ; attempt++) {
     try {
@@ -151,8 +177,71 @@ export function shareOf(raw: unknown): ProjectShare | null {
   return { pid: raw.pid, at: raw.at, ...(typeof raw.config === "string" ? { config: raw.config } : {}), ...(good ? { reading: reading as unknown as UsageSample } : {}), running, allowance };
 }
 
+/**
+ * A history as written: times in ms, each session `[start, end]` (end null while it runs), each reading `[at, five-hour, weekly]`
+ * with each window `[utilization, resets at]` or null. A month of a busy project stays a few hundred kilobytes.
+ */
+interface HistoryFile {
+  at: string;
+  config?: string;
+  name: string;
+  sessions: [number, number | null][];
+  readings: [number, [number, number] | null, [number, number] | null][];
+}
+
+const KINDS = ["five_hour", "seven_day"] as const;
+
+function historyFile(history: ProjectHistory): HistoryFile {
+  const windowOf = (sample: UsageSample, kind: UsageWindowKind): [number, number] | null => {
+    const window = sample.windows.find((each) => each.kind === kind);
+    return window?.utilization === undefined ? null : [window.utilization, Date.parse(window.resetsAt)];
+  };
+  return {
+    at: history.at, ...(history.config !== undefined ? { config: history.config } : {}), name: history.name,
+    sessions: history.sessions.map((session) => [Date.parse(session.startedAt), session.finishedAt === undefined ? null : Date.parse(session.finishedAt)]),
+    readings: history.readings.map((sample) => [Date.parse(sample.at), windowOf(sample, "five_hour"), windowOf(sample, "seven_day")]),
+  };
+}
+
+const isMs = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && Math.abs(value) < 8.64e15;
+
+/** A history as read from a file: null when it is none; entries that are not well formed are left out. */
+export function historyOf(raw: unknown): ProjectHistory | null {
+  if (!isObject(raw) || !isTime(raw.at) || typeof raw.name !== "string" || !Array.isArray(raw.sessions) || !Array.isArray(raw.readings)) return null;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const sessions = raw.sessions.flatMap((each: unknown) => {
+    if (!Array.isArray(each) || !isMs(each[0]) || !(each[1] === null || isMs(each[1]))) return [];
+    return [{ startedAt: iso(each[0]), ...(each[1] === null ? {} : { finishedAt: iso(each[1]) }) }];
+  });
+  const readings = raw.readings.flatMap((each: unknown): UsageSample[] => {
+    if (!Array.isArray(each) || !isMs(each[0])) return [];
+    const windows = KINDS.flatMap((kind, index) => {
+      const window: unknown = each[index + 1];
+      return Array.isArray(window) && typeof window[0] === "number" && Number.isFinite(window[0]) && isMs(window[1]) ? [{ kind, utilization: window[0], resetsAt: iso(window[1]) }] : [];
+    });
+    return windows.length === 0 ? [] : [{ at: iso(each[0]), windows }];
+  });
+  return { at: raw.at, ...(typeof raw.config === "string" ? { config: raw.config } : {}), name: raw.name, sessions, readings };
+}
+
+/** Readings for a history, oldest first: since `from`, at most one per `READING_STEP_MS`, and the newest. */
+export function thinReadings(samples: readonly UsageSample[], from: number): UsageSample[] {
+  const kept: UsageSample[] = [];
+  for (const sample of samples) {
+    const at = Date.parse(sample.at);
+    if (!(at >= from)) continue;
+    const last = kept.at(-1);
+    if (!last || at - Date.parse(last.at) >= READING_STEP_MS) kept.push(sample);
+  }
+  const newest = samples.at(-1);
+  if (newest && kept.at(-1) !== newest && Date.parse(newest.at) >= from) kept.push(newest);
+  return kept;
+}
+
 /** This project's file in the store in `dir`. */
 export const projectFile = (dir: string, key: string): string => join(dir, "projects", `${key}.json`);
+/** This project's history in the store in `dir`. */
+export const historyPath = (dir: string, key: string): string => join(dir, "history", `${key}.json`);
 
 export interface FolderOptions {
   /** This project's config file: written in its share, and a share of the same config under another name is not read. */
@@ -167,6 +256,7 @@ export function folderMachineStore(dir: string, key: string, options: FolderOpti
   const own = options.config === undefined ? undefined : configKey(options.config);
   const budgetsFile = join(dir, "budgets.json");
   const projects = join(dir, "projects");
+  const historyDir = join(dir, "history");
   return {
     budgets: () => budgetsOf(readJson(budgetsFile)),
     setBudgets(change) {
@@ -192,6 +282,22 @@ export function folderMachineStore(dir: string, key: string, options: FolderOpti
       mkdirSync(projects, { recursive: true });
       writeWhole(projectFile(dir, key), own === undefined ? share : { ...share, config: own });
     },
+    histories() {
+      let names: string[];
+      try {
+        names = readdirSync(historyDir).filter((name) => name.endsWith(".json") && name !== `${key}.json`);
+      } catch {
+        return [];
+      }
+      return names.flatMap((name) => {
+        const history = historyOf(readJson(join(historyDir, name)));
+        return !history || (own !== undefined && history.config === own) ? [] : [{ ...history, key: name.slice(0, -".json".length) }];
+      });
+    },
+    writeHistory(history) {
+      mkdirSync(historyDir, { recursive: true });
+      writeWhole(historyPath(dir, key), historyFile(own === undefined ? history : { ...history, config: own }), false);
+    },
   };
 }
 
@@ -202,16 +308,23 @@ export function folderMachineStore(dir: string, key: string, options: FolderOpti
 export function openMachineStore(home: string | null, dataDir: string, configFile: string | null): MachineStore {
   const dir = machineStoreDir(home, dataDir);
   const key = projectKey(dataDir);
-  if (configFile) recordInManifest(configFile, [{ kind: "folder", path: projectFile(dir, key), what: "this project's file in the machine's pace store (its readings and running sessions for the other projects)" }], "scopesoup");
+  if (configFile) {
+    recordInManifest(configFile, [
+      { kind: "folder", path: projectFile(dir, key), what: "this project's file in the machine's pace store (its readings and running sessions for the other projects)" },
+      { kind: "folder", path: historyPath(dir, key), what: "this project's history in the machine's pace store (its sessions' times and readings, for the other projects' Usage tab)" },
+    ], "scopesoup");
+  }
   return folderMachineStore(dir, key, configFile ? { config: configFile } : {});
 }
 
 /** One machine's store in memory, for the simulator, the demo and tests: `project(key)` is what that project sees. */
-export function memoryMachine(budgets: Budgets = DEFAULT_BUDGETS): { project(key: string): MachineStore; shares: Map<string, ProjectShare> } {
+export function memoryMachine(budgets: Budgets = DEFAULT_BUDGETS): { project(key: string): MachineStore; shares: Map<string, ProjectShare>; histories: Map<string, ProjectHistory> } {
   let set = { ...budgets };
   const shares = new Map<string, ProjectShare>();
+  const histories = new Map<string, ProjectHistory>();
   return {
     shares,
+    histories,
     project: (key) => ({
       budgets: () => ({ ...set }),
       setBudgets(change) {
@@ -221,6 +334,10 @@ export function memoryMachine(budgets: Budgets = DEFAULT_BUDGETS): { project(key
       others: () => [...shares].filter(([name]) => name !== key).map(([, share]) => share),
       write(share) {
         shares.set(key, share);
+      },
+      histories: () => [...histories].filter(([name]) => name !== key).map(([name, history]) => ({ ...history, key: name })),
+      writeHistory(history) {
+        histories.set(key, history);
       },
     }),
   };

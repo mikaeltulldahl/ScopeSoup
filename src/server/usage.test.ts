@@ -68,9 +68,37 @@ test("the Usage page reads the machine's newest reading and counts the other pro
     const other = { pid: 1, at: now.toISOString(), reading: window("2026-11-25T11:50:00.000Z", 0.6), running: [], allowance: [{ provider: "copilot", role: "triage", startedAt: "2026-11-20T10:00:00.000Z", used: 30 }] };
     const alone = buildUsageView(store, snapshot(), { span: "5h", ms: 5 * 3600_000 }, now, undefined, [plan]);
     assert.deepEqual([alone.windows[0]?.current?.utilization, alone.allowances?.[0]?.used, alone.allowances?.[0]?.elsewhere], [0.1, 0, undefined]);
-    const shared = buildUsageView(store, snapshot(), { span: "5h", ms: 5 * 3600_000 }, now, undefined, [plan], [other]);
+    const shared = buildUsageView(store, snapshot(), { span: "5h", ms: 5 * 3600_000 }, now, undefined, [plan], { others: [other] });
     assert.deepEqual([shared.windows[0]?.current?.utilization, shared.windows[0]?.current?.at], [0.6, "2026-11-25T11:50:00.000Z"]);
     assert.deepEqual([shared.allowances?.[0]?.used, shared.allowances?.[0]?.elsewhere, shared.allowances?.[0]?.sessions], [30, 30, 0]);
+  } finally {
+    store.close();
+  }
+});
+
+test("the Usage page is the account's: another project's sessions and readings count under it, not outside; a person's use is outside (decision 215)", () => {
+  const store = openStore(":memory:");
+  try {
+    const now = new Date("2026-11-25T12:00:00.000Z");
+    const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000).toISOString();
+    const window = (minutes: number, five: number) => ({ at: at(minutes), windows: [{ kind: "five_hour" as const, utilization: five, resetsAt: at(120) }] });
+    // This project: readings at -180 and -60 only; an implementor -180 to -120 took the rise to -60 with nobody else.
+    store.addUsageSample(window(-180, 0));
+    store.addUsageSample(window(-60, 0.2));
+    store.put(session("own", ref("work", 1), { role: "implement", status: "succeeded", startedAt: at(-180), finishedAt: at(-120) }), "test", at(-120));
+    // The other project read the windows after: 0.4 at -30, a session of its own -60 to -30; then a person -30 to 0 (0.1 more).
+    const history = { key: "shop-1", at: at(-1), name: "shop", sessions: [{ startedAt: at(-60), finishedAt: at(-30) }], readings: [window(-30, 0.4), window(0, 0.5)] };
+    const view = buildUsageView(store, snapshot({ sessions: store.list("session") }), { span: "5h", ms: 5 * 3600_000 }, now, undefined, [], { histories: [history], name: "garden" });
+    const five = view.windows[0]!;
+    const near = (actual: number | undefined, expected: number) => assert.ok(Math.abs((actual ?? 0) - expected) < 1e-9, `${actual} is not ${expected}`);
+    near(five.shares.implement, 0.1);
+    near(five.shares["project:shop-1"], 0.2);
+    near(five.shares.outside, 0.1 + 0.1);
+    assert.equal(five.sessions["project:shop-1"], 1);
+    assert.deepEqual([view.project, view.projects], ["garden", [{ who: "project:shop-1", name: "shop" }]]);
+    // A session still running in a history no longer written ended when it was written.
+    const stopped = buildUsageView(store, snapshot({ sessions: store.list("session") }), { span: "5h", ms: 5 * 3600_000 }, now, undefined, [], { histories: [{ ...history, at: at(-60), sessions: [{ startedAt: at(-60) }], readings: history.readings }] });
+    near(stopped.windows[0]!.shares["project:shop-1"], 0);
   } finally {
     store.close();
   }
