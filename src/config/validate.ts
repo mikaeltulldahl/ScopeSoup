@@ -191,7 +191,7 @@ export function validateConfig(given: unknown, baseDir: string): ConfigResult {
       const personReviews = given.personReviews ?? "never";
       if (!PERSON_REVIEWS.includes(personReviews as PersonReviews)) err(`review.personReviews must be one of ${PERSON_REVIEWS.map((each) => `"${each}"`).join(", ")}: whether a person reviews an approved change before the merge queue.`);
       const personPaths = given.personPaths ?? [];
-      if (!Array.isArray(personPaths) || personPaths.some((each) => typeof each !== "string" || each.trim() === "" || each.length > 300) || personPaths.length > 200) err("review.personPaths must be a list of at most 200 path patterns (as in .gitignore), each not blank and at most 300 characters.");
+      if (!Array.isArray(personPaths) || personPaths.some((each) => typeof each !== "string" || each.trim() === "" || each.length > 300) || personPaths.length > 200) err("review.personPaths must be a list of at most 200 path patterns (such as *.sql or /src/billing/), each not blank and at most 300 characters.");
       const personCriteria = given.personCriteria ?? "";
       if (typeof personCriteria !== "string" || personCriteria.length > 2000) err("review.personCriteria must be text of at most 2000 characters.");
       if (errors.length === before) {

@@ -571,7 +571,7 @@ test("review.personReviews, personPaths and personCriteria (decision 212): defau
   const wrong = read({ personReviews: "sometimes", personPaths: ["ok", ""], personCriteria: 3 });
   assert.deepEqual(wrong.ok ? [] : wrong.errors, [
     'review.personReviews must be one of "never", "criteria", "always": whether a person reviews an approved change before the merge queue.',
-    "review.personPaths must be a list of at most 200 path patterns (as in .gitignore), each not blank and at most 300 characters.",
+    "review.personPaths must be a list of at most 200 path patterns (such as *.sql or /src/billing/), each not blank and at most 300 characters.",
     "review.personCriteria must be text of at most 2000 characters.",
   ]);
 });

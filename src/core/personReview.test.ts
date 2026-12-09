@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { guardedFiles, pathMatches, personCriteriaPrompt, personReviewWhy } from "./personReview.ts";
+import { approves, guardedFiles, pathMatches, personCriteriaPrompt, personReviewWhy } from "./personReview.ts";
 
-test("path patterns match as .gitignore reads them (decision 212)", () => {
+test("path patterns match from the root or at any depth, a file or a folder with everything under it (decision 212)", () => {
   // No slash, or only a trailing one: at any depth.
   assert.ok(pathMatches("*.sql", "db/migrations/1.sql"));
   assert.ok(pathMatches("billing/", "src/billing/pay.ts"));
@@ -42,4 +42,29 @@ test("the reviewer is asked to judge the criterion only at level 4 with criteria
   assert.equal(personCriteriaPrompt(setting, 3), "");
   assert.equal(personCriteriaPrompt({ ...setting, personReviews: "always" }, 4), "");
   assert.equal(personCriteriaPrompt({ ...setting, personCriteria: " " }, 4), "");
+});
+
+test("path patterns never under-match quietly: any case, a [...] class, a doubled slash (decision 212)", () => {
+  assert.ok(pathMatches("/src/Billing/", "src/billing/Pay.ts"));
+  assert.ok(pathMatches("*.SQL", "db/1.sql"));
+  assert.ok(pathMatches("db/[0-9]*.sql", "db/1_init.sql"));
+  assert.ok(!pathMatches("db/[0-9]*.sql", "db/init.sql"));
+  assert.ok(pathMatches("db/[!0-9]*.sql", "db/init.sql"));
+  assert.ok(pathMatches("src//billing/", "src/billing/pay.ts"));
+  assert.ok(pathMatches("/src/billing/", "src//billing/pay.ts"));
+  // An unclosed bracket is itself.
+  assert.ok(pathMatches("a[b", "a[b"));
+});
+
+test("a pattern with many stars is matched in time, not by backtracking (decision 212)", () => {
+  const started = Date.now();
+  assert.ok(!pathMatches("*a*a*a*a*a*a*a*a*b", "a".repeat(40)));
+  assert.ok(!pathMatches(`${"**/".repeat(40)}x`, `${"a/".repeat(60)}y`));
+  assert.ok(pathMatches(`${"**/".repeat(40)}y`, `${"a/".repeat(60)}y`));
+  assert.ok(Date.now() - started < 200, `${Date.now() - started} ms`);
+});
+
+test("Approve is the option, in any case and with a trailing dot; more words are findings (decision 212)", () => {
+  for (const yes of ["Approve", "approve", "APPROVE.", "Approve!", " Approve: into the merge queue ", "approve: into the merge queue."]) assert.ok(approves(yes), yes);
+  for (const no of ["Approve: but rename the function", "Approve, but rename it", "Approved with changes", "", undefined, "Do not approve"]) assert.ok(!approves(no), String(no));
 });

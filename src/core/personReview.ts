@@ -44,37 +44,111 @@ export function reviewQuestion(reason: string): ParkedQuestion {
 /** The project's setting as `review` in the configuration has it. */
 export interface PersonReviewSetting {
   personReviews: PersonReviews;
-  /** Path patterns as in .gitignore: `*.ts`, `/src/`, `docs/**`, `src/core/*.ts`. */
+  /** Path patterns (`pathMatches`): `*.ts`, `/src/`, `docs/**`, `src/core/*.ts`. */
   personPaths: readonly string[];
   /** A criterion in a person's words that the agent reviewer judges ("a person reviews all production code"). */
   personCriteria: string;
 }
 
-const normal = (path: string): string => path.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+/** One character of a pattern's segment: itself, `?` (any one), `*` (any run) or a `[...]` class. */
+type Token = { is: "char"; char: string } | { is: "one" } | { is: "run" } | { is: "class"; ranges: [string, string][]; not: boolean };
+
+/** A segment's tokens; an unclosed `[` is itself. Cased down, as the paths are. */
+function tokens(segment: string): Token[] {
+  const out: Token[] = [];
+  for (let i = 0; i < segment.length; i++) {
+    const char = segment[i]!;
+    if (char === "*") {
+      if (out.at(-1)?.is !== "run") out.push({ is: "run" });
+    } else if (char === "?") out.push({ is: "one" });
+    else if (char === "[" && segment.indexOf("]", i + 2) > i) {
+      let j = i + 1;
+      const not = segment[j] === "!" || segment[j] === "^";
+      if (not) j++;
+      const ranges: [string, string][] = [];
+      // A `]` first in the class is itself.
+      for (let first = true; j < segment.length && (first || segment[j] !== "]"); first = false) {
+        const from = segment[j]!;
+        if (segment[j + 1] === "-" && j + 2 < segment.length && segment[j + 2] !== "]") {
+          ranges.push([from, segment[j + 2]!]);
+          j += 3;
+        } else {
+          ranges.push([from, from]);
+          j++;
+        }
+      }
+      if (j >= segment.length) out.push({ is: "char", char });
+      else {
+        out.push({ is: "class", ranges, not });
+        i = j;
+      }
+    } else out.push({ is: "char", char });
+  }
+  return out;
+}
+
+const fits = (token: Token, char: string): boolean =>
+  token.is === "one" || (token.is === "char" && token.char === char) || (token.is === "class" && token.ranges.some(([from, to]) => from <= char && char <= to) !== token.not);
+
+/** Whether one path segment matches one pattern segment: two pointers, going back only to the last `*`, so time is at most their product. */
+function segmentMatches(pattern: Token[], name: string): boolean {
+  let p = 0;
+  let n = 0;
+  let star = -1;
+  let from = 0;
+  while (n < name.length) {
+    const token = pattern[p];
+    if (token?.is === "run") {
+      star = p++;
+      from = n;
+    } else if (token && fits(token, name[n]!)) {
+      p++;
+      n++;
+    } else if (star >= 0) {
+      p = star + 1;
+      n = ++from;
+    } else return false;
+  }
+  while (pattern[p]?.is === "run") p++;
+  return p === pattern.length;
+}
+
+const segments = (path: string): string[] => path.trim().toLowerCase().replace(/\\/g, "/").replace(/^\.\//, "").split("/").filter((each) => each !== "");
 
 /**
- * Whether `file` (a path from the repository's root) matches `pattern` as .gitignore reads it: a pattern with a slash at its start or
- * in its middle is from the root, one without matches at any depth; a trailing slash is a folder and everything under it; `*` is any
- * run of characters but `/`, `**` any run including `/`, `?` one character; a folder's name matches everything under it.
+ * Whether `file` (a path from the repository's root) matches `pattern`. The syntax: a pattern with a slash at its start or in its middle
+ * is from the root, one without matches at any depth; a match is a file or a folder with everything under it (a trailing slash changes
+ * nothing); `*` is any run of characters but `/`, `?` one character, `[a-z]` or `[!a-z]` one character of a class or not, and a whole
+ * segment `**` any number of folders. Letters match in any case, and doubled slashes count once: the safe direction is to ask a person
+ * once too often. Blank patterns and `#` comments match nothing. The time is at most the product of the two lengths.
  */
 export function pathMatches(pattern: string, file: string): boolean {
-  let glob = normal(pattern);
-  if (glob === "" || glob.startsWith("#")) return false;
-  const rooted = glob.startsWith("/") || glob.replace(/\/+$/, "").includes("/");
-  glob = glob.replace(/^\/+/, "").replace(/\/+$/, "");
-  if (glob === "") return false;
-  let out = "";
-  for (let i = 0; i < glob.length; i++) {
-    const char = glob[i]!;
-    if (char === "*" && glob[i + 1] === "*") {
-      out += ".*";
-      i++;
-      if (glob[i + 1] === "/") i++;
-    } else if (char === "*") out += "[^/]*";
-    else if (char === "?") out += "[^/]";
-    else out += char.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  const trimmed = pattern.trim().replace(/\\/g, "/");
+  if (trimmed === "" || trimmed.startsWith("#")) return false;
+  const parts = segments(trimmed);
+  if (parts.length === 0) return false;
+  const rooted = trimmed.replace(/^\.\//, "").startsWith("/") || parts.length > 1;
+  const glob = (rooted ? parts : ["**", ...parts]).map((part) => (part === "**" ? null : tokens(part)));
+  const names = segments(file);
+  // reach[i]: the first i pattern segments can match the first j names, for the j of the row; one row per name, kept as we go.
+  let reach = new Array<boolean>(glob.length + 1).fill(false);
+  reach[0] = true;
+  for (let i = 0; i < glob.length && glob[i] === null; i++) reach[i + 1] = true;
+  if (reach[glob.length]) return true;
+  for (const name of names) {
+    const next = new Array<boolean>(glob.length + 1).fill(false);
+    for (let i = 0; i < glob.length; i++) {
+      const part = glob[i];
+      if (part === null) next[i + 1] ||= reach[i + 1]! || reach[i]!;
+      else if (part && reach[i] && segmentMatches(part, name)) next[i + 1] = true;
+      // A `**` after a match may match no folder.
+      if (next[i + 1] && glob[i + 1] === null) next[i + 2] = true;
+    }
+    // The whole pattern matched a folder above: everything under it matches.
+    if (reach[glob.length] || next[glob.length]) return true;
+    reach = next;
   }
-  return new RegExp(`^${rooted ? "" : "(?:.*/)?"}${out}(?:/.*)?$`).test(normal(file).replace(/^\/+/, ""));
+  return false;
 }
 
 /** The changed files that match one of the patterns. */

@@ -261,7 +261,7 @@ export interface ReviewConfig {
   shouldFindings: "fix" | "draft";
   /** Whether a person reviews an approved change before the merge queue: "never" (only Items with the label), "criteria" or "always". */
   personReviews: PersonReviews;
-  /** With "criteria": path patterns as in .gitignore; a change that touches a match goes to a person. */
+  /** With "criteria": path patterns (`pathMatches` in src/core/personReview.ts); a change that touches a match goes to a person. */
   personPaths: string[];
   /** With "criteria": a criterion in a person's words, judged by the agent reviewer. */
   personCriteria: string;

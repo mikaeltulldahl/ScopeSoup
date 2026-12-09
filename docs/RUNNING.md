@@ -357,7 +357,7 @@ At level 4 a change the agent reviewer approved may wait for a person before the
 
 - The Item has the label `person-review` ("needs my review"). A person sets it by hand in the Item's Edit; triage may propose it with its other labels, and it counts only once a person accepted them. It counts whatever the setting.
 - `review.personReviews` is `"always"`.
-- `review.personReviews` is `"criteria"`, and a file the change touches matches one of `review.personPaths` (patterns as in .gitignore: `*.sql` anywhere, `/src/billing/` from the root, `docs/**`). Scope Soup matches them itself, whatever the reviewer says.
+- `review.personReviews` is `"criteria"`, and a file the change touches matches one of `review.personPaths` (one pattern per line: `*.sql` at any depth; a pattern with a slash before its end, such as `/src/billing/` or `src/billing/`, from the root; a match is a file or a folder with everything under it; `*` and `?` stay within a folder name, a whole `**` is any number of folders, `[0-9]` or `[!0-9]` one character of a class or not; letters match in any case; a moved file counts at both its paths). Scope Soup matches them itself, whatever the reviewer says.
 - `review.personReviews` is `"criteria"`, `review.personCriteria` says when in words ("a person reviews all production code"), and the agent reviewer judges that it holds: its verdict's `person` says why.
 
 ```json

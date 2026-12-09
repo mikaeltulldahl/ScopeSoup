@@ -770,7 +770,7 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
               <label>
                 <b>Paths a person reviews, one pattern per line</b>
                 <textarea rows={3} value={draft.person.paths} placeholder={"src/core/\n*.sql"} onInput={(event) => update({ person: { ...draftRef.current!.person, paths: (event.target as HTMLTextAreaElement).value } })} onBlur={() => { const paths = watchLines(draftRef.current!.person.paths); if (JSON.stringify(paths) !== JSON.stringify(watchLines(base.person.paths))) submit({ key: "personPaths", change: { review: { personPaths: paths } } }); }} />
-                <span class="muted">As in .gitignore. Scope Soup matches them on the change's files itself, whatever the reviewer says.</span>
+                <span class="muted">One per line: *.sql anywhere, /src/billing/ from the root, docs/** for everything under docs, [0-9] for one digit; letters in any case. Scope Soup matches them on the change's files itself, whatever the reviewer says.</span>
                 <Marked k="personPaths" />
               </label>
               <label>
