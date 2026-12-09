@@ -1071,14 +1071,14 @@ function RewritePanel({ page, rewrite, reload, primary }: { page: ItemPage; rewr
       )}
       {!keeps && (
         <p>
-          <button type="button" class={main} onClick={() => decide("accept")} disabled={busy || !filled}>{busy ? "Sending…" : "Send my answers"}</button>
+          <button type="button" class={main} title="Your answers go to a new triage, which writes a new rewrite. Nothing starts until you accept or reject a rewrite." onClick={() => decide("accept")} disabled={busy || !filled}>{busy ? "Sending…" : "Send my answers"}</button>
         </p>
       )}
-      <p class="muted">
-        {keeps
-          ? `${page.canEdit ? "Accept writes the rewrite as the item's description; the old text stays in the item's history." : "This host's items are edited on the host: accepting gives the rewrite to the agents in place of the host's text."}${rewrite.labels ? " The label changes go with it; a label someone changed since stays as they set it." : ""} Reject keeps the description${rewrite.labels ? " and the labels" : ""} as they are. ${closing ? "With the close, the item is closed as a duplicate." : "Either way the work can then start."}`
-          : "Your answers go to a new triage, which writes a new rewrite. Nothing starts until you accept or reject a rewrite."}
-      </p>
+      {keeps && (
+        <p class="muted">
+          {`${page.canEdit ? "Accept writes the rewrite as the item's description; the old text stays in the item's history." : "This host's items are edited on the host: accepting gives the rewrite to the agents in place of the host's text."}${rewrite.labels ? " The label changes go with it; a label someone changed since stays as they set it." : ""} Reject keeps the description${rewrite.labels ? " and the labels" : ""} as they are. ${closing ? "With the close, the item is closed as a duplicate." : "Either way the work can then start."}`}
+        </p>
+      )}
       {error && <p class="error">{error}</p>}
     </section>
   );
