@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import type { Hierarchy } from "../../model/restructure.ts";
 import type { Priority, Ref } from "../../model/types.ts";
 import type { LinkDelta, WriteOutcome, WritePort } from "../../ports/host.ts";
-import { BodyChanged, TooLarge } from "../../ports/host.ts";
+import { BodyChanged, TooLarge, WriteLater } from "../../ports/host.ts";
 import { assumptionBody, mergedBody } from "../github/conventions.ts";
 import { spliceBody } from "../github/map.ts";
 import type { Records } from "../records.ts";
@@ -173,7 +173,14 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
   const recorded = deps.records ? recordWrites({
     records: deps.records, now: deps.now,
     assignee: async (ref) => {
-      const { assignee } = (await issueOf(ref)).fields;
+      // Jira down or overloaded is a failure that can change by itself, as for every other write (and as on GitHub).
+      let fields: Awaited<ReturnType<typeof issueOf>>["fields"];
+      try {
+        fields = (await issueOf(ref)).fields;
+      } catch (error) {
+        throw transient(error) ? new WriteLater(error instanceof Error ? error.message : String(error)) : error;
+      }
+      const { assignee } = fields;
       return assignee ? (assignee.displayName ?? assignee.accountId ?? assignee.name) : undefined;
     },
   }) : undefined;

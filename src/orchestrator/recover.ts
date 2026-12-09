@@ -226,11 +226,12 @@ export function jobFromHost(item: WorkItem): Job | null {
     });
     job.triage ??= { ready: true, size: "medium", paths: [] };
     const ids = rewrite.questions.flatMap((question) => (question.id ? [question.id] : []));
-    const askedAt = rewrite.questions[rewrite.questions.length - 1]?.at;
+    // With no questions, the rewrite comment's own time, as `rewriteOnHost` keeps it: a read since then that lacks it says it was deleted.
+    const askedAt = rewrite.questions[rewrite.questions.length - 1]?.at ?? rewrite.at;
     const asks: Ask = {
       is: "rewrite",
       rewrite: { original: (item.body ?? "").trim(), text: rewrite.text, questions, round: rewrite.round, ...(rewrite.labels ? { labels: rewrite.labels } : {}) },
-      posted: { id: rewrite.id, questions: ids, ...(askedAt ? { askedAt } : {}) },
+      posted: { id: rewrite.id, questions: ids, ...(askedAt ? { askedAt } : {}), shown: true },
     };
     const said = rewriteAsks(rewrite.round, questions.map((each) => each.question));
     const note = rewrite.bodyKnown ? "" : " The description the rewrite read is no longer known: the current one is shown as the original.";
@@ -436,8 +437,11 @@ export function recoverFromLogs(ctx: Context, items: readonly WorkItem[]): strin
     const read = known[key];
     if (read === undefined && heldElsewhere(item)) continue;
     const lines = othersLines(claimant, item);
-    // With a job here the tick itself looks at what other machines wrote (`outOfDate`).
-    if (read === undefined || (lines > read && !ctx.jobs[key] && !heldElsewhere(item))) fresh.push(item);
+    // With a job here the tick itself looks at what other machines wrote (`outOfDate`). On GitHub or Jira, an open issue whose question
+    // or rewrite comments of Scope Soup's wait with no job here (it was closed and reopened there, say) waits on them again: a rewrite
+    // no job is parked on could be decided by nobody.
+    const asksOnHost = !item.log && item.needsDecision === true && !ctx.jobs[key] && !heldElsewhere(item);
+    if (read === undefined || (lines > read && !ctx.jobs[key] && !heldElsewhere(item)) || asksOnHost) fresh.push(item);
     else if (!ctx.jobs[key]) continue;
     known[key] = lines;
   }

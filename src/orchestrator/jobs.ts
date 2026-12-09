@@ -299,6 +299,11 @@ export interface RewritePosted {
   texts?: AskedText[];
   /** The host's time of the last question comment. */
   askedAt?: string;
+  /**
+   * A read of the issue since the post has shown the rewrite comment: only then does a read without it say a person deleted it. A read
+   * from before the post can carry the same second as the post (`updated_at` has whole seconds), and it lacks the comment too.
+   */
+  shown?: true;
   /** Each question has its answer from a reply on the host, all the recommendations: the rewrite waits for Accept on the board. */
   answered?: true;
 }
@@ -1399,11 +1404,12 @@ function goesOnWords(job: Job): string {
  * What a park that asks nothing any more says, when its answers are in here before the tick has gone on and `answeredElsewhere` does not
  * apply: every one of several questions answered (`answers`, as the card shows them), a restructuring decided in the log on this board
  * (the meta branch), a rewrite decided on the host (GitHub, Jira), or anything else the log says is answered or ended (`answeredInLog`: a
- * question, a not-ready or an escalation answered here while its work waits to be pushed, say). Nothing when something is still asked: a
+ * question, a not-ready or an escalation answered here while its work waits to be pushed, say), or the question comments it waits on
+ * answered on the host (`questionsSettled`). Nothing when something is still asked: a
  * rewrite answered on this board too, whose own request settles it, or is pressed again when a write of it failed. Derived each time,
  * never stored.
  */
-export function settledWords(job: Job, item: Pick<WorkItem, "log" | "openQuestions" | "answers">, answers: readonly (string | undefined)[]): string | undefined {
+export function settledWords(job: Job, item: Pick<WorkItem, "log" | "openQuestions" | "answers" | "updatedAt">, answers: readonly (string | undefined)[]): string | undefined {
   const ask = askOf(job);
   if (ask?.is === "questions" && answers.length > 0 && answers.every((each) => each !== undefined)) {
     return `Every question is answered: ${answers.join(" | ").replace(/[.\s]+$/, "")}. ${goesOnWords(job)}`;
@@ -1415,6 +1421,10 @@ export function settledWords(job: Job, item: Pick<WorkItem, "log" | "openQuestio
     return line && !line.by.agent ? `${line.by.who || "A person"} answered: ${String(line.fields.answer).replace(/[.\s]+$/, "")}. ${goesOnWords(job)}` : `The restructuring is decided. ${goesOnWords(job)}`;
   }
   if (ask?.is === "rewrite" && rewriteLeft(job, item) === "nothing") return `The triage's rewrite (round ${ask.rewrite.round}) was decided on ${job.item.host}; the machine that decided goes on with it, or this one does after a few minutes`;
+  // Question comments on the host (GitHub, Jira), each answered there by a reply or on a board: the next tick goes on. A rewrite's
+  // questions answered leave the rewrite to decide, which `rewriteLeft` words.
+  const onHost = ask?.is === "rewrite" ? null : questionsSettled(job, item);
+  if (onHost && !onHost.withdrawn) return `${onHost.reason.replace(/[.\s]+$/, "")}. ${goesOnWords(job)}`;
   if (!answeredInLog(job, item)) return undefined;
   const given = (askedInLog(job, item) ?? []).flatMap((each) => (each.answer ? [each.answer] : []));
   if (given.length === 0) return `What it asked is answered or ended in the item's log. ${goesOnWords(job)}`;
