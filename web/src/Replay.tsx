@@ -116,14 +116,14 @@ function Player({ steps }: { steps: Step[] }) {
 
   if (view === "clean") {
     return (
-      <main class="past-clean">
+      <div class="past-clean">
         {board}
         <p class="past-caption">
           <b class="past-mark">The past</b>
           <time class="num" dateTime={at}>{when(at)}</time>
           <span class="past-said">{said.slice(0, 2).map((line) => <span key={line}>{line}</span>)}</span>
         </p>
-      </main>
+      </div>
     );
   }
   const button = (symbol: string, label: string, onClick: () => void, off = false, extra = "") => (
