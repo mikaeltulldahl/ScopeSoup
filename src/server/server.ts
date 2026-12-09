@@ -55,7 +55,7 @@ import { isSha } from "../orchestrator/history.ts";
 import { readMergeQueueNote } from "../orchestrator/mergeQueueLease.ts";
 import { letGoOwedClaim, readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { descriptionChanged } from "../core/rewriteBody.ts";
-import { acceptedLinks, REJECT_LINK, LINK_TYPES, naming, parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, noteLinksWritten, startLinksWriting, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
+import { acceptedLinks, rewriteGiven, sameAnswerTo, REJECT_LINK, LINK_TYPES, naming, parkSet, adoptWritten, answerQuestion, awaitWritten, answerRefusal, rewriteRefusal, keepsRecommendations, loadJobs, questionsSettled, releaseJob, parkedRewrite, resumesStep, saveJobs, sameText, settleRewrite, parkedOf, sessionIdOf, noteLinksWritten, startLinksWriting, stepAt, pick, pickedFor, rewritePosted } from "../orchestrator/jobs.ts";
 import { restartedSince, workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { applyMove, childPlan, isMove, MOVES, moveWhys, openDescendants, pickTarget, ROLE_WORDS, runningRole } from "./moves.ts";
@@ -449,6 +449,8 @@ interface RewriteDecision {
   rewrite: Rewrite;
   /** One per question of the rewrite, in order. */
   answers: string[];
+  /** The answers given by index before (meta branch): recorded already, so not again. */
+  given: readonly (string | undefined)[];
   action: "accept" | "edit" | "reject";
   /** Every answer kept the recommendation: the rewrite is settled as `action`, else the triage runs again. */
   keeps: boolean;
@@ -501,11 +503,11 @@ function rewriteDecisionWords(decision: RewriteDecision, describedHere: boolean,
   return `${said}${labelsSaid}${labelsFailed}`;
 }
 
-/** The answers a rewrite decision records: one per question, and the decision when there is one. */
+/** The answers a rewrite decision records: one per question not answered by index before, and the decision when there is one. */
 function rewriteAnswers(decision: RewriteDecision, said: string | undefined): Pick<RecordedAnswer, "question" | "answer" | "textHash" | "options">[] {
-  const { rewrite, answers, item } = decision;
+  const { rewrite, answers, given, item } = decision;
   return [
-    ...rewrite.questions.map((question, index) => ({ question: question.question, answer: answers[index]!, textHash: itemTextHash(item), ...(question.options.length > 0 ? { options: optionTexts(question.options) } : {}) })),
+    ...rewrite.questions.flatMap((question, index) => (given[index] !== undefined ? [] : [{ question: question.question, answer: answers[index]!, textHash: itemTextHash(item), ...(question.options.length > 0 ? { options: optionTexts(question.options) } : {}) }])),
     ...(said !== undefined ? [{ question: `Triage rewrite, round ${rewrite.round}`, answer: said }] : []),
   ];
 }
@@ -1029,7 +1031,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     };
     // The same answers given again to the park they answered already (its questions not read back yet, so the job still waits): they
     // are recorded once. The log's fold would drop a second line identical to the first, and every machine must read the same answers.
-    if (!onHost && set !== undefined && resolved.every((each) => loadAnswers(store).some((answer) => refKey(answer.subject) === ref && answer.set === set && answer.answer === each.text && (answer.question ?? "") === (each.question ?? "")))) {
+    // A rewrite's question answered by index may be in the log only (a lost store, or a crash before the settle).
+    const given = onHost ? [] : givenToRewrite(job, item);
+    const sameGiven = (each: ResolvedAnswer): boolean => !!each.ofRewrite && given[each.index] !== undefined && sameAnswerTo(each.target!, given[each.index]!, each.text);
+    if (!onHost && set !== undefined && resolved.every((each) => sameGiven(each) || loadAnswers(store).some((answer) => refKey(answer.subject) === ref && answer.set === set && answer.answer === each.text && (answer.question ?? "") === (each.question ?? "")))) {
       options.onRefresh?.();
       return sendJson(response, 200, { recorded: true, released: false, already: true });
     }
@@ -1038,7 +1043,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (!ofSeveral && parkedAt !== undefined && !sameParked(job, parkedAt)) return refuse("parked-changed", -1);
     for (const each of resolved) {
       // Answered in the job, or on another machine's board, which the job does not have before the tick.
-      const refused = !each.target ? undefined : each.ofRewrite ? rewriteQuestionRefusal(job, each.index, parkedAt) : answerRefusal(job, each.index, parkedAt) ?? (each.target.answer !== undefined ? "answered" : undefined);
+      const refused = !each.target ? undefined : each.ofRewrite ? rewriteQuestionRefusal(job, each.index, parkedAt, given) : answerRefusal(job, each.index, parkedAt) ?? (each.target.answer !== undefined ? "answered" : undefined);
       if (refused) return refuse(refused, each.index);
     }
 
@@ -1064,7 +1069,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         let left: number | undefined;
         for (const each of taken) {
           // Checked again here, so two answers cannot race.
-          const late = each.ofRewrite ? rewriteQuestionRefusal(fresh, each.index, parkedAt) : null;
+          const late = each.ofRewrite ? rewriteQuestionRefusal(fresh, each.index, parkedAt, given) : null;
           if (late) throw new AnswerRefused(late, each.index);
           addOne(each);
           // A rewrite's question answered alone leaves the rewrite waiting for its decision.
@@ -1113,15 +1118,28 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
 
   /**
    * Why an answer to question `index` of the rewrite parked on `job` is refused: the rewrite is not parked (any more) or has no such
-   * question, the page read another parked state, or this store has an answer to that question of this park already. Null when it may.
+   * question, the page read another parked state, or it has an answer already (`given`, `givenToRewrite`). Null when it may.
    */
-  function rewriteQuestionRefusal(job: Job | undefined, index: number, parkedAt: string | undefined): AnswerRefusal | null {
+  function rewriteQuestionRefusal(job: Job | undefined, index: number, parkedAt: string | undefined, given: readonly (string | undefined)[]): AnswerRefusal | null {
     const rewrite = parkedRewrite(job);
     if (!job || !rewrite || index >= rewrite.questions.length) return "no-questions";
     if (parkedAt !== undefined && !sameParked(job, parkedAt)) return "parked-changed";
     const question = rewrite.questions[index]!.question;
     const set = parkSet(job);
-    return loadAnswers(store).some((answer) => refKey(answer.subject) === refKey(job.item) && answer.set === set && answer.question === question) ? "answered" : null;
+    return given[index] !== undefined || loadAnswers(store).some((answer) => refKey(answer.subject) === refKey(job.item) && answer.set === set && answer.question === question) ? "answered" : null;
+  }
+
+  /**
+   * The answers a person gave by index to the questions of the rewrite parked on `job` (meta branch, #444), in order: in this store, else
+   * in the item's log (`rewriteGiven`), which has them also when this store lost them.
+   */
+  function givenToRewrite(job: Job | undefined, item: WorkItem): (string | undefined)[] {
+    const rewrite = parkedRewrite(job);
+    if (!job || !rewrite) return [];
+    const set = parkSet(job);
+    const kept = loadAnswers(store).filter((answer) => refKey(answer.subject) === refKey(item.ref) && answer.set === set);
+    const logged = rewriteGiven(job, item);
+    return rewrite.questions.map((question, index) => kept.find((answer) => answer.question === question.question)?.answer ?? logged[index]);
   }
 
   /**
@@ -1852,7 +1870,12 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       : proposedLabels;
     // A rewrite posted as comments on GitHub or Jira is answered there; else in the item's log (meta branch), or as this store's answers.
     const posted = options.questions && subject.host === options.questions.host ? rewritePosted(job) : undefined;
-    const decision: RewriteDecision = { item, rewrite, answers, action, keeps, newText, labelChange, parkReason: parkedReason, set: parkSet(job!) };
+    // One answer per question: one given by its index before (meta branch, #444) stands, and the decision takes it as given; one that
+    // says otherwise is refused. (On GitHub and Jira such an answer is a reply the tick follows, `followRewrite`.)
+    const byIndex = posted ? [] : givenToRewrite(job, item);
+    const contradicted = rewrite.questions.findIndex((question, index) => byIndex[index] !== undefined && !sameAnswerTo(question, byIndex[index]!, answers[index]!));
+    if (contradicted >= 0) return sendError(response, 409, "ALREADY_ANSWERED", `Question ${contradicted + 1} of the rewrite on ${ref} has an answer already: ${byIndex[contradicted]}. Decide with that answer, or reload the item.`);
+    const decision: RewriteDecision = { item, rewrite, answers, given: byIndex, action, keeps, newText, labelChange, parkReason: parkedReason, set: parkSet(job!) };
     const sink = posted ? postedRewrite(decision, posted) : itemRewrite(decision);
     // Where the host keeps the answers (GitHub, Jira), they are read back from it; elsewhere this store records them.
     const onHost = sink.on === "host";

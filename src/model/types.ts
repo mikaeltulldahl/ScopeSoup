@@ -568,7 +568,7 @@ export interface ParkedRewrite {
    * `index`: its place among the answers `POST /api/rewrite` takes; one that asks nothing any more is left out here (decision 184).
    * `stopsOn`: an answer that stops the Item (close it as a duplicate, hold for a conflict) and still keeps the rewrite.
    */
-  questions: { index: number; question: string; options: DecisionOption[]; recommendation: string; context?: string; multiSelect?: true; stopsOn?: string; /** A link the triage proposed (#368): answered Accept or Reject. */ link?: { type: LinkType; item: Ref; reason?: string } }[];
+  questions: { index: number; question: string; options: DecisionOption[]; recommendation: string; context?: string; multiSelect?: true; stopsOn?: string; /** A link the triage proposed (#368): answered Accept or Reject. */ link?: { type: LinkType; item: Ref; reason?: string }; /** Answered by its index before the decision (#444): the decision takes it. */ answer?: string }[];
   /** The label changes proposed with the rewrite (existing labels only, never `scopesoup:*`), applied with it at Accept. */
   labels?: LabelChange;
   /** Labels the triage named that the repository does not have: dropped, and noted here. */

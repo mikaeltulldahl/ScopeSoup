@@ -7,7 +7,7 @@ import type { Batch, Change, Ref, Parked, ParkedAsk, Run, Session, WorkItem } fr
 import { refKey } from "../model/types.ts";
 import type { Job } from "../orchestrator/jobs.ts";
 import { descriptionChanged } from "../core/rewriteBody.ts";
-import { loadJobs, rewritePosted, resumesStep, parkedOf, stepAt, askOf, answeredOf, answeredElsewhere, postingProblem, settledWords, askedInLog, rewriteLeft, pushNotice, keepsOf } from "../orchestrator/jobs.ts";
+import { loadJobs, rewriteGiven, rewritePosted, resumesStep, parkedOf, stepAt, askOf, answeredOf, answeredElsewhere, postingProblem, settledWords, askedInLog, rewriteLeft, pushNotice, keepsOf } from "../orchestrator/jobs.ts";
 import { phaseOf, pickOf } from "../orchestrator/phase.ts";
 import { readOwedPushes } from "../orchestrator/owedPushes.ts";
 import { busyElsewhere, busyItems, sameFilesWait } from "../orchestrator/candidates.ts";
@@ -156,13 +156,15 @@ function parkedAsk(job: Job, item: WorkItem | null): ParkedAsk {
     }
     case "rewrite": {
       const { original, text, round, questions, labels, droppedLabels } = ask.rewrite;
+      // A question answered by its index before the decision (#444), which the decision takes as given.
+      const given = rewriteGiven(job, item);
       return {
         is: "rewrite", left: rewriteLeft(job, item) === "rewrite" ? "rewrite" : "all",
         // The one reading of whether Accept is still possible (`descriptionChanged`), for the card and the page.
         ...(item && descriptionChanged(ask.rewrite, item, rewritePosted(job) !== undefined) ? { description: "changed" as const } : {}),
         rewrite: {
           original, text, round,
-          questions: questions.map(({ question, options, recommendation, context, multiSelect, stopsOn, link }, index) => ({ index, question, options, recommendation, ...(context ? { context } : {}), ...(multiSelect ? { multiSelect } : {}), ...(stopsOn ? { stopsOn } : {}), ...(link ? { link } : {}) })),
+          questions: questions.map(({ question, options, recommendation, context, multiSelect, stopsOn, link }, index) => ({ index, question, options, recommendation, ...(context ? { context } : {}), ...(multiSelect ? { multiSelect } : {}), ...(stopsOn ? { stopsOn } : {}), ...(link ? { link } : {}), ...(given[index] !== undefined ? { answer: given[index] } : {}) })),
           ...(labels ? { labels } : {}), ...(droppedLabels ? { droppedLabels } : {}),
         },
       };

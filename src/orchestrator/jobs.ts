@@ -1530,6 +1530,32 @@ export function answeredInLog(job: Job, item: DecidedOn): boolean {
 }
 
 /**
+ * The answers a person gave one by one, by index, to the questions of the rewrite the job is parked on (#444), in order: on GitHub and
+ * Jira the replies to its question comments; on the meta branch the log's answer lines that name the park's set and the question's text.
+ */
+export function rewriteGiven(job: Job | undefined, item: Pick<WorkItem, "answers" | "log"> | null | undefined): (string | undefined)[] {
+  const rewrite = parkedRewrite(job);
+  if (!job || !rewrite) return [];
+  const posted = rewritePosted(job);
+  if (posted) return posted.questions.map((id) => item?.answers?.find((answer) => answer.to === id)?.answer);
+  const set = parkSet(job);
+  const lines = (item?.log ?? []).filter((line) => line.kind === "answer" && !line.by.agent && line.fields.to === undefined && line.fields.toSet === set);
+  return rewrite.questions.map((question) => {
+    const line = lines.find((each) => each.fields.toQuestion === question.question);
+    return typeof line?.fields.answer === "string" ? line.fields.answer : undefined;
+  });
+}
+
+/** Whether two answers to `question` say the same: the same words, or the same option (its label, with or without its description). */
+export function sameAnswerTo(question: Pick<Decision, "options">, one: string, other: string): boolean {
+  if (one.trim().toLowerCase() === other.trim().toLowerCase()) return true;
+  return question.options.some((option) => {
+    const label = typeof option === "string" ? option : option.label;
+    return picks(one, label) && picks(other, label);
+  });
+}
+
+/**
  * What of the rewrite the job is parked on the host has no answer to, from the answers read back: "nothing" when the rewrite comment has
  * its answer (Accept, Edit or Reject, on any board), "rewrite" when only each question comment has one.
  */

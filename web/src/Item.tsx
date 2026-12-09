@@ -985,17 +985,29 @@ function RewritePanel({ page, rewrite, reload, primary }: { page: ItemPage; rewr
   const parked = page.parked!;
   const questions: PanelQuestion[] = rewrite.questions.map((question) => ({
     id: `rewrite:${parked.at}:${question.index}`, question: question.question, options: question.options, recommendation: question.recommendation,
-    ...(question.context ? { context: question.context } : {}), ...(question.multiSelect ? { multiSelect: true } : {}), entry: {},
+    ...(question.context ? { context: question.context } : {}), ...(question.multiSelect ? { multiSelect: true } : {}),
+    // Answered by its index before (#444): shown, and the decision sends that answer.
+    ...(question.answer !== undefined ? { answered: question.answer } : {}), entry: {},
   }));
   // The recommendation picked to begin with: its option, or (matching none) its words as Other.
-  const start = () => Object.fromEntries(questions.map((question): [string, Held] => {
+  const recommendation = () => Object.fromEntries(questions.map((question): [string, Held] => {
     const row = optionRows(question.options, question.recommendation).find((each) => each.recommended);
     return [question.id, row ? { picked: [row.label], other: null } : { picked: [], other: question.recommendation ?? "" }];
   }));
+  // A question answered already begins with its answer: its option, or its words as Other.
+  const start = () => ({
+    ...recommendation(),
+    ...Object.fromEntries(questions.flatMap((question): [string, Held][] => {
+      const given = question.answered;
+      if (given === undefined) return [];
+      const row = optionRows(question.options, question.recommendation).find((each) => given.trim().toLowerCase() === each.label.toLowerCase() || given.trim().toLowerCase().startsWith(`${each.label.toLowerCase()}:`));
+      return [[question.id, row ? { picked: [row.label], other: null } : { picked: [], other: given }]];
+    })),
+  });
   const [kept, change, sent] = useHeld(page.item.key, questions.map((question) => question.id), start);
-  // A question that comes back while the page is open (its Item was reopened) begins with its recommendation too.
-  const held = { ...start(), ...kept };
-  const recommended = questions.map((question) => answerText(start()[question.id], sendOf(question, "label")));
+  // A question that comes back while the page is open (its Item was reopened) begins with its recommendation too; one answered already, with its answer.
+  const held = { ...start(), ...kept, ...Object.fromEntries(questions.filter((question) => question.answered !== undefined).map((question) => [question.id, start()[question.id]!])) };
+  const recommended = questions.map((question) => answerText(recommendation()[question.id], sendOf(question, "label")));
   const answers = questions.map((question) => answerText(held[question.id], sendOf(question, "label")));
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(rewrite.text);

@@ -117,8 +117,12 @@ function parkAnswered(i: ItemObs): boolean {
   if (!parked || !i.host) return false;
   const set = `${i.job!.parks ?? 0}@${parked.at}`;
   const log = i.host.log ?? [];
-  const asked = log.filter((line) => line.kind === "question" && line.fields.set === set).map((line) => Date.parse(line.at));
-  return log.some((line) => line.kind === "answer" && !line.by.agent && (line.fields.toSet === set || (typeof line.fields.to === "string" && asked.includes(Date.parse(line.fields.to)))));
+  const lines = log.filter((line) => line.kind === "question" && line.fields.set === set);
+  const asked = lines.map((line) => Date.parse(line.at));
+  // By its set, an answer with `toQuestion` answers only a question line of that text: one to a rewrite's question by its index (#444)
+  // names a question the rewrite's one line does not ask, and leaves the park waiting for its decision.
+  const ofSet = (line: (typeof log)[number]): boolean => line.fields.toSet === set && (typeof line.fields.toQuestion !== "string" || lines.some((one) => one.fields.question === line.fields.toQuestion));
+  return log.some((line) => line.kind === "answer" && !line.by.agent && (ofSet(line) || (typeof line.fields.to === "string" && asked.includes(Date.parse(line.fields.to)))));
 }
 
 /** Whether a person on another machine's board answered every question of the set this machine's job is parked on, as its store reads the log. */
