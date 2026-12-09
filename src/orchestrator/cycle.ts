@@ -356,12 +356,17 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | unde
  */
 export async function endOpenQuestions(ctx: Context, job: Job, item: WorkItem | null, why: string, askedBy: "this-machine" | "any-machine" = "this-machine"): Promise<number | "failed"> {
   if (!item || !parkedOf(job)) return 0;
-  // On GitHub the questions are comments of the Item's own, whichever machine asked: each is answered there, and the rewrite waiting with them.
+  // On GitHub the questions are comments of the Item's own, which name no machine: the park's are answered there, and its rewrite with
+  // them. Another question of Scope Soup's open on the issue (another Item's triage asked it) is left, unless any machine's may go.
   const { answerQuestion, answerQuestions } = ctx.deps.actions;
   if (answerQuestion) {
-    const posts = (item.openQuestions ?? []).filter((question) => question.id !== undefined && question.by.agent).map((question) => ({ to: question.id!, answer: { answer: why, ...(question.proposal ? { proposal: "rejected" as const } : {}) } }));
+    const posted = rewritePosted(job);
+    const park = new Set([...(parkedOf(job)?.questions ?? []), ...(posted?.questions ?? [])]);
+    const posts = (item.openQuestions ?? [])
+      .filter((question) => question.id !== undefined && question.by.agent && (askedBy === "any-machine" || park.has(question.id)))
+      .map((question) => ({ to: question.id!, answer: { answer: why, ...(question.proposal ? { proposal: "rejected" as const } : {}) } }));
     const rewrite = item.hostRecord?.rewrite?.id;
-    if (rewrite !== undefined) posts.push({ to: rewrite, answer: { answer: why, proposal: "rejected" as const } });
+    if (rewrite !== undefined && (askedBy === "any-machine" || rewrite === posted?.id)) posts.push({ to: rewrite, answer: { answer: why, proposal: "rejected" as const } });
     if (posts.length === 0) return 0;
     try {
       if (posts.length > 1 && answerQuestions) await answerQuestions(job.item, posts);

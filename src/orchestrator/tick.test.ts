@@ -6028,6 +6028,26 @@ async function questionWorld(clocked = false, numbers: number[] = [1]) {
 /** Issue 1's labels, without `scopesoup:todo`, which the worlds put on so the Item is in To do (decision 121). */
 const labelsOn = (fake: ReturnType<typeof fakeIssues>): string[] => fake.issues.get("1")!.labels.map((label) => (typeof label === "string" ? label : label.name)).filter((name) => name !== "scopesoup:todo");
 
+test("an Item parked on GitHub and moved to Backlog elsewhere answers its park's questions there, not another question open on the issue", async () => {
+  const { w, fake, host, deps, sync } = await questionWorld();
+  const real = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: w.store });
+  deps.actions.answerQuestion = real.answerQuestion;
+  deps.actions.answerQuestions = real.answerQuestions;
+  w.runner.end("1", "succeeded", { ...TRIAGE_OK, questions: [QUESTION] });
+  await tick(deps);
+  assert.equal(parkedOf(loadJobs(w.store)[ghKey("1")])?.as, "needs-decision");
+  // A question of Scope Soup's that is not this park's: another Item's triage asked it about this one.
+  await real.askQuestions!(ghRef("1"), [{ question: "Split it?", options: [{ label: "Yes", description: "Two Items." }, { label: "No", description: "One Item." }], parked: "needs-decision", step: "triage" }]);
+  // Moved to Backlog on a board that did not know the park.
+  const issue = fake.issues.get("1")!;
+  issue.labels = issue.labels.filter((label) => (typeof label === "string" ? label : label.name) !== "scopesoup:todo");
+  await sync();
+  await tick(deps);
+  assert.equal(loadJobs(w.store)[ghKey("1")], undefined);
+  const open = (await host.work.getWork(ghRef("1")))?.openQuestions ?? [];
+  assert.deepEqual(open.map((question) => question.question), ["Split it?"]);
+});
+
 test("an Item parked on two questions posts two question comments and the label; A2: and A1: replies from trusted authors release it", async () => {
   const { w, fake, deps, sync } = await questionWorld();
   w.runner.end("1", "succeeded", TWO_QUESTIONS);
