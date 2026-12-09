@@ -38,12 +38,23 @@ const closedAsksNothing = (why: string): Reading => ({
   why, as: (o) => ({ ...o, items: o.items.map((i) => { const { openQuestions, ...silent } = i.item; void openQuestions; const item = closed(i) ? silent : i.item; return { ...i, item, host: i.host && item }; }) }),
 });
 
+/** Rings as this machine has read them, without those its board shows as a person's to end. */
+const shownRing = (why: string): Reading => ({
+  why,
+  as: (o) => {
+    const shown = (i: ItemObs): boolean => i.card?.actor === "anyone" && i.card.reason.includes("wait on each other");
+    return { ...o, items: o.items.filter((i) => !shown(i)).map((i) => ({ ...i, host: i.host && i.item })) };
+  },
+});
+
 const READINGS: Record<string, Reading> = {
   A3: asRead("a reply or a deleted comment on GitHub settles the question there before this machine has read it"),
   A7: {
     why: "a rewrite decided on GitHub is settled by the board that decided it; when that board's request broke after its comment landed, this machine goes on once DECIDED_WAIT_MS is over (#432)",
     as: (o) => ({ ...o, items: o.items.filter((i) => !decidedLately(i, o.at)) }),
   },
+  H2: shownRing("GitHub takes a ring of blockers, or a child blocked by its parent (with Scope Soup's parents waiting for their children, a ring too), made there by a person or with a link of the board's before the next read of the relationships: the board shows it as a person's to end"),
+  K5: shownRing("as H2"),
   A5: { why: "a reopen on GitHub is in the store after the next poll, so an Item whose state there is another is left out", as: (o) => ({ ...o, items: o.items.filter((i) => !i.host || closed(i) === closed({ ...i, item: i.host })) }) },
   B1: {
     why: "a reply is the Item's answer from the poll that reads it (P4), for as long as its comment stands",

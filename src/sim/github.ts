@@ -234,15 +234,10 @@ export class SimGithub {
     return comment;
   }
 
-  /** Whether `from` waits for `to`, or is below it, through any number of blockers, sub-issues and parents. */
-  reaches(from: string, to: string, seen = new Set<string>()): boolean {
-    if (from === to) return true;
-    if (seen.has(from)) return false;
-    seen.add(from);
-    const parentOf = (id: string): string | undefined => /\/(\d+)$/.exec(this.issue(id)?.parent_issue_url ?? "")?.[1];
-    const blockers = [...this.fake.issues].filter(([, issue]) => this.fake.blockedBy.get(from)?.has(issue.id!)).map(([id]) => id);
-    const near = [...blockers, ...[parentOf(from)].filter((id) => id !== undefined), ...[...this.fake.issues.keys()].filter((id) => parentOf(id) === from)];
-    return near.some((id) => this.reaches(id, to, seen));
+  /** Whether `above` is `below` or one of its parents, grandparents and so on. */
+  above(above: string, below: string): boolean {
+    for (let at: string | undefined = below; at !== undefined; at = /\/(\d+)$/.exec(this.issue(at)?.parent_issue_url ?? "")?.[1]) if (at === above) return true;
+    return false;
   }
 
   deleteComment(id: number): void {

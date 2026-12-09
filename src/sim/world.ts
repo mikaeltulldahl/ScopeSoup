@@ -1075,15 +1075,14 @@ export class SimWorld {
         const to = github.issue(other)!;
         if (r.chance(0.5)) {
           const has = github.fake.blockedBy.get(id)?.has(to.id!) === true;
-          // A person makes no ring of waits: nobody but they could end it.
-          if (!has && github.reaches(other, id)) return this.skip();
           if (has) await github.person("DELETE", `/${id}/dependencies/blocked_by/${to.id}`);
           else await github.person("POST", `/${id}/dependencies/blocked_by`, { issue_id: to.id });
           this.did(id, "/api/item/link", { [has ? "remove" : "add"]: { type: "blockedBy", item: other } });
           return done("link-blocker");
         }
         const had = /\/(\d+)$/.exec(issue.parent_issue_url ?? "")?.[1];
-        if (!had && github.reaches(other, id)) return this.skip();
+        // GitHub is taken to refuse a loop of sub-issues; a ring of blockers, or a child blocked by its parent, it takes.
+        if (!had && github.above(id, other)) return this.skip();
         if (had) await github.person("DELETE", `/${had}/sub_issue`, { sub_issue_id: issue.id });
         else await github.person("POST", `/${other}/sub_issues`, { sub_issue_id: issue.id });
         this.did(id, "/api/item/link", { [had ? "remove" : "add"]: { type: "parent", item: had ?? other } });
