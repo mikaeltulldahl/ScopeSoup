@@ -9,6 +9,7 @@ import type { FakeIssues, FakeState } from "../hosts/github/fakeIssues.ts";
 import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
 import type { RestComment, RestIssue } from "../hosts/github/rest.ts";
 import type { MemoryRecords } from "../hosts/memoryRecords.ts";
+import { foldRecord } from "../hosts/records.ts";
 import type { WorkItem } from "../model/types.ts";
 import { optionText, refKey } from "../model/types.ts";
 import type { Rng } from "./random.ts";
@@ -273,7 +274,8 @@ export class SimGithub {
 
   /**
    * Each question of Scope Soup's on the issue that stands, with the first answer that names it: a comment by Scope Soup for the board's
-   * person (its marker), or a collaborator's reply that begins `A<n>:`, or `A:` for the newest question open then. The checker's own reading.
+   * person (its marker), or a collaborator's reply that begins `A<n>:`, or `A:` for the newest question open then; with none, the answer
+   * Scope Soup's record keeps for it, as the work went on from it before its comment was deleted (#472). The checker's own reading.
    */
   answered(id: string): { asked: AskedComment; answer?: { comment: number; text: string; reply: boolean } }[] {
     const out: { asked: AskedComment; answer?: { comment: number; text: string; reply: boolean } }[] = [];
@@ -301,6 +303,11 @@ export class SimGithub {
         const target = n ? free.find((one) => one.asked.n === Number(n)) : free.at(-1);
         if (target && answer!.trim()) target.answer = { comment: comment.id, text: answer!.trim(), reply: true };
       }
+    }
+    const kept = foldRecord({ host: "github", kind: "work", id }, this.fake.records.of({ host: "github", id })).answered;
+    for (const each of out) {
+      const answer = each.answer ? undefined : kept.get(String(each.asked.id));
+      if (answer) each.answer = { comment: 0, text: answer.answer, reply: false };
     }
     return out;
   }

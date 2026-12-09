@@ -204,7 +204,7 @@ function fromSet(job: Job, question: OpenQuestion): string {
 
 /**
  * The job a GitHub or Jira Item's record and comments describe, or null when the Item may start as new. Pure. A triage rewrite
- * that waits comes back with its round, questions and rewrite comment: `original` is the body when its sha256 is the rewrite's
+ * that waits, and that the work did not go past (`wentPast`), comes back with its round, questions and rewrite comment: `original` is the body when its sha256 is the rewrite's
  * `bodySha`, else the current body, and the parked state's reason says so. Open question comments come back as the parked state that names them,
  * so their answers are read from the host. Otherwise the log's last session says which step starts again, as on the meta branch.
  */
@@ -219,7 +219,7 @@ export function jobFromHost(item: WorkItem): Job | null {
   if (startedAt === undefined) return null;
   const { job, sessions, approved } = fromLines(item, log, startedAt);
 
-  if (rewrite) {
+  if (rewrite && !wentPast(log, rewrite.at)) {
     const questions = rewrite.questions.map((each): Decision => {
       const link = linkAsked(item.ref, each.question);
       return { ...plainChoices(decisionOf(each)), ...(link ? proposing(item.ref, { ...link, ...(each.context ? { reason: each.context } : {}) }) : {}) };
@@ -249,6 +249,17 @@ export function jobFromHost(item: WorkItem): Job | null {
     return job;
   }
   return resumeFromLines(job, log, sessions, approved);
+}
+
+/**
+ * Whether the work went on past a rewrite comment written at `at` that has no decision (#458): a session of Scope Soup's ended after it
+ * and named the next step, or was another step's than triage. The session that asked writes its line after the comment, naming no next
+ * step: that is not going on. A rewrite whose questions were answered otherwise than recommended stays without a decision while its
+ * triage runs again with the answers; a triage that then rewrites nothing posts nothing, and the old comment reads as waiting. A wrap-up
+ * only sums up. Pure.
+ */
+function wentPast(log: readonly LogRecord[], at: string): boolean {
+  return log.some((line) => line.kind === "session" && line.fields.wrapUp !== true && Date.parse(line.at) > Date.parse(at) && (line.fields.next !== undefined || line.fields.role !== "triage"));
 }
 
 /** The job's start from Scope Soup's log lines: branch, head, review rounds, and what the sessions answered as far as the cycle reads it. */

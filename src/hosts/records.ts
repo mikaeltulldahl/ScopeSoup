@@ -7,7 +7,7 @@
 import { randomUUID } from "node:crypto";
 import type { BegunRestructuring } from "../model/restructure.ts";
 import { begunIn } from "../model/restructure.ts";
-import type { Assumption, AssumptionSettled, KeptLinkType, LogRecord, Ref, WorkItem } from "../model/types.ts";
+import type { Assumption, AssumptionSettled, KeptLinkType, LogRecord, RecordedAnswer, Ref, WorkItem } from "../model/types.ts";
 import { KEPT_LINK_TYPES } from "../model/types.ts";
 import type { Cursor, Host, WorkPort, WritePort } from "../ports/host.ts";
 import { AlreadyAnswered, WorkGone, WriteLater } from "../ports/host.ts";
@@ -84,7 +84,15 @@ export interface ItemRecord {
   deleted: { question: string; n?: number }[];
   asked: number;
   restructurings: BegunRestructuring[];
+  /**
+   * The answers the work went on from, by the id of the question or rewrite comment they answer (#472): they stay the answer when their
+   * comment is deleted later. The first line that names a comment stands.
+   */
+  answered: Map<string, KeptAnswer>;
 }
+
+/** An answer as the record keeps it: as it was read from its comment. */
+export type KeptAnswer = Omit<RecordedAnswer, "subject" | "to" | "set">;
 
 const str = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
 const count = (value: unknown): number => (typeof value === "number" && Number.isInteger(value) && value > 0 ? value : 0);
@@ -112,7 +120,7 @@ function foldLinks(record: ItemRecord, self: string, fields: Record<string, unkn
  * the remote took first has it.
  */
 export function foldRecord(item: Ref, lines: readonly LogRecord[]): ItemRecord {
-  const record: ItemRecord = { log: [], links: new Map(), verdicts: new Map(), deleted: [], asked: 0, restructurings: begunIn(lines) };
+  const record: ItemRecord = { log: [], links: new Map(), verdicts: new Map(), deleted: [], asked: 0, restructurings: begunIn(lines), answered: new Map() };
   for (const line of lines) {
     const { fields } = line;
     switch (line.kind) {
@@ -158,6 +166,9 @@ export function foldRecord(item: Ref, lines: readonly LogRecord[]): ItemRecord {
         break;
       case "restructuring":
         break;
+      case "answered":
+        if (line.by.agent) for (const each of Array.isArray(fields.answers) ? (fields.answers as unknown[]) : []) foldAnswer(record, each);
+        break;
       case "links":
         foldLinks(record, item.id, fields);
         record.log.push(line);
@@ -168,6 +179,20 @@ export function foldRecord(item: Ref, lines: readonly LogRecord[]): ItemRecord {
   }
   if (record.vote === 0) delete record.vote;
   return record;
+}
+
+/** One answer of an `answered` line, unless its comment has one already or it is not an answer. */
+function foldAnswer(record: ItemRecord, value: unknown): void {
+  const fields = given(value);
+  const to = str(fields.to);
+  const answer = str(fields.answer);
+  const at = str(fields.at);
+  if (!to || !answer || Number.isNaN(Date.parse(at)) || record.answered.has(to)) return;
+  const kept: KeptAnswer = { answer, by: str(fields.by) || "ghost", at };
+  for (const name of ["question", "askedAt", "textHash"] as const) if (str(fields[name])) kept[name] = str(fields[name]);
+  if (Array.isArray(fields.options)) kept.options = fields.options.filter((each): each is string => typeof each === "string");
+  if (fields.proposal === "accepted" || fields.proposal === "edited" || fields.proposal === "rejected") kept.proposal = fields.proposal;
+  record.answered.set(to, kept);
 }
 
 /** The claim, while it stands at `now` (ms). */
@@ -363,6 +388,17 @@ export async function keepDeleted(records: Records, item: Ref, deleted: readonly
   const add = deleted.filter((each) => !had.deleted.some((one) => one.question === each.question && one.n === each.n));
   if (add.length === 0 && asked <= had.asked) return;
   await records.append([{ item, kind: "withdrawn", by: SCOPESOUP, fields: { questions: add.map((each) => ({ question: each.question, ...(each.n ? { n: each.n } : {}) })), asked } }]);
+}
+
+/**
+ * Keeps the answers the work went on from (#472), those with a comment to answer that the record does not keep yet, in one line: a
+ * person who deletes an answer comment afterwards does not open its question or rewrite again.
+ */
+export async function keepAnswers(records: Records, item: Ref, answers: readonly RecordedAnswer[]): Promise<void> {
+  const had = recordIn(await records.read("none"), item).answered;
+  const add = answers.flatMap(({ subject: _subject, to, set: _set, ...rest }) => (to !== undefined && !had.has(to) ? [{ to, ...rest }] : []));
+  if (add.length === 0) return;
+  await records.append([{ item, kind: "answered", by: SCOPESOUP, fields: { answers: add } }]);
 }
 
 /** What a host with records offers beside its own ports: the project's votes (one commit for all that one action changes), and who holds a claim. */

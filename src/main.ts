@@ -342,7 +342,7 @@ async function main(): Promise<void> {
         },
       }];
     }
-    if (writable && actions.answerQuestion) questions = { host: writable.info.id, answer: actions.answerQuestion, ...(actions.answerQuestions ? { answerMany: actions.answerQuestions } : {}), ...(actions.checkRewrite ? { checkRewrite: actions.checkRewrite } : {}) };
+    if (writable && actions.answerQuestion) questions = { host: writable.info.id, answer: actions.answerQuestion, ...(actions.answerQuestions ? { answerMany: actions.answerQuestions } : {}), ...(actions.checkRewrite ? { checkRewrite: actions.checkRewrite } : {}), ...(actions.keepAnswers ? { keep: actions.keepAnswers } : {}) };
     // Windows: the machine is kept from sleeping while sessions run or work waits (the project can switch it off).
     const awake = createKeepAwake({
       onChange: (holding) => store.appendEvent({ kind: "orchestrator.keep_awake", actor: "orchestrator", data: { holding, reason: holding ? "Keeping the machine awake: sessions run or work is waiting." : "Not keeping the machine awake: there is nothing to do." } }, iso()),

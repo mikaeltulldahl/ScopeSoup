@@ -326,6 +326,8 @@ export interface ServerOptions {
     answerMany?(item: Ref, answers: { to: string | null; answer: AnswerWrite }[]): Promise<{ open: number } | null>;
     /** Throws `BodyChanged` when the issue's body changed since the rewrite comment was written (Accept is then refused). */
     checkRewrite?(item: Ref, rewrite: string): Promise<void>;
+    /** The work goes on from the answers on the item's host: its record keeps them, so a deleted answer comment opens nothing again (#472). */
+    keep?(item: Ref): Promise<void>;
   };
   /**
    * Where a triage rewrite's label changes are written at Accept on a host whose items are issues (GitHub, with writes on):
@@ -1022,6 +1024,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (job && parkedOf(job)) {
       const settled = questionsSettled(job, after);
       if (settled && !settled.withdrawn) released = releaseJob(store, item.ref, by().who, at, settled.reason);
+      if (released && settled) await keepAnswers(item.ref);
       // A rewrite's questions are followed by the tick (`followRewrite`), as replies on the host are: all the recommendations leave the rewrite for Accept.
       else if (waits.length === 0 && !rewritePosted(job) && parkedForAnswer(phaseOf(job))) {
         released = releaseJob(store, item.ref, by().who, at, `${by().who} answered: ${posts.map((post) => post.text).join(" | ")}`);
@@ -1927,9 +1930,24 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const outcome = store.tx(() => settleRewrite(store, subject, answers, action, by().who, at, parkedAt, newText === undefined ? [] : [newText, inertText(newText)], written));
     options.onRefresh?.();
     if ("refused" in outcome) return sendError(response, 409, outcome.refused === "parked-changed" ? "PARKED_CHANGED" : "NO_REWRITE", `${ref} parked on another rewrite now, or none: reload the item. Your answers are on ${subject.host}.`);
+    await keepAnswers(subject);
     await finishAccepted(item, rewrite, answers);
     if (written || labelsDone) await options.syncNow?.();
     return sendJson(response, 200, { recorded: true, ...("rerun" in outcome ? { rerun: true } : { settled: outcome.settled }), ...(written ? { written: true } : {}), ...(labelsDone ? { labels: labelsDone } : {}) });
+  }
+
+  /**
+   * The job went on from the answers on the item's host: its record keeps them (#472). A failure is said; the answers stand on the host,
+   * and only a deletion of their comment would open them again.
+   */
+  async function keepAnswers(subject: Ref): Promise<void> {
+    const keep = options.questions?.keep;
+    if (!keep) return;
+    try {
+      await keep(subject);
+    } catch (error) {
+      store.appendEvent({ kind: "orchestrator.host_write_failed", subject: refKey(subject), actor: by().who, data: { reason: `Could not keep the answers on ${subject.id} in its record: ${error instanceof Error ? error.message : String(error)}` } }, now().toISOString());
+    }
   }
 
   /** Items whose restructuring is being carried out now: a second press is refused instead of doing it twice. */

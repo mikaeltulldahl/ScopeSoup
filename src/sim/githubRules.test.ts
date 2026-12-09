@@ -204,4 +204,30 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       ]);
     }
   });
+
+  test("J2: seed 26 long, shrunk: the To do label a person puts on an issue on GitHub is their move into To do", async () => {
+    await holdsOn("J2", { items: 5, level: 4, slots: 3, steps: 80, profile: "normal", on: "github" }, [
+      { kind: "new-item", v: 594383 },
+      { kind: "sync" },
+      { kind: "tick" },
+      { kind: "on-github", item: "1006", act: "label", v: 348116 },
+      { kind: "lane", item: "1003", to: "todo" },
+    ]);
+  });
+
+  test("P7 and A1: shrunk (#472): an answer comment deleted on GitHub after the work went on from it opens no rewrite again", async () => {
+    for (const rule of ["P7", "A1"]) {
+      await holdsOn(rule, { items: 5, level: 4, slots: 2, steps: 80, profile: "normal", on: "github" }, [
+        { kind: "tick" },
+        { kind: "end", item: "1002", v: 756936 },
+        { kind: "tick" },
+        { kind: "answer", item: "1002", v: 164505 },
+        { kind: "on-github", item: "1002", act: "delete-comment", v: 474968 },
+        { kind: "tick" },
+        { kind: "tick" },
+        { kind: "tick" },
+        { kind: "tick" },
+      ]);
+    }
+  });
 });

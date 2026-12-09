@@ -389,6 +389,15 @@ export function createHostActions(deps: HostActionsDeps): Actions {
         async settleQuestions(item: Ref) {
           if (mine(item)) await write.settleQuestions!(item);
         },
+        ...(write.keepAnswers
+          ? {
+            async keepAnswers(item: Ref) {
+              if (!mine(item)) return;
+              await write.keepAnswers!(item);
+              await readAfterWrite(item);
+            },
+          }
+          : {}),
       }
       : {}),
     // Deleted questions are kept in the records, and the other open ones withdrawn; the re-read goes into the store at once.
