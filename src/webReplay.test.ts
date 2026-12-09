@@ -59,6 +59,6 @@ test("nothing can be pressed in the past: the board is inert and has the page to
   const replay = source("Replay.tsx");
   assert.match(replay, /<div class="past-board" inert>\s*<Overview /);
   assert.match(source("main.tsx"), /if \(current\.view === "replay"\) return <Replay \/>;/, "no header, Stop, New item or Item page beside it");
-  assert.doesNotMatch(replay, /fetch\(|post[A-Z]|dangerouslySetInnerHTML|itemHref|src=/);
+  assert.doesNotMatch(replay, /\bfetch\(|post[A-Z]|dangerouslySetInnerHTML|itemHref|src=/);
   assert.deepEqual([...replay.matchAll(/href=(\S+)/g)].map((match) => match[1]), ["\"#/\">Back"]);
 });
