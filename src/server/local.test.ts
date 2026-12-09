@@ -112,11 +112,14 @@ describe("which pages may frame a board", { concurrency: 4 }, () => {
 describe("what a page of another site may ask", { concurrency: 4 }, () => {
   test("nothing of the API, read or write, directly or through the app; a link to the board still opens it", async () => {
     const from = async (site: string | undefined, port: number, path: string) => (await ask(port, path, { Host: `127.0.0.1:${port}`, ...(site ? { "Sec-Fetch-Site": site } : {}) })).status;
-    for (const path of ["/api/board", "/api/events", "/api/public-code", "/api/branch-protection", "/api/item/branch?id=A-1"]) {
-      assert.equal(await from("cross-site", projectPort, path), 403, path);
-      assert.equal(await from("cross-site", appPort, `/p/one-aaaaaa${path}`), 403, `the app, ${path}`);
+    // A page of another port on this machine is "same-site": refused as well.
+    for (const site of ["cross-site", "same-site", "unknown"]) {
+      for (const path of ["/api/board", "/api/events", "/api/public-code", "/api/branch-protection", "/api/item/branch?id=A-1"]) {
+        assert.equal(await from(site, projectPort, path), 403, `${site} ${path}`);
+        assert.equal(await from(site, appPort, `/p/one-aaaaaa${path}`), 403, `the app, ${site} ${path}`);
+      }
+      assert.equal(await from(site, appPort, "/app/api/status"), 403, site);
     }
-    assert.equal(await from("cross-site", appPort, "/app/api/status"), 403);
     // The board's own requests, an address typed in, and a program that is no browser.
     for (const site of ["same-origin", "none", undefined]) {
       assert.equal(await from(site, projectPort, "/api/board"), 200, site);

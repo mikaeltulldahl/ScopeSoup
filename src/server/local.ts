@@ -13,8 +13,14 @@ export function isLoopbackHost(hostHeader: string | undefined): boolean {
   return hostHeader !== undefined && isLoopback(hostHeader.replace(/:\d+$/, ""));
 }
 
-/** Whether the browser says a page of another site made the request. Browsers say it on loopback and https, programs never. */
-export const isCrossSite = (request: IncomingMessage): boolean => request.headers["sec-fetch-site"] === "cross-site";
+/**
+ * Whether the browser says a page other than this server's made the request: another site, or another port of this machine
+ * (`same-site`). A typed address says `none`; browsers say it on loopback and https, programs never.
+ */
+export function isCrossSite(request: IncomingMessage): boolean {
+  const site = request.headers["sec-fetch-site"];
+  return site !== undefined && site !== "same-origin" && site !== "none";
+}
 
 /** Whether a request comes from a page of this server, or from no page: a page on another site must not be able to pause the tool through a person's browser. */
 export function sameOrigin(request: IncomingMessage): boolean {
