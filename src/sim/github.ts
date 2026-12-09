@@ -91,6 +91,8 @@ export class SimGithub {
   disturbed = false;
   /** Since the last poll began: every open issue was listed. */
   listedAll = false;
+  /** Writes that took effect though the connection then broke or GitHub answered 502. */
+  landed = 0;
 
   constructor(ctx: GithubContext, items: number) {
     this.ctx = ctx;
@@ -181,6 +183,7 @@ export class SimGithub {
     }
     this.watch(method, url);
     const answer = await this.write(url, init);
+    if (how === "lost" || how === "lost-502") this.landed += 1;
     if (how === "lost") throw new TypeError("fetch failed");
     if (how === "lost-502") return { status: 502, headers: { get: () => null }, json: async () => ({ message: "Server Error" }), text: async () => "Server Error" };
     return answer;

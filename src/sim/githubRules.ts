@@ -4,7 +4,7 @@
 import { readMarker } from "../hosts/github/conventions.ts";
 import { refKey } from "../model/types.ts";
 import { DECIDED_WAIT_MS } from "../orchestrator/cycle.ts";
-import { parkedOf, questionsSettled, rewritePosted } from "../orchestrator/jobs.ts";
+import { askOf, parkedOf, questionsSettled, rewritePosted } from "../orchestrator/jobs.ts";
 import { askedIn, MEMBER, NEEDS_DECISION } from "./github.ts";
 import type { ItemObs, Observation } from "./observe.ts";
 import type { Rule } from "./rules.ts";
@@ -47,6 +47,20 @@ const shownRing = (why: string): Reading => ({
   },
 });
 
+/**
+ * Each write to GitHub takes 300 ms of the clock, also inside a tick, which reads the time once at its start: an Item whose timer ran out
+ * during the tick waited for it when the tick looked.
+ */
+const tickTime = (why: string): Reading => ({
+  why,
+  as: (o, memo) => {
+    const began = (memo.at as string | undefined) ?? o.at;
+    memo.at = o.at;
+    const timer = (i: ItemObs): string | undefined => /"notBefore":"([^"]+)"/.exec(JSON.stringify(i.job?.at ?? null))?.[1];
+    return isTick(o) ? { ...o, items: o.items.filter((i) => { const t = timer(i); return !t || Date.parse(t) <= Date.parse(began); }) } : o;
+  },
+});
+
 const READINGS: Record<string, Reading> = {
   A3: {
     why: "a reply or a deleted comment on GitHub settles the question there before this machine has read it, and the tick after the read follows it (P4)",
@@ -58,6 +72,12 @@ const READINGS: Record<string, Reading> = {
   },
   H2: shownRing("GitHub takes a ring of blockers, or a child blocked by its parent (with Scope Soup's parents waiting for their children, a ring too), made there by a person or with a link of the board's before the next read of the relationships: the board shows it as a person's to end"),
   K5: shownRing("as H2"),
+  B7: {
+    why: "an Accept whose connection broke after the description was written leaves the rewrite waiting over the new text; pressed again it posts only the decision",
+    as: (o) => ({ ...o, items: o.items.filter((i) => { const ask = askOf(i.job); return !(ask?.is === "rewrite" && ask.posted && squash(ask.rewrite.original) !== squash(ask.rewrite.text) && squash(i.item.body ?? "") === squash(ask.rewrite.text)); }) }),
+  },
+  A6: tickTime("each write to GitHub takes time, and a timer may run out while the tick writes"),
+  H5: tickTime("as A6"),
   A5: { why: "a reopen on GitHub is in the store after the next poll, so an Item whose state there is another is left out", as: (o) => ({ ...o, items: o.items.filter((i) => !i.host || closed(i) === closed({ ...i, item: i.host })) }) },
   B1: {
     why: "a reply is the Item's answer from the poll that reads it (P4), for as long as its comment stands",
@@ -89,7 +109,10 @@ const READINGS: Record<string, Reading> = {
     },
   },
   J5: boardOnly("a label changed on GitHub moves that issue only: the move of a parent with its children is the board's"),
-  K1: later("a person links issues on GitHub"),
+  K1: {
+    why: "a person links issues on GitHub, and a link the board asked for is made when the write reached GitHub though its answer was lost",
+    as: (o, memo) => ({ ...o, requests: [...o.requests.map((r) => (r.landed ? { ...r, status: 200 } : r)), ...unread(o, memo)] }),
+  },
   K3: boardOnly("a link made on GitHub is there by itself; GitHub reports it at the next read of the relationships"),
 };
 

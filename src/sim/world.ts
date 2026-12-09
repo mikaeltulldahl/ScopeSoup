@@ -117,6 +117,8 @@ export interface Request {
   shownParkedAt?: string;
   /** Not a request: a person did on GitHub what this one would do (`on-github`). */
   onGithub?: true;
+  /** Refused, yet one of its writes took effect on GitHub before the connection broke. */
+  landed?: true;
 }
 
 /** What an implementor says when it commits nothing and finds nothing left (decision 175). */
@@ -595,6 +597,7 @@ export class SimWorld {
     }
     const text = body === undefined ? "" : JSON.stringify(body);
     const landed = method === "POST" && this.github && item ? this.landing(item) : null;
+    const reachedBefore = this.github?.landed ?? 0;
     const req = Object.assign(Readable.from(text === "" ? [] : [Buffer.from(text)]), {
       url: path, method, headers: { host: "127.0.0.1", "content-type": "application/json", "x-scopesoup-person": PERSON },
     }) as unknown as IncomingMessage;
@@ -630,7 +633,8 @@ export class SimWorld {
     }
     if (status >= 400) landed?.();
     if (method === "POST") {
-      this.ledger.requests.push({ step: this.step, path, body: body ?? {}, status, response: json, ...(item ? { item } : {}) });
+      const reached = status >= 400 && (this.github?.landed ?? 0) > reachedBefore;
+      this.ledger.requests.push({ step: this.step, path, body: body ?? {}, status, response: json, ...(item ? { item } : {}), ...(reached ? { landed: true as const } : {}) });
     }
     return { status, json };
   }
