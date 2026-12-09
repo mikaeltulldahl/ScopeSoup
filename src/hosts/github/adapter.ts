@@ -111,6 +111,8 @@ const NEEDS_WORDS: Record<Needs, string> = {
 };
 /** How long a refused read is left alone before it is asked again. */
 const ASK_AGAIN_MS = 5 * 60_000;
+/** How many issues-list queries keep the cursor their answer gave (`listWork`). */
+export const SERVED_KEPT = 4;
 /** GitHub refuses for lack of a permission: a 403 that is not a rate limit (the runners list also answers 404 without admin rights). */
 const noPermission = (error: unknown, needs: Needs): boolean =>
   error instanceof GitHubError && !error.rateLimited && (error.status === 403 || (needs === "runners" && error.status === 404));
@@ -202,7 +204,11 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     return issueToWork(scope, issue, await blockers(issue));
   };
 
-  /** The cursor each issues list last gave, by its query. */
+  /**
+   * The cursor each issues list last gave, by its query: the last `SERVED_KEPT` queries only, as a poll that failed after its read asks
+   * with the cursor before. Two answers in the same second give the same cursor, so the second's 304 is unchanged; that stays (a later
+   * update moves the cursor on).
+   */
   const served = new Map<string, string>();
   const plainWork: WorkPort = {
     async listWork(since) {
@@ -219,7 +225,9 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
       for (const issue of got.data) if (issue.updated_at > cursor) cursor = issue.updated_at;
       // Nothing to take a time from: start a minute back, to allow for a clock that runs ahead of GitHub's.
       if (!cursor) cursor = new Date(now() - 60_000).toISOString();
+      served.delete(query);
       served.set(query, cursor);
+      for (const oldest of served.keys()) if (served.size > SERVED_KEPT) served.delete(oldest);
       return { items, cursor };
     },
 

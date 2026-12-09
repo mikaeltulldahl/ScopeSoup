@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createGitHubHost } from "./adapter.ts";
+import { SERVED_KEPT, createGitHubHost } from "./adapter.ts";
 import type { FakeRoute } from "./fakeFetch.ts";
 import { FAKE_API, fakeGitHub } from "./fakeFetch.ts";
 import { R, REPO, check, issue, job, pull, review, workflowRun } from "./fixtures.ts";
@@ -85,6 +85,19 @@ test("listWork with a cursor asks with since, maps closed issues, and a 304 is f
   const again = await host.work.listWork(cursor);
   assert.deepEqual([again.items.map((item) => item.ref.id), again.cursor, again.unchanged], [["11", "16"], "2026-11-10T10:05:00Z", undefined]);
   assert.equal(fake.remaining, budget);
+});
+
+test("listWork keeps the cursors of its last few queries only: an old query asked again after them is not told apart", async () => {
+  const at = (minute: number): string => `2026-11-10T10:${String(minute).padStart(2, "0")}:00Z`;
+  const routes: Record<string, FakeRoute> = {};
+  for (let n = 0; n <= SERVED_KEPT; n++) routes[since(at(n))] = [issue(20 + n, { updated_at: at(n + 30) })];
+  const { host } = setup(routes);
+  for (let n = 0; n < SERVED_KEPT; n++) await host.work.listWork(at(n));
+  // The first query is still among the last few: its 304 gives the items again, as its cursor was never taken.
+  assert.equal((await host.work.listWork(at(0))).unchanged, undefined);
+  for (let n = 1; n <= SERVED_KEPT; n++) await host.work.listWork(at(n));
+  // Then forgotten: a 304 for it is nothing new.
+  assert.deepEqual(await host.work.listWork(at(0)), { items: [], cursor: at(0), unchanged: true });
 });
 
 test("a 304 for a list whose newest update is the cursor asked with is unchanged", async () => {
