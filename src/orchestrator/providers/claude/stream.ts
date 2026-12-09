@@ -109,12 +109,19 @@ function actionOf(event: Obj, root?: string): string | undefined {
   return action;
 }
 
-function resultOf(event: Obj): StreamResult {
+/**
+ * The `apiKeySource` values of the init line that mean the session ran on an API key, so its `total_cost_usd` is money billed
+ * (at list prices, Claude Code's own estimate). "none" is a sign-in without a key: a Claude plan, whose cost figure is what the
+ * session would have cost at API prices and bills nothing (decision 209).
+ */
+const KEY_SOURCES: ReadonlySet<string> = new Set(["ANTHROPIC_API_KEY", "apiKeyHelper", "/login managed key"]);
+
+function resultOf(event: Obj, onApiKey: boolean): StreamResult {
   const result: StreamResult = { isError: event.is_error === true, hasStructuredOutput: "structured_output" in event && event.structured_output != null };
   if (result.hasStructuredOutput) result.structuredOutput = event.structured_output;
   if (typeof event.subtype === "string") result.subtype = event.subtype;
   if (typeof event.result === "string") result.text = event.result;
-  if (typeof event.total_cost_usd === "number") result.costUsd = event.total_cost_usd;
+  if (onApiKey && typeof event.total_cost_usd === "number") result.costUsd = event.total_cost_usd;
   if (typeof event.num_turns === "number") result.turns = event.num_turns;
   if (typeof event.session_id === "string") result.sessionId = event.session_id;
   if (typeof event.api_error_status === "number") result.apiErrorStatus = event.api_error_status;
@@ -146,11 +153,14 @@ export function isLimitHit(result: StreamResult | undefined, lastUsage: UsageSam
 export function createStreamParser(now: () => string, root?: string): StreamParser {
   let buffer = "";
   const state: StreamSummary = { lines: 0, malformed: 0, repaired: 0 };
+  // Whether the init line said the session runs on an API key; without an init line it is taken not to.
+  let onApiKey = false;
 
   function interpret(object: Obj, raw: string): StreamEvent {
     const type = typeof object.type === "string" ? object.type : "";
     if (type === "system" && object.subtype === "init" && typeof object.session_id === "string") {
       state.sessionId = object.session_id;
+      onApiKey = typeof object.apiKeySource === "string" && KEY_SOURCES.has(object.apiKeySource);
       return { kind: "init", raw, sessionId: object.session_id, model: typeof object.model === "string" ? object.model : undefined };
     }
     if (type === "assistant") {
@@ -168,7 +178,7 @@ export function createStreamParser(now: () => string, root?: string): StreamPars
       }
     }
     if (type === "result") {
-      const result = resultOf(object);
+      const result = resultOf(object, onApiKey);
       state.result = result;
       if (result.sessionId && !state.sessionId) state.sessionId = result.sessionId;
       return { kind: "result", raw, result };
