@@ -1822,6 +1822,10 @@ export const RULES: Rule[] = [
         const who = holder ? actorParts(holder.actor).who : "nobody";
         if (who !== r.body.to) return `${id} was answered as assigned to ${String(r.body.to)}, but the host says ${who} holds it`;
         const before = prev ? prevOf(prev, now.key) : undefined;
+        // The assign's write reads what other machines' boards wrote since this machine last fetched: a lane or state edit among it moved
+        // the card, not the assign (#485).
+        const othersEdits = (item: ItemObs["item"] | undefined): number => (item?.log ?? []).filter((line) => line.kind === "edited" && !!o.machine && line.by.machine !== o.machine).length;
+        if (before && othersEdits(now.item) > othersEdits(before.item)) return null;
         if (before && (!!before.item.backlog !== !!now.item.backlog || before.item.state !== now.item.state)) return `assigning ${id} moved its card`;
         return null;
       });

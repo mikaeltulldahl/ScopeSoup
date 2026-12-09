@@ -947,6 +947,11 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("L2", before, obs({ items: [heldBy("mira")], requests: assigned("mira") })), null);
     assert.match(fires("L2", before, obs({ items: [item("A-1", NOTHING)], requests: assigned("mira") })) ?? "", /assigned to mira, but the host says nobody holds it/);
     assert.match(fires("L2", before, obs({ items: [heldBy("mira", { backlog: true })], requests: assigned("mira") })) ?? "", /assigning A-1 moved its card/);
+    // The assign's write read a lane edit another machine's board made earlier, which this machine had not fetched (seed 347 of the long
+    // multiplayer run, #485): that machine moved the card. An edit line of this machine's own does not excuse it.
+    const lane = (machine: string) => ({ at: AT, by: { who: "Ada", agent: false, machine }, kind: "edited" as const, fields: { changed: ["lane"] } });
+    assert.equal(fires("L2", obs({ machine: "laptop-a", items: [item("A-1", NOTHING)] }), obs({ machine: "laptop-a", items: [heldBy("mira", { backlog: true, log: [lane("laptop-b")] })], requests: assigned("mira") })), null);
+    assert.match(fires("L2", obs({ machine: "laptop-a", items: [item("A-1", NOTHING)] }), obs({ machine: "laptop-a", items: [heldBy("mira", { backlog: true, log: [lane("laptop-a")] })], requests: assigned("mira") })) ?? "", /assigning A-1 moved its card/);
   });
   it("N1", "a draft gets a session or an agent's claim (decision 173)", () => {
     const draft = (over = {}, rest: Partial<ItemObs> = {}) => item("DA-1", NOTHING, { item: workItem("DA-1", { draft: true, proposedBy: { item: { host: "metaBranch", kind: "work", id: "A-1" }, role: "reviewer", id: "abc" }, backlog: true, ...over }), ...rest });
