@@ -1639,6 +1639,12 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const describe = options.description;
     const describable = newText !== undefined && !writable && describe !== undefined && subject.host === describe.host;
     const unchanged = describable && newText === (item.body ?? "").trim();
+    // Where the board writes the description itself (an issue host, the rewrite not posted as comments), Accept never writes over one that
+    // changed since the rewrite, as on the meta branch. An Edit is a person's own text.
+    if (describable && action === "accept" && descriptionChanged(rewrite, item)) {
+      options.onRefresh?.();
+      return sendError(response, 409, "BODY_CHANGED", `The description of ${subject.id} changed since the rewrite was written, so it cannot be accepted as it is: edit or reject it with the new text in view.`);
+    }
     /** The decision, recorded as an answer when every recommendation was kept, with how the description and labels went. */
     const decided = (replacedNow: boolean, replaceProblem: string | undefined, labels: { added: string[]; removed: string[] } | undefined, labelsFailed: string): string => {
       const said = newText === undefined
