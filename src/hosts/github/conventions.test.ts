@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { createGitHubHost } from "./adapter.ts";
 import { answerBody, answersBody, applyThread, hostRecordOf, readMarker, readReplies, readReply, readThread, rewriteBody, withMarker, writeMarker } from "./conventions.ts";
 import { FAKE_API, fakeGitHub } from "./fakeFetch.ts";
+import { fakeIssues, ISSUES_API } from "./fakeIssues.ts";
 import { R, REPO, issue } from "./fixtures.ts";
 import type { RestComment } from "./rest.ts";
 import { foldRecord } from "../records.ts";
@@ -227,4 +228,18 @@ test("the rounds so far are the highest rewrite round, so a deleted earlier rewr
   const thread = readThread(SUBJECT, [comment(rewriteBody(2, "Show the tides in metres.", "a".repeat(64)), { id: 802 })], SELF);
   assert.equal(thread.rewrites.length, 1);
   assert.equal(hostRecordOf(thread, foldRecord(SUBJECT, []), () => true).rewriteRounds, 2);
+});
+
+test("while the token's own login cannot be read for now, a listing fails and the next one has the questions; a token that may not say it lists without them", async () => {
+  const fake = fakeIssues("harbour/tides", [3]);
+  const host = () => createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, now: () => Date.parse(fake.clock) });
+  await host().write!.askQuestions!({ host: "github", kind: "work", id: "3" }, [{ question: "Which unit?", options: [], parked: "needs-decision", step: "triage" }]);
+  const started = host();
+  fake.fail((call) => call === "GET /user", 502);
+  await assert.rejects(started.work.listWork(), /502/);
+  const page = await started.work.listWork();
+  assert.equal(page.items[0]?.openQuestions?.length, 1);
+  const mute = host();
+  fake.fail((call) => call === "GET /user", 403);
+  assert.equal((await mute.work.listWork()).items[0]?.openQuestions, undefined);
 });
