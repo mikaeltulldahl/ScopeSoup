@@ -96,8 +96,18 @@ export async function syncHost(store: Store, host: Host, options: HostSyncOption
     isOpen: (object: T) => boolean,
     alsoStale: (items: readonly T[]) => Ref[] = () => [],
   ): Promise<void> {
-    const cursor = options.full ? undefined : (store.getValue(key) ?? undefined);
-    const page = await list(cursor);
+    const stored = store.getValue(key) ?? undefined;
+    const cursor = options.full ? undefined : stored;
+    const listing = await list(cursor);
+    // A full pass lists the open objects: what changed on a closed one since the last pass is listed from its cursor as well, so the
+    // full pass has it too and its cursor does not move past it (#486). The later listing is the newer read.
+    const since = options.full && stored !== undefined ? await list(stored) : null;
+    const page = !since ? listing : {
+      items: [...listing.items.filter((item) => !since.items.some((each) => each.ref.id === item.ref.id)), ...since.items],
+      cursor: since.cursor,
+      removed: [...(listing.removed ?? []), ...(since.removed ?? [])],
+      movedTo: { ...listing.movedTo, ...since.movedTo },
+    };
     const refetched: Again<T>[] = [];
     const seen = new Set(page.items.map((item) => item.ref.id));
     const again = cursor === undefined ? store.list<T>(kind, hostId).filter(isOpen).map((stored) => stored.ref) : alsoStale(page.items);
