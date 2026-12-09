@@ -121,7 +121,7 @@ export interface MachineUsage {
  * snapshot's sessions, pause and planned sessions), the budget, how full it got over the span, and who used it: this project's
  * roles, each other project on the machine, and outside Scope Soup (no session of any project ran).
  */
-export function buildUsageView(store: Store, snapshot: Snapshot, span: { span: string; ms: number }, now: Date, budget?: Record<UsageWindowKind, number>, plans: readonly AllowancePlan[] = [], machine: MachineUsage = {}): UsageView {
+export function buildUsageView(store: Store, snapshot: Snapshot, span: { span: string; ms: number }, now: Date, budget?: Record<UsageWindowKind, number | null>, plans: readonly AllowancePlan[] = [], machine: MachineUsage = {}): UsageView {
   const others = machine.others ?? [];
   const histories = machine.histories ?? [];
   const to = now.getTime();
