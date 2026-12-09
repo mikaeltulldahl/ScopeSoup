@@ -183,7 +183,7 @@ A role runs on Copilot CLI when its `provider` is `"copilot"`; the other roles s
 - **Warning: flags are not refused on Copilot.** Its rules never name a flag, so only the prompt tells the role not to use `--no-verify` or `--force`. The guard that holds is branch protection on the remote; the board warns once when the main branch is unprotected.
 - **The answer.** Copilot has no JSON-schema output, so the prompt asks for one JSON object and Scope Soup checks it against the schema; when it does not fit, the session is resumed once to ask again, then it fails.
 - **Resume and chat** work as on Claude. Scope Soup does not pass `--trust-folder` (it cannot go with `--resume`), so the repository's own Copilot hooks and MCP servers are not loaded.
-- **Usage and pacing.** Copilot reports no 5-hour or weekly window, so no Copilot session starts once the month's premium requests (from `copilot.resetDay`, UTC) reach `copilot.monthlyRequests` minus the reserve. The Usage page has a Provider switch.
+- **Usage and pacing.** Copilot reports no 5-hour or weekly window, so no Copilot session starts once the month's premium requests (from `copilot.resetDay`, UTC) reach `copilot.monthlyRequests` minus the reserve. The Usage page has a Provider switch. A Copilot session shows the premium requests its result recorded.
 
 ### Levels
 
@@ -339,7 +339,9 @@ Numbers under `settings` are `{ "value": n }`, with an optional `"reason"` when 
 
 **Decisions the implementor took.** The implementor records decisions it judged cheap to change later, shown on the Item's page for Accept or Overturn (decision 66). An Overturn while the change has not merged goes into the running work; after merging it files a new Item.
 
-The status line forecasts when each usage window is used up, from its readings over the last hour (5-hour window) or day (weekly) (decision 122); the Usage page shows the forecast with each window's meter and reserve. `pnpm config:check` prints advice about a valid file.
+The status line forecasts when each usage window is used up, from its readings over the last hour (5-hour window) or day (weekly) (decision 122); the Usage page shows the forecast with each window's meter and reserve. Each meter starts with what was used before the readings, then outside Scope Soup, then the roles.
+
+**What a session used** (decision 209) is shown in what its plan counts. On a Claude plan, Claude Code's cost figure is what the session would cost at API prices and bills nothing, so a session shows its share of each window instead, marked "≈": the plan reports the windows only for the whole account, so each rise between two readings is shared among the sessions that ran then, as the pacing counts it. A session the readings do not cover shows none. Dollars are shown only for a session that ran on an API key (the stream says so), and premium requests for a Copilot session. `pnpm config:check` prints advice about a valid file.
 
 An item may carry a priority (`priority: blocker | critical | major | minor` in its header; `priority:<name>` as a GitHub label), which orders To do ("How Items are ordered"). An item in state `todo` that waits on an open item (`blockedBy`) is in the Blocked column, and its card says what it waits for; when the last blocker is done it moves to To do by itself. An item that itself waits on your decision stays in Your turn.
 

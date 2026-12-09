@@ -218,3 +218,11 @@ test("a leftover ref kept in Scope Soup's clone shows on its Item, with the sha"
   const rows = buildActivity(input({ works: [work(3)], events }), T0).rows;
   assert.deepEqual(rows.map((row) => [row.items[0]?.id, row.text, row.tone]), [["3", "Kept wip-3 at 3333333 in Scope Soup's clone: an agent left it, and it holds work found nowhere else", "bad"]]);
 });
+
+test("a session on a plan shows its share of the windows, as an estimate, and the fold adds it up (decision 209)", () => {
+  const item = work(70, { title: "Plan", log: [line(-90, SOUP, "session", { role: "implement", outcome: "succeeded", durationMs: 600_000, sessionId: "p1" }), line(-80, SOUP, "session", { role: "review", outcome: "succeeded", durationMs: 600_000, sessionId: "p2" })] });
+  const uses = new Map([["p1", { kind: "windows" as const, five_hour: 0.04, seven_day: 0.006 }], ["p2", { kind: "windows" as const, five_hour: 0.02 }]]);
+  const rows = buildActivity(input({ works: [item], uses }), T0).rows;
+  assert.deepEqual(rows.map((row) => row.text), ["Session done in 10 min, ≈ 2.0 % of 5 h", "Session done in 10 min, ≈ 4.0 % of 5 h · 0.6 % of week"]);
+  assert.equal(foldSessions(rows)[0]!.text, "2 sessions on #70: implement, review · 20 min · ≈ 6.0 % of 5 h · 0.6 % of week");
+});

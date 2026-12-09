@@ -648,7 +648,9 @@ body.dialog-open { overflow: hidden; }
 .round-bad > .round-step { border-left-color: var(--blocked); }
 .round-wait > .round-step { border-left-color: var(--yours-line); }
 .round-kind-end .round-name { text-transform: uppercase; font-size: 0.8rem; letter-spacing: 0.03em; }
-.round-cost { width: 7.5rem; white-space: nowrap; }
+.round-cost { width: 9rem; }
+.round-used { display: block; }
+.estimate { cursor: help; text-decoration: underline dotted; text-underline-offset: 2px; }
 .round-findings { margin: 2px 0 0; padding: 0; list-style: none; display: grid; gap: 3px; }
 .severity-must { border-color: var(--blocked); background: var(--blocked-soft); color: var(--blocked); }
 .round-toggle { display: block; margin: 4px 0 0 auto; font-size: 0.8rem; padding: 2px 8px; min-height: 0; }

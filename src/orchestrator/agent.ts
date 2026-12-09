@@ -66,6 +66,7 @@ export interface AgentResult {
   /** Present only when the run produced an answer that fits the schema. */
   structuredOutput?: unknown;
   hasStructuredOutput: boolean;
+  /** Dollars the session was billed, only when it ran on an API key; a plan's sessions cost a share of its windows instead (decision 209). */
   costUsd?: number;
   /** Premium requests the agent's session used so far, for a plan that counts them. */
   premiumRequests?: number;

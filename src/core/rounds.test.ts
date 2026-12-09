@@ -65,7 +65,7 @@ describe("the Rounds rows", { concurrency: 4 }, () => {
     assert.deepEqual(rows[5]!.commits, [sha("c")]);
     assert.equal(rows[6]!.round, 3);
     assert.deepEqual(rows.map((row) => row.durationMs ?? null), [180_000, 900_000, 300_000, 420_000, 240_000, 300_000, 200_000, null]);
-    assert.deepEqual(rows.map((row) => row.costUsd ?? null), [0.04, 0.62, 0.9, 0.21, 0.7, 0.18, 0.5, null]);
+    assert.deepEqual(rows.map((row) => (row.use?.kind === "usd" ? row.use.usd : null)), [0.04, 0.62, 0.9, 0.21, 0.7, 0.18, 0.5, null]);
     assert.deepEqual(rows.map((row) => row.session ?? null), ["s1", "s2", "s3", "s4", "s5", "s6", "s7", null]);
     const last = rows[rows.length - 1]!;
     assert.equal(last.kind, "end");
@@ -83,10 +83,10 @@ describe("the Rounds rows", { concurrency: 4 }, () => {
     });
     const sessions = [session("old-2", item, { role: "implement", status: "succeeded", model: "sonnet", startedAt: at(5), finishedAt: at(20), costUsd: 0.6, agentSessionId: "agent-i" })];
     const rows = buildRounds({ log, sessions, parked: { as: "escalated", reason: "The review still asks for changes.", at: at(52) } });
-    assert.equal(rows[1]!.costUsd, 0.6);
+    assert.deepEqual(rows[1]!.use, { kind: "usd", usd: 0.6 });
     assert.equal(rows[1]!.session, "old-2");
     assert.equal(rows[1]!.agentSession, "agent-i");
-    assert.equal(rows[2]!.costUsd, undefined);
+    assert.equal(rows[2]!.use, undefined);
     assert.equal(rows[rows.length - 1]!.found, "The review still asks for changes.");
   });
 
