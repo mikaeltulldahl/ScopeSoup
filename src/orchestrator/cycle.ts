@@ -667,8 +667,20 @@ export async function followQuestions(ctx: Context, job: Job, item: WorkItem): P
   ctx.commit("orchestrator.job_released", settled.reason, key, { was });
   const settle = ctx.deps.actions.settleQuestions;
   if (settled.withdrawn) await questionsDeleted(ctx, job.item, settled.gone.flatMap((id) => texts[ids.indexOf(id)] ?? []));
-  else if (settle) await ctx.act("remove the needs-decision label", key, () => settle(job.item));
+  else {
+    await keepAnswersOf(ctx, job.item);
+    if (settle) await ctx.act("remove the needs-decision label", key, () => settle(job.item));
+  }
   return true;
+}
+
+/**
+ * The work goes on from the answers on the item's host (GitHub, Jira): its record keeps them, so a person who deletes an answer comment
+ * afterwards opens neither the question nor the rewrite again (#472). A failure is said, and the work goes on.
+ */
+async function keepAnswersOf(ctx: Context, item: Ref): Promise<void> {
+  const keep = ctx.deps.actions.keepAnswers;
+  if (keep) await ctx.act("keep the answers in the item's record", refKey(item), () => keep(item));
 }
 
 /**
@@ -773,6 +785,7 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
   release(job);
   job.failures = 0;
   ctx.commit("orchestrator.rewrite_answered", `Answered on ${job.item.host} otherwise than recommended in round ${rewrite.round} of the triage (${changed.map((each) => `${each.question.question} Answered: ${each.answer}`).join(" ")}); the triage runs again with the answers.`, key, { round: rewrite.round });
+  await keepAnswersOf(ctx, job.item);
   if (settle) await ctx.act("remove the needs-decision label", key, () => settle(job.item));
   return true;
 }
@@ -803,6 +816,7 @@ async function followDecided(ctx: Context, job: Job, item: WorkItem, rewrite: Re
   const settle = rewriteSettle(rewrite, answers as string[], action, ctx.at);
   settleAsked(job, settle);
   ctx.commit(`orchestrator.rewrite_${settle.as}`, `${decided.by} ${settle.as} the triage's rewrite (round ${rewrite.round}) on ${job.item.host}, and nothing went on from it: its settle is made from what ${job.item.host} has.${settle.stop ? ` Answered: ${settle.stop.answer}.` : ""}`, key, { round: rewrite.round });
+  await keepAnswersOf(ctx, job.item);
   return true;
 }
 

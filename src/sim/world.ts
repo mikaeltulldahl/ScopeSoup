@@ -507,7 +507,7 @@ export class SimWorld {
       description: { host: id, replace: actions.replaceDescription! },
       hostEdit: { host: id, edit: actions.editItem!, ...(host.write?.keepsLinks ? { links: host.write.keepsLinks } : {}), ...(logged.length > 0 ? { logsLinks: logged } : {}), ...(actions.writeScope ? { scope: actions.writeScope } : {}) },
       labels: { host: id, change: actions.changeLabels! },
-      questions: { host: id, answer: actions.answerQuestion!, ...(actions.answerQuestions ? { answerMany: actions.answerQuestions } : {}), ...(actions.checkRewrite ? { checkRewrite: actions.checkRewrite } : {}) },
+      questions: { host: id, answer: actions.answerQuestion!, ...(actions.answerQuestions ? { answerMany: actions.answerQuestions } : {}), ...(actions.checkRewrite ? { checkRewrite: actions.checkRewrite } : {}), ...(actions.keepAnswers ? { keep: actions.keepAnswers } : {}) },
       planning: () => ({ bugLabels: ["bug"], plannedSessions: this.configNow.settings.maxParallelSessions.value, level: this.configNow.level }),
       syncNow: () => this.sync(),
       onRefresh: () => void (this.refreshing ??= this.sync()),

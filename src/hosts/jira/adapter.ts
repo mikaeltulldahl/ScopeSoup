@@ -416,7 +416,7 @@ export function createJiraHost(config: JiraConfig): JiraHost {
     : undefined;
   // The conventions' writes are read back only with the conventions on.
   if (write && !config.conventions) {
-    for (const name of ["askQuestions", "answerQuestion", "answerQuestions", "postRewrite", "checkRewrite", "settleQuestions", "postAssumptions"] as const) delete write[name];
+    for (const name of ["askQuestions", "answerQuestion", "answerQuestions", "postRewrite", "checkRewrite", "settleQuestions", "keepAnswers", "postAssumptions"] as const) delete write[name];
   }
 
   // The labels the triage may propose: every label on the site (Cloud's `GET /label`; Data Center has no such list [known]).

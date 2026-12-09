@@ -24,7 +24,7 @@ import { recoverFromLogs, rewriteRounds } from "./recover.ts";
 
 const at = "2026-11-22T09:00:00Z";
 const R = "/repos/harbour/tides/issues";
-const fake = fakeIssues("harbour/tides", [1, 2, 3, 4, 5, 6]);
+const fake = fakeIssues("harbour/tides", [1, 2, 3, 4, 5, 6, 7]);
 const records = fake.records.machine("laptop-a");
 const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records, login: "scopesoup-bot", now: () => Date.parse(fake.clock) });
 const ref = (id: string): Ref => ({ host: "github", kind: "work", id });
@@ -215,5 +215,25 @@ describe("recovery from GitHub", () => {
     const settled = settleRewrite(store, ref("3"), [`${close}: The link is kept, and 3 is closed.`], "reject", "Ada", at, parkedOf(jobs[key("3")])!.at);
     assert.deepEqual(settled, { settled: "rejected" });
     assert.deepEqual(settledOf(loadJobs(store)[key("3")])?.stop, { answer: close, duplicateOf: ref("2") });
+  });
+
+  test("a rewrite the work went past is not waited on again after a store delete: its triage ran again with the answer and the work went on (#458)", async () => {
+    fake.issues.get("7")!.labels.push("scopesoup:todo");
+    const actions = actionsOn(openStore(":memory:"));
+    const old = await actions.postRewrite!(ref("7"), { round: 1, text: "Show the tides in feet." });
+    await actions.askQuestions!(ref("7"), [{ ...QUESTION, parked: "needs-decision", step: "triage", rewrite: old!.id }]);
+    // The session that asked writes its line after the post, naming no next step.
+    await actions.appendLog(ref("7"), "session", { role: "triage", outcome: "succeeded", summary: "Asks the units.", size: "small" });
+    // Answered otherwise than recommended: the rewrite comment stays unanswered, and the triage runs again with the answer. That one
+    // found nothing to ask or rewrite, so nothing was posted, and the work went on to review.
+    fake.reply(7, "robin", "OWNER", "A1: Imperial");
+    await actions.appendLog(ref("7"), "session", { role: "triage", outcome: "succeeded", summary: "Ready, small.", size: "small", next: "implement" });
+    await actions.appendLog(ref("7"), "revision", { sha: "d".repeat(40), branch: "scopesoup/7" });
+    await actions.appendLog(ref("7"), "session", { role: "implement", outcome: "succeeded", summary: "Built it in feet.", next: "review" });
+    const { jobs, events } = await deletedStore();
+    const job = jobs[key("7")]!;
+    assert.equal(parkedOf(job), undefined, events.join("\n"));
+    assert.equal(stepAt(job), "review");
+    assert.equal(job.head, "d".repeat(40));
   });
 });
