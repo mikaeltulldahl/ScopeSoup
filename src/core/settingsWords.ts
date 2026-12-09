@@ -133,6 +133,18 @@ export function settingsWords(changes: readonly SettingChangeLike[]): string[] {
       out.push(change.to === "draft" ? "A review's should findings: merged, then a draft" : "A review's should findings: fixed before the merge");
       continue;
     }
+    if (top === "review" && second === "personReviews" && parts.length === 2) {
+      out.push(change.to === "always" ? "A person reviews every change before the merge queue" : change.to === "criteria" ? "A person reviews a change before the merge queue when the criteria say so" : "A person reviews only changes of Items labelled for it");
+      continue;
+    }
+    if (top === "review" && second === "personPaths") {
+      out.push("The paths a person reviews before the merge queue changed");
+      continue;
+    }
+    if (top === "review" && second === "personCriteria" && parts.length === 2) {
+      out.push(typeof change.to === "string" && change.to.trim() !== "" ? `A person reviews a change when: ${change.to.trim()}` : "No criterion in words for a person's review");
+      continue;
+    }
     if (top === "labels" && second === "aiGenerated" && parts.length === 2) {
       out.push(typeof change.to === "string" ? `Items an AI made or rewrote get the label "${change.to}"` : "Items an AI made or rewrote get no label");
       continue;

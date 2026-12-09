@@ -1044,6 +1044,22 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     // An edited list that puts other text where the moved text went still loses it.
     assert.equal(fires("O4", restructured([gives], { proposed, lists: [proposed, [takes, { ...puts, description: "Old." }]] })), null);
   });
+  it("P1", "a person's review waits on a change its reviewer did not approve (decision 212)", () => {
+    const parked = (over: Partial<Job>) => obs({ items: [item("A-1", { kind: "person", why: "review" }, { job: job("A-1", { at: { kind: "parked", step: "review", parked: { as: "needs-review", reason: "Review it.", at: AT } }, head: "1".repeat(40), reviewedHead: "1".repeat(40), ...over }) })] });
+    assert.match(fires("P1", parked({ review: { verdict: "changes", findings: [{ severity: "must", text: "Fix it." }] } })) ?? "", /did not approve/);
+    assert.match(fires("P1", parked({ review: { verdict: "approve", findings: [] }, reviewedHead: undefined })) ?? "", /names no reviewed revision/);
+    assert.equal(fires("P1", parked({ review: { verdict: "approve", findings: [] } })), null);
+  });
+  it("P2", "the merge queue takes a revision no person approved where a person reviews every change (decision 212)", () => {
+    const head = "1".repeat(40);
+    const waiting = obs({ personReviews: true, items: [item("A-1", { kind: "person", why: "review" }, { job: job("A-1", { at: { kind: "parked", step: "review", parked: { as: "needs-review", reason: "Review it.", at: AT } }, head, reviewedHead: head, review: { verdict: "approve", findings: [] } }) })] });
+    const queued = (personReviews: boolean) => obs({ personReviews, items: [item("A-1", { kind: "queue" }, { job: job("A-1", { at: { kind: "parked", step: "review", parked: { as: "queued", reason: "In the queue.", at: AT } }, head, reviewedHead: head, queued: head, review: { verdict: "approve", findings: [] } }) })] });
+    const answer = (text: string) => obs({ personReviews: true, items: waiting.items, requests: [{ step: 1, path: "/api/answer", body: { answer: text }, status: 200, response: {}, item: "A-1" }] });
+    assert.match(fires("P2", waiting, queued(true)) ?? "", /which no person approved/);
+    assert.equal(fires("P2", waiting, queued(false)), null, "nobody reviews where the setting is off");
+    assert.equal(fires("P2", waiting, answer("Approve: into the merge queue"), queued(true)), null);
+    assert.match(fires("P2", waiting, answer("Rename the function."), queued(true)) ?? "", /which no person approved/, "findings approve nothing");
+  });
   it("J4", "Scope Soup chooses to triage again an Item in Backlog (#217)", () => {
     const before = obs({ lanes: LANES, items: [item("A-1", NOTHING, { card: card("A-1", { lane: "backlog" }), job: job("A-1", { at: atStep("implement") }) })] });
     const chose = { ...event(key("A-1"), "orchestrator", "orchestrator.triage_again"), data: { background: true } };

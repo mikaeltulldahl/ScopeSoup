@@ -255,6 +255,8 @@ function parkedRow(parked: Pick<Parked, "as" | "reason" | "at">): RoundRow | nul
     case "needs-decision":
     case "not-ready":
       return { ...base, step: "waiting for you", tone: "person" };
+    case "needs-review":
+      return { ...base, step: "waiting for your review", tone: "person" };
     case "handed-over":
       return { ...base, step: "waiting for you", found: `To merge: ${parked.reason}`, tone: "person" };
     case "queued":

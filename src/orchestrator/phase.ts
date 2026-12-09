@@ -35,6 +35,8 @@ function parkedPhase(step: JobStep, parked: JobParked, asks: JobAsk | undefined)
       return { at: "queued" };
     case "handed-over":
       return { at: "with-person" };
+    case "needs-review":
+      return { at: "person-review" };
     case "not-ready":
       return { at: "not-ready", verdict: parked.verdict === true };
     case "escalated":

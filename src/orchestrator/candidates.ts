@@ -153,6 +153,7 @@ function isBusy(job: Job, phase: Phase): boolean {
     case "hand-over":
     case "queued":
     case "with-person":
+    case "person-review":
       return true;
     case "implement":
       return phase.run.is === "running" || !firstImplement(phase);

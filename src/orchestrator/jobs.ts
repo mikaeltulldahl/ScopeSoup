@@ -16,14 +16,16 @@ import { sameText } from "../core/rewriteBody.ts";
 import type { ProposedDraft } from "./drafts.ts";
 import { resumesStep as phaseResumes } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
+import { APPROVE } from "../core/personReview.ts";
 import { asDrafts } from "./drafts.ts";
 
 export type JobStep = "triage" | "implement" | "review";
 
 /**
- * Why a job parked. "queued" and "handed-over" are the good ends of the cycle.
+ * Why a job parked. "queued" and "handed-over" are the good ends of the cycle. "needs-review": the agent reviewer approved, and a person
+ * reviews the change before the merge queue takes it (level 4, decision 212).
  */
-export type ParkedAs = "queued" | "handed-over" | "needs-decision" | "not-ready" | "escalated";
+export type ParkedAs = "queued" | "handed-over" | "needs-decision" | "needs-review" | "not-ready" | "escalated";
 
 /** A stop for a person: the question, the options, and the answer the session would give. */
 export interface Decision {
@@ -238,6 +240,8 @@ export interface ReviewAnswer {
   findings: Finding[];
   /** New Items it proposes, made draft Items for a person (decision 173). */
   drafts?: ProposedDraft[];
+  /** Why the project's free-text criterion for a person's review holds for the change (decision 212); absent when it does not. */
+  person?: string;
 }
 
 /** A job parked: why, since when, and what it asked on the host. */
@@ -352,6 +356,8 @@ export interface Job {
   review?: ReviewAnswer;
   /** The branch head `review` was given on, so an approval counts only for that revision (a person's "Merge queue" on the board). */
   reviewedHead?: string;
+  /** The revision a person approved into the merge queue after the agent reviewer did (decision 212): only that one needs no person again. */
+  personApproved?: string;
   /** A person's pick on the board that the job carries out, at most one: read with `pickedFor`, changed only by the moves below. */
   pick?: JobPick;
   /**
@@ -968,7 +974,7 @@ function parseJob(value: unknown): Job | null {
 }
 
 const isStep = (value: unknown): value is JobStep => value === "triage" || value === "implement" || value === "review";
-const PARKED_AS: readonly ParkedAs[] = ["queued", "handed-over", "needs-decision", "not-ready", "escalated"];
+const PARKED_AS: readonly ParkedAs[] = ["queued", "handed-over", "needs-decision", "needs-review", "not-ready", "escalated"];
 const isParked = (value: unknown): value is JobParked =>
   typeof value === "object" && value !== null && PARKED_AS.includes((value as JobParked).as) && typeof (value as JobParked).reason === "string" && typeof (value as JobParked).at === "string";
 
@@ -1157,11 +1163,11 @@ export function resumesStep(job: Job): boolean {
  * asked goes on at that step with the answer in its prompt; everything else forgets the job, so the item starts at
  * triage (`"start-over"` always does the latter). Returns false when there is no parked job for the item.
  */
-export function releaseJob(store: Store, item: Ref, actor: string, at: string, reason: string, then: "go-on" | "start-over" = "go-on"): boolean {
+export function releaseJob(store: Store, item: Ref, actor: string, at: string, reason: string, then: "go-on" | "start-over" = "go-on", answer?: string): boolean {
   return store.tx(() => {
     const jobs = loadJobs(store);
     const key = refKey(item);
-    const was = releaseIn(jobs, key, actor, then);
+    const was = releaseIn(jobs, key, actor, then, answer);
     if (!was) return false;
     saveJobs(store, jobs);
     store.appendEvent({ kind: "orchestrator.job_released", subject: key, actor, data: { reason, was } }, at);
@@ -1207,13 +1213,14 @@ export function answerWaitsFor(job: Job, then: "go-on" | "start-over" = "go-on")
 }
 
 /** `releaseJob` on a map of jobs the caller saves (the tick's). Returns the parked state it was released from, or null when there was none. */
-export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" | "start-over" = "go-on"): JobParked | null {
+export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" | "start-over" = "go-on", answer?: string): JobParked | null {
   const job = jobs[key];
   const was = parkedOf(job);
   if (!job || !was || answerWaitsFor(job, then)) return null;
   const keeps = keepsOf(job);
   const resumes = then === "go-on" && resumesStep(job);
-  if (was.retry === "hand-over") {
+  if (was.as === "needs-review" && then === "go-on" && job.at.kind === "parked") personReviewed(job, answer);
+  else if (was.retry === "hand-over") {
     // The work is done and reviewed: keep it, and let the next tick repeat only the hand-over.
     release(job, "hand-over");
     // A pick that waits (a drop) is not replaced: it comes first.
@@ -1227,6 +1234,28 @@ export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" 
     if (keeps?.is === "holding" && job.agentSession) wait(job, undefined, job.agentSession);
   } else delete jobs[key];
   return was;
+}
+
+/**
+ * A person answered the review the job waited for (decision 212): Approve hands the revision the reviewer approved to the merge queue (the
+ * next tick's hand-over, which needs no person for it again); anything else is findings, which go back to the implementor as a
+ * reviewer's do, then to the agent review again and to the person again. An answer whose text is not known here is findings too: the
+ * implementor reads the Item's answers in its prompt.
+ */
+function personReviewed(job: Job, answer: string | undefined): void {
+  if (answer !== undefined && picks(answer, APPROVE)) {
+    release(job, "hand-over");
+    if (job.reviewedHead !== undefined) job.personApproved = job.reviewedHead;
+    return;
+  }
+  release(job);
+  delete job.personApproved;
+  job.failures = 0;
+  nextStep(job, "implement");
+  const said = answer?.trim();
+  job.resumeWith = said
+    ? `A person reviewed the change the reviewer approved, and asks for these changes:\n${said}\nFix them and commit.`
+    : "A person reviewed the change the reviewer approved, and asks for changes: their answer is with the Item's answers. Fix them and commit.";
 }
 
 /**
@@ -1338,7 +1367,7 @@ export function askedInLog(job: Job, item: Pick<WorkItem, "log" | "openQuestions
   const log = item.log;
   const ask = askOf(job);
   if (!parked || !log || parked.questions || parked.retry === "post" || ask?.is === "restructuring") return null;
-  if (parked.as !== "needs-decision" && parked.as !== "not-ready" && parked.as !== "escalated") return null;
+  if (parked.as !== "needs-decision" && parked.as !== "needs-review" && parked.as !== "not-ready" && parked.as !== "escalated") return null;
   // Only lines that ask what this park asks: an earlier park of a job made again may have had the same set (#248).
   const texts = new Set([parked.reason, ask?.is === "question" ? ask.decision.question : undefined, ...jobQuestions(job).map((each) => each.question)].filter((text): text is string => !!text?.trim()));
   const lines = log.filter((line) => line.kind === "question" && line.by.agent && typeof line.fields.question === "string" && texts.has(line.fields.question));
@@ -1824,7 +1853,8 @@ export function asReview(value: unknown): ReviewAnswer | null {
     findings.push(finding);
   }
   const drafts = asDrafts(value.drafts, hasMarkup);
-  return { verdict: value.verdict, findings, ...(drafts.length > 0 ? { drafts } : {}) };
+  const person = typeof value.person === "string" ? value.person.trim().slice(0, 1000) : "";
+  return { verdict: value.verdict, findings, ...(drafts.length > 0 ? { drafts } : {}), ...(person ? { person } : {}) };
 }
 
 /** How a finding that should have been a question is marked for the implementor (prompts/implement.md names it). */

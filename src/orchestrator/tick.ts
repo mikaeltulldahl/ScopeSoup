@@ -10,7 +10,8 @@ import { mergeQueueOn, ROLES, SWITCH_WORDS, switchOnFor, switchState } from "../
 import type { SwitchState } from "../store/control.ts";
 import { KEYS } from "../store/keys.ts";
 import type { ProjectConfig } from "../config/types.ts";
-import { levelName, mediaShared } from "../config/types.ts";
+import { levelName, mediaShared, reviewSettings } from "../config/types.ts";
+import { personCriteriaPrompt } from "../core/personReview.ts";
 import { mediaPromptText } from "../core/media.ts";
 import type { Change, LogRecord, RecordedAnswer, Ref, RepoLabel, Session, SessionRole, WorkItem } from "../model/types.ts";
 import { labelsPromptText } from "../model/labels.ts";
@@ -755,6 +756,8 @@ export function promptVars(config: ProjectConfig, item: WorkItem, job: Job, answ
     decisions: decisionsPromptText(job),
     // The implementor committed nothing (decision 175): the reviewer checks that nothing is left.
     nothingCommitted: nothingCommittedText(job),
+    // The project's criterion in words for a person's review, which the reviewer judges (decision 212).
+    personReview: personCriteriaPrompt(reviewSettings(config), config.level),
     // What changed since the triage before, when the triage is taken again.
     recheck: recheckPromptText(job),
     // The Item's children, when some are done: triage sizes what they left.

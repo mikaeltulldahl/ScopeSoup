@@ -36,7 +36,7 @@ import { asksForSplit } from "./scope.ts";
 const SEEN_KEY = "orchestrator.logs_read";
 
 const STEPS: readonly string[] = ["triage", "implement", "review"];
-const PARKED_AS: readonly string[] = ["queued", "handed-over", "needs-decision", "not-ready", "escalated"];
+const PARKED_AS: readonly string[] = ["queued", "handed-over", "needs-decision", "needs-review", "not-ready", "escalated"];
 
 const isScopeSoup = (line: { by: { who: string; agent: boolean } }): boolean => line.by.agent && line.by.who === SCOPESOUP.who;
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
@@ -73,6 +73,8 @@ export function jobFromLog(item: WorkItem): Job | null {
     }
     // A failed hand-over is past triage: it waits at the step whose work is handed over, as where it failed. At triage a person's restart
     // since would not end it (`outOfDate`), and it would ask them again (#437).
+    // A person's review of the approved change waits at the review step, as its hand-over would (decision 212).
+    if (as === "needs-review") job.at = atStep("review");
     if (line?.fields.retry === "hand-over") {
       if (sessions[sessions.length - 1]?.fields.role === "review") job.at = atStep("review");
       else toImplement(job, line, approved);

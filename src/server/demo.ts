@@ -461,6 +461,16 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
     };
     store.setValue(chatKey(refKey(ref("work", 66))), JSON.stringify([earlier]));
 
+    // Item 51: the reviewer approved it, and a person reviews it before the merge queue, as its label asks (decision 212).
+    item(51, "Store the account's harbours in the new table", { state: "doing", labels: ["person-review"], body: "Move each account's saved harbours from the settings file to the harbours table, and read them from there." });
+    step("i-51", 51, "implement", "sonnet", 60, 12);
+    step("r-51", 51, "review", "opus", 45, 6);
+    const reviewed51 = "51a1c3e5b7d9f1a3c5e7b9d1f3a5c7e9b1d3f5a7";
+    job(51, {
+      head: reviewed51, reviewedHead: reviewed51, review: { verdict: "approve", findings: [] },
+      at: { kind: "parked", step: "review", parked: { as: "needs-review", reason: `The reviewer approved scopesoup/51 at ${reviewed51.slice(0, 7)}. A person reviews it before the merge queue: the Item has the label "person-review". Approve, or write findings for the implementor.`, at: at(-38) } },
+    });
+
     // Queued
     item(68, "Remember the last harbour", { state: "doing" });
     changeFor(68, "Remember the last harbour", { verdicts: approved, updatedAt: at(-21) });

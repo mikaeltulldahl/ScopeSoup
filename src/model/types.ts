@@ -514,6 +514,8 @@ export type Parked = {
   | { as: "queued" | "handed-over"; ask?: undefined }
   | { as: "not-ready" | "escalated"; ask: Extract<ParkedAsk, { is: "text" | "answered-elsewhere" }> }
   | { as: "needs-decision"; ask: ParkedAsk }
+  /** A person reviews the change the agent reviewer approved (decision 212): one question, Approve or findings in their own words. */
+  | { as: "needs-review"; ask: Extract<ParkedAsk, { is: "question" | "answered-elsewhere" }> }
 );
 
 /** How the triage says an Item relates to another, and the links a person keeps (#368). */

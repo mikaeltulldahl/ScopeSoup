@@ -33,12 +33,12 @@ test("the demo data covers every lane, one batch being bisected, the triages' qu
   assert.deepEqual(bisecting.members.map((each) => each.mark), ["good", "good", "in-doubt", "in-doubt"]);
   assert.equal(bisecting.members.filter((each) => each.suspect).length, 1);
   assert.deepEqual([board.queue.forming.length, board.queue.waiting.length, board.queue.recent.length], [0, 7, 2]);
-  // Everyone's questions, the proposed restructuring, a rewrite whose description changed (#89; #88 waits to be posted and is nobody's turn), the two drafts agents proposed (#96, #97) and Mira's own hold (she is picked); Jonas's hold is on the board, named, but not in her list.
-  assert.deepEqual(board.yourTurn.map((card) => card.label).sort(), ["#41", "#46", "#48", "#52", "#53", "#87", "#89", "#96", "#97"]);
+  // Everyone's questions, the proposed restructuring, a rewrite whose description changed (#89; #88 waits to be posted and is nobody's turn), the two drafts agents proposed (#96, #97), the change that waits for a person's review (#51, decision 212) and Mira's own hold (she is picked); Jonas's hold is on the board, named, but not in her list.
+  assert.deepEqual(board.yourTurn.map((card) => card.label).sort(), ["#41", "#46", "#48", "#51", "#52", "#53", "#87", "#89", "#96", "#97"]);
   assert.deepEqual(board.lanes.flatMap((lane) => lane.cards).find((card) => card.label === "#49")?.person, { name: "jonas", mine: false });
   // A person is not tied to a machine: picked on the demo's board, Jonas has his laptop-b hold in his list.
   const jonas = buildBoard(loadSnapshot(store, new Date().toISOString()), now, undefined, { person: "jonas", machine: "demo" });
-  assert.deepEqual(jonas.yourTurn.map((card) => card.label).sort(), ["#41", "#46", "#49", "#52", "#53", "#87", "#89", "#96", "#97"]);
+  assert.deepEqual(jonas.yourTurn.map((card) => card.label).sort(), ["#41", "#46", "#49", "#51", "#52", "#53", "#87", "#89", "#96", "#97"]);
   assert.deepEqual(jonas.lanes.flatMap((lane) => lane.cards).find((card) => card.label === "#49")?.person, { name: "jonas", mine: true });
   assert.ok(board.lanes.flatMap((lane) => lane.cards).some((card) => card.session?.live && card.session.model === "opus"));
   assert.deepEqual([board.status.runners.online, board.status.runners.total, board.status.usage?.windows.length], [2, 3, 2]);

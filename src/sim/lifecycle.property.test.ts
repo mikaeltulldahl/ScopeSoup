@@ -96,7 +96,8 @@ it("random runs keep the lifecycle rules, apart from the known failures, and rea
     // blockedBy link from a triage that settles while the other Item is open; since #229 none of the 8 seeds does).
     // B9, B10 and J4 must not hold over nothing: the long run reaches triages taken again within the share.
     if (LONG) assert.ok(totals.retriagedInShare > 0, "no triage was taken again within the share");
-    if (LONG) wanted.push("person(escalated)", "blocker", "start(cap)", "tick(triage-capped)", "tick(work-capped)");
+    // A person's review before the merge queue (decision 212) is reached in the long run, where a third of the seeds have it.
+    if (LONG) wanted.push("person(escalated)", "blocker", "start(cap)", "tick(triage-capped)", "tick(work-capped)", "person(review)");
     for (const w of wanted) {
       assert.ok(waits.has(w), `no Item ever waited as ${w}`);
     }
