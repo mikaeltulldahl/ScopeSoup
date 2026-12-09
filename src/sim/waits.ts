@@ -123,7 +123,10 @@ export function settledInLog(item: WorkItem, job: Job, claimant: string): boolea
   const rebuilt = job.parks === undefined ? questions.find((line) => Date.parse(line.at) === Date.parse(parked.at))?.fields.set : undefined;
   const set = questions.some((line) => line.fields.set === own) ? own : rebuilt ?? own;
   const asked = questions.filter((line) => line.fields.set === set);
-  const here = log.some((line) => line.kind === "answer" && !line.by.agent && `scopesoup@${line.by.machine}` === claimant && (line.fields.toSet === set || asked.some((each) => line.fields.toSet === undefined && Date.parse(String(line.fields.to)) === Date.parse(each.at))));
+  // By its set, an answer with `toQuestion` names only a question line of that text: one to a rewrite's question by its index (#444) names
+  // none, and leaves the rewrite to its decision.
+  const bySet = (line: (typeof log)[number]): boolean => line.fields.toSet === set && (typeof line.fields.toQuestion !== "string" || asked.some((each) => each.fields.question === line.fields.toQuestion));
+  const here = log.some((line) => line.kind === "answer" && !line.by.agent && `scopesoup@${line.by.machine}` === claimant && (bySet(line) || asked.some((each) => line.fields.toSet === undefined && Date.parse(String(line.fields.to)) === Date.parse(each.at))));
   if (ask?.is === "rewrite" && here) return false;
   if (asked.length > 0) return !(item.openQuestions ?? []).some((q) => asked.some((line) => line.fields.question === q.question && Date.parse(line.at) === Date.parse(q.at)));
   const answers = log.filter((line) => line.kind === "answer" && !line.by.agent && line.fields.toSet === set);

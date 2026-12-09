@@ -163,7 +163,7 @@ function answersElsewhere(item: ItemObs["item"], machine: string | undefined, jo
   // An answer that names its set is that set's only: two parks of one instant (a park, its answer and the next park in one second, #284)
   // have questions at the same time, as the product reads it (`askedInLog`).
   return log.filter((line) => line.kind === "answer" && !line.by.agent && !!line.by.machine && line.by.machine !== machine
-    && (typeof line.fields.toSet === "string" ? line.fields.toSet === set : typeof line.fields.to === "string" && ofSet.some((q) => Date.parse(q.at) === Date.parse(line.fields.to as string))))
+    && (typeof line.fields.toSet === "string" ? line.fields.toSet === set && (typeof line.fields.toQuestion !== "string" || ofSet.some((q) => q.fields.question === line.fields.toQuestion)) : typeof line.fields.to === "string" && ofSet.some((q) => Date.parse(q.at) === Date.parse(line.fields.to as string))))
     .map((line) => `${line.at} ${String(line.fields.toSet ?? line.fields.to)} ${String(line.fields.answer)}`);
 }
 
