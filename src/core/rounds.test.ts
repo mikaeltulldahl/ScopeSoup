@@ -157,13 +157,25 @@ describe("the Rounds rows", { concurrency: 4 }, () => {
     const live = session("s3", item, { role: "implement", model: "sonnet", startedAt: at(10), lastAction: "running the tests", agentSessionId: "agent-3" });
     const rows = buildRounds({ log, sessions: [live] });
     assert.equal(rows[0]!.found, "Ready, small · 1 question");
-    assert.equal(rows[0]!.tone, "person");
+    // Answered and passed: it waits for no one now, so its edge is green.
+    assert.equal(rows[0]!.tone, "good");
     assert.equal(rows[1]!.outcome, "failed");
     assert.equal(rows[1]!.found, "The session failed: turn limit reached");
     assert.equal(rows[2]!.live, true);
     assert.equal(rows[2]!.found, "Now: running the tests");
     assert.equal(rows[2]!.agentSession, "agent-3");
     assert.equal(rows.length, 3);
+  });
+
+  test("a triage row is amber only while its questions wait: answered, or followed by implement and review, it is green", () => {
+    const asked = [
+      line(1, "question", { question: "Which datum?", options: ["A", "B"], parked: "needs-decision" }),
+      line(1, "session", { role: "triage", model: "haiku", outcome: "succeeded", size: "small", sessionId: "s1" }),
+    ];
+    assert.equal(buildRounds({ log: asked })[0]!.tone, "person");
+    assert.equal(buildRounds({ log: [...asked, line(5, "answer", { answer: "A", to: at(1) })] })[0]!.tone, "good");
+    const onward = [...asked, line(5, "answer", { answer: "A", to: at(1) }), line(6, "session", { role: "implement", outcome: "succeeded", summary: "Done.", sessionId: "s2" }), line(8, "session", { role: "review", outcome: "succeeded", sessionId: "s3" })];
+    assert.deepEqual(buildRounds({ log: onward }).map((row) => row.tone), ["good", "good", "good"]);
   });
 
   test("colours: green went well, red failed, amber waits for a person, blue (going) is what runs or waits for Scope Soup itself", () => {

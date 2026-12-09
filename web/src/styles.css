@@ -657,7 +657,6 @@ body.dialog-open { overflow: hidden; }
 .round-going > .round-step { border-left-color: var(--accent); }
 .round-kind-end .round-name { text-transform: uppercase; font-size: 0.8rem; letter-spacing: 0.03em; }
 .round-cost { width: 9rem; }
-.round-did { min-width: 6rem; }
 .round-used { display: block; }
 .estimate { cursor: help; text-decoration: underline dotted; text-underline-offset: 2px; }
 .round-findings { margin: 2px 0 0; padding: 0; list-style: none; display: grid; gap: 3px; }
@@ -674,7 +673,7 @@ body.dialog-open { overflow: hidden; }
   .rounds th, .rounds td { display: block; border-top: 0; padding: 2px 6px 2px 9px; width: auto; }
   .rounds .round-step { padding-left: 6px; }
   .rounds .round-cost { text-align: left; }
-  .round-found:empty, .round-did:empty { display: none; }
+  .round-found:empty { display: none; }
   .round-toggle { display: inline-block; margin: 0 0 0 8px; }
   .rounds .round-more { border-top: 0; padding-top: 0; }
 }

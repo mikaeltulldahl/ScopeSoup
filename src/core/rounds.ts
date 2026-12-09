@@ -103,6 +103,8 @@ export function buildRounds(input: RoundsInput): RoundRow[] {
   /** The newest question with a parked state and no answer after it: the outcome when the store has nothing parked. */
   let parkedLine: { at: string; question: string; parked: string } | undefined;
   let mergedRow = false;
+  /** How many rows there were at the newest answer: a person's row before it was answered. */
+  let answeredRows = 0;
 
   /** The store's session for a line: by its id (later lines), else the nearest unused session of the role that ended by then. */
   const sessionOf = (fields: Record<string, unknown>, at: string): Session | undefined => {
@@ -149,6 +151,7 @@ export function buildRounds(input: RoundsInput): RoundRow[] {
       }
       case "answer":
         parkedLine = undefined;
+        answeredRows = rows.length;
         break;
       case "check": {
         const pass = text(f.verdict) === "pass";
@@ -269,14 +272,23 @@ export function buildRounds(input: RoundsInput): RoundRow[] {
     });
     mergedRow = true;
   }
-  if (mergedRow) return rows;
+  if (mergedRow) return settled(rows, answeredRows);
 
   const parked = input.parked ?? (parkedLine ? { as: parkedLine.parked as Parked["as"], reason: parkedLine.question, at: parkedLine.at } : undefined);
   if (parked && rows.some((row) => row.live) === false) {
     const end = parkedRow(parked);
     if (end) rows.push(end);
   }
-  return rows;
+  return settled(rows, answeredRows);
+}
+
+/**
+ * The amber edge says a person is waited for now, not when the step ended: a step's row that asked a person keeps it only while
+ * it is the newest step and no answer came after it. An answered or passed one is green like the others.
+ */
+function settled(rows: RoundRow[], answeredRows: number): RoundRow[] {
+  const lastStep = rows.findLastIndex((row) => row.kind === "step");
+  return rows.map((row, index) => (row.kind === "step" && row.tone === "person" && (index < lastStep || index < answeredRows) ? { ...row, tone: "good" } : row));
 }
 
 function parkedRow(parked: Pick<Parked, "as" | "reason" | "at">): RoundRow | null {

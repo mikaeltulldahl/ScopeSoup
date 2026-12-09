@@ -115,7 +115,7 @@ function Used({ use }: { use: SessionUse }) {
   return use.kind === "windows" ? <span class="estimate" title={WINDOWS_TITLE}>{useShort(use)}</span> : <span>{useShort(use)}</span>;
 }
 
-/** The Rounds table: one row per step of the cycle, what it found or decided, what it did, then the Item's outcome. */
+/** The Rounds table: one row per step of the cycle, what happened in it (what it found or decided, what it did), then the Item's outcome. */
 function Rounds({ rows, now, onTalk }: { rows: RoundRow[]; now: number; onTalk: (agentSession: string) => void }) {
   const [open, setOpen] = useState<Record<number, boolean>>({});
   if (rows.length === 0) return <p class="empty">No agent has worked on this yet.</p>;
@@ -124,17 +124,13 @@ function Rounds({ rows, now, onTalk }: { rows: RoundRow[]; now: number; onTalk: 
   const time = steps.reduce((sum, row) => sum + (row.durationMs ?? 0), 0);
   // The chat talks to the newest session of a role (`newestPerRole`): only that step's row offers it.
   const reached = new Set([...new Map(rows.filter((row) => row.agentSession).map((row) => [row.step, row.agentSession!])).values()]);
-  // The Did column only when some row has something in it.
-  const did = rows.some((row) => row.did || row.commits.length > 0);
-  const columns = did ? 4 : 3;
   return (
     <>
       <table class="rounds">
         <thead>
           <tr>
             <th scope="col">Step</th>
-            <th scope="col">Found or decided</th>
-            {did && <th scope="col">Did</th>}
+            <th scope="col">What happened</th>
             <th scope="col" class="num">Time · used</th>
           </tr>
         </thead>
@@ -160,18 +156,14 @@ function Rounds({ rows, now, onTalk }: { rows: RoundRow[]; now: number; onTalk: 
                       ))}
                     </ul>
                   )}
+                  {row.did && <p><AgentText text={row.did} /></p>}
+                  {row.commits.length > 0 && (
+                    <p class="muted num">
+                      {row.kind === "step" ? (row.commits.length === 1 ? "Commit " : "Commits ") : ""}
+                      {row.commits.map((sha) => sha.slice(0, 7)).join(", ")}
+                    </p>
+                  )}
                 </td>
-                {did && (
-                  <td class="round-did">
-                    {row.did && <p><AgentText text={row.did} /></p>}
-                    {row.commits.length > 0 && (
-                      <p class="muted num">
-                        {row.kind === "step" ? (row.commits.length === 1 ? "Commit " : "Commits ") : ""}
-                        {row.commits.map((sha) => sha.slice(0, 7)).join(", ")}
-                      </p>
-                    )}
-                  </td>
-                )}
                 <td class="round-cost num muted">
                   {row.live ? "running" : row.durationMs !== undefined ? span(row.durationMs) : <time dateTime={row.at} title={row.at}>{ago(row.at, now)}</time>}
                   {row.use && useShort(row.use) && <span class="round-used"><Used use={row.use} /></span>}
@@ -187,7 +179,7 @@ function Rounds({ rows, now, onTalk }: { rows: RoundRow[]; now: number; onTalk: 
               const agentSession = row.agentSession !== undefined && reached.has(row.agentSession) ? row.agentSession : undefined;
               out.push(
                 <tr key={`${index}-details`} class="round-more">
-                  <td colSpan={columns}>
+                  <td colSpan={3}>
                     <SessionDetails id={row.session} now={now} {...(agentSession ? { onTalk: () => onTalk(agentSession) } : {})} />
                   </td>
                 </tr>,
