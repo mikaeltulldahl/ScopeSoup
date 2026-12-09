@@ -1157,20 +1157,30 @@ const SIDE_WORDS: Record<ItemPage["links"][number]["side"], string> = { parent: 
 const TYPE_WORDS: Record<LinkKind, string> = { blockedBy: "Blocked by", blocks: "Blocks", related: "Related", duplicateOf: "Duplicate of", conflictsWith: "Conflicts with", parent: "Parent", child: "Child" };
 const TYPES = Object.keys(TYPE_WORDS) as LinkKind[];
 
-/** Another Item in a row of the relationships card: its number and title as a link, where it stands. */
-function OtherRow({ item, words, children }: { item: ItemPage["links"][number]["item"]; words?: string; children?: ComponentChildren }) {
+/**
+ * Another Item in one row of the relationships card: the link type's chip, its number and title as a link, its lane in the board's
+ * words, and the row's buttons at the end. `title`: what the row says on hover (who made the link, where it is kept).
+ */
+function OtherRow({ item, chip, title, actions, children }: { item: ItemPage["links"][number]["item"]; chip?: ComponentChildren; title?: string; actions?: ComponentChildren; children?: ComponentChildren }) {
   return (
-    <li class="row">
+    <li class="row" {...(title ? { title } : {})}>
       <div class="row-head">
-        {words && <span class="tag">{words}</span>}
+        {chip}
         <a href={itemHref(item.key)}><span class="ref num">{item.label}</span> {item.title}</a>
         <span class="tag">{laneWord(item.lane)}</span>
-        <span class="muted">{item.state}</span>
+        {actions && <span class="row-actions">{actions}</span>}
       </div>
       {children}
     </li>
   );
 }
+
+/** A trash bin, drawn in the text's colour so every theme shows it. */
+const TRASH = (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.8 6.5v5M9.2 6.5v5" />
+  </svg>
+);
 
 const isParentSide = (side: string): boolean => side === "parent" || side === "child";
 
@@ -1242,7 +1252,8 @@ function LinkForm({ self, start, parents, busy, words, onSave, onCancel }: { sel
  */
 function Relationships({ page, reload }: { page: ItemPage; reload: () => void }) {
   const { busy, error, send } = useSend();
-  const [editing, setEditing] = useState<number | null>(null);
+  // The row whose type chip is a dropdown now (a double-click on the chip); Esc or leaving it puts the chip back.
+  const [retyping, setRetyping] = useState<number | null>(null);
   const [adding, setAdding] = useState(false);
   const can = page.canLink !== undefined;
   // The parent is kept on the host only, as Blocked by is: neither is written where the host cannot be.
@@ -1253,14 +1264,18 @@ function Relationships({ page, reload }: { page: ItemPage; reload: () => void })
   // The link as the server takes it: Duplicated by is the other Item's Duplicate of.
   const asSent = (link: ItemPage["links"][number]): { ref: string; type: LinkKind; item: string } =>
     link.side === "duplicatedBy" ? { ref: link.item.key, type: "duplicateOf", item: id } : { ref: page.item.key, type: link.side, item: link.item.ref.id };
-  const write = (change: () => Promise<unknown>) => send(() => change().then(() => { setEditing(null); setAdding(false); reload(); }));
+  const write = (change: () => Promise<unknown>) => send(() => change().then(() => { setRetyping(null); setAdding(false); reload(); }));
   const remove = (link: ItemPage["links"][number]) => {
     const sent = asSent(link);
     if (!confirm(`Remove the link: ${id} ${SIDE_WORDS[link.side].toLowerCase()} ${link.item.label}?`)) return;
     write(() => postLink(sent.ref, { remove: { type: sent.type, item: sent.item } }));
   };
-  const change = (link: ItemPage["links"][number], next: { type: LinkKind; item: string }) => {
+  // A new type for a link to the same Item: the old link removed and the new one added, in one call when this Item holds it.
+  const retype = (link: ItemPage["links"][number], type: LinkKind | "duplicatedBy") => {
+    setRetyping(null);
+    if (type === link.side || type === "duplicatedBy") return;
     const sent = asSent(link);
+    const next = { type, item: link.item.ref.id };
     write(() => (sent.ref === page.item.key ? postLink(page.item.key, { remove: { type: sent.type, item: sent.item }, add: next }) : postLink(sent.ref, { remove: { type: sent.type, item: sent.item } }).then(() => postLink(page.item.key, { add: next }))));
   };
   const closeAsDuplicate = (other: ItemPage["links"][number]["item"]) => {
@@ -1280,28 +1295,44 @@ function Relationships({ page, reload }: { page: ItemPage; reload: () => void })
       {adding && <LinkForm self={page.item.key} start={{ type: "blockedBy", item: "" }} parents={parents} busy={busy} words="Add" onSave={(link) => write(() => postLink(page.item.key, { add: link }))} onCancel={() => setAdding(false)} />}
       {page.links.length === 0 && page.proposals.length === 0 && !adding && <p class="empty">No links to other {itemNoun(true)}.</p>}
       <ul class="rows">
-        {page.links.map((link, index) => (
-          <OtherRow key={`${link.side} ${link.item.key}`} item={link.item} words={SIDE_WORDS[link.side]}>
-            {(link.by || link.reason || link.kept !== "host") && (
-              <p class="muted">
-                {link.by ? `Made by ${link.by}.` : ""}
-                {link.reason ? ` ${link.reason}` : ""}
-                {link.kept === "scopesoup" ? " Kept by Scope Soup on this machine: the host does not keep this type." : ""}
-                {link.kept === "log" ? ` Kept on the project's meta branch: the host ${isParentSide(link.side) ? "cannot keep this parent" : "has no link of this type"}.` : ""}
-              </p>
-            )}
-            {can && editing === index && <LinkForm self={page.item.key} start={{ type: link.side === "duplicatedBy" ? "duplicateOf" : link.side, item: link.item.ref.id }} parents={parents} busy={busy} words="Save" onSave={(next) => change(link, next)} onCancel={() => setEditing(null)} />}
-            {can && editing !== index && (parents || !isParentSide(link.side)) && (
-              <p>
-                <button type="button" onClick={() => setEditing(index)} disabled={busy}>Edit</button>{" "}
-                <button type="button" onClick={() => remove(link)} disabled={busy}>Remove</button>
-                {link.side === "duplicateOf" && !finished && <>{" "}<button type="button" onClick={() => closeAsDuplicate(link.item)} disabled={busy}>Close as a duplicate</button></>}
-              </p>
-            )}
-          </OtherRow>
-        ))}
+        {page.links.map((link, index) => {
+          const changeable = can && (parents || !isParentSide(link.side));
+          const hover = [
+            link.by ? `Made by ${link.by}.` : "",
+            link.kept === "scopesoup" ? "Kept by Scope Soup on this machine: the host does not keep this type." : "",
+            link.kept === "log" ? `Kept on the project's meta branch: the host ${isParentSide(link.side) ? "cannot keep this parent" : "has no link of this type"}.` : "",
+          ].filter(Boolean).join(" ");
+          const chip = changeable && retyping === index ? (
+            <select
+              class="link-type"
+              value={link.side}
+              autoFocus
+              disabled={busy}
+              aria-label="Link type"
+              onChange={(event) => retype(link, (event.target as HTMLSelectElement).value as LinkKind | "duplicatedBy")}
+              onKeyDown={(event) => event.key === "Escape" && setRetyping(null)}
+              onBlur={() => setRetyping(null)}
+            >
+              {link.side === "duplicatedBy" && <option value="duplicatedBy">{SIDE_WORDS.duplicatedBy}</option>}
+              {TYPES.filter((each) => parents || !isParentSide(each)).map((each) => <option key={each} value={each}>{TYPE_WORDS[each]}</option>)}
+            </select>
+          ) : (
+            <span class="tag" {...(changeable ? { title: "Link type: double-click to change", onDblClick: () => setRetyping(index) } : {})}>{SIDE_WORDS[link.side]}</span>
+          );
+          const actions = changeable ? (
+            <>
+              {link.side === "duplicateOf" && !finished && <button type="button" class="row-button" onClick={() => closeAsDuplicate(link.item)} disabled={busy}>Close as a duplicate</button>}
+              <button type="button" class="row-button" title="Remove this link" aria-label={`Remove this link to ${link.item.label}`} onClick={() => remove(link)} disabled={busy}>{TRASH}</button>
+            </>
+          ) : undefined;
+          return (
+            <OtherRow key={`${link.side} ${link.item.key}`} item={link.item} chip={chip} title={hover} actions={actions}>
+              {link.reason && <p class="muted">{link.reason}</p>}
+            </OtherRow>
+          );
+        })}
         {page.proposals.map((proposal) => (
-          <OtherRow key={`proposal ${proposal.index}`} item={proposal.item} words={TYPE_WORDS[proposal.type]}>
+          <OtherRow key={`proposal ${proposal.index}`} item={proposal.item} chip={<span class="tag">{TYPE_WORDS[proposal.type]}</span>}>
             <p class="muted">
               Proposed by triage, waiting for you: answer it in the triage's questions below.{proposal.reason ? ` ${proposal.reason}` : ""}
             </p>

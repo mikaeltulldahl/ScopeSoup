@@ -344,6 +344,10 @@ a.mini-member:hover { border-color: var(--accent); }
 .row:first-child { border-top: 0; padding-top: 0; }
 .row-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .row-title { font-weight: 600; }
+/* A row's own buttons, small, at its end: the relationships card's trash bin. */
+.row-actions { margin-left: auto; display: inline-flex; gap: 6px; align-items: center; }
+.row-button { min-height: 0; padding: 2px 6px; font-size: 0.78rem; display: inline-flex; align-items: center; }
+.link-type { font: inherit; font-size: 0.74rem; padding: 0 4px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text); }
 
 /* The answer box on the item page */
 .question { font-size: 1.02rem; font-weight: 600; margin: 4px 0 6px; overflow-wrap: anywhere; }
