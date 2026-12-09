@@ -165,6 +165,19 @@ test("paceCheck: a session that would end after the reset is held to the line at
   assert.equal(paceCheck(pace({ sample: reading(0.78, 0.1), next: est(0.05, 0.001, 180), running: [{ estimate: est(0.05, 0.001), startedAt: nowMs - 60 * MIN }] })).allow, false);
 });
 
+test("paceCheck with no cap (null) on a window: that window never holds a session back, the other still does", () => {
+  const noCap = { five_hour: null, seven_day: 0.8 };
+  // Far over the 5-hour line, running or not: no cap lets it start; the provider's own limit (the usage check) still stops a full window.
+  const running = paceCheck(pace({ sample: reading(0.95, 0.1), budget: noCap }));
+  assert.equal(running.allow, true);
+  assert.match(running.reason, /5-hour window 95 % with no cap/);
+  assert.equal(paceCheck(pace({ sample: reading(0.95, 0.1), budget: noCap, running: [] })).allow, true);
+  assert.equal(sessionsThatFit(pace({ sample: reading(0.95, 0.1), budget: noCap }), 8).count, 8);
+  // The week still paces.
+  assert.equal(paceCheck(pace({ sample: reading(0.95, 0.6), budget: noCap })).window, "seven_day");
+  assert.equal(sessionsThatFit(pace({ sample: reading(0.95, 0.9), budget: { five_hour: null, seven_day: null } }), 8).count, 8);
+});
+
 test("sessionsThatFit: as many at once as the pace allows, at most the ceiling", () => {
   // 5-hour: 0.2 + n * 0.05 <= 0.533 gives 6 more beside the running one; the ceiling holds it at 4.
   assert.deepEqual(sessionsThatFit(pace({}), 4), { count: 4, reason: "the ceiling is 4 sessions" });

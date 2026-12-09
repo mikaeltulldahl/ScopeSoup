@@ -1,6 +1,6 @@
 // The usage check. Pure: no clock, no I/O. Admission control over the newest usage sample.
 
-import type { UsageSample, UsageWindow, UsageWindowKind } from "../model/types.ts";
+import type { Budget, UsageSample, UsageWindow, UsageWindowKind } from "../model/types.ts";
 import { plural } from "../model/plural.ts";
 
 export const WINDOW_MS: Record<UsageWindowKind, number> = {
@@ -12,8 +12,8 @@ export interface UsageCheckInput {
   /** The newest sample from any session's stream; null when none was ever seen. */
   sample: UsageSample | null;
   now: string;
-  /** Each window's budget, a share of its even pace (0 to 2): no session starts once a window is at it, or full. */
-  budget: Record<UsageWindowKind, number>;
+  /** Each window's budget, a share of its even pace (0 to 2): no session starts once a window is at it, or full. Null (no cap): only full. */
+  budget: Record<UsageWindowKind, Budget>;
   /** Sessions running now. An unknown budget allows one probe, and only when nothing runs. */
   runningSessions: number;
 }
@@ -66,7 +66,8 @@ export function decide(input: UsageCheckInput): UsageCheckDecision {
   for (const kind of ["five_hour", "seven_day"] as const) {
     const window = live.find((candidate) => candidate.kind === kind);
     if (!window || window.utilization === undefined) continue;
-    const limit = Math.min(1, Math.max(0, input.budget[kind]));
+    const budget = input.budget[kind];
+    const limit = budget === null ? 1 : Math.min(1, Math.max(0, budget));
     if (window.utilization >= limit) {
       return {
         allow: false,

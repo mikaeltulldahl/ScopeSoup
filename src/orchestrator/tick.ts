@@ -99,9 +99,9 @@ const DELETED = "Questions a person deleted on the host (do not ask them again; 
 
 export { CLAIM_EXPIRY_MINUTES };
 
-/** The share of a monthly allowance kept for people's own use: what the weekly budget leaves of the week's even pace. */
+/** The share of a monthly allowance kept for people's own use: what the weekly budget leaves of the week's even pace (none with no cap). */
 export function allowanceReserve(budgets: Budgets): number {
-  return Math.max(0, 1 - budgets.seven_day);
+  return budgets.seven_day === null ? 0 : Math.max(0, 1 - budgets.seven_day);
 }
 
 /**

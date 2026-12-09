@@ -52,6 +52,16 @@ const rows: Row[] = [
     in: { sample: sample([five(0.99), week(0.5)]), budget: { five_hour: 1, seven_day: 1.5 } },
     allow: true, reason: /Within budget/,
   },
+  {
+    name: "no cap (null): only a full window stops",
+    in: { sample: sample([five(0.99), week(0.5)]), budget: { five_hour: null, seven_day: 0.8 } },
+    allow: true, reason: /Within budget/,
+  },
+  {
+    name: "no cap and a full window: it is full",
+    in: { sample: sample([five(1), week(0.5)]), budget: { five_hour: null, seven_day: 0.8 } },
+    allow: false, resumeAt: FIVE_RESET, reason: /5-hour window is at 100 %; it is full/,
+  },
   { name: "allowed with no figures, nothing running: probe", in: { sample: sample([five(), week()]) }, allow: true, reason: /gave no figure.*starting one session/ },
   { name: "allowed with no figures, one running: no more", in: { sample: sample([five(), week()]), runningSessions: 1 }, allow: false, reason: /gave no figure/ },
   {

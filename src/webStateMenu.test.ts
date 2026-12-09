@@ -205,9 +205,9 @@ test("an Item in Backlog (decision 121): To do moves it there, Triage runs one t
   assert.equal(byKey(page({ lane: "backlog", canEdit: false })).todo.why, "can't be changed here");
 });
 
-test("GitHub keeps no In progress without an assignee: the option says why and points to Claim (decision 169)", () => {
+test("GitHub keeps no In progress without an assignee: the option says why and points to assigning it to yourself (decision 169)", () => {
   const github = page({}, { ref: { host: "github", kind: "work", id: "7" } });
-  assert.equal(byKey(github)["in-progress"].why, "GitHub has no In progress without an assignee: use Claim");
+  assert.equal(byKey(github)["in-progress"].why, "GitHub has no In progress without an assignee: assign it to yourself");
   assert.deepEqual(byKey(page({}, { ref: { host: "jira", kind: "work", id: "DEMO-7" } }))["in-progress"].steps, [{ kind: "state", state: "doing" }]);
 });
 
