@@ -93,6 +93,7 @@ import { allowancePlans } from "./orchestrator/allowance.ts";
 import { allowanceReserve } from "./orchestrator/tick.ts";
 import { HEARTBEAT_MS, HISTORY_EVERY_MS, openMachineStore } from "./orchestrator/machineStore.ts";
 import { historyWithMachine, shareWithMachine } from "./orchestrator/pacing.ts";
+import { watchLocalLogs } from "./orchestrator/localUse.ts";
 import type { Runner } from "./orchestrator/runner.ts";
 import type { AnswerWrite, Host, WorkPatch } from "./ports/host.ts";
 import { createServer } from "./server/server.ts";
@@ -168,6 +169,8 @@ async function main(): Promise<void> {
   // The other projects on this machine count this one's running sessions only while its file is fresh: written every minute, whatever
   // the tick is waiting for (decision 213).
   setInterval(() => shareWithMachine(store, machineStore, iso()), HEARTBEAT_MS).unref();
+  // Every agent session's tokens on this machine, for splitting the windows' rises (decision 227).
+  watchLocalLogs(env);
   // This version's folder stays while this runs, whatever another project's upgrade cleans up (decision 174).
   if (home) markInUse(home, basename(root));
   // Jobs an older Scope Soup stored go now, each with its event, before the board can make a job at the same Item (decision 137).

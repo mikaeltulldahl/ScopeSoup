@@ -6,12 +6,16 @@
 //  - one session ran: it gets the moment ("session");
 //  - several ran: split by run time ("runtime"), or, when every one of them has a token count from its
 //    stream, by tokens per second of run time ("tokens"), so a chatty session counts for more.
+// With the agent CLI's logs of this machine (`LocalTokens`, decision 227) a rise is instead split by the price-weighted tokens every
+// agent session on the machine used between the two readings ("tokens"): each Scope Soup session its own, the rest "outside"; no
+// tokens at all in the stretch is "outside" too. A stretch the logs do not cover, or with a session they cannot find, is split as above.
 // A reset is the reset time passing (or a later one being reported): the new window's reading is what was used since the reset.
 // A small drop without one is no change.
 
 import { refKey } from "../model/types.ts";
 import type { Session, SessionRole, UsageSample, UsageWindowKind } from "../model/types.ts";
 import { resetBetween } from "./forecast.ts";
+import type { LocalTokens } from "./localTokens.ts";
 import type { WindowReading } from "./forecast.ts";
 
 export type UsageKey = SessionRole | "outside";
@@ -33,6 +37,8 @@ export type UsageSession = Pick<Session, "ref" | "role" | "startedAt" | "finishe
   tokens?: number;
   /** The part its use counts under instead of its role: another project on the machine (decision 215). */
   who?: string;
+  /** The agent CLI's own session id, to find its tokens in the machine's logs (decision 227). */
+  agentSession?: string;
 };
 
 /** The part a session's use counts under: `who` when given, else its role. */
@@ -60,6 +66,8 @@ export interface UsageAttribution {
 export interface AttributeOptions {
   from: number;
   to: number;
+  /** The agent sessions' tokens on this machine (decision 227); without them, or where they do not reach, a rise is split by run time. */
+  local?: LocalTokens;
 }
 
 function zeros<K extends string>(keys: readonly K[]): Record<K, number> {
@@ -117,10 +125,40 @@ function changesOf(readings: readonly Reading[]): Change[] {
 type Give = (a: number, b: number, key: string, amount: number, method: UsageMethod, session?: UsageSession) => void;
 
 /**
+ * A stretch between two readings split by the machine's tokens (decision 227): each session that ran its own tokens in the stretch,
+ * every other agent session on the machine "outside". Undefined when the logs cannot split it: the stretch reaches outside what they
+ * cover, or a session that ran has no agent session id or, finished, is not in them at all (another provider, another config folder).
+ */
+function byTokens(from: number, to: number, sessions: readonly UsageSession[], local: LocalTokens): { parts: { session: UsageSession; weight: number }[]; outside: number; total: number } | undefined {
+  if (from < local.from || to > local.to) return undefined;
+  const ran = sessions.filter((session) => overlapMs(session, from, to) > 0);
+  if (ran.some((session) => session.agentSession === undefined || (session.finishedAt !== undefined && !local.knows(session.agentSession)))) return undefined;
+  const parts = ran.map((session) => {
+    const start = Math.max(from, Date.parse(session.startedAt));
+    const stop = session.finishedAt === undefined ? to : Math.min(to, Date.parse(session.finishedAt));
+    return { session, weight: local.of(session.agentSession!, start, stop) };
+  });
+  const own = parts.reduce((sum, part) => sum + part.weight, 0);
+  const all = local.total(from, to);
+  return { parts, outside: Math.max(0, all - own), total: Math.max(all, own) };
+}
+
+/**
  * Hands a rise of `perMs` over [lo, hi] to whoever ran, in pieces cut at the sessions' starts and ends. `end` is where a
  * session without an end is taken to have stopped, for its tokens per run time.
  */
-function splitRise(lo: number, hi: number, perMs: number, sessions: readonly UsageSession[], end: number, give: Give): void {
+function splitRise(lo: number, hi: number, perMs: number, sessions: readonly UsageSession[], end: number, give: Give, stretch?: { from: number; to: number; local?: LocalTokens }): void {
+  const tokens = stretch?.local ? byTokens(stretch.from, stretch.to, sessions, stretch.local) : undefined;
+  if (tokens) {
+    const share = (hi - lo) * perMs;
+    if (tokens.total <= 0) {
+      give(lo, hi, "outside", share, "outside");
+      return;
+    }
+    for (const part of tokens.parts) if (part.weight > 0) give(lo, hi, usageKey(part.session), (share * part.weight) / tokens.total, "tokens", part.session);
+    if (tokens.outside > 0) give(lo, hi, "outside", (share * tokens.outside) / tokens.total, "outside");
+    return;
+  }
   const active = sessions.filter((session) => overlapMs(session, lo, hi) > 0);
   const cuts = new Set<number>([lo, hi]);
   for (const session of active) {
@@ -180,7 +218,7 @@ export function attributeUsage(samples: readonly UsageSample[], sessions: readon
       result.shares[key] = (result.shares[key] ?? 0) + amount;
       result.methods[method] += amount;
       result.total += amount;
-    });
+    }, { from: change.from, to: change.to, ...(options.local ? { local: options.local } : {}) });
   }
   for (const session of sessions) if (took.has(refKey(session.ref))) result.sessions[usageKey(session)] = (result.sessions[usageKey(session)] ?? 0) + 1;
   return result;
@@ -210,6 +248,8 @@ export interface PlotOptions {
   to: number;
   /** How many even steps the span is sampled in; the resets come on top. */
   steps: number;
+  /** As in `AttributeOptions`. */
+  local?: LocalTokens;
 }
 
 export const USAGE_PLOT_KEYS: readonly UsagePlotKey[] = ["earlier", ...USAGE_ROLES, "outside"];
@@ -253,7 +293,7 @@ export function usagePlot(samples: readonly UsageSample[], sessions: readonly Us
       const last = marks[marks.length - 1]!;
       if (last.at === b) last.level[key] = level[key];
       else marks.push({ at: b, level: { ...level } });
-    });
+    }, { from: change.from, to: change.to, ...(options.local ? { local: options.local } : {}) });
   }
   const last = readings[readings.length - 1]!;
   if (last.utilization > 0 && last.resetsAt > last.at && last.resetsAt < options.to) empty(last.resetsAt);
@@ -538,7 +578,7 @@ export function sessionUse(samples: readonly UsageSample[], sessions: readonly U
       if (!session) return;
       const key = refKey(session.ref);
       if (used.has(key)) used.set(key, used.get(key)! + amount);
-    });
+    }, { from: change.from, to: change.to, ...(options.local ? { local: options.local } : {}) });
   }
   return used;
 }

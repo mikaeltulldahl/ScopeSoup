@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { ref, session, snapshot } from "../core/testing.ts";
 import { useWords } from "../core/usage.ts";
+import { refreshLocalLogs, useLocalLogs } from "../orchestrator/localUse.ts";
 import { sessionResultKey } from "../orchestrator/runner.ts";
 import { openStore } from "../store/store.ts";
 import { buildUsageView, sessionUses, streamTokens } from "./usage.ts";
@@ -131,6 +132,43 @@ test("a session's share of the windows is split with the other projects' session
     near(withCopilot.windows[0]!.shares.review, 0);
     near(withCopilot.windows[0]!.shares.implement, 0.1);
   } finally {
+    store.close();
+  }
+});
+
+test("with the machine's transcripts, the Usage tab and each session's share split a rise by tokens (decision 227)", async () => {
+  const store = openStore(":memory:");
+  try {
+    const now = new Date("2026-11-25T12:00:00.000Z");
+    const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000).toISOString();
+    const window = (minutes: number, five: number) => ({ at: at(minutes), windows: [{ kind: "five_hour" as const, utilization: five, resetsAt: at(120) }] });
+    store.addUsageSample(window(-60, 0));
+    store.addUsageSample(window(0, 0.4));
+    const own = session("own", ref("work", 1), { role: "implement", status: "succeeded", startedAt: at(-60), finishedAt: at(0), agentSessionId: "agent-own" });
+    const keyed = session("keyed", ref("work", 2), { role: "review", status: "succeeded", startedAt: at(-60), finishedAt: at(0), agentSessionId: "agent-keyed", costUsd: 2 });
+    for (const each of [own, keyed]) store.put(each, "test", at(0));
+    const history = { key: "shop-1", at: at(0), name: "shop", sessions: [{ startedAt: at(-60), finishedAt: at(0), agent: "agent-shop" }], readings: [window(-60, 0), window(0, 0.4)] };
+    // Weights over the hour: this project's session 1, the other project's 2, a person's own session 1, and the API key's 10 (no one's).
+    const requests = [["agent-own", 1], ["agent-shop", 2], ["agent-person", 1], ["agent-keyed", 10]].map(([agent, weight]) => ({ at: Date.parse(at(-30)), session: agent as string, weight: weight as number }));
+    useLocalLogs([{ refresh: async () => true, requests: () => requests }]);
+    await refreshLocalLogs(now.getTime());
+    const near = (actual: number | undefined, expected: number) => assert.ok(Math.abs((actual ?? 0) - expected) < 1e-9, `${actual} is not ${expected}`);
+    const view = buildUsageView(store, snapshot({ sessions: store.list("session") }), { span: "5h", ms: 5 * 3600_000 }, now, undefined, [], { histories: [history], name: "garden" });
+    near(view.windows[0]!.shares.implement, 0.1);
+    near(view.windows[0]!.shares["project:shop-1"], 0.2);
+    near(view.windows[0]!.shares.outside, 0.1);
+    near(view.windows[0]!.shares.review, 0);
+    const use = sessionUses(store, [own], now, [history]).get("own");
+    if (use?.kind === "windows") near(use.five_hour, 0.1);
+    else assert.fail("a windows share");
+    // Without the transcripts, by run time as before: half each with the other project.
+    useLocalLogs([{ refresh: async () => false, requests: () => [] }]);
+    await refreshLocalLogs(now.getTime());
+    const without = sessionUses(store, [own], now, [history]).get("own");
+    if (without?.kind === "windows") near(without.five_hour, 0.2);
+    else assert.fail("a windows share");
+  } finally {
+    useLocalLogs([]);
     store.close();
   }
 });

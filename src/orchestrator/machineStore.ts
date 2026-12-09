@@ -54,8 +54,8 @@ export interface ProjectHistory {
   config?: string;
   /** The project's name, as its board's header shows it. */
   name: string;
-  /** Its sessions' starts and ends (none while one runs). */
-  sessions: { startedAt: string; finishedAt?: string }[];
+  /** Its sessions' starts and ends (none while one runs), and each one's agent session id, to find its tokens in the machine's logs (decision 227). */
+  sessions: { startedAt: string; finishedAt?: string; agent?: string }[];
   readings: UsageSample[];
 }
 
@@ -184,14 +184,14 @@ export function shareOf(raw: unknown): ProjectShare | null {
 }
 
 /**
- * A history as written: times in ms, each session `[start, end]` (end null while it runs), each reading `[at, five-hour, weekly]`
+ * A history as written: times in ms, each session `[start, end, agent session id]` (end null while it runs, no id when it has none), each reading `[at, five-hour, weekly]`
  * with each window `[utilization, resets at]` or null. A month of a busy project stays a few hundred kilobytes.
  */
 interface HistoryFile {
   at: string;
   config?: string;
   name: string;
-  sessions: [number, number | null][];
+  sessions: ([number, number | null] | [number, number | null, string])[];
   readings: [number, [number, number] | null, [number, number] | null][];
 }
 
@@ -204,7 +204,10 @@ function historyFile(history: ProjectHistory): HistoryFile {
   };
   return {
     at: history.at, ...(history.config !== undefined ? { config: history.config } : {}), name: history.name,
-    sessions: history.sessions.map((session) => [Date.parse(session.startedAt), session.finishedAt === undefined ? null : Date.parse(session.finishedAt)]),
+    sessions: history.sessions.map((session) => {
+      const times: [number, number | null] = [Date.parse(session.startedAt), session.finishedAt === undefined ? null : Date.parse(session.finishedAt)];
+      return session.agent === undefined ? times : [...times, session.agent];
+    }),
     readings: history.readings.map((sample) => [Date.parse(sample.at), windowOf(sample, "five_hour"), windowOf(sample, "seven_day")]),
   };
 }
@@ -217,7 +220,7 @@ export function historyOf(raw: unknown): ProjectHistory | null {
   const iso = (ms: number) => new Date(ms).toISOString();
   const sessions = raw.sessions.flatMap((each: unknown) => {
     if (!Array.isArray(each) || !isMs(each[0]) || !(each[1] === null || isMs(each[1]))) return [];
-    return [{ startedAt: iso(each[0]), ...(each[1] === null ? {} : { finishedAt: iso(each[1]) }) }];
+    return [{ startedAt: iso(each[0]), ...(each[1] === null ? {} : { finishedAt: iso(each[1]) }), ...(typeof each[2] === "string" ? { agent: each[2] } : {}) }];
   });
   const readings = raw.readings.flatMap((each: unknown): UsageSample[] => {
     if (!Array.isArray(each) || !isMs(each[0])) return [];

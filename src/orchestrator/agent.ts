@@ -3,6 +3,7 @@
 // resuming it, limiting its commands, reading usage, and asking for an answer that fits a schema. The runner, the cycle and
 // the board use only this. `docs/research/providers.md` is what it was shaped from.
 
+import type { LocalRequest } from "../core/localTokens.ts";
 import type { ProjectConfig } from "../config/types.ts";
 import type { AllowanceWords } from "../core/allowanceBudget.ts";
 import type { SessionRole, UsageSample } from "../model/types.ts";
@@ -133,6 +134,17 @@ export interface AllowanceBudget extends AllowanceWords {
   used(result: object): number | undefined;
 }
 
+/**
+ * The requests an agent CLI logged on this machine, read incrementally (decision 227): only each request's time, agent session id,
+ * model and token counts are read, and only the time, the session and a price-weighted sum are kept.
+ */
+export interface LocalLog {
+  /** Reads what the logs added since the last call, for requests from `since` (ms) on; false when there are none to read. */
+  refresh(since: number): Promise<boolean>;
+  /** The requests read, from the last refresh's `since` on, in no order. */
+  requests(): readonly LocalRequest[];
+}
+
 export interface AgentProvider {
   /** Kept on each session (`Session.provider`), so its stream is read by the provider that wrote it. */
   readonly name: string;
@@ -182,6 +194,11 @@ export interface AgentProvider {
    * calls it once a session is over, stores the reading and uses it to tell a limit hit apart. Absent: the stream has them.
    */
   readUsage?(config: ProjectConfig, env: Env): Promise<UsageSample | null>;
+  /**
+   * The CLI's own logs of every session on this machine (Scope Soup's and a person's own), for splitting the windows' rises by
+   * tokens (decision 227). Absent: the CLI keeps none that say tokens per session.
+   */
+  localLog?(env: Env): LocalLog;
 
   // --- Reading a finished stream file ---
   /** The reply of a chat turn: the text the agent wrote. */
