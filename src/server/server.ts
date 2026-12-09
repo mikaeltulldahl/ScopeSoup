@@ -70,7 +70,7 @@ import type { PickRequest, RequestStep } from "../hosts/metaBranch/requests.ts";
 import { aheadWhy, requestable, requestState } from "../hosts/metaBranch/requests.ts";
 import { randomUUID } from "node:crypto";
 import type { Move, MoveInput } from "./moves.ts";
-import type { AnswerRefusal, ProposedLink, RewriteRefusal, Rewrite, Job } from "../orchestrator/jobs.ts";
+import type { AnswerRefusal, ProposedLink, RewritePosted, RewriteRefusal, Rewrite, Job } from "../orchestrator/jobs.ts";
 import { workBranch } from "../orchestrator/paths.ts";
 import type { Media } from "../orchestrator/media.ts";
 import type { Chat } from "../orchestrator/chat.ts";
@@ -441,6 +441,73 @@ interface AnswerSink {
   /** "host": the host keeps the answers and the write reads them back into the store; "log": this store records them too. */
   on: "log" | "host";
   write(answers: readonly ResolvedAnswer[], basis: (each: ResolvedAnswer) => Pick<RecordedAnswer, "textHash" | "options">): Promise<AnswersWritten | { refused: { status: number; code: string; message: string } }>;
+}
+
+/** A person's decision on the triage rewrite an Item is parked on, as `rewriteRequest` worked it out before anything is written. */
+interface RewriteDecision {
+  item: WorkItem;
+  rewrite: Rewrite;
+  /** One per question of the rewrite, in order. */
+  answers: string[];
+  action: "accept" | "edit" | "reject";
+  /** Every answer kept the recommendation: the rewrite is settled as `action`, else the triage runs again. */
+  keeps: boolean;
+  /** The description to write, if any. */
+  newText: string | undefined;
+  labelChange: LabelChange | undefined;
+  /** The park's reason, which its line in the item's log asks, and its set. */
+  parkReason: string;
+  set: string;
+}
+
+/** What a write of a rewrite decision did. */
+interface RewriteWritten {
+  /** The description was written by this request: the next step waits until the store reads it back. */
+  described: boolean;
+  /** Anything of the Item was written (the description, or labels in the same edit). */
+  wrote: boolean;
+  /** The decision as this store records it, where it records the answers (not on GitHub or Jira). */
+  decision?: string;
+  labels?: { added: string[]; removed: string[] };
+  /** Why the description or the labels could not be written, where that does not stop the decision. */
+  replaceProblem?: string;
+  labelProblem?: string;
+  /** In the item's log (meta branch). */
+  logged?: true;
+}
+
+/**
+ * Where a decision on a triage rewrite is written before it is settled (#444): answer comments on GitHub or Jira, else the Item itself
+ * (its log and description on the meta branch). The only part of the decision that differs by host, the order of its writes included.
+ * A write that is refused leaves the rewrite waiting, with the reply to send.
+ */
+interface RewriteSink {
+  /** "host": the host keeps the answers; "log": the item's log has them too; "store": only this store. */
+  on: "host" | "log" | "store";
+  write(): Promise<RewriteWritten | { refused: { status: number; code: string; message: string } }>;
+}
+
+/** The decision on a rewrite in words, as an answer records it: how the description went (`describedHere`: it is the new text), and the labels. */
+function rewriteDecisionWords(decision: RewriteDecision, describedHere: boolean, replaceProblem: string | undefined, labels: { added: string[]; removed: string[] } | undefined, labelsFailed: string): string {
+  const { action, newText } = decision;
+  const said = newText === undefined
+    ? action === "accept" ? ACCEPTED_NO_TEXT : "Rejected the triage's rewrite: work from the description as it stands."
+    : describedHere
+      ? `${action === "edit" ? "Edited and accepted" : "Accepted"} the triage's rewrite: the description above is the new text.`
+      : replaceProblem !== undefined
+        ? `${action === "edit" ? "Edited and accepted" : "Accepted"} the triage's rewrite, but Scope Soup could not write it to the issue (${replaceProblem}). Use this description instead of the one written above:\n${newText}`
+        : `${action === "edit" ? "Edited and accepted" : "Accepted"} the triage's rewrite. Use this description instead of the one written above (the item is edited on its host, not here):\n${newText}`;
+  const labelsSaid = labels && (labels.added.length > 0 || labels.removed.length > 0) ? ` Labels: ${changeText({ add: labels.added, remove: labels.removed })}.` : "";
+  return `${said}${labelsSaid}${labelsFailed}`;
+}
+
+/** The answers a rewrite decision records: one per question, and the decision when there is one. */
+function rewriteAnswers(decision: RewriteDecision, said: string | undefined): Pick<RecordedAnswer, "question" | "answer" | "textHash" | "options">[] {
+  const { rewrite, answers, item } = decision;
+  return [
+    ...rewrite.questions.map((question, index) => ({ question: question.question, answer: answers[index]!, textHash: itemTextHash(item), ...(question.options.length > 0 ? { options: optionTexts(question.options) } : {}) })),
+    ...(said !== undefined ? [{ question: `Triage rewrite, round ${rewrite.round}`, answer: said }] : []),
+  ];
 }
 
 /** Thrown inside the store transaction that records answers, so a refused one rolls back the others. */
@@ -1720,6 +1787,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    *; when that fails, or the item cannot be written here at all, the text is recorded as the answer and given to
    * the agents in place of the host's, with the failure in it so the Item page shows it. Any other answer is recorded and the first
    * look runs again with it (no round cap). The answers are recorded either way, and every later session gets them.
+   * One path on every host (#444): checked, written (`RewriteSink`: answer comments where the rewrite was posted on GitHub or Jira,
+   * `postedRewrite`; else the Item itself, `itemRewrite`), then settled. Each sink keeps its own order of writes (#230, #238).
    * Refusals: 400 BAD_FIELD, 404 ITEM_NOT_FOUND, 409 NO_REWRITE (none, or settled already), 409 PARKED_CHANGED (another park now),
    * 400 ANSWERS_MISSING, 409 BODY_CHANGED (Accept when the host's description is neither the rewrite nor the text it was made from:
    * another board answered the park, or a person edited it, and this board's store has not read it; nothing is written, #285), 502 or
@@ -1751,6 +1820,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       "parked-changed": [409, "PARKED_CHANGED", `${ref} parked on another rewrite now: reload the item.`],
       answers: [400, "ANSWERS_MISSING", "Give one answer, not empty, to each question of the rewrite, in order."],
     };
+    // 1. Check, the same on every host: the rewrite the page read still waits, and one answer to each of its questions.
     const job = loadJobs(store)[ref];
     // A link proposal about a closed Item is not shown (`asksNow`), so it has no answer: it counts as rejected, as when the tick withdraws it.
     const unasked = (parkedRewrite(job)?.questions ?? []).map((each) => {
@@ -1780,151 +1850,228 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const labelChange: LabelChange | undefined = aiLabel && !(item.labels ?? []).some((name) => name.toLowerCase() === aiLabel.toLowerCase())
       ? { add: [...new Set([...(proposedLabels?.add ?? []), aiLabel])], remove: (proposedLabels?.remove ?? []).filter((name) => name.toLowerCase() !== aiLabel.toLowerCase()) }
       : proposedLabels;
-    // A rewrite posted on GitHub is answered there.
+    // A rewrite posted as comments on GitHub or Jira is answered there; else in the item's log (meta branch), or as this store's answers.
     const posted = options.questions && subject.host === options.questions.host ? rewritePosted(job) : undefined;
-    if (posted) return rewriteOnHost(response, item, rewrite, posted, answers, action, newText, parkedAt, labelChange);
-    const write = metaOf(subject)?.write;
-    const writable = !!write?.editWork;
-    // The line park wrote for the rewrite is answered in the item's log (meta branch) first: a log that does not take it leaves the rewrite
-    // waiting, so no question stays open there for a job that goes on (#230).
-    const logs = !!write?.appendLog;
-    // The edit is worked out before anything is written, so the log's answer line can say what the store records. On the meta branch
-    // the labels go in the same edit: the proposed changes that still make sense on the Item now.
-    const patch: WorkPatch = {};
-    let labelsPlanned: { added: string[]; removed: string[] } | undefined;
-    if (writable && (newText !== undefined || !isEmptyChange(labelChange))) {
-      // The Item as the host has it now: another machine's board may have answered this park, or a person edited the description,
-      // before this board's store read it (#285).
-      const current = (await items!.work?.getWork(subject).catch(() => null)) ?? item;
-      const body = (current.body ?? "").trim();
-      // Accept never writes over a description changed since the rewrite was made from it. An Edit is a person's own text.
-      if (action === "accept" && newText !== undefined && descriptionChanged(rewrite, current)) {
-        // The board shows the Item as the host has it now.
-        if (options.syncNow) await options.syncNow();
-        else options.onRefresh?.();
-        return sendError(response, 409, "BODY_CHANGED", `The description of ${subject.id} changed since the rewrite was written (on another board, or by an edit), so it cannot be accepted as it is: edit or reject it with the new text in view.`);
-      }
-      if (newText !== undefined && newText !== body) patch.body = newText;
-      if (!isEmptyChange(labelChange)) {
-        const next = applyChange(current.labels, labelChange!);
-        if (next.add.length > 0 || next.remove.length > 0) {
-          patch.labels = next.labels;
-          labelsPlanned = { added: next.add, removed: next.remove };
-        }
-      }
-    }
-    // On GitHub only the issue's body is replaced (below). The issue already reads so: nothing is sent, and the description above is the text.
-    const describe = options.description;
-    const describable = newText !== undefined && !writable && describe !== undefined && subject.host === describe.host;
-    const unchanged = describable && newText === (item.body ?? "").trim();
-    // Where the board writes the description itself (an issue host, the rewrite not posted as comments), Accept never writes over one that
-    // changed since the rewrite, as on the meta branch. An Edit is a person's own text.
-    if (describable && action === "accept" && descriptionChanged(rewrite, item)) {
-      options.onRefresh?.();
-      return sendError(response, 409, "BODY_CHANGED", `The description of ${subject.id} changed since the rewrite was written, so it cannot be accepted as it is: edit or reject it with the new text in view.`);
-    }
-    /** The decision, recorded as an answer when every recommendation was kept, with how the description and labels went. */
-    const decided = (replacedNow: boolean, replaceProblem: string | undefined, labels: { added: string[]; removed: string[] } | undefined, labelsFailed: string): string => {
-      const said = newText === undefined
-        ? action === "accept" ? ACCEPTED_NO_TEXT : "Rejected the triage's rewrite: work from the description as it stands."
-        : writable || replacedNow || unchanged
-          ? `${action === "edit" ? "Edited and accepted" : "Accepted"} the triage's rewrite: the description above is the new text.`
-          : replaceProblem !== undefined
-            ? `${action === "edit" ? "Edited and accepted" : "Accepted"} the triage's rewrite, but Scope Soup could not write it to the issue (${replaceProblem}). Use this description instead of the one written above:\n${newText}`
-            : `${action === "edit" ? "Edited and accepted" : "Accepted"} the triage's rewrite. Use this description instead of the one written above (the item is edited on its host, not here):\n${newText}`;
-      const labelsSaid = labels && (labels.added.length > 0 || labels.removed.length > 0) ? ` Labels: ${changeText({ add: labels.added, remove: labels.removed })}.` : "";
-      return `${said}${labelsSaid}${labelsFailed}`;
-    };
-    /** The answers recorded: one per question, and the decision when there is one. */
-    const recorded = (decision: string | undefined): Pick<RecordedAnswer, "question" | "answer" | "textHash" | "options">[] => [
-      ...rewrite.questions.map((question, index) => ({ question: question.question, answer: answers[index]!, textHash: itemTextHash(item), ...(question.options.length > 0 ? { options: optionTexts(question.options) } : {}) })),
-      ...(decision !== undefined ? [{ question: `Triage rewrite, round ${rewrite.round}`, answer: decision }] : []),
-    ];
-    // On the meta branch the store records the answers the log's line names (`answers`), so every machine reads back the same ones.
-    const loggedDecision = logs && keeps ? decided(false, undefined, labelsPlanned, "") : undefined;
-    if (logs) {
-      const asked = (item.openQuestions ?? []).filter((question) => !question.proposal && question.question === parkedReason).pop();
-      const said = !keeps ? `Answered the triage's questions: ${answers.join(" | ")}` : `${action === "reject" ? "Rejected" : action === "edit" ? "Edited and accepted" : "Accepted"} the triage's rewrite${answers.length > 0 ? `, keeping the recommendations: ${answers.join(" | ")}` : ""}.`;
-      try {
-        await write!.appendLog!(subject, { kind: "answer", by: by(), fields: { answer: said, answers: recorded(loggedDecision), ...(asked ? naming(asked) : { toSet: parkSet(job!) }) } });
-      } catch (error) {
-        return sendError(response, 502, "WRITE_REFUSED", `The answer is not recorded: it could not be written to ${subject.id}'s log (${error instanceof Error ? error.message : String(error)}). Try again.`);
-      }
-    }
-    // The description is written next: when the host refuses, nothing is recorded and the rewrite still waits.
-    let written = false;
-    // The description itself was written here (not only labels): the job then waits until the store reads it back.
-    let bodyWritten = false;
-    let labelsDone: { added: string[]; removed: string[] } | undefined;
-    if (Object.keys(patch).length > 0) {
-      try {
-        const done = await write!.editWork!(subject, patch);
-        labelsDone = labelsPlanned;
-        const changed = [...(patch.body !== undefined ? ["description"] : []), ...(patch.labels !== undefined ? ["labels"] : [])];
-        if (write!.appendLog) await write!.appendLog(done.work, { kind: "edited", by: by(), fields: { changed, via: `triage, round ${rewrite.round}`, ...(patch.body !== undefined ? { was: rewrite.original } : {}), ...(labelsDone ? { labels: changeText({ add: labelsDone.added, remove: labelsDone.removed }) } : {}) } });
-        written = true;
-        bodyWritten = patch.body !== undefined;
-      } catch (error) {
-        return sendError(response, 400, "WRITE_REFUSED", error instanceof Error ? error.message : String(error));
-      }
-    }
-    // A refusal does not stop the answer: the text is kept as the answer.
-    let replaced = false;
-    let replaceProblem: string | undefined;
-    if (describable && !unchanged) {
-      try {
-        replaced = await describe!.replace(subject, newText!);
-      } catch (error) {
-        replaceProblem = error instanceof Error ? error.message : String(error);
-      }
-    }
-    // And the label changes, one call per label; a refusal is noted like the description's.
-    let labelProblem: string | undefined;
-    if (!writable && !isEmptyChange(labelChange) && options.labels && subject.host === options.labels.host) {
-      try {
-        labelsDone = (await options.labels.change(subject, labelChange!)) ?? undefined;
-      } catch (error) {
-        labelProblem = error instanceof Error ? error.message : String(error);
-      }
-    }
-    const labelsFailed = labelProblem !== undefined ? ` Scope Soup could not change the labels (${labelProblem}): ${changeText(labelChange)}.` : "";
+    const decision: RewriteDecision = { item, rewrite, answers, action, keeps, newText, labelChange, parkReason: parkedReason, set: parkSet(job!) };
+    const sink = posted ? postedRewrite(decision, posted) : itemRewrite(decision);
+    // Where the host keeps the answers (GitHub, Jira), they are read back from it; elsewhere this store records them.
+    const onHost = sink.on === "host";
+    // 2. Write: what the description would be written over is checked first, and a refused write leaves the rewrite waiting.
+    const wrote = await sink.write();
+    if ("refused" in wrote) return sendError(response, wrote.refused.status, wrote.refused.code, wrote.refused.message);
+    // 3. Settle.
     const at = now().toISOString();
     const outcome = store.tx(() => {
       const refused = rewriteRefusal(loadJobs(store)[ref], parkedAt, answers);
       if (refused) return { refused };
-      // As the log's line names them (meta branch), else as the writes went.
-      const decision = !keeps ? undefined : (loggedDecision ?? decided(replaced, replaceProblem, labelsDone, labelsFailed));
-      for (const each of recorded(decision)) addAnswer(store, { subject, by: by().who, at, ...each });
-      if (labelProblem !== undefined) {
-        store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: by().who, data: { reason: `Could not change the labels of ${subject.id} on ${subject.host}: ${labelProblem}.` } }, at);
+      if (!onHost) for (const each of rewriteAnswers(decision, keeps ? wrote.decision : undefined)) addAnswer(store, { subject, by: by().who, at, ...each });
+      if (wrote.labelProblem !== undefined) {
+        store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: by().who, data: { reason: `Could not change the labels of ${subject.id} on ${subject.host}: ${wrote.labelProblem}.` } }, at);
       }
-      if (replaceProblem !== undefined) {
-        store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: by().who, data: { reason: `Could not replace the description of ${subject.id} on ${subject.host}: ${replaceProblem}. The accepted text is kept as the answer.` } }, at);
+      if (wrote.replaceProblem !== undefined) {
+        store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: by().who, data: { reason: `Could not replace the description of ${subject.id} on ${subject.host}: ${wrote.replaceProblem}. The accepted text is kept as the answer.` } }, at);
       }
-      return settleRewrite(store, subject, answers, action, by().who, at, parkedAt, newText === undefined ? [] : [newText, inertText(newText)], bodyWritten || replaced);
+      return settleRewrite(store, subject, answers, action, by().who, at, parkedAt, newText === undefined ? [] : [newText, inertText(newText)], wrote.described);
     });
     if ("refused" in outcome) {
       options.onRefresh?.();
       const [status, code, message] = refusals[outcome.refused];
-      return sendError(response, status, code, `${message}${written || replaced ? " The description was written already." : ""}`);
+      return sendError(response, status, code, `${message}${wrote.wrote ? " The description was written already." : ""}${onHost ? ` Your answers are on ${subject.host}.` : ""}`);
     }
+    // The job went on from the answers on the host: its record keeps them (#472).
+    if (onHost) await keepAnswers(subject);
     // The links the person accepted are written once the answer is taken (#368), whether it settles the rewrite or the triage runs again.
     await finishAccepted(item, rewrite, answers);
     const result = {
       recorded: true,
       ...("rerun" in outcome ? { rerun: true } : { settled: outcome.settled }),
-      ...(written || replaced ? { written: true } : {}),
-      ...(replaceProblem !== undefined ? { written: false, problem: `Could not write the description to the issue: ${replaceProblem}. It is kept as your answer.` } : {}),
-      ...(labelsDone ? { labels: labelsDone } : {}),
-      ...(labelProblem !== undefined ? { labelProblem: `Could not change the labels: ${labelProblem}.` } : {}),
+      ...(wrote.wrote ? { written: true } : {}),
+      ...(wrote.replaceProblem !== undefined ? { written: false, problem: `Could not write the description to the issue: ${wrote.replaceProblem}. It is kept as your answer.` } : {}),
+      ...(wrote.labels ? { labels: wrote.labels } : {}),
+      ...(wrote.labelProblem !== undefined ? { labelProblem: `Could not change the labels: ${wrote.labelProblem}.` } : {}),
+      ...(wrote.logged ? { logged: true } : {}),
     };
-    if (logs) {
-      await options.syncNow?.();
-      return sendJson(response, 200, { ...result, logged: true });
-    }
-    if (written || replaced) await options.syncNow?.();
-    options.onRefresh?.();
+    // The board shows the item as its host has it now. (Labels alone written on an issue host whose rewrite was not posted are read at the
+    // next sync, as before #444.)
+    if (wrote.logged || wrote.wrote || (onHost && wrote.labels)) await options.syncNow?.();
+    if (!wrote.logged) options.onRefresh?.();
     return sendJson(response, 200, result);
+  }
+
+  /**
+   * A decision on a triage rewrite posted as comments on GitHub or Jira (#444). The description first (Accept checks that the issue's body is
+   * still the one the rewrite read: else 409 BODY_CHANGED, and the board shows the new body next to the rewrite), then the labels, then the
+   * answer comments: one to each of the rewrite's questions the host has no answer to yet and, keeping every recommendation, the decision
+   * on the rewrite, all in one comment. The decision comes last: another machine settles from it (`followRewrite`), so it never stands for a
+   * description not written. A failed write leaves the rewrite waiting; pressing again skips what the host has.
+   */
+  function postedRewrite(decision: RewriteDecision, posted: RewritePosted): RewriteSink {
+    const { item, rewrite, answers, action, keeps, newText, labelChange } = decision;
+    const subject = item.ref;
+    return {
+      on: "host",
+      async write() {
+        const host = options.questions!;
+        let written = false;
+        let labelsDone: { added: string[]; removed: string[] } | undefined;
+        // The page does not offer an Accept for a description that changed since the rewrite (`descriptionChanged`); a press of one is refused
+        // alike, unless an earlier press wrote the rewrite already (the issue reads it, made inert).
+        if (action === "accept" && newText !== undefined && descriptionChanged(rewrite, item, true) && !sameText(inertText(newText), item.body ?? "")) {
+          await options.syncNow?.();
+          options.onRefresh?.();
+          return { refused: { status: 409, code: "BODY_CHANGED", message: `The description of ${subject.id} changed since the rewrite was written, so it cannot be accepted as it is: edit or reject it with the new text in view.` } };
+        }
+        try {
+          // The issue reads so already (an earlier press wrote it): nothing to check or send.
+          if (newText !== undefined && newText !== (item.body ?? "").trim() && inertText(newText) !== (item.body ?? "").trim()) {
+            // Only Accept: an Edit is a person's own text, written with the new description in view.
+            if (action === "accept") await host.checkRewrite?.(subject, posted.id);
+            if (!options.description || !(await options.description.replace(subject, newText))) throw new Error(`Scope Soup cannot write the description of ${subject.id} on ${subject.host}.`);
+            written = true;
+          }
+          // The label changes, after the description and before the decision: one call per label that still makes sense, then a re-read.
+          if (!isEmptyChange(labelChange)) {
+            if (!options.labels || subject.host !== options.labels.host) throw new Error(`Scope Soup cannot change the labels of ${subject.id} on ${subject.host}.`);
+            labelsDone = (await options.labels.change(subject, labelChange!)) ?? undefined;
+          }
+          const given = new Set((store.get<WorkItem>(subject)?.answers ?? []).map((each) => each.to));
+          const posts: { to: string; answer: AnswerWrite }[] = [];
+          for (const [index, id] of posted.questions.entries()) {
+            const question = rewrite.questions[index];
+            if (given.has(id) || !question) continue;
+            posts.push({ to: id, answer: { answer: answers[index]!, textHash: itemTextHash(item), ...(question.options.length > 0 ? { options: optionTexts(question.options) } : {}) } });
+          }
+          if (keeps) {
+            const settled = action === "accept" ? "accepted" : action === "edit" ? "edited" : "rejected";
+            posts.push({ to: posted.id, answer: { answer: rewriteDecisionWords(decision, true, undefined, labelsDone, ""), proposal: settled } });
+          }
+          // The answers to the rewrite's questions and the decision on the rewrite go in one comment.
+          if (posts.length > 1 && host.answerMany) await host.answerMany(subject, posts.map(({ to, answer }) => ({ to, answer: { ...answer, by: by().who } })));
+          else for (const post of posts) await host.answer(subject, post.to, { ...post.answer, by: by().who });
+        } catch (error) {
+          // The board shows the issue as the host has it now: the new body next to the rewrite, or the description written already.
+          if (written || labelsDone || error instanceof BodyChanged) await options.syncNow?.();
+          options.onRefresh?.();
+          const reason = error instanceof Error ? error.message : String(error);
+          const already = `${written ? " The description was written already." : ""}${labelsDone ? " The labels were changed already." : ""}`;
+          if (error instanceof BodyChanged) return { refused: { status: 409, code: "BODY_CHANGED", message: `${reason} Read the new description next to the rewrite, then edit or reject it.` } };
+          if (error instanceof AlreadyAnswered) return { refused: { status: 409, code: "ALREADY_ANSWERED", message: `${reason}${already}` } };
+          store.appendEvent({ kind: "orchestrator.host_write_failed", subject: refKey(subject), actor: by().who, data: { reason: `Could not settle the triage's rewrite of ${subject.id} on ${subject.host}: ${reason}` } }, now().toISOString());
+          return { refused: { status: 400, code: "WRITE_REFUSED", message: `${reason}${already}` } };
+        }
+        return { described: written, wrote: written, ...(labelsDone ? { labels: labelsDone } : {}) };
+      },
+    };
+  }
+
+  /**
+   * A decision on a triage rewrite where the board writes the Item itself (#444): the meta branch, or an issue host whose rewrite was not
+   * posted as comments, or neither. On the meta branch the answer line for the rewrite's line goes to the log first: a log that does not
+   * take it leaves the rewrite waiting, so no question stays open there for a job that goes on (#230). Then the description and the labels
+   * in one edit, with its `edited` line; a host that refuses it leaves the rewrite waiting too. On an issue host the description and labels
+   * are written after; a refusal there does not stop the decision: the text is kept as the answer, with the failure in it. Elsewhere the
+   * text is kept as the answer and given to the agents in place of the host's.
+   */
+  function itemRewrite(decision: RewriteDecision): RewriteSink {
+    const { item, rewrite, answers, action, keeps, newText, labelChange } = decision;
+    const subject = item.ref;
+    const write = metaOf(subject)?.write;
+    const writable = !!write?.editWork;
+    const logs = !!write?.appendLog;
+    return {
+      on: logs ? "log" : "store",
+      async write() {
+        // The edit is worked out before anything is written, so the log's answer line can say what the store records. On the meta branch
+        // the labels go in the same edit: the proposed changes that still make sense on the Item now.
+        const patch: WorkPatch = {};
+        let labelsPlanned: { added: string[]; removed: string[] } | undefined;
+        if (writable && (newText !== undefined || !isEmptyChange(labelChange))) {
+          // The Item as the host has it now: another machine's board may have answered this park, or a person edited the description,
+          // before this board's store read it (#285).
+          const current = (await items!.work?.getWork(subject).catch(() => null)) ?? item;
+          const body = (current.body ?? "").trim();
+          // Accept never writes over a description changed since the rewrite was made from it. An Edit is a person's own text.
+          if (action === "accept" && newText !== undefined && descriptionChanged(rewrite, current)) {
+            // The board shows the Item as the host has it now.
+            if (options.syncNow) await options.syncNow();
+            else options.onRefresh?.();
+            return { refused: { status: 409, code: "BODY_CHANGED", message: `The description of ${subject.id} changed since the rewrite was written (on another board, or by an edit), so it cannot be accepted as it is: edit or reject it with the new text in view.` } };
+          }
+          if (newText !== undefined && newText !== body) patch.body = newText;
+          if (!isEmptyChange(labelChange)) {
+            const next = applyChange(current.labels, labelChange!);
+            if (next.add.length > 0 || next.remove.length > 0) {
+              patch.labels = next.labels;
+              labelsPlanned = { added: next.add, removed: next.remove };
+            }
+          }
+        }
+        // On an issue host only the issue's body is replaced (below). The issue already reads so: nothing is sent, and the description above is the text.
+        const describe = options.description;
+        const describable = newText !== undefined && !writable && describe !== undefined && subject.host === describe.host;
+        const unchanged = describable && newText === (item.body ?? "").trim();
+        // Where the board writes the description itself (an issue host, the rewrite not posted as comments), Accept never writes over one
+        // that changed since the rewrite, as on the meta branch. An Edit is a person's own text.
+        if (describable && action === "accept" && descriptionChanged(rewrite, item)) {
+          options.onRefresh?.();
+          return { refused: { status: 409, code: "BODY_CHANGED", message: `The description of ${subject.id} changed since the rewrite was written, so it cannot be accepted as it is: edit or reject it with the new text in view.` } };
+        }
+        // On the meta branch the store records the answers the log's line names (`answers`), so every machine reads back the same ones.
+        const logged = logs && keeps ? rewriteDecisionWords(decision, writable || unchanged, undefined, labelsPlanned, "") : undefined;
+        if (logs) {
+          const asked = (item.openQuestions ?? []).filter((question) => !question.proposal && question.question === decision.parkReason).pop();
+          const said = !keeps ? `Answered the triage's questions: ${answers.join(" | ")}` : `${action === "reject" ? "Rejected" : action === "edit" ? "Edited and accepted" : "Accepted"} the triage's rewrite${answers.length > 0 ? `, keeping the recommendations: ${answers.join(" | ")}` : ""}.`;
+          try {
+            await write!.appendLog!(subject, { kind: "answer", by: by(), fields: { answer: said, answers: rewriteAnswers(decision, logged), ...(asked ? naming(asked) : { toSet: decision.set }) } });
+          } catch (error) {
+            return { refused: { status: 502, code: "WRITE_REFUSED", message: `The answer is not recorded: it could not be written to ${subject.id}'s log (${error instanceof Error ? error.message : String(error)}). Try again.` } };
+          }
+        }
+        // The description is written next: when the host refuses, nothing is recorded and the rewrite still waits.
+        let written = false;
+        // The description itself was written here (not only labels): the job then waits until the store reads it back.
+        let bodyWritten = false;
+        let labelsDone: { added: string[]; removed: string[] } | undefined;
+        if (Object.keys(patch).length > 0) {
+          try {
+            const done = await write!.editWork!(subject, patch);
+            labelsDone = labelsPlanned;
+            const changed = [...(patch.body !== undefined ? ["description"] : []), ...(patch.labels !== undefined ? ["labels"] : [])];
+            if (write!.appendLog) await write!.appendLog(done.work, { kind: "edited", by: by(), fields: { changed, via: `triage, round ${rewrite.round}`, ...(patch.body !== undefined ? { was: rewrite.original } : {}), ...(labelsDone ? { labels: changeText({ add: labelsDone.added, remove: labelsDone.removed }) } : {}) } });
+            written = true;
+            bodyWritten = patch.body !== undefined;
+          } catch (error) {
+            return { refused: { status: 400, code: "WRITE_REFUSED", message: error instanceof Error ? error.message : String(error) } };
+          }
+        }
+        // A refusal does not stop the answer: the text is kept as the answer.
+        let replaced = false;
+        let replaceProblem: string | undefined;
+        if (describable && !unchanged) {
+          try {
+            replaced = await describe!.replace(subject, newText!);
+          } catch (error) {
+            replaceProblem = error instanceof Error ? error.message : String(error);
+          }
+        }
+        // And the label changes, one call per label; a refusal is noted like the description's.
+        let labelProblem: string | undefined;
+        if (!writable && !isEmptyChange(labelChange) && options.labels && subject.host === options.labels.host) {
+          try {
+            labelsDone = (await options.labels.change(subject, labelChange!)) ?? undefined;
+          } catch (error) {
+            labelProblem = error instanceof Error ? error.message : String(error);
+          }
+        }
+        const labelsFailed = labelProblem !== undefined ? ` Scope Soup could not change the labels (${labelProblem}): ${changeText(labelChange)}.` : "";
+        // As the log's line names it (meta branch), else as the writes went.
+        const recorded = logged ?? rewriteDecisionWords(decision, writable || replaced || unchanged, replaceProblem, labelsDone, labelsFailed);
+        return {
+          described: bodyWritten || replaced, wrote: written || replaced, decision: recorded,
+          ...(labelsDone ? { labels: labelsDone } : {}), ...(replaceProblem !== undefined ? { replaceProblem } : {}), ...(labelProblem !== undefined ? { labelProblem } : {}), ...(logs ? { logged: true } : {}),
+        };
+      },
+    };
   }
 
   /**
@@ -2005,78 +2152,6 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (written) await options.syncNow?.();
     options.onRefresh?.();
     return sendJson(response, 200, { recorded: true, settled, ...(written ? { written: true } : {}) });
-  }
-
-  /**
-   * A person settles a triage rewrite posted on GitHub. Accept first checks that the issue's body is still the one the
-   * rewrite read (else 409 BODY_CHANGED, and the board shows the new body next to the rewrite). Accept and Edit replace the description
-   *. Then an answer comment goes to each of the rewrite's questions and, keeping every recommendation, one to the rewrite with
-   * `proposal`. Nothing is kept in `person.answers`. A failed write leaves the rewrite waiting; pressing again skips what GitHub has.
-   */
-  async function rewriteOnHost(response: ServerResponse, item: WorkItem, rewrite: Rewrite, posted: { id: string; questions: string[] }, answers: string[], action: "accept" | "edit" | "reject", newText: string | undefined, parkedAt: string, labelChange: LabelChange | undefined): Promise<void> {
-    const subject = item.ref;
-    const ref = refKey(subject);
-    const host = options.questions!;
-    const keeps = keepsRecommendations(rewrite, answers);
-    const at = now().toISOString();
-    let written = false;
-    let labelsDone: { added: string[]; removed: string[] } | undefined;
-    // The page does not offer an Accept for a description that changed since the rewrite (`descriptionChanged`); a press of one is refused alike,
-    // unless an earlier press wrote the rewrite already (the issue reads it, made inert).
-    if (action === "accept" && newText !== undefined && descriptionChanged(rewrite, item, true) && !sameText(inertText(newText), item.body ?? "")) {
-      await options.syncNow?.();
-      options.onRefresh?.();
-      return sendError(response, 409, "BODY_CHANGED", `The description of ${subject.id} changed since the rewrite was written, so it cannot be accepted as it is: edit or reject it with the new text in view.`);
-    }
-    try {
-      // The issue reads so already (an earlier press wrote it): nothing to check or send.
-      if (newText !== undefined && newText !== (item.body ?? "").trim() && inertText(newText) !== (item.body ?? "").trim()) {
-        // Only Accept: an Edit is a person's own text, written with the new description in view.
-        if (action === "accept") await host.checkRewrite?.(subject, posted.id);
-        if (!options.description || !(await options.description.replace(subject, newText))) throw new Error(`Scope Soup cannot write the description of ${subject.id} on ${subject.host}.`);
-        written = true;
-      }
-      // The label changes, after the description and before the decision: one call per label that still makes sense, then a re-read.
-      if (!isEmptyChange(labelChange)) {
-        if (!options.labels || subject.host !== options.labels.host) throw new Error(`Scope Soup cannot change the labels of ${subject.id} on ${subject.host}.`);
-        labelsDone = (await options.labels.change(subject, labelChange!)) ?? undefined;
-      }
-      const given = new Set((store.get<WorkItem>(subject)?.answers ?? []).map((each) => each.to));
-      const posts: { to: string; answer: AnswerWrite }[] = [];
-      for (const [index, id] of posted.questions.entries()) {
-        const question = rewrite.questions[index];
-        if (given.has(id) || !question) continue;
-        posts.push({ to: id, answer: { answer: answers[index]!, textHash: itemTextHash(item), ...(question.options.length > 0 ? { options: optionTexts(question.options) } : {}) } });
-      }
-      if (keeps) {
-        const settled = action === "accept" ? "accepted" : action === "edit" ? "edited" : "rejected";
-        const said = newText === undefined
-          ? action === "accept" ? ACCEPTED_NO_TEXT : "Rejected the triage's rewrite: work from the description as it stands."
-          : `${action === "edit" ? "Edited and accepted" : "Accepted"} the triage's rewrite: the description above is the new text.`;
-        const labelsSaid = labelsDone && (labelsDone.added.length > 0 || labelsDone.removed.length > 0) ? ` Labels: ${changeText({ add: labelsDone.added, remove: labelsDone.removed })}.` : "";
-        posts.push({ to: posted.id, answer: { answer: `${said}${labelsSaid}`, proposal: settled } });
-      }
-      // The answers to the rewrite's questions and the decision on the rewrite go in one comment.
-      if (posts.length > 1 && host.answerMany) await host.answerMany(subject, posts.map(({ to, answer }) => ({ to, answer: { ...answer, by: by().who } })));
-      else for (const post of posts) await host.answer(subject, post.to, { ...post.answer, by: by().who });
-    } catch (error) {
-      // The board shows the issue as GitHub has it now: the new body next to the rewrite, or the description written already.
-      if (written || labelsDone || error instanceof BodyChanged) await options.syncNow?.();
-      options.onRefresh?.();
-      const reason = error instanceof Error ? error.message : String(error);
-      const already = `${written ? " The description was written already." : ""}${labelsDone ? " The labels were changed already." : ""}`;
-      if (error instanceof BodyChanged) return sendError(response, 409, "BODY_CHANGED", `${reason} Read the new description next to the rewrite, then edit or reject it.`);
-      if (error instanceof AlreadyAnswered) return sendError(response, 409, "ALREADY_ANSWERED", `${reason}${already}`);
-      store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: by().who, data: { reason: `Could not settle the triage's rewrite of ${subject.id} on ${subject.host}: ${reason}` } }, at);
-      return sendError(response, 400, "WRITE_REFUSED", `${reason}${already}`);
-    }
-    const outcome = store.tx(() => settleRewrite(store, subject, answers, action, by().who, at, parkedAt, newText === undefined ? [] : [newText, inertText(newText)], written));
-    options.onRefresh?.();
-    if ("refused" in outcome) return sendError(response, 409, outcome.refused === "parked-changed" ? "PARKED_CHANGED" : "NO_REWRITE", `${ref} parked on another rewrite now, or none: reload the item. Your answers are on ${subject.host}.`);
-    await keepAnswers(subject);
-    await finishAccepted(item, rewrite, answers);
-    if (written || labelsDone) await options.syncNow?.();
-    return sendJson(response, 200, { recorded: true, ...("rerun" in outcome ? { rerun: true } : { settled: outcome.settled }), ...(written ? { written: true } : {}), ...(labelsDone ? { labels: labelsDone } : {}) });
   }
 
   /**
