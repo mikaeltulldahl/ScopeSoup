@@ -292,6 +292,7 @@ function fromLines(item: WorkItem, log: readonly LogRecord[], startedAt: string)
     const findings: Finding[] = (Array.isArray(review.fields.findings) ? review.fields.findings : []).filter((text): text is string => typeof text === "string").map((text) => ({ severity: "must", text }));
     job.review = { verdict: review.fields.verdict === "pass" ? "approve" : "changes", findings, ...(str(review.fields.person) ? { person: str(review.fields.person) } : {}) };
     if (str(review.fields.sha)) job.reviewedHead = str(review.fields.sha);
+    if (str(review.fields.criterion)) job.personAsked = str(review.fields.criterion);
     // No revision line (a host outage lost it): the revision the review read is the newest known (#268).
     if (!newest && str(review.fields.sha)) job.head = str(review.fields.sha);
   }

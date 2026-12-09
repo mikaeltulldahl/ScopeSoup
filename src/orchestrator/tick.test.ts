@@ -652,8 +652,13 @@ test("a person's review by the criteria: a guarded path, the reviewer's verdict 
   const words = await run({ personReviews: "criteria", personCriteria: "a person reviews all production code" }, { person: "It changes production code." });
   assert.equal(words.as, "needs-review");
   assert.match(words.reason, /the reviewer judged the project's criterion to hold: It changes production code\./);
+  assert.equal(words.w.job("1")?.personAsked, "a person reviews all production code", "what the reviewer was asked is kept with its review");
   assert.match(words.w.runner.requests.find((each) => each.role === "review")?.vars.personReview ?? "", /<criterion>a person reviews all production code<\/criterion>/);
-  assert.equal((await run({ personReviews: "criteria", personCriteria: "a person reviews all production code" })).as, "queued", "the reviewer said it does not hold");
+  // The reviewer answers "no" when it does not hold; no answer at all is a person's review (it fails closed).
+  assert.equal((await run({ personReviews: "criteria", personCriteria: "a person reviews all production code" }, { person: "No." })).as, "queued", "the reviewer said it does not hold");
+  const silent = await run({ personReviews: "criteria", personCriteria: "a person reviews all production code" });
+  assert.equal(silent.as, "needs-review");
+  assert.match(silent.reason, /the reviewer did not say whether the project's criterion holds/);
   assert.equal((await run({ personReviews: "never" }, { person: "It changes production code." })).as, "queued", "no criterion to judge: the reviewer's word alone asks for nobody");
   assert.equal((await run({ personReviews: "never" }, { labels: ["person-review"] })).as, "needs-review", "the label asks for a person whatever the setting");
 });

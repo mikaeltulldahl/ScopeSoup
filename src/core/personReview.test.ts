@@ -29,9 +29,17 @@ test("why a person reviews: the label whatever the setting, always, a guarded pa
   assert.deepEqual(personReviewWhy({ setting, files: [], labels: ["Person-Review"] }), ['the Item has the label "person-review"']);
   assert.deepEqual(personReviewWhy({ setting: { ...setting, personReviews: "always" }, files: [], labels: [] }), ["the project's setting is that a person reviews every change"]);
   const criteria = { ...setting, personReviews: "criteria" as const };
-  assert.deepEqual(personReviewWhy({ setting: criteria, files: ["README.md"], labels: [] }), []);
+  // With a criterion in words set, nobody waits only when the reviewer was asked it and said no (it fails closed since the reviewer's review).
+  assert.deepEqual(personReviewWhy({ setting: criteria, files: ["README.md"], labels: [], reviewerSays: "no", askedCriterion: "production code" }), []);
   assert.match(personReviewWhy({ setting: criteria, files: ["src/billing/a.ts"], labels: [] })[0] ?? "", /changes src\/billing\/a\.ts/);
-  assert.deepEqual(personReviewWhy({ setting: criteria, files: [], labels: [], reviewerSays: "It changes production code." }), ["the reviewer judged the project's criterion to hold: It changes production code."]);
+  // The reviewer was asked the criterion as it is now (decision 212): its word decides; "no" is that it does not hold.
+  const asked = { askedCriterion: "production code" };
+  assert.deepEqual(personReviewWhy({ setting: criteria, files: [], labels: [], reviewerSays: "It changes production code.", ...asked }), ["the reviewer judged the project's criterion to hold: It changes production code."]);
+  assert.deepEqual(personReviewWhy({ setting: criteria, files: [], labels: [], reviewerSays: "No.", ...asked }), []);
+  // It fails closed: not asked, asked another text, or no answer is a person's review.
+  assert.deepEqual(personReviewWhy({ setting: criteria, files: [], labels: [], ...asked }), ["the reviewer did not say whether the project's criterion holds"]);
+  assert.deepEqual(personReviewWhy({ setting: criteria, files: [], labels: [], reviewerSays: "no" }), ["the reviewer was not asked the project's criterion as it is now"]);
+  assert.deepEqual(personReviewWhy({ setting: criteria, files: [], labels: [], reviewerSays: "no", askedCriterion: "test code" }), ["the reviewer was not asked the project's criterion as it is now"]);
   assert.deepEqual(personReviewWhy({ setting: { ...criteria, personCriteria: "" }, files: [], labels: [], reviewerSays: "Looks risky." }), [], "no criterion: the reviewer's word alone asks for nobody");
   assert.match(personReviewWhy({ setting: criteria, files: ["src/billing/1.ts", "src/billing/2.ts", "src/billing/3.ts", "src/billing/4.ts"], labels: [] })[0] ?? "", /and 1 more/);
 });
@@ -39,6 +47,7 @@ test("why a person reviews: the label whatever the setting, always, a guarded pa
 test("the reviewer is asked to judge the criterion only at level 4 with criteria in words (decision 212)", () => {
   const setting = { personReviews: "criteria" as const, personPaths: [], personCriteria: "all <production> code" };
   assert.match(personCriteriaPrompt(setting, 4), /<criterion>all &lt;production> code<\/criterion>/);
+  assert.match(personCriteriaPrompt(setting, 4), /set `person` to "no"/);
   assert.equal(personCriteriaPrompt(setting, 3), "");
   assert.equal(personCriteriaPrompt({ ...setting, personReviews: "always" }, 4), "");
   assert.equal(personCriteriaPrompt({ ...setting, personCriteria: " " }, 4), "");

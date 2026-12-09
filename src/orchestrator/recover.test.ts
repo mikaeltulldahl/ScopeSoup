@@ -190,6 +190,10 @@ test("the reviewer's word on a person's review criterion goes into the log with 
   const log = first.store.get<WorkItem>(item)?.log ?? [];
   assert.equal(log.find((line) => line.kind === "review")?.fields.person, "It changes production code.");
   assert.equal(jobFromLog(first.store.get<WorkItem>(item)!)?.review?.person, "It changes production code.");
+  // Below level 4 nobody asked the reviewer the criterion: none is logged as asked.
+  assert.equal(log.find((line) => line.kind === "review")?.fields.criterion, undefined);
+  const asked = [...log.filter((line) => line.kind !== "review"), { ...log.find((line) => line.kind === "review")!, fields: { ...log.find((line) => line.kind === "review")!.fields, criterion: "production code" } }];
+  assert.equal(jobFromLog({ ...first.store.get<WorkItem>(item)!, log: asked })?.personAsked, "production code");
 });
 
 test("a pending question and its later answer both survive the deleted local store", async () => {

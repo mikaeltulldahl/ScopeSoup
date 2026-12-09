@@ -1103,7 +1103,7 @@ async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?:
   // A person reviews the approved revision first, when anything asks for it and nobody approved that revision yet (decision 212).
   const why = personReviewWhy({
     setting: reviewSettings(ctx.config), files: paths, labels: (item ?? ctx.deps.store.get<WorkItem>(job.item))?.labels ?? [],
-    ...(job.review?.person ? { reviewerSays: job.review.person } : {}),
+    ...(job.review?.person ? { reviewerSays: job.review.person } : {}), ...(job.personAsked ? { askedCriterion: job.personAsked } : {}),
   });
   if (why.length > 0) {
     // The person reviews (and approves) the revision the reviewer approved: a commit since (a push, a turn) goes to review first.
@@ -1394,7 +1394,7 @@ async function writeReview(ctx: Context, job: Job, answer: ReviewAnswer): Promis
     const pass = answer.verdict === "approve" && !answer.findings.some((finding) => finding.severity === "must");
     const findings = answer.findings.slice(0, 20).map((finding) => clipText(`[${finding.severity}]${finding.file ? ` ${finding.file}:` : ""} ${finding.text}`, 600));
     // The reviewer's word on a person's review criterion (decision 212) goes with it, so a machine without the store reads it back.
-    const person = answer.person ? { person: clipText(answer.person, 600) } : {};
+    const person = { ...(answer.person ? { person: clipText(answer.person, 600) } : {}), ...(job.personAsked ? { criterion: job.personAsked } : {}) };
     await logLine(ctx, job.item, "review", { sha, verdict: pass ? "pass" : "fail", findings, model: ctx.config.roles.review.model, ...person }, `The review of ${sha.slice(0, 7)} ${pass ? "passed" : "asks for changes"}.`);
   });
 }

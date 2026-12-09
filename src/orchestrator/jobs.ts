@@ -358,6 +358,8 @@ export interface Job {
   reviewedHead?: string;
   /** The revision a person approved into the merge queue after the agent reviewer did (decision 212): only that one needs no person again. */
   personApproved?: string;
+  /** The criterion in words the newest review was asked to judge (decision 212), set when it starts: a later change of it asks a person. */
+  personAsked?: string;
   /** A person's pick on the board that the job carries out, at most one: read with `pickedFor`, changed only by the moves below. */
   pick?: JobPick;
   /**
