@@ -91,8 +91,8 @@ import { workLeft } from "./orchestrator/restructure.ts";
 import { createRunner } from "./orchestrator/runner.ts";
 import { allowancePlans } from "./orchestrator/allowance.ts";
 import { allowanceReserve } from "./orchestrator/tick.ts";
-import { HEARTBEAT_MS, openMachineStore } from "./orchestrator/machineStore.ts";
-import { shareWithMachine } from "./orchestrator/pacing.ts";
+import { HEARTBEAT_MS, HISTORY_EVERY_MS, openMachineStore } from "./orchestrator/machineStore.ts";
+import { historyWithMachine, shareWithMachine } from "./orchestrator/pacing.ts";
 import type { Runner } from "./orchestrator/runner.ts";
 import type { AnswerWrite, Host, WorkPatch } from "./ports/host.ts";
 import { createServer } from "./server/server.ts";
@@ -421,6 +421,17 @@ async function main(): Promise<void> {
     if (repo) return { name: repo.split("/").pop() ?? repo, repository: repo, github: githubPage(repo), remote: repo, folders: {} };
     return null;
   };
+  // The other projects' Usage tabs split the account's history by project (decision 215): this one's sessions and readings, now and then.
+  const projectName = (): string => {
+    try {
+      return project()?.name ?? basename(dirname(resolve(dataDir)));
+    } catch {
+      return basename(dirname(resolve(dataDir)));
+    }
+  };
+  const writeHistory = () => historyWithMachine(store, machineStore, iso(), projectName());
+  writeHistory();
+  setInterval(writeHistory, HISTORY_EVERY_MS).unref();
   // The update check, Get latest and Go back. The launcher owns the restart: Scope Soup exits with RESTART_EXIT_CODE.
   let restartAfterStop: (() => void) | null = null;
   const updateOff = env.SCOPESOUP_UPDATE_CHECK === "off";

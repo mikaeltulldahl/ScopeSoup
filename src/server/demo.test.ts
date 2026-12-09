@@ -13,7 +13,8 @@ import { refKey } from "../model/types.ts";
 import { overturnsFor } from "../orchestrator/overturns.ts";
 import { openStore } from "../store/store.ts";
 import { metaSettings } from "../config/metaSettings.ts";
-import { createDemoChat, demoAssumptionHost, demoConfigOptions, seedDemo, tickDemo, writeDemoConfig } from "./demo.ts";
+import { createDemoChat, demoAssumptionHost, demoConfigOptions, seedDemo, seedDemoMachine, tickDemo, writeDemoConfig } from "./demo.ts";
+import { memoryMachine } from "../orchestrator/machineStore.ts";
 import { createServer } from "./server.ts";
 import { buildUsageView } from "./usage.ts";
 import { loadSnapshot } from "./snapshot.ts";
@@ -61,6 +62,12 @@ test("the demo's usage on the 30-day span has several 5-hour resets, a weekly re
   for (const key of ["implement", "review", "triage", "outside"] as const) assert.ok(five.shares[key] > 0.05, key);
   assert.ok(five.current && five.current.utilization > 0 && Date.parse(five.current.resetsAt) > now.getTime());
   assert.ok(five.plot.firstAt && Date.parse(five.plot.firstAt) > now.getTime() - 31 * 24 * 3600_000);
+  // With the other project on the demo's machine (decision 215), its sessions take a part of the account's use, and outside keeps one.
+  const machine = memoryMachine();
+  seedDemoMachine(machine.project("website"), now);
+  const shared = buildUsageView(store, loadSnapshot(store, new Date().toISOString()), { span: "30d", ms: 30 * 24 * 3600_000 }, now, undefined, [], { histories: machine.project("demo").histories() }).windows[0]!;
+  assert.ok((shared.shares["project:website"] ?? 0) > 0.05, `the other project ${shared.shares["project:website"]}`);
+  for (const key of ["implement", "review", "triage", "outside"] as const) assert.ok(shared.shares[key] > 0.05, key);
   store.close();
 });
 

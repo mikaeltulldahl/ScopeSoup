@@ -31,18 +31,26 @@ export function usageRole(role: string): SessionRole {
 export type UsageSession = Pick<Session, "ref" | "role" | "startedAt" | "finishedAt"> & {
   /** Tokens the session's stream reported in all; absent when the stream said none. */
   tokens?: number;
+  /** The part its use counts under instead of its role: another project on the machine (decision 215). */
+  who?: string;
 };
+
+/** The part a session's use counts under: `who` when given, else its role. */
+export const usageKey = (session: Pick<UsageSession, "role" | "who">): string => session.who ?? usageRole(session.role);
+
+/** Shares per role and "outside", and per other part a session named with `who`. */
+export type UsageShares = Record<UsageKey, number> & { [who: string]: number };
 
 export interface UsageAttribution {
   kind: UsageWindowKind;
   /** Total share of the window used in the span (above 1 when it reset in the span). */
   total: number;
-  /** Share per role, and "outside". */
-  shares: Record<UsageKey, number>;
+  /** Share per role, "outside", and each `who` the sessions named. */
+  shares: UsageShares;
   /** Share by how it was split. */
   methods: Record<UsageMethod, number>;
-  /** Sessions that took a part, per role. */
-  sessions: Record<SessionRole, number>;
+  /** Sessions that took a part, per role and per `who`. */
+  sessions: Record<SessionRole, number> & { [who: string]: number };
   /** How many resets fell in the span. */
   resets: number;
   /** Readings that were used. */
@@ -106,7 +114,7 @@ function changesOf(readings: readonly Reading[]): Change[] {
   return changes;
 }
 
-type Give = (a: number, b: number, key: UsageKey, amount: number, method: UsageMethod, session?: UsageSession) => void;
+type Give = (a: number, b: number, key: string, amount: number, method: UsageMethod, session?: UsageSession) => void;
 
 /**
  * Hands a rise of `perMs` over [lo, hi] to whoever ran, in pieces cut at the sessions' starts and ends. `end` is where a
@@ -140,7 +148,7 @@ function splitRise(lo: number, hi: number, perMs: number, sessions: readonly Usa
     });
     const sum = weights.reduce((x, y) => x + y, 0);
     const method: UsageMethod = running.length === 1 ? "session" : useTokens ? "tokens" : "runtime";
-    running.forEach((session, index) => give(a, b, usageRole(session.role), (share * weights[index]!) / sum, method, session));
+    running.forEach((session, index) => give(a, b, usageKey(session), (share * weights[index]!) / sum, method, session));
   }
 }
 
@@ -169,12 +177,12 @@ export function attributeUsage(samples: readonly UsageSample[], sessions: readon
     const perMs = change.delta / Math.max(1, change.to - change.from);
     splitRise(lo, hi, perMs, sessions, options.to, (_a, _b, key, amount, method, session) => {
       if (session) took.add(refKey(session.ref));
-      result.shares[key] += amount;
+      result.shares[key] = (result.shares[key] ?? 0) + amount;
       result.methods[method] += amount;
       result.total += amount;
     });
   }
-  for (const session of sessions) if (took.has(refKey(session.ref))) result.sessions[usageRole(session.role)]++;
+  for (const session of sessions) if (took.has(refKey(session.ref))) result.sessions[usageKey(session)] = (result.sessions[usageKey(session)] ?? 0) + 1;
   return result;
 }
 
@@ -184,8 +192,8 @@ export type UsagePlotKey = UsageKey | "earlier";
 export interface UsagePlotPoint {
   /** ISO time. */
   at: string;
-  /** How full the window was then, per part (0 to 1); parts at 0 are left out. */
-  parts: Partial<Record<UsagePlotKey, number>>;
+  /** How full the window was then, per part (0 to 1): the plot keys and each `who`; parts at 0 are left out. */
+  parts: Partial<Record<string, number>>;
 }
 
 export interface UsagePlot {
@@ -206,7 +214,7 @@ export interface PlotOptions {
 
 export const USAGE_PLOT_KEYS: readonly UsagePlotKey[] = ["earlier", ...USAGE_ROLES, "outside"];
 
-type Level = Record<UsagePlotKey, number>;
+type Level = Record<string, number>;
 
 /**
  * How full one window was over the span, split by who filled it with the same split as `attributeUsage`: since each reset,
@@ -219,7 +227,8 @@ export function usagePlot(samples: readonly UsageSample[], sessions: readonly Us
   if (!first) return { points: [], resets: [] };
   // The level at every change, as running totals per part, oldest first.
   const marks: { at: number; level: Level }[] = [];
-  const level = zeros(USAGE_PLOT_KEYS);
+  const keys = [...new Set([...USAGE_PLOT_KEYS, ...sessions.flatMap((session) => (session.who === undefined ? [] : [session.who]))])];
+  const level: Level = zeros(keys);
   level.earlier = first.utilization;
   marks.push({ at: first.at, level: { ...level } });
   const hold = (at: number) => {
@@ -229,7 +238,7 @@ export function usagePlot(samples: readonly UsageSample[], sessions: readonly Us
   const empty = (at: number) => {
     hold(at);
     resets.push({ at, before: { ...level } });
-    for (const key of USAGE_PLOT_KEYS) level[key] = 0;
+    for (const key of keys) level[key] = 0;
     marks.push({ at, level: { ...level } });
   };
   for (const change of changesOf(readings)) {
@@ -240,7 +249,7 @@ export function usagePlot(samples: readonly UsageSample[], sessions: readonly Us
     const perMs = change.delta / Math.max(1, change.to - change.from);
     splitRise(change.from, change.to, perMs, sessions, options.to, (a, b, key, amount) => {
       hold(a);
-      level[key] += amount;
+      level[key] = (level[key] ?? 0) + amount;
       const last = marks[marks.length - 1]!;
       if (last.at === b) last.level[key] = level[key];
       else marks.push({ at: b, level: { ...level } });
@@ -256,7 +265,7 @@ export function usagePlot(samples: readonly UsageSample[], sessions: readonly Us
   const round = (value: number) => Math.round(value * 10_000) / 10_000;
   const point = (at: number, values: Level): UsagePlotPoint => {
     const parts: UsagePlotPoint["parts"] = {};
-    for (const key of USAGE_PLOT_KEYS) if (round(values[key]) > 0) parts[key] = round(values[key]);
+    for (const key of keys) if (round(values[key] ?? 0) > 0) parts[key] = round(values[key] ?? 0);
     return { at: new Date(at).toISOString(), parts };
   };
   let j = 0;
@@ -267,7 +276,7 @@ export function usagePlot(samples: readonly UsageSample[], sessions: readonly Us
     const b = marks[j + 1];
     if (!b || at <= a.at) return a.level;
     const share = (at - a.at) / (b.at - a.at);
-    return Object.fromEntries(USAGE_PLOT_KEYS.map((key) => [key, a.level[key] + (b.level[key] - a.level[key]) * share])) as Level;
+    return Object.fromEntries(keys.map((key) => [key, (a.level[key] ?? 0) + ((b.level[key] ?? 0) - (a.level[key] ?? 0)) * share]));
   };
   const inSpan = resets.filter((reset) => reset.at > start && reset.at < options.to);
   const points: UsagePlotPoint[] = [];
@@ -276,7 +285,7 @@ export function usagePlot(samples: readonly UsageSample[], sessions: readonly Us
     const at = i === count ? options.to : start + i * width;
     while (r < inSpan.length && inSpan[r]!.at <= at) {
       const reset = inSpan[r++]!;
-      points.push(point(reset.at, reset.before), point(reset.at, zeros(USAGE_PLOT_KEYS)));
+      points.push(point(reset.at, reset.before), point(reset.at, zeros(keys)));
     }
     points.push(point(at, levelAt(at)));
   }
@@ -354,14 +363,14 @@ export function timeTicks(from: number, to: number, most: number, offset: (ms: n
 }
 
 export interface StackedBand {
-  key: UsagePlotKey;
+  key: string;
   /** Per plot point, the band's bottom and top (0 to 1), stacked in the order of the keys given. */
   lo: number[];
   hi: number[];
 }
 
 /** The plot's points as bands stacked bottom to top in `keys` order; a key with nothing at any point gets no band. */
-export function stackPlot(points: readonly UsagePlotPoint[], keys: readonly UsagePlotKey[]): StackedBand[] {
+export function stackPlot(points: readonly UsagePlotPoint[], keys: readonly string[]): StackedBand[] {
   const base = points.map(() => 0);
   const bands: StackedBand[] = [];
   for (const key of keys) {
@@ -379,18 +388,18 @@ export interface UsageParts {
   /** About how many windows' worth was used in all (at least 1 once anything was used). */
   windows: number;
   /** Per key, in the order given: its share of all use as whole percents, summing to 100 when anything was used. */
-  percents: Partial<Record<UsageKey, number>>;
+  percents: Partial<Record<string, number>>;
 }
 
 /**
  * Who used it, for a span: over several windows each key's share of all use in whole percents (largest remainder, so they sum
  * to exactly 100), and the number of windows' worth; within one window the shares stay what they are, of the window.
  */
-export function usageParts(window: Pick<UsageAttribution, "total" | "resets" | "shares">, keys: readonly UsageKey[]): UsageParts {
+export function usageParts(window: { total: number; resets: number; shares: Partial<Record<string, number>> }, keys: readonly string[]): UsageParts {
   const several = window.resets > 0 && window.total > 0;
-  const percents: Partial<Record<UsageKey, number>> = {};
+  const percents: Partial<Record<string, number>> = {};
   if (several) {
-    const exact = keys.map((key) => (window.shares[key] / window.total) * 100);
+    const exact = keys.map((key) => ((window.shares[key] ?? 0) / window.total) * 100);
     const floors = exact.map(Math.floor);
     let left = 100 - floors.reduce((sum, each) => sum + each, 0);
     const order = exact.map((value, index) => ({ index, rest: value - floors[index]! })).sort((a, b) => b.rest - a.rest || a.index - b.index);
@@ -456,7 +465,7 @@ export interface BarSpan {
 
 export interface UsageBar {
   /** The used part split by who used it, in the order of the keys given, from 0; always ends at the (capped) level used. */
-  used: (BarSpan & { key: UsagePlotKey })[];
+  used: (BarSpan & { key: string })[];
   /** From what is used to the level expected at the reset; `warn` is the part past the budget. Empty when nothing more is expected. */
   forecast: (BarSpan & { warn: boolean })[];
   /** The reserve, from the limit to the end: the part Scope Soup keeps for people. Absent without a limit or with none kept. */
@@ -468,14 +477,14 @@ export interface UsageBar {
  * `utilization`, and what they leave out counts as "earlier"), then the forecast up to `expected` (how full it should be at the
  * reset), in warning past `limit` (the budget, at most 1), and what is past the budget from `limit` to the end.
  */
-export function usageBar(parts: Partial<Record<UsagePlotKey, number>>, utilization: number, keys: readonly UsagePlotKey[], limit: number | undefined, expected: number | undefined): UsageBar {
+export function usageBar(parts: Partial<Record<string, number>>, utilization: number, keys: readonly string[], limit: number | undefined, expected: number | undefined): UsageBar {
   const level = Math.min(1, Math.max(0, utilization));
   const sum = keys.reduce((total, key) => total + (parts[key] ?? 0), 0);
   // Parts that add up to more than the reading are scaled down; less, the rest was used before anything was read.
   const scale = sum > level && sum > 0 ? level / sum : 1;
   const used: UsageBar["used"] = [];
   let at = 0;
-  const add = (key: UsagePlotKey, width: number) => {
+  const add = (key: string, width: number) => {
     if (width <= 1e-9) return;
     const to = Math.min(level, at + width);
     if (to > at) used.push({ key, from: at, to });
