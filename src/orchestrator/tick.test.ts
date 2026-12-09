@@ -4155,6 +4155,29 @@ test("held for a split: another machine's question about the park is ended here 
   assert.equal(w.events("orchestrator.recovered").length, 0);
 });
 
+test("a person's smaller size, read after this machine read the log of an answered question about a split, sends the Item to implement, not triage (#485)", async () => {
+  const w = world(config(), [item("1")]);
+  w.claimant = "scopesoup@laptop-a";
+  w.claims = true;
+  w.store.addUsageSample(usage(0.1, 0.1));
+  const at = new Date(T0).toISOString();
+  const other = { who: "scopesoup", machine: "laptop-b", agent: true as const };
+  const log: LogRecord[] = [
+    { at, by: other, kind: "question", fields: { question: TOO_LARGE, parked: "not-ready", set: `1@${at}` } },
+    { at, by: { who: "Ada", agent: false }, kind: "answer", fields: { answer: "Go on with it.", toSet: `1@${at}`, toQuestion: TOO_LARGE } },
+    { at, by: other, kind: "session", fields: { role: "triage", outcome: "succeeded", sessionId: "b1", ready: true, size: "large", paths: [] } },
+  ];
+  // Read here while in Backlog: the answer asks for a triage that proposes the split, and nothing starts there.
+  w.store.put(item("1", { backlog: true, log }), "sync", at);
+  await w.run();
+  assert.deepEqual(roles(w), []);
+  // Then a person sets its size to medium on laptop-b's board and moves it to To do; this machine reads both.
+  w.clock.ms += 60_000;
+  w.store.put(item("1", { log: [...log, { at, by: { who: "Ada", agent: false }, kind: "scope", fields: { size: "medium", paths: [] } }] }), "sync", at);
+  await w.run();
+  assert.deepEqual(roles(w), ["implement"]);
+});
+
 test("claims across machines: a job waiting at a step while another machine's questions are open on the Item is out of date and dropped without acting (#271)", async () => {
   const w = world(config(), [item("1")]);
   w.claimant = "scopesoup@laptop-a";
@@ -4404,6 +4427,21 @@ test("a hold's wrap-up line the log cannot take now is owed and written by a lat
   await w.run();
   assert.deepEqual(loadOutbox(w.store), {});
   assert.ok(w.lines.some((line) => line.startsWith("1 session") && line.includes('"wrapUp":true')));
+});
+
+test("an Item a claim's read finds waiting for a person counts at once against the cap on new triage in the same tick (#485)", async () => {
+  const w = world(config({ settings: { ...CEILING_4, waitingCapTriage: { value: 2, reason: "test" } } }), [item("1"), item("2"), item("3", { needsDecision: true })]);
+  w.claimant = "scopesoup@laptop-a";
+  w.claims = true;
+  w.store.addUsageSample(usage(0.1, 0.1));
+  // The first claim reads 1 from the remote: another machine's triage parked it on a question meanwhile.
+  w.onClaim = () => {
+    w.onClaim = undefined;
+    w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, needsDecision: true }, "sync", new Date(w.clock.ms).toISOString());
+  };
+  await w.run();
+  assert.deepEqual(roles(w), [], "1 waits for a person, and with 3 that makes two: no new triage on 2");
+  assert.ok(w.reasons("orchestrator.claim_lost").some((reason) => /triage for 1 .* does not start: it waits for a decision by a person/.test(reason)));
 });
 
 // On the meta branch a park's question lines go through the outbox (#337 step 3): owed, they count as asked.
@@ -7850,6 +7888,25 @@ test("a claim lost while a pick waits for its session to end parks the job, and 
   // The park settled the pick's step: once the wait is over, nothing of the pick is left.
   assert.equal(w.job("1")?.pick, undefined);
   assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+});
+
+test("an implementor that merged untold, its session over before a person's Triage pick reached it, is escalated: the pick does not hide the merge (#485)", async () => {
+  const w = world(config({ level: 3 }), [item("1")]);
+  w.runner.commitsAhead = async () => 0;
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  assert.deepEqual(roles(w), ["triage", "implement"]);
+  w.runner.main = MAIN_MERGED; // it merged on its own, against its instructions
+  w.runner.end("1", "succeeded", { ...IMPLEMENT_OK, mergedAs: MAIN_MERGED });
+  const jobs = loadJobs(w.store);
+  Object.assign(jobs[refKey(ref("1"))]!, { pick: { by: "Ada", to: "triage" as const, ending: new Date(w.clock.ms).toISOString() } });
+  saveJobs(w.store, jobs);
+  await w.run();
+  assert.match(w.reasons("orchestrator.result_dropped")[0] ?? "", /Ada picked Triage for 1 on the board: the result of its implement session \S+, which had ended, is not taken/);
+  assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+  assert.match(w.reasons("orchestrator.escalated")[0] ?? "", /merged scopesoup\/1 to main .* although its instructions said to commit and stop.*before Ada's pick of Triage reached it/);
+  assert.deepEqual(roles(w), ["triage", "implement"], "no triage starts over the merge");
 });
 
 test("meta branch: a handed-over change a person merged is logged as merged and the Item is closed", async () => {

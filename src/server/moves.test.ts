@@ -159,6 +159,10 @@ describe("the rules", () => {
     const triaged = { [key]: job({ at: atStep("implement", { is: "running", session: "s" }), head: "abc" }) };
     assert.ok(applyMove(triaged, key, "triage", input({ job: triaged[key] }), "Ada", T0).ok);
     assert.deepEqual([stepAt(triaged[key]!), sessionIdOf(triaged[key]), triaged[key]!.pick], ["triage", "s", { by: "Ada", to: "triage", ending: T0 }]);
+    // What the implementor that runs was told about merging stays, so an untold merge it made is still escalated (#485).
+    const told = { [key]: job({ at: atStep("implement", { is: "running", session: "s" }), sessionStart: { level: 3, mayMerge: false } }) };
+    assert.ok(applyMove(told, key, "triage", input({ job: told[key] }), "Ada", T0).ok);
+    assert.deepEqual(told[key]!.sessionStart, { level: 3, mayMerge: false });
 
     const review = { [key]: job({ at: atStep("implement", { is: "running", session: "s" }), head: "abc", resumeWith: "fix it" }) };
     assert.ok(applyMove(review, key, "in-review", input({ job: review[key], level: 1 }), "Ada", T0).ok);

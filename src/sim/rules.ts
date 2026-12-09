@@ -300,6 +300,12 @@ export const RULES: Rule[] = [
           const read = before ? answersElsewhere(before, o.machine, i.job) : [];
           const given = answersElsewhere(i.host, o.machine, i.job);
           if (given.length > 0 && (!isTick(o) || given.some((answer) => !read.includes(answer)))) return null;
+          // Asked again on another machine with a set of its own (a park after a withdrawn proposal, #485): this machine's job is out of
+          // date once it reads that line, and the next tick that starts with it read settles the job.
+          const others = (w: ItemObs["item"] | undefined): string[] => (w?.openQuestions ?? []).filter((q) => !q.proposal && q.by.agent && !!q.by.machine && q.by.machine !== o.machine && q.set !== undefined && q.set !== parkSet).map((q) => q.set!);
+          const readOthers = others(before);
+          const otherSets = others(i.host);
+          if (o.machine && otherSets.length > 0 && (!isTick(o) || otherSets.some((set) => !readOthers.includes(set)))) return null;
           // Closed on another machine, which ends its questions: this machine's job closes once it reads the close.
           if (o.machine && (i.host.state === "done" || i.host.state === "abandoned")) return null;
           // Closed and reopened since the park, read by a fetch here (#299): the close ended its questions, and the next tick that starts
@@ -1825,6 +1831,10 @@ export const RULES: Rule[] = [
         const who = holder ? actorParts(holder.actor).who : "nobody";
         if (who !== r.body.to) return `${id} was answered as assigned to ${String(r.body.to)}, but the host says ${who} holds it`;
         const before = prev ? prevOf(prev, now.key) : undefined;
+        // The assign's write reads what other machines' boards wrote since this machine last fetched: a lane or state edit among it moved
+        // the card, not the assign (#485).
+        const othersEdits = (item: ItemObs["item"] | undefined): number => (item?.log ?? []).filter((line) => line.kind === "edited" && !!o.machine && line.by.machine !== o.machine).length;
+        if (before && othersEdits(now.item) > othersEdits(before.item)) return null;
         if (before && (!!before.item.backlog !== !!now.item.backlog || before.item.state !== now.item.state)) return `assigning ${id} moved its card`;
         return null;
       });
@@ -1838,8 +1848,10 @@ export const RULES: Rule[] = [
       return first(o.items, (i) => {
         if (!i.item.draft && !i.host?.draft) return null;
         if (i.live.length > 0) return `the draft ${i.id} has a ${i.live[0]!.role} session`;
-        const holder = (i.host ?? i.item).holder;
-        if (holder?.actor.bot) return `the draft ${i.id} is claimed by ${holder.actor.name}`;
+        // The claim is read on the host, and so is the mark it is judged by: a draft approved and claimed on another machine's board is
+        // still marked in this machine's store until it fetches (#485).
+        const on = i.host ?? i.item;
+        if (on.draft && on.holder?.actor.bot) return `the draft ${i.id} is claimed by ${on.holder.actor.name}`;
         return null;
       });
     },

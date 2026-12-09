@@ -213,6 +213,8 @@ export function applyMove(jobs: Jobs, key: string, move: Move, input: MoveInput,
       ...(job.triaged ? { triaged: job.triaged } : {}), pick: { by, to: "triage", ...(ending ? { ending } : {}) },
       // Work only here that waits to be pushed stays owed (#271): the triage starts on the same branch.
       ...(job.unpushed ? { unpushed: job.unpushed } : {}),
+      // What the implement session that runs was told about merging: one that merged untold is escalated all the same (#485).
+      ...(session && job.sessionStart ? { sessionStart: job.sessionStart } : {}),
       // The person looked at the Item as it is now: the job takes it on from here, other machines' work in its log so far too (#337).
       epoch: othersLines(input.claimant, input.item),
       at: { kind: "triage", run: session ? { is: "running", session } : { is: "waiting" }, ...(recheck ? { recheck } : {}) },

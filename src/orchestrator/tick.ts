@@ -30,7 +30,7 @@ import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
 import { claimedAt, flushOutbox, loadOutbox, logLine, owedJobLine, withOutbox } from "./outbox.ts";
-import { closeNothingLeft, afterRewrite, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
+import { closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
 import { nextReviewer } from "./reviewers.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
@@ -991,7 +991,18 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
   // the Item): when that session is over already, what it said (drafts, questions about other Items) is still taken.
   if (over && endStepSession(ctx, key, job, item, item?.state === "done" && stepAt(job) === "implement" ? "closed-by-its-work" : "closed")) return "running";
   // A person's pick replaced the step that runs: its session is ended, and its result is not settled (decision 104).
-  if (job.pick?.ending && endStepSession(ctx, key, job, item, "picked")) return "running";
+  if (job.pick?.ending) {
+    // An implement session over before the pick reached it may have merged untold: that is escalated, not hidden by the pick (#485).
+    const own = sessionNamed(store, sessionIdOf(job));
+    const pick = job.pick;
+    const merged = !over && own && !isLive(own) && pick.to !== "abandoned" ? await mergedBeforePick(ctx, job, own) : null;
+    if (!still()) return "not-running";
+    if (endStepSession(ctx, key, job, item, "picked")) return "running";
+    if (merged) {
+      await escalateMergeBeforePick(ctx, job, merged, pick.by, PICK_WORDS[pick.to] ?? pick.to);
+      return "not-running";
+    }
+  }
   // A person's chat turn runs on the item: Scope Soup starts nothing on it (no hand-over, no close) until it is over.
   if (!sessionIdOf(job) && runner.busy?.(job.item)) return "running";
   // A person put the Item back in To do on the board (src/server/moves.ts): once its session is over (its result is not
@@ -1295,9 +1306,10 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // The roles paused (or stopped) at this level, and how many steps wait for each: named first in the idle reason.
   const off: SessionRole[] = [];
   const waitsFor: Record<SessionRole, number> = { triage: 0, implement: 0, review: 0 };
-  // The pace and what waits for a person (decision 133): read once per tick, kept for the Usage tab when the tick ends.
+  // The pace and what waits for a person (decision 133): the pace is read once per tick, what waits again before each new start (#485);
+  // both are kept for the Usage tab when the tick ends.
   const pace = pacer(store, config, at, deps.machine);
-  const waitingNow = waitingForPerson(store.list<WorkItem>("work"), jobs);
+  let waitingNow = waitingForPerson(store.list<WorkItem>("work"), jobs);
   const caps = waitingCaps(config);
   const capWaits = new Set<string>();
   let retriageShare: RetriageBudget | undefined;
@@ -1601,6 +1613,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // Don't outrun the person (decision 133): new triage, and new work (a first implement step), wait while too much waits for a person.
     // Work under way, its fix rounds, the steps an answer resumes and a person's own pick go on; the next entry may start.
     const newKind = personAsked(entry.job, step) ? null : !entry.job ? (step === "triage" ? "triage" : "work") : step === "implement" && firstImplement(phaseOf(entry.job)) ? "work" : null;
+    // Counted again: a claim earlier in this tick may have read an Item that waits for a person now (#485).
+    if (newKind) waitingNow = waitingForPerson(store.list<WorkItem>("work"), jobs);
     const capWait = newKind ? waitingCapWait(newKind, waitingNow, caps) : null;
     if (capWait) {
       capWaits.add(capWait);

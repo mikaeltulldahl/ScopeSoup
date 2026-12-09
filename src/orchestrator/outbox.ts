@@ -107,7 +107,10 @@ export function claimedAt(work: WorkItem, writer: string, at: string): number | 
  * This machine holds the Item by a live claim written since the line was owed, in the same whole second or later: a claim cannot be told
  * apart within its second, and one written in it read the remote within it too, as the line was owed.
  */
-const claimedSince = (line: OwedLine, work: WorkItem, writer: string, at: string): boolean => (claimedAt(work, writer, at) ?? Number.NEGATIVE_INFINITY) >= Date.parse(line.since);
+const claimedSince = (line: OwedLine, work: WorkItem, writer: string, at: string): boolean => (claimedAt(work, writer, at) ?? Number.NEGATIVE_INFINITY) >= wholeSecond(line.since);
+
+/** The whole second of a line's owed time: a line owed a few milliseconds past it (a time of its own, `writeLine`) was owed in it (#485). */
+const wholeSecond = (since: string): number => Math.floor(Date.parse(since) / 1000) * 1000;
 
 /**
  * The oldest of the job's session and question lines the outbox holds not written yet, by when it was owed: the job keeps its claim
@@ -117,7 +120,7 @@ export function owedJobLine(store: Store, item: Ref): number | undefined {
   const lines = loadOutbox(store)[refKey(item)]?.lines ?? [];
   const isFact = factOf(lines);
   const owed = lines.filter((line) => KINDS[line.kind]?.job && !isFact(line) && !line.sent);
-  return owed.length === 0 ? undefined : Math.min(...owed.map((line) => Date.parse(line.since)));
+  return owed.length === 0 ? undefined : Math.min(...owed.map((line) => wholeSecond(line.since)));
 }
 
 /** The job waits on the park its question lines name (`set`), here: only then does an unwritten one count (`asked`). */
