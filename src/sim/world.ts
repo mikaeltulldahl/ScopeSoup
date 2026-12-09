@@ -41,6 +41,7 @@ import type { NetworkFault } from "./github.ts";
 import { labelsOf, MEMBER, NEEDS_DECISION, SimGithub, STRANGER, TODO } from "./github.ts";
 import type { Sync } from "../sync/sync.ts";
 import { createSync } from "../sync/sync.ts";
+import { readMarker } from "../hosts/github/conventions.ts";
 import type { Rng } from "./random.ts";
 import { random } from "./random.ts";
 import type { SimRunner } from "./runner.ts";
@@ -973,7 +974,13 @@ export class SimWorld {
       if (now.state === "closed" && was.state === "open") this.ledger.closesAsked.set(this.key(id), this.step);
       if (now.state === "open" && was.state === "closed") this.ledger.closesAsked.delete(this.key(id));
       if (now.body !== was.body) this.ledger.texts.set(this.key(id), { title: now.title, body: (now.body ?? "").trim() });
-      for (const { answer } of github.answered(id)) if (answer && !had.has(answer.comment)) this.ledger.answers.push({ step: this.step, item: this.key(id), text: answer.text });
+      // Each answer in an answer comment that came with it, as the board would have counted it.
+      for (const comment of github.comments(id)) {
+        const marker = had.has(comment.id) || comment.user?.login !== github.fake.login ? undefined : readMarker(comment.body);
+        if (marker?.kind !== "answer") continue;
+        const entries = Array.isArray(marker.data.answers) ? (marker.data.answers as { answer?: unknown }[]) : [marker.data as { answer?: unknown }];
+        for (const entry of entries) if (typeof entry.answer === "string") this.ledger.answers.push({ step: this.step, item: this.key(id), text: entry.answer });
+      }
       this.count("refused-but-landed");
     };
   }

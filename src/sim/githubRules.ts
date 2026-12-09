@@ -64,7 +64,12 @@ const READINGS: Record<string, Reading> = {
     as: (o, memo) => {
       const taken = (memo.taken ??= {}) as Record<string, true>;
       for (const a of o.answers) taken[`${refKey(a.subject)}|${a.answer}`] = true;
-      const stands = (a: { item: string; text: string }): boolean => (o.github?.posted ?? []).some((each) => each.deleted === undefined && a.item.endsWith(`:${each.issue}`) && squash(each.comment.body ?? "").includes(squash(a.text)));
+      // The answer to a question that stands, or one that names no question (an escalation's), in a comment that stands.
+      const stands = (a: { item: string; text: string }): boolean => {
+        const id = a.item.split(":").pop()!;
+        if ((o.github?.asked.get(id) ?? []).some((each) => each.answer && squash(each.answer.text) === squash(a.text))) return true;
+        return (o.github?.posted ?? []).some((each) => each.deleted === undefined && String(each.issue) === id && readMarker(each.comment.body)?.data.to === null && squash(each.comment.body ?? "").includes(squash(a.text)));
+      };
       return { ...o, ledger: { ...o.ledger, answers: o.ledger.answers.filter((a) => taken[`${a.item}|${a.text}`] && stands(a)) } };
     },
   },
@@ -157,10 +162,12 @@ const P: Rule[] = [
         const differs = (what: string, here: string, there: string): string | null => (here === there ? null : `${i.id}'s ${what} is ${here || "nothing"} in the store after a poll that read everything, and ${there || "nothing"} on GitHub`);
         const asks = (item: ItemObs["item"]): string => (item.openQuestions ?? []).map((q) => q.id).join();
         const answers = (item: ItemObs["item"]): string => (item.answers ?? []).map((a) => `${a.to ?? "-"}=${a.answer}`).join(" | ");
+        // A claim that ran out since the read: the state and lane the read derived from it are worked out again where they are used.
+        const ranOut = !!i.item.holder?.until && Date.parse(i.item.holder.until) <= Date.parse(o.at);
         const found = differs("text", squash(`${i.item.title}: ${i.item.body ?? ""}`), squash(`${i.host.title}: ${i.host.body ?? ""}`))
           ?? differs("state", i.item.state === "doing" ? "todo" : i.item.state, i.host.state === "doing" ? "todo" : i.host.state)
           ?? differs("labels", [...i.item.labels].sort().join(), [...i.host.labels].sort().join())
-          ?? differs("lane", String(i.item.backlog === true), String(i.host.backlog === true))
+          ?? (ranOut ? null : differs("lane", String(i.item.backlog === true), String(i.host.backlog === true)))
           ?? differs("holder", standing(i.item, o.at), standing(i.host, o.at));
         if (found) return found;
         // A deleted comment moves nothing on GitHub: a question that waits is looked for at each poll, anything else at the next full one.
