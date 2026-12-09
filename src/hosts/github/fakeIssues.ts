@@ -294,7 +294,7 @@ export function fakeIssues(repo: string, numbers: number[], others: { repo: stri
         if (own.state !== was) event(own.number, own.state === "open" ? "reopened" : "closed");
         answer = [200, structuredClone(own)];
       } else if (method === "POST" && path === R.slice(0, -1)) {
-        const number = Math.max(...[...issues.values()].map((issue) => issue.number)) + 1;
+        const number = Math.max(0, ...[...issues.values()].map((issue) => issue.number)) + 1;
         const issue = add(repo, number, 9000 + number);
         Object.assign(issue, { title: String(body?.title), body: typeof body?.body === "string" ? body.body : null, updated_at: tick() });
         if (Array.isArray(body?.labels)) issue.labels = body.labels.map((name) => ({ name: String(name) }));
