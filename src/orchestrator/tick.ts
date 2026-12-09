@@ -1306,9 +1306,10 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // The roles paused (or stopped) at this level, and how many steps wait for each: named first in the idle reason.
   const off: SessionRole[] = [];
   const waitsFor: Record<SessionRole, number> = { triage: 0, implement: 0, review: 0 };
-  // The pace and what waits for a person (decision 133): read once per tick, kept for the Usage tab when the tick ends.
+  // The pace and what waits for a person (decision 133): the pace is read once per tick, what waits again before each new start (#485);
+  // both are kept for the Usage tab when the tick ends.
   const pace = pacer(store, config, at, deps.machine);
-  const waitingNow = waitingForPerson(store.list<WorkItem>("work"), jobs);
+  let waitingNow = waitingForPerson(store.list<WorkItem>("work"), jobs);
   const caps = waitingCaps(config);
   const capWaits = new Set<string>();
   let retriageShare: RetriageBudget | undefined;
@@ -1612,6 +1613,8 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     // Don't outrun the person (decision 133): new triage, and new work (a first implement step), wait while too much waits for a person.
     // Work under way, its fix rounds, the steps an answer resumes and a person's own pick go on; the next entry may start.
     const newKind = personAsked(entry.job, step) ? null : !entry.job ? (step === "triage" ? "triage" : "work") : step === "implement" && firstImplement(phaseOf(entry.job)) ? "work" : null;
+    // Counted again: a claim earlier in this tick may have read an Item that waits for a person now (#485).
+    if (newKind) waitingNow = waitingForPerson(store.list<WorkItem>("work"), jobs);
     const capWait = newKind ? waitingCapWait(newKind, waitingNow, caps) : null;
     if (capWait) {
       capWaits.add(capWait);

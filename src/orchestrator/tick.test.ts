@@ -4429,6 +4429,21 @@ test("a hold's wrap-up line the log cannot take now is owed and written by a lat
   assert.ok(w.lines.some((line) => line.startsWith("1 session") && line.includes('"wrapUp":true')));
 });
 
+test("an Item a claim's read finds waiting for a person counts at once against the cap on new triage in the same tick (#485)", async () => {
+  const w = world(config({ settings: { ...CEILING_4, waitingCapTriage: { value: 2, reason: "test" } } }), [item("1"), item("2"), item("3", { needsDecision: true })]);
+  w.claimant = "scopesoup@laptop-a";
+  w.claims = true;
+  w.store.addUsageSample(usage(0.1, 0.1));
+  // The first claim reads 1 from the remote: another machine's triage parked it on a question meanwhile.
+  w.onClaim = () => {
+    w.onClaim = undefined;
+    w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, needsDecision: true }, "sync", new Date(w.clock.ms).toISOString());
+  };
+  await w.run();
+  assert.deepEqual(roles(w), [], "1 waits for a person, and with 3 that makes two: no new triage on 2");
+  assert.ok(w.reasons("orchestrator.claim_lost").some((reason) => /triage for 1 .* does not start: it waits for a decision by a person/.test(reason)));
+});
+
 // On the meta branch a park's question lines go through the outbox (#337 step 3): owed, they count as asked.
 describe("a park's question lines in the outbox (#337 step 3)", () => {
   const scopesoup = { who: "scopesoup", machine: "laptop-a", agent: true };

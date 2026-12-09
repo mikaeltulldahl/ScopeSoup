@@ -18,3 +18,9 @@ it("multiplayer runs, seeds 241 to 360 with 150 steps, keep the rules apart from
 it("seed 272: a withdrawn link proposal that leaves nothing to ask ends its question line (#485)", async () => {
   await holds150([272], ["A3", "B4"]);
 });
+
+// A claim in the tick read A-1 from the remote, where another machine had parked it on a question: one more Item waited for a person,
+// but the tick's count, read before, did not have it, and the next new triage started over the cap (#485). D9 failed on seed 243.
+it("seed 243: an Item a claim finds waiting for a person counts against the cap in the same tick (#485)", async () => {
+  await holds150([243], ["D9"]);
+});
