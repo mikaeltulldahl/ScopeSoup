@@ -150,6 +150,7 @@ const READINGS: Record<string, Reading> = {
       return { ...o, requests: acts.map((r) => (r.onGithub && r.body.lane === "todo" ? { ...r, path: "/api/items", body: { ...r.body, todo: true } } : r)) };
     },
   },
+  J2: later("a person who puts the To do label on an issue on GitHub moves it there, and the board shows it once this machine has read it"),
   J5: boardOnly("a label changed on GitHub moves that issue only: the move of a parent with its children is the board's"),
   K1: {
     why: "a person links issues on GitHub, and a link the board asked for is made when the write reached GitHub though its answer was lost",

@@ -493,6 +493,11 @@ export interface WritePort {
   /** The item stops waiting for an answer (the label goes) when no question is open on it any more, and no triage rewrite waits. */
   settleQuestions?(work: Ref): Promise<void>;
   /**
+   * The work went on from the answers on the item's thread: the record beside the host keeps those it does not keep yet, so a person who
+   * deletes an answer comment afterwards does not open its question or rewrite again (#472). Throws when it was not written.
+   */
+  keepAnswers?(work: Ref): Promise<void>;
+  /**
    * The decisions an implementor took itself, as one comment on the item with the `scopesoup:assumption` label (GitHub), which
    * does not block and is not `scopesoup:needs-decision`. The texts are inert already. Throws when the host refuses or did not apply it.
    */

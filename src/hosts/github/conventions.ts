@@ -9,7 +9,7 @@ import { asProposedRestructuring, opWords, proposedOf } from "../../model/restru
 import { asOptions, optionText } from "../../model/types.ts";
 import type { WorkPort } from "../../ports/host.ts";
 import { WorkGone } from "../../ports/host.ts";
-import type { ItemRecord, Records, RecordsView } from "../records.ts";
+import type { ItemRecord, KeptAnswer, Records, RecordsView } from "../records.ts";
 import { applyRecord, nameDuplicate, recordIn } from "../records.ts";
 import type { Client } from "./client.ts";
 import { GitHubError } from "./client.ts";
@@ -245,6 +245,33 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
   return { openQuestions: questions.filter((each) => !each.answered).map((each) => each.question), answers, rewrites, waiting, merged, assumptions };
 }
 
+/**
+ * The thread with the answers Scope Soup's record keeps (`keepAnswers`, #472) for the questions and rewrites whose answer comment is
+ * gone: the work went on from them, so the question is not open again and the rewrite does not wait again. An answer comment that
+ * stands is the answer. Pure.
+ */
+export function keepAnswered(subject: Ref, thread: Thread, kept: ReadonlyMap<string, KeptAnswer>): Thread {
+  if (kept.size === 0) return thread;
+  const answers = [...thread.answers];
+  const keep = (to: string): boolean => {
+    const one = kept.get(to);
+    if (!one || answers.some((answer) => answer.to === to)) return false;
+    answers.push({ subject, to, ...one });
+    return true;
+  };
+  const openQuestions = thread.openQuestions.filter((question) => question.id === undefined || !keep(question.id));
+  const rewrites = thread.rewrites.map((rewrite): ThreadRewrite => ({
+    ...rewrite,
+    answered: rewrite.answered || keep(rewrite.id),
+    questions: rewrite.questions.map((each) => {
+      const given = each.answer === undefined && each.question.id !== undefined ? answers.find((answer) => answer.to === each.question.id)?.answer : undefined;
+      return given === undefined ? each : { ...each, answer: given };
+    }),
+  }));
+  const waiting = thread.waiting ? rewrites.find((rewrite) => rewrite.id === thread.waiting!.id && !rewrite.answered) ?? null : null;
+  return { ...thread, openQuestions, answers, rewrites, waiting };
+}
+
 // --- the decisions an implementor took itself ---
 
 /** One decision as an `assumption` marker keeps it. */
@@ -440,10 +467,11 @@ export function answersBody(entries: readonly { to: number | null; n?: number; g
 }
 
 /**
- * Sets the item's questions, answers, decisions and `needsDecision` (`waitsForAnswer`) from its thread, and what Scope Soup's record of it
- * says (`applyRecord`); `open` says whether the host shows it as open. `bodyKnown` says whether the issue's body has the sha256 a rewrite names.
+ * Sets the item's questions, answers, decisions and `needsDecision` (`waitsForAnswer`) from its thread with the answers its record keeps
+ * (`keepAnswered`), and what Scope Soup's record of it says (`applyRecord`); `open` says whether the host shows it as open. `bodyKnown` says whether the issue's body has the sha256 a rewrite names.
  */
-export function applyThread(item: WorkItem, thread: Thread, record: ItemRecord, open: boolean, now: number, bodyKnown: (sha: string) => boolean = () => false): WorkItem {
+export function applyThread(item: WorkItem, read: Thread, record: ItemRecord, open: boolean, now: number, bodyKnown: (sha: string) => boolean = () => false): WorkItem {
+  const thread = keepAnswered(item.ref, read, record.answered);
   // The question whether to delete a closed Item's branch (#342) asks only while the Item is closed, and only for its latest close: it
   // asks nothing on the issue opened again, nor after a later close (the issue keeps the comment, and the label, until it is answered).
   const closed = item.state === "done" || item.state === "abandoned";

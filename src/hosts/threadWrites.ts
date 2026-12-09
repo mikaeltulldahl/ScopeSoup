@@ -6,10 +6,10 @@ import type { Ref } from "../model/types.ts";
 import type { WritePort } from "../ports/host.ts";
 import { AlreadyAnswered, BodyChanged, WriteLater } from "../ports/host.ts";
 import type { Thread } from "./github/conventions.ts";
-import { answersBody, nextQuestionNumber, questionBody, questionNumber, readMarker, rewriteBody, waitsForAnswer, withdrawnBody } from "./github/conventions.ts";
+import { answersBody, keepAnswered, nextQuestionNumber, questionBody, questionNumber, readMarker, rewriteBody, waitsForAnswer, withdrawnBody } from "./github/conventions.ts";
 import type { RestComment } from "./github/rest.ts";
 import type { Records } from "./records.ts";
-import { keepDeleted, recordIn } from "./records.ts";
+import { keepAnswers, keepDeleted, recordIn } from "./records.ts";
 
 /** A thread as a write needs it: read now, with the token's own account known, or the read throws. */
 export interface ThreadRead {
@@ -44,9 +44,17 @@ export interface ThreadHost {
   records?: Records;
 }
 
-export type ThreadWrites = Required<Pick<WritePort, "askQuestions" | "withdrawQuestions" | "answerQuestion" | "answerQuestions" | "postRewrite" | "checkRewrite" | "settleQuestions">>;
+export type ThreadWrites = Required<Pick<WritePort, "askQuestions" | "withdrawQuestions" | "answerQuestion" | "answerQuestions" | "postRewrite" | "checkRewrite" | "settleQuestions" | "keepAnswers">>;
 
-export function threadWrites(host: ThreadHost): ThreadWrites {
+export function threadWrites(source: ThreadHost): ThreadWrites {
+  // Every write reads the thread with the answers the record keeps (#472), as the board does.
+  const host: ThreadHost = {
+    ...source,
+    async read(subject) {
+      const read = await source.read(subject);
+      return source.records ? { ...read, thread: keepAnswered(subject, read.thread, recordIn(await source.records.read("none"), subject).answered) } : read;
+    },
+  };
   /** A failure that can change by itself becomes `WriteLater`, so the orchestrator tries the step again instead of escalating. */
   async function orLater<T>(write: () => Promise<T>): Promise<T> {
     try {
@@ -172,6 +180,11 @@ export function threadWrites(host: ThreadHost): ThreadWrites {
     },
 
     settleQuestions: async (subject) => settle(subject, (await host.read(subject)).thread),
+
+    /** The answers on the thread the work went on from are kept in the record, so a deleted answer comment opens nothing again (#472). */
+    async keepAnswers(subject) {
+      if (host.records) await keepAnswers(host.records, subject, (await host.read(subject)).thread.answers);
+    },
   };
   return writes;
 }
