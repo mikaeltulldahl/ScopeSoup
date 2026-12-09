@@ -100,6 +100,8 @@ export interface GithubObs {
   full: boolean;
   /** GitHub refuses every request now, after a rate limit. */
   limited: boolean;
+  /** The records' remote could not be reached when the last tick began, so no claim could be shared. */
+  recordsDown: boolean;
   /** How many of Scope Soup's requests so far failed, were refused or were answered from before a write. */
   troubles: number;
   /** The issues closed there now, whatever this machine could read. */
@@ -378,7 +380,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
       mine: (await world.github.records.read("none")).of,
       posted: world.github.posted, asked: new Map([...world.github.fake.issues.keys()].map((id) => [id, world.github!.answered(id)])),
       labels: new Map([...world.github.fake.issues].map(([id, issue]) => [id, labelsOf(issue)])), soupClosed: new Map(world.github.soupClosed), bodies: new Map([...world.github.fake.issues].map(([id, issue]) => [id, issue.body ?? ""])),
-      touched: world.github.touched, login: world.github.fake.login, polled: world.polled === "all" || world.polled === "full", full: world.polled === "full", limited: world.github.refusing, troubles: world.github.troubles, closed: new Set([...world.github.fake.issues].filter(([, issue]) => issue.state === "closed").map(([id]) => id)),
+      touched: world.github.touched, login: world.github.fake.login, polled: world.polled === "all" || world.polled === "full", full: world.polled === "full", limited: world.github.refusing, recordsDown: world.github.recordsWereDown, troubles: world.github.troubles, closed: new Set([...world.github.fake.issues].filter(([, issue]) => issue.state === "closed").map(([id]) => id)),
     } } : {}),
     fairTicks: world.fair && previous ? previous.fairTicks + (action.kind === "tick" ? 1 : 0) : 0,
   };

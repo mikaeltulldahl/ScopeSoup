@@ -38,7 +38,7 @@ export function triagedText(item: Pick<WorkItem, "title" | "body" | "verificatio
 /** The texts as a triage of `item` that starts now finds them (`Job.triaging`). */
 export function triagingOn(item: WorkItem, items: readonly WorkItem[]): NonNullable<Job["triaging"]> {
   const others = items.filter((each) => each.ref.host === item.ref.host && each.ref.id !== item.ref.id && isOpen(each));
-  return { text: triagedText(item), others: Object.fromEntries(others.map((each) => [each.ref.id, itemTextHash(each)])) };
+  return { text: triagedText(item), others: Object.fromEntries(others.map((each) => [each.ref.id, itemTextHash(each)])), blockers: openBlockers(item, items) };
 }
 
 const isOpen = (item: WorkItem | undefined): boolean => item === undefined || (item.state !== "done" && item.state !== "abandoned");
@@ -63,10 +63,14 @@ export function openLinked(item: WorkItem, links: readonly ItemLinkAnswer[], ite
   return out;
 }
 
-/** What a triage saw, once its answer is taken. `text` is the Item's text as the session was given it; `links` its answer's links. */
-export function triagedNow(text: TriagedText, item: WorkItem | null, items: readonly WorkItem[], at: string, main: string | null | undefined, links: readonly ItemLinkAnswer[] = []): Triaged {
+/**
+ * What a triage saw, once its answer is taken. `text` is the Item's text as the session was given it; `links` its answer's links;
+ * `read` the blockers open when it started, if known: one linked since is not one it read (#486).
+ */
+export function triagedNow(text: TriagedText, item: WorkItem | null, items: readonly WorkItem[], at: string, main: string | null | undefined, links: readonly ItemLinkAnswer[] = [], read?: readonly string[]): Triaged {
   const linked = item ? openLinked(item, links, items) : [];
-  return { at, ...text, ...(main ? { main } : {}), blockers: item ? openBlockers(item, items) : [], ...(linked.length > 0 ? { linked } : {}) };
+  const blockers = item ? openBlockers(item, items).filter((key) => !read || read.includes(key)) : [];
+  return { at, ...text, ...(main ? { main } : {}), blockers, ...(linked.length > 0 ? { linked } : {}) };
 }
 
 /**

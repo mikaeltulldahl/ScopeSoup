@@ -3,9 +3,11 @@
 // after a write took effect, rate-limits, answers from before a write, or polls late. Every rule of githubRules.ts is checked after
 // every step, with a fair tail at the end. A rule that fails is a bug, unless it is on the known list (knownGithub.ts).
 //
-// Seeds 1 to 8 with 80 random steps; 1 to 60 with SCOPESOUP_LONG=1, also with 80 steps and the normal run's worlds: runs of 300 steps
-// in the long run's worlds (more Items, a lost store, ageing triages) still fail on causes not yet sorted out. SCOPESOUP_SIM_SEED=17
-// plays that seed alone; SCOPESOUP_SIM_TRACE=1 prints every step.
+// Seeds 1 to 8 with 80 random steps; 1 to 60 with SCOPESOUP_LONG=1, also with 80 steps and the normal run's worlds. Every third seed
+// plays at level 4 with 120 steps instead, where the merge queue and a person's review come in (#486). Runs of 300 steps in the long
+// run's worlds (more Items, a lost store, ageing triages) still fail on causes not yet sorted out. SCOPESOUP_SIM_SEED=17 plays that seed
+// alone; SCOPESOUP_SIM_TRACE=1 prints every step. SCOPESOUP_SIM_LEVEL=4 and SCOPESOUP_SIM_STEPS=120 play every seed at that level and
+// length, to look for failures beyond the known list (which is then not checked for entries that no longer fail).
 
 import assert from "node:assert/strict";
 import { it } from "node:test";
@@ -20,6 +22,11 @@ const ONE = process.env.SCOPESOUP_SIM_SEED ? Number(process.env.SCOPESOUP_SIM_SE
 const TRACE = process.env.SCOPESOUP_SIM_TRACE === "1";
 const SEEDS = LONG ? 60 : 8;
 const STEPS = 80;
+/** Every third seed: level 4 with longer runs (#486). */
+const DEEP = { level: 4, steps: 120 };
+const LEVEL = process.env.SCOPESOUP_SIM_LEVEL ? Number(process.env.SCOPESOUP_SIM_LEVEL) : undefined;
+const LENGTH = process.env.SCOPESOUP_SIM_STEPS ? Number(process.env.SCOPESOUP_SIM_STEPS) : undefined;
+const OVERRIDDEN = LEVEL !== undefined || LENGTH !== undefined;
 
 // What people do on GitHub and what the network does, as the world counts it: each is reached in the normal run, and more in the long one.
 const WANTED = [
@@ -29,7 +36,9 @@ const WANTED = [
 const WANTED_LONG = ["github-reply-quoted", "github-reply-quoted-above", "github-reply-twice", "github-reply-stranger", "github-reply-bare", "github-edit-own-comment", "github-edit-scopesoup-comment", "github-delete-question", "github-label-scopesoup:needs-decision"];
 
 async function run(seed: number): Promise<RunResult> {
-  return play(seed, { ...optionsFor(seed, false, STEPS), on: "github", trace: TRACE });
+  const deep = seed % 3 === 0;
+  const level = LEVEL ?? (deep ? DEEP.level : undefined);
+  return play(seed, { ...optionsFor(seed, false, LENGTH ?? (deep ? DEEP.steps : STEPS)), ...(level !== undefined ? { level } : {}), on: "github", trace: TRACE });
 }
 
 it("random runs on GitHub keep the rules, apart from the known failures, and reach what people and the network do there", async (t) => {
@@ -59,7 +68,7 @@ it("random runs on GitHub keep the rules, apart from the known failures, and rea
     }
     assert.fail(`failures that are not on the known list (a rule on a seed):\n\n${parts.join("\n\n")}`);
   }
-  if (ONE === undefined) {
+  if (ONE === undefined && !OVERRIDDEN) {
     const fixed = KNOWN_GITHUB.filter((each) => each.long === LONG && !failed.has(`${each.rule}|${each.seed}`)).map((each) => `${each.rule} on seed ${each.seed}`);
     assert.deepEqual(fixed, [], "these no longer fail: take them off the known list in src/sim/knownGithub.ts");
   }

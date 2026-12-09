@@ -339,6 +339,9 @@ export const RULES: Rule[] = [
         // A triage whose Item's text changed under it is stopped and started again (decision 6).
         if (w.kind === "session" && w.role === "triage" && s.role === "triage") return null;
         if (w.kind === "start" && w.cause === "timer") return null;
+        // A change that left the merge queue for a person's hold stays parked as queued until what the queue decided is applied; the tick
+        // that applies it sends it back to review, which may start in the same tick (#486).
+        if (w.kind === "queue" && s.role === "review" && before.job !== undefined && before.job.queued === undefined) return null;
         // Multiplayer: closed as this store read it, and reopened on another machine; a write of this tick (a claim let go) read the
         // reopen from the remote, and the Item, open again, is triaged in the same tick (#290).
         if (w.kind === "nothing" && o.machine && s.role === "triage" && before.item.state !== "todo" && o.items.find((each) => each.key === s.item)?.item.state === "todo") return null;

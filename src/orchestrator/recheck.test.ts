@@ -23,7 +23,7 @@ import type { Actions, AgentRunner, SessionRequest } from "./ports.ts";
 import { adoptWritten, loadJobs, saveJobs, stepAt, atStep, markMerged } from "./jobs.ts";
 import type { Job, Recheck } from "./jobs.ts";
 import { realGit } from "./process.ts";
-import { triagedNow, triagedText, staleWithoutGit, usablePaths } from "./recheck.ts";
+import { triagedNow, triagedText, triagingOn, staleWithoutGit, usablePaths } from "./recheck.ts";
 import { sessionResultKey } from "./runner.ts";
 import { tick } from "./tick.ts";
 import { changedPaths, changeStat, commitsTouching } from "./worktree.ts";
@@ -304,6 +304,16 @@ describe("what counts as a change", () => {
     const job: Job = { item: ref("1"), workspace: "w", branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: new Date(T0).toISOString(), triage: { ready: true, size: "small", paths: [], rewrite: "Do 1." }, triaged, at: atStep("implement") };
     assert.deepEqual(staleWithoutGit(job, work, [work, other]).reasons, []);
     assert.deepEqual(staleWithoutGit(job, work, [work, item("2", { state: "abandoned" })]).reasons, ["an Item it is linked to is closed (2)"]);
+  });
+
+  test("a blocker linked while the triage ran is not one it read: done since, it is no new input (#486)", () => {
+    const blocker = item("2");
+    const work = item("1", { blockedBy: [ref("2")] });
+    const started = triagingOn(item("1"), [item("1"), blocker]);
+    const triaged = triagedNow(started.text, work, [work, blocker], new Date(T0).toISOString(), MAIN_A, [], started.blockers);
+    assert.deepEqual(triaged.blockers, []);
+    const job: Job = { item: ref("1"), workspace: "w", branch: "scopesoup/1", failures: 0, fixRounds: 0, startedAt: new Date(T0).toISOString(), triage: { ready: true, size: "small", paths: [], rewrite: "Do 1." }, triaged, at: atStep("implement") };
+    assert.deepEqual(staleWithoutGit(job, work, [work, item("2", { state: "done" })]).reasons, []);
   });
 
   test("only plain relative paths from the answer are looked up in git", () => {

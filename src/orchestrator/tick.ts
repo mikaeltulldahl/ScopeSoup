@@ -1756,8 +1756,11 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
             ctx.say("orchestrator.hierarchy_unread", `The issue types of ${entry.item.ref.host} could not be read for the triage of ${entry.item.ref.id}: ${errorText(error)} Its proposed parents are checked when they are shown.`, key);
           }
         }
+        // The Item as the store has it now: the claim read it from the host, maybe with a person's edit there since this tick's read
+        // (#486). The session is given that text, and a triage keeps it, so the edit does not make it out of date as soon as it settles.
+        const current = store.get<WorkItem>(entry.item.ref) ?? entry.item;
         // The texts as this triage finds them, kept with its answer.
-        if (step === "triage") job.triaging = triagingOn(entry.item, store.list<WorkItem>("work"));
+        if (step === "triage") job.triaging = triagingOn(current, store.list<WorkItem>("work"));
         // Checked again with no await before the start: a chat turn a person began meanwhile keeps the item.
         if (runner.busy?.(job.item)) {
           reasons.push(`${entry.item.ref.id} waits: a person is talking to one of its sessions`);
@@ -1790,7 +1793,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         }
         session = await runner.start({
           role: step, subject: job.item, attempt: job.failures + 1, workspace: job.workspace, branch: job.branch,
-          vars: promptVars(config, entry.item, job, answers, repoLabels, childrenOf(entry.item.ref, store.list<WorkItem>("work")), hierarchy), ...implementorMessage(job, decided),
+          vars: promptVars(config, current, job, answers, repoLabels, childrenOf(entry.item.ref, store.list<WorkItem>("work")), hierarchy), ...implementorMessage(job, decided),
           ...(chosen && chosen.model !== config.roles.implement.model ? { model: chosen.model } : reviewer?.model ? { model: reviewer.model } : {}),
           ...(reviewer ? { reviewer } : {}),
           ...(Object.keys(units.env).length > 0 ? { env: units.env } : {}),
