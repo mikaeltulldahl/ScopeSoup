@@ -1,12 +1,12 @@
 // The Settings page: the level first, as five rows with what each does and needs; then parallel sessions, the
-// usage budgets (from level 1), the caps on what waits for a person, the age after which a triage is taken again (from level 2) and the model of each role. Everything else is file-only, with its defaults.
+// the caps on what waits for a person, the age after which a triage is taken again (from level 2) and the model of each role. Everything else is file-only, with its defaults.
 // Everything saves when it is changed (a text field when it is left, a slider when it rests), one save at a time, with a short
 // "Saved" or the reason beside the control (#157). Picking level 4 while the file lacks its check command or remote URL asks for
 // them right there, proposed by the server; the level is saved once they are filled in.
 // The project's settings (level, check, setup, models, the triage's age) are shared by every machine: a save is
 // one commit on the meta ref, named after the person picked at the top of the board, and in effect at once (on the other
 // machines at their next fetch). Singleplayer or multiplayer, parallel sessions and the remote's URL are this
-// machine's own for the project; the usage budgets are the machine's, the same for every project on it (decision 213). The page shows
+// machine's own for the project. The page shows
 // the two as one: no key is in both.
 // The limited resources: a shared one is a project setting (`sharedResources`), the others this machine's (`resources`).
 // Where the Items are (the host) is a project setting too, changed only through the connect dialogs (Connect.tsx); a Jira host's
@@ -29,40 +29,9 @@ import { ConnectDialog, type DialogKind, HOST_NAMES } from "./Connect.tsx";
 
 const ONBOARDING = "https://github.com/mikaeltulldahl/scopesoup/blob/main/docs/ONBOARDING.md";
 
-/** A budget with no cap, as the page's draft holds it (the server's null, decision 226). */
-const NO_CAP = "none";
-/** The budget slider's far end, one step past 200 %: no cap. */
-const NO_CAP_STEP = 205;
-
-/** The slider's position of a budget in the draft. */
-function budgetSlider(text: string): number {
-  return text === NO_CAP ? NO_CAP_STEP : Math.round(Number(text) * 100);
-}
-
-/** The budget in the draft at a slider position. */
-function budgetOfSlider(position: number): string {
-  return position > 200 ? NO_CAP : String(position / 100);
-}
-
-/** A budget in words: a share of the window's even pace; above 100 % it outruns the window; at the slider's end, no cap. */
-function budgetWords(text: string): string {
-  if (text === NO_CAP) return "No cap: Scope Soup never holds a session back for this window; it runs until the window is full";
-  const percent = Math.round(Number(text) * 100);
-  if (percent > 100) return `${percent} % of the window's even pace: faster than the window lasts, so it may run out before its reset`;
-  return `${percent} % of the window's even pace; the rest is kept for you, and nothing starts once the window is at ${percent} %`;
-}
-
 /** The settings the page shows, besides the level. */
-const SETTINGS = ["maxParallelSessions", "budgetFiveHour", "budgetSevenDay", "waitingCapTriage", "waitingCapWork", "retriageShare"] as const;
+const SETTINGS = ["maxParallelSessions", "waitingCapTriage", "waitingCapWork", "retriageShare"] as const;
 type SettingName = (typeof SETTINGS)[number];
-
-/** The machine's budgets when the server names none: 80 % of each window's even pace. */
-const DEFAULT_BUDGETS = { five_hour: 0.8, seven_day: 0.8 };
-
-/** A budget from the server in the draft: its number, or `NO_CAP` for null. */
-function budgetText(budget: number | null): string {
-  return budget === null ? NO_CAP : String(budget);
-}
 
 /** What a role set to the Copilot provider is told (`COPILOT_WARNING` in src/orchestrator/providers/copilot/command.ts; the board reads no server code). */
 const COPILOT_WARNING = "Copilot's rules name a program and its first word only (such as git push), never a flag. So --no-verify and --force cannot be refused on Copilot: this role may use them on any git command it may run, and only its prompt says not to. Protect the main branch on the remote (no force push) to be safe.";
@@ -152,9 +121,8 @@ function pinnedRoles(raw: unknown): Set<string> {
 }
 
 /** A role's model in the draft: its own when the file sets it, "" when the role runs on its default. */
-function draftOf(config: ProjectConfig, raw: unknown, mergeQueue: { remoteUrl?: string | null } | null | undefined, budgets: { five_hour: number | null; seven_day: number | null } = DEFAULT_BUDGETS): Draft {
-  // The budgets are the machine's (decision 213), saved under the same names; the rest are the project's settings.
-  const setting = (name: SettingName) => (name === "budgetFiveHour" ? budgetText(budgets.five_hour) : name === "budgetSevenDay" ? budgetText(budgets.seven_day) : String(config.settings[name].value));
+function draftOf(config: ProjectConfig, raw: unknown, mergeQueue: { remoteUrl?: string | null } | null | undefined): Draft {
+  const setting = (name: SettingName) => String(config.settings[name].value);
   const roles: Draft["roles"] = {};
   const pinned = pinnedRoles(raw);
   for (const [name] of ROLES) roles[name] = { model: pinned.has(name) ? (config.roles as Record<string, { model: string } | undefined>)[name]?.model ?? "" : "", effort: (config.roles as Record<string, { effort?: string } | undefined>)[name]?.effort ?? "" };
@@ -163,7 +131,7 @@ function draftOf(config: ProjectConfig, raw: unknown, mergeQueue: { remoteUrl?: 
   // The command as the shared file holds it, with {{ownClone}} unexpanded (the configuration in use has this machine's path in it).
   const command = (raw as { setupCommand?: unknown } | null)?.setupCommand;
   const setup = { command: Array.isArray(command) ? commandText(command as string[]) : config.setupCommand ? commandText(config.setupCommand) : "", watch: (config.setupWatch ?? []).join("\n") };
-  return { level: config.level, settings: { maxParallelSessions: setting("maxParallelSessions"), budgetFiveHour: setting("budgetFiveHour"), budgetSevenDay: setting("budgetSevenDay"), waitingCapTriage: setting("waitingCapTriage"), waitingCapWork: setting("waitingCapWork"), retriageShare: setting("retriageShare") }, roles, mergeQueue: asked, setup, resources: resourceDrafts(config), media: { push: config.media?.push ?? false, keepDays: config.media?.keepDaysAfterClose === null || config.media?.keepDaysAfterClose === undefined ? "" : String(config.media.keepDaysAfterClose), keepMode: config.media?.keepDaysAfterClose === null || config.media?.keepDaysAfterClose === undefined ? "never" : "after" }, multiplayer: config.multiplayer, shouldFindings: config.review?.shouldFindings ?? "fix", person: { reviews: config.review?.personReviews ?? "never", paths: (config.review?.personPaths ?? []).join("\n"), criteria: config.review?.personCriteria ?? "" }, reviewers: { roles: (config.review?.roles ?? []).map((role) => ({ name: role.name, prompt: role.prompt ?? "", promptFile: role.promptFile ?? "", model: role.model ?? "" })), mode: config.review?.roleMode ?? "serial" }, promptCacheTtl: config.promptCacheTtl ?? "1h", aiLabel: config.labels?.aiGenerated || "", jira: { filter: config.host?.kind === "jira" ? config.host.filter ?? "" : "", components: config.host?.kind === "jira" ? (config.host.components ?? []).join(", ") : "" } };
+  return { level: config.level, settings: { maxParallelSessions: setting("maxParallelSessions"), waitingCapTriage: setting("waitingCapTriage"), waitingCapWork: setting("waitingCapWork"), retriageShare: setting("retriageShare") }, roles, mergeQueue: asked, setup, resources: resourceDrafts(config), media: { push: config.media?.push ?? false, keepDays: config.media?.keepDaysAfterClose === null || config.media?.keepDaysAfterClose === undefined ? "" : String(config.media.keepDaysAfterClose), keepMode: config.media?.keepDaysAfterClose === null || config.media?.keepDaysAfterClose === undefined ? "never" : "after" }, multiplayer: config.multiplayer, shouldFindings: config.review?.shouldFindings ?? "fix", person: { reviews: config.review?.personReviews ?? "never", paths: (config.review?.personPaths ?? []).join("\n"), criteria: config.review?.personCriteria ?? "" }, reviewers: { roles: (config.review?.roles ?? []).map((role) => ({ name: role.name, prompt: role.prompt ?? "", promptFile: role.promptFile ?? "", model: role.model ?? "" })), mode: config.review?.roleMode ?? "serial" }, promptCacheTtl: config.promptCacheTtl ?? "1h", aiLabel: config.labels?.aiGenerated || "", jira: { filter: config.host?.kind === "jira" ? config.host.filter ?? "" : "", components: config.host?.kind === "jira" ? (config.host.components ?? []).join(", ") : "" } };
 }
 
 /** The watched files as the file holds them: one per line, blank lines dropped. */
@@ -232,7 +200,7 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
 
   const show = (next: ConfigView) => {
     setView(next);
-    const fresh = next.present && next.config ? draftOf(next.config, next.raw, next.mergeQueue, next.budgets) : null;
+    const fresh = next.present && next.config ? draftOf(next.config, next.raw, next.mergeQueue) : null;
     draftRef.current = fresh;
     setDraft(fresh);
   };
@@ -290,7 +258,7 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
     );
   }
 
-  const base = draftOf(view.config, view.raw, view.mergeQueue, view.budgets);
+  const base = draftOf(view.config, view.raw, view.mergeQueue);
   baseRef.current = base;
   const hostKind = view.config.host?.kind;
   const pinned = pinnedRoles(view.raw);
@@ -355,7 +323,7 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
   const setAsked = (name: AskedField, value: string) => update({ mergeQueue: { ...draftRef.current!.mergeQueue, [name]: value } });
   const sliderSetting = (name: SettingName, value: string) => {
     const current = draftRef.current!;
-    slide(name, { settings: { ...current.settings, [name]: value } }, { key: name, change: { settings: { [name]: { value: value === NO_CAP ? null : Number(value) } } }, undo: (b) => ({ settings: { ...draftRef.current!.settings, [name]: b.settings[name] } }) });
+    slide(name, { settings: { ...current.settings, [name]: value } }, { key: name, change: { settings: { [name]: { value: Number(value) } } }, undo: (b) => ({ settings: { ...draftRef.current!.settings, [name]: b.settings[name] } }) });
   };
 
   const pickLevel = (level: number) => {
@@ -447,7 +415,7 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
         <Folders project={project} />
         <p class="muted">
           Changes save as they are made (a text field when you leave it). The project's settings (the level, the check, the setup, the models, the triage's age) are the same on every machine: they take effect at once, here and on the other machines at their next fetch, and History says who changed what.
-          {" "}Singleplayer or multiplayer, parallel sessions and the remote's URL are this machine's own; the usage budgets are this machine's for every project on it. Everything not on this page is set by hand.
+          {" "}Singleplayer or multiplayer, parallel sessions and the remote's URL are this machine's own. Everything not on this page is set by hand.
         </p>
 
         <fieldset class="levels">
@@ -570,30 +538,10 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
             <label>
               <b>At most, at once</b>
               <input type="range" min={1} max={Math.max(8, Number(draft.settings.maxParallelSessions))} step={1} value={draft.settings.maxParallelSessions} onInput={(event) => sliderSetting("maxParallelSessions", (event.target as HTMLInputElement).value)} />
-              <span>{draft.settings.maxParallelSessions} {Number(draft.settings.maxParallelSessions) === 1 ? "session" : "sessions"} at once, of every role: the ceiling for this machine; Scope Soup paces below it to the budgets</span>
+              <span>{draft.settings.maxParallelSessions} {Number(draft.settings.maxParallelSessions) === 1 ? "session" : "sessions"} at once, of every role: the ceiling for this machine; Scope Soup paces below it</span>
               <Marked k="maxParallelSessions" />
             </label>
           </div>
-          {draft.level >= 1 && (
-            <>
-            <div class="settings-row">
-              <label>
-                <b>Budget of the 5-hour window</b>
-                <input type="range" min={0} max={NO_CAP_STEP} step={5} value={budgetSlider(draft.settings.budgetFiveHour)} onInput={(event) => sliderSetting("budgetFiveHour", budgetOfSlider(Number((event.target as HTMLInputElement).value)))} />
-                <span>{budgetWords(draft.settings.budgetFiveHour)}</span>
-                <Marked k="budgetFiveHour" />
-              </label>
-            </div>
-            <div class="settings-row">
-              <label>
-                <b>Budget of the weekly window</b>
-                <input type="range" min={0} max={NO_CAP_STEP} step={5} value={budgetSlider(draft.settings.budgetSevenDay)} onInput={(event) => sliderSetting("budgetSevenDay", budgetOfSlider(Number((event.target as HTMLInputElement).value)))} />
-                <span>{budgetWords(draft.settings.budgetSevenDay)}</span>
-                <Marked k="budgetSevenDay" />
-              </label>
-            </div>
-            </>
-          )}
           {draft.level >= 1 && (
             <div class="settings-row">
               <label>

@@ -311,7 +311,7 @@ function Meter({ window, parts, now, saver, picked, pick, hint, dismissHint }: {
     <div class="usage-meter">
       <div class="usage-meter-head">
         <b>{TITLE[window.kind]}</b>
-        {noCap && <span class="muted" title="Scope Soup never holds a session back for this window; it runs until the window is full. Drag the marker back down (or set a budget on Settings).">No cap</span>}
+        {noCap && <span class="muted" title="Scope Soup never holds a session back for this window; it runs until the window is full. Drag the marker back down to set a budget.">No cap</span>}
         {paceNow !== undefined && <span class="muted" title={paceText}>pace now {Math.round(paceNow * 100)} %</span>}
         <span class="muted" title={`Resets ${clockTime(current.resetsAt, now)}`}>{current.reset ? `reset ${clockTime(current.resetsAt, now)}` : `resets in ${spanWords(resetsIn)}`}</span>
       </div>
