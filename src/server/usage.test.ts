@@ -3,11 +3,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { ref, session } from "../core/testing.ts";
+import { ref, session, snapshot } from "../core/testing.ts";
 import { useWords } from "../core/usage.ts";
 import { sessionResultKey } from "../orchestrator/runner.ts";
 import { openStore } from "../store/store.ts";
-import { sessionUses, streamTokens } from "./usage.ts";
+import { buildUsageView, sessionUses, streamTokens } from "./usage.ts";
 
 test("what each session used, in what its plan counts: dollars on an API key, a provider's allowance, else the windows' estimate", () => {
   const store = openStore(":memory:");
@@ -55,5 +55,23 @@ test("a stream's tokens are read again once the stream changes, and a missing st
     assert.equal(streamTokens(join(dir, "absent.jsonl"), "claude"), undefined);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the Usage page reads the machine's newest reading and counts the other projects' premium requests in the month (decision 213)", () => {
+  const store = openStore(":memory:");
+  try {
+    const now = new Date("2026-11-25T12:00:00.000Z");
+    const window = (at: string, five: number) => ({ at, status: "allowed", windows: [{ kind: "five_hour" as const, utilization: five, resetsAt: "2026-11-25T14:00:00.000Z" }] });
+    store.addUsageSample(window("2026-11-25T09:00:00.000Z", 0.1));
+    const plan = { provider: "copilot", label: "Copilot", unit: "premium requests", setting: "copilot.monthlyRequests", allowance: 100, resetDay: 1, reserve: 0.2 };
+    const other = { pid: 1, at: now.toISOString(), reading: window("2026-11-25T11:50:00.000Z", 0.6), running: [], allowance: [{ provider: "copilot", role: "triage", startedAt: "2026-11-20T10:00:00.000Z", used: 30 }] };
+    const alone = buildUsageView(store, snapshot(), { span: "5h", ms: 5 * 3600_000 }, now, undefined, [plan]);
+    assert.deepEqual([alone.windows[0]?.current?.utilization, alone.allowances?.[0]?.used, alone.allowances?.[0]?.elsewhere], [0.1, 0, undefined]);
+    const shared = buildUsageView(store, snapshot(), { span: "5h", ms: 5 * 3600_000 }, now, undefined, [plan], [other]);
+    assert.deepEqual([shared.windows[0]?.current?.utilization, shared.windows[0]?.current?.at], [0.6, "2026-11-25T11:50:00.000Z"]);
+    assert.deepEqual([shared.allowances?.[0]?.used, shared.allowances?.[0]?.elsewhere, shared.allowances?.[0]?.sessions], [30, 30, 0]);
+  } finally {
+    store.close();
   }
 });

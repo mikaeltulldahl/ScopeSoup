@@ -77,7 +77,7 @@ const BUDGETS: readonly [string, string][] = [["reserveFiveHour", "budgetFiveHou
 /**
  * Format 2 to 3: the reserve kept of each window became a budget, the share of the window's even pace Scope Soup may use (decision
  * 132): `settings.budgetFiveHour` = 1 − `settings.reserveFiveHour`, and the same for the week. A reserve that is no number is dropped,
- * and the default budget applies.
+ * and the default budget applies. Since decision 213 the budgets are the machine's store's: the keys this writes are ignored.
  */
 function from2to3(raw: Obj, changes: string[]): string[] {
   if (!isObj(raw.settings)) return [];
@@ -142,7 +142,7 @@ const RULES_0: Record<string, string> = {
   reviewer: "the level decides: from level 3 (Review) every built change is reviewed, below it none is",
   riskClasses: "there is no approval step any more: no change waits for an Approve, whatever paths it touches",
   pinnedApproval: "there is no approval step any more, so there is no approval to pin",
-  hardBudgetStop: "from level 1 Scope Soup paces to settings.budgetFiveHour and settings.budgetSevenDay and stops at them; the budgets are the usage settings",
+  hardBudgetStop: "from level 1 Scope Soup paces to the machine's budgets (Settings or the Usage tab) and stops at them; the budgets are the usage settings",
   claims: "Scope Soup claims the Items it starts by itself when the host is shared with other machines, with a fixed expiry of 120 minutes",
 };
 

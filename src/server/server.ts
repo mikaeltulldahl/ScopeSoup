@@ -25,6 +25,7 @@ import { knownPeople, peopleNames, PERSON_HEADER, readPersonHeader } from "./per
 import { buildItemList, parseListQuery } from "../core/item-list.ts";
 import { buildItemPage, busyWords, itemStamp } from "../core/item-page.ts";
 import { buildIndex, emptySnapshot } from "../core/snapshot.ts";
+import type { Snapshot } from "../core/snapshot.ts";
 import type { ShareState } from "../core/snapshot.ts";
 import type { SharingReport } from "../hosts/metaBranch/writer.ts";
 import type { MetaHistory } from "../hosts/metaBranch/history.ts";
@@ -105,6 +106,8 @@ import type { ControlAction } from "../store/control.ts";
 import { itemTextHash, optionTexts } from "../core/answerReuse.ts";
 import type { Store } from "../store/store.ts";
 import { loadSnapshot } from "./snapshot.ts";
+import { budgetProblem, newestReading } from "../orchestrator/machineStore.ts";
+import type { Budgets, MachineStore } from "../orchestrator/machineStore.ts";
 import { inertText } from "../orchestrator/hostText.ts";
 import { workingWhy } from "../orchestrator/aboutOthers.ts";
 import type { AssumptionOutcome, AssumptionPick } from "../orchestrator/assumptions.ts";
@@ -229,6 +232,8 @@ export interface ServerOptions {
    * server's: each request names who is at the board (`X-ScopeSoup-Person`, from the board's picker).
    */
   machine?: string;
+  /** The machine's store (decision 213): the budgets, saved here for every project, and the other projects' readings. */
+  machineStore?: MachineStore;
   /** Brings the store up to date after a write, so the answer and the board show it. */
   syncNow?: () => Promise<void>;
   /** How long a link or a reopen waits to read what the other machines shared (decision 193). Default `FETCH_WITHIN_MS`. */
@@ -520,6 +525,25 @@ function readBody(request: IncomingMessage, limit: number): Promise<string> {
   });
 }
 
+/** The page saves a budget as `settings.budgetFiveHour` or `settings.budgetSevenDay`: the window and its value, or undefined when none is given. */
+function budgetsIn(change: Record<string, unknown>): Partial<Budgets> | undefined {
+  const settings = change.settings as Record<string, { value?: unknown } | undefined> | undefined;
+  if (typeof settings !== "object" || settings === null) return undefined;
+  const out: Partial<Budgets> = {};
+  for (const [name, kind] of BUDGET_SETTINGS) if (settings[name] !== undefined) out[kind] = settings[name]?.value as number;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+const BUDGET_SETTINGS = [["budgetFiveHour", "five_hour"], ["budgetSevenDay", "seven_day"]] as const;
+
+/** The change without the budgets (and without `settings` when nothing else was in it). */
+function withoutBudgets(change: Record<string, unknown>): Record<string, unknown> {
+  const settings = { ...(change.settings as Record<string, unknown>) };
+  for (const [name] of BUDGET_SETTINGS) delete settings[name];
+  const { settings: _settings, ...rest } = change;
+  return Object.keys(settings).length > 0 ? { ...rest, settings } : rest;
+}
+
 export function createServer(options: ServerOptions): ScopeSoupServer {
   const configOptions = { programFound: options.programFound, checkCommandProblem: options.checkCommandProblem, mergeQueue: options.mergeQueue, shared: options.sharedSettings };
   const { store } = options;
@@ -528,16 +552,23 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   const snapshotNow = (): string => now().toISOString();
   // This machine's claimant, as its agents' claims name it (`SCOPESOUP`): the board does not take its own claims for another machine's.
   const ownClaimant = options.machine ? `${SCOPESOUP.who}@${options.machine}` : undefined;
+  /** The snapshot, with the newest usage reading of any project on this machine: the windows are the account's (decision 213). */
+  const snapshotHere = (): Snapshot => {
+    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
+    const newest = newestReading([snapshot.usage, newestReading((options.machineStore?.others() ?? []).map((share) => share.reading), now().getTime())]);
+    if (newest) snapshot.usage = newest;
+    return snapshot;
+  };
   /** For the Item page and list: the snapshot with the project's level, and the Items not triaged yet (from level 1, with a configuration). */
   const triageView = (): { snapshot: ReturnType<typeof loadSnapshot>; notTriaged?: Set<string> } => {
-    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
+    const snapshot = snapshotHere();
     const level = options.planning?.().level;
     if (level !== undefined) snapshot.level = level;
     return { snapshot, ...(options.configFile !== undefined && (level ?? 0) >= 1 ? { notTriaged: withoutTriageKeys(snapshot.works, loadJobs(store)) } : {}) };
   };
   /** The board, with To do and Backlog in the orchestrator's planned order. */
   const boardNow = () => {
-    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
+    const snapshot = snapshotHere();
     const at = now();
     const plan = options.planning?.() ?? { bugLabels: ["bug"] };
     const share = options.shareState?.();
@@ -594,7 +625,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (!current || current.state === "done" || current.state === "abandoned") return sendError(response, 404, "ITEM_NOT_FOUND", `No open item ${body.ref}.`);
     const unordered = orderOff(current);
     if (unordered) return sendError(response, 409, "REFUSED", unordered);
-    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
+    const snapshot = snapshotHere();
     const byKey = new Map(snapshot.works.map((work) => [refKey(work.ref), work]));
     const todo = boardNow().lanes.find((lane) => lane.lane === "todo")?.cards.filter((card) => card.position !== undefined).sort((a, b) => a.position! - b.position!) ?? [];
     const move = voteForPlace(todo.flatMap((card) => byKey.get(card.key) ?? []), body.ref, body.direction, { all: snapshot.works, jobs: loadJobs(store), bugLabels: (options.planning?.() ?? { bugLabels: ["bug"] }).bugLabels });
@@ -686,7 +717,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return sendError(response, 400, "BAD_BODY", error instanceof Error ? error.message : "The body is not JSON.");
     }
     if (typeof body.ref !== "string" || (body.before !== null && typeof body.before !== "string")) return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "before": "host:work:id" or null, "lane"?: "todo" or "backlog" }.');
-    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
+    const snapshot = snapshotHere();
     const current = snapshot.works.find((work) => refKey(work.ref) === body.ref);
     if (!current || current.state === "done" || current.state === "abandoned") return sendError(response, 404, "ITEM_NOT_FOUND", `No open item ${body.ref}.`);
     const unordered = orderOff(current);
@@ -789,7 +820,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * newest open one. Two answers to one question are refused.
    */
   async function answerAll(response: ServerResponse, ref: string, entries: AnswerEntry[], parkedAt: string | undefined): Promise<void> {
-    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
+    const snapshot = snapshotHere();
     const item = snapshot.works.find((work) => refKey(work.ref) === ref);
     if (!item) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const subject: Ref = item.ref;
@@ -1130,7 +1161,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const { ref, to, seen } = body;
     if (typeof ref !== "string" || !isMove(to)) return sendError(response, 400, "BAD_FIELD", `Give { "ref": "host:work:id", "to": ${MOVES.map((each) => `"${each}"`).join(" | ")}, "seen"? }.`);
     if (options.configFile === undefined) return sendError(response, 409, "NO_PROJECT", "This server has no project configuration, so it runs no agents.");
-    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
+    const snapshot = snapshotHere();
     const work = snapshot.works.find((each) => refKey(each.ref) === ref);
     if (!work) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const changed = changedSince(work, seen);
@@ -1322,7 +1353,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
 
   /** What each open descendant of `work` would do when it moves to `target`, with whether it is under way. */
   function childMoves(work: WorkItem, target: Target): { child: WorkItem; underWay: boolean; plan: ChildPlan }[] {
-    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
+    const snapshot = snapshotHere();
     const jobs = loadJobs(store);
     const at = now().getTime();
     return openDescendants(snapshot.works, work.ref).map((child) => {
@@ -1552,7 +1583,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (typeof ref !== "string" || typeof id !== "string" || (action !== "accept" && action !== "edit" && action !== "reject" && action !== "stop")) {
       return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id", "id": "the id of the proposal on the item page", "action": "accept" | "edit" | "reject" | "stop", "ops"? }.');
     }
-    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
+    const snapshot = snapshotHere();
     const item = snapshot.works.find((work) => refKey(work.ref) === ref);
     if (!item) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const parked = (snapshot.parked ?? []).find((each) => refKey(each.subject) === ref);
@@ -1596,7 +1627,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (body.labels !== undefined && (action !== "edit" || typeof body.labels !== "object" || body.labels === null || Array.isArray(body.labels))) {
       return sendError(response, 400, "BAD_FIELD", 'Only Edit gives "labels", as { "add": ["name"], "remove": ["name"] }.');
     }
-    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
+    const snapshot = snapshotHere();
     const item = snapshot.works.find((work) => refKey(work.ref) === ref);
     if (!item) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const subject = item.ref;
@@ -1937,7 +1968,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
 
   /** Why an Item cannot be changed under whoever works on it, in words after its id. */
   function workedOn(): (item: WorkItem) => string | undefined {
-    const index = buildIndex(loadSnapshot(store, snapshotNow(), ownClaimant));
+    const index = buildIndex(snapshotHere());
     const jobs = loadJobs(store);
     return (item) => {
       const key = refKey(item.ref);
@@ -3319,7 +3350,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     // Backlog is no work (decision 121): a job on the Item here is dropped first, as To do drops it, or the move is refused.
     if (patch.lane === "backlog") {
       const key = refKey(current.ref);
-      const lane = buildItemPage(loadSnapshot(store, snapshotNow(), ownClaimant), key, now())?.lane ?? null;
+      const lane = buildItemPage(snapshotHere(), key, now())?.lane ?? null;
       const at = now().toISOString();
       const who = by().who;
       // As a move (`moveItem`): tried on a copy of the jobs first, then the open questions are answered and the restart written, and only
@@ -3501,14 +3532,26 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const { players, confirm, ...change } = body;
     // Join theirs replaces this clone's Items: not while an agent works on them, here or (by its claims) elsewhere.
     if (players === "join") {
-      const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
+      const snapshot = snapshotHere();
       const busy = busyMachines(snapshot.works, snapshot.sessions, options.machine, now());
       if (busy.length > 0) return sendJson(response, 400, { error: { code: "CONFIG_REFUSED", message: busyText(busy, "Join theirs") }, errors: [busyText(busy, "Join theirs")] });
     }
     // A new Jira filter is asked of Jira first: refused with Jira's message when Jira cannot read it, and confirmed when it adds Items.
     const filter = await filterCheck(change, confirm === true);
     if (filter) return sendJson(response, filter.status, filter.body);
-    const result = await editConfig(options.configFile, change, { ...configOptions, ...(person ? { by: person } : {}), ...(players === "join" || players === "mine" ? { players } : {}) });
+    // The budgets are the machine's (decision 213): saved in its store for every project, not in this project's file.
+    const budgets = budgetsIn(change);
+    if (budgets) {
+      const problem = options.machineStore ? budgetProblem(budgets) : "The budgets are kept in the machine's store, and this server has none.";
+      if (problem) return sendJson(response, 400, { error: { code: "CONFIG_REFUSED", message: problem }, errors: [problem] });
+    }
+    const rest = budgets ? withoutBudgets(change) : change;
+    const result: Awaited<ReturnType<typeof editConfig>> | { ok: true; changed: boolean; level?: undefined; shared?: undefined } = budgets && Object.keys(rest).length === 0 ? { ok: true, changed: false } : await editConfig(options.configFile, rest, { ...configOptions, ...(person ? { by: person } : {}), ...(players === "join" || players === "mine" ? { players } : {}) });
+    if (result.ok && budgets) {
+      const before = options.machineStore!.budgets();
+      const after = options.machineStore!.setBudgets(budgets);
+      if (before.five_hour !== after.five_hour || before.seven_day !== after.seven_day) Object.assign(result, { changed: true });
+    }
     if (!result.ok) {
       return sendJson(response, result.status, { error: { code: result.status === 409 ? "PLAYERS_DIFFER" : result.status === 400 ? "CONFIG_REFUSED" : "CONFIG_WRITE_FAILED", message: result.errors.join(" ") }, errors: result.errors, ...("players" in result ? { players: result.players } : {}) });
     }
@@ -3523,7 +3566,13 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       options.onConfigChanged?.();
     }
     const playersNote = result.changed && typeof change.multiplayer === "boolean" ? await playersNoteOf(change.multiplayer).catch((error: unknown) => (change.multiplayer ? `Multiplayer is on, but sharing failed: ${error instanceof Error ? error.message : String(error)}` : "Singleplayer is on.")) : undefined;
-    return sendJson(response, 200, { changed: result.changed, ...(saved ? { shared: saved } : {}), ...(playersNote ? { playersNote } : {}), ...readConfigView(options.configFile, configOptions) });
+    return sendJson(response, 200, { changed: result.changed, ...(saved ? { shared: saved } : {}), ...(playersNote ? { playersNote } : {}), ...configView() });
+  }
+
+  /** The configuration as the Settings page reads it, with the machine's budgets. */
+  function configView(): ReturnType<typeof readConfigView> & { budgets?: Budgets } {
+    const view = readConfigView(options.configFile, configOptions);
+    return view.present && options.machineStore ? { ...view, budgets: options.machineStore.budgets() } : view;
   }
 
   /** What a switch of Players did, in a line: to multiplayer, what was shared (it is pushed now); to singleplayer, what stays and who else seems to be there. */
@@ -3540,7 +3589,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       return done.pushed ? "Shared: your Items and settings are pushed to the remote." : "Nothing new to share: the remote is up to date.";
     }
     // Other machines, as far as the code can tell cheaply: agents' claims and the machines that ever saved settings (hedged: one may be retired).
-    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
+    const snapshot = snapshotHere();
     const here = options.machine ?? config.machineName;
     const others = new Set(busyMachines(snapshot.works, snapshot.sessions, options.machine, now()).filter((name) => name !== here && name !== "this machine"));
     for (const entry of options.settingsLog?.() ?? []) if (entry.machine && entry.machine !== here && entry.machine !== config.machineName) others.add(entry.machine);
@@ -3600,7 +3649,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const deps = options.connect ?? { env: process.env };
     const host = connection.host;
     const target = kind === "github" ? `GitHub Issues (${String(host.repo)})` : `Jira (project ${String(host.project)})`;
-    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
+    const snapshot = snapshotHere();
     // From another host only through the meta branch: GitHub and Jira are not connected to each other (decision 98).
     const across = !join && (current?.kind === "github" || current?.kind === "jira") && current.kind !== kind;
     const busy = join ? [] : busyMachines(snapshot.works, snapshot.sessions, options.machine, now());
@@ -3664,7 +3713,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
           // Made now: the host said so while making it. Found again: read through the filter, as the board would.
           outside: async (made) => outside.get(made.id) ?? (find && (await to.work!.getWork(made)) === null ? `falls outside host.filter (${String(host.filter)}): Scope Soup would not read, show or touch it.` : undefined),
           beforeClose: () => {
-            const fresh = loadSnapshot(store, snapshotNow(), ownClaimant);
+            const fresh = snapshotHere();
             const still = busyMachines(fresh.works, fresh.sessions, options.machine, now());
             return still.length > 0 ? busyText(still, "Closing the old Items") : undefined;
           },
@@ -3701,7 +3750,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (result.shared) saved = sharedSavedText(result.shared, by);
       options.onConfigChanged?.();
     }
-    sendJson(response, 200, { done: true, problems: [], lines, ...(moved ? { moved } : {}), ...(saved ? { shared: saved } : {}), ...readConfigView(options.configFile!, configOptions) });
+    sendJson(response, 200, { done: true, problems: [], lines, ...(moved ? { moved } : {}), ...(saved ? { shared: saved } : {}), ...configView() });
     return true;
   }
 
@@ -3730,7 +3779,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const deps = options.connect ?? { env: process.env };
     const variable = from ? TOKEN_VARIABLE[from.kind] : undefined;
     const token = variable ? deps.env[variable] : undefined;
-    const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
+    const snapshot = snapshotHere();
     const busy = busyMachines(snapshot.works, snapshot.sessions, options.machine, now());
     if (busy.length > 0) problems.push(busyText(busy, "Moving back"));
     const where = from ? hostWhere(from) : "";
@@ -3787,7 +3836,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         moved = await moveBack({
           kind: from.kind, source: source.source, items, to: target, from: source.old, close, by: actor,
           beforeClose: () => {
-            const fresh = loadSnapshot(store, snapshotNow(), ownClaimant);
+            const fresh = snapshotHere();
             const still = busyMachines(fresh.works, fresh.sessions, options.machine, now());
             return still.length > 0 ? busyText(still, "Marking the old issues") : undefined;
           },
@@ -3875,7 +3924,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (extra.length > 0) return sendError(response, 400, "BAD_BODY", `Only ref and file are read. Not read: ${extra.join(", ")}.`);
     if (typeof body.ref !== "string" || body.ref === "") return sendError(response, 400, "REF_MISSING", "Give the item as ref: host:work:id.");
     if (body.file !== undefined && (typeof body.file !== "string" || body.file === "")) return sendError(response, 400, "BAD_FILE", "file must be a path from the change's file list.");
-    const page = buildItemPage(loadSnapshot(store, snapshotNow(), ownClaimant), body.ref, now(), undefined, self());
+    const page = buildItemPage(snapshotHere(), body.ref, now(), undefined, self());
     if (!page) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${body.ref}.`);
     if (!options.openDiff) return sendError(response, 404, "NO_CONFIG", "This server has no project configuration, so it has no clones to open a diff in.");
     const file = body.file;
@@ -3898,7 +3947,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   const NEEDS_PERSON = new Set(["/api/answer", "/api/answers", "/api/proposal", "/api/rewrite", "/api/proposed-rewrite", "/api/start-over", "/api/chat", "/api/decisions", "/api/item/edit", "/api/item/link", "/api/item/vote", "/api/item/place", "/api/item/resolve", "/api/item/media/delete", "/api/item/move", "/api/item/pick"]);
 
   /** The Item a request names by its key, as the store has it. */
-  const workByKey = (key: string): WorkItem | undefined => loadSnapshot(store, snapshotNow(), ownClaimant).works.find((work) => refKey(work.ref) === key);
+  const workByKey = (key: string): WorkItem | undefined => snapshotHere().works.find((work) => refKey(work.ref) === key);
   /**
    * The meta branch an Item lives on, with its write port: the project's Items, or the meta branch a GitHub or Jira project keeps its
    * drafts on (decision 173), so a draft is edited, linked, scoped and closed there like any meta branch Item. Undefined for an Item of
@@ -4086,7 +4135,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       }
       if (path === "/api/events") return streams.open(request, response, url);
       if (path === "/api/board") {
-        const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
+        const snapshot = snapshotHere();
         const without = withoutTriageNow(snapshot);
         const project = projectNow();
         return sendJson(response, 200, { ...boardNow(), ...(project ? { project: { ...projectView(project), ...(options.configFile !== undefined ? { renamable: true } : {}) } } : {}), canWrite: items?.write.createWork !== undefined, ...(options.replay ? { replay: true } : {}), people: knownPeople(snapshot.works, loadAnswers(store), options.jiraItems?.host), ...(Object.keys(peopleNames(snapshot.works, options.jiraItems?.host)).length > 0 ? { peopleNames: peopleNames(snapshot.works, options.jiraItems?.host) } : {}), ...(without > 0 ? { withoutTriage: without } : {}) });
@@ -4161,7 +4210,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         const project = projectNow();
         return sendJson(response, 200, { ok: true, pid: process.pid, seq: store.lastSeq(), now: now().toISOString(), ...(project ? { project: { name: project.name, repository: project.repository } } : {}) });
       }
-      if (path === "/api/config") return sendJson(response, 200, readConfigView(options.configFile, configOptions));
+      if (path === "/api/config") return sendJson(response, 200, configView());
       // This machine's meta part too, which the meta branch's dialogs fill in (names and a prefix, nothing secret).
       if (path === "/api/machine-setup") return sendJson(response, 200, { ...(setupNow() ?? { setup: null }), ...(options.configFile ? { meta: metaPartOf(options.configFile) } : {}) });
       if (path === "/api/offboard") {
@@ -4198,7 +4247,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (path === "/api/diff") {
         const ref = url.searchParams.get("ref");
         if (!ref) return sendError(response, 400, "REF_MISSING", "Give the item as ?ref=host:work:id.");
-        const page = buildItemPage(loadSnapshot(store, snapshotNow(), ownClaimant), ref, now(), undefined, self());
+        const page = buildItemPage(snapshotHere(), ref, now(), undefined, self());
         if (!page) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
         if (!options.diff) return sendJson(response, 200, { now: now().toISOString(), available: false, reason: "This server has no project configuration, so it has no branches to show." });
         return sendJson(response, 200, await options.diff(page.item.ref));
@@ -4206,10 +4255,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (path === "/api/usage") {
         const span = parseSpan(url.searchParams.get("span"));
         if (!span) return sendError(response, 400, "SPAN_INVALID", "Give the span as ?span=5h, 7d or <N>d with N from 1 to 30.");
-        const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
+        const snapshot = snapshotHere();
         const plan = options.planning?.();
         if (plan?.plannedSessions !== undefined) snapshot.plannedSessions = plan.plannedSessions;
-        return sendJson(response, 200, buildUsageView(store, snapshot, span, now(), plan?.budget, plan?.allowances));
+        return sendJson(response, 200, buildUsageView(store, snapshot, span, now(), plan?.budget, plan?.allowances, options.machineStore?.others()));
       }
       if (path === "/api/history") {
         if (!options.history) return sendJson(response, 200, { now: now().toISOString(), available: false, reason: "Commits show when Scope Soup runs with a project configuration; this board reads no repository." });

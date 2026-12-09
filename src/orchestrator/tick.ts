@@ -52,7 +52,8 @@ import { itemTextHash } from "../core/answerReuse.ts";
 import { loadSlots } from "./slots.ts";
 import { dropOverturns, readOverturns } from "./overturns.ts";
 import { setupPromptLine } from "./setup.ts";
-import { isLive, pacer, runningByRole, usageBudget, waitingCaps, waitingForPerson, writePacing } from "./pacing.ts";
+import { isLive, machineReading, machineView, pacer, runningByRole, runningElsewhere, setPending, shareWithMachine, waitingCaps, waitingForPerson, writePacing } from "./pacing.ts";
+import type { Budgets, MachineStore } from "./machineStore.ts";
 import { waitingCapWait } from "../core/waitingCaps.ts";
 import { plural } from "../model/plural.ts";
 import { branchAnswer } from "../model/branchQuestion.ts";
@@ -96,19 +97,21 @@ const DELETED = "Questions a person deleted on the host (do not ask them again; 
 
 export { CLAIM_EXPIRY_MINUTES };
 
-export { usageBudget };
-
 /** The share of a monthly allowance kept for people's own use: what the weekly budget leaves of the week's even pace. */
-export function allowanceReserve(config: ProjectConfig): number {
-  return Math.max(0, 1 - usageBudget(config).seven_day);
+export function allowanceReserve(budgets: Budgets): number {
+  return Math.max(0, 1 - budgets.seven_day);
 }
 
 /**
  * The usage check for a session of `role`: a role on a provider that counts a monthly allowance is paced by it (`allowance.ts`),
- * every other role by Claude's windows (the stop at the budget; the pace is asked at dispatch, `pacing.ts`).
+ * every other role by Claude's windows (the stop at the budget; the pace is asked at dispatch, `pacing.ts`). The reading, the budgets,
+ * the month's use and the sessions running are the machine's (decision 213): `running` is this project's, and the other projects'
+ * running sessions are added.
  */
-export function usageDecision(store: Store, config: ProjectConfig, role: SessionRole, at: string, running: number): UsageCheckDecision {
-  return allowanceDecision(store, config, role, at, allowanceReserve(config)) ?? decide({ sample: store.latestUsageSample(), now: at, budget: usageBudget(config), runningSessions: running });
+export function usageDecision(store: Store, config: ProjectConfig, role: SessionRole, at: string, running: number, machine?: MachineStore): UsageCheckDecision {
+  const view = machineView(machine, at);
+  return allowanceDecision(store, config, role, at, allowanceReserve(view.budgets), view.others)
+    ?? decide({ sample: machineReading(store, view, at), now: at, budget: view.budgets, runningSessions: running + runningElsewhere(view) });
 }
 
 /** Writes an event for each number changed since the last tick, and for a change of level. */
@@ -290,7 +293,7 @@ async function keepHold(ctx: Context, key: string, job: Job, item: WorkItem): Pr
   if (!restarted && Date.parse(ctx.at) < Date.parse(hold.until)) return "holding";
   // Resumed with the session that asked, so its prompt cache is still warm; not while implementors are paused or usage is at its stop.
   let started: string | null = null;
-  if (job.agentSession && switchState(store, "implement") === "started" && usageDecision(store, config, "implement", ctx.at, 0).allow) {
+  if (job.agentSession && switchState(store, "implement") === "started" && usageDecision(store, config, "implement", ctx.at, 0, ctx.deps.machine).allow) {
     try {
       const answers = knownAnswers(store).filter((answer) => refKey(answer.subject) === key);
       const session = await runner.start({ role: "implement", subject: job.item, attempt: job.failures + 1, workspace: job.workspace, branch: job.branch, vars: promptVars(config, item, job, answers), resume: job.agentSession, message: WRAP_UP, held: true });
@@ -1123,6 +1126,9 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   } catch (error) {
     log.say("orchestrator.reconcile_failed", `Could not check the running sessions: ${errorText(error)}`);
   }
+  // The other projects on this machine pace with this one's reading and running sessions (decision 213), whatever this tick does next.
+  setPending(store);
+  shareWithMachine(store, deps.machine, at);
 
   // 2. The configuration; a bad file keeps the last good one in use.
   const state = deps.config.load();
@@ -1282,7 +1288,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   const off: SessionRole[] = [];
   const waitsFor: Record<SessionRole, number> = { triage: 0, implement: 0, review: 0 };
   // The pace and what waits for a person (decision 133): read once per tick, kept for the Usage tab when the tick ends.
-  const pace = pacer(store, config, at);
+  const pace = pacer(store, config, at, deps.machine);
   const waitingNow = waitingForPerson(store.list<WorkItem>("work"), jobs);
   const caps = waitingCaps(config);
   const capWaits = new Set<string>();
@@ -1470,9 +1476,10 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
   // 4. The budget. Paid extra usage stops what is running too.
   const budget = (role: SessionRole): UsageCheckDecision =>
     // From level 1 the stop at the budget is always on (nothing is dispatched at level 0).
-    usageDecision(store, config, role, at, running);
-  // Paid extra usage is Claude's: it stops what runs on any provider.
-  const first = decide({ sample: store.latestUsageSample(), now: at, budget: usageBudget(config), runningSessions: running });
+    usageDecision(store, config, role, at, running, deps.machine);
+  // Paid extra usage is Claude's and the account's: a reading of any project on the machine that says so stops what runs on any provider.
+  const machine = machineView(deps.machine, at);
+  const first = decide({ sample: machineReading(store, machine, at), now: at, budget: machine.budgets, runningSessions: running + runningElsewhere(machine) });
   if (first.stopRunning) {
     const stopped = running > 0 ? runner.stopAll(first.reason) : 0;
     if (stopped > 0) ctx.commit("orchestrator.budget_stop", `${first.reason} Stopped ${plural(stopped, "running session")}.`);
