@@ -272,10 +272,18 @@ const P: Rule[] = [
   },
   {
     id: "P7",
-    why: "A triage rewrite that waits on GitHub can be decided: within two ticks it is what a job here is parked on, as only such a job takes Accept, Edit or Reject; a rewrite left with no job would wait for ever.",
+    why: "A triage rewrite that waits on GitHub can be decided: within two ticks it is what a job here is parked on, as only such a job takes Accept, Edit or Reject; a rewrite left with no job would wait for ever. Nor does a job wait on a rewrite comment a person deleted.",
     check(o, _prev, memo) {
       const since = (memo.since ??= {}) as Record<string, number>;
       return first(o.items, (i) => {
+        // The other way round: the job waits on a rewrite comment that is gone from GitHub, with no decision.
+        const posted = rewritePosted(i.job);
+        const gone = !!posted && !!i.host && !closed(i) && i.host.hostRecord?.rewrite?.id !== posted.id && !(i.host.answers ?? []).some((answer) => answer.to === posted.id);
+        const goneKey = `${i.key} gone`;
+        if (!gone || o.remote.down) delete since[goneKey];
+        else if (!(goneKey in since)) since[goneKey] = 0;
+        else if (isTick(o)) since[goneKey]!++;
+        if ((since[goneKey] ?? 0) > 2) return `${i.id} is parked on the rewrite comment ${posted!.id}, which is gone from GitHub, after ${since[goneKey]} ticks`;
         const waiting = i.item.hostRecord?.rewrite;
         const orphan = !!waiting && !closed(i) && i.item.needsDecision === true && rewritePosted(i.job)?.id !== waiting.id && i.w.kind !== "session" && !o.remote.down;
         if (!orphan) delete since[i.key];
