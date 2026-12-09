@@ -26,7 +26,7 @@ const WANTED = [
   "github-reply-named", "github-describe", "github-close", "github-reopen", "github-delete-comment", "github-comment", "github-link-blocker", "github-link-parent",
   "net-lost", "net-lost-502", "net-busy", "net-limit", "net-read-behind", "net-unsent", "refused-but-landed", "records-down", "foreign-claim",
 ];
-const WANTED_LONG = ["github-reply-quoted", "github-reply-quoted-above", "github-reply-twice", "github-reply-stranger", "github-reply-bare", "github-edit-own-comment", "github-edit-scopesoup-comment", "github-delete-question", "github-label-scopesoup:needs-decision"];
+const WANTED_LONG = ["github-reply-quoted", "github-reply-quoted-above", "github-reply-twice", "github-reply-stranger|github-reply-reader|github-reply-bot", "github-reply-bare", "github-edit-own-comment", "github-edit-scopesoup-comment", "github-delete-question", "github-label-scopesoup:needs-decision"];
 
 async function run(seed: number): Promise<RunResult> {
   return play(seed, { ...optionsFor(seed, false, STEPS), on: "github", trace: TRACE });
@@ -69,7 +69,8 @@ it("random runs on GitHub keep the rules, apart from the known failures, and rea
   // The runs reach what the rules are about.
   if (ONE === undefined) {
     for (const what of WANTED) assert.ok((seen.get(what) ?? 0) > 0, `the runs never reached ${what}`);
-    if (LONG) for (const what of WANTED_LONG) assert.ok((seen.get(what) ?? 0) > 0, `the long runs never reached ${what}`);
+    // Alternatives with "|": a reply from someone without push rights is one of three (decision 221).
+    if (LONG) for (const what of WANTED_LONG) assert.ok(what.split("|").some((each) => (seen.get(each) ?? 0) > 0), `the long runs never reached ${what}`);
   }
 });
 
