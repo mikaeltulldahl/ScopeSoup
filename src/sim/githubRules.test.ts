@@ -115,4 +115,18 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { kind: "tick" },
     ]);
   });
+
+  test("P7: seed 48, shrunk: a rewrite comment deleted on GitHub after its questions were answered starts the Item again", async () => {
+    await holdsOn("P7", { items: 6, level: 3, slots: 3, steps: 80, profile: "normal", on: "github" }, [
+      { kind: "tick" },
+      { kind: "end", item: "1002", v: 828113 },
+      { kind: "tick" },
+      { kind: "on-github", item: "1002", act: "reply", v: 635564 },
+      { kind: "on-github", item: "1002", act: "delete-comment", v: 583539 },
+      { kind: "answer", item: "1002", v: 276564 },
+      { kind: "tick" },
+      { kind: "tick" },
+      { kind: "tick" },
+    ]);
+  });
 });

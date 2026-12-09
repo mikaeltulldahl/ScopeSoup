@@ -696,9 +696,11 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
   if (decided) return followDecided(ctx, job, item, rewrite, posted.questions, decided);
   if (posted.askedAt && Date.parse(item.updatedAt) < Date.parse(posted.askedAt)) return false;
   const key = refKey(job.item);
-  if (posted.questions.length === 0) {
-    // The rewrite comment was deleted on the host, as a question comment can be: the Item starts again at its triage.
-    if (!posted.askedAt || item.hostRecord?.rewrite?.id === posted.id || !(await holdFor(ctx, job))) return false;
+  // The rewrite comment was deleted on the host, as a question comment can be: the Item starts again at its triage, and the rewrite's
+  // questions still open there are answered, so the next triage does not ask them beside these.
+  if (posted.askedAt && item.hostRecord?.rewrite?.id !== posted.id) {
+    if (!(await holdFor(ctx, job))) return false;
+    if ((await endOpenQuestions(ctx, job, item, `The triage's rewrite comment (round ${rewrite.round}) was deleted on ${job.item.host}`)) === "failed") return false;
     const was = releaseIn(ctx.jobs, key, ACTOR, "start-over");
     if (!was) return false;
     ctx.commit("orchestrator.job_released", `The triage's rewrite comment (round ${rewrite.round}) was deleted on ${job.item.host}: the Item is no longer parked, and it starts again at its triage.`, key, { was });
@@ -706,7 +708,7 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
     if (settle) await ctx.act("remove the needs-decision label", key, () => settle(job.item));
     return true;
   }
-  if (posted.answered) return false;
+  if (posted.questions.length === 0 || posted.answered) return false;
   const open = new Set((item.openQuestions ?? []).map((question) => question.id));
   const given = posted.questions.map((id) => (item.answers ?? []).find((answer) => answer.to === id));
   const gone = posted.questions.flatMap((id, index) => (!open.has(id) && !given[index] ? [posted.texts?.[index] ?? { question: rewrite.questions[index]?.question ?? "" }] : []));
