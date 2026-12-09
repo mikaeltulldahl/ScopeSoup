@@ -68,7 +68,7 @@ export const SITUATIONS: Situation[] = [
     gives: {
       github: [
         "ask: {\"ids\":[\"c1\"],\"numbers\":[1]}",
-        "  read comments, label on, post",
+        "  read comments, label on, post, read comments",
         "shows 2 comments, labelled; c1 = \"Approve\" by <robin>",
         "the board's Approve: AlreadyAnswered: Question c1 on <item> has an answer already.",
         "  read comments",
@@ -76,7 +76,7 @@ export const SITUATIONS: Situation[] = [
       ],
       jira: [
         "ask: {\"ids\":[\"c1\"],\"numbers\":[1]}",
-        "  read comments, label on, post",
+        "  read comments, label on, post, read comments",
         "shows 2 comments, labelled, waits; open c1",
         "the board's Approve: {\"open\":0}",
         "  read comments, post, read comments, label off",
