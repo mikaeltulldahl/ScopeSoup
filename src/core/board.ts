@@ -16,7 +16,7 @@ import type { AssumptionView, BatchMemberView, BatchView, BoardView, CardView, C
 import { plural } from "../model/plural.ts";
 
 /** How many done items the board carries; the lane's `total` has the real count. */
-export const DONE_SHOWN = 12;
+export const DONE_SHOWN = 100;
 export const RECENT_BATCHES = 3;
 
 export function itemLink(ref: Ref, index: Index): ItemLink {
