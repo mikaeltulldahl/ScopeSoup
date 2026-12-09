@@ -89,7 +89,7 @@ test("listWork with a cursor asks with since, maps closed issues, and a 304 is f
 
 test("listWork keeps the cursors of its last few queries only: an old query asked again after them is not told apart", async () => {
   const at = (minute: number): string => `2026-11-10T10:${String(minute).padStart(2, "0")}:00Z`;
-  const routes: Record<string, FakeRoute> = {};
+  const routes: Record<string, FakeRoute | unknown[]> = {};
   for (let n = 0; n <= SERVED_KEPT; n++) routes[since(at(n))] = [issue(20 + n, { updated_at: at(n + 30) })];
   const { host } = setup(routes);
   for (let n = 0; n < SERVED_KEPT; n++) await host.work.listWork(at(n));
