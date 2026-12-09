@@ -1004,6 +1004,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const ref = refKey(item.ref);
     const job = loadJobs(store)[ref];
     const waits = parkedOf(job)?.questions ?? [];
+    // `question` names one of the parked state's question comments, or, on a parked rewrite, one of the rewrite's (#459), in the order asked.
+    const numbered = waits.length > 0 ? waits : rewritePosted(job)?.questions ?? [];
     const open = item.openQuestions ?? [];
     if (parkedAt !== undefined && !sameParked(job, parkedAt)) return sendError(response, 409, "PARKED_CHANGED", `${ref} parked on other questions now: reload the item.`);
     // Several questions that are no comments there (yet) are answered as their first.
@@ -1012,8 +1014,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     for (const { text, to, index } of entries) {
       let target: string | undefined;
       if (index !== undefined) {
-        if (index >= waits.length) return sendError(response, 409, "NO_OPEN_QUESTIONS", `${ref} does not wait on question ${index + 1} (any more): reload the item.`);
-        target = waits[index];
+        if (index >= numbered.length) return sendError(response, 409, "NO_OPEN_QUESTIONS", `${ref} does not wait on question ${index + 1} (any more): reload the item.`);
+        target = numbered[index];
       } else if (to !== undefined) {
         target = (open.find((question) => question.id === to) ?? open.find((question) => !Number.isNaN(Date.parse(to)) && Date.parse(question.at) === Date.parse(to)))?.id;
         if (!target) return sendError(response, 404, "QUESTION_NOT_FOUND", `No open question ${to} on ${ref}.`);
@@ -2375,6 +2377,16 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     return null;
   }
 
+  /**
+   * Where the board's New item files: the items host (meta branch), else the issue host Scope Soup writes to (GitHub or Jira with writes
+   * on, the host whose Items the board edits), as `item new` does there (#459).
+   */
+  function newItemsHost(): { host: string; write: WritePort } | undefined {
+    if (items?.write.createWork) return items;
+    const edits = options.hostEdit?.host;
+    return edits ? (options.restructure ?? []).find((each) => each.host === edits && each.write.createWork !== undefined) : undefined;
+  }
+
   /** The host this item's restructuring is carried out on: the one the item lives on, when Scope Soup may write items there. */
   function restructureHost(subject: Ref): RestructureHost | undefined {
     const writable = metaOf(subject)?.write.editWork !== undefined || options.hostEdit?.host === subject.host;
@@ -3142,8 +3154,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
 
   /** `{ title, body?, verification?, labels?, blockedBy?, parent?, todo? }`: a new item (in Backlog, or To do with `todo`), and a `created` line in its log. */
   async function createItem(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const write = items?.write;
-    if (!write?.createWork) return sendError(response, 403, "READ_ONLY", "Items cannot be written here: the project's host is read-only.");
+    const target = newItemsHost();
+    const write = target?.write;
+    if (!target || !write?.createWork) return sendError(response, 403, "READ_ONLY", "Items cannot be written here: the project's host is read-only.");
+    // GitHub or Jira with writes on (#459): the item commands' rules (`createItem` in `src/items/service.ts`).
+    const issues = target !== items;
     let body: Record<string, unknown>;
     try {
       body = await readJson(request);
@@ -3162,13 +3177,14 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     // Under an existing Item (#365): a new Item can be in no loop.
     if (body.parent !== undefined && typeof body.parent !== "string") return sendError(response, 400, "BAD_FIELD", "parent is an item id.");
     const parentName = typeof body.parent === "string" ? body.parent.trim() : "";
-    const parent = parentName ? namedWork(itemRef(parentName), parentName) : undefined;
+    const refOf = (name: string): Ref => (issues ? { host: target.host, kind: "work", id: name.startsWith(`${target.host}:work:`) ? name.slice(target.host.length + 6) : name.replace(/^#/, "") } : itemRef(name));
+    const parent = parentName ? namedWork(refOf(parentName), parentName) : undefined;
     if (parentName && !parent) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${parentName} to put it under.`);
     // A blocker that is the parent, or waits on it, would wait on the new Item too (decision 106): the parent waits on its children.
     if (parent && blockedBy.length > 0) {
       await readShared();
       const works = store.list<WorkItem>("work");
-      for (const each of blockedBy.map(itemRef)) {
+      for (const each of blockedBy.map(refOf)) {
         const blocker = works.find((work) => sameRef(work.ref, each));
         if (sameRef(each, parent.ref) || (blocker && waitsThrough(blocker, parent.ref, works))) return sendError(response, 409, "RING", `It cannot be a child of ${parent.ref.id} and blocked by ${each.id}: ${parent.ref.id} waits on its children, so the two would wait on each other for good.`);
       }
@@ -3177,19 +3193,32 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (!named) return sendError(response, 400, "PERSON_MISSING", 'Say who files it: { "as": "the person" }, or pick who you are at the top of the board.');
     const creator = { who: named, agent: false };
     const from = typeof body.from === "string" && body.from.trim() ? body.from.trim() : undefined;
+    // On an issue host a holder is a login or an account, which a board's person is not: it is filed free, and claimed on its page.
+    if (issues && body.claim === true) return sendError(response, 400, "BAD_FIELD", `On ${target.host} a new Item is filed without a holder: claim it on its page once it is filed.`);
+    if (issues && blockedBy.length > 0 && !write.addBlockers) return sendError(response, 400, "BAD_FIELD", `${target.host} takes no blockers here: file the Item, then add them on its page.`);
+    // On Jira the text goes out inert, as Scope Soup's other writes there: no mention, no closing keyword.
+    const inert = (text: string): string => (issues && target.host === "jira" ? inertText(text) : text);
     try {
       const done = await write.createWork({
-        log: [{ kind: "created", by: creator }, ...(body.claim === true ? [{ kind: "claimed", by: creator, fields: { until: farUntil(now()), ...(from ? { from } : {}) } }] : [])],
-        title: title.trim(),
-        ...(text?.trim() ? { body: text } : {}),
-        ...(verification?.trim() ? { verification: verification.trim() } : {}),
+        ...(issues ? {} : { log: [{ kind: "created", by: creator }, ...(body.claim === true ? [{ kind: "claimed", by: creator, fields: { until: farUntil(now()), ...(from ? { from } : {}) } }] : [])] }),
+        title: inert(title.trim()),
+        ...(text?.trim() ? { body: inert(text) } : {}),
+        ...(verification?.trim() ? { verification: inert(verification.trim()) } : {}),
         labels,
-        blockedBy: blockedBy.map(itemRef),
+        ...(issues ? {} : { blockedBy: blockedBy.map(refOf) }),
         ...(parent ? { parent: parent.ref } : {}),
         ...(priority ? { priority: priority as Priority } : {}),
         // A person who takes the Item as they file it has chosen it: To do (decision 121).
         lane: body.todo === true || body.claim === true ? "todo" : "backlog",
       });
+      // An issue host takes the blockers as links after the issue is made; one it refused is said, and the Item stays.
+      if (issues && blockedBy.length > 0) {
+        try {
+          await write.addBlockers!(done.work, blockedBy.map(refOf));
+        } catch (error) {
+          done.problem = [done.problem, `Filed ${done.work.id}, but its blockers could not be written: ${error instanceof Error ? error.message : String(error)}`].filter(Boolean).join(" ");
+        }
+      }
       return written(response, done, `Filed ${done.work.id}: ${title.trim()}${body.claim === true ? `. ${creator.who} holds it; Scope Soup will not start it` : ""}`);
     } catch (error) {
       return sendError(response, 400, "WRITE_REFUSED", error instanceof Error ? error.message : String(error));
@@ -4160,7 +4189,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         const snapshot = snapshotHere();
         const without = withoutTriageNow(snapshot);
         const project = projectNow();
-        return sendJson(response, 200, { ...boardNow(), ...(project ? { project: { ...projectView(project), ...(options.configFile !== undefined ? { renamable: true } : {}) } } : {}), canWrite: items?.write.createWork !== undefined, ...(options.replay ? { replay: true } : {}), people: knownPeople(snapshot.works, loadAnswers(store), options.jiraItems?.host), ...(Object.keys(peopleNames(snapshot.works, options.jiraItems?.host)).length > 0 ? { peopleNames: peopleNames(snapshot.works, options.jiraItems?.host) } : {}), ...(without > 0 ? { withoutTriage: without } : {}) });
+        return sendJson(response, 200, { ...boardNow(), ...(project ? { project: { ...projectView(project), ...(options.configFile !== undefined ? { renamable: true } : {}) } } : {}), canWrite: newItemsHost() !== undefined, ...(options.replay ? { replay: true } : {}), people: knownPeople(snapshot.works, loadAnswers(store), options.jiraItems?.host), ...(Object.keys(peopleNames(snapshot.works, options.jiraItems?.host)).length > 0 ? { peopleNames: peopleNames(snapshot.works, options.jiraItems?.host) } : {}), ...(without > 0 ? { withoutTriage: without } : {}) });
       }
       if (path === "/api/items") return sendJson(response, 200, (({ snapshot, notTriaged }) => buildItemList(snapshot, parseListQuery(url.searchParams), now(), picked(), notTriaged))(triageView()));
       // The item commands' list: who holds what, as one person sees it (`?as=name`).

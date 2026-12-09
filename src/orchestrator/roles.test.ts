@@ -211,6 +211,17 @@ test("the triage prompt says what size means: the implementor's effort, and larg
   assert.match(template, /`size` \(small, medium, large: the implementor's effort, lines changed and difficulty together, so a short change in tricky code is not small; large is a story to split into tasks first, which you propose as a `restructure`\)/);
 });
 
+test("the triage prompt sets a high bar for a link, each a person's question, and says its own hold is the triage (#459)", () => {
+  const template = loadRole(config.promptsDir, "triage").template;
+  assert.match(template, /Each link becomes a question a person must answer, so propose one only when a person working on either Item would want it, with concrete evidence in its why/);
+  assert.match(template, /Sharing a file, a module, a topic or a convention is not enough, and neither is a similar rule or style; when unsure, leave the link out\./);
+  assert.match(template, /`related` only when whoever does one Item must read the other first/);
+  const item: WorkItem = { ref: { host: "fake", kind: "work", id: "15" }, title: "T", state: "doing", hostState: "open", labels: [], blockedBy: [], openChildren: 0, updatedAt: "2026-11-01T00:00:00Z" };
+  const job = { item: item.ref, workspace: "w", branch: "scopesoup/15", failures: 0, fixRounds: 0, startedAt: "2026-11-01T00:00:00Z", at: atStep("triage") };
+  const prompt = renderTemplate(template, promptVars(config, item, job));
+  assert.match(prompt, /While you triage it, Item 15 shows as doing and held by Scope Soup: that hold is this triage, not work begun on it\./);
+});
+
 const SCOPESOUP = { who: "scopesoup", agent: true };
 const logLine = (minute: number, kind: string, fields: Record<string, unknown>) => ({ at: `2026-11-01T10:${String(minute).padStart(2, "0")}:00.000Z`, by: SCOPESOUP, kind, fields });
 

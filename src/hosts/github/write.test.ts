@@ -89,6 +89,28 @@ test("closeWork comments, then closes the issue as completed; the re-read must s
   await assert.rejects(host.write!.closeWork!({ host: "github", kind: "work", id: "7" }, "Merged."), /did not apply it on #7 \(state not closed\)/);
 });
 
+test("closeWork takes scopesoup:todo off the closed issue: To do is a lane of open issues (#459)", async () => {
+  let labels = [{ name: "tidy" }, { name: "scopesoup:todo" }];
+  const f = fake({
+    "POST /repos/harbour/tides/issues/7/comments": [201, { id: 1 }],
+    "PATCH /repos/harbour/tides/issues/7": [200, { number: 7, state: "closed" }],
+    "DELETE /repos/harbour/tides/issues/7/labels/scopesoup%3Atodo": [200, []],
+  });
+  const fetchImpl: FetchLike = async (url, init) => {
+    if ((init?.method ?? "GET") === "DELETE") labels = labels.filter((label) => label.name !== "scopesoup:todo");
+    if ((init?.method ?? "GET") === "GET" && url.endsWith("/issues/7")) return { status: 200, headers: { get: () => null }, json: async () => ({ number: 7, state: "closed", state_reason: "completed", labels }), text: async () => "" };
+    return f.fetchImpl(url, init);
+  };
+  const host = createGitHubHost({ ...config, fetchImpl, allowWrites: true });
+  await host.write!.closeWork!({ host: "github", kind: "work", id: "7" }, "Merged in abc123 (batch 1).");
+  assert.deepEqual(f.calls.map((call) => [call.method, call.path]), [
+    ["POST", "/repos/harbour/tides/issues/7/comments"],
+    ["PATCH", "/repos/harbour/tides/issues/7"],
+    ["DELETE", "/repos/harbour/tides/issues/7/labels/scopesoup%3Atodo"],
+  ]);
+  assert.deepEqual(labels, [{ name: "tidy" }]);
+});
+
 test("closeWork of a merge with a token that cannot say its login (an App token: /user is 403) posts its comment and closes", async () => {
   const f = fake({
     "GET /user": [403, { message: "Resource not accessible by integration" }],

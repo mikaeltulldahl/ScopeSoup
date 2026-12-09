@@ -231,6 +231,9 @@ test("an issue reopened on GitHub that closes a ring of waits: the board says th
     assert.equal(fake.issues.get("2")!.state, "closed");
 
     fake.reopen(2);
+    // Changed in #459: Scope Soup's close took `scopesoup:todo` off, so a reopen on GitHub alone is in Backlog; the person puts To do back
+    // there too, so #2 is in To do as before.
+    fake.issues.get("2")!.labels.push({ name: "scopesoup:todo" });
     await sync.refreshNow();
     const words = '#1, #2 and #3 wait on each other for good (#1 blocked by #2, #2 blocked by #3, #3 blocked by #1). Remove one of these links, such as "#3 blocked by #1".';
     for (const id of ["1", "2", "3"]) assert.deepEqual(await shown(id), { actor: "anyone", waits: "a link to remove", reason: words, ring: words }, id);
