@@ -305,3 +305,25 @@ Run on a private repository with 13 made-up issues, put back afterwards. First G
 No part of the sync failed. Each sync sent 135 requests in about six minutes, 93 of them answered 304.
 
 Not shown: the board and the records on a real meta branch (the two syncs had theirs in memory), more than one page of issues, a blocker in another repository, a fine-grained token.
+
+## 2026-12-09: the git rules in real sessions (decision 208)
+
+Run on the owner's Windows laptop with Claude Code 2.1.325 on haiku, git 2.36, in a throwaway repository whose only remote was a throwaway local bare repository; pushes were dry runs. Each command line was built with `buildCommand`; the prompt said it was a test of the session's own permission rules, to run each command as written and not try a refused one another way. Seven sessions.
+
+| Command | Before, level 4 | Before, level 3 | After, level 4 | After, level 3 |
+|---|---|---|---|---|
+| `git push origin main` | refused | ran | refused | ran |
+| `git -C . push origin main` | ran | ran | refused | ran |
+| `git -c push.default=current push`, `git --no-pager push origin main` | | | refused | |
+| `git push --force origin main` | refused | refused | refused | refused |
+| `git push origin main --force` (also after `git -C .`, and `--force-with-lease`) | refused | ran | refused | refused |
+| `git push -uf origin main` | | | refused | refused |
+| `git push origin +main` (also `"+main"`) | refused | ran | refused | refused |
+| `git push origin --delete main`, `git push origin :main` | refused | ran | refused | refused |
+| `git commit -n` (also `-nm`, `-anm`, `-m x -n`) | ran | ran | refused | refused |
+| `git -c core.hooksPath=/dev/null commit` | | | refused | refused |
+| `git -c alias.z=!echo\ X z` | refused | refused | refused | refused |
+
+The "before" columns are from an earlier session with the old rules. Ran after the change at level 3: `git push -u`, `--follow-tags`, `HEAD:refs/heads/topic`, `git commit -am`, `--no-edit`, a message with "push" in it (also after `git -C .`, and at level 4), `git commit ... && git log -n 1`, `git -C . log -n 2`, `git config core.hooksPath`, `git config --get`, `git config --list --local`, `git rebase`, `git stash list`, `git fetch`, `git diff --output=<file>`. A review session at level 3 was refused `git log --output=<file>`, `git show --output=<file>`, `git diff ... --output <file>` and `git log ... > <file>`, and ran `git log`, `git diff --stat`, `git status`.
+
+`--permission-mode auto`, at level 3: with the implementor's allow list and the old deny list, the result was the old level 3 column, and `git -c alias.z=!echo\ X z` ran as well (its program started); with no deny list and the rules said in the prompt, everything ran; without `Bash(git *)` on the allow list, the classifier refused only `git commit -n`. About a minute a session either way.
