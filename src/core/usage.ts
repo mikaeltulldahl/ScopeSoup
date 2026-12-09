@@ -481,8 +481,12 @@ export function usageBar(parts: Partial<Record<UsagePlotKey, number>>, utilizati
     if (to > at) used.push({ key, from: at, to });
     at = to;
   };
-  for (const key of keys) add(key, (parts[key] ?? 0) * scale);
-  if (level - at > 0.005) add("earlier", level - at);
+  // What the parts leave out of the reading was used before anything was read: with "earlier" among the keys it goes there (the
+  // bar starts with it), else at the end.
+  const rest = Math.max(0, level - sum * scale);
+  const restEarlier = rest > 0.005 && keys.includes("earlier");
+  for (const key of keys) add(key, (parts[key] ?? 0) * scale + (restEarlier && key === "earlier" ? rest : 0));
+  if (!restEarlier && level - at > 0.005) add("earlier", level - at);
   const reach = expected === undefined ? level : Math.min(1, Math.max(level, expected));
   const forecast: UsageBar["forecast"] = [];
   if (reach - level > 1e-9) {
@@ -529,3 +533,56 @@ export function sessionUse(samples: readonly UsageSample[], sessions: readonly U
   }
   return used;
 }
+
+/**
+ * What a session used, in what its plan counts (decision 209). "usd": it ran on an API key, so its cost is money billed.
+ * "allowance": its provider counts a monthly allowance (premium requests, say), in that unit. "windows": it ran on a plan
+ * with usage windows; its share of each is an estimate from the readings around it (`sessionUse`, as the pacing counts it), absent
+ * for a window whose readings do not cover the session.
+ */
+export type SessionUse =
+  | { kind: "usd"; usd: number }
+  | { kind: "allowance"; used: number; unit: string }
+  | { kind: "windows"; five_hour?: number; seven_day?: number };
+
+/** Each kind of use added up: one entry per kind (per unit for allowances), in the order first met. */
+export function totalUse(uses: readonly (SessionUse | undefined)[]): SessionUse[] {
+  const out: SessionUse[] = [];
+  for (const use of uses) {
+    if (!use) continue;
+    const same = out.find((each) => each.kind === use.kind && (each.kind !== "allowance" || use.kind !== "allowance" || each.unit === use.unit));
+    if (!same) out.push({ ...use });
+    else if (same.kind === "usd" && use.kind === "usd") same.usd += use.usd;
+    else if (same.kind === "allowance" && use.kind === "allowance") same.used += use.used;
+    else if (same.kind === "windows" && use.kind === "windows") {
+      for (const kind of ["five_hour", "seven_day"] as const) if (use[kind] !== undefined) same[kind] = (same[kind] ?? 0) + use[kind];
+    }
+  }
+  return out;
+}
+
+const WINDOW_WORDS: Record<UsageWindowKind, string> = { five_hour: "5 h", seven_day: "week" };
+
+/** A share of a window in words: whole percent from about 10 %, one decimal below, "under 0.1 %" for a trace. */
+function shareWords(share: number): string {
+  if (share > 0 && share < 0.0005) return "under 0.1 %";
+  return `${(share * 100).toFixed(share >= 0.095 || share === 0 ? 0 : 1)} %`;
+}
+
+/**
+ * A session's use in a few words: "$1.42", "2 premium requests", "≈ 4 % of 5 h · 0.6 % of week" (≈: an estimate). Empty for a
+ * windows use without a window.
+ */
+export function useWords(use: SessionUse): string {
+  if (use.kind === "usd") return `$${use.usd.toFixed(2)}`;
+  if (use.kind === "allowance") {
+    const n = Math.round(use.used * 10) / 10;
+    return `${n} ${n === 1 ? use.unit.replace(/s$/, "") : use.unit}`;
+  }
+  const parts = (["five_hour", "seven_day"] as const).flatMap((kind) => (use[kind] === undefined ? [] : [`${shareWords(use[kind])} of ${WINDOW_WORDS[kind]}`]));
+  return parts.length === 0 ? "" : `≈ ${parts.join(" · ")}`;
+}
+
+/** What the "≈" of a windows use means, for a tooltip. */
+export const WINDOWS_ESTIMATE =
+  "An estimate: the plan reports its windows only for the whole account. Each rise between two readings is shared among the sessions that ran then, as the Usage tab and the pacing count it.";

@@ -162,7 +162,7 @@ export function buildRounds(input: RoundsInput): RoundRow[] {
         const durationMs = number(f.durationMs);
         if (durationMs !== undefined) row.durationMs = durationMs;
         const costUsd = number(f.costUsd) ?? session?.costUsd;
-        if (costUsd !== undefined) row.costUsd = costUsd;
+        if (costUsd !== undefined) row.use = { kind: "usd", usd: costUsd };
         if (session) row.session = session.ref.id;
         else if (text(f.sessionId)) row.session = text(f.sessionId);
         if (session?.agentSessionId) row.agentSession = session.agentSessionId;
@@ -219,7 +219,7 @@ export function buildRounds(input: RoundsInput): RoundRow[] {
     const row: RoundRow = { kind: "step", step: role, at: session.startedAt, findings: [], commits: [], live: true, tone: "wait", session: session.ref.id, found: session.lastAction ? `Now: ${session.lastAction}` : "Running." };
     if (session.model) row.model = session.model;
     if (session.agentSessionId) row.agentSession = session.agentSessionId;
-    if (session.costUsd !== undefined) row.costUsd = session.costUsd;
+    if (session.costUsd !== undefined) row.use = { kind: "usd", usd: session.costUsd };
     if (session.role === "implement" && implementRounds > 0) {
       row.round = implementRounds + 1;
       if (resumeWhy) row.resumed = resumeWhy;

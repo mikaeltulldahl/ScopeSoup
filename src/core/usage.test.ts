@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { UsageSample } from "../model/types.ts";
 import { at, ref, T0 } from "./testing.ts";
 import { forecastWindow } from "./forecast.ts";
-import { attributeUsage, expectedAtReset, forecastLine, snapBudget, paceAt, sessionUse, paceInView, paceLines, resetMarks, stackPlot, timeTicks, usageBar, usageParts, usagePlot, WINDOW_MS } from "./usage.ts";
+import { attributeUsage, expectedAtReset, forecastLine, snapBudget, paceAt, sessionUse, paceInView, paceLines, resetMarks, stackPlot, timeTicks, totalUse, usageBar, useWords, usageParts, usagePlot, WINDOW_MS } from "./usage.ts";
 import type { UsageSession } from "./usage.ts";
 
 const t = (minutes: number) => Date.parse(at(minutes));
@@ -276,6 +276,27 @@ test("usageBar: parts are scaled to the reading, and what they leave out is earl
   assert.deepEqual(under.used.map((each) => [each.key, round(each.from), round(each.to)]), [["implement", 0, 0.2], ["earlier", 0.2, 0.5]]);
   assert.deepEqual(under.forecast, []);
   assert.equal(under.reserve, undefined);
+});
+
+test("useWords and totalUse: dollars, an allowance's unit, the windows as an estimate; totals by kind", () => {
+  assert.equal(useWords({ kind: "usd", usd: 1.418 }), "$1.42");
+  assert.equal(useWords({ kind: "allowance", used: 1, unit: "premium requests" }), "1 premium request");
+  assert.equal(useWords({ kind: "allowance", used: 2.25, unit: "premium requests" }), "2.3 premium requests");
+  assert.equal(useWords({ kind: "windows", five_hour: 0.12, seven_day: 0.004 }), "≈ 12 % of 5 h · 0.4 % of week");
+  assert.equal(useWords({ kind: "windows", seven_day: 0.0001 }), "≈ under 0.1 % of week");
+  assert.equal(useWords({ kind: "windows" }), "");
+  assert.deepEqual(totalUse([{ kind: "windows", five_hour: 0.1 }, undefined, { kind: "usd", usd: 1 }, { kind: "windows", five_hour: 0.05, seven_day: 0.01 }, { kind: "usd", usd: 0.5 }]), [
+    { kind: "windows", five_hour: 0.15000000000000002, seven_day: 0.01 },
+    { kind: "usd", usd: 1.5 },
+  ]);
+});
+
+test("usageBar: with earlier among the keys, what the parts leave out joins it where it stands: the bar starts with it", () => {
+  const keys = ["earlier", "outside", "implement"] as const;
+  const bar = usageBar({ earlier: 0.1, outside: 0.1, implement: 0.2 }, 0.6, keys, undefined, undefined);
+  assert.deepEqual(bar.used.map((each) => [each.key, round(each.from), round(each.to)]), [["earlier", 0, 0.3], ["outside", 0.3, 0.4], ["implement", 0.4, 0.6]]);
+  const none = usageBar({ implement: 0.2 }, 0.5, keys, undefined, undefined);
+  assert.deepEqual(none.used.map((each) => [each.key, round(each.from), round(each.to)]), [["earlier", 0, 0.3], ["implement", 0.3, 0.5]]);
 });
 
 test("usageBar: past the limit already, the whole forecast warns; a forecast below the used level adds nothing; no reserve gives no hatch", () => {

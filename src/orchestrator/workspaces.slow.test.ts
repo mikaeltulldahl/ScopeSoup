@@ -1033,6 +1033,15 @@ test("a clone in the middle of a person's operation is passed over or refused, e
   assert.equal(await take(config, openStore(":memory:"), "3"), null);
 });
 
+test("two items that look for a clone at once: one gets it, and only its taking is in the log", async () => {
+  const config = only(fixture("c"), "a");
+  const store = openStore(":memory:");
+  const answers = await Promise.all([take(config, store, "1"), take(config, store, "2")]);
+  assert.equal(answers.filter((answer) => answer === null).length, 1, JSON.stringify(answers));
+  const holder = Object.values(loadHoldings(store)).filter((each) => each.held).map((each) => each.item);
+  assert.deepEqual(store.eventsAfter(0, 10).filter((event) => event.kind === "orchestrator.workspace_taken").map((event) => event.subject), holder);
+});
+
 test("a branch of the item's name that this item did not make in a clone is not continued on; its own clone and its own branch still are", async () => {
   const r = fixture("c");
   const repoA = r.repo(r.clones.a);

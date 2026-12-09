@@ -15,7 +15,7 @@ import { refKey } from "../model/types.ts";
 import { KEYS } from "../store/keys.ts";
 import type { Store } from "../store/store.ts";
 import type { Jobs } from "./jobs.ts";
-import { providerFor } from "./providers/index.ts";
+import { providerFor, providerNamed } from "./providers/index.ts";
 import { parkedForPerson } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
 
@@ -26,6 +26,14 @@ const OVER: readonly Session["status"][] = ["succeeded", "failed", "cancelled", 
 /** Each window's budget, a share of its even pace: the pace line ends there at the reset, and the usage stop is at it (at most 100 %). */
 export function usageBudget(config: ProjectConfig): Record<UsageWindowKind, number> {
   return { five_hour: config.settings.budgetFiveHour.value, seven_day: config.settings.budgetSevenDay.value };
+}
+
+/**
+ * Whether a session draws on the plan's usage windows: not one on an API key (its cost is dollars, `costUsd`) nor one on a provider
+ * that counts a monthly allowance. Only these share a window's rise, in the pacing's estimate and in each session's (decision 209).
+ */
+export function drawsOnWindows(session: Pick<Session, "costUsd" | "provider" | "setupFailed">): boolean {
+  return !session.setupFailed && session.costUsd === undefined && !providerNamed(session.provider).allowance;
 }
 
 /** A session that still runs (a step's or a person's chat turn). */
@@ -73,7 +81,7 @@ export function pacer(store: Store, config: ProjectConfig, at: string): Pacer {
   const estimate = (role: SessionRole): SessionEstimate => {
     if (!estimates) {
       const from = now - HISTORY_MS;
-      const recent = sessions.filter((session) => !session.setupFailed && Date.parse(session.startedAt) >= from && Date.parse(session.startedAt) <= now);
+      const recent = sessions.filter((session) => drawsOnWindows(session) && Date.parse(session.startedAt) >= from && Date.parse(session.startedAt) <= now);
       const samples = store.usageSamplesSince(new Date(from).toISOString()).filter((each) => Date.parse(each.at) <= now);
       const spans = recent.map((session) => ({ ref: session.ref, role: session.role, startedAt: session.startedAt, ...(session.finishedAt ? { finishedAt: session.finishedAt } : {}) }));
       const used = { five_hour: sessionUse(samples, spans, "five_hour", { from, to: now }), seven_day: sessionUse(samples, spans, "seven_day", { from, to: now }) };

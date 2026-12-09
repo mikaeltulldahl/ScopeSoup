@@ -3,7 +3,7 @@
 // only. The rules are in docs/DESIGN.md ("Writing to the meta branch").
 
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { LoggedLine } from "../../ports/host.ts";
 import { loggedLines } from "../../ports/host.ts";
 import type { RunGit } from "./git.ts";
@@ -92,14 +92,8 @@ export interface WriterConfig {
   now: () => string;
   /** How many pushes are tried when the remote keeps moving. Default 5. */
   pushAttempts?: number;
-  /** How many times a write is done again when another local writer moved the ref first. Default 5. */
-  localAttempts?: number;
   /** The most a log may hold after one of this machine's appends. Default MAX_APPEND_LOG_BYTES (768 KB). */
   maxAppendLogBytes?: number;
-  /** How old a lock file of Scope Soup's refs must be to count as left behind. Default 10 minutes (longer than any git call may run). */
-  staleLockMs?: number;
-  /** For how long after one of this machine's new items was moved to a free id a write to its old id is refused. Default one hour. */
-  movedWindowMs?: number;
   /** For how long the checked-out branches and whether the remote exists are kept before they are asked again. Default 10 seconds. */
   recheckMs?: number;
   /** Runs before every write and sharing round (the adapter checks the folder is a repository's top level). */
@@ -307,6 +301,22 @@ interface ReadState {
   text(path: string): Promise<string | null>;
 }
 
+/** How many times a write is done again when another local writer moved the ref first. */
+const LOCAL_ATTEMPTS = 5;
+
+/** How old a lock file of Scope Soup's refs must be to count as left behind: longer than any git call may run. */
+const STALE_LOCK_MS = 10 * 60_000;
+
+/** For how long after one of this machine's new items was moved to a free id a write to its old id is refused. */
+const MOVED_WINDOW_MS = 60 * 60_000;
+
+/** What a write outside the items may change, and what it is called when it tried to change more. */
+const AREAS = {
+  settings: { owns: isSettingsPath, what: "A save of the settings" },
+  requests: { owns: isRequestsLog, what: "A request" },
+  records: { owns: (path: string): boolean => Boolean(recordOf(path)), what: "A record" },
+};
+
 interface Plan {
   /** The item written: every changed path must be in its directory. */
   id: string;
@@ -314,12 +324,8 @@ interface Plan {
   ids?: string[];
   message: string;
   changes: Map<string, PathChange>;
-  /** A save of the settings: every changed path must be the settings' file or log. */
-  settings?: true;
-  /** A line of the picks' requests: the only changed path is a month's requests file. */
-  requests?: true;
-  /** Lines of issues' records: every changed path is one. */
-  records?: true;
+  /** A write outside the items: every changed path must be of this area (`AREAS`). */
+  area?: keyof typeof AREAS;
   /** The commit's author, when it is not the writer's person (the committer stays the writer's). */
   author?: Person;
 }
@@ -338,9 +344,7 @@ export function createWriter(config: WriterConfig): Writer {
   const remote = config.remote;
   if (remote !== null && !isRemoteName(remote)) throw new Error(`"${remote}" is not a remote name Scope Soup accepts.`);
   const pushAttempts = config.pushAttempts ?? 5;
-  const localAttempts = config.localAttempts ?? 5;
-  const maxAppend = config.maxAppendLogBytes ?? MAX_APPEND_LOG_BYTES;
-  const staleLockMs = config.staleLockMs ?? 10 * 60_000;
+  const maxAppend = Math.min(config.maxAppendLogBytes ?? MAX_APPEND_LOG_BYTES, MAX_FILE_BYTES);
   // Scope Soup's own refs for the remote: what was last fetched and checked, and the last fetch as it came.
   const rest = ref.slice("refs/".length);
   const tracking = `refs/scopesoup-remote/${remote ?? "none"}/${rest}`;
@@ -349,7 +353,6 @@ export function createWriter(config: WriterConfig): Writer {
   const marker = `refs/scopesoup-local/shared/${remote ?? "none"}/${rest}`;
   // Every commit this machine makes says so; only such commits are ever put on top again.
   const trailer = `ScopeSoup-Machine: ${machine}`;
-  const movedWindowMs = config.movedWindowMs ?? 60 * 60_000;
   const recheckMs = config.recheckMs ?? 10_000;
   let last: SharingReport | null = null;
 
@@ -489,7 +492,7 @@ export function createWriter(config: WriterConfig): Writer {
 
   /** One write: read the ref, plan, commit, move the ref from where it was read. Done again when another writer was first. */
   async function commitWrite(plan: (state: ReadState) => Promise<Plan>): Promise<{ id: string; commit: string | null; parent: string | null; changed: boolean; tree: Map<string, TreeEntry> }> {
-    for (let attempt = 1; attempt <= localAttempts; attempt++) {
+    for (let attempt = 1; attempt <= LOCAL_ATTEMPTS; attempt++) {
       let parent: string | null;
       let tree: Map<string, TreeEntry>;
       const fromCache = attempt === 1 && tipCache !== null;
@@ -536,16 +539,9 @@ export function createWriter(config: WriterConfig): Writer {
       // Nothing from a title or an id gets out of the item's own directory; a save of the settings changes only their files.
       const allowed = new Set(planned.ids ?? [id]);
       for (const path of planned.changes.keys()) {
-        if (planned.settings) {
-          if (!isSettingsPath(path)) throw new Error(`A save of the settings tried to change ${path}; nothing was written.`);
-          continue;
-        }
-        if (planned.requests) {
-          if (!isRequestsLog(path)) throw new Error(`A request tried to change ${path}; nothing was written.`);
-          continue;
-        }
-        if (planned.records) {
-          if (!recordOf(path)) throw new Error(`A record tried to change ${path}; nothing was written.`);
+        if (planned.area) {
+          const { owns, what } = AREAS[planned.area];
+          if (!owns(path)) throw new Error(`${what} tried to change ${path}; nothing was written.`);
           continue;
         }
         const owner = itemPath(path)?.id;
@@ -572,7 +568,7 @@ export function createWriter(config: WriterConfig): Writer {
       }
       tipCache = null;
     }
-    throw new Error(`${ref} was moved by another writer on each of ${localAttempts} tries; nothing was written.`);
+    throw new Error(`${ref} was moved by another writer on each of ${LOCAL_ATTEMPTS} tries; nothing was written.`);
   }
 
   const asideFiles = (tree: Map<string, TreeEntry>, id: string): string[] => [...tree.keys()].filter((path) => itemPath(path)?.id === id && itemPath(path)?.file === "conflict");
@@ -597,12 +593,13 @@ export function createWriter(config: WriterConfig): Writer {
   }
 
   /** The ids this machine's new items were moved away from, kept in `<git dir>/scopesoup/moved-ids.json` so a later round still knows. */
-  async function movedIds(): Promise<Moved[]> {
-    const file = join(await gitDir(), "scopesoup", "moved-ids.json");
-    if (!existsSync(file)) return [];
+  const movedFile = async (): Promise<string> => join(await gitDir(), "scopesoup", "moved-ids.json");
+
+  /** Every entry of the file, also those of other meta refs; none when it is not there or damaged. */
+  function readMoved(file: string): Moved[] {
     try {
-      const list = JSON.parse(readFileSync(file, "utf8")) as Moved[];
-      return Array.isArray(list) ? list.filter((entry) => entry.ref === ref && isItemId(entry.from) && isItemId(entry.to)) : [];
+      const list: unknown = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
+      return Array.isArray(list) ? (list as Moved[]) : [];
     } catch {
       return [];
     }
@@ -610,26 +607,19 @@ export function createWriter(config: WriterConfig): Writer {
 
   async function recordMoved(moves: { from: string; to: string }[]): Promise<void> {
     if (moves.length === 0) return;
-    const dir = join(await gitDir(), "scopesoup");
-    mkdirSync(dir, { recursive: true });
-    const file = join(dir, "moved-ids.json");
-    let list: Moved[] = [];
-    try {
-      list = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Moved[]) : [];
-    } catch {
-      list = [];
-    }
+    const file = await movedFile();
+    mkdirSync(dirname(file), { recursive: true });
     const at = now();
-    writeFileSync(file, `${JSON.stringify([...list, ...moves.map((move) => ({ ...move, at, ref }))], null, 1)}\n`);
+    writeFileSync(file, `${JSON.stringify([...readMoved(file), ...moves.map((move) => ({ ...move, at, ref }))], null, 1)}\n`);
   }
 
   /**
    * A write from this machine to an id its own new item was moved away from (in the last
-   * `movedWindowMs`) is refused, naming the new id: the caller may still hold the old one from an
+   * `MOVED_WINDOW_MS`) is refused, naming the new id: the caller may still hold the old one from an
    * outcome it got before, and the old id is now another machine's item.
    */
   async function refuseMovedId(id: string): Promise<void> {
-    const recent = (await movedIds()).filter((entry) => entry.from === id && Date.parse(now()) - Date.parse(entry.at) < movedWindowMs).pop();
+    const recent = readMoved(await movedFile()).filter((entry) => entry?.ref === ref && entry.from === id && isItemId(entry.to) && Date.parse(now()) - Date.parse(entry.at) < MOVED_WINDOW_MS).pop();
     if (recent) throw new RefusedWrite(`${id} is another machine's item now: this machine's ${id} was moved to ${recent.to} at ${recent.at}, when both machines had made an item ${id}. Write to ${recent.to}.`);
   }
 
@@ -654,7 +644,7 @@ export function createWriter(config: WriterConfig): Writer {
   async function staleLocks(report: SharingReport): Promise<void> {
     const base = await gitDir();
     const at = Date.now();
-    const old = (path: string): boolean => existsSync(path) && at - statSync(path).mtimeMs > staleLockMs;
+    const old = (path: string): boolean => existsSync(path) && at - statSync(path).mtimeMs > STALE_LOCK_MS;
     for (const own of [tracking, incoming, marker]) {
       const lock = join(base, `${own}.lock`);
       if (!old(lock)) continue;
@@ -796,7 +786,6 @@ export function createWriter(config: WriterConfig): Writer {
     const taken = new Set([...ontoIds, ...localIds]);
     for (const id of created) {
       if (!ontoIds.has(id)) continue;
-      if (before.has(id)) throw new Error(`refusing to move ${id}: it existed before this machine's unshared commits`);
       const prefix = prefixOf(id);
       if (!prefix) throw new RefusedHistory(`This machine created ${id}, and the other side has an item ${id} too; it is not an id Scope Soup can number again. Nothing was pushed.`);
       const to = allocateId(prefix, taken);
@@ -965,16 +954,15 @@ export function createWriter(config: WriterConfig): Writer {
     }
   }
 
-  async function shareNow(fetchFirst: boolean, quick?: RunGit): Promise<SharingReport> {
+  /** `push`: what is here is pushed. `share`: the remote is fetched first. `fetch`: it is only fetched, with the quick git. */
+  async function shareNow(round: "push" | "share" | "fetch"): Promise<SharingReport> {
     const report = newReport();
     try {
       if (!(await sharing())) return (last = report);
       report.state = "pending";
       await staleLocks(report);
-      if (fetchFirst) {
-        await integrate(report, await fetchRemote(undefined, quick));
-      }
-      if (config.fetchOnly || quick) {
+      if (round !== "push") await integrate(report, await fetchRemote(undefined, round === "fetch" ? config.quick ?? network : undefined));
+      if (config.fetchOnly || round === "fetch") {
         const { local, seen } = await heads();
         if (local === seen) report.state = "shared";
       } else await push(report);
@@ -998,7 +986,7 @@ export function createWriter(config: WriterConfig): Writer {
   async function write(plan: (state: ReadState) => Promise<Plan>, options: SharedWrite = {}): Promise<WriteResult> {
     const done = await commitWrite(plan);
     // A write that changed nothing still pushes what an earlier round left behind.
-    const sharing = await shareNow(false);
+    const sharing = await shareNow("push");
     // Taken back while nothing is on top of it. Should the push have landed after all, the next fetch brings the commit here again.
     if (options.onlyShared && sharing.state === "pending" && done.changed && done.commit && done.parent && (await moveMeta(done.parent, done.commit))) {
       tipCache = null;
@@ -1045,7 +1033,7 @@ export function createWriter(config: WriterConfig): Writer {
     report.renamed = done.renamed;
     report.conflicts = done.conflicts;
     // ...and this machine's own commits on top of it are pushed.
-    report.sharing = await shareNow(false);
+    report.sharing = await shareNow("push");
     return report;
   }
 
@@ -1053,7 +1041,7 @@ export function createWriter(config: WriterConfig): Writer {
   async function migrateNow(): Promise<MigrationResult> {
     // On top of what the others have: fetch and share first. A problem with that leaves the migration for later.
     if (await sharing()) {
-      const first = await shareNow(true);
+      const first = await shareNow("share");
       if (first.state !== "shared") return { state: "waiting", why: `${ref} could not be brought up to the remote's first: ${first.problem ?? "the remote kept moving"}` };
     }
     const parent = (await heads()).local;
@@ -1080,7 +1068,7 @@ export function createWriter(config: WriterConfig): Writer {
       return { state: "waiting", why: `${ref} was moved by another writer while the migration was made; it is tried again` };
     }
     tipCache = { commit, tree: made.tree };
-    return { state: "migrated", from: found.format, to: META_FORMAT, commit, sharing: await shareNow(false) };
+    return { state: "migrated", from: found.format, to: META_FORMAT, commit, sharing: await shareNow("push") };
   }
 
   return {
@@ -1098,22 +1086,22 @@ export function createWriter(config: WriterConfig): Writer {
           const current = await state.text(SETTINGS_FILE);
           const next = update(current);
           made = [];
-          if (next === null || next.text === current) return { id: "settings", settings: true, message: "", changes: new Map() };
+          if (next === null || next.text === current) return { id: "settings", area: "settings", message: "", changes: new Map() };
           const line = serializeLogLine({ at, by: { who: by.who, machine, agent: false }, kind: "settings", fields: { changes: next.changes } });
           const old = (await state.text(SETTINGS_LOG)) ?? "";
           const log = appendLines(old, [line]);
-          if (Buffer.byteLength(log, "utf8") > Math.min(maxAppend, MAX_FILE_BYTES)) throw new RefusedWrite(`The settings' log would be over ${Math.min(maxAppend, MAX_FILE_BYTES)} bytes; nothing more is saved.`);
+          if (Buffer.byteLength(log, "utf8") > maxAppend) throw new RefusedWrite(`The settings' log would be over ${maxAppend} bytes; nothing more is saved.`);
           made = next.changes;
           const keys = [...new Set(next.changes.map((change) => change.key))];
           return {
             id: "settings",
-            settings: true,
+            area: "settings",
             author,
             message: `Settings: ${keys.join(", ").slice(0, 200)}\n\nSaved by ${by.who} on ${machine}.`,
             changes: new Map<string, PathChange>([[SETTINGS_FILE, { text: next.text }], [SETTINGS_LOG, { text: log }]]),
           };
         });
-        const sharing = await shareNow(false);
+        const sharing = await shareNow("push");
         return { commit: done.commit, changed: done.changed, changes: done.changed ? made : [], sharing };
       });
     },
@@ -1125,10 +1113,10 @@ export function createWriter(config: WriterConfig): Writer {
           const line = serializeLogLine({ at, by: { ...input.by, machine }, kind: input.kind, fields: input.fields ?? {} });
           const file = requestsFile(at);
           const log = appendLines((await state.text(file)) ?? "", [line]);
-          if (Buffer.byteLength(log, "utf8") > Math.min(maxAppend, MAX_FILE_BYTES)) throw new RefusedWrite(`This month's requests (${file}) would be over ${Math.min(maxAppend, MAX_FILE_BYTES)} bytes; nothing more is written until next month.`);
-          return { id: "requests", requests: true, message: `Requests: ${input.kind} by ${input.by.who} on ${machine}`, changes: new Map<string, PathChange>([[file, { text: log }]]) };
+          if (Buffer.byteLength(log, "utf8") > maxAppend) throw new RefusedWrite(`This month's requests (${file}) would be over ${maxAppend} bytes; nothing more is written until next month.`);
+          return { id: "requests", area: "requests", message: `Requests: ${input.kind} by ${input.by.who} on ${machine}`, changes: new Map<string, PathChange>([[file, { text: log }]]) };
         });
-        return { commit: done.commit, sharing: await shareNow(false) };
+        return { commit: done.commit, sharing: await shareNow("push") };
       });
     },
 
@@ -1147,13 +1135,13 @@ export function createWriter(config: WriterConfig): Writer {
             let text = line();
             for (let again = 1; had.has(text); again++) text = line(again);
             const next = appendLines(old, [text]);
-            if (Buffer.byteLength(next, "utf8") > Math.min(maxAppend, MAX_FILE_BYTES)) throw new RefusedWrite(`The record of ${write.item.id} would be over ${Math.min(maxAppend, MAX_FILE_BYTES)} bytes; nothing more is written to it.`);
+            if (Buffer.byteLength(next, "utf8") > maxAppend) throw new RefusedWrite(`The record of ${write.item.id} would be over ${maxAppend} bytes; nothing more is written to it.`);
             logs.set(path, next);
           }
           const said = `Records: ${[...new Set(writes.map((write) => write.kind))].join(", ")} on ${[...new Set(writes.map((write) => write.item.id))].join(", ")}`;
-          return { id: "records", records: true, message: said.slice(0, 200), changes: new Map<string, PathChange>([...logs].map(([path, text]) => [path, { text }])) };
+          return { id: "records", area: "records", message: said.slice(0, 200), changes: new Map<string, PathChange>([...logs].map(([path, text]) => [path, { text }])) };
         });
-        return { commit: done.commit, sharing: await shareNow(false) };
+        return { commit: done.commit, sharing: await shareNow("push") };
       });
     },
 
@@ -1175,7 +1163,7 @@ export function createWriter(config: WriterConfig): Writer {
           if (lines.length > 0) {
             const texts = lines.map((line) => serializeLogLine({ at: now(), by: { who: line.by.who, machine, agent: line.by.agent }, kind: line.kind, ...(line.fields ? { fields: line.fields } : {}) }));
             const log = appendLines("", texts);
-            if (Buffer.byteLength(log, "utf8") > Math.min(maxAppend, MAX_FILE_BYTES)) throw new RefusedWrite("The first log lines of a new item are too large.");
+            if (Buffer.byteLength(log, "utf8") > maxAppend) throw new RefusedWrite("The first log lines of a new item are too large.");
             changes.set(`items/${id}/log.jsonl`, { text: log });
           }
           return { id, message: `${id}: create`, changes };
@@ -1239,7 +1227,7 @@ export function createWriter(config: WriterConfig): Writer {
           changes.set(`items/${id}/item.md`, { text: serializeItem(id, canonicalItem({ ...made.input, extra })) });
           if (made.lines && made.lines.length > 0) {
             const log = appendLines("", made.lines.map((line) => serializeLogLine({ at, by: { who: line.by.who, machine, agent: line.by.agent }, kind: line.kind, ...(line.fields ? { fields: line.fields } : {}) })));
-            if (Buffer.byteLength(log, "utf8") > Math.min(maxAppend, MAX_FILE_BYTES)) throw new RefusedWrite(`The first log lines of ${id} are too large.`);
+            if (Buffer.byteLength(log, "utf8") > maxAppend) throw new RefusedWrite(`The first log lines of ${id} are too large.`);
             changes.set(`items/${id}/log.jsonl`, { text: log });
           }
         }
@@ -1256,7 +1244,7 @@ export function createWriter(config: WriterConfig): Writer {
       }
       return serial(async () => {
         const done = await commitWrite(plan);
-        const sharing = await shareNow(false);
+        const sharing = await shareNow("push");
         // An item this batch made whose id another machine had taken meanwhile moved while it was shared.
         const moves = new Map(sharing.renamed.map((rename) => [rename.from, rename.to]));
         const items = new Map([...planned].map(([key, item]) => [key, item.created && moves.has(item.id) ? { ...item, id: moves.get(item.id) as string } : item]));
@@ -1320,15 +1308,15 @@ export function createWriter(config: WriterConfig): Writer {
           const next = appendLines(old, fresh);
           const problem = appendOnlyProblem(old, next);
           if (problem) throw new RefusedWrite(`The log of ${id} is append-only: ${problem}.`);
-          if (Buffer.byteLength(next, "utf8") > Math.min(maxAppend, MAX_FILE_BYTES)) throw new RefusedWrite(`The log of ${id} would be over ${Math.min(maxAppend, MAX_FILE_BYTES)} bytes; nothing more is appended to it.`);
+          if (Buffer.byteLength(next, "utf8") > maxAppend) throw new RefusedWrite(`The log of ${id} would be over ${maxAppend} bytes; nothing more is appended to it.`);
           return { id, message: `${id}: append ${[...new Set(each.map((one) => one.kind))].join(", ")}`, changes: new Map<string, PathChange>([[path, { text: next }]]) };
         }, options);
       });
     },
 
-    share: () => serial(() => shareNow(true)),
+    share: () => serial(() => shareNow("share")),
 
-    fetch: () => serial(() => shareNow(true, config.quick ?? network)),
+    fetch: () => serial(() => shareNow("fetch")),
 
     accept: () => serial(() => acceptIncoming()),
 

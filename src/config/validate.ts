@@ -63,6 +63,16 @@ function isObj(value: unknown): value is Obj {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** A command run without a shell: the program, then its arguments. */
+function isCommand(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length > 0 && value.every((part) => typeof part === "string") && value[0]!.trim() !== "";
+}
+
+/** A path that is not relative, on any system, or goes up with "..". */
+function leavesFolder(path: string): boolean {
+  return isAbsolute(path) || win32.isAbsolute(path) || /^[A-Za-z]:/.test(path) || path.split(/[\\/]/).includes("..");
+}
+
 /**
  * Validates the parsed file. An older format is first brought to the current one in memory (migrate.ts; the loader
  * writes it). Relative paths are resolved against `baseDir` (the file's directory).
@@ -198,26 +208,26 @@ export function validateConfig(given: unknown, baseDir: string): ConfigResult {
   let checkCommand: string[] | undefined;
   if (raw.checkCommand !== undefined) {
     const given = raw.checkCommand;
-    if (!Array.isArray(given) || given.length === 0 || given.some((part) => typeof part !== "string") || typeof given[0] !== "string" || given[0].trim() === "") {
+    if (!isCommand(given)) {
       err('checkCommand must be a list: the program, then its arguments, for example ["node", "scripts/check.js"]. It is run without a shell.');
-    } else checkCommand = given as string[];
+    } else checkCommand = given;
   }
   let rerunFilesCommand: string[] | undefined;
   if (raw.rerunFilesCommand !== undefined) {
     const given = raw.rerunFilesCommand;
-    if (!Array.isArray(given) || given.length === 0 || given.some((part) => typeof part !== "string") || (given[0] as string).trim() === "" || given[0] === "{files}") {
+    if (!isCommand(given) || given[0] === "{files}") {
       err('rerunFilesCommand must be a list: the program, then its arguments, for example ["node", "--test", "{files}"]. It is run without a shell.');
     } else if (given.filter((part) => part === "{files}").length !== 1) {
       err('rerunFilesCommand must hold exactly one argument that is "{files}": it is replaced by the failed test files, one argument each.');
-    } else rerunFilesCommand = given as string[];
+    } else rerunFilesCommand = given;
   }
 
   let setupCommand: string[] | undefined;
   if (raw.setupCommand !== undefined) {
     const given = raw.setupCommand;
-    if (!Array.isArray(given) || given.length === 0 || given.some((part) => typeof part !== "string") || (given[0] as string).trim() === "") {
+    if (!isCommand(given)) {
       err('setupCommand must be a list: the program, then its arguments, for example ["node", ".scopesoup/scopesoup-setup.mjs", "--from-clone", "{{ownClone}}"]. It is run without a shell.');
-    } else setupCommand = given as string[];
+    } else setupCommand = given;
   }
   // SetupCommand is shared by every machine; `{{ownClone}}` in it stands for this machine's own clone (ownClone).
   if (setupCommand?.some((word) => word.includes(OWN_CLONE))) {
@@ -749,7 +759,7 @@ function workspacesOf(value: unknown, path: (value: string) => string, err: (mes
   if (value.projectSubdir !== undefined) {
     const subdir = value.projectSubdir;
     if (typeof subdir !== "string" || subdir.trim() === "") err("workspaces.projectSubdir must be a non-empty string.");
-    else if (isAbsolute(subdir) || win32.isAbsolute(subdir) || /^[A-Za-z]:/.test(subdir) || subdir.split(/[\\/]/).includes("..")) {
+    else if (leavesFolder(subdir)) {
       err(`workspaces.projectSubdir (${subdir}) must be a folder inside each clone: relative, without "..".`);
     } else projectSubdir = subdir;
   }
@@ -770,7 +780,7 @@ function keepOf(value: unknown, err: (message: string) => void): string[] {
   const keep: string[] = [];
   for (const pattern of value as string[]) {
     if (pattern.trim() === "" || /[\0\r\n]/.test(pattern)) err(`workspaces.keep: "${pattern}" must be a non-empty pattern on one line.`);
-    else if (isAbsolute(pattern) || win32.isAbsolute(pattern) || /^[A-Za-z]:/.test(pattern) || pattern.split(/[\\/]/).includes("..")) {
+    else if (leavesFolder(pattern)) {
       err(`workspaces.keep: "${pattern}" must be relative to the project's repository, without "..".`);
     } else if (pattern.includes("\\")) err(`workspaces.keep: "${pattern}" must use "/" between folders, as in .gitignore.`);
     else if (pattern.startsWith("!")) err(`workspaces.keep: "${pattern}" may not start with "!": a pattern can only keep more, never less.`);
@@ -796,7 +806,7 @@ function setupWatchOf(value: unknown, err: (message: string) => void): string[] 
       err(`setupWatch: "${path}" ${why}`);
     };
     if (path.trim() === "" || /[\0\r\n]/.test(path)) fail("must be a non-empty path on one line.");
-    else if (isAbsolute(path) || win32.isAbsolute(path) || /^[A-Za-z]:/.test(path) || path.split(/[\\/]/).includes("..")) fail('must be relative to the project\'s repository, without "..".');
+    else if (leavesFolder(path)) fail('must be relative to the project\'s repository, without "..".');
     else if (path.includes("\\")) fail('must use "/" between folders.');
     else if (path.includes("**")) fail('may use "*" only inside one part of the path, not "**".');
     else watch.push(path);

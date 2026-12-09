@@ -91,6 +91,10 @@ self.addEventListener("fetch", (event) => {
 });
 `;
 
+/** Why a switch that the app was started without cannot be switched. */
+const NO_TRAY = "There is no tray icon here.";
+const NO_STARTUP = "Run on startup cannot be switched here.";
+
 function sendJson(response: ServerResponse, status: number, body: unknown): void {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
   response.end(JSON.stringify(body));
@@ -129,6 +133,10 @@ function proxy(request: IncomingMessage, response: ServerResponse, port: number,
   const upstream = httpRequest({ host: "127.0.0.1", port, method: request.method, path, headers: request.headers }, (answer) => {
     response.writeHead(answer.statusCode ?? 502, answer.headers);
     answer.pipe(response);
+    // The project's server ended in the middle (a restart, a crash): the board's side ends too, or its event stream would stay open in silence.
+    answer.on("close", () => {
+      if (!answer.complete) response.destroy();
+    });
   });
   upstream.on("error", () => {
     if (response.headersSent) response.destroy();
@@ -157,15 +165,24 @@ export function createAppServer(options: AppServerOptions): AppServer {
     return why || !port ? { available: false, why: why ?? missing } : { available: true, on: port.isOn(), ...(problem ? { problem } : {}) };
   };
 
+  /** A POST that turns one of the app's switches on or off. */
+  function flip(port: StartupPort | undefined, missing: string, code: string, on: unknown, response: ServerResponse): void {
+    if (typeof on !== "boolean") return sendError(response, 400, "BAD_FIELD", 'Give { "on": true | false }.');
+    const why = port ? port.unavailable() : missing;
+    if (why || !port) return sendError(response, 409, `${code}_UNAVAILABLE`, why ?? missing);
+    const done = port.set(on);
+    if (!done.ok) return sendError(response, 500, `${code}_FAILED`, done.error);
+    return sendJson(response, 200, { on: port.isOn() });
+  }
+
   function status(): unknown {
-    const unavailable = options.startup.unavailable();
     return {
       app: "scopesoup",
       version: options.version,
       projects: supervisor.list().map(({ slug, name, state, error, logFile, pid }) => ({ slug, name, state, ...(error ? { error } : {}), logFile, pid })),
       pid: process.pid,
-      startup: unavailable ? { available: false, why: unavailable } : { available: true, on: options.startup.isOn() },
-      tray: switchOf(options.tray, "There is no tray icon here."),
+      startup: switchOf(options.startup, NO_STARTUP),
+      tray: switchOf(options.tray, NO_TRAY),
       ...(options.listProblem?.() ? { listProblem: options.listProblem() } : {}),
       ...(shown ? { shown } : {}),
     };
@@ -210,22 +227,8 @@ export function createAppServer(options: AppServerOptions): AppServer {
       options.openWindow?.();
       return sendJson(response, 200, { shown });
     }
-    if (path === "/app/api/tray") {
-      if (typeof body.on !== "boolean") return sendError(response, 400, "BAD_FIELD", 'Give { "on": true | false }.');
-      const why = options.tray ? options.tray.unavailable() : "There is no tray icon here.";
-      if (why || !options.tray) return sendError(response, 409, "TRAY_UNAVAILABLE", why ?? "There is no tray icon here.");
-      const done = options.tray.set(body.on);
-      if (!done.ok) return sendError(response, 500, "TRAY_FAILED", done.error);
-      return sendJson(response, 200, { on: options.tray.isOn() });
-    }
-    if (path === "/app/api/startup") {
-      if (typeof body.on !== "boolean") return sendError(response, 400, "BAD_FIELD", 'Give { "on": true | false }.');
-      const why = options.startup.unavailable();
-      if (why) return sendError(response, 409, "STARTUP_UNAVAILABLE", why);
-      const done = options.startup.set(body.on);
-      if (!done.ok) return sendError(response, 500, "STARTUP_FAILED", done.error);
-      return sendJson(response, 200, { on: options.startup.isOn() });
-    }
+    if (path === "/app/api/tray") return flip(options.tray, NO_TRAY, "TRAY", body.on, response);
+    if (path === "/app/api/startup") return flip(options.startup, NO_STARTUP, "STARTUP", body.on, response);
     return sendError(response, 404, "NOT_FOUND", `No such endpoint: POST ${path}`);
   }
 
@@ -272,7 +275,7 @@ export function createAppServer(options: AppServerOptions): AppServer {
         return sendJson(response, 200, status());
       }
       // Run on startup alone, for the tray: `{ available, on }` or `{ available: false, why }`, nothing else to mistake it for.
-      if (method === "GET" && path === "/app/api/startup") return sendJson(response, 200, switchOf(options.startup, "Run on startup cannot be switched here."));
+      if (method === "GET" && path === "/app/api/startup") return sendJson(response, 200, switchOf(options.startup, NO_STARTUP));
       return sendError(response, 404, "NOT_FOUND", `No such endpoint: ${method} ${path}`);
     }
 

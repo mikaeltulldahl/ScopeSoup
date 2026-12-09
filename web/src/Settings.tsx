@@ -20,10 +20,10 @@ import { SettingsHistory } from "./SettingsHistory.tsx";
 import type { ConfigView, ProjectConfig, ProjectView } from "./api.ts";
 import { FolderButton } from "./ProjectHeader.tsx";
 import type { AskedField } from "../../src/config/levels.ts";
-import { commandText, commandWords } from "../../src/config/commandLine.ts";
+import { commandText } from "../../src/config/commandLine.ts";
 import { fetchConfig, FilterWidens, PlayersDiffer, postConfig } from "./api.ts";
 import { EFFORT_LEVELS } from "../../src/config/types.ts";
-import { commandChange, levelFourFilled, pendingFourText, resourcesReady, serialQueue, wholeNumber } from "./settingsSave.ts";
+import { commandChange, componentList, levelFourFilled, pendingFourText, resourcesReady, serialQueue, wholeNumber } from "./settingsSave.ts";
 import { ConnectDialog, type DialogKind, HOST_NAMES } from "./Connect.tsx";
 
 const ONBOARDING = "https://github.com/mikaeltulldahl/scopesoup/blob/main/docs/ONBOARDING.md";
@@ -134,11 +134,6 @@ function draftOf(config: ProjectConfig, raw: unknown, mergeQueue: { remoteUrl?: 
   const command = (raw as { setupCommand?: unknown } | null)?.setupCommand;
   const setup = { command: Array.isArray(command) ? commandText(command as string[]) : config.setupCommand ? commandText(config.setupCommand) : "", watch: (config.setupWatch ?? []).join("\n") };
   return { level: config.level, settings: { maxParallelSessions: setting("maxParallelSessions"), budgetFiveHour: setting("budgetFiveHour"), budgetSevenDay: setting("budgetSevenDay"), waitingCapTriage: setting("waitingCapTriage"), waitingCapWork: setting("waitingCapWork"), retriageShare: setting("retriageShare") }, roles, mergeQueue: asked, setup, resources: resourceDrafts(config), media: { push: config.media?.push ?? false, keepDays: config.media?.keepDaysAfterClose === null || config.media?.keepDaysAfterClose === undefined ? "" : String(config.media.keepDaysAfterClose), keepMode: config.media?.keepDaysAfterClose === null || config.media?.keepDaysAfterClose === undefined ? "never" : "after" }, multiplayer: config.multiplayer, shouldFindings: config.review?.shouldFindings ?? "fix", promptCacheTtl: config.promptCacheTtl ?? "1h", aiLabel: config.labels?.aiGenerated || "", jira: { filter: config.host?.kind === "jira" ? config.host.filter ?? "" : "", components: config.host?.kind === "jira" ? (config.host.components ?? []).join(", ") : "" } };
-}
-
-/** Component names as typed: comma separated, blanks dropped. */
-function componentList(text: string): string[] {
-  return text.split(",").map((name) => name.trim()).filter((name) => name !== "");
 }
 
 /** The watched files as the file holds them: one per line, blank lines dropped. */
@@ -391,8 +386,14 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
     if (Object.keys(change).length === 0) return void mark(key, null);
     submit({ key, change });
   };
-  const saveRole = (name: string, patch: { model?: string | null; effort?: string }) => {
+  const saveRole = (name: string, patch: { model?: string; effort?: string }) => {
     submit({ key: `role:${name}:${Object.keys(patch)[0]}`, change: { roles: { [name]: patch } } });
+  };
+  /** The field is emptied too: a model left in it would be saved again when the field is next left. */
+  const backToDefault = (name: string) => {
+    const withModel = (model: string) => ({ roles: { ...draftRef.current!.roles, [name]: { effort: "", ...draftRef.current!.roles[name], model } } });
+    update(withModel(""));
+    submit({ key: `role:${name}:model`, change: { roles: { [name]: { model: null } } }, undo: (b) => withModel(b.roles[name]?.model ?? "") });
   };
   const saveHost = (patch: { filter?: string | null; components?: string[] | null }) => {
     submit({ key: `jira:${Object.keys(patch)[0]}`, change: { host: patch } });
@@ -593,7 +594,7 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
         <div class="settings-grid">
           <label>
             <b>Setup command</b>
-            <input type="text" value={draft.setup.command} placeholder="none: nothing is set up" onInput={(event) => update({ setup: { ...draftRef.current!.setup, command: (event.target as HTMLInputElement).value } })} onBlur={() => { const command = draftRef.current!.setup.command; if (command.trim() !== base.setup.command.trim()) submit({ key: "setupCommand", change: { setupCommand: command.trim() === "" ? null : commandWords(command) } }); }} onKeyDown={leave} />
+            <input type="text" value={draft.setup.command} placeholder="none: nothing is set up" onInput={(event) => update({ setup: { ...draftRef.current!.setup, command: (event.target as HTMLInputElement).value } })} onBlur={() => { const command = draftRef.current!.setup.command; if (command.trim() !== base.setup.command.trim()) submit({ key: "setupCommand", change: { setupCommand: commandChange(command) } }); }} onKeyDown={leave} />
             <span class="muted">Run without a shell in each folder, for example <code>node .scopesoup/scopesoup-setup.mjs --from-clone {"{{ownClone}}"}</code>; <code>{"{{ownClone}}"}</code> is each machine's own clone. Empty: no setup.</span>
             <Marked k="setupCommand" />
           </label>
@@ -786,7 +787,7 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
               {pinned.has(name) ? (
                 <span class="muted">
                   {" "}set for the project; the default is {defaultModels[name]}{" "}
-                  <button type="button" onClick={() => saveRole(name, { model: null })}>Use default</button>
+                  <button type="button" onClick={() => backToDefault(name)}>Use default</button>
                 </span>
               ) : (
                 <span class="muted"> the default: {defaultModels[name]} (type a model to set it)</span>
