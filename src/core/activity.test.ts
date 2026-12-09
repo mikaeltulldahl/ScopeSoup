@@ -226,3 +226,11 @@ test("a session on a plan shows its share of the windows, as an estimate, and th
   assert.deepEqual(rows.map((row) => row.text), ["Session done in 10 min, ≈ 2.0 % of 5 h", "Session done in 10 min, ≈ 4.0 % of 5 h · 0.6 % of week"]);
   assert.equal(foldSessions(rows)[0]!.text, "2 sessions on #70: implement, review · 20 min · ≈ 6.0 % of 5 h · 0.6 % of week");
 });
+
+test("GitHub's refusal to say who has push rights is a row with the reason (decision 221)", () => {
+  const reason = "GitHub refused to say who has push rights (403). A reply on GitHub counts only from someone with push rights.";
+  const events = [event(-10, "github.push_rights_refused", "scopesoup", { repo: "harbour/tides", reason })];
+  const rows = buildActivity(input({ events }), T0).rows;
+  assert.deepEqual(rows.map((row) => [row.kind, row.text, row.detail, row.tone]), [["settings", "GitHub would not say who has push rights to harbour/tides", reason, "bad"]]);
+  assert.ok(ACTIVITY_EVENTS.includes("github.push_rights_refused"));
+});

@@ -6423,7 +6423,7 @@ test("an Item parked on two questions posts two question comments and the label;
   assert.match(w.runner.requests[1]?.vars?.itemBody ?? "", /Asked: Which unit\?\n  Answered: feet/);
 });
 
-test("on GitHub an earlier person's review still open is withdrawn when the next one is asked, so its answer is not taken for the new revision (decision 221)", async () => {
+test("on GitHub an earlier person's review still open is withdrawn when the next one is asked, so its answer is not taken for the new revision; another open question stays (decision 221)", async () => {
   const cfg = config({ level: 4, ...MERGES, review: { personReviews: "always" } });
   const w = world(cfg, [ghItem("1")]);
   w.queue = fakeQueue();
@@ -6438,14 +6438,18 @@ test("on GitHub an earlier person's review still open is withdrawn when the next
   await step(w, "1", "succeeded", IMPLEMENT_OK);
   // A review question about an older revision, left open (a job rebuilt after a lost store when that revision had no passing review).
   const old = await real.askQuestions!(ghRef("1"), [{ ...reviewQuestion("The reviewer approved scopesoup/1 at 1111111."), parked: "needs-review", step: "review" }]);
+  // And a question that is no review, asked by hand meanwhile: not the review's to withdraw.
+  const other = await real.askQuestions!(ghRef("1"), [{ question: "Which unit?", options: ["metres", "feet"], recommendation: "metres", parked: "needs-decision", step: "review" }]);
   const seen = await host.work.getWork(ghRef("1"));
   w.store.put(seen!, "sync", new Date(w.clock.ms).toISOString());
   assert.equal(w.store.get<WorkItem>(ghRef("1"))?.openQuestions?.[0]?.review, true);
   await step(w, "1", "succeeded", REVIEW_OK);
   assert.equal(parkedOf(loadJobs(w.store)[ghKey("1")])?.as, "needs-review");
   const after = await host.work.getWork(ghRef("1"));
-  assert.equal(after?.openQuestions?.length, 1);
-  assert.notEqual(after?.openQuestions?.[0]?.id, old!.ids[0]);
+  const open = after?.openQuestions ?? [];
+  assert.deepEqual(open.map((each) => !!each.review), [false, true]);
+  assert.equal(open[0]?.id, other!.ids[0]);
+  assert.notEqual(open[1]?.id, old!.ids[0]);
   assert.equal(readMarker(fake.comments.get("1")!.find((each) => String(each.id) === old!.ids[0])!.body)?.data.withdrawn, true);
 });
 

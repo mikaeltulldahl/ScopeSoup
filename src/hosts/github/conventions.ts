@@ -582,8 +582,8 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
 
   /** Issues with an open question. Their comments are listed again each poll, so a deleted one is seen (a free 304 when none changed). */
   const parkedIssues = new Set<string>();
-  /** Issues whose last read could not tell whether a reply's author may answer (`pushRights`): read again at the next poll. */
-  const unsure = new Set<string>();
+  /** Issues whose last read could not tell whether a reply's author may answer (`pushRights`), and when they may be read again for it. */
+  const unsure = new Map<string, number>();
 
   /**
    * The time of the issue's last `reopened` event, if it is newer than its `merged` marker. Read only for an open issue with
@@ -601,8 +601,8 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
     const list = [...(comments ?? [])];
     const self = await selfLogin();
     const rule = await deps.pushRights.mayAnswer(list, self);
-    // A reader's push rights that could not be read: the issue is read again at the next poll, though its comments did not change.
-    if (rule.failed) unsure.add(item.ref.id);
+    // A reader's push rights that could not be read: the issue is read again once they may be asked again, though its comments did not change.
+    if (rule.failed) unsure.set(item.ref.id, rule.failed.again);
     else unsure.delete(item.ref.id);
     const thread = readThread(item.ref, list, self, rule.may);
     const record = recordIn(records, item.ref);
@@ -662,11 +662,12 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
       const changed = await pollComments(since);
       const gone = new Set<string>();
       for (const id of await relistParked(gone)) changed.add(id);
-      for (const id of unsure) changed.add(id);
+      for (const [id, again] of unsure) if (again <= deps.now()) changed.add(id);
       // A parkedIssues issue that was transferred or deleted leaves the board now, not at the next full sync.
       const removed: Ref[] = [];
       const movedTo: Record<string, string> = {};
       for (const id of gone) {
+        unsure.delete(id);
         const ref = workRef(scope, Number(id));
         try {
           const item = await work.getWork(ref);
@@ -682,9 +683,21 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
       const listed = new Set(page.items.map((item) => item.ref.id));
       const extra: WorkItem[] = [];
       for (const id of changed) {
-        if (listed.has(id)) continue;
-        const item = await work.getWork(workRef(scope, Number(id)));
+        if (listed.has(id) || removed.some((each) => each.id === id)) continue;
+        const ref = workRef(scope, Number(id));
+        let item: WorkItem | null;
+        try {
+          item = await work.getWork(ref);
+        } catch (error) {
+          // Moved or deleted since its comments changed (or since its readers' rights failed): it leaves the board, as a `gone` one does.
+          if (!(error instanceof WorkGone)) throw error;
+          unsure.delete(id);
+          removed.push(ref);
+          if (error.movedTo) movedTo[`${ref.host}:${ref.kind}:${ref.id}`] = error.movedTo;
+          continue;
+        }
         if (item) extra.push(item);
+        else unsure.delete(id);
       }
       if (page.unchanged && extra.length === 0 && removed.length === 0) return page;
       const items = [...page.items, ...extra];

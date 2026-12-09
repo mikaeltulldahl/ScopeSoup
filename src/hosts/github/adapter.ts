@@ -50,8 +50,8 @@ export interface GitHubConfig {
   records?: Records;
   /** Told the name of each label Scope Soup created (not one that existed), for offboarding's manifest. */
   onLabelCreated?: (name: string) => void;
-  /** Where a problem that does not stop the host is said (the token may not read who has push rights). Default `console.warn`. */
-  log?: (line: string) => void;
+  /** Told once when the token may not read who has push rights (decision 221), for the person to see. Default `console.warn`. */
+  onRightsRefused?: (line: string) => void;
 }
 
 export interface GitHubHost extends Host {
@@ -249,7 +249,7 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
   };
 
   // Who may answer: people with push rights, asked of GitHub and kept a while (decision 221).
-  const rights = pushRights(client, now, config.log ?? ((line: string) => console.warn(line)));
+  const rights = pushRights(client, now, config.onRightsRefused ?? ((line: string) => console.warn(line)));
   const commented = config.conventions
     ? withConventions(plainWork, { client, scope, ownLogin, now, pushRights: rights, bodySha: (id) => bodyShas.get(id), ...(records ? { records } : {}) })
     : plainWork;
@@ -568,12 +568,16 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     if (missed.length > 0) throw new Error(`GitHub answered but did not apply it on #${subject.id} (${missed.join("; ")}). Labels, assignees and dependencies need push access.`);
   };
 
-  /** The issue's comments (the path the conventions layer lists too, so they share one ETag) and its questions and answers. */
+  /**
+   * The issue's comments (the path the conventions layer lists too, so they share one ETag) and its questions and answers; `unsure` when a
+   * reply's author's push rights could not be read now, a failure that may pass.
+   */
   async function threadOf(subject: Ref): Promise<ThreadRead> {
     const self = await ownLogin();
     const comments = (await client.list<RestComment>(r(`/issues/${subject.id}/comments?per_page=100`))).data;
     const own = self?.toLowerCase() ?? null;
-    return { comments, self, thread: readThread(subject, comments, own, (await rights.mayAnswer(comments, own)).may) };
+    const rule = await rights.mayAnswer(comments, own);
+    return { comments, self, thread: readThread(subject, comments, own, rule.may), ...(rule.failed?.passing ? { unsure: true as const } : {}) };
   }
 
   /** A comment over the limit is refused before anything is written. */

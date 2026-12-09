@@ -232,6 +232,10 @@ async function main(): Promise<void> {
     (key, reason) => {
       console.log(`Jira: ${key} ${reason}`);
       store.appendEvent({ kind: "jira.created_outside_filter", subject: `jira:work:${key}`, actor: "scopesoup", data: { reason: `${key} ${reason}` } }, iso());
+    },
+    (repo, reason) => {
+      console.log(`GitHub: ${reason}`);
+      store.appendEvent({ kind: "github.push_rights_refused", actor: "scopesoup", data: { repo, reason } }, iso());
     });
   if (first?.config) {
     recordInManifest(configFile, [

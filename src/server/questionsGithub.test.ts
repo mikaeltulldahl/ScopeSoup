@@ -23,8 +23,8 @@ import { createServer } from "./server.ts";
 const at = "2026-11-22T09:00:00Z";
 const R = "/repos/harbour/tides/issues";
 const LABEL = "scopesoup:needs-decision";
-const fake = fakeIssues("harbour/tides", [1, 2, 3, 4, 5, 6]);
-const hostOf = () => createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
+const fake = fakeIssues("harbour/tides", [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+const hostOf = (now?: () => number) => createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot", ...(now ? { now } : {}) });
 const ref = (id: string): Ref => ({ host: "github", kind: "work", id });
 const key = (id: string): string => `github:work:${id}`;
 const DECISIONS: Decision[] = [
@@ -170,9 +170,10 @@ describe("questions and answers as comments", () => {
     fresh.close();
   });
 
-  test("a reply whose author's push rights could not be read counts at a later poll, though no comment changed (decision 221)", async () => {
+  test("a reply whose author's push rights could not be read counts at a later poll once they may be asked again, though no comment changed (decision 221)", async () => {
     await actions.askQuestions!(ref("6"), [asking[0]!]);
-    const host = hostOf();
+    let clock = Date.parse(at);
+    const host = hostOf(() => clock);
     const first = await host.work.listWork();
     assert.deepEqual(first.items.find((each) => each.ref.id === "6")?.openQuestions?.map((each) => each.question), ["Round up or down?"]);
     fake.permissions.set("mender", "write");
@@ -182,8 +183,74 @@ describe("questions and answers as comments", () => {
     fake.reply(5, "passer-by", "NONE", "Plain talk.");
     const second = await host.work.listWork(first.cursor);
     assert.equal(second.items.find((each) => each.ref.id === "6")?.answers, undefined);
+    const asked = (): number => fake.calls.filter((call) => call.includes("/collaborators/mender/")).length;
+    assert.equal(asked(), 1);
+    // Before its wait is over, the next poll neither asks again nor reads issue 6 for it.
+    clock += 1000;
     const third = await host.work.listWork(second.cursor);
-    assert.deepEqual(third.items.find((each) => each.ref.id === "6")?.answers?.map((each) => [each.answer, each.by]), [["down", "mender"]]);
+    assert.equal(asked(), 1);
+    assert.equal(third.items.find((each) => each.ref.id === "6")?.answers, undefined);
+    clock += 60_000;
+    const fourth = await host.work.listWork(third.cursor);
+    assert.deepEqual(fourth.items.find((each) => each.ref.id === "6")?.answers?.map((each) => [each.answer, each.by]), [["down", "mender"]]);
+  });
+
+  test("an issue deleted while a reply's push rights could not be read leaves the board, and the polls go on (decision 221)", async () => {
+    await actions.askQuestions!(ref("7"), [asking[0]!]);
+    let clock = Date.parse(at);
+    const host = hostOf(() => clock);
+    const first = await host.work.listWork();
+    fake.permissions.set("fixer", "write");
+    fake.reply(7, "fixer", "NONE", "A1: up");
+    fake.fail((call) => call.includes("/collaborators/fixer/"), 502);
+    const second = await host.work.listWork(first.cursor);
+    assert.equal(second.items.find((each) => each.ref.id === "7")?.answers, undefined);
+    fake.deleteIssue(7);
+    clock += 60_000;
+    const third = await host.work.listWork(second.cursor);
+    assert.deepEqual(third.removed?.filter((each) => each.id === "7").map((each) => each.id), ["7"]);
+    // It is not looked for again.
+    fake.clear();
+    clock += 60_000;
+    await host.work.listWork(third.cursor);
+    assert.deepEqual(fake.calls.filter((call) => call.includes(`${R}/7`)), []);
+  });
+
+  test("while GitHub refuses to say who has push rights, the polls do not ask again for the while, and it is said once (decision 221)", async () => {
+    await actions.askQuestions!(ref("8"), [asking[0]!]);
+    let clock = Date.parse(at);
+    const warned: string[] = [];
+    const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot", now: () => clock, onRightsRefused: (line) => warned.push(line) });
+    fake.reply(8, "deckhand", "NONE", "A1: up");
+    fake.reply(8, "bosun", "NONE", "A1: down");
+    fake.fail((call) => /\/collaborators\/(deckhand|bosun)\//.test(call), 403, { times: 2 });
+    fake.clear();
+    let cursor = (await host.work.listWork()).cursor;
+    for (const step of [1000, 30_000, 60_000]) {
+      clock += step;
+      cursor = (await host.work.listWork(cursor)).cursor;
+    }
+    assert.equal(fake.calls.filter((call) => /\/collaborators\/(deckhand|bosun)\//.test(call)).length, 2);
+    assert.equal(warned.length, 1);
+  });
+
+  test("a board answer is not posted over a reply whose author's push rights could not be read now: it is tried again later (decision 221)", async () => {
+    const asked = await actions.askQuestions!(ref("9"), [asking[0]!]);
+    let clock = Date.parse(at);
+    const write = hostOf(() => clock).write!;
+    fake.permissions.set("mate", "write");
+    fake.reply(9, "mate", "NONE", "A1: up");
+    fake.fail((call) => call.includes("/collaborators/mate/"), 502);
+    const posts = (): number => fake.calls.filter((call) => call === `POST ${R}/9/comments`).length;
+    const before = posts();
+    await assert.rejects(write.answerQuestion!(ref("9"), asked!.ids[0]!, { answer: "down" }), { name: "WriteLater" });
+    await assert.rejects(write.settleQuestions!(ref("9")), { name: "WriteLater" });
+    await assert.rejects(write.withdrawQuestions!(ref("9"), []), { name: "WriteLater" });
+    assert.equal(posts(), before);
+    // Once the rights can be read, the reply is the answer.
+    clock += 60_000;
+    await assert.rejects(write.answerQuestion!(ref("9"), asked!.ids[0]!, { answer: "down" }), { name: "AlreadyAnswered" });
+    assert.equal(posts(), before);
   });
 
   test("a reply answers only from a person with push rights: not a read-only member, a triager, a bot or a stranger; rights are asked once a while (decision 221)", async () => {
