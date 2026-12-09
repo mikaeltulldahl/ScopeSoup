@@ -157,4 +157,15 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { kind: "tick" },
     ]);
   });
+
+  test("A1 and A2: seed 6, shrunk: a question whose post failed for a reason that can pass is posting, nobody's turn (#452)", async () => {
+    for (const rule of ["A1", "A2"]) {
+      await holdsOn(rule, { items: 4, level: 3, slots: 3, steps: 80, profile: "rough", on: "github" }, [
+        { kind: "network", how: "lost", after: 6 },
+        { kind: "tick" },
+        { kind: "end", item: "1001", v: 831324 },
+        { kind: "tick" },
+      ]);
+    }
+  });
 });

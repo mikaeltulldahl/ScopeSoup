@@ -245,6 +245,8 @@ export const RULES: Rule[] = [
         if (!i.card) return null;
         const personTurn = i.card.actor === "anyone" || i.card.actor === "person";
         if (i.w.kind === "session" && !i.w.settling && personTurn) return `${i.id} is a person's turn while a ${i.w.role} session works on it`;
+        // What an issue host could not take yet is posted again by Scope Soup at each tick: nobody's turn (#452).
+        if (i.w.kind === "posting" && i.card.actor !== "nobody") return `${i.id} waits to post again what its host could not take, but the card's actor is ${i.card.actor}`;
         const answered = i.w.kind === "person" && i.w.why !== "holds" && answeredThere(i, o.machine);
         if (answered && personTurn && i.card.waits !== "a push that fails" && !i.item.needsDecision) return `${i.id} is a person's turn ("${i.card.reason}"), though a person on another machine's board answered it`;
         if (i.w.kind === "person" && i.w.why !== "holds" && !personTurn && !answered) return `${i.id} waits for a person (${wText(i.w)}) but the card's actor is ${i.card.actor}`;
@@ -281,7 +283,8 @@ export const RULES: Rule[] = [
         const open = (i.host.openQuestions ?? []).filter((q) => !q.proposal && !elsewhere(q)).length;
         const personAsk = i.w.kind === "person" && i.w.why !== "holds";
         if (personAsk && !asks(i.w) && open > 1) return `${i.id} has ${open} open question lines on the host, but W is ${wText(i.w)}, which asks one thing`;
-        if (open > 0 && !personAsk && i.w.kind !== "session") return `${i.id} has ${open} open question line(s) on the host, but W is ${wText(i.w)}`;
+        // A post that reached the host though its answer was lost shows there before the next tick finds it and stops posting (#452).
+        if (open > 0 && !personAsk && i.w.kind !== "session" && i.w.kind !== "posting") return `${i.id} has ${open} open question line(s) on the host, but W is ${wText(i.w)}`;
         // Questions this machine owes the log (its outbox, decision 163) are asked here, and reach the host once written, as a post tried
         // again does.
         const owed = (i.item.openQuestions ?? []).some((q) => !q.proposal && q.by.agent && q.by.machine === o.machine && q.set === parkSet && !(i.host?.openQuestions ?? []).some((h) => h.set === q.set && h.question === q.question));

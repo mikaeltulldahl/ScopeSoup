@@ -17,6 +17,8 @@ export type W =
   | { kind: "person"; why: PersonWait; n?: number }
   /** Parked for a person, and nothing it asked is open any more (`settledInLog`): no person is waited for, the next tick goes on. */
   | { kind: "answered" }
+  /** Parked on what an issue host could not take yet (`retry: "post"`): nobody's turn, and each tick posts it again (#452). */
+  | { kind: "posting" }
   | { kind: "blocker"; on: string[] }
   | { kind: "queue" }
   | { kind: "start"; role: Role; cause: StartCause };
@@ -154,6 +156,7 @@ export function waitsFor(input: WaitInput): W {
   if (input.settling) return { kind: "session", role: input.settlingRole ?? role, settling: true };
   const parked = parkedOf(job);
   if (job && parked) {
+    if (parked.retry === "post") return { kind: "posting" };
     if (parked.as === "queued") return { kind: "queue" };
     if (parked.as === "handed-over") return { kind: "person", why: "merge" };
     if (settledInLog(item, job, input.claimant) || settledInComments(item, job)) return { kind: "answered" };
