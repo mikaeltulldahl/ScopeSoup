@@ -10,7 +10,7 @@
 // so a project whose data folder moved is not counted twice; the file is on the project's offboarding manifest.
 
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { recordInManifest } from "../config/manifest.ts";
 import type { AllowanceSessionUse } from "../core/allowanceBudget.ts";
@@ -37,16 +37,16 @@ export interface ProjectShare {
   config?: string;
   /** The newest usage reading this project got. */
   reading?: UsageSample;
-  /** Its sessions running now (a person's chat turns aside), and a start the pace allowed that is on its way. */
+  /** Its sessions running now that draw on the windows (a person's chat turns aside), and a start the pace allowed that is on its way. */
   running: { role: SessionRole; startedAt: string }[];
   /** Its sessions on a provider that counts a monthly allowance, started in the last month, with what each used. */
   allowance: (AllowanceSessionUse & { provider: string })[];
 }
 
 /**
- * What a project tells the others for the Usage tab's history (decision 215): its name, and over the last `HISTORY_MS` its sessions'
- * times and its readings (at most one per `READING_STEP_MS`). Kept apart from the share, in `history/<key>.json`, since only the
- * Usage tab reads it and the pace reads the shares at every check.
+ * What a project tells the others for splitting the windows' rises (decisions 215 and 220): its name, and over the last `HISTORY_MS`
+ * its sessions' times (those that draw on the windows) and its readings (at most one per `READING_STEP_MS`). Kept apart from the
+ * share, in `history/<key>.json`, since the pace reads the shares at every check and a history changes only every `HISTORY_EVERY_MS`.
  */
 export interface ProjectHistory {
   at: string;
@@ -257,6 +257,18 @@ export function folderMachineStore(dir: string, key: string, options: FolderOpti
   const budgetsFile = join(dir, "budgets.json");
   const projects = join(dir, "projects");
   const historyDir = join(dir, "history");
+  // Histories read, by file: the pace reads them at every tick (decision 220), and each is written only every `HISTORY_EVERY_MS`.
+  const historiesRead = new Map<string, { stamp: string; history: ProjectHistory | null }>();
+  const readHistory = (path: string): ProjectHistory | null => {
+    const stat = statSync(path, { throwIfNoEntry: false });
+    if (!stat) return null;
+    const stamp = `${stat.size} ${stat.mtimeMs}`;
+    const known = historiesRead.get(path);
+    if (known?.stamp === stamp) return known.history;
+    const history = historyOf(readJson(path));
+    historiesRead.set(path, { stamp, history });
+    return history;
+  };
   return {
     budgets: () => budgetsOf(readJson(budgetsFile)),
     setBudgets(change) {
@@ -290,7 +302,7 @@ export function folderMachineStore(dir: string, key: string, options: FolderOpti
         return [];
       }
       return names.flatMap((name) => {
-        const history = historyOf(readJson(join(historyDir, name)));
+        const history = readHistory(join(historyDir, name));
         return !history || (own !== undefined && history.config === own) ? [] : [{ ...history, key: name.slice(0, -".json".length) }];
       });
     },

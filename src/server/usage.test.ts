@@ -103,3 +103,34 @@ test("the Usage page is the account's: another project's sessions and readings c
     store.close();
   }
 });
+
+test("a session's share of the windows is split with the other projects' sessions, as the Usage tab splits it (decision 220)", () => {
+  const store = openStore(":memory:");
+  try {
+    const now = new Date("2026-11-25T12:00:00.000Z");
+    const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000).toISOString();
+    const window = (minutes: number, five: number) => ({ at: at(minutes), windows: [{ kind: "five_hour" as const, utilization: five, resetsAt: at(120) }] });
+    store.addUsageSample(window(-60, 0));
+    store.addUsageSample(window(0, 0.2));
+    const own = session("own", ref("work", 1), { role: "implement", status: "succeeded", startedAt: at(-60), finishedAt: at(0) });
+    store.put(own, "test", at(0));
+    const history = { key: "shop-1", at: at(0), name: "shop", sessions: [{ startedAt: at(-60), finishedAt: at(0) }], readings: [window(-60, 0), window(0, 0.2)] };
+    const view = buildUsageView(store, snapshot({ sessions: store.list("session") }), { span: "5h", ms: 5 * 3600_000 }, now, undefined, [], { histories: [history], name: "garden" });
+    const near = (actual: number | undefined, expected: number) => assert.ok(Math.abs((actual ?? 0) - expected) < 1e-9, `${actual} is not ${expected}`);
+    near(view.windows[0]!.shares.implement, 0.1);
+    const use = sessionUses(store, [own], now, [history]).get("own");
+    assert.equal(use?.kind, "windows");
+    if (use?.kind === "windows") near(use.five_hour, 0.1);
+    // Without the other projects' histories (no machine store), the whole rise is this session's, as before.
+    const alone = sessionUses(store, [own], now).get("own");
+    if (alone?.kind === "windows") near(alone.five_hour, 0.2);
+    else assert.fail("a windows share");
+    // This project's own session on Copilot draws on no window: the Usage tab gives it none of a rise either.
+    store.put(session("copilot", ref("work", 2), { role: "review", provider: "copilot", status: "succeeded", startedAt: at(-60), finishedAt: at(0) }), "test", at(0));
+    const withCopilot = buildUsageView(store, snapshot({ sessions: store.list("session") }), { span: "5h", ms: 5 * 3600_000 }, now, undefined, [], { histories: [history], name: "garden" });
+    near(withCopilot.windows[0]!.shares.review, 0);
+    near(withCopilot.windows[0]!.shares.implement, 0.1);
+  } finally {
+    store.close();
+  }
+});
