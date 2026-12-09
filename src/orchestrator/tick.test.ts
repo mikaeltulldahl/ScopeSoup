@@ -736,6 +736,26 @@ test("review roles and a person's review: the criterion holds when any role judg
   assert.match((await run(["no", undefined])).reason, /the reviewer did not say whether the project's criterion holds/);
 });
 
+test("review roles and a person's review: the criterion changed between two roles of one round, so a person reviews (decision 221)", async () => {
+  const cfg = (criteria: string) => config({ level: 4, ...MERGES, review: { roles: ROLES_463, personReviews: "criteria", personCriteria: criteria } });
+  let state: ReturnType<ConfigSource["load"]> = { config: cfg("it touches billing"), changed: true };
+  const w = world({ load: () => state }, [item("1")]);
+  w.queue = fakeQueue();
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  await step(w, "1", "succeeded", IMPLEMENT_OK);
+  w.runner.end("1", "succeeded", { ...REVIEW_OK, person: "no" });
+  await w.run();
+  state = { config: cfg("it touches authentication"), changed: true };
+  w.clock.ms += 1000;
+  await w.run();
+  assert.equal(w.runner.requests.at(-1)?.reviewer?.name, "style");
+  await step(w, "1", "succeeded", { ...REVIEW_OK, person: "no" });
+  assert.equal(parkedOf(w.job("1"))?.as, "needs-review");
+  assert.match(parkedOf(w.job("1"))?.reason ?? "", /not asked the project's criterion as it is now/);
+});
+
 test("review roles: a verdict on an earlier revision does not count; that role reviews the new one (#463)", async () => {
   const w = world(config({ level: 4, ...MERGES, review: { roles: ROLES_463 } }), [item("1")]);
   w.queue = fakeQueue();
@@ -6328,6 +6348,54 @@ test("an Item parked on two questions posts two question comments and the label;
   assert.equal(parkedOf(loadJobs(w.store)[ghKey("1")]), undefined);
   assert.deepEqual(roles(w), ["triage", "triage"]);
   assert.match(w.runner.requests[1]?.vars?.itemBody ?? "", /Asked: Which unit\?\n  Answered: feet/);
+});
+
+test("on GitHub a person's review is a question comment with the label; its answer is read from there, also once a failing push went through (decision 221)", async () => {
+  const cfg = config({ level: 4, ...MERGES, review: { personReviews: "always" } });
+  const w = world(cfg, [ghItem("1")]);
+  w.claimant = "scopesoup@laptop-a";
+  w.claims = true;
+  w.queue = fakeQueue();
+  w.store.addUsageSample(usage(0.1, 0.1));
+  const fake = fakeIssues("harbour/tides", [1]);
+  for (const issue of fake.issues.values()) issue.labels.push({ name: "scopesoup:todo" });
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
+  const real = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => cfg, store: w.store });
+  Object.assign(w.depsFor().actions, { askQuestions: real.askQuestions, settleQuestions: real.settleQuestions, withdrawQuestions: real.withdrawQuestions, keepAnswers: real.keepAnswers });
+  const ghJob = () => loadJobs(w.store)[ghKey("1")];
+  const sync = async (): Promise<void> => {
+    const item = await host.work.getWork(ghRef("1"));
+    if (item) w.store.put(item, "sync", new Date(w.clock.ms).toISOString());
+  };
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  await step(w, "1", "succeeded", IMPLEMENT_OK);
+  // The push of the work fails from here on, so the park keeps work only here.
+  w.runner.aheadOfRemote = true;
+  w.runner.saveFails = true;
+  await step(w, "1", "succeeded", REVIEW_OK);
+  const parked = parkedOf(ghJob());
+  assert.equal(parked?.as, "needs-review");
+  const comment = fake.comments.get("1")!.at(-1)!;
+  assert.deepEqual(parked?.questions, [String(comment.id)]);
+  assert.equal(readMarker(comment.body)?.data.parked, "needs-review");
+  assert.match(comment.body!, /^\*\*Q1: The reviewer approved scopesoup\/1/);
+  assert.deepEqual(labelsOn(fake), ["scopesoup:needs-decision"]);
+  assert.ok(ghJob()?.unpushed);
+  // A collaborator approves on GitHub while the push fails: the job waits for the push, and the answer is not lost.
+  fake.reply(1, "kim", "COLLABORATOR", "A1: Approve");
+  await sync();
+  await w.run();
+  assert.equal(parkedOf(ghJob())?.as, "needs-review");
+  w.runner.saveFails = false;
+  for (let i = 0; i < 4 && parkedOf(ghJob())?.as !== "queued"; i++) {
+    w.clock.ms += 1000;
+    await w.run();
+  }
+  assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /Answered: Approve$/);
+  assert.equal(parkedOf(ghJob())?.as, "queued");
+  assert.equal((w.queue as ReturnType<typeof fakeQueue>).enqueued.length, 1);
+  assert.deepEqual(labelsOn(fake), []);
 });
 
 test("a deleted question comment un-parks the Item, and it starts again at its triage; a quiet poll costs nothing", async () => {

@@ -4,6 +4,7 @@
 
 import assert from "node:assert/strict";
 import { before, describe, test } from "node:test";
+import { reviewQuestion } from "../core/personReview.ts";
 import { linkQuestion } from "../core/questions.ts";
 import { askOfParked } from "../core/testing.ts";
 import { validateConfig } from "../config/validate.ts";
@@ -24,7 +25,7 @@ import { recoverFromLogs, rewriteRounds } from "./recover.ts";
 
 const at = "2026-11-22T09:00:00Z";
 const R = "/repos/harbour/tides/issues";
-const fake = fakeIssues("harbour/tides", [1, 2, 3, 4, 5, 6, 7]);
+const fake = fakeIssues("harbour/tides", [1, 2, 3, 4, 5, 6, 7, 8, 9]);
 const records = fake.records.machine("laptop-a");
 const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records, login: "scopesoup-bot", now: () => Date.parse(fake.clock) });
 const ref = (id: string): Ref => ({ host: "github", kind: "work", id });
@@ -235,5 +236,36 @@ describe("recovery from GitHub", () => {
     assert.equal(parkedOf(job), undefined, events.join("\n"));
     assert.equal(stepAt(job), "review");
     assert.equal(job.head, "d".repeat(40));
+  });
+
+  test("a person's review is a question comment: after a store delete it waits again; answered, Approve hands that revision over and findings go to the implementor (decision 221)", async () => {
+    const sha = "e".repeat(40);
+    const reviewed = async (id: string): Promise<string> => {
+      fake.issues.get(id)!.labels.push("scopesoup:todo");
+      const actions = actionsOn(openStore(":memory:"));
+      await actions.appendLog(ref(id), "session", { role: "triage", outcome: "succeeded", summary: "Ready, small.", size: "small", next: "implement" });
+      await actions.appendLog(ref(id), "revision", { sha, branch: `scopesoup/${id}` });
+      await actions.appendLog(ref(id), "session", { role: "implement", outcome: "succeeded", summary: "Built it.", next: "review" });
+      await actions.appendLog(ref(id), "review", { sha, verdict: "pass", findings: [] });
+      const asked = await actions.askQuestions!(ref(id), [{ ...reviewQuestion(`The reviewer approved scopesoup/${id}. A person reviews it before the merge queue.`), parked: "needs-review", step: "review" }]);
+      await actions.appendLog(ref(id), "session", { role: "review", outcome: "succeeded", summary: "approve" });
+      return asked!.ids[0]!;
+    };
+    const comment = await reviewed("8");
+    let { jobs } = await deletedStore();
+    assert.equal(parkedOf(jobs[key("8")])?.as, "needs-review");
+    assert.deepEqual(parkedOf(jobs[key("8")])?.questions, [comment]);
+    assert.equal(stepAt(jobs[key("8")]!), "review");
+    fake.reply(8, "robin", "OWNER", "A1: Approve");
+    ({ jobs } = await deletedStore());
+    assert.equal(jobs[key("8")]?.at.kind, "hand-over");
+    assert.equal(jobs[key("8")]?.personApproved, sha);
+
+    await reviewed("9");
+    fake.reply(9, "robin", "OWNER", "A1: Rename the table.");
+    ({ jobs } = await deletedStore());
+    assert.equal(stepAt(jobs[key("9")]!), "implement");
+    assert.equal(parkedOf(jobs[key("9")]), undefined);
+    assert.match(jobs[key("9")]?.resumeWith ?? "", /asks for these changes:\nRename the table\./);
   });
 });

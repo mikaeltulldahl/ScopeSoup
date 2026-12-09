@@ -11,7 +11,8 @@ import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
 import type { Ref, WorkItem } from "../model/types.ts";
 import { createHostActions } from "../orchestrator/hostActions.ts";
 import type { Decision, Job } from "../orchestrator/jobs.ts";
-import { loadJobs, postingReason, saveJobs, parkedOf } from "../orchestrator/jobs.ts";
+import { loadJobs, postingReason, saveJobs, parkedOf, questionsSettled, releaseIn } from "../orchestrator/jobs.ts";
+import { reviewQuestion } from "../core/personReview.ts";
 import type { ItemPage } from "../core/views.ts";
 import { knownAnswers } from "../store/answers.ts";
 import type { Store } from "../store/store.ts";
@@ -22,7 +23,7 @@ import { createServer } from "./server.ts";
 const at = "2026-11-22T09:00:00Z";
 const R = "/repos/harbour/tides/issues";
 const LABEL = "scopesoup:needs-decision";
-const fake = fakeIssues("harbour/tides", [1, 2, 3]);
+const fake = fakeIssues("harbour/tides", [1, 2, 3, 4]);
 const hostOf = () => createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
 const ref = (id: string): Ref => ({ host: "github", kind: "work", id });
 const key = (id: string): string => `github:work:${id}`;
@@ -167,5 +168,32 @@ describe("questions and answers as comments", () => {
     assert.deepEqual(three.answers?.map((each) => each.answer), ["down", "metres"]);
     assert.deepEqual(knownAnswers(fresh).map((each) => `${each.subject.id} ${each.answer}`), ["2 down", "2 metres", "3 down", "3 metres"]);
     fresh.close();
+  });
+
+  test("a person's review answered on the board while the push fails: the answer is on GitHub, and the job goes on from it once the push went through (decision 221)", async () => {
+    const head = "4".repeat(40);
+    const reason = "The reviewer approved scopesoup/4. A person reviews it before the merge queue.";
+    const asked = await actions.askQuestions!(ref("4"), [{ ...reviewQuestion(reason), parked: "needs-review", step: "review" }]);
+    const job: Job = {
+      item: ref("4"), workspace: "/srv/clone-4", branch: "scopesoup/4", failures: 0, fixRounds: 0, startedAt: at, head, reviewedHead: head,
+      triage: { ready: true, size: "small", paths: [] }, implement: { done: true, summary: "Built." }, review: { verdict: "approve", findings: [] },
+      unpushed: { since: at, lastError: "the remote did not answer" },
+      at: { kind: "parked", step: "review", parked: { as: "needs-review", reason, at, questions: asked!.ids, askedAt: asked!.at } },
+    };
+    saveJobs(store, { ...loadJobs(store), [key("4")]: job });
+    const reply = await answer({ ref: key("4"), answer: "Approve" });
+    assert.equal(reply.status, 200, await reply.clone().text());
+    assert.equal(((await reply.json()) as { released: boolean }).released, false);
+    assert.equal(item("4").answers?.at(-1)?.review, true);
+    // The push went through: the tick's look at the question comment (`followQuestions`) releases it with the answer.
+    const waiting = loadJobs(store)[key("4")]!;
+    assert.equal(parkedOf(waiting)?.as, "needs-review");
+    delete waiting.unpushed;
+    const settled = questionsSettled(waiting, item("4"));
+    assert.equal(settled?.withdrawn, false);
+    const jobs = { [key("4")]: waiting };
+    assert.ok(releaseIn(jobs, key("4"), "scopesoup", "go-on", "Approve"));
+    assert.equal(jobs[key("4")]?.at.kind, "hand-over");
+    assert.equal(jobs[key("4")]?.personApproved, head);
   });
 });

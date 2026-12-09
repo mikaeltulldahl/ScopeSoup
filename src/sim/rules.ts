@@ -9,6 +9,7 @@ import { itemTextHash } from "../core/answerReuse.ts";
 import { lostText, textLines } from "../core/movedText.ts";
 import type { RestructureOp } from "../model/restructure.ts";
 import { refKey } from "../model/types.ts";
+import type { LogRecord } from "../model/types.ts";
 import type { ItemWrite } from "./metaHost.ts";
 import type { Restructured } from "./world.ts";
 import { SIM_REVIEWERS } from "./world.ts";
@@ -535,7 +536,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "B7",
-    why: "No repeat without new input: no session of a role twice on the same input after a settled result; under Fair at most 3 asks per Item (#171, #196, #197).",
+    why: "No repeat without new input: no session of a role twice on the same input after a settled result; under Fair at most 3 asks per Item, 4 where a person reviews every change (#171, #196, #197, decision 221).",
     check(o, prev, memo) {
       // The session that last started on each input, and the step it started at: session ids start again with a new store.
       const seen = (memo.inputs ??= {}) as Record<string, { session: string; step: number }>;
@@ -563,7 +564,9 @@ export const RULES: Rule[] = [
         if (before && beforeSettled && last?.settled && !dropped && !picked) return `a ${s.role} session started again on ${s.item.split(":").pop()} with the same input as session ${before.session}, after it succeeded`;
         seen[key] = { session: s.session, step: o.step };
       }
-      for (const [key, n] of o.ledger.asksInFair) if (n > 3) return `under Fair, ${key.split(":").pop()} was asked ${n} times`;
+      // A person's review of the approved change is one ask more, where a person reviews every change (decision 212; GitHub seed 20).
+      const most = o.personReviews ? 4 : 3;
+      for (const [key, n] of o.ledger.asksInFair) if (n > most) return `under Fair, ${key.split(":").pop()} was asked ${n} times`;
       return first(o.items, (i) => {
         const asked = askOf(i.job);
         const rewrite = i.w.kind === "person" && i.w.why === "rewrite" && asked?.is === "rewrite" ? asked.rewrite : undefined;
@@ -1956,24 +1959,49 @@ export const RULES: Rule[] = [
   },
   {
     id: "R2",
-    why: "Where a person reviews every approved change, the merge queue takes only the revision a person approved after the reviewer did: their Approve, or their Merge queue pick (decision 212).",
+    why: "Where a person reviews every approved change, the merge queue takes only a revision a person approved after the reviewer did: their Approve (on any board, or on the host), or their Merge queue pick (decision 212).",
     check(o, prev, memo) {
-      const approved = (memo.approved ??= {}) as Record<string, string>;
-      // A person's Approve of the review it waited for, or their Merge queue pick: for the revision the reviewer approved then.
+      const approved = (memo.approved ??= {}) as Record<string, string[]>;
+      const add = (key: string, sha: string): void => {
+        const list = (approved[key] ??= []);
+        if (!list.includes(sha)) list.push(sha);
+      };
+      // A person's Merge queue pick on this board, or their Approve of the review it waited for: for the revision the reviewer approved then.
       for (const r of o.requests) {
         if (r.status !== 200 || r.item === undefined) continue;
         const before = prev?.items.find((each) => each.key.endsWith(`:${r.item}`));
         const head = before?.job?.reviewedHead;
         if (!head) continue;
         const approves = r.path === "/api/answer" && parkedOf(before!.job)?.as === "needs-review" && picks(String(r.body.answer ?? ""), "Approve");
-        if (approves || (r.path === "/api/item/move" && r.body.to === "merge-queue")) approved[before!.key] = head;
+        if (approves || (r.path === "/api/item/move" && r.body.to === "merge-queue")) add(before!.key, head);
+      }
+      // A person's Approve as the Item's shared record has it, given on any machine's board or on the host (decision 221): for the
+      // revision of the newest review line before the person's review was asked.
+      for (const i of o.items) {
+        const reviewedBefore = (log: readonly LogRecord[], at: number): string | undefined => {
+          const line = log.filter((each) => each.kind === "review" && each.by.agent && Date.parse(each.at) <= at).at(-1);
+          return typeof line?.fields.sha === "string" ? line.fields.sha : undefined;
+        };
+        const log = i.item.log ?? [];
+        for (const answer of log) {
+          if (answer.kind !== "answer" || answer.by.agent || !picks(String(answer.fields.answer ?? ""), "Approve")) continue;
+          const asked = log.find((q) => q.kind === "question" && q.fields.parked === "needs-review" && ((typeof answer.fields.toSet === "string" && q.fields.set === answer.fields.toSet) || (typeof answer.fields.to === "string" && Date.parse(answer.fields.to) === Date.parse(q.at))));
+          const sha = asked && reviewedBefore(log, Date.parse(asked.at));
+          if (sha) add(i.key, sha);
+        }
+        const record = i.item.hostRecord?.log ?? [];
+        for (const answer of i.item.answers ?? []) {
+          if (!answer.review || !answer.askedAt || !picks(answer.answer, "Approve")) continue;
+          const sha = reviewedBefore(record, Date.parse(answer.askedAt));
+          if (sha) add(i.key, sha);
+        }
       }
       if (!o.personReviews || !prev) return null;
       return first(o.items, (i) => {
         const was = prevOf(prev, i.key)?.job;
         // What the queue took, not what was reviewed: a commit while it waited (a chat turn, a push) is not what the person approved.
         if (!i.job?.queued || was?.queued !== undefined) return null;
-        return approved[i.key] === i.job.queued ? null : `${i.id} went into the merge queue at ${i.job.queued.slice(0, 7)}, which no person approved after its reviewer did`;
+        return approved[i.key]?.includes(i.job.queued) ? null : `${i.id} went into the merge queue at ${i.job.queued.slice(0, 7)}, which no person approved after its reviewer did`;
       });
     },
   },

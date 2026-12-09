@@ -168,7 +168,9 @@ export const SITUATIONS: Situation[] = [
       "  read comments",
       "keep again: done",
       "  read comments",
-      "shows 3 comments, labelled; c2 = \"down\" by Ada; c3 = \"feet\" by <robin>; c1 = \"Accepted.\" by Ada (accepted)",
+      // The kept answers in the order they were given (the rewrite accepted with c2's answer, robin's reply after), as a read before
+      // the comments went listed them (decision 221).
+      "shows 3 comments, labelled; c2 = \"down\" by Ada; c1 = \"Accepted.\" by Ada (accepted); c3 = \"feet\" by <robin>",
       "answer the kept one again: AlreadyAnswered: Question c3 on <item> has an answer already.",
       "  read comments",
     ],

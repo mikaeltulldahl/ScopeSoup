@@ -330,6 +330,8 @@ export class SimGithub {
     const label = (each: AskedComment): string => {
       const recommended = each.options.find((option) => option === each.recommendation || option.startsWith(`${each.recommendation}:`));
       if (recommended && (plain || r.chance(0.5))) return each.recommendation!;
+      // Under Fair a question with options and none recommended gets its first, as on the board (a person's review: Approve).
+      if (plain && !recommended && each.options.length > 0) return each.options[0]!.split(":")[0]!;
       return r.chance(0.6) ? (r.pick(each.options)?.split(":")[0] ?? "Go on.") : `In my words ${r.int(1000)}`;
     };
     const answer = label(asked);

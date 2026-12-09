@@ -253,6 +253,8 @@ export interface ReviewerVerdict {
   key: string;
   head: string;
   review: ReviewAnswer;
+  /** The criterion for a person's review this role's session was asked to judge (decision 212), if any. */
+  asked?: string;
 }
 
 /**
@@ -263,8 +265,13 @@ export type JobParked = { reason: string; at: string } & ParkedCase;
 
 /** What a park is beside its reason and time: one case per `as`, and the escalation's three. */
 export type ParkedCase =
-  /** The good ends of the cycle, and a person's review of the approved change (decision 212): nothing more. */
-  | Only<"queued" | "handed-over" | "needs-review", {}>
+  /** The good ends of the cycle: nothing more. */
+  | Only<"queued" | "handed-over", {}>
+  /**
+   * A person's review of the approved change (decision 212). On an issue host (GitHub, Jira) it is a question comment, as a question is
+   * (decision 221): `questions`, `texts` and `askedAt` as for a question.
+   */
+  | Only<"needs-review", { questions?: string[]; texts?: AskedText[]; askedAt?: string }>
   /** `verdict`: parked by triage's verdict (not ready, or too large): a person may overrule it with Implement anyway. */
   | Only<"not-ready", { verdict?: true }>
   /**
@@ -282,9 +289,10 @@ export type ParkedCase =
   /**
    * A question whose questions or rewrite could not be posted on an issue host (GitHub) for a reason that can change (down, a 5xx, a rate
    * limit): each tick posts them again by itself, and then it is the question again, with its own reason (`posting`). On the meta branch
-   * the log's question lines are owed in the outbox instead (decision 163). `byStep` as for the question.
+   * the log's question lines are owed in the outbox instead (decision 163). `byStep` as for the question; `review`: it is a person's
+   * review of the approved change (decision 221), which it is again once posted.
    */
-  | Only<"escalated", { byStep?: true; retry: "post"; posting: string }>;
+  | Only<"escalated", { byStep?: true; retry: "post"; posting: string; review?: true }>;
 
 /** What a park can start as: any case but a post tried again, which only a failed post makes. */
 export type Parking = Exclude<ParkedCase, { retry: "post" }>;
@@ -303,6 +311,7 @@ interface ParkedFields {
   questions: string[];
   texts: AskedText[];
   askedAt: string;
+  review: true;
 }
 
 /** A case of `JobParked`: `as`, its own fields, and the other cases' fields absent. */

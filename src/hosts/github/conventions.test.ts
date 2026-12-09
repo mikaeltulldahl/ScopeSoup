@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createGitHubHost } from "./adapter.ts";
-import { answerBody, answersBody, applyThread, hostRecordOf, readMarker, readReplies, readReply, readThread, rewriteBody, withMarker, writeMarker } from "./conventions.ts";
+import { answerBody, answersBody, applyThread, hostRecordOf, keepAnswered, readMarker, readReplies, readReply, readThread, rewriteBody, withMarker, writeMarker } from "./conventions.ts";
 import { FAKE_API, fakeGitHub } from "./fakeFetch.ts";
 import { fakeIssues, ISSUES_API } from "./fakeIssues.ts";
 import { R, REPO, issue } from "./fixtures.ts";
@@ -80,6 +80,20 @@ test("an answer comment marked migrated still counts as given at its own at; not
     ["Metric", "Ada", "2026-10-01T12:00:00Z", "Which unit?"],
     ["Metric", "Ada", "2026-11-10T08:00:00Z", "Which unit?"],
   ]);
+});
+
+test("a person's review is a question comment marked needs-review, and its answer says so; a kept answer whose comment went keeps its place by time (decision 221)", () => {
+  const review = comment(withMarker("**Q1: Review it.**", "question", { n: 1, question: "Review it.", options: [{ label: "Approve", description: "into the merge queue" }], parked: "needs-review", step: "review" }), { id: 1 });
+  const other = question(2, "Which store format?", { id: 2, created_at: "2026-11-10T09:00:00Z" });
+  const thread = readThread(SUBJECT, [review, other, comment("A2: SQLite", { id: 4, user: { login: "kim" }, author_association: "COLLABORATOR", created_at: "2026-11-10T09:30:00Z" })], SELF);
+  assert.deepEqual(thread.openQuestions.map((each) => [each.id, each.review]), [["1", true]]);
+  assert.equal(thread.answers[0]?.review, undefined);
+  // The answer to Q1 was given at 09:10 and its comment deleted since: the record's copy goes before the 09:30 answer, as it stood.
+  const kept = keepAnswered(SUBJECT, thread, new Map([["1", { answer: "Approve", by: "robin", at: "2026-11-10T09:10:00Z", review: true as const }]]));
+  assert.deepEqual(kept.answers.map((each) => [each.to, each.answer, each.review]), [["1", "Approve", true], ["2", "SQLite", undefined]]);
+  assert.deepEqual(kept.openQuestions, []);
+  const answered = readThread(SUBJECT, [review, comment("A1: Approve", { id: 3, user: { login: "kim" }, author_association: "COLLABORATOR" })], SELF);
+  assert.deepEqual(answered.answers.map((each) => [each.answer, each.review]), [["Approve", true]]);
 });
 
 test("answers: a marker from a collaborator, An: by number, a bare A: for the newest, unknown numbers ignored", () => {

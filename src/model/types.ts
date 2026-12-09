@@ -247,6 +247,8 @@ export interface OpenQuestion {
   rewrite?: { round: number; questions: string[] };
   /** The park that asked it (a meta-branch log's `set`): an answer names it too, as two parks of one instant may ask the same text. */
   set?: string;
+  /** It is a person's review of the approved change (decision 212; a question comment's `parked`, GitHub and Jira). */
+  review?: true;
 }
 
 /** An item whose text was changed on two machines: what it says now and each version put aside (`id` names it in a resolution). */
@@ -618,6 +620,8 @@ export interface RecordedAnswer {
   at: string;
   /** A person's decision on a triage rewrite (GitHub, Jira): which one, when this answers the rewrite's own comment. */
   proposal?: "accepted" | "edited" | "rejected";
+  /** It answers a person's review of the approved change (GitHub, Jira; decision 221): a lost store reads it back as that review's answer. */
+  review?: true;
 }
 
 // --- Budget ---

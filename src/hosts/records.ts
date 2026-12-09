@@ -192,6 +192,7 @@ function foldAnswer(record: ItemRecord, value: unknown): void {
   for (const name of ["question", "askedAt", "textHash"] as const) if (str(fields[name])) kept[name] = str(fields[name]);
   if (Array.isArray(fields.options)) kept.options = fields.options.filter((each): each is string => typeof each === "string");
   if (fields.proposal === "accepted" || fields.proposal === "edited" || fields.proposal === "rejected") kept.proposal = fields.proposal;
+  if (fields.review === true) kept.review = true;
   record.answered.set(to, kept);
 }
 

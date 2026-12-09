@@ -54,7 +54,7 @@ import { busyWhy, duplicateAsked, duplicatePairSettled, isOpenItem, keepAboutOth
 import type { WaitingAbout } from "./aboutOthers.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
 import { plural } from "../model/plural.ts";
-import { combineReviews, nextReviewer, passes, reviewersLeft } from "./reviewers.ts";
+import { combineReviews, nextReviewer, passes, reviewersLeft, roundAsked } from "./reviewers.ts";
 import { branchAnswer, branchQuestion } from "../model/branchQuestion.ts";
 import { stepOf } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
@@ -466,7 +466,7 @@ export async function dropForOther(ctx: Context, job: Job, why: string, data: Re
  */
 export async function retryPost(ctx: Context, job: Job): Promise<void> {
   const parked = parkedOf(job)!;
-  await tellPeople(ctx, job, "needs-decision", parked.retry === "post" ? parked.posting : parked.reason);
+  await tellPeople(ctx, job, parked.review ? "needs-review" : "needs-decision", parked.retry === "post" ? parked.posting : parked.reason);
   // Through at last: the parked Item went from an escalation (the host could not be written) to a person's question, which is a change.
   const posted = parkedOf(job);
   if (posted && posted.retry !== "post") {
@@ -492,8 +492,9 @@ async function tellPeople(ctx: Context, job: Job, as: Exclude<ParkedAs, "queued"
   const proposal = asking?.is === "restructuring" ? asking.proposal : undefined;
   // Triage may find several decisions: each is its own question in the log.
   const questions = asking?.is === "question" ? [asking.decision] : asking?.is === "questions" ? asking.list : [];
-  // On GitHub the questions are comments, which tell a person too. So are each triage round's rewrite and a proposed restructuring.
-  const posted = as === "needs-decision" && (rewriting
+  // On GitHub the questions are comments, which tell a person too. So are each triage round's rewrite and a proposed restructuring, and
+  // a person's review of the approved change (decision 221): its answer is then read from the host as a question's is.
+  const posted = as === "needs-review" ? actions.askQuestions !== undefined && (await askOnHost(ctx, job, [reviewQuestion(reason)])) : as === "needs-decision" && (rewriting
     ? actions.postRewrite !== undefined && (await rewriteOnHost(ctx, job, rewriting))
     : actions.askQuestions !== undefined && (await askOnHost(ctx, job, proposal
       ? [{ question: `Proposed restructuring: ${proposal.reason}`, options: [], recommendation: "", proposal: proposedOf(proposal) }]
@@ -538,6 +539,7 @@ async function tellPeople(ctx: Context, job: Job, as: Exclude<ParkedAs, "queued"
 /** The parked state once its questions are posted: a post that was retried shows the parked state's own reason again. */
 function postedParked(parked: JobParked): JobParked {
   if (parked.retry !== "post") return parked;
+  if (parked.review) return { as: "needs-review", reason: parked.posting, at: parked.at };
   return { as: "needs-decision", reason: parked.posting, at: parked.at, ...(parked.byStep ? { byStep: true } : {}) };
 }
 
@@ -553,8 +555,10 @@ const textsOf = (questions: readonly { question: string }[], numbers: readonly n
 async function askOnHost(ctx: Context, job: Job, questions: readonly (Decision & Pick<QuestionWrite, "proposal">)[]): Promise<boolean> {
   const key = refKey(job.item);
   const { actions } = ctx.deps;
+  // A person's review keeps its kind on the host, so a machine without the store parks it as one again (decision 221).
+  const review = postedParked(parkedOf(job)!).as === "needs-review";
   const asking = questions.map((each): QuestionWrite => ({
-    ...questionFields(each), parked: "needs-decision", step: stepAt(job), ...(each.proposal ? { proposal: each.proposal } : {}),
+    ...questionFields(each), parked: review ? "needs-review" : "needs-decision", step: stepAt(job), ...(each.proposal ? { proposal: each.proposal } : {}),
   }));
   let asked: { ids: string[]; at: string; numbers?: number[] } | null;
   try {
@@ -566,9 +570,9 @@ async function askOnHost(ctx: Context, job: Job, questions: readonly (Decision &
     return true;
   }
   if (!asked) return false;
-  // Questions are posted only for a park on a decision (`tellPeople`), which is what a post tried again is once it is through.
+  // Questions are posted only for a park on a decision or a person's review (`tellPeople`), which is what a post tried again is once it is through.
   const parked = postedParked(parkedOf(job)!);
-  if (parked.as !== "needs-decision") throw new Error(`askOnHost: questions posted for a park as ${parked.as}`);
+  if (parked.as !== "needs-decision" && parked.as !== "needs-review") throw new Error(`askOnHost: questions posted for a park as ${parked.as}`);
   editParked(job, { ...parked, questions: asked.ids, texts: textsOf(asking, asked.numbers), ...(asked.at ? { askedAt: asked.at } : {}) });
   ctx.commit("orchestrator.questions_asked", `Asked ${asked.ids.length} question${asked.ids.length > 1 ? "s" : ""} on ${job.item.host} (comment${asked.ids.length > 1 ? "s" : ""} ${asked.ids.join(", ")}); the answers are read from there.`, key, { questions: asked.ids });
   return true;
@@ -597,7 +601,9 @@ async function hostFailed(ctx: Context, job: Job, what: string, error: unknown, 
     const reason = postingReason(job.item.host, problem, said);
     if (was.retry === "post" && was.reason === reason) return;
     ctx.commit("orchestrator.host_write_failed", `Could not post ${what} on ${job.item.host}: ${problem} It is tried again at the next tick.`, key);
-    editParked(job, { as: "escalated", reason, at: was.at, ...byStep, retry: "post", posting: was.posting ?? was.reason });
+    // A person's review stays one, posted at the next tick that gets through (decision 221).
+    const review = was.as === "needs-review" || was.review ? { review: true as const } : {};
+    editParked(job, { as: "escalated", reason, at: was.at, ...byStep, retry: "post", posting: was.posting ?? was.reason, ...review });
     ctx.commit(PARK_EVENT.escalated, reason, key, { step: stepAt(job) });
     return;
   }
@@ -1486,14 +1492,14 @@ async function reviewerDone(ctx: Context, job: Job, session: Session, own: Revie
     await ctx.act("write the reviewer's verdict to the item's log", refKey(job.item), async () => {
       const sha = job.head ?? (await ctx.deps.runner.head(job.branch));
       if (changedSince(ctx, job)) return;
-      await logLine(ctx, job.item, "reviewer", { sha, reviewer: name, focus: key, ...reviewFields(own), ...(session.model ? { model: session.model } : {}) }, `The ${name} review of ${sha.slice(0, 7)} ${passes(own) ? "passed" : "asks for changes"}.`);
+      await logLine(ctx, job.item, "reviewer", { sha, reviewer: name, focus: key, ...reviewFields(own), ...(session.model ? { model: session.model } : {}), ...(job.personAsked ? { criterion: job.personAsked } : {}) }, `The ${name} review of ${sha.slice(0, 7)} ${passes(own) ? "passed" : "asks for changes"}.`);
     });
     if (changedSince(ctx, job)) return undefined;
   }
   await keepDrafts(ctx, job, "reviewer", own.drafts);
   if (changedSince(ctx, job)) return undefined;
   const { drafts: _kept, ...verdict } = own;
-  job.reviewers = [...(job.reviewers ?? []).filter((each) => each.head === head && !(each.role === name && each.key === key)), { role: name, key, head, review: verdict }];
+  job.reviewers = [...(job.reviewers ?? []).filter((each) => each.head === head && !(each.role === name && each.key === key)), { role: name, key, head, review: verdict, ...(job.personAsked ? { asked: job.personAsked } : {}) }];
   const said = `The ${name || "one reviewer's"} review ${passes(own) ? "approves" : `asks for changes (${plural(own.findings.length, "finding")})`}`;
   if (roles.length === 0) {
     const combined = combineReviews([], job.reviewers, head);
@@ -1508,6 +1514,10 @@ async function reviewerDone(ctx: Context, job: Job, session: Session, own: Revie
     return undefined;
   }
   const combined = combineReviews(roles, job.reviewers, head);
+  // Each role judged the criterion it was asked when it started: the round counts as asked one only when all were asked the same (decision 221).
+  const asked = roundAsked(roles, job.reviewers, head);
+  if (asked === undefined) delete job.personAsked;
+  else job.personAsked = asked;
   delete job.reviewers;
   return combined;
 }

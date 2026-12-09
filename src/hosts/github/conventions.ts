@@ -149,6 +149,7 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
       record.to = String(target.id);
       record.question = target.question.question;
       record.askedAt = target.question.at;
+      if (target.question.review) record.review = true;
     } else if (extra.question) record.question = extra.question;
     const options = extra.options ?? target?.optionTexts ?? [];
     if (options.length > 0) record.options = options;
@@ -174,6 +175,7 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
         const context = str(data.context);
         if (context) question.context = context;
         if (data.multiSelect === true) question.multiSelect = true;
+        if (data.parked === "needs-review") question.review = true;
         const proposal = asProposedRestructuring(data.proposal);
         if (proposal) question.proposal = proposal;
         const n = typeof data.n === "number" && Number.isInteger(data.n) && data.n > 0 ? data.n : undefined;
@@ -257,7 +259,9 @@ export function keepAnswered(subject: Ref, thread: Thread, kept: ReadonlyMap<str
   const keep = (to: string): boolean => {
     const one = kept.get(to);
     if (!one || answers.some((answer) => answer.to === to)) return false;
-    answers.push({ subject, to, ...one });
+    // In its place by time, as its comment stood among the others: a fresh read and a store that read it before agree on the order.
+    const later = answers.findIndex((answer) => Date.parse(answer.at) > Date.parse(one.at));
+    answers.splice(later < 0 ? answers.length : later, 0, { subject, to, ...one });
     return true;
   };
   const openQuestions = thread.openQuestions.filter((question) => question.id === undefined || !keep(question.id));
