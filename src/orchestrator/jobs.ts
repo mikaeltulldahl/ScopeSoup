@@ -16,7 +16,7 @@ import { sameText } from "../core/rewriteBody.ts";
 import type { ProposedDraft } from "./drafts.ts";
 import { resumesStep as phaseResumes } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
-import { APPROVE } from "../core/personReview.ts";
+import { approves, personFindings } from "../core/personReview.ts";
 import { asDrafts } from "./drafts.ts";
 
 export type JobStep = "triage" | "implement" | "review";
@@ -1243,7 +1243,7 @@ export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" 
  * implementor reads the Item's answers in its prompt.
  */
 function personReviewed(job: Job, answer: string | undefined): void {
-  if (answer !== undefined && picks(answer, APPROVE)) {
+  if (approves(answer)) {
     release(job, "hand-over");
     if (job.reviewedHead !== undefined) job.personApproved = job.reviewedHead;
     return;
@@ -1252,10 +1252,7 @@ function personReviewed(job: Job, answer: string | undefined): void {
   delete job.personApproved;
   job.failures = 0;
   nextStep(job, "implement");
-  const said = answer?.trim();
-  job.resumeWith = said
-    ? `A person reviewed the change the reviewer approved, and asks for these changes:\n${said}\nFix them and commit.`
-    : "A person reviewed the change the reviewer approved, and asks for changes: their answer is with the Item's answers. Fix them and commit.";
+  job.resumeWith = personFindings(answer);
 }
 
 /**

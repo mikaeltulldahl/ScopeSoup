@@ -1393,7 +1393,9 @@ async function writeReview(ctx: Context, job: Job, answer: ReviewAnswer): Promis
     if (changedSince(ctx, job)) return;
     const pass = answer.verdict === "approve" && !answer.findings.some((finding) => finding.severity === "must");
     const findings = answer.findings.slice(0, 20).map((finding) => clipText(`[${finding.severity}]${finding.file ? ` ${finding.file}:` : ""} ${finding.text}`, 600));
-    await logLine(ctx, job.item, "review", { sha, verdict: pass ? "pass" : "fail", findings, model: ctx.config.roles.review.model }, `The review of ${sha.slice(0, 7)} ${pass ? "passed" : "asks for changes"}.`);
+    // The reviewer's word on a person's review criterion (decision 212) goes with it, so a machine without the store reads it back.
+    const person = answer.person ? { person: clipText(answer.person, 600) } : {};
+    await logLine(ctx, job.item, "review", { sha, verdict: pass ? "pass" : "fail", findings, model: ctx.config.roles.review.model, ...person }, `The review of ${sha.slice(0, 7)} ${pass ? "passed" : "asks for changes"}.`);
   });
 }
 

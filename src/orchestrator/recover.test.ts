@@ -179,6 +179,19 @@ test("an item run to reviewed is found where it was after the local store is del
   assert.equal(second.requests.length, 0);
 });
 
+test("the reviewer's word on a person's review criterion goes into the log with the review, so a deleted store reads it back (decision 212)", async () => {
+  const { host, item } = await project();
+  const first = start(host);
+  await first.run();
+  await first.end("succeeded", TRIAGE_OK);
+  await first.end("succeeded", IMPLEMENT_OK);
+  await first.end("succeeded", { ...REVIEW_OK, person: "It changes production code." });
+  await first.sync();
+  const log = first.store.get<WorkItem>(item)?.log ?? [];
+  assert.equal(log.find((line) => line.kind === "review")?.fields.person, "It changes production code.");
+  assert.equal(jobFromLog(first.store.get<WorkItem>(item)!)?.review?.person, "It changes production code.");
+});
+
 test("a pending question and its later answer both survive the deleted local store", async () => {
   const { host, item } = await project();
   const key = refKey(item);
@@ -408,6 +421,26 @@ test("a failed hand-over is read back at the step whose work it hands over, not 
     const job = jobFromLog({ ...read, openQuestions: [{ question: "Could not hand it over.", options: [], at: stuck.at, by: stuck.by, set: "1@2026-11-18T10:05:00.000Z" }] });
     assert.deepEqual([job && stepAt(job), parkedOf(job)?.retry], [role, "hand-over"]);
   }
+});
+
+test("a person's review answered before the store was lost is read back: findings go to the implementor, Approve to the hand-over, whatever the setting (decision 212)", () => {
+  const set = "1@2026-11-18T10:05:00.000Z";
+  const person = { who: "robin", agent: false };
+  const reviewed = [
+    line("session", { role: "implement", outcome: "succeeded", summary: "Added it.", next: "review" }),
+    line("revision", { sha: SHA1, branch: "scopesoup/A-9" }),
+    line("review", { sha: SHA1, verdict: "pass", findings: [], person: "It changes production code." }),
+    line("session", { role: "review", outcome: "succeeded", summary: "approve" }),
+  ];
+  // The reviewer's word on the criterion is read back with the review.
+  assert.equal(jobFromLog(workItem(reviewed))?.review?.person, "It changes production code.");
+  const asked = line("question", { question: "The reviewer approved scopesoup/A-9. A person reviews it before the merge queue.", parked: "needs-review", set, options: [{ label: "Approve", description: "into the merge queue" }] });
+  const answer = (text: string): LogRecord => ({ ...line("answer", { answer: text, toSet: set }), by: person });
+  const findings = jobFromLog(workItem([...reviewed, asked, answer("Do not merge this yet: the column name is wrong.")]));
+  assert.deepEqual([findings && stepAt(findings), owesHandOver(findings!)], ["implement", false]);
+  assert.match(findings?.resumeWith ?? "", /A person reviewed the change the reviewer approved, and asks for these changes:\nDo not merge this yet: the column name is wrong\./);
+  const approved = jobFromLog(workItem([...reviewed, asked, answer("Approve: into the merge queue")]));
+  assert.deepEqual([approved && owesHandOver(approved), approved?.personApproved], [true, SHA1]);
 });
 
 test("an approval the work was dropped after is not handed over again: a triage since starts it as new (#268)", () => {

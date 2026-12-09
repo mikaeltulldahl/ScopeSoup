@@ -17,7 +17,24 @@ export const PERSON_REVIEWS: readonly PersonReviews[] = ["never", "criteria", "a
 export const APPROVE = "Approve";
 
 /** The one option of a person's review; their own words instead are findings. */
-export const APPROVE_OPTION: DecisionOption = { label: APPROVE, description: "into the merge queue" };
+export const APPROVE_OPTION = { label: APPROVE, description: "into the merge queue" } satisfies DecisionOption;
+
+/**
+ * Whether a person's answer approves: "Approve" or the option's whole text, in any case, with trailing dots, exclamation marks or spaces.
+ * Anything more ("Approve, but rename it") is findings: the safe reading, since findings only cost another round.
+ */
+export function approves(answer: string | undefined): boolean {
+  const said = (answer ?? "").trim().toLowerCase().replace(/[\s.!]+$/, "");
+  return said === APPROVE.toLowerCase() || said === `${APPROVE_OPTION.label}: ${APPROVE_OPTION.description}`.toLowerCase();
+}
+
+/** What the implementor is told after a person's findings on the approved change; `said` is their answer, when it is known. */
+export function personFindings(said: string | undefined): string {
+  const text = said?.trim();
+  return text
+    ? `A person reviewed the change the reviewer approved, and asks for these changes:\n${text}\nFix them and commit.`
+    : "A person reviewed the change the reviewer approved, and asks for changes: their answer is with the Item's answers. Fix them and commit.";
+}
 
 /** The question a person's review asks, as the board shows it: the park's reason, with Approve or findings in their own words. */
 export function reviewQuestion(reason: string): ParkedQuestion {
