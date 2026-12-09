@@ -295,6 +295,14 @@ describe("chat", { concurrency: 4 }, () => {
   });
 });
 
+test("a message is refused while the approved change waits for a person's review: a turn could commit what the person did not see (decision 212)", async () => {
+  const w = world({ at: { kind: "parked", step: "review", parked: { as: "needs-review", reason: "A person reviews it before the merge queue.", at: "2026-11-18T09:30:00.000Z" } } });
+  assert.match(w.chat.view(KEY).blocked ?? "", /waits for a person's review/);
+  const sent = await w.chat.send(KEY, "agent-impl", "Hello?");
+  assert.equal(!sent.ok && sent.status, 409);
+  assert.equal(chatSessions(w.store).length, 0);
+});
+
 test("a merged Item takes no more messages: it says so, not that it is queued", async () => {
   const w = world({ at: { kind: "merged", step: "implement", sha: "b".repeat(40), parked: { as: "queued", reason: "Merged.", at: "2026-11-18T09:30:00.000Z" } } });
   assert.equal(w.chat.view(KEY).blocked, "The Item is merged, so its sessions take no more messages.");

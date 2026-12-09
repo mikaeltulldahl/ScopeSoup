@@ -593,6 +593,27 @@ test("level 4 with a person's review always (decision 212): the approved change 
   assert.deepEqual(roles(w), ["triage", "implement", "review"]);
 });
 
+test("a commit made while the change waits for a person (a push, a turn) is not what they approved: back to review, not to the queue (decision 212)", async () => {
+  const queue = fakeQueue();
+  const w = world(config({ level: 4, ...MERGES, review: { personReviews: "always" } }), [item("1")]);
+  w.queue = queue;
+  await toHandOver(w);
+  assert.equal(parkedOf(w.job("1"))?.as, "needs-review");
+  const reviewed = w.job("1")!.reviewedHead;
+  w.runner.headSha = "6".repeat(40);
+  assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "Ada approved.", "go-on", "Approve: into the merge queue"));
+  answerInLog(w, "1", "Approve: into the merge queue");
+  await w.run();
+  assert.deepEqual(queue.enqueued, [], "the new commit is not handed over");
+  assert.equal(stepAt(w.job("1")!), "review");
+  assert.notEqual(reviewed, "6".repeat(40));
+  w.clock.ms += 1000;
+  await w.run();
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.equal(parkedOf(w.job("1"))?.as, "needs-review", "the reviewed new revision waits for the person again");
+  assert.deepEqual(queue.enqueued, []);
+});
+
 test("a person's findings on the approved change go back to the implementor, then review, then the person again (decision 212)", async () => {
   const queue = fakeQueue();
   const w = world(config({ level: 4, ...MERGES, review: { personReviews: "always" } }), [item("1")]);

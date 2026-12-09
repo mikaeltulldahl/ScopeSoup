@@ -1105,6 +1105,16 @@ async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?:
     setting: reviewSettings(ctx.config), files: paths, labels: (item ?? ctx.deps.store.get<WorkItem>(job.item))?.labels ?? [],
     ...(job.review?.person ? { reviewerSays: job.review.person } : {}),
   });
+  if (why.length > 0) {
+    // The person reviews (and approves) the revision the reviewer approved: a commit since (a push, a turn) goes to review first.
+    const now = head ?? (await headOf(ctx, job));
+    if (now === null || now !== job.reviewedHead) {
+      if (now !== null) job.head = now;
+      const what = now === null ? `${job.branch} could not be read` : `${job.branch} is at ${now.slice(0, 7)}, not at the revision the reviewer approved (${job.reviewedHead?.slice(0, 7) ?? "none"})`;
+      delete job.personApproved;
+      return next(ctx, job, "review", `A person reviews ${job.branch} before the merge queue, but ${what}. Next: review.`);
+    }
+  }
   if (why.length > 0 && (job.personApproved === undefined || job.personApproved !== job.reviewedHead)) {
     const at = job.reviewedHead ? ` at ${job.reviewedHead.slice(0, 7)}` : "";
     return park(ctx, job, "needs-review", `The reviewer approved ${job.branch}${at}. A person reviews it before the merge queue: ${why.join("; ")}. Approve, or write findings for the implementor.`);

@@ -1931,7 +1931,7 @@ export const RULES: Rule[] = [
     },
   },
   {
-    id: "P1",
+    id: "R1",
     why: "A person's review waits only on a change the agent reviewer approved, at the revision it approved (decision 212).",
     check(o) {
       return first(o.items, (i) => {
@@ -1944,8 +1944,8 @@ export const RULES: Rule[] = [
     },
   },
   {
-    id: "P2",
-    why: "Where a person reviews every approved change, the merge queue takes only a revision a person approved after the reviewer did: their Approve, or their Merge queue pick (decision 212).",
+    id: "R2",
+    why: "Where a person reviews every approved change, the merge queue takes only the revision a person approved after the reviewer did: their Approve, or their Merge queue pick (decision 212).",
     check(o, prev, memo) {
       const approved = (memo.approved ??= {}) as Record<string, string>;
       // A person's Approve of the review it waited for, or their Merge queue pick: for the revision the reviewer approved then.
@@ -1960,8 +1960,9 @@ export const RULES: Rule[] = [
       if (!o.personReviews || !prev) return null;
       return first(o.items, (i) => {
         const was = prevOf(prev, i.key)?.job;
-        if (!i.job?.queued || was?.queued !== undefined || !i.job.reviewedHead) return null;
-        return approved[i.key] === i.job.reviewedHead ? null : `${i.id} went into the merge queue at ${i.job.reviewedHead.slice(0, 7)}, which no person approved after its reviewer did`;
+        // What the queue took, not what was reviewed: a commit while it waited (a chat turn, a push) is not what the person approved.
+        if (!i.job?.queued || was?.queued !== undefined) return null;
+        return approved[i.key] === i.job.queued ? null : `${i.id} went into the merge queue at ${i.job.queued.slice(0, 7)}, which no person approved after its reviewer did`;
       });
     },
   },
