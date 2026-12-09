@@ -9,7 +9,7 @@ import type { ProjectConfig, RoleMode } from "../config/types.ts";
 import { validateConfig } from "../config/validate.ts";
 import type { DecisionOption, Parked, Ref, SessionStatus, WorkItem } from "../model/types.ts";
 import { optionText, refKey } from "../model/types.ts";
-import { SET_LARGE } from "../orchestrator/scope.ts";
+import { logOf, SET_LARGE } from "../orchestrator/scope.ts";
 import { restructuringDecided, restructuringNow } from "../core/restructure.ts";
 import { restructuringOf, workLeft } from "../orchestrator/restructure.ts";
 import { createHostActions, loggedLinkTypes } from "../orchestrator/hostActions.ts";
@@ -143,8 +143,6 @@ export interface Ledger {
   answers: { step: number; item: string; text: string }[];
   /** How many times each item was asked something (an answer step found something offered), in the fair tail. */
   asksInFair: Map<string, number>;
-  /** The items of those asks that were a person's review of the approved change (decision 212): one ask more is allowed them. */
-  reviewsInFair: Set<string>;
   /** Steps that were tried but had nothing to act on (skipped). */
   skipped: number;
   /** Things the world saw happen, counted for the coverage guard. */
@@ -330,6 +328,8 @@ export class SimWorld {
   /** When Fair began, and the rewrites proposed before it that the person decided on since. */
   private fairSince = Infinity;
   private fairOld = new Set<string>();
+  /** Items whose person's review (decision 212) was answered under Fair: the first is a step of its own, not one of the asks B7 counts. */
+  private fairReviewed = new Set<string>();
   /** The Items whose implementor found nothing to change under Fair. */
   private fairNothing = new Set<string>();
   private fairWrapFailed = new Set<string>();
@@ -355,7 +355,7 @@ export class SimWorld {
   private unshared: NewWork[] = [];
   /** The tick threw: the rules read it (G2). */
   tickError: string | null = null;
-  ledger: Ledger = { requests: [], closesAsked: new Map(), duplicatesClosed: new Map(), texts: new Map(), ended: [], answers: [], asksInFair: new Map(), reviewsInFair: new Set(), skipped: 0, seen: new Map() };
+  ledger: Ledger = { requests: [], closesAsked: new Map(), duplicatesClosed: new Map(), texts: new Map(), ended: [], answers: [], asksInFair: new Map(), skipped: 0, seen: new Map() };
   restarts = 0;
   /** The host did not answer during the last tick. */
   wasDown = false;
@@ -682,6 +682,7 @@ export class SimWorld {
     switch (action.kind) {
       case "tick": {
         this.wasDown = this.remote.down > 0;
+        if (this.github) this.github.recordsWereDown = this.github.recordsDown > 0;
         this.lastTick = null;
         this.tickError = null;
         const seq = this.store.lastSeq();
@@ -1040,9 +1041,10 @@ export class SimWorld {
     const done = (what: string): void => this.count(`github-${what}`);
     switch (act) {
       case "reply": {
+        const reviewAsked = parkedOf(this.jobs()[this.key(id)])?.as === "needs-review";
         const way = await github.replyTo(id, r, this.fair);
         if (!way) return this.skip();
-        if (this.fair) this.fairAsk(this.key(id));
+        this.fairAsk(this.key(id), reviewAsked);
         for (const { answer } of github.answered(id)) if (answer?.reply) this.ledger.answers.push({ step: this.step, item: this.key(id), text: answer.text });
         this.did(id, "/api/answer", { answer: way });
         return done(`reply-${way}`);
@@ -1667,12 +1669,6 @@ export class SimWorld {
     for (const as of before) this.count(`accept-over-${as}`);
   }
 
-  /** One ask of the fair tail, a person's review or not. */
-  private fairAsk(key: string): void {
-    this.ledger.asksInFair.set(key, (this.ledger.asksInFair.get(key) ?? 0) + 1);
-    if (parkedOf(this.jobs()[key])?.as === "needs-review") this.ledger.reviewsInFair.add(key);
-  }
-
   /** The person answers what the page asks: the recommendation half the time, another option, free text, or a stale request. */
   async answer(id: string, v: number): Promise<void> {
     const page = await this.page(id);
@@ -1700,9 +1696,10 @@ export class SimWorld {
     const noteClose = (labels: (string | undefined)[], stops: (string | undefined)[] = []): void => {
       if (labels.some((label, index) => closesThis(label, stops[index]))) this.ledger.duplicatesClosed.set(key, this.step);
     };
-    const fairCount = (): void => {
-      if (this.fair) this.fairAsk(key);
-    };
+    const refusedAsAnswered = (got: { status: number; json: unknown }): boolean => got.status === 409 && (got.json as { error?: { code?: string } } | null)?.error?.code === "ALREADY_ANSWERED";
+    // Read before the answer settles the park.
+    const review = parkedOf(this.jobs()[key])?.as === "needs-review";
+    const fairCount = (): void => this.fairAsk(key, review);
     if (page.proposal) {
       fairCount();
       return this.restructuring(id, r);
@@ -1740,7 +1737,6 @@ export class SimWorld {
       const roll = this.fair ? 0 : r.int(10);
       let action = roll < 5 ? "accept" : roll < 7 ? "edit" : "reject";
       const text = `Edited by a person, ${v % 1000}.`;
-      fairCount();
       // Now and then the read-back after the description is written does not come, as when a fetch fails after the write (from `v`, so
       // the draws stay as they were; single machine only).
       const decide = () => this.request("POST", "/api/rewrite", { ref: key, parkedAt, answers, action, ...(action === "edit" ? { text } : {}) }, id);
@@ -1750,6 +1746,9 @@ export class SimWorld {
         action = "reject";
         got = await decide();
       }
+      // Refused as answered already (a reply on GitHub came first, which the page did not show yet): the same ask, decided again once the
+      // page shows it, not a new one (#486).
+      if (!refusedAsAnswered(got)) fairCount();
       if (got.status === 200) {
         this.count(`rewrite-${action}`);
         const settled = (got.json as { settled?: string }).settled;
@@ -1770,8 +1769,8 @@ export class SimWorld {
       const chosen = this.fair || r.chance(0.7) ? open : [open[0]!];
       const picked = chosen.map(({ q, i }) => ({ question: i, choice: choose(q) }));
       const answers = picked.map(({ question, choice }) => ({ question, answer: choice.text }));
-      fairCount();
       const got = await this.request("POST", "/api/answers", { ref: key, parkedAt, answers }, id);
+      if (!refusedAsAnswered(got)) fairCount();
       if (got.status === 200) {
         this.count("answered");
         noteClose(picked.map(({ choice }) => choice.label));
@@ -1783,7 +1782,7 @@ export class SimWorld {
     // other way out the park names, a smaller size.
     // On any machine: one without the job reads it as the Item's open question, and setting the size ends it there too (#437).
     if (this.fair && (parked?.reason ?? page.questions?.[0]?.question)?.startsWith(SET_LARGE)) {
-      if (personScope(this.items().find((each) => each.ref.id === id)?.log ?? [])?.size !== "large") return this.skip();
+      if (personScope(logOf(this.items().find((each) => each.ref.id === id)))?.size !== "large") return this.skip();
       const got = await this.request("POST", "/api/item/scope", { ref: key, size: "medium" }, id);
       this.count(got.status === 200 ? "scope-set" : "scope-refused");
       return;
@@ -1843,6 +1842,19 @@ export class SimWorld {
       return;
     }
     this.skip();
+  }
+
+  /**
+   * Counts an ask the fair person answered (B7). A person's review of the change (decision 212) is a step a level-4 project chose, not a
+   * repeat: the first one of an Item is not counted, and one asked again is (#486).
+   */
+  private fairAsk(key: string, review: boolean): void {
+    if (!this.fair) return;
+    if (review && !this.fairReviewed.has(key)) {
+      this.fairReviewed.add(key);
+      return;
+    }
+    this.ledger.asksInFair.set(key, (this.ledger.asksInFair.get(key) ?? 0) + 1);
   }
 
   jobs(): ReturnType<typeof loadJobs> {

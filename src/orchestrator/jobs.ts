@@ -481,9 +481,10 @@ export interface Job {
   sentBack?: string;
   /**
    * The texts as the running triage found them: its Item's, kept for `triaged` when its answer is taken, and of every other open Item of the
-   * host `itemTextHash` by id, so an edit it proposes of one is only ever written over a text it can have read.
+   * host `itemTextHash` by id, so an edit it proposes of one is only ever written over a text it can have read; and its Item's open
+   * blockers then, so a blocker linked while it ran (which it did not read) is no input it had (#486).
    */
-  triaging?: { text: TriagedText; others: Record<string, string> };
+  triaging?: { text: TriagedText; others: Record<string, string>; blockers?: string[] };
   /** What the newest triage saw, so a waiting Item whose triage is out of date gets one again (`staleTriage`). */
   triaged?: Triaged;
   startedAt: string;
@@ -520,7 +521,7 @@ export interface Triaged extends TriagedText {
   at: string;
   /** The commit the remote's main was at, read right after the session; absent when it could not be read. */
   main?: string;
-  /** The ref keys of the Items it was blocked by that were open then. */
+  /** The ref keys of the Items it was blocked by that were open then, and when it started (it read those). */
   blockers: string[];
   /** Hashes of texts Scope Soup wrote itself since (an accepted or edited rewrite): seeing one of them is no edit. */
   also?: string[];

@@ -69,12 +69,17 @@ const tickTime = (why: string): Reading => ({
 
 const READINGS: Record<string, Reading> = {
   A3: {
-    why: "a reply or a deleted comment on GitHub settles the question there before this machine has read it, and the tick after the read follows it (P4)",
-    as: (o) => ({ ...o, items: o.items.filter((i) => !(i.job && questionsSettled(i.job, i.item))).map((i) => ({ ...i, host: i.host && i.item })) }),
+    why: "a reply or a deleted comment on GitHub settles the question there before this machine has read it, and the tick after the read follows it (P4); and a question posted whose read-back failed is in this machine's copy of the issue from the next poll that reads it",
+    as: (o, memo) => {
+      const unread = (memo.unread ??= {}) as Record<string, true>;
+      if (o.github?.polled) for (const key of Object.keys(unread)) delete unread[key];
+      for (const e of o.events) if (e.kind === "orchestrator.host_read_failed" && e.subject) unread[e.subject] = true;
+      return { ...o, items: o.items.filter((i) => !(i.job && questionsSettled(i.job, i.item)) && !unread[i.key]).map((i) => ({ ...i, host: i.host && i.item })) };
+    },
   },
   A7: {
-    why: "a rewrite decided on GitHub is settled by the board that decided it; when that board's request broke after its comment landed, this machine goes on once DECIDED_WAIT_MS is over (#432)",
-    as: (o) => ({ ...o, items: o.items.filter((i) => !decidedLately(i, o.at)) }),
+    why: "a rewrite decided on GitHub is settled by the board that decided it; when that board's request broke after its comment landed, this machine goes on once DECIDED_WAIT_MS is over (#432); and going on takes a claim, which waits while the records' remote cannot be reached (#486)",
+    as: (o) => ({ ...o, ...(isTick(o) && o.github?.recordsDown ? { action: { kind: "sync" } } : {}), items: o.items.filter((i) => !decidedLately(i, o.at)) }),
   },
   H2: shownRing("GitHub takes a ring of blockers, or a child blocked by its parent (with Scope Soup's parents waiting for their children, a ring too), made there by a person or with a link of the board's before the next read of the relationships: the board shows it as a person's to end"),
   B7: {
@@ -97,8 +102,15 @@ const READINGS: Record<string, Reading> = {
   },
   C2: unreachedTicks("the close goes to GitHub, and waits while GitHub cannot be reached or refuses after a rate limit"),
   H1: {
-    why: "people on GitHub can link two issues to block each other; the board shows such a ring as a person's to break, and the fair person does not break it",
-    as: (o) => ({ ...o, items: o.items.filter((i) => !ringShown(i)) }),
+    why: "people on GitHub can link two issues to block each other; the board shows such a ring as a person's to break, and the fair person does not break it, so an Item blocked by one in the ring waits too",
+    as: (o) => {
+      const behind = new Set(o.items.filter(ringShown).map((i) => i.key));
+      for (let grew = true; grew;) {
+        grew = false;
+        for (const i of o.items) if (!behind.has(i.key) && i.w.kind === "blocker" && i.w.on.some((key) => behind.has(key))) grew = behind.add(i.key).size > 0;
+      }
+      return { ...o, items: o.items.filter((i) => !behind.has(i.key)) };
+    },
   },
   A6: tickTime("each write to GitHub takes time, and a timer may run out while the tick writes"),
   K5: {
@@ -116,7 +128,13 @@ const READINGS: Record<string, Reading> = {
       return shownRing("").as({ ...o, items: o.items.map((i) => ({ ...i, item: theirs(i.item), host: i.host && theirs(i.host) })) }, memo);
     },
   },
-  H5: tickTime("as A6; and while GitHub refuses every request after a rate limit, nothing can be claimed to start"),
+  H5: {
+    why: "as A6; and while GitHub refuses every request after a rate limit, or the records' remote (where a claim is shared) cannot be reached, nothing can be claimed to start",
+    as: (o, memo) => {
+      const timed = tickTime("").as(o, memo);
+      return isTick(o) && o.github?.recordsDown ? { ...timed, items: [] } : timed;
+    },
+  },
   A5: {
     why: "a reopen on GitHub is in the store after the next poll, so an Item whose state there is another is left out, also while GitHub cannot be read",
     as: (o) => ({ ...o, items: o.items.filter((i) => (i.host ? closed(i) === closed({ ...i, item: i.host }) : closed(i) === !!o.github?.closed.has(i.id))) }),
@@ -228,7 +246,9 @@ const P: Rule[] = [
         if (!i.host) return null;
         const differs = (what: string, here: string, there: string): string | null => (here === there ? null : `${i.id}'s ${what} is ${here || "nothing"} in the store after a poll that read everything, and ${there || "nothing"} on GitHub`);
         const asks = (item: ItemObs["item"]): string => (item.openQuestions ?? []).map((q) => q.id).join();
-        const answers = (item: ItemObs["item"]): string => (item.answers ?? []).map((a) => `${a.to ?? "-"}=${a.answer}`).join(" | ");
+        // By the question each answers, in order within one: an answer kept in the records after its comment was deleted (#472) is read
+        // after those in comments, and a closed issue is not read again for a deletion that changed nothing else (#486).
+        const answers = (item: ItemObs["item"]): string => [...(item.answers ?? [])].sort((a, b) => String(a.to ?? "-").localeCompare(String(b.to ?? "-"))).map((a) => `${a.to ?? "-"}=${a.answer}`).join(" | ");
         // A claim that ran out since the read: the state and lane the read derived from it are worked out again where they are used.
         const ranOut = !!i.item.holder?.until && Date.parse(i.item.holder.until) <= Date.parse(o.at);
         const found = differs("text", squash(`${i.item.title}: ${i.item.body ?? ""}`), squash(`${i.host.title}: ${i.host.body ?? ""}`))
@@ -306,8 +326,8 @@ const P: Rule[] = [
           }
         }
         const all = !!i.job && questionsSettled(i.job, i.item) !== null;
-        // Work only here, or a wrap-up, is seen to first (#271).
-        const held = i.job?.unpushed || o.remote.down || o.action.kind === "inside-tick" || i.w.kind === "session";
+        // Work only here, or a wrap-up, is seen to first (#271); and a person who holds the Item has it: Scope Soup leaves it alone (#486).
+        const held = i.job?.unpushed || o.remote.down || o.action.kind === "inside-tick" || i.w.kind === "session" || (i.w.kind === "person" && i.w.why === "holds");
         if (!all || held) delete since[i.key];
         else if (!(i.key in since)) since[i.key] = 0;
         else if (isTick(o)) since[i.key]!++;

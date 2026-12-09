@@ -97,6 +97,8 @@ export class SimGithub {
   readonly touched: string[] = [];
   /** Ticks the records' remote (git) still cannot be reached while GitHub can. */
   recordsDown = 0;
+  /** The records' remote could not be reached when the last tick began: no claim could be shared in it. */
+  recordsWereDown = false;
   /** Since the last poll began: a request of Scope Soup's failed or was answered from before a write, or a person changed something here. */
   disturbed = false;
   /** Since the last poll began: every open issue was listed. */

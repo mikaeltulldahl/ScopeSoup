@@ -1291,6 +1291,35 @@ async function mergedUnderEarlierLevel(ctx: Context, job: Job, item: WorkItem | 
 }
 
 /**
+ * What an implement session told to commit and stop merged to main before a person's pick reached it (#485): the pick drops its result,
+ * but not the merge, which a person is told of as any untold merge (decision 108). The head main holds, new since the round began; null
+ * when there is none, when the session was allowed to merge, or when it cannot be read (the pick then goes on as it was).
+ */
+export async function mergedBeforePick(ctx: Context, job: Job, session: Session): Promise<string | null> {
+  // A Triage pick rebuilt the job: the session's own record says where main was when it began.
+  const base = job.roundBase ?? session.mainAtStart ?? job.base;
+  if (session.role !== "implement" || job.sessionStart?.mayMerge !== false || !base) return null;
+  const { runner } = ctx.deps;
+  try {
+    const tip = (await runner.fetchMain(job.branch)).main;
+    const head = await runner.head(job.branch);
+    if ((await runner.contains(job.branch, head, base)) === true) return null;
+    return (await runner.contains(job.branch, head, tip)) === true ? head : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Parks the job as escalated for what its implementor merged untold (`mergedBeforePick`), in place of the pick that dropped its result. */
+export async function escalateMergeBeforePick(ctx: Context, job: Job, merged: string, by: string, to: string): Promise<void> {
+  const main = ctx.config.mainBranch;
+  await park(
+    ctx, job, "escalated",
+    `The implementor merged ${job.branch} to ${main} (${ctx.config.remote}/${main} contains ${merged.slice(0, 7)}) although its instructions said to commit and stop, not to merge, and its session was over before ${by}'s pick of ${to} reached it. The change is on ${main} without the review or the merge queue's check. Look at it; close the Item if it is fine, pick ${to} again, or answer here to have it looked at again.`,
+  );
+}
+
+/**
  * `mayMerge`: the level the session was allowed to merge at. When that is not the level now, the Item is only finished (or, for a session
  * that was never to merge, parked) if main holds the merge; otherwise it returns false and writes nothing.
  */
@@ -1756,7 +1785,7 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     await keepDrafts(ctx, job, "triage", answer.drafts);
     // What this triage saw, so it is taken again once that is out of date.
     const text = job.triaging?.text ?? (item ? triagedText(item) : undefined);
-    if (text) job.triaged = triagedNow(text, item, ctx.deps.store.list<WorkItem>("work"), ctx.at, main, answer.links ?? []);
+    if (text) job.triaged = triagedNow(text, item, ctx.deps.store.list<WorkItem>("work"), ctx.at, main, answer.links ?? [], job.triaging?.blockers);
     delete job.triaging;
     toTriage(job);
     // An answer with a rewrite goes through the rewrite loop. One without (from earlier) is settled as before.
@@ -2286,14 +2315,22 @@ export async function withdrawSettledDuplicates(ctx: Context, job: Job): Promise
     return gone ? [{ question, why: `${gone.ref.id} was closed (${gone.state}) since it was asked` }] : [];
   });
   if (pairs.length === 0 || !(await holdFor(ctx, job))) return false;
+  const withdrawn = pairs.map((each) => each.question);
+  const left = rewrite.questions.filter((question) => !withdrawn.includes(question));
+  const settles = left.length === 0 && sameText(rewrite.text, rewrite.original) && !(rewrite.labels && !isEmptyChange(rewrite.labels));
+  // With nothing left to ask, the park's question line in the Item's log is ended first, so no board shows it open after the job went on
+  // (#485). Not written, the park stays as it is and the next tick tries again.
+  if (settles && !ctx.deps.actions.answerQuestion) {
+    const why = `${pairs.map((each) => each.why.charAt(0).toUpperCase() + each.why.slice(1)).join("; ")}: the triage's link proposal is withdrawn, and nothing else waits for an answer.`;
+    if ((await endOpenQuestions(ctx, job, store.get<WorkItem>(job.item) ?? null, why, "any-machine")) === "failed") return true;
+  }
   for (const { question, why } of pairs) {
     const other = (question.duplicateOf ?? question.link?.item)!;
     ctx.commit("orchestrator.question_withdrawn", `${why.charAt(0).toUpperCase()}${why.slice(1)}: the triage's proposal of a link to ${other.id} on ${job.item.id} is withdrawn.`, key, { [question.link?.type ?? "duplicateOf"]: refKey(other) });
   }
-  const withdrawn = pairs.map((each) => each.question);
-  rewrite.questions = rewrite.questions.filter((question) => !withdrawn.includes(question));
+  rewrite.questions = left;
   if ((rewritePosted(job)?.questions.length ?? 0) > 0) await questionsDeleted(ctx, job.item, []);
-  if (rewrite.questions.length > 0 || !sameText(rewrite.text, rewrite.original) || (rewrite.labels && !isEmptyChange(rewrite.labels))) {
+  if (!settles) {
     await park(ctx, job, "needs-decision", rewriteReason(rewrite), { asks: { is: "rewrite", rewrite } });
     return true;
   }

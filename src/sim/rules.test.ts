@@ -39,7 +39,7 @@ function gitObs(g: FakeGit = new FakeGit()): GitObs {
 }
 
 function ledger(over: Partial<Ledger> = {}): Ledger {
-  return { requests: [], closesAsked: new Map(), duplicatesClosed: new Map(), texts: new Map(), ended: [], answers: [], asksInFair: new Map(), reviewsInFair: new Set(), skipped: 0, seen: new Map(), ...over };
+  return { requests: [], closesAsked: new Map(), duplicatesClosed: new Map(), texts: new Map(), ended: [], answers: [], asksInFair: new Map(), skipped: 0, seen: new Map(), ...over };
 }
 
 function workItem(id: string, over: Partial<WorkItem> = {}): WorkItem {
@@ -185,6 +185,21 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     // With no answer to the second set on the host, the question that closed is not this park's.
     assert.match(fires("A3", view(read, { kind: "sync" }), view(workItem("A-1", { log: read.log! }), tick)) ?? "", /none of them open on the host/);
   });
+  it("A3", "a park another machine asked again with a newer set, not read here yet: excused until a tick has read it (#485)", () => {
+    // laptop-b parked set 2, withdrew a link proposal of it and parked again as set 3; laptop-a rebuilt set 2 from the log it had read
+    // (multiplayer seed 321). The host's question line is set 3's.
+    const b = { who: "scopesoup", agent: true, machine: "laptop-b" };
+    const line = (set: string) => ({ at: AT, by: b, question: `Q${set}`, options: [], set: `${set}@${AT}` });
+    const asked = (set: string) => ({ at: AT, by: b, kind: "question", fields: { question: `Q${set}`, set: `${set}@${AT}` } });
+    const parked = job("A-1", { parks: 2, at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Q2", at: AT } } });
+    const two = workItem("A-1", { log: [asked("2")], openQuestions: [line("2")] });
+    const three = workItem("A-1", { log: [asked("2"), asked("3")], openQuestions: [line("3")] });
+    const view = (store: WorkItem, action: Action) => obs({ machine: "laptop-a", action, items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { item: store, host: three, job: parked })] });
+    assert.equal(fires("A3", view(two, { kind: "sync" }), view(two, tick)), null);
+    // Read by a fetch: the next tick settles it.
+    assert.equal(fires("A3", view(two, tick), view(three, { kind: "sync" })), null);
+    assert.match(fires("A3", view(two, tick), view(three, { kind: "sync" }), view(three, tick)) ?? "", /none of them open on the host/);
+  });
   it("A4", "a step started while W waited for a switch", () => {
     const before = obs({ items: [item("A-1", { kind: "start", role: "implement", cause: "switch" })] });
     assert.match(fires("A4", before, obs({ action: tick, started: [started("A-1", "implement")] })) ?? "", /while W was start\(implement, switch\)/);
@@ -299,10 +314,6 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const again = (step: number) => obs({ step, ledger: ledger({ ended: [{ step: step - 1, item: key("A-1"), role: "triage", session: "s-A-1", status: "succeeded", settled: true }] }), started: [started("A-1", "triage")] });
     assert.match(fires("B7", obs({ started: [started("A-1", "triage")] }), dropped, again(3), again(5)) ?? "", /same input/);
     assert.match(fires("B7", obs({ ledger: ledger({ asksInFair: new Map([[key("A-1"), 4]]) }) })) ?? "", /asked 4 times/);
-    // A person's review is one ask more, only when one of the asks was one (decision 221).
-    assert.match(fires("B7", obs({ personReviews: true, ledger: ledger({ asksInFair: new Map([[key("A-1"), 4]]) }) })) ?? "", /asked 4 times/);
-    assert.equal(fires("B7", obs({ ledger: ledger({ asksInFair: new Map([[key("A-1"), 4]]), reviewsInFair: new Set([key("A-1")]) }) })), null);
-    assert.match(fires("B7", obs({ ledger: ledger({ asksInFair: new Map([[key("A-1"), 5]]), reviewsInFair: new Set([key("A-1")]) }) })) ?? "", /asked 5 times/);
     const shown = (text: string, body: string, questions: number): string | null => {
       const rewrite = { original: body.trim(), text, questions: Array.from({ length: questions }, () => ({ question: "?", options: [], recommendation: "" })), round: 1 };
       const parked = job("A-1", { at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "", at: AT }, ask: { is: "rewrite", rewrite } } });
@@ -951,6 +962,11 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("L2", before, obs({ items: [heldBy("mira")], requests: assigned("mira") })), null);
     assert.match(fires("L2", before, obs({ items: [item("A-1", NOTHING)], requests: assigned("mira") })) ?? "", /assigned to mira, but the host says nobody holds it/);
     assert.match(fires("L2", before, obs({ items: [heldBy("mira", { backlog: true })], requests: assigned("mira") })) ?? "", /assigning A-1 moved its card/);
+    // The assign's write read a lane edit another machine's board made earlier, which this machine had not fetched (seed 347 of the long
+    // multiplayer run, #485): that machine moved the card. An edit line of this machine's own does not excuse it.
+    const lane = (machine: string) => ({ at: AT, by: { who: "Ada", agent: false, machine }, kind: "edited" as const, fields: { changed: ["lane"] } });
+    assert.equal(fires("L2", obs({ machine: "laptop-a", items: [item("A-1", NOTHING)] }), obs({ machine: "laptop-a", items: [heldBy("mira", { backlog: true, log: [lane("laptop-b")] })], requests: assigned("mira") })), null);
+    assert.match(fires("L2", obs({ machine: "laptop-a", items: [item("A-1", NOTHING)] }), obs({ machine: "laptop-a", items: [heldBy("mira", { backlog: true, log: [lane("laptop-a")] })], requests: assigned("mira") })) ?? "", /assigning A-1 moved its card/);
   });
   it("N1", "a draft gets a session or an agent's claim (decision 173)", () => {
     const draft = (over = {}, rest: Partial<ItemObs> = {}) => item("DA-1", NOTHING, { item: workItem("DA-1", { draft: true, proposedBy: { item: { host: "metaBranch", kind: "work", id: "A-1" }, role: "reviewer", id: "abc" }, backlog: true, ...over }), ...rest });
@@ -959,6 +975,11 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("N1", obs({ items: [draft({ holder: { actor: { id: "scopesoup@laptop-a", name: "scopesoup@laptop-a", bot: true } } })] })) ?? "", /the draft DA-1 is claimed by/);
     // Approved, it is an Item like any other.
     assert.equal(fires("N1", obs({ items: [item("DA-1", NOTHING, { live: [{ id: "s1", role: "triage" }] })] })), null);
+    // Approved on another machine's board, which then claimed it: this machine, not fetched yet, still has the mark; the host has neither
+    // (seeds 341 and 408 of the long multiplayer run, #485).
+    const claimed = { holder: { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true } } };
+    assert.equal(fires("N1", obs({ machine: "laptop-a", items: [draft(claimed, { host: workItem("DA-1", claimed) })] })), null);
+    assert.match(fires("N1", obs({ machine: "laptop-a", items: [draft({}, { host: workItem("DA-1", { draft: true, ...claimed }) })] })) ?? "", /the draft DA-1 is claimed by/);
   });
   it("N2", "a draft loses its mark while open without a person's Approve (decision 173)", () => {
     const by = { item: { host: "metaBranch", kind: "work" as const, id: "A-1" }, role: "reviewer" as const, id: "abc" };
