@@ -6,10 +6,11 @@ import type { BoardView, CardView } from "../../src/core/views.ts";
 /** How long each change is on the screen when it plays: the time to follow a card to its lane and read the line under the board. */
 export const STEP_MS = 1200;
 
-/** Where a replay starts: at the first step of the history's last day, for a look at what happened while one was away. */
-export function startOf(steps: readonly { at: string }[]): number {
-  const from = Date.parse(steps.at(-1)?.at ?? "") - 24 * 3600_000;
-  return Math.max(0, steps.findIndex((step) => Date.parse(step.at) >= from));
+/** Where a replay starts: at the first step after the person was last here (`away`), else at the history's last day. */
+export function startOf(steps: readonly { at: string }[], away: number | null): number {
+  const from = away ?? Date.parse(steps.at(-1)?.at ?? "") - 24 * 3600_000;
+  const first = steps.findIndex((step) => Date.parse(step.at) > from);
+  return first < 0 ? Math.max(0, steps.length - 1) : first;
 }
 
 /** What happened to a card, for someone who has never seen a board: "#14 Add speeds", "an agent writes the change". Names nobody. */

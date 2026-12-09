@@ -14,6 +14,7 @@ import { ItemList } from "./ItemList.tsx";
 import { NewItem } from "./NewItem.tsx";
 import { Overview } from "./Overview.tsx";
 import { Replay } from "./Replay.tsx";
+import { watchActions } from "./lastActed.ts";
 import { Queue } from "./Queue.tsx";
 import { Settings } from "./Settings.tsx";
 import { StopUsing } from "./StopUsing.tsx";
@@ -186,4 +187,5 @@ function App() {
 }
 
 startThemes();
+watchActions(window);
 render(<App />, document.getElementById("app")!);

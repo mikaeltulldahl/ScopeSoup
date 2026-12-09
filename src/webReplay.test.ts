@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { buildBoard } from "./core/board.ts";
 import type { BoardView } from "./core/views.ts";
 import { at, ref, session, snapshot, work } from "./core/testing.ts";
+import { act, AWAY_MS } from "../web/src/lastActed.ts";
 import { happenings, startOf, withoutNames } from "../web/src/replay.ts";
 
 /** A frame `minutes` after T0 with the first `done` of 3 Items done and Item 3 being implemented from minute 1. */
@@ -25,9 +26,23 @@ test("what happened is said by card, in the lane's words, naming nobody", () => 
   assert.deepEqual(happenings(c, c), []);
 });
 
-test("a replay starts at the last day of the history", () => {
-  assert.equal(startOf([at(0), at(60), at(25 * 60), at(26 * 60)].map((each) => ({ at: each }))), 2);
-  assert.equal(startOf([{ at: at(0) }, { at: at(5) }]), 0);
+test("a replay starts after the person was last here, else at the last day of the history", () => {
+  const steps = [at(0), at(60), at(25 * 60), at(26 * 60)].map((each) => ({ at: each }));
+  assert.equal(startOf(steps, null), 2);
+  assert.equal(startOf(steps, Date.parse(at(30))), 1);
+  assert.equal(startOf(steps, Date.parse(at(27 * 60))), 3, "nothing since: the newest");
+  assert.equal(startOf([{ at: at(0) }, { at: at(5) }], null), 0);
+});
+
+test("the time of the last action is kept, and a long pause before one is when the person left", () => {
+  const kept = new Map<string, string>();
+  const storage = { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value), removeItem: (key: string) => void kept.delete(key) };
+  const minute = 60_000;
+  assert.equal(act(storage, 1000 * minute), null, "first visit");
+  assert.equal(act(storage, 1010 * minute), null, "still here");
+  assert.equal(act(storage, 1010 * minute + AWAY_MS + 1), 1010 * minute, "back after a pause");
+  assert.equal(act(null, 5), null);
+  assert.equal(act({ ...storage, getItem: () => "soon" }, 5), null);
 });
 
 test("the clean view has no names of people or machines", () => {
