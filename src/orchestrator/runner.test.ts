@@ -185,7 +185,9 @@ test("a session that succeeds: worktree, arguments, stream file, store, usage", 
   assert.equal((JSON.parse(flag("--json-schema") ?? "") as { required: string[] }).required[0], "done");
   assert.equal(args.includes("--resume"), false);
   // Every session is denied force pushes and skipped hooks, whatever its allowedTools.
-  assert.equal(flag("--disallowedTools"), "Bash(git push --force*),Bash(git push -f*),Bash(*--no-verify*)");
+  const denied = (flag("--disallowedTools") ?? "").split(",");
+  for (const pattern of ["Bash(git push* --force*)", "Bash(git push* -f*)", "Bash(git -* push* --force*)", "Bash(git commit* -n*)", "Bash(*--no-verify*)"]) assert.ok(denied.includes(pattern), pattern);
+  assert.ok(!denied.includes("Bash(git push*)"), "below level 4 the implementor may push");
 
   assert.equal(execFileSyncRetrying("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd, encoding: "utf8" }).trim(), "scopesoup/42");
   assert.equal(w.store.latestUsageSample()?.windows.length, 2);
