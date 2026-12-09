@@ -293,6 +293,9 @@ export function createJiraWrite(deps: JiraWriteDeps): WritePort {
       await client.put(`${path(subject)}/comment/${encodeURIComponent(id)}`, { body: toJiraText(deployment, markdown) });
       await client.put(`${api}/comment/${encodeURIComponent(id)}/properties/${COMMENT_PROPERTY}`, property);
     },
+    async remove(subject, id) {
+      await client.delete(`${path(subject)}/comment/${encodeURIComponent(id)}`);
+    },
     addNeedsDecision, removeNeedsDecision, transient,
     ...(deps.records ? { records: deps.records } : {}),
   };
