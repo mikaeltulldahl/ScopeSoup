@@ -1,6 +1,7 @@
 // The server's HTTP API, and the live signal: any event on /api/events means "refetch".
 
-import { useEffect, useRef, useState } from "preact/hooks";
+import { createContext } from "preact";
+import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import type { MergeQueueSetup, LevelChoice } from "../../src/config/levels.ts";
 import type { ProjectConfig } from "../../src/config/types.ts";
 import type { ActivityView, BoardView, ChatView, FolderName, CommitView, DiffView, HistoryView, ItemBranchState, ItemListView, ItemPage, DropView, SessionDetailsView, UsageView } from "../../src/core/views.ts";
@@ -52,6 +53,9 @@ export const fetchDiff = (key: string) => getJson<DiffView>(`/api/diff?ref=${enc
 export const fetchHistory = (limit: number) => getJson<HistoryView>(`/api/history?limit=${limit}`);
 /** What happened in the project, newest first: the History page's timeline. */
 export const fetchActivity = () => getJson<ActivityView>("/api/activity");
+/** Replay (#454): the meta branch's changes to Items, oldest first, and the board as it was at one. */
+export const fetchReplay = () => getJson<{ steps: { commit: string; at: string }[] }>("/api/replay");
+export const fetchPastBoard = (commit: string) => getJson<BoardView>(`/api/replay/board?commit=${encodeURIComponent(commit)}`);
 
 /** One save of the shared settings, from their log on the meta ref: who changed what. */
 export interface SettingsLogEntry {
@@ -471,14 +475,19 @@ export class FilterWidens extends Error {
   }
 }
 
-/** Re-renders every second with the server's time, for bars and "4 min ago". */
+/** The time of the board shown, when it is one of the past (Replay); null for now. */
+export const PastTime = createContext<number | null>(null);
+
+/** Re-renders every second with the server's time, for bars and "4 min ago". In the past: that board's time, which stands still. */
 export function useNow(): number {
+  const past = useContext(PastTime);
   const [now, setNow] = useState(serverNow());
   useEffect(() => {
+    if (past !== null) return;
     const tick = window.setInterval(() => setNow(serverNow()), 1000);
     return () => window.clearInterval(tick);
-  }, []);
-  return now;
+  }, [past === null]);
+  return past ?? now;
 }
 
 /**

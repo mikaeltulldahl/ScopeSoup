@@ -324,6 +324,8 @@ export interface BoardView {
    * `session` line in their log, no stored triage result). Left out when there are none.
    */
   withoutTriage?: number;
+  /** Set by the server when the board as it was can be replayed: the Items are on the meta branch (#454). */
+  replay?: true;
   /** Set by the server: which project this board belongs to. */
   project?: ProjectView;
   /** Work of jobs that went (their Item closed, or another machine went on) that this machine could not push yet (#271), one notice each. Absent when none. */

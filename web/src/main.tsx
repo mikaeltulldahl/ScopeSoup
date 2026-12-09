@@ -13,6 +13,8 @@ import { Item } from "./Item.tsx";
 import { ItemList } from "./ItemList.tsx";
 import { NewItem } from "./NewItem.tsx";
 import { Overview } from "./Overview.tsx";
+import { Replay } from "./Replay.tsx";
+import { watchActions } from "./lastActed.ts";
 import { Queue } from "./Queue.tsx";
 import { Settings } from "./Settings.tsx";
 import { StopUsing } from "./StopUsing.tsx";
@@ -70,6 +72,9 @@ function App() {
   const pausedList = pausedSwitches(switches, level);
   const anyStopped = Object.values(switches).some((state) => state === "stopped");
   const working = board ? board.status.runners.list.filter((runner) => runner.online && runner.busy).length + board.status.queue.testing : 0;
+
+  // The past has the page to itself: nothing of now is there to press. What waits for its Undo is still sent (Pending.tsx).
+  if (current.view === "replay") return <Replay />;
 
   return (
     <>
@@ -162,7 +167,7 @@ function App() {
         {route.view === "items" && <ItemList key={route.query} query={route.query} />}
         {route.view === "settings" && <Settings project={board?.project} openHistory={route.history === true} />}
         {route.view === "stop" && <StopUsing stopped={allStopped} busy={busy} onStop={() => act("/api/stop")} />}
-        {route.view === "activity" && <ActivityPage />}
+        {route.view === "activity" && <ActivityPage replay={board?.replay === true} />}
         {route.view === "commits" && <CommitsPage />}
         {route.view === "usage" && <Usage />}
       </main>
@@ -179,4 +184,5 @@ function App() {
 }
 
 startThemes();
+watchActions(window);
 render(<App />, document.getElementById("app")!);
