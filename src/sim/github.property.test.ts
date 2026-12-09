@@ -26,7 +26,7 @@ const WANTED = [
   "github-reply-named", "github-describe", "github-close", "github-reopen", "github-delete-comment", "github-comment", "github-link-blocker", "github-link-parent",
   "net-lost", "net-lost-502", "net-busy", "net-limit", "net-read-behind", "net-unsent", "refused-but-landed", "records-down", "foreign-claim",
 ];
-const WANTED_LONG = ["github-reply-quoted", "github-reply-quoted-above", "github-reply-twice", "github-reply-edited", "github-reply-stranger", "github-reply-bare", "github-edit-comment", "github-assign", "github-delete-question"];
+const WANTED_LONG = ["github-reply-quoted", "github-reply-quoted-above", "github-reply-twice", "github-reply-stranger", "github-reply-bare", "github-edit-own-comment", "github-edit-scopesoup-comment", "github-delete-question", "github-label-scopesoup:needs-decision"];
 
 async function run(seed: number): Promise<RunResult> {
   return play(seed, { ...optionsFor(seed, false, STEPS), on: "github", trace: TRACE });
