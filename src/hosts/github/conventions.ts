@@ -588,7 +588,8 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
         gone.add(id);
         continue;
       }
-      if (got.unchanged || sameComments(kept.get(id), got.comments)) continue;
+      // A 304 is not enough: another read of the same list (a board's answer, a write's check) may have taken the change first.
+      if (sameComments(kept.get(id), got.comments)) continue;
       if (got.comments.size > 0) kept.set(id, got.comments);
       else kept.delete(id);
       changed.add(id);
