@@ -8,7 +8,8 @@
 // plus one session. With sessions running anywhere on the machine, each live window's use (the newest reading any project told the
 // machine, plus what every running session of every project is still expected to add) stays at or under the line at the end of the
 // new session plus one session's use, or, when nothing ran anywhere on the machine (the kick), the window is under its line now or
-// fresh; without a live reading, one session at a time on the machine. Sessions here end without history, so each is expected to use the default.
+// fresh; without a live reading, one session at a time on the machine. "The newest reading" is the one the tick paces by: its own
+// project's from the tick's start (as the single-project pace always read it), the others' as they are at the check. Sessions here end without history, so each is expected to use the default.
 // Seeds 1 to 40 with 150 steps; with SCOPESOUP_LONG=1 seeds 1 to 400. SCOPESOUP_SIM_SEED=17 plays that seed alone.
 
 import assert from "node:assert/strict";
@@ -86,7 +87,8 @@ function play(seed: number): { failure: string | null; starts: number; steps: st
   const steps: string[] = [];
   let sessions = 0;
   let starts = 0;
-  const open = new Map<string, ReturnType<typeof pacer>>();
+  /** The ticks under way: each pacer, and its project's own reading when the tick began (the one the tick paces by). */
+  const open = new Map<string, { pace: ReturnType<typeof pacer>; own: UsageSample | null }>();
   const iso = (ms: number) => new Date(ms).toISOString();
   try {
     for (let step = 0; step < STEPS; step++) {
@@ -122,14 +124,14 @@ function play(seed: number): { failure: string | null; starts: number; steps: st
         const at = iso(now);
         setPending(project.store);
         shareWithMachine(project.store, machine.project(project.key), at);
-        open.set(project.key, pacer(project.store, project.config, at, machine.project(project.key)));
+        open.set(project.key, { pace: pacer(project.store, project.config, at, machine.project(project.key)), own: project.store.latestUsageSample() });
         steps.push(`tick begins at ${project.key}`);
       } else {
         // One check of a tick under way, and its start when allowed; a refusal or the ceiling ends the tick.
         const key = rng.pick([...open.keys()]);
         if (key === undefined) continue;
         const ticking = projects.find((each) => each.key === key)!;
-        const pace = open.get(key)!;
+        const { pace, own } = open.get(key)!;
         if (live(ticking).length >= ticking.config.settings.maxParallelSessions.value || !pace.check("implement").allow) {
           open.delete(key);
           steps.push(`tick ends at ${key}`);
@@ -141,7 +143,8 @@ function play(seed: number): { failure: string | null; starts: number; steps: st
         pace.started("implement");
         starts++;
         steps.push(`start s${sessions} at ${key}`);
-        const reading = newestReading([ticking.store.latestUsageSample(), ...machine.project(key).others().map((share) => share.reading)]);
+        // By the readings the pace had: its own from the tick's start, the others' as they are now.
+        const reading = newestReading([own, ...machine.project(key).others().map((share) => share.reading)]);
         const wrong = overThePace(reading, projects.flatMap(live), before, now);
         if (wrong) return { failure: wrong, starts, steps };
       }

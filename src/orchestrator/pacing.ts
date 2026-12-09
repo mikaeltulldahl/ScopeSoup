@@ -93,14 +93,14 @@ export const OVERAGE_FRESH_MS = 15 * 60_000;
  * The newest reading of this project and the others on the machine at `at`. Another project's reading dated after `at` is left out,
  * and its paid extra usage counts only while the reading is under `OVERAGE_FRESH_MS` old (a person looks at the project that read it).
  */
-export function machineReading(store: Store, view: MachineView, at: string): UsageSample | null {
+export function machineReading(store: Store, view: MachineView, at: string, own: UsageSample | null = store.latestUsageSample()): UsageSample | null {
   const now = Date.parse(at);
   const others = view.others.flatMap((share) => {
     const reading = share.reading;
     if (!reading || !(Date.parse(reading.at) <= now)) return [];
     return [reading.usingOverage && now - Date.parse(reading.at) > OVERAGE_FRESH_MS ? { ...reading, usingOverage: false } : reading];
   });
-  return newestReading([store.latestUsageSample(), ...others]);
+  return newestReading([own, ...others]);
 }
 
 /** The other projects' sessions running now. */
@@ -183,11 +183,12 @@ export function pacer(store: Store, config: ProjectConfig, at: string, machine?:
   // A person's chat turn is not a step: the tick does not count it as running either.
   const running = sessions.filter((session) => isLive(session) && !session.chat).map((session) => ({ role: usageRole(session.role), startedAt: Date.parse(session.startedAt) }));
   // The machine is read again for every check: the tick awaits git and the host between checks, and another project's tick may
-  // start sessions or get a reading meanwhile.
+  // start sessions or get a reading meanwhile. This project's own reading is the one the tick began with, as before.
+  const own = store.latestUsageSample();
   const machineNow = () => {
     const view = machineView(machine, at);
     const elsewhere = view.others.flatMap((share) => share.running).map((each) => ({ role: usageRole(each.role), startedAt: Date.parse(each.startedAt) }));
-    return { sample: machineReading(store, view, at), running: [...running, ...elsewhere].map((each) => ({ estimate: estimate(each.role), startedAt: each.startedAt })) };
+    return { sample: machineReading(store, view, at, own), running: [...running, ...elsewhere].map((each) => ({ estimate: estimate(each.role), startedAt: each.startedAt })) };
   };
   return {
     check(role) {
