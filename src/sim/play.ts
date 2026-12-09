@@ -66,6 +66,9 @@ export function optionsFor(seed: number, long: boolean, steps: number): RunOptio
     long,
     // Every seed of the long run plays a world where triages age and days pass (#217, #264).
     ...(long ? { ageing: true as const } : {}),
+    // A third of the seeds have a person review every approved change before the merge queue (decision 212). Drawn last, so the
+    // draws before it stay as they were.
+    ...(rnd.int(3) === 0 ? { personReviews: true as const } : {}),
   };
 }
 
@@ -398,10 +401,10 @@ export async function shrink(result: RunResult, rule: string): Promise<Action[]>
 
 /** The shrunk steps as a test to paste into `src/sim/rules.test.ts`. */
 export function pasteable(result: RunResult, rule: string, actions: Action[]): string {
-  const { items, level, slots, steps, profile, ageing, restructures, on } = result.options;
+  const { items, level, slots, steps, profile, ageing, restructures, on, personReviews } = result.options;
   return [
     `test("${rule}: seed ${result.seed}, shrunk", async () => {`,
-    `  await failsOn("${rule}", ${JSON.stringify({ items, level, slots, steps, profile, ...(ageing ? { ageing } : {}), ...(restructures ? { restructures } : {}), ...(on ? { on } : {}) })}, [`,
+    `  await failsOn("${rule}", ${JSON.stringify({ items, level, slots, steps, profile, ...(ageing ? { ageing } : {}), ...(restructures ? { restructures } : {}), ...(on ? { on } : {}), ...(personReviews ? { personReviews } : {}) })}, [`,
     ...actions.map((a) => `    ${JSON.stringify(a)},`),
     "  ]);",
     "});",

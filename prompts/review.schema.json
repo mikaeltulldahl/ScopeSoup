@@ -8,6 +8,7 @@
       "properties": { "title": { "type": "string" }, "description": { "type": "string" }, "verification": { "type": "string" } }
     } },
     "verdict": { "enum": ["approve", "changes"] },
+    "person": { "type": "string" },
     "findings": { "type": "array", "items": {
       "type": "object", "additionalProperties": false, "required": ["severity", "text"],
       "properties": { "severity": { "enum": ["must", "should"] }, "file": { "type": "string" }, "text": { "type": "string" }, "ask": { "type": "boolean" } }

@@ -10,7 +10,8 @@ import { mergeQueueOn, ROLES, SWITCH_WORDS, switchOnFor, switchState } from "../
 import type { SwitchState } from "../store/control.ts";
 import { KEYS } from "../store/keys.ts";
 import type { ProjectConfig } from "../config/types.ts";
-import { levelName, mediaShared } from "../config/types.ts";
+import { levelName, mediaShared, reviewSettings } from "../config/types.ts";
+import { criterionAsked, personCriteriaPrompt } from "../core/personReview.ts";
 import { mediaPromptText } from "../core/media.ts";
 import type { Change, LogRecord, RecordedAnswer, Ref, RepoLabel, Session, SessionRole, WorkItem } from "../model/types.ts";
 import { labelsPromptText } from "../model/labels.ts";
@@ -758,6 +759,8 @@ export function promptVars(config: ProjectConfig, item: WorkItem, job: Job, answ
     decisions: decisionsPromptText(job),
     // The implementor committed nothing (decision 175): the reviewer checks that nothing is left.
     nothingCommitted: nothingCommittedText(job),
+    // The project's criterion in words for a person's review, which the reviewer judges (decision 212).
+    personReview: personCriteriaPrompt(reviewSettings(config), config.level),
     // What changed since the triage before, when the triage is taken again.
     recheck: recheckPromptText(job),
     // The Item's children, when some are done: triage sizes what they left.
@@ -1758,6 +1761,12 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
         }
         chosen = step === "implement" ? implementModel(config, job, logOf(entry.item)) : undefined;
         if (step === "implement") startedAs = { level: config.level, mayMerge: mayMerge(config, job) };
+        // What the reviewer is asked to judge for a person's review is kept with its review (decision 212).
+        if (step === "review") {
+          const asked = criterionAsked(reviewSettings(config), config.level);
+          if (asked === undefined) delete job.personAsked;
+          else job.personAsked = asked;
+        }
         session = await runner.start({
           role: step, subject: job.item, attempt: job.failures + 1, workspace: job.workspace, branch: job.branch,
           vars: promptVars(config, entry.item, job, answers, repoLabels, childrenOf(entry.item.ref, store.list<WorkItem>("work")), hierarchy), ...implementorMessage(job, decided),

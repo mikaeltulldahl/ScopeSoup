@@ -3,7 +3,7 @@
 
 import type { Phase, Pick, Run, Step } from "./phase.ts";
 
-export type PersonWhy = "answer" | "rewrite" | "restructuring" | "not-ready" | "escalated" | "merge" | "holds";
+export type PersonWhy = "answer" | "rewrite" | "restructuring" | "not-ready" | "escalated" | "merge" | "review" | "holds";
 
 /**
  * Why a known next step has not started, in the order of decision 3. `backlog`: in Backlog, the implement step waits for a person's move
@@ -100,6 +100,8 @@ export function waitsFor(input: WaitInput): Wait {
       return heldOrAnswered() ?? { kind: "person", why: "escalated" };
     case "with-person":
       return held() ?? { kind: "person", why: "merge" };
+    case "person-review":
+      return heldOrAnswered() ?? { kind: "person", why: "review" };
     case "queued":
       return held() ?? { kind: "queue" };
     case "hand-over":

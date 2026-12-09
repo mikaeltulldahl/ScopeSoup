@@ -49,6 +49,8 @@ export type Phase =
   | { at: "queued" }
   /** Handed over to a person to merge. */
   | { at: "with-person" }
+  /** The reviewer approved, and a person reviews the change before the merge queue (level 4, decision 212): Approve, or findings. */
+  | { at: "person-review" }
   /** The change is on main. `closeOwed`: closing the Item on the host failed, and each tick tries again. */
   | { at: "merged"; sha: string; closeOwed: boolean };
 
@@ -68,6 +70,7 @@ export function stepOf(phase: Phase): Step | null {
     case "hand-over":
     case "queued":
     case "with-person":
+    case "person-review":
     case "merged":
       return null;
   }
@@ -88,9 +91,12 @@ export function sessionOf(phase: Phase): string | undefined {
   return (phase.at === "triage" || phase.at === "implement" || phase.at === "review") && phase.run.is === "running" ? phase.run.session : undefined;
 }
 
-/** Parked for a person's answer: a question, not ready, or stuck (a failed hand-over too, which an answer tries again). */
+/**
+ * Parked for a person's answer: a question, not ready, stuck (a failed hand-over too, which an answer tries again), or a person's review
+ * (its answer approves or is findings).
+ */
 export function parkedForAnswer(phase: Phase): boolean {
-  return phase.at === "asked" || phase.at === "not-ready" || phase.at === "stuck";
+  return phase.at === "asked" || phase.at === "not-ready" || phase.at === "stuck" || phase.at === "person-review";
 }
 
 /** Parked for a person: for an answer, or handed over to merge. */

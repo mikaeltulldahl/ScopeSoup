@@ -13,6 +13,7 @@ import { optionText, refKey } from "../model/types.ts";
 import { DRAFT_OPTIONS, draftQuestion } from "../core/draftQuestion.ts";
 import type { Host, WritePort } from "../ports/host.ts";
 import { proposeDrafts } from "../orchestrator/drafts.ts";
+import { loadJobs, saveJobs } from "../orchestrator/jobs.ts";
 import { MetaRemote, metaHost } from "../sim/metaHost.ts";
 import { readLinks } from "../store/links.ts";
 import type { Store } from "../store/store.ts";
@@ -102,6 +103,24 @@ describe("draft Items on a meta branch project", { concurrency: 1 }, () => {
       assert.deepEqual([stale.status, (stale.body.error as { message: string }).message], [409, "D-1 is not a draft any more: reload it."]);
       assert.ok(!(await s.meta.work!.getWork(approved.ref))!.log!.some((line) => line.kind === "answer"), "no answer line");
       assert.ok(activity(s.store).includes("mira: Approved the draft: Tidy the parser"), activity(s.store).join("\n"));
+    } finally {
+      await s.stop();
+    }
+  });
+
+  test("an approved draft whose change waits for a person's review takes Approve as that review, not as a stale draft answer (decision 212)", async () => {
+    const s = await setUp({ metaProject: true });
+    try {
+      const source: Ref = { host: "metaBranch", kind: "work", id: "A-1" };
+      s.store.put({ ref: source, title: "Parse tide tables", state: "todo", hostState: "todo", labels: [], blockedBy: [], openChildren: 0, updatedAt: AT }, "sync", AT);
+      const [key] = await s.propose(source, ["Tidy the parser"]);
+      assert.equal((await s.decide(key, "mira", "approve")).status, 200);
+      const ref = s.store.list<WorkItem>("work").find((work) => refKey(work.ref) === key)!.ref;
+      const head = "2".repeat(40);
+      saveJobs(s.store, { [key!]: { item: ref, workspace: "w", branch: `scopesoup/${ref.id}`, failures: 0, fixRounds: 0, startedAt: AT, reviewedHead: head, at: { kind: "parked", step: "review", parked: { as: "needs-review", reason: "A person reviews it before the merge queue.", at: AT } } } });
+      const got = await s.call("/api/answers", "mira", { ref: key, answers: [{ answer: "Approve: into the merge queue" }] });
+      assert.equal(got.status, 200, JSON.stringify(got.body));
+      assert.equal(loadJobs(s.store)[key!]?.personApproved, head);
     } finally {
       await s.stop();
     }

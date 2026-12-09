@@ -31,12 +31,13 @@ import { plainText } from "./hostText.ts";
 import type { Ask, Decision, Finding, Job, JobStep, ParkedAs } from "./jobs.ts";
 import { atStep, editParked, owesHandOver, parkJob, parkedOf, pick, proposing, stepAt, APPROVED, WRAPPED_UP } from "./jobs.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
+import { approves, personFindings } from "../core/personReview.ts";
 import { asksForSplit } from "./scope.ts";
 
 const SEEN_KEY = "orchestrator.logs_read";
 
 const STEPS: readonly string[] = ["triage", "implement", "review"];
-const PARKED_AS: readonly string[] = ["queued", "handed-over", "needs-decision", "not-ready", "escalated"];
+const PARKED_AS: readonly string[] = ["queued", "handed-over", "needs-decision", "needs-review", "not-ready", "escalated"];
 
 const isScopeSoup = (line: { by: { who: string; agent: boolean } }): boolean => line.by.agent && line.by.who === SCOPESOUP.who;
 const str = (value: unknown): string => (typeof value === "string" ? value : "");
@@ -73,6 +74,8 @@ export function jobFromLog(item: WorkItem): Job | null {
     }
     // A failed hand-over is past triage: it waits at the step whose work is handed over, as where it failed. At triage a person's restart
     // since would not end it (`outOfDate`), and it would ask them again (#437).
+    // A person's review of the approved change waits at the review step, as its hand-over would (decision 212).
+    if (as === "needs-review") job.at = atStep("review");
     if (line?.fields.retry === "hand-over") {
       if (sessions[sessions.length - 1]?.fields.role === "review") job.at = atStep("review");
       else toImplement(job, line, approved);
@@ -110,6 +113,8 @@ export function headInLog(job: Pick<Job, "head">, log: readonly LogRecord[]): bo
 interface Answered {
   line: LogRecord;
   by: string;
+  /** The person's answer, when one is in the log. */
+  text?: string;
 }
 
 /**
@@ -127,10 +132,11 @@ function answeredPastTriage(item: WorkItem): Answered | undefined {
   const [own, ...since] = log.slice(at + 1).filter((line) => line.kind === "session" && isScopeSoup(line) && line.fields.wrapUp !== true);
   if (since.length > 0 || (own && (own.by.machine !== asked.by.machine || own.fields.next !== undefined))) return undefined;
   const answers = log.filter((line) => line.kind === "answer" && line.fields.toSet === asked.fields.set);
-  const answered: Answered = { line: asked, by: answers.find((line) => !line.by.agent)?.by.who ?? "A person" };
+  const theirs = answers.find((line) => !line.by.agent);
+  const answered: Answered = { line: asked, by: theirs?.by.who ?? "A person", ...(theirs && str(theirs.fields.answer) ? { text: str(theirs.fields.answer) } : {}) };
   if (asksForSplit(asked.fields.question)) return (personScope(log)?.size ?? "large") !== "large" ? answered : undefined;
   // One Scope Soup itself ended (the Item went to Backlog) has no answer to go on with.
-  return (asked.fields.step === "implement" || asked.fields.retry === "hand-over") && !answers.some((line) => line.by.agent) ? answered : undefined;
+  return (asked.fields.step === "implement" || asked.fields.retry === "hand-over" || asked.fields.parked === "needs-review") && !answers.some((line) => line.by.agent) ? answered : undefined;
 }
 
 /**
@@ -296,8 +302,9 @@ function fromLines(item: WorkItem, log: readonly LogRecord[], startedAt: string)
   const review = of("review").pop();
   if (review) {
     const findings: Finding[] = (Array.isArray(review.fields.findings) ? review.fields.findings : []).filter((text): text is string => typeof text === "string").map((text) => ({ severity: "must", text }));
-    job.review = { verdict: review.fields.verdict === "pass" ? "approve" : "changes", findings };
+    job.review = { verdict: review.fields.verdict === "pass" ? "approve" : "changes", findings, ...(str(review.fields.person) ? { person: str(review.fields.person) } : {}) };
     if (str(review.fields.sha)) job.reviewedHead = str(review.fields.sha);
+    if (str(review.fields.criterion)) job.personAsked = str(review.fields.criterion);
     // No revision line (a host outage lost it): the revision the review read is the newest known (#268).
     if (!newest && str(review.fields.sha)) job.head = str(review.fields.sha);
   }
@@ -356,6 +363,20 @@ function resumeFromLines(job: Job, log: readonly LogRecord[], sessions: readonly
     // The hand-over is done again as that person asked, with their answer for the implementor when it is still not merged.
     job.at = { kind: "hand-over", step: last?.fields.role === "review" ? "review" : "implement", ...(answered.line.fields.merge === true && approved ? { merge: true as const } : {}) };
     pick(job, answered.by, "hand-over");
+    return job;
+  }
+  // A person's review of the approved change (decision 212): Approve hands that revision over; anything else is findings for the
+  // implementor, whatever the setting says now.
+  if (answered?.line.fields.parked === "needs-review") {
+    // A revision newer than the approved one is reviewed first.
+    if (!approved) job.at = atStep("review");
+    else if (approves(answered.text)) {
+      job.at = { kind: "hand-over", step: "review" };
+      if (job.reviewedHead !== undefined) job.personApproved = job.reviewedHead;
+    } else {
+      job.at = { kind: "implement", run: { is: "waiting" } };
+      job.resumeWith = personFindings(answered.text);
+    }
     return job;
   }
   if (answered) {

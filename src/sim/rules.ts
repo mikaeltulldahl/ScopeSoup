@@ -1935,6 +1935,42 @@ export const RULES: Rule[] = [
       return null;
     },
   },
+  {
+    id: "R1",
+    why: "A person's review waits only on a change the agent reviewer approved, at the revision it approved (decision 212).",
+    check(o) {
+      return first(o.items, (i) => {
+        if (parkedOf(i.job)?.as !== "needs-review" || isClosed(i)) return null;
+        const job = i.job!;
+        if (job.review?.verdict !== "approve" || job.review.findings.some((finding) => finding.severity === "must")) return `${i.id} waits for a person's review of a change its reviewer did not approve`;
+        if (!job.reviewedHead) return `${i.id} waits for a person's review, but its job names no reviewed revision`;
+        return null;
+      });
+    },
+  },
+  {
+    id: "R2",
+    why: "Where a person reviews every approved change, the merge queue takes only the revision a person approved after the reviewer did: their Approve, or their Merge queue pick (decision 212).",
+    check(o, prev, memo) {
+      const approved = (memo.approved ??= {}) as Record<string, string>;
+      // A person's Approve of the review it waited for, or their Merge queue pick: for the revision the reviewer approved then.
+      for (const r of o.requests) {
+        if (r.status !== 200 || r.item === undefined) continue;
+        const before = prev?.items.find((each) => each.key.endsWith(`:${r.item}`));
+        const head = before?.job?.reviewedHead;
+        if (!head) continue;
+        const approves = r.path === "/api/answer" && parkedOf(before!.job)?.as === "needs-review" && picks(String(r.body.answer ?? ""), "Approve");
+        if (approves || (r.path === "/api/item/move" && r.body.to === "merge-queue")) approved[before!.key] = head;
+      }
+      if (!o.personReviews || !prev) return null;
+      return first(o.items, (i) => {
+        const was = prevOf(prev, i.key)?.job;
+        // What the queue took, not what was reviewed: a commit while it waited (a chat turn, a push) is not what the person approved.
+        if (!i.job?.queued || was?.queued !== undefined) return null;
+        return approved[i.key] === i.job.queued ? null : `${i.id} went into the merge queue at ${i.job.queued.slice(0, 7)}, which no person approved after its reviewer did`;
+      });
+    },
+  },
 ];
 
 /** What is wrong with what was written for a restructuring: read from the Items' files as each write left them, not from Scope Soup's own record. */

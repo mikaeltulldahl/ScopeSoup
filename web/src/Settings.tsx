@@ -18,6 +18,7 @@ import type { ComponentChildren } from "preact";
 import { VersionPanel } from "./Version.tsx";
 import { SettingsHistory } from "./SettingsHistory.tsx";
 import type { ConfigView, ProjectConfig, ProjectView } from "./api.ts";
+import { PERSON_REVIEW_LABEL } from "../../src/core/personReview.ts";
 import { FolderButton } from "./ProjectHeader.tsx";
 import type { AskedField } from "../../src/config/levels.ts";
 import { commandText } from "../../src/config/commandLine.ts";
@@ -75,6 +76,8 @@ interface Draft {
   multiplayer: boolean;
   /** What a reviewer's `should` findings on an approved change do (decision 95). */
   shouldFindings: "fix" | "draft";
+  /** Whether a person reviews an approved change before the merge queue (decision 212), its paths one per line, and its criterion in words. */
+  person: { reviews: "never" | "criteria" | "always"; paths: string; criteria: string };
   /** How long the sessions' prompt cache stays warm, which a held implementor's hold for a quick answer follows (#338). */
   promptCacheTtl: "5m" | "1h";
   /** The label on Items an AI made or rewrote ("" for none). */
@@ -137,7 +140,7 @@ function draftOf(config: ProjectConfig, raw: unknown, mergeQueue: { remoteUrl?: 
   // The command as the shared file holds it, with {{ownClone}} unexpanded (the configuration in use has this machine's path in it).
   const command = (raw as { setupCommand?: unknown } | null)?.setupCommand;
   const setup = { command: Array.isArray(command) ? commandText(command as string[]) : config.setupCommand ? commandText(config.setupCommand) : "", watch: (config.setupWatch ?? []).join("\n") };
-  return { level: config.level, settings: { maxParallelSessions: setting("maxParallelSessions"), budgetFiveHour: setting("budgetFiveHour"), budgetSevenDay: setting("budgetSevenDay"), waitingCapTriage: setting("waitingCapTriage"), waitingCapWork: setting("waitingCapWork"), retriageShare: setting("retriageShare") }, roles, mergeQueue: asked, setup, resources: resourceDrafts(config), media: { push: config.media?.push ?? false, keepDays: config.media?.keepDaysAfterClose === null || config.media?.keepDaysAfterClose === undefined ? "" : String(config.media.keepDaysAfterClose), keepMode: config.media?.keepDaysAfterClose === null || config.media?.keepDaysAfterClose === undefined ? "never" : "after" }, multiplayer: config.multiplayer, shouldFindings: config.review?.shouldFindings ?? "fix", promptCacheTtl: config.promptCacheTtl ?? "1h", aiLabel: config.labels?.aiGenerated || "", jira: { filter: config.host?.kind === "jira" ? config.host.filter ?? "" : "", components: config.host?.kind === "jira" ? (config.host.components ?? []).join(", ") : "" } };
+  return { level: config.level, settings: { maxParallelSessions: setting("maxParallelSessions"), budgetFiveHour: setting("budgetFiveHour"), budgetSevenDay: setting("budgetSevenDay"), waitingCapTriage: setting("waitingCapTriage"), waitingCapWork: setting("waitingCapWork"), retriageShare: setting("retriageShare") }, roles, mergeQueue: asked, setup, resources: resourceDrafts(config), media: { push: config.media?.push ?? false, keepDays: config.media?.keepDaysAfterClose === null || config.media?.keepDaysAfterClose === undefined ? "" : String(config.media.keepDaysAfterClose), keepMode: config.media?.keepDaysAfterClose === null || config.media?.keepDaysAfterClose === undefined ? "never" : "after" }, multiplayer: config.multiplayer, shouldFindings: config.review?.shouldFindings ?? "fix", person: { reviews: config.review?.personReviews ?? "never", paths: (config.review?.personPaths ?? []).join("\n"), criteria: config.review?.personCriteria ?? "" }, promptCacheTtl: config.promptCacheTtl ?? "1h", aiLabel: config.labels?.aiGenerated || "", jira: { filter: config.host?.kind === "jira" ? config.host.filter ?? "" : "", components: config.host?.kind === "jira" ? (config.host.components ?? []).join(", ") : "" } };
 }
 
 /** The watched files as the file holds them: one per line, blank lines dropped. */
@@ -756,6 +759,32 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
             <span class="muted">A project setting. A draft waits in Your turn for Approve or Deny.</span>
             <Marked k="should" />
           </label>
+          <label>
+            <b>A person reviews an approved change before the merge queue</b>
+            <select value={draft.person.reviews} onChange={(event) => { const reviews = (event.target as HTMLSelectElement).value as Draft["person"]["reviews"]; update({ person: { ...draftRef.current!.person, reviews } }); submit({ key: "personReviews", change: { review: { personReviews: reviews } }, undo: (b) => ({ person: { ...draftRef.current!.person, reviews: b.person.reviews } }) }); }}>
+              <option value="never">Never (only Items labelled "{PERSON_REVIEW_LABEL}")</option>
+              <option value="criteria">When the criteria below say so</option>
+              <option value="always">Always</option>
+            </select>
+            <span class="muted">A project setting, level 4 only. After the agent reviewer approves, the change waits in Your turn: Approve hands it to the merge queue, findings go back to the implementor. Any Item with the label "{PERSON_REVIEW_LABEL}" waits for you too.</span>
+            <Marked k="personReviews" />
+          </label>
+          {draft.person.reviews === "criteria" && (
+            <>
+              <label>
+                <b>Paths a person reviews, one pattern per line</b>
+                <textarea rows={3} value={draft.person.paths} placeholder={"src/core/\n*.sql"} onInput={(event) => update({ person: { ...draftRef.current!.person, paths: (event.target as HTMLTextAreaElement).value } })} onBlur={() => { const paths = watchLines(draftRef.current!.person.paths); if (JSON.stringify(paths) !== JSON.stringify(watchLines(base.person.paths))) submit({ key: "personPaths", change: { review: { personPaths: paths } } }); }} />
+                <span class="muted">One per line: *.sql anywhere, /src/billing/ from the root, docs/** for everything under docs, [0-9] for one digit; letters in any case. Scope Soup matches them on the change's files itself, whatever the reviewer says.</span>
+                <Marked k="personPaths" />
+              </label>
+              <label>
+                <b>Or when, in words</b>
+                <input type="text" value={draft.person.criteria} placeholder="a person reviews all production code" onInput={(event) => update({ person: { ...draftRef.current!.person, criteria: (event.target as HTMLInputElement).value } })} onBlur={() => { const criteria = draftRef.current!.person.criteria.trim(); if (criteria !== base.person.criteria.trim()) submit({ key: "personCriteria", change: { review: { personCriteria: criteria } } }); }} onKeyDown={leave} />
+                <span class="muted">The agent reviewer judges it and says why in its verdict. Either this or a path is enough.</span>
+                <Marked k="personCriteria" />
+              </label>
+            </>
+          )}
         </div>
 
         <h4>Prompt cache</h4>

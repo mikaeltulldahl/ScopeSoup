@@ -556,11 +556,26 @@ test("review.shouldFindings: \"fix\" (the default) or \"draft\"; anything else i
   const base = { project: "synthetic", machineName: "laptop-a", repoPath: "/srv/clone", version: 4 };
   const read = (review: unknown) => validateConfig({ ...base, review }, "/srv/scopesoup");
   const fine = read({ shouldFindings: "draft" });
-  assert.deepEqual(fine.ok ? fine.config.review : fine.errors, { shouldFindings: "draft" });
+  // The person's review keys of decision 212 are in the same object, with their defaults.
+  assert.deepEqual(fine.ok ? fine.config.review : fine.errors, { shouldFindings: "draft", personReviews: "never", personPaths: [], personCriteria: "" });
   const none = validateConfig(base, "/srv/scopesoup");
   assert.equal(none.ok ? none.config.review : "refused", undefined);
   const wrong = read({ shouldFindings: "later", other: 1 });
-  assert.deepEqual(wrong.ok ? [] : wrong.errors, ['review: unknown key "other". Known keys: shouldFindings.', 'review.shouldFindings must be one of "fix", "draft".']);
+  // The known keys now name the person's review keys too (decision 212).
+  assert.deepEqual(wrong.ok ? [] : wrong.errors, ['review: unknown key "other". Known keys: shouldFindings, personReviews, personPaths, personCriteria.', 'review.shouldFindings must be one of "fix", "draft".']);
+});
+
+test("review.personReviews, personPaths and personCriteria (decision 212): defaults, a save of one key alone, and what is refused", () => {
+  const base = { project: "synthetic", machineName: "laptop-a", repoPath: "/srv/clone", version: 4 };
+  const read = (review: unknown) => validateConfig({ ...base, review }, "/srv/scopesoup");
+  const alone = read({ personReviews: "criteria", personPaths: [" /src/billing/ "], personCriteria: " all production code " });
+  assert.deepEqual(alone.ok ? alone.config.review : alone.errors, { shouldFindings: "fix", personReviews: "criteria", personPaths: ["/src/billing/"], personCriteria: "all production code" });
+  const wrong = read({ personReviews: "sometimes", personPaths: ["ok", ""], personCriteria: 3 });
+  assert.deepEqual(wrong.ok ? [] : wrong.errors, [
+    'review.personReviews must be one of "never", "criteria", "always": whether a person reviews an approved change before the merge queue.',
+    "review.personPaths must be a list of at most 200 path patterns (such as *.sql or /src/billing/), each not blank and at most 300 characters.",
+    "review.personCriteria must be text of at most 2000 characters.",
+  ]);
 });
 
 test("labels.aiGenerated: false (the default), true (\"ai-generated\") or a label name; anything else is refused", () => {

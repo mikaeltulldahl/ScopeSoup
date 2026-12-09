@@ -2,6 +2,7 @@
 // Every rule and every number carries the reason it was set, in the words of whoever set it.
 
 import type { SessionRole } from "../model/types.ts";
+import type { PersonReviews } from "../core/personReview.ts";
 
 export const ROLES: readonly SessionRole[] = ["triage", "implement", "review"];
 
@@ -244,17 +245,26 @@ export function mediaSettings(config: Pick<ProjectConfig, "media">): MediaConfig
   return config.media ?? { push: false, keepDaysAfterClose: null };
 }
 
-/** What a reviewer's `should` findings on an approved change do (decision 95). A project setting. Absent: `{ shouldFindings: "fix" }`. */
+/**
+ * The review's project settings. What a reviewer's `should` findings on an approved change do (decision 95), and whether a person reviews
+ * an approved change before the merge queue (level 4, decision 212). Absent: `fix`, and a person reviews only Items with the label.
+ */
 export interface ReviewConfig {
   /** "fix": back to the implementor once before the merge. "draft": the change merges and they become one Item draft. */
   shouldFindings: "fix" | "draft";
+  /** Whether a person reviews an approved change before the merge queue: "never" (only Items with the label), "criteria" or "always". */
+  personReviews: PersonReviews;
+  /** With "criteria": path patterns (`pathMatches` in src/core/personReview.ts); a change that touches a match goes to a person. */
+  personPaths: string[];
+  /** With "criteria": a criterion in a person's words, judged by the agent reviewer. */
+  personCriteria: string;
 }
 
 export const SHOULD_FINDINGS: readonly ReviewConfig["shouldFindings"][] = ["fix", "draft"];
 
 /** The review setting in use: "fix" when the settings say nothing. */
 export function reviewSettings(config: Pick<ProjectConfig, "review">): ReviewConfig {
-  return config.review ?? { shouldFindings: "fix" };
+  return config.review ?? { shouldFindings: "fix", personReviews: "never", personPaths: [], personCriteria: "" };
 }
 
 /** The label on Items an AI made or rewrote (#129; decision 97). A project setting. Absent: off. */
