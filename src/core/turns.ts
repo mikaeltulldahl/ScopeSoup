@@ -465,7 +465,7 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
     return { actor: "nobody", tone: "done", reason: item.duplicateOf ? `duplicate of ${refLabel(item.duplicateOf)}` : "abandoned" };
   }
   if (lane === "done") {
-    return { actor: "nobody", tone: "done", reason: item.state === "done" ? "done" : "its change is merged; waiting for the host to close the item" };
+    return { actor: "nobody", tone: "done", since: item.updatedAt, reason: item.state === "done" ? "done" : "its change is merged; waiting for the host to close the item" };
   }
   const key = refKey(item.ref);
   // The host's own state holds it back (its file cannot be read, a status Scope Soup does not know), before anything else.
