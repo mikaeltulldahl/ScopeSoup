@@ -1282,6 +1282,35 @@ async function mergedUnderEarlierLevel(ctx: Context, job: Job, item: WorkItem | 
 }
 
 /**
+ * What an implement session told to commit and stop merged to main before a person's pick reached it (#485): the pick drops its result,
+ * but not the merge, which a person is told of as any untold merge (decision 108). The head main holds, new since the round began; null
+ * when there is none, when the session was allowed to merge, or when it cannot be read (the pick then goes on as it was).
+ */
+export async function mergedBeforePick(ctx: Context, job: Job, session: Session): Promise<string | null> {
+  // A Triage pick rebuilt the job: the session's own record says where main was when it began.
+  const base = job.roundBase ?? session.mainAtStart ?? job.base;
+  if (session.role !== "implement" || job.sessionStart?.mayMerge !== false || !base) return null;
+  const { runner } = ctx.deps;
+  try {
+    const tip = (await runner.fetchMain(job.branch)).main;
+    const head = await runner.head(job.branch);
+    if ((await runner.contains(job.branch, head, base)) === true) return null;
+    return (await runner.contains(job.branch, head, tip)) === true ? head : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Parks the job as escalated for what its implementor merged untold (`mergedBeforePick`), in place of the pick that dropped its result. */
+export async function escalateMergeBeforePick(ctx: Context, job: Job, merged: string, by: string, to: string): Promise<void> {
+  const main = ctx.config.mainBranch;
+  await park(
+    ctx, job, "escalated",
+    `The implementor merged ${job.branch} to ${main} (${ctx.config.remote}/${main} contains ${merged.slice(0, 7)}) although its instructions said to commit and stop, not to merge, and its session was over before ${by}'s pick of ${to} reached it. The change is on ${main} without the review or the merge queue's check. Look at it; close the Item if it is fine, pick ${to} again, or answer here to have it looked at again.`,
+  );
+}
+
+/**
  * `mayMerge`: the level the session was allowed to merge at. When that is not the level now, the Item is only finished (or, for a session
  * that was never to merge, parked) if main holds the merge; otherwise it returns false and writes nothing.
  */

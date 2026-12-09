@@ -7852,6 +7852,25 @@ test("a claim lost while a pick waits for its session to end parks the job, and 
   assert.equal(parkedOf(w.job("1"))?.as, "escalated");
 });
 
+test("an implementor that merged untold, its session over before a person's Triage pick reached it, is escalated: the pick does not hide the merge (#485)", async () => {
+  const w = world(config({ level: 3 }), [item("1")]);
+  w.runner.commitsAhead = async () => 0;
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  assert.deepEqual(roles(w), ["triage", "implement"]);
+  w.runner.main = MAIN_MERGED; // it merged on its own, against its instructions
+  w.runner.end("1", "succeeded", { ...IMPLEMENT_OK, mergedAs: MAIN_MERGED });
+  const jobs = loadJobs(w.store);
+  Object.assign(jobs[refKey(ref("1"))]!, { pick: { by: "Ada", to: "triage" as const, ending: new Date(w.clock.ms).toISOString() } });
+  saveJobs(w.store, jobs);
+  await w.run();
+  assert.match(w.reasons("orchestrator.result_dropped")[0] ?? "", /Ada picked Triage for 1 on the board: the result of its implement session \S+, which had ended, is not taken/);
+  assert.equal(parkedOf(w.job("1"))?.as, "escalated");
+  assert.match(w.reasons("orchestrator.escalated")[0] ?? "", /merged scopesoup\/1 to main .* although its instructions said to commit and stop.*before Ada's pick of Triage reached it/);
+  assert.deepEqual(roles(w), ["triage", "implement"], "no triage starts over the merge");
+});
+
 test("meta branch: a handed-over change a person merged is logged as merged and the Item is closed", async () => {
   const w = await handedOver();
   w.closesItself = true;

@@ -30,7 +30,7 @@ import type { ClaimResult } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import { createLog, errorText, thrownData } from "./context.ts";
 import { claimedAt, flushOutbox, loadOutbox, logLine, owedJobLine, withOutbox } from "./outbox.ts";
-import { closeNothingLeft, afterRewrite, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
+import { closeNothingLeft, afterRewrite, escalateMergeBeforePick, mergedBeforePick, backToImplement, caughtUpRewrite, dropForOther, othersAsk, othersWentOn, endOpenQuestions, emptyBranch, endHold, hasLocalWork, pushWork, saveWork, pushDue, forgetPush, owePush, retryOwedPushes, followLog, endHeldForSplit, followRewrite, followQuestions, goesOnElsewhere, holdFor, keptBranch, keptDone, mergedHeads, mergedChangeHeads, closedBranch, askAboutBranch, outOfDate, overturnsBack, park, pushBeforeGoing, queueOffBelowLevel4, retryHandOver, retryPost, reviewOffAtLevel2, settle, withdrawSettledDuplicates, workHere, writeAboutOthers } from "./cycle.ts";
 import { nextReviewer } from "./reviewers.ts";
 import { decide } from "./usageCheck.ts";
 import { allowanceDecision } from "./allowance.ts";
@@ -991,7 +991,18 @@ async function settleJob(ctx: Context, key: string, job: Job, item: WorkItem | n
   // the Item): when that session is over already, what it said (drafts, questions about other Items) is still taken.
   if (over && endStepSession(ctx, key, job, item, item?.state === "done" && stepAt(job) === "implement" ? "closed-by-its-work" : "closed")) return "running";
   // A person's pick replaced the step that runs: its session is ended, and its result is not settled (decision 104).
-  if (job.pick?.ending && endStepSession(ctx, key, job, item, "picked")) return "running";
+  if (job.pick?.ending) {
+    // An implement session over before the pick reached it may have merged untold: that is escalated, not hidden by the pick (#485).
+    const own = sessionNamed(store, sessionIdOf(job));
+    const pick = job.pick;
+    const merged = !over && own && !isLive(own) && pick.to !== "abandoned" ? await mergedBeforePick(ctx, job, own) : null;
+    if (!still()) return "not-running";
+    if (endStepSession(ctx, key, job, item, "picked")) return "running";
+    if (merged) {
+      await escalateMergeBeforePick(ctx, job, merged, pick.by, PICK_WORDS[pick.to] ?? pick.to);
+      return "not-running";
+    }
+  }
   // A person's chat turn runs on the item: Scope Soup starts nothing on it (no hand-over, no close) until it is over.
   if (!sessionIdOf(job) && runner.busy?.(job.item)) return "running";
   // A person put the Item back in To do on the board (src/server/moves.ts): once its session is over (its result is not

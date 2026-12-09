@@ -35,3 +35,9 @@ it("seed 436: a question appended after a close is ended by it (#304)", async ()
 it("seeds 445 and 453: what another board changed, read before the first tick after a restart, is not the restart's (#304)", async () => {
   await holds150([445, 453], ["G1"]);
 });
+
+// An implementor told to commit and stop merged anyway, its session over before a person's Triage pick on another board reached it: the
+// pick dropped its result and with it the escalation of the merge (#485). E4 failed on seed 384.
+it("seed 384: an untold merge is escalated though a Triage pick dropped the session's result (#485)", async () => {
+  await holds150([384], ["E4"]);
+});
