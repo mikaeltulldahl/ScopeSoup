@@ -601,6 +601,13 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     return { open: after.openQuestions.length };
   }
 
+  /** Whether this token's account has a comment with this text on the issue. */
+  const postedBySelf = async (issue: string, body: string): Promise<boolean> => {
+    const self = (await info.whoami()).id.toLowerCase();
+    const comments = await client.list<RestComment>(r(`/issues/${issue}/comments?per_page=100`));
+    return comments.data.some((each) => each.user?.login.toLowerCase() === self && (each.body ?? "").trim() === body.trim());
+  };
+
   const write: WritePort = {
     /**
      * The label first (a token without push access fails here, before anything is posted), then one comment per question,
@@ -726,7 +733,9 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     },
     /** With the conventions on, the comment carries the `merged` marker; then the close, which the re-read must show. */
     async closeWork(work, comment, merged) {
-      await client.send("POST", r(`/issues/${work.id}/comments`), { body: merged && config.conventions ? mergedBody(comment, merged) : comment });
+      const body = merged && config.conventions ? mergedBody(comment, merged) : comment;
+      // A merge's close tried again after its comment went through but the close or its read-back did not: the comment is not posted twice.
+      if (!merged || !(await postedBySelf(work.id, body))) await client.send("POST", r(`/issues/${work.id}/comments`), { body });
       await client.send("PATCH", r(`/issues/${work.id}`), { state: "closed", state_reason: "completed" });
       const after = await reread(work);
       failIf(work, after.state === "closed" ? [] : ["state not closed"]);

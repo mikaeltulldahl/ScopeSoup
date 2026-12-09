@@ -105,3 +105,12 @@ test("a merged Item is read back at once: the store has it Done before the next 
   assert.equal(await w.actions.closeMerged!(ref("1"), { sha: "180c44b".padEnd(40, "0"), target: "main", batch: 12 }), "closed");
   assert.equal(w.store.get<WorkItem>(ref("1"))?.state, "done");
 });
+
+test("a merged close tried again posts its closing comment once (rule P3, GitHub seed 60)", async () => {
+  const w = world();
+  const merged = { sha: "180c44b".padEnd(40, "0"), target: "main", batch: 12 };
+  await w.actions.closeMerged!(ref("1"), merged);
+  // The first try's read-back was answered from before the close: the tick tries again.
+  await w.actions.closeMerged!(ref("1"), merged);
+  assert.equal(w.fake.comments.get("1")!.filter((comment) => readMarker(comment.body)?.kind === "merged").length, 1);
+});
