@@ -3,8 +3,9 @@
 
 import { Fragment } from "preact";
 import type { ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useContext, useEffect, useState } from "preact/hooks";
 import type { BoardView, CardView, ControlPath, LaneView } from "./api.ts";
+import { PastTime } from "./api.ts";
 import { BatchMini } from "./Batch.tsx";
 import { Card } from "./Card.tsx";
 import { useBoardDrag } from "./boardMoves.ts";
@@ -168,7 +169,9 @@ export function Overview({ board: loaded, busy, onSwitch }: { board: BoardView; 
   // A move waiting in its Undo wait shows already (#222): the card is in its new lane and place until it is undone, or the board
   // loaded after it was sent shows it (#372).
   const moves = usePendingMoves(loaded);
-  const board = moves.length > 0 ? { ...loaded, lanes: withShown(loaded.lanes, moves) } : loaded;
+  // The past (Replay) is drawn as it was, with every lane open.
+  const past = useContext(PastTime) !== null;
+  const board = moves.length > 0 && !past ? { ...loaded, lanes: withShown(loaded.lanes, moves) } : loaded;
   // The cards selected with Ctrl and Shift+click (#235), the ones still on the board.
   const [picked, setPicked] = useState<string[]>([]);
   const onBoard = new Set(board.lanes.flatMap((lane) => lane.cards.map((card) => card.key)));
@@ -177,7 +180,7 @@ export function Overview({ board: loaded, busy, onSwitch }: { board: BoardView; 
     if (selected.length !== picked.length) setPicked(selected);
   });
   const drag = useBoardDrag(board.lanes, { keys: selected, set: setPicked });
-  const [closed, setClosed] = useState(readClosed);
+  const [closed, setClosed] = useState(past ? [] : readClosed);
   const toggle = (lane: string) => {
     const next = closed.includes(lane) ? closed.filter((each) => each !== lane) : [...closed, lane];
     setClosed(next);
