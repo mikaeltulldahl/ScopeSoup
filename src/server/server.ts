@@ -399,6 +399,50 @@ function answerEntry(given: { answer?: unknown; to?: unknown; question?: unknown
   return { text: answer.trim(), ...(typeof to === "string" ? { to } : {}), ...(typeof question === "number" ? { index: question } : {}) };
 }
 
+/** A question as an answer names it: its text and options, and its answer so far (one of the park's several). */
+type AskedQuestion = Pick<ParkedQuestion, "question" | "options" | "answer">;
+
+/** One of the questions a park numbers (`question` in `POST /api/answer(s)`): its question comment (GitHub, Jira), or its text (meta branch). */
+interface AnswerSlot {
+  id?: string;
+  decision?: AskedQuestion;
+  /** One of the parked rewrite's questions, not of the park's own. */
+  ofRewrite?: true;
+}
+
+/** One answer as `answerAll` worked it out before anything is written. */
+interface ResolvedAnswer {
+  text: string;
+  /** Its place among the questions the park numbers, else -1. */
+  index: number;
+  /** One of the park's several questions, or of the parked rewrite's (meta branch). */
+  target?: AskedQuestion;
+  ofRewrite?: true;
+  /** The open question it answers, in the item's log or on its host. */
+  asked?: OpenQuestion;
+  /** The question comment it answers (GitHub, Jira). */
+  to?: string;
+  /** The question's text as the store records it. */
+  question?: string;
+}
+
+/** What a write of answers took: the first `taken` of them, the rest with the `problem` that stopped them. */
+interface AnswersWritten {
+  taken: number;
+  shared?: WriteOutcome["shared"];
+  problem?: string;
+}
+
+/**
+ * Where an Item's answers are written before they are settled (#444): its log on the meta branch, or answer comments on GitHub or Jira.
+ * The only part of an answer that differs by host. A write that took none is refused with the reply to send, and nothing is recorded.
+ */
+interface AnswerSink {
+  /** "host": the host keeps the answers and the write reads them back into the store; "log": this store records them too. */
+  on: "log" | "host";
+  write(answers: readonly ResolvedAnswer[], basis: (each: ResolvedAnswer) => Pick<RecordedAnswer, "textHash" | "options">): Promise<AnswersWritten | { refused: { status: number; code: string; message: string } }>;
+}
+
 /** Thrown inside the store transaction that records answers, so a refused one rolls back the others. */
 class AnswerRefused extends Error {
   refused: AnswerRefusal;
@@ -817,9 +861,15 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /**
-   * The answers, recorded together. Each names its question as `POST /api/answer` does: `index` into the parked state's several
-   * questions, `to` a question in the item's log (its `at`, or the host's id), or neither: the question the parked state waits on, else the
-   * newest open one. Two answers to one question are refused.
+   * The answers, recorded together. Each names its question as `POST /api/answer` does: `index` into the questions the park numbers (its
+   * several; on GitHub and Jira each is a question comment, a single one too; on a parked rewrite, the rewrite's in the order asked,
+   * #459), `to` a question open in the item's log or on its host (its `at`, or the host's id), or neither: the question the parked state
+   * waits on, else the newest open one. Two answers to one question are refused.
+   *
+   * One path on every host (#444): the answers are checked, then written (`answerSink`: the Item's log on the meta branch, answer
+   * comments on GitHub or Jira, nothing where this store is their only record), then settled. The write comes first everywhere: an
+   * answer the host does not take is not recorded, so a job is never released while its question stays open there (#230). What
+   * this store would refuse is refused before the write; what the log took is recorded (#238).
    */
   async function answerAll(response: ServerResponse, ref: string, entries: AnswerEntry[], parkedAt: string | undefined): Promise<void> {
     const snapshot = snapshotHere();
@@ -832,51 +882,70 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     // Its Approve or Deny sent after the draft was decided elsewhere (a page read before), naming no question: not another Item's answer.
     // A person's review of its change asks Approve too, and takes it (decision 212).
     if (item.proposedBy && parked?.as !== "needs-review" && entries.some((each) => each.to === undefined && each.index === undefined && draftAction(each.text) !== undefined)) return sendError(response, 409, "NOT_A_DRAFT", `${item.ref.id} is not a draft any more: reload it.`);
-    if (options.questions && subject.host === options.questions.host) return answerOnHost(response, item, parked, entries, parkedAt);
-    // Naming a question in the log (`to`) answers that one, whoever asked it; one that is not open is refused below.
+    const job = loadJobs(store)[ref];
+    const sink = answerSink(item, parked, job);
+    // Where the host keeps the answers (GitHub, Jira), they are read back from it; elsewhere this store records them.
+    const onHost = sink?.on === "host";
+
+    // 1. Check: which question each answer names, and what refuses it, before anything is written.
+    // Naming a question (`to`) answers that one, whoever asked it; one that is not open is refused below.
     if (parked?.ask?.is === "answered-elsewhere" && entries.some((each) => each.to === undefined)) return sendError(response, 409, "ALREADY_ANSWERED", parked.reason);
-    const several = parked?.ask?.is === "questions" ? parked.ask.list : [];
-    const decision = parked?.ask?.is === "question" ? parked.ask.decision : undefined;
     const open = item.openQuestions ?? [];
-    const resolved: { text: string; index: number; target?: ParkedQuestion; asked?: OpenQuestion; question?: string }[] = [];
-    // The newest open question the store reads, unless it is an earlier park's while this park's question is not read back yet (a lost
-    // read-back after an answer, #268): then the answer names this park's set instead.
-    const parkedJob = loadJobs(store)[ref];
+    // The park's own questions, numbered: on GitHub and Jira its question comments; on the meta branch its several (one question is not numbered).
+    const ofPark: AnswerSlot[] = onHost ? (parkedOf(job)?.questions ?? []).map((id) => ({ id })) : parked?.ask?.is === "questions" ? parked.ask.list.map((decision) => ({ decision })) : [];
+    // On a parked rewrite, its questions: they are answered with the rewrite, or one by one by their index (#459).
+    const ofRewrite: AnswerSlot[] = onHost ? (rewritePosted(job)?.questions ?? []).map((id) => ({ id, ofRewrite: true as const })) : (parkedRewrite(job)?.questions ?? []).map((decision) => ({ decision, ofRewrite: true as const }));
+    const numbered = ofPark.length > 0 ? ofPark : ofRewrite;
+    const decision = parked?.ask?.is === "question" ? parked.ask.decision : undefined;
+    // The newest open question, unless it is an earlier park's while this park's question is not read back yet (a lost read-back after an
+    // answer, #268): then the answer names this park's set instead.
     const newestOpen = open[open.length - 1];
-    const newest = newestOpen && !(parkedJob && parkedOf(parkedJob) && earlierPark(newestOpen, parkedJob.parks)) ? newestOpen : undefined;
+    const newest = newestOpen && !(parkedOf(job) && earlierPark(newestOpen, job!.parks)) ? newestOpen : undefined;
+    const resolved: ResolvedAnswer[] = [];
     for (const { text, to, index: given } of entries) {
-      // `question` only means something while the item parked on several questions; a stale page or a re-triage is refused below.
-      if (given !== undefined && several.length === 0) return sendError(response, 409, "NO_OPEN_QUESTIONS", `${ref} does not wait on several questions (any more): reload the item.`);
-      if (several.length > 0 && given === undefined && to === undefined) return sendError(response, 400, "QUESTION_MISSING", `${ref} waits for answers to ${several.length} questions: give "question", the index of the one answered.`);
-      // The question in the item's log: the one named by `to`, else the newest open one.
-      const named = to !== undefined ? open.find((question) => Date.parse(question.at) === Date.parse(to)) : undefined;
-      if (to !== undefined && !named) return sendError(response, 404, "QUESTION_NOT_FOUND", `No open question at ${to} on ${ref}.`);
-      // A `to` naming the log line park wrote for one of the several questions answers that question; any other log question is answered only in the log.
-      const index = given !== undefined ? given : named && !named.proposal ? several.findIndex((each) => each.question === named.question) : -1;
-      if (index >= several.length) return sendError(response, 404, "QUESTION_NOT_FOUND", `No open question ${index} on ${ref}.`);
-      const target = index >= 0 ? several[index] : undefined;
-      // For one of several, the log's question line written for it, so the answer closes it there too.
-      const asked = named ?? (target ? open.find((question) => !question.proposal && question.question === target.question) : newest);
+      let index = -1;
+      let asked: OpenQuestion | undefined;
+      if (given !== undefined) {
+        // A stale page, a re-triage, or a park that numbers no questions (any more).
+        if (given >= numbered.length) return sendError(response, 409, "NO_OPEN_QUESTIONS", `${ref} does not wait on question ${given + 1} (any more): reload the item.`);
+        index = given;
+      } else if (to !== undefined) {
+        // The question in the item's log or on its host: by the host's id, or by its `at`.
+        asked = open.find((question) => question.id === to) ?? open.find((question) => !Number.isNaN(Date.parse(to)) && Date.parse(question.at) === Date.parse(to));
+        if (!asked) return sendError(response, 404, "QUESTION_NOT_FOUND", `No open question ${to} on ${ref}.`);
+        // Naming one of the park's questions answers that one; any other question is answered only where it was asked.
+        const named = asked;
+        index = ofPark.findIndex((slot) => (slot.id !== undefined ? slot.id === named.id : !named.proposal && slot.decision!.question === named.question));
+      } else if (ofPark.length > (onHost ? 1 : 0)) {
+        return sendError(response, 400, "QUESTION_MISSING", `${ref} waits for answers to ${ofPark.length} questions: give "question", the index of the one answered.`);
+      } else if (ofPark.length === 1) index = 0;
+      else asked = newest;
+      const slot = index >= 0 ? numbered[index] : undefined;
+      const target = slot?.decision;
+      // The question it answers where it was asked: the host's comment, or, for one of the park's several, the log's line written for it,
+      // so the answer closes it there too. A rewrite's questions have no line of their own: its one line waits for the rewrite's decision.
+      asked ??= slot?.id !== undefined ? open.find((question) => question.id === slot.id) : target && !slot!.ofRewrite ? open.find((question) => !question.proposal && question.question === target.question) : undefined;
+      const onComment = slot?.id ?? asked?.id;
+      if (onComment !== undefined && (item.answers ?? []).some((answer) => answer.to === onComment)) return sendError(response, 409, "ALREADY_ANSWERED", `That question on ${ref} has an answer already.`);
       const question = target?.question ?? asked?.question ?? decision?.question;
-      resolved.push({ text, index, ...(target ? { target } : {}), ...(asked ? { asked } : {}), ...(question ? { question } : {}) });
+      resolved.push({ text, index, ...(slot?.ofRewrite ? { ofRewrite: true as const } : {}), ...(target ? { target } : {}), ...(asked ? { asked } : {}), ...(onComment !== undefined ? { to: onComment } : {}), ...(question ? { question } : {}) });
     }
-    const keys = resolved.map((each) => (each.index >= 0 ? `#${each.index}` : each.asked ? each.asked.at : "parked"));
+    const keys = resolved.map((each) => each.to ?? (each.index >= 0 ? `#${each.index}` : each.asked ? each.asked.at : "parked"));
     if (new Set(keys).size !== keys.length) return sendError(response, 400, "DUPLICATE_ANSWER", "Give one answer to each question.");
+    const set = parkedOf(job) ? parkSet(job!) : undefined;
     const at = now().toISOString();
-    type Outcome = { released: boolean; open?: number } | { refused: AnswerRefusal; index: number };
-    type Resolved = (typeof resolved)[number];
     /** What the answer rests on, in the store and in the log alike, so every machine can reuse it (`reusableAnswer`). */
-    const basis = (each: Resolved): Pick<RecordedAnswer, "textHash" | "options"> => {
+    const basis = (each: ResolvedAnswer): Pick<RecordedAnswer, "textHash" | "options"> => {
       const asking = each.target?.options ?? each.asked?.options ?? decision?.options;
       return { textHash: itemTextHash(item), ...(asking && asking.length > 0 ? { options: optionTexts(asking) } : {}) };
     };
-    const addOne = (each: Resolved): void => {
-      addAnswer(store, { subject, answer: each.text, by: by().who, at, ...basis(each), ...(parkedOf(parkedJob) ? { set: parkSet(parkedJob!) } : {}), ...(each.question ? { question: each.question } : {}) });
+    const addOne = (each: ResolvedAnswer): void => {
+      addAnswer(store, { subject, answer: each.text, by: by().who, at, ...basis(each), ...(set !== undefined ? { set } : {}), ...(each.question ? { question: each.question } : {}) });
     };
     // Each answer is in the store already: sent again after it was recorded (the first reply was lost), it is not refused (#238).
     const already = (): boolean => {
       const known = loadAnswers(store).filter((answer) => refKey(answer.subject) === ref);
-      return resolved.every((each) => known.some((answer) => answer.answer === each.text && (answer.question ?? "") === (each.question ?? "")));
+      return !onHost && resolved.every((each) => known.some((answer) => answer.answer === each.text && (answer.question ?? "") === (each.question ?? "")));
     };
     const refuse = (refused: AnswerRefusal, index: number): void => {
       if (already()) {
@@ -891,74 +960,54 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const [code, message] = refusals[refused];
       sendError(response, 409, code, message);
     };
-    // In the item's log too (meta branch), naming the question, so the answer outlives the local store. One write for all of them, and
-    // first, as on GitHub: an answer the log does not take is not recorded, so the job is never released while its question stays open
-    // there (#230). What the store would refuse is refused before the write; what the log took is recorded (#238).
-    const write = metaOf(subject)?.write;
     // The same answers given again to the park they answered already (its questions not read back yet, so the job still waits): they
     // are recorded once. The log's fold would drop a second line identical to the first, and every machine must read the same answers.
-    const set = parkedOf(parkedJob) ? parkSet(parkedJob!) : undefined;
-    if (set !== undefined && resolved.every((each) => loadAnswers(store).some((answer) => refKey(answer.subject) === ref && answer.set === set && answer.answer === each.text && (answer.question ?? "") === (each.question ?? "")))) {
+    if (!onHost && set !== undefined && resolved.every((each) => loadAnswers(store).some((answer) => refKey(answer.subject) === ref && answer.set === set && answer.answer === each.text && (answer.question ?? "") === (each.question ?? "")))) {
       options.onRefresh?.();
       return sendJson(response, 200, { recorded: true, released: false, already: true });
     }
-    let logged: WriteOutcome | undefined;
-    let taken: readonly Resolved[] = resolved;
-    let problem: string | undefined;
-    let wrote = false;
-    if (write?.appendLog) {
-      const job = loadJobs(store)[ref];
-      if (!resolved.some((each) => each.target) && parkedAt !== undefined && !sameParked(job, parkedAt)) return refuse("parked-changed", -1);
-      for (const each of resolved) {
-        // Answered in the job, or on another machine's board, which the job does not have before the tick.
-        const refused = each.target ? answerRefusal(job, each.index, parkedAt) ?? (each.target.answer !== undefined ? "answered" : undefined) : undefined;
-        if (refused) return refuse(refused, each.index);
-      }
-      // A question the store has not read back is named by the park that asked it (`toSet`) and its text.
-      const set = job && parkedOf(job) ? parkSet(job) : undefined;
-      // The question as the store records it, when the line does not name it otherwise, so every machine reads the same answer back.
-      const lines = resolved.map((each) => {
-        const named = each.asked?.question ?? (set ? each.target?.question : undefined);
-        return { kind: "answer", by: by(), fields: { answer: each.text, ...basis(each), ...(each.asked ? naming(each.asked) : set ? { toSet: set, ...(each.target ? { toQuestion: each.target.question } : {}) } : {}), ...(each.question && each.question !== named ? { question: each.question } : {}) } };
-      });
-      let written = 0;
-      try {
-        if (lines.length > 1 && write.appendLogs) {
-          logged = await write.appendLogs(subject, lines);
-          written = lines.length;
-        } else {
-          for (const line of lines) {
-            logged = await write.appendLog(subject, line);
-            written++;
-          }
-        }
-      } catch (error) {
-        const said = error instanceof Error ? error.message : String(error);
-        if (written === 0) {
-          options.onRefresh?.();
-          return sendError(response, 502, "WRITE_REFUSED", `The answer is not recorded: it could not be written to ${subject.id}'s log (${said}). Try again.`);
-        }
-        // The answers the log took are recorded; the rest are not, and the reply says so.
-        problem = `Only ${written} of ${lines.length} answers could be written to the log (${said}); the others are not recorded. Send them again.`;
-      }
-      taken = resolved.slice(0, written);
-      wrote = true;
+    // The parked state the page read; one of the park's several is checked with its answer.
+    const ofSeveral = resolved.some((each) => each.target && !each.ofRewrite);
+    if (!ofSeveral && parkedAt !== undefined && !sameParked(job, parkedAt)) return refuse("parked-changed", -1);
+    for (const each of resolved) {
+      // Answered in the job, or on another machine's board, which the job does not have before the tick.
+      const refused = !each.target ? undefined : each.ofRewrite ? rewriteQuestionRefusal(job, each.index, parkedAt) : answerRefusal(job, each.index, parkedAt) ?? (each.target.answer !== undefined ? "answered" : undefined);
+      if (refused) return refuse(refused, each.index);
     }
+
+    // 2. Write, where the host keeps the answers: all of them or the first ones it took; none taken is a refusal, and nothing is recorded.
+    let taken: readonly ResolvedAnswer[] = resolved;
+    let written: AnswersWritten | undefined;
+    if (sink) {
+      const wrote = await sink.write(resolved, basis);
+      if ("refused" in wrote) return sendError(response, wrote.refused.status, wrote.refused.code, wrote.refused.message);
+      written = wrote;
+      taken = resolved.slice(0, wrote.taken);
+    }
+
+    // 3. Settle.
+    if (onHost) return settleFromHost(response, item, job, taken);
+    type Outcome = { released: boolean; open?: number } | { refused: AnswerRefusal; index: number };
     let outcome: Outcome;
     try {
       outcome = store.tx((): Outcome => {
-        const job = loadJobs(store)[ref];
-        if (!resolved.some((each) => each.target) && parkedAt !== undefined && !sameParked(job, parkedAt)) return { refused: "parked-changed", index: -1 };
+        const fresh = loadJobs(store)[ref];
+        if (!ofSeveral && parkedAt !== undefined && !sameParked(fresh, parkedAt)) return { refused: "parked-changed", index: -1 };
         let released = false;
         let left: number | undefined;
         for (const each of taken) {
+          // Checked again here, so two answers cannot race.
+          const late = each.ofRewrite ? rewriteQuestionRefusal(fresh, each.index, parkedAt) : null;
+          if (late) throw new AnswerRefused(late, each.index);
           addOne(each);
-          if (several.length > 0) {
+          // A rewrite's question answered alone leaves the rewrite waiting for its decision.
+          if (each.ofRewrite) continue;
+          if (ofPark.length > 0) {
             if (!each.target) {
-              left ??= several.filter((one) => one.answer === undefined).length;
+              left ??= ofPark.filter((one) => one.decision!.answer === undefined).length;
               continue;
             }
-            // Kept in the job, and released with the last open answer; checked again here, so two answers cannot race.
+            // Kept in the job, and released with the last open answer.
             const done = answerQuestion(store, subject, each.index, each.text, by().who, at, parkedAt);
             // Thrown, so the answers recorded before it in this transaction are rolled back too.
             if ("refused" in done) throw new AnswerRefused(done.refused, each.index);
@@ -967,8 +1016,8 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
             continue;
           }
           // An answer to another park's question (another machine's, read by a sync) is that park's: the job here waits on its own (#299).
-          const ownPark = !each.asked?.set || (!!job && parkedOf(job) !== undefined && each.asked.set === parkSet(job));
-          const picksUp = !released && !!parked && !!job && ownPark && parkedForAnswer(phaseOf(job));
+          const ownPark = !each.asked?.set || (!!fresh && parkedOf(fresh) !== undefined && each.asked.set === parkSet(fresh));
+          const picksUp = !released && !!parked && !!fresh && ownPark && parkedForAnswer(phaseOf(fresh));
           if (picksUp) released = releaseJob(store, subject, by().who, at, `${by().who} answered: ${each.text}`, "go-on", each.text);
         }
         return { released, ...(left !== undefined ? { open: left } : {}) };
@@ -977,94 +1026,151 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (!(error instanceof AnswerRefused)) throw error;
       outcome = { refused: error.refused, index: error.index };
     }
+    const problem = written?.problem !== undefined ? { problem: written.problem } : {};
     if ("refused" in outcome) {
-      if (!wrote) return refuse(outcome.refused, outcome.index);
+      if (!written) return refuse(outcome.refused, outcome.index);
       // The log has them already (the Item changed while they were written): they are recorded as answers, and the job is left as it is.
       store.tx(() => taken.forEach(addOne));
       await options.syncNow?.();
-      return sendJson(response, 200, { recorded: true, released: false, logged: true, stale: outcome.refused, ...(problem ? { problem } : {}) });
+      return sendJson(response, 200, { recorded: true, released: false, logged: true, stale: outcome.refused, ...problem });
     }
     const released = outcome.released;
     const left = outcome.open !== undefined ? { open: outcome.open } : {};
-    if (wrote) {
+    if (written) {
       await options.syncNow?.();
-      return sendJson(response, 200, { recorded: true, released, ...left, logged: true, shared: logged?.shared, ...(problem ? { problem } : {}) });
+      return sendJson(response, 200, { recorded: true, released, ...left, logged: true, shared: written.shared, ...problem });
     }
     options.onRefresh?.();
     return sendJson(response, 200, { recorded: true, released, ...left });
   }
 
   /**
-   * A person answers on a GitHub Item. The question is a comment: the one `to` names (its `at` or id), question `index` of
-   * the parked state's several, the one the parked state waits on, or else the newest open one; with none (an escalation) the answer names no
-   * question. The answer comment is written through first; only then is the Item picked up, once every question it waits on has
-   * its answer. A failed write leaves the store as it was. Several answers go in one comment, and the Item is picked up once.
+   * Why an answer to question `index` of the rewrite parked on `job` is refused: the rewrite is not parked (any more) or has no such
+   * question, the page read another parked state, or this store has an answer to that question of this park already. Null when it may.
    */
-  async function answerOnHost(response: ServerResponse, item: WorkItem, parked: Parked | undefined, entries: AnswerEntry[], parkedAt: string | undefined): Promise<void> {
-    const ref = refKey(item.ref);
-    const job = loadJobs(store)[ref];
-    const waits = parkedOf(job)?.questions ?? [];
-    // `question` names one of the parked state's question comments, or, on a parked rewrite, one of the rewrite's (#459), in the order asked.
-    const numbered = waits.length > 0 ? waits : rewritePosted(job)?.questions ?? [];
+  function rewriteQuestionRefusal(job: Job | undefined, index: number, parkedAt: string | undefined): AnswerRefusal | null {
+    const rewrite = parkedRewrite(job);
+    if (!job || !rewrite || index >= rewrite.questions.length) return "no-questions";
+    if (parkedAt !== undefined && !sameParked(job, parkedAt)) return "parked-changed";
+    const question = rewrite.questions[index]!.question;
+    const set = parkSet(job);
+    return loadAnswers(store).some((answer) => refKey(answer.subject) === refKey(job.item) && answer.set === set && answer.question === question) ? "answered" : null;
+  }
+
+  /**
+   * Where an Item's answers are written before they are settled (#444): answer comments where its host keeps questions as comments
+   * (GitHub, Jira with writes on), else its log (meta branch); none where this store is their only record.
+   */
+  function answerSink(item: WorkItem, parked: Parked | undefined, job: Job | undefined): AnswerSink | undefined {
+    if (options.questions && item.ref.host === options.questions.host) return hostAnswers(item, parked);
+    const write = metaOf(item.ref)?.write;
+    return write?.appendLog ? logAnswers(item.ref, write, job) : undefined;
+  }
+
+  /**
+   * The answers as lines in the Item's log, one write for all of them where the log takes several, naming their questions so the answers
+   * outlive the local store. The log may take the first ones only: those are recorded, and the reply says the rest are not.
+   */
+  function logAnswers(subject: Ref, write: WritePort, job: Job | undefined): AnswerSink {
+    return {
+      on: "log",
+      async write(answers, basis) {
+        // A question the store has not read back is named by the park that asked it (`toSet`) and its text.
+        const set = job && parkedOf(job) ? parkSet(job) : undefined;
+        // The question as the store records it, when the line does not name it otherwise, so every machine reads the same answer back.
+        const lines = answers.map((each) => {
+          const named = each.asked?.question ?? (set ? each.target?.question : undefined);
+          return { kind: "answer", by: by(), fields: { answer: each.text, ...basis(each), ...(each.asked ? naming(each.asked) : set ? { toSet: set, ...(each.target ? { toQuestion: each.target.question } : {}) } : {}), ...(each.question && each.question !== named ? { question: each.question } : {}) } };
+        });
+        let logged: WriteOutcome | undefined;
+        let written = 0;
+        try {
+          if (lines.length > 1 && write.appendLogs) {
+            logged = await write.appendLogs(subject, lines);
+            written = lines.length;
+          } else {
+            for (const line of lines) {
+              logged = await write.appendLog!(subject, line);
+              written++;
+            }
+          }
+        } catch (error) {
+          const said = error instanceof Error ? error.message : String(error);
+          if (written === 0) {
+            options.onRefresh?.();
+            return { refused: { status: 502, code: "WRITE_REFUSED", message: `The answer is not recorded: it could not be written to ${subject.id}'s log (${said}). Try again.` } };
+          }
+          return { taken: written, ...(logged?.shared ? { shared: logged.shared } : {}), problem: `Only ${written} of ${lines.length} answers could be written to the log (${said}); the others are not recorded. Send them again.` };
+        }
+        return { taken: written, ...(logged?.shared ? { shared: logged.shared } : {}) };
+      },
+    };
+  }
+
+  /**
+   * The answers as answer comments on the Item's host (GitHub, Jira): to the question comment each names, or, with none (an escalation),
+   * naming no question. Several go in one comment. A failed write leaves the store as it was.
+   */
+  function hostAnswers(item: WorkItem, parked: Parked | undefined): AnswerSink {
+    const host = options.questions!;
     const open = item.openQuestions ?? [];
-    if (parkedAt !== undefined && !sameParked(job, parkedAt)) return sendError(response, 409, "PARKED_CHANGED", `${ref} parked on other questions now: reload the item.`);
     // Several questions that are no comments there (yet) are answered as their first.
     const decision = parked?.ask?.is === "question" ? parked.ask.decision : parked?.ask?.is === "questions" ? parked.ask.list[0] : undefined;
-    const posts: { to: string | null; answer: AnswerWrite; text: string }[] = [];
-    for (const { text, to, index } of entries) {
-      let target: string | undefined;
-      if (index !== undefined) {
-        if (index >= numbered.length) return sendError(response, 409, "NO_OPEN_QUESTIONS", `${ref} does not wait on question ${index + 1} (any more): reload the item.`);
-        target = numbered[index];
-      } else if (to !== undefined) {
-        target = (open.find((question) => question.id === to) ?? open.find((question) => !Number.isNaN(Date.parse(to)) && Date.parse(question.at) === Date.parse(to)))?.id;
-        if (!target) return sendError(response, 404, "QUESTION_NOT_FOUND", `No open question ${to} on ${ref}.`);
-      } else if (waits.length > 1) {
-        return sendError(response, 400, "QUESTION_MISSING", `${ref} waits for answers to ${waits.length} questions: give "question", the index of the one answered.`);
-      } else target = waits[0] ?? open[open.length - 1]?.id;
-      if (target !== undefined && (item.answers ?? []).some((answer) => answer.to === target)) return sendError(response, 409, "ALREADY_ANSWERED", `That question on ${ref} has an answer already.`);
-      if (posts.some((each) => each.to === (target ?? null))) return sendError(response, 400, "DUPLICATE_ANSWER", "Give one answer to each question.");
-      const question = target !== undefined ? open.find((each) => each.id === target) : undefined;
-      const asked = question ?? (target === undefined ? decision : undefined);
-      posts.push({
-        to: target ?? null, text,
-        answer: {
-          answer: text, textHash: itemTextHash(item),
-          ...(target === undefined && (asked?.question ?? parked?.reason) ? { question: asked?.question ?? parked!.reason } : {}),
-          ...(asked && asked.options.length > 0 ? { options: optionTexts(asked.options) } : {}),
-        },
-      });
-    }
+    return {
+      on: "host",
+      async write(answers) {
+        const posts = answers.map((each) => {
+          const question = each.to !== undefined ? open.find((one) => one.id === each.to) : undefined;
+          const asked = question ?? (each.to === undefined ? decision : undefined);
+          const answer: AnswerWrite = {
+            answer: each.text, textHash: itemTextHash(item),
+            ...(each.to === undefined && (asked?.question ?? parked?.reason) ? { question: asked?.question ?? parked!.reason } : {}),
+            ...(asked && asked.options.length > 0 ? { options: optionTexts(asked.options) } : {}),
+            by: by().who,
+          };
+          return { to: each.to ?? null, answer };
+        });
+        try {
+          if (posts.length > 1 && host.answerMany) await host.answerMany(item.ref, posts);
+          else for (const post of posts) await host.answer(item.ref, post.to, post.answer);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          if (error instanceof AlreadyAnswered) return { refused: { status: 409, code: "ALREADY_ANSWERED", message: reason } };
+          store.appendEvent({ kind: "orchestrator.host_write_failed", subject: refKey(item.ref), actor: by().who, data: { reason: `Could not post the answer${posts.length > 1 ? "s" : ""} on ${item.ref.id} on ${item.ref.host}: ${reason}` } }, now().toISOString());
+          return { refused: { status: 400, code: "WRITE_REFUSED", message: reason } };
+        }
+        return { taken: posts.length };
+      },
+    };
+  }
+
+  /**
+   * The settle where the answers are the host's (GitHub, Jira): they were read back into the store with the write, so the job goes on once
+   * every question comment it waits on has its answer there (`questionsSettled`), and the record keeps them (#472). This store records
+   * none of them (`person.answered` events only). A rewrite's questions are followed by the tick (`followRewrite`), as replies on the host are.
+   */
+  async function settleFromHost(response: ServerResponse, item: WorkItem, job: Job | undefined, answers: readonly ResolvedAnswer[]): Promise<void> {
+    const ref = refKey(item.ref);
     const at = now().toISOString();
-    const host = options.questions!;
-    try {
-      if (posts.length > 1 && host.answerMany) await host.answerMany(item.ref, posts.map(({ to, answer }) => ({ to, answer: { ...answer, by: by().who } })));
-      else for (const post of posts) await host.answer(item.ref, post.to, { ...post.answer, by: by().who });
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      if (error instanceof AlreadyAnswered) return sendError(response, 409, "ALREADY_ANSWERED", reason);
-      store.appendEvent({ kind: "orchestrator.host_write_failed", subject: ref, actor: by().who, data: { reason: `Could not post the answer${posts.length > 1 ? "s" : ""} on ${item.ref.id} on ${item.ref.host}: ${reason}` } }, at);
-      return sendError(response, 400, "WRITE_REFUSED", reason);
-    }
-    // The answers are on GitHub and read back into the store: the Item is picked up once every question it waits on has an answer.
+    const waits = parkedOf(job)?.questions ?? [];
     const after = store.get<WorkItem>(item.ref) ?? item;
     store.tx(() => {
-      for (const post of posts) store.appendEvent({ kind: "person.answered", subject: ref, actor: by().who, data: { reason: `${by().who} answered on ${item.ref.host}: ${post.text}`, answer: post.text, ...(post.to ? { to: post.to } : {}) } }, at);
+      for (const each of answers) store.appendEvent({ kind: "person.answered", subject: ref, actor: by().who, data: { reason: `${by().who} answered on ${item.ref.host}: ${each.text}`, answer: each.text, ...(each.to !== undefined ? { to: each.to } : {}) } }, at);
     });
     let released = false;
     const left = waits.filter((id) => (after.openQuestions ?? []).some((each) => each.id === id)).length;
-    // Posts that failed may have reached GitHub all the same: what they asked is moot once the person's answer starts the Item again.
+    // Posts that failed may have reached the host all the same: what they asked is moot once the person's answer starts the Item again.
     const posting = parkedOf(job)?.retry === "post";
+    const said = answers.map((each) => each.text);
     if (job && parkedOf(job)) {
       const settled = questionsSettled(job, after);
       if (settled && !settled.withdrawn) {
-        released = releaseJob(store, item.ref, by().who, at, settled.reason, "go-on", posts.map((post) => post.text).join("\n"));
-        // The job went on from the question comments' answers: the record keeps them (#472).
+        released = releaseJob(store, item.ref, by().who, at, settled.reason, "go-on", said.join("\n"));
         if (released) await keepAnswers(item.ref);
       }
-      // A rewrite's questions are followed by the tick (`followRewrite`), as replies on the host are: all the recommendations leave the rewrite for Accept.
+      // All the recommendations of a rewrite's questions leave the rewrite for Accept.
       else if (waits.length === 0 && !rewritePosted(job) && parkedForAnswer(phaseOf(job))) {
-        released = releaseJob(store, item.ref, by().who, at, `${by().who} answered: ${posts.map((post) => post.text).join(" | ")}`, "go-on", posts.map((post) => post.text).join("\n"));
+        released = releaseJob(store, item.ref, by().who, at, `${by().who} answered: ${said.join(" | ")}`, "go-on", said.join("\n"));
       }
     }
     if (released && posting) {
