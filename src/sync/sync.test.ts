@@ -210,16 +210,19 @@ test("a run that is no longer active gets its final state, and history beyond th
   ]);
 });
 
-test("a full pass ignores the cursor and checks open objects the listing did not return", async () => {
+test("a full pass ignores the cursor and checks open objects the listing did not return; it lists from the cursor too, for closed ones (#486)", async () => {
   const t = setup({ fullEvery: 2 });
   t.state.workPages.push({ items: [work("1"), work("2"), work("3", { state: "done" })], cursor: "w1" });
   await t.sync.refreshNow();
   await t.sync.refreshNow();
   t.state.asked.length = 0;
+  // The open ones; then what changed since the cursor, a closed one among them, which the open listing cannot have.
   t.state.workPages.push({ items: [work("1")], cursor: "w3" });
+  t.state.workPages.push({ items: [work("3", { state: "done", labels: ["late"] }), work("1")], cursor: "w3" });
   await t.sync.refreshNow();
-  assert.deepEqual(t.state.asked.filter((asked) => asked.includes("Work")), ["listWork -", "getWork 2"]);
+  assert.deepEqual(t.state.asked.filter((asked) => asked.includes("Work")), ["listWork -", "listWork w1", "getWork 2"]);
   assert.deepEqual(t.store.list<WorkItem>("work").map((item) => item.ref.id), ["1", "3"]);
+  assert.deepEqual(t.store.get<WorkItem>(ref("work", "3"))?.labels, ["late"]);
   assert.equal(t.store.getValue(cursorKey("fake", "work")), "w3");
 });
 
@@ -325,7 +328,8 @@ test("a host named in fullFirst gets a full pass at the first cycle: what it no 
     t.store.setValue(cursorKey("fake", "work"), "w0");
     t.state.workPages.push({ items: [work("1")], cursor: "w1" });
     await t.sync.refreshNow();
-    assert.deepEqual(t.state.asked.filter((asked) => asked.includes("Work")), first ? ["listWork -", "getWork 2"] : ["listWork w0"]);
+    // A full pass lists from the cursor as well (#486).
+    assert.deepEqual(t.state.asked.filter((asked) => asked.includes("Work")), first ? ["listWork -", "listWork w0", "getWork 2"] : ["listWork w0"]);
     assert.deepEqual(t.store.list<WorkItem>("work").map((item) => item.ref.id), first ? ["1"] : ["1", "2"]);
   }
 });

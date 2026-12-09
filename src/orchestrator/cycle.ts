@@ -1743,7 +1743,7 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     await keepDrafts(ctx, job, "triage", answer.drafts);
     // What this triage saw, so it is taken again once that is out of date.
     const text = job.triaging?.text ?? (item ? triagedText(item) : undefined);
-    if (text) job.triaged = triagedNow(text, item, ctx.deps.store.list<WorkItem>("work"), ctx.at, main, answer.links ?? []);
+    if (text) job.triaged = triagedNow(text, item, ctx.deps.store.list<WorkItem>("work"), ctx.at, main, answer.links ?? [], job.triaging?.blockers);
     delete job.triaging;
     toTriage(job);
     // An answer with a rewrite goes through the rewrite loop. One without (from earlier) is settled as before.
