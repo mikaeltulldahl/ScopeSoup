@@ -324,7 +324,9 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     const paths = job ? usedOf(job) : [];
     const conflicts = conflictsOf(key);
     const holder = item.holder;
-    const product = job ? productWaitsFor({
+    // A merged job of an Item reopened since is over: the next tick drops it, so the product's W of it is not compared (#482, long seed 90).
+    const over = job?.at.kind === "merged" && !closedState(item) && (item.merged?.reopened !== undefined || job.nothingLeft !== undefined);
+    const product = job && !over ? productWaitsFor({
       phase: phaseOf(job), ...(pickOf(job) ? { pick: pickOf(job)! } : {}),
       facts: { closed: closedState(item), heldByPerson: personHolds(item, claimant), answered: shown.parkedByWork.get(key)?.ask?.is === "answered-elsewhere", backlog: !!item.backlog, blockers, textHash: itemTextHash(item) },
       world: {
