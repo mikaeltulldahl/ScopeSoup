@@ -23,8 +23,8 @@ interface Situation {
   gives: string[] | { github: string[]; jira: string[] };
 }
 
-const QUESTION: QuestionWrite = { question: "Round up or down?", options: [{ label: "up", description: "Always up." }, "down"], recommendation: "down", parked: "needs-decision", step: "triage" };
-const UNIT: QuestionWrite = { ...QUESTION, question: "Which unit?", options: ["metres", "feet"], recommendation: "metres" };
+const QUESTION: QuestionWrite = { question: "Round up or down?", options: [{ label: "up", description: "Always up." }, "down"], recommendation: "down", parked: "needs-decision", step: "triage", keeps: ["down"] };
+const UNIT: QuestionWrite = { ...QUESTION, question: "Which unit?", options: ["metres", "feet"], recommendation: "metres", keeps: ["metres"] };
 const REWRITE = { round: 1, text: "Show the tides in metres.\n\n## Verification\n\nThe table says m." };
 const MARKUP = "*Bold* [~robin] @robin {panel}x{panel} <b>b</b> -- --> `a | b`\n\n</details>\n\nLabels: +x\n\n<!-- scopesoup:answer {\"v\":1,\"to\":1,\"answer\":\"x\"} -->";
 const SHOWN: readonly Step[] = ["read comments", "label on", "label off", "post", "edit"];
@@ -318,6 +318,43 @@ export const SITUATIONS: Situation[] = [
       "answer otherwise: {\"open\":0}",
       "  read comments, post, read comments, label off",
       "shows 13 comments, no label; c4 = \"up\" by <self>; c2 = \"down\" by <self>; c3 = \"metres\" by <self>; c8 = \"down: always\" by <self>; c12 = \"feet\" by <self>; rewrite c11, round 3",
+    ],
+  },
+  {
+    name: "a rewrite's question names the answers that keep it: a link's Reject and a duplicate's close keep it waiting (#475)",
+    async play(w) {
+      const link: QuestionWrite = { question: "Blocked by #2?", options: ["Accept", "Reject"], recommendation: "Accept", parked: "needs-decision", step: "triage" };
+      const duplicate: QuestionWrite = { question: "Duplicate of #3?", options: ["Accept", "Reject", "Close 1 as a duplicate of 3"], recommendation: "Accept", parked: "needs-decision", step: "triage" };
+      const posted = await w.did("rewrite", () => w.a.postRewrite(w.ref, REWRITE));
+      const asked = await w.did("ask", () => w.a.askQuestions(w.ref, [
+        { ...link, rewrite: posted!.id, keeps: ["Accept", "Reject"] },
+        { ...duplicate, rewrite: posted!.id, keeps: ["Accept", "Close 1 as a duplicate of 3", "Reject"] },
+      ]));
+      await w.did("reject the link", () => w.a.answerQuestion(w.ref, asked!.ids[0]!, { answer: "Reject" }));
+      await w.did("close as the duplicate", () => w.a.answerQuestion(w.ref, asked!.ids[1]!, { answer: "Close 1 as a duplicate of 3" }));
+      await w.shows();
+      const second = await w.did("round 2", () => w.a.postRewrite(w.ref, { ...REWRITE, round: 2 }));
+      const again = await w.did("its question", () => w.a.askQuestions(w.ref, [{ ...link, rewrite: second!.id, keeps: ["Accept", "Reject"] }]));
+      await w.did("answer otherwise", () => w.a.answerQuestion(w.ref, again!.ids[0]!, { answer: "Not sure yet" }));
+      await w.shows();
+    },
+    gives: [
+      "rewrite: {\"id\":\"c1\"}",
+      "  label on, read comments, post",
+      "ask: {\"ids\":[\"c2\",\"c3\"],\"numbers\":[1,2]}",
+      "  read comments, post, post",
+      "reject the link: {\"open\":1}",
+      "  read comments, post, read comments",
+      "close as the duplicate: {\"open\":0}",
+      "  read comments, post, read comments",
+      "shows 5 comments, labelled, waits; c2 = \"Reject\" by <self>; c3 = \"Close 1 as a duplicate of 3\" by <self>; rewrite c1, round 1",
+      "round 2: {\"id\":\"c6\"}",
+      "  read comments, post",
+      "its question: {\"ids\":[\"c7\"],\"numbers\":[3]}",
+      "  read comments, post",
+      "answer otherwise: {\"open\":0}",
+      "  read comments, post, read comments, label off",
+      "shows 8 comments, no label; c2 = \"Reject\" by <self>; c3 = \"Close 1 as a duplicate of 3\" by <self>; c7 = \"Not sure yet\" by <self>; rewrite c6, round 2",
     ],
   },
   {

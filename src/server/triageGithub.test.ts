@@ -14,7 +14,7 @@ import type { RestructureOp } from "../model/restructure.ts";
 import type { Ref, WorkItem } from "../model/types.ts";
 import { createHostActions, loggedLinkTypes } from "../orchestrator/hostActions.ts";
 import type { Job } from "../orchestrator/jobs.ts";
-import { loadJobs, saveJobs, parkedOf, atStep, rewriteOf, settledOf } from "../orchestrator/jobs.ts";
+import { keepingAnswers, loadJobs, saveJobs, parkedOf, atStep, rewriteOf, settledOf } from "../orchestrator/jobs.ts";
 import { TooLarge } from "../ports/host.ts";
 import { knownAnswers } from "../store/answers.ts";
 import type { Store } from "../store/store.ts";
@@ -82,7 +82,7 @@ const jobFor = (id: string, over: Partial<Job>): Job => ({ item: ref(id), worksp
 async function rewriteParked(id: string): Promise<{ rewrite: string; question: string }> {
   store.put((await host.work.getWork(ref(id)))!, "sync", at);
   const rewrite = await actions.postRewrite!(ref(id), { round: 1, text: REWRITE });
-  const asked = await actions.askQuestions!(ref(id), [{ ...QUESTION, parked: "needs-decision", step: "triage", rewrite: rewrite!.id }]);
+  const asked = await actions.askQuestions!(ref(id), [{ ...QUESTION, parked: "needs-decision", step: "triage", rewrite: rewrite!.id, keeps: keepingAnswers(QUESTION) }]);
   const job = jobFor(id, ({
     at: {
       kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage, round 1.", at },
@@ -403,7 +403,7 @@ describe("scopesoup:needs-decision while a triage rewrite waits for an answer", 
   async function parkedJob(id: string, questions: (typeof QUESTION)[]): Promise<string[]> {
     db.put((await ghHost.work.getWork(ref(id)))!, "sync", at);
     const rewrite = await acts.postRewrite!(ref(id), { round: 1, text: REWRITE });
-    const asked = questions.length > 0 ? await acts.askQuestions!(ref(id), questions.map((each) => ({ ...each, parked: "needs-decision", step: "triage", rewrite: rewrite!.id }))) : null;
+    const asked = questions.length > 0 ? await acts.askQuestions!(ref(id), questions.map((each) => ({ ...each, parked: "needs-decision", step: "triage", rewrite: rewrite!.id, keeps: keepingAnswers(each) }))) : null;
     saveJobs(db, { ...loadJobs(db), [key(id)]: jobFor(id, ({
       at: {
         kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage, round 1.", at },

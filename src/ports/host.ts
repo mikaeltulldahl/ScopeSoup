@@ -308,6 +308,8 @@ export interface QuestionWrite {
   step: string;
   /** The rewrite comment of the triage round this question belongs to. */
   rewrite?: string;
+  /** With `rewrite`: the answers that keep the rewrite as written, so it still waits for Accept, Edit or Reject (`waitsForAnswer`). */
+  keeps?: string[];
   /** A proposed restructuring: the question is a person's decision on it (`POST /api/proposal`). */
   proposal?: ProposedRestructuring;
 }
