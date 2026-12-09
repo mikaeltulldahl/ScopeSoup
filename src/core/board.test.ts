@@ -337,3 +337,9 @@ test("an abandoned Item that asks whether to throw its branch away is in Your tu
   const other = buildBoard(snapshot({ works: [work(3, { state: "abandoned", hostState: "abandoned", openQuestions: [{ ...asked, question: "Which table?" }] })] }), now);
   assert.deepEqual(other.yourTurn, []);
 });
+
+test("a done card says when its Item was finished (the Item's last change), newest first, so the board can hide old ones", () => {
+  const board = buildBoard(snapshot({ works: [work(1, { state: "done", updatedAt: at(-3000) }), work(2, { state: "done", updatedAt: at(-10) }), work(3, { state: "done", updatedAt: at(-200) })] }), now);
+  const done = board.lanes.find((lane) => lane.lane === "done")!;
+  assert.deepEqual(done.cards.map((card) => [card.label, card.since]), [["#2", at(-10)], ["#3", at(-200)], ["#1", at(-3000)]]);
+});
