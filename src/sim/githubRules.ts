@@ -39,11 +39,13 @@ const closedAsksNothing = (why: string): Reading => ({
 });
 
 /** Rings as this machine has read them, without those its board shows as a person's to end. */
+const ringShown = (i: ItemObs): boolean => i.card?.actor === "anyone" && i.card.reason.includes("wait on each other");
 const shownRing = (why: string): Reading => ({
   why,
   as: (o) => {
-    const shown = (i: ItemObs): boolean => i.card?.actor === "anyone" && i.card.reason.includes("wait on each other");
-    return { ...o, items: o.items.filter((i) => !shown(i)).map((i) => ({ ...i, host: i.host && i.item })) };
+    // A link read at a sync makes the ring there; the card shows it from the next tick.
+    if (!isTick(o)) return { ...o, items: [] };
+    return { ...o, items: o.items.filter((i) => !ringShown(i)).map((i) => ({ ...i, host: i.host && i.item })) };
   },
 });
 
@@ -75,7 +77,6 @@ const READINGS: Record<string, Reading> = {
     as: (o) => ({ ...o, items: o.items.filter((i) => !decidedLately(i, o.at)) }),
   },
   H2: shownRing("GitHub takes a ring of blockers, or a child blocked by its parent (with Scope Soup's parents waiting for their children, a ring too), made there by a person or with a link of the board's before the next read of the relationships: the board shows it as a person's to end"),
-  K5: shownRing("as H2"),
   B7: {
     why: "an Accept whose connection broke after the description was written leaves the rewrite waiting over the new text; pressed again it posts only the decision",
     as: (o) => ({ ...o, items: o.items.filter((i) => { const ask = askOf(i.job); return !(ask?.is === "rewrite" && ask.posted && squash(ask.rewrite.original) !== squash(ask.rewrite.text) && squash(i.item.body ?? "") === squash(ask.rewrite.text)); }) }),
@@ -95,9 +96,31 @@ const READINGS: Record<string, Reading> = {
     as: (o) => ({ ...o, items: o.items.map((i) => (o.github ? { ...i, item: { ...i.item, log: [...(i.item.log ?? []), ...o.github.mine(i.item.ref)] } } : i)) }),
   },
   C2: unreachedTicks("the close goes to GitHub, and waits while GitHub cannot be reached or refuses after a rate limit"),
+  H1: {
+    why: "people on GitHub can link two issues to block each other; the board shows such a ring as a person's to break, and the fair person does not break it",
+    as: (o) => ({ ...o, items: o.items.filter((i) => !ringShown(i)) }),
+  },
   A6: tickTime("each write to GitHub takes time, and a timer may run out while the tick writes"),
+  K5: {
+    why: "as H2; and GitHub lets people link two issues to block each other, which Scope Soup cannot stop: a ring through a link a person made on GitHub is theirs (shown to them, H1)",
+    as: (o, memo) => {
+      const made = (memo.made ??= {}) as Record<string, true>;
+      for (const r of o.requests) {
+        if (!r.onGithub || r.path !== "/api/item/link") continue;
+        const add = r.body.add as { type?: string; item?: string } | undefined;
+        const remove = r.body.remove as { type?: string; item?: string } | undefined;
+        if (add?.type === "blockedBy") made[`${r.item} ${add.item}`] = true;
+        if (remove?.type === "blockedBy") delete made[`${r.item} ${remove.item}`];
+      }
+      const theirs = (item: ItemObs["item"]): ItemObs["item"] => ({ ...item, blockedBy: item.blockedBy.filter((each) => !made[`${item.ref.id} ${each.id}`]) });
+      return shownRing("").as({ ...o, items: o.items.map((i) => ({ ...i, item: theirs(i.item), host: i.host && theirs(i.host) })) }, memo);
+    },
+  },
   H5: tickTime("as A6; and while GitHub refuses every request after a rate limit, nothing can be claimed to start"),
-  A5: { why: "a reopen on GitHub is in the store after the next poll, so an Item whose state there is another is left out", as: (o) => ({ ...o, items: o.items.filter((i) => !i.host || closed(i) === closed({ ...i, item: i.host })) }) },
+  A5: {
+    why: "a reopen on GitHub is in the store after the next poll, so an Item whose state there is another is left out, also while GitHub cannot be read",
+    as: (o) => ({ ...o, items: o.items.filter((i) => (i.host ? closed(i) === closed({ ...i, item: i.host }) : closed(i) === !!o.github?.closed.has(i.id))) }),
+  },
   B1: {
     why: "a reply is the Item's answer from the poll that reads it (P4), for as long as its comment stands",
     as: (o, memo) => {

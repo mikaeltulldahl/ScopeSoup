@@ -763,7 +763,9 @@ export class SimWorld {
         if (this.wantedBack === action.item) this.wantedBack = undefined;
         const got = await this.request("POST", "/api/item/edit", { ref: this.key(action.item), state: "todo" }, action.item);
         if (got.status === 200) {
-          this.ledger.closesAsked.delete(this.key(action.item));
+          // On GitHub the board may not have read a close made there yet: its reopen changes nothing, and the close stands.
+          const unchanged = !!this.github && (got.json as { unchanged?: boolean } | null)?.unchanged === true;
+          if (!unchanged) this.ledger.closesAsked.delete(this.key(action.item));
           this.count("reopen");
         } else if ((got.json as { error?: { code?: string } } | null)?.error?.code === "RING") this.count("restructure-reopen-refused");
         return;
