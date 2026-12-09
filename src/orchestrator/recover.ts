@@ -436,8 +436,11 @@ export function recoverFromLogs(ctx: Context, items: readonly WorkItem[]): strin
     const read = known[key];
     if (read === undefined && heldElsewhere(item)) continue;
     const lines = othersLines(claimant, item);
-    // With a job here the tick itself looks at what other machines wrote (`outOfDate`).
-    if (read === undefined || (lines > read && !ctx.jobs[key] && !heldElsewhere(item))) fresh.push(item);
+    // With a job here the tick itself looks at what other machines wrote (`outOfDate`). On GitHub or Jira, an open issue whose question
+    // or rewrite comments of Scope Soup's wait with no job here (it was closed and reopened there, say) waits on them again: a rewrite
+    // no job is parked on could be decided by nobody.
+    const asksOnHost = !item.log && item.needsDecision === true && !ctx.jobs[key] && !heldElsewhere(item);
+    if (read === undefined || (lines > read && !ctx.jobs[key] && !heldElsewhere(item)) || asksOnHost) fresh.push(item);
     else if (!ctx.jobs[key]) continue;
     known[key] = lines;
   }

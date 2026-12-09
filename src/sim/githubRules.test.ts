@@ -59,4 +59,21 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { kind: "tick" },
     ]);
   });
+
+  test("P7: seed 19, cut down: a rewrite that waits on an issue reopened on GitHub waits again on the board", async () => {
+    await holdsOn("P7", { items: 4, level: 3, slots: 3, steps: 80, profile: "calm", on: "github" }, [
+      { kind: "tick" },
+      { kind: "end", item: "1001", v: 535671 },
+      { kind: "tick" },
+      { kind: "on-github", item: "1001", act: "close", v: 267602 },
+      { kind: "sync" },
+      { kind: "tick" },
+      { kind: "on-github", item: "1001", act: "reopen", v: 741545 },
+      { kind: "sync" },
+      { kind: "tick" },
+      { kind: "tick" },
+      { kind: "tick" },
+      { kind: "tick" },
+    ]);
+  });
 });
