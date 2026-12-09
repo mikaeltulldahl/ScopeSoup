@@ -270,6 +270,36 @@ test("two laptops edit the same item.md: a conflict on that item, both versions 
   assert.equal(b.host.lastReport()?.conflicts, undefined);
 });
 
+test("another writer of this machine moves the ref while its commits are put on top of the remote's: done again, nothing left to show (#459)", async () => {
+  const { origin, a, b } = await pair("parser");
+  await writer(b).share();
+  // b moves the remote, so a's next push is refused and a puts its commit on top of b's.
+  await write(b).createWork({ title: "From b" });
+  const real = gitIn(a.clone.dir);
+  // Another writer on a's clone (the same machine, as a second writer on one ref or an item command is), without sharing.
+  const local = createMetaBranchHost({ repoDir: a.clone.dir, ref: REF, allowWrites: true, remote: null, person: { name: "Person laptop-a", email: "laptop-a@example.invalid" }, machine: "laptop-a", idPrefix: "A", now: clock("2026-11-18T11:00:00Z") });
+  let armed = false;
+  let raced = false;
+  const racing: RunGit = async (args, input, env) => {
+    if (args.includes("push")) armed = true;
+    // The first move of the ref after the push was refused (the commits put on top): the other writer wrote first.
+    if (armed && !raced && args.includes("update-ref") && args.includes(REF)) {
+      raced = true;
+      await local.write!.appendLog!(work("A-1"), { kind: "session", by: { who: "triage", agent: true }, fields: { summary: "meanwhile" } });
+    }
+    return real(args, input, env);
+  };
+  const c: Laptop = { clone: a.clone, host: createMetaBranchHost({ repoDir: a.clone.dir, ref: REF, allowWrites: true, person: { name: "Person laptop-a", email: "laptop-a@example.invalid" }, machine: "laptop-a", idPrefix: "A", now: clock("2026-11-18T12:00:00Z"), git: racing }) };
+  await write(c).appendLog(work("A-1"), { kind: "released", by: { who: "robin", agent: false } });
+  assert.equal(raced, true);
+  const sharing = writer(c).lastSharing();
+  assert.deepEqual([sharing?.state, sharing?.problem], ["shared", undefined]);
+  // Both lines of this machine and b's Item are on the remote.
+  assert.match(logOf(origin, "A-1"), /"kind":"released"/);
+  assert.match(logOf(origin, "A-1"), /"summary":"meanwhile"/);
+  assert.match(origin.git(["ls-tree", "--name-only", `${REF}:items`]), /B-1/);
+});
+
 test("a remote that keeps moving: pushes are bounded, the commit stays local, and the next round pushes it", async () => {
   const { origin, a, b } = await pair("three");
   await writer(b).share();

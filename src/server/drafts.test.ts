@@ -174,7 +174,9 @@ describe("draft Items on a GitHub project", { concurrency: 1 }, () => {
       const issue = fake.issues.get(made.split(":").pop()!)!;
       assert.equal(issue.title, "Tidy the parser");
       assert.match(issue.body ?? "", /Found while working on #7\./);
-      assert.match(issue.body ?? "", /Moved from Scope Soup's meta branch: Item D-1\.$/);
+      // Changed in #459: GitHub's create now keeps the draft's verification as the body's `## Verification` section, after the marker
+      // line (it was dropped before, as GitHub has no field for it).
+      assert.match(issue.body ?? "", /Moved from Scope Soup's meta branch: Item D-1\.\n\n## Verification\n\nIt is done\.$/);
       assert.deepEqual(links, [[made, "github:work:7"]]);
       assert.deepEqual(readLinks(s.store).map((link) => [link.from, link.type, link.to]), [[made, "related", "github:work:7"]]);
       const draft = s.store.list<WorkItem>("work").find((work) => refKey(work.ref) === key)!;

@@ -658,6 +658,12 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
       await client.send("PATCH", r(`/issues/${work.id}`), { state: "closed", state_reason: "completed" });
       const after = await reread(work);
       failIf(work, after.state === "closed" ? [] : ["state not closed"]);
+      // To do is a lane of open issues only (decision 121): a closed one keeps no `scopesoup:todo`.
+      const todo = hasLabel(labelNames(after.labels ?? []), TODO_LABEL);
+      if (todo) {
+        await removeLabels(work, [todo]);
+        failIf(work, notApplied(await reread(work), { add: [], remove: [todo] }));
+      }
     },
     async closeChange(change, comment) {
       await client.send("POST", r(`/issues/${change.id}/comments`), { body: comment });
@@ -692,9 +698,11 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
       const labels = [...(input.labels ?? []), ...(input.priority ? [`priority:${input.priority}`] : []), ...(input.lane === "todo" ? [TODO_LABEL] : [])];
       // New Items land in Backlog (decision 121): only a person's pick of To do gives the issue the label.
       for (const name of labels) await ensureLabel(name, true);
+      // GitHub has no verification field: it is the body's `## Verification` section.
+      const body = input.verification?.trim() ? spliceBody(input.body ?? "", { verification: input.verification }) : input.body;
       const issue = await client.send<RestIssue>("POST", r("/issues"), {
         title: input.title,
-        ...(input.body ? { body: input.body } : {}),
+        ...(body ? { body } : {}),
         ...(labels.length > 0 ? { labels } : {}),
         ...(input.assignees && input.assignees.length > 0 ? { assignees: input.assignees } : {}),
       });
@@ -749,10 +757,16 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
           if (!open) Object.assign(fields, { state: "open", state_reason: "reopened" });
         }
       }
-      if (patch.lane !== undefined) {
+      // To do is a lane of open issues only (decision 121): a close takes `scopesoup:todo` off, and a reopen puts the issue in To do,
+      // as on the meta branch (whose `lane` line goes when the state leaves todo), unless the patch picks Backlog.
+      // A close that is done again (its label write failed before) still takes the label.
+      const closing = patch.state === "done" || patch.state === "abandoned";
+      const reopening = fields.state === "open";
+      const lane = closing ? "backlog" : patch.lane ?? (reopening ? "todo" : undefined);
+      if (lane !== undefined) {
         const todo = hasLabel(labels, TODO_LABEL);
-        if (patch.lane === "todo" && !todo) add.push(TODO_LABEL);
-        if (patch.lane === "backlog" && todo) remove.push(todo);
+        if (lane === "todo" && !todo) add.push(TODO_LABEL);
+        if (lane === "backlog" && todo) remove.push(todo);
       }
       if (patch.priority !== undefined) {
         const wanted = patch.priority ? `priority:${patch.priority}` : null;
