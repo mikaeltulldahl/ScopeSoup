@@ -191,7 +191,7 @@ export const RULES: Rule[] = [
       // Items a person answered on this board since this machine last synced: the store's copy may still hold the questions.
       const answered = (memo.answered ??= {}) as Record<string, true>;
       if (o.action.kind === "sync") for (const key of Object.keys(answered)) delete answered[key];
-      for (const r of o.requests) if (r.status === 200 && r.item && (r.path.startsWith("/api/answer") || r.path === "/api/rewrite")) answered[`metaBranch:work:${r.item}`] = true;
+      for (const r of o.requests) if (r.status === 200 && r.item && (r.path.startsWith("/api/answer") || r.path === "/api/rewrite")) answered[`${o.host}:work:${r.item}`] = true;
       return first(o.items, (i) => {
         // One W: the one the product's views and tick read agrees with the checker's.
         const differs = productDiffers(i);
@@ -245,6 +245,8 @@ export const RULES: Rule[] = [
         if (!i.card) return null;
         const personTurn = i.card.actor === "anyone" || i.card.actor === "person";
         if (i.w.kind === "session" && !i.w.settling && personTurn) return `${i.id} is a person's turn while a ${i.w.role} session works on it`;
+        // What an issue host could not take yet is posted again by Scope Soup at each tick: nobody's turn (#452).
+        if (i.w.kind === "posting" && i.card.actor !== "nobody") return `${i.id} waits to post again what its host could not take, but the card's actor is ${i.card.actor}`;
         const answered = i.w.kind === "person" && i.w.why !== "holds" && answeredThere(i, o.machine);
         if (answered && personTurn && i.card.waits !== "a push that fails" && !i.item.needsDecision) return `${i.id} is a person's turn ("${i.card.reason}"), though a person on another machine's board answered it`;
         if (i.w.kind === "person" && i.w.why !== "holds" && !personTurn && !answered) return `${i.id} waits for a person (${wText(i.w)}) but the card's actor is ${i.card.actor}`;
@@ -281,7 +283,8 @@ export const RULES: Rule[] = [
         const open = (i.host.openQuestions ?? []).filter((q) => !q.proposal && !elsewhere(q)).length;
         const personAsk = i.w.kind === "person" && i.w.why !== "holds";
         if (personAsk && !asks(i.w) && open > 1) return `${i.id} has ${open} open question lines on the host, but W is ${wText(i.w)}, which asks one thing`;
-        if (open > 0 && !personAsk && i.w.kind !== "session") return `${i.id} has ${open} open question line(s) on the host, but W is ${wText(i.w)}`;
+        // A post that reached the host though its answer was lost shows there before the next tick finds it and stops posting (#452).
+        if (open > 0 && !personAsk && i.w.kind !== "session" && i.w.kind !== "posting") return `${i.id} has ${open} open question line(s) on the host, but W is ${wText(i.w)}`;
         // Questions this machine owes the log (its outbox, decision 163) are asked here, and reach the host once written, as a post tried
         // again does.
         const owed = (i.item.openQuestions ?? []).some((q) => !q.proposal && q.by.agent && q.by.machine === o.machine && q.set === parkSet && !(i.host?.openQuestions ?? []).some((h) => h.set === q.set && h.question === q.question));
@@ -416,8 +419,10 @@ export const RULES: Rule[] = [
         if (given.has(k) && had.get(k)! > given.get(k)!) return `the answer "${a.answer}" on ${a.subject.id} is in the store's answers ${had.get(k)} times, but was given ${given.get(k)}`;
       }
       return first(o.started, (s) => {
-        const prompt = JSON.stringify(s.request.vars) + (s.request.message ?? "");
-        const missing = o.ledger.answers.find((a) => a.item === s.item && a.step < o.step && !prompt.includes(a.text));
+        // Line breaks aside: a prompt's history shows an answer of several lines (a reply on GitHub) on one.
+        const flat = (text: string): string => text.replace(/\\[nrt]|\s/g, " ").replace(/ +/g, " ");
+        const prompt = flat(JSON.stringify(s.request.vars) + (s.request.message ?? ""));
+        const missing = o.ledger.answers.find((a) => a.item === s.item && a.step < o.step && !prompt.includes(flat(a.text)));
         return missing ? `the ${s.role} session on ${s.item.split(":").pop()} is not told the answer "${missing.text}" (step ${missing.step})` : null;
       });
     },
@@ -634,7 +639,7 @@ export const RULES: Rule[] = [
     check(o, prev, memo) {
       const expect = (memo.expect ??= {}) as Record<string, string>;
       // A person's move, start over or edit sends the Item elsewhere, rightly: what an earlier answer or pick expected is over.
-      for (const r of o.requests) if (r.status === 200 && r.item && /move|start-over|edit|pick/.test(r.path)) delete expect[`metaBranch:work:${r.item}`];
+      for (const r of o.requests) if (r.status === 200 && r.item && /move|start-over|edit|pick/.test(r.path)) delete expect[`${o.host}:work:${r.item}`];
       const asked = new Set<string>();
       for (const r of o.requests) {
         if (r.status !== 200 || !r.item) continue;
@@ -677,7 +682,7 @@ export const RULES: Rule[] = [
       if (o.action.kind === "lose-store") for (const k of Object.keys(owed)) delete owed[k];
       for (const r of o.requests) {
         if (r.status !== 200 || !r.item) continue;
-        const k = `metaBranch:work:${r.item}`;
+        const k = `${o.host}:work:${r.item}`;
         // A person's own edit since then is the text that counts (B2), read back by the edit's own sync.
         if (r.path === "/api/item/edit") delete owed[k];
         if (!/^\/api\/(proposed-)?rewrite$/.test(r.path) || (r.response as { written?: boolean } | null)?.written !== true) continue;
@@ -1709,9 +1714,9 @@ export const RULES: Rule[] = [
       if (wentOn) return wentOn;
       return first(o.requests.filter((r) => r.path === "/api/rewrite" && r.status === 200 && Array.isArray(r.body.answers)), (r) => {
         const id = r.item ?? String(r.body.ref ?? "").split(":").pop()!;
-        const rewrite = parkedRewrite(prevOf(prev, `metaBranch:work:${id}`)?.job);
+        const rewrite = parkedRewrite(prevOf(prev, `${o.host}:work:${id}`)?.job);
         const answers = r.body.answers as unknown[];
-        const said = o.events.some((e) => e.subject === `metaBranch:work:${id}` && (e.kind === "orchestrator.link_refused" || e.kind === "orchestrator.host_write_failed"));
+        const said = o.events.some((e) => e.subject === `${o.host}:work:${id}` && (e.kind === "orchestrator.link_refused" || e.kind === "orchestrator.host_write_failed"));
         const missing = (rewrite?.questions ?? []).flatMap((question, index) => {
           const link = (question as { link?: { type: string; item: { id: string } } }).link;
           const answer = typeof answers[index] === "string" ? (answers[index] as string) : "";
@@ -2065,7 +2070,7 @@ function linksAccepted(o: Observation, prev: Observation | undefined, memo: Reco
       else accepted[`${id} ${String(add.type)} ${name(add.item)}`] = true;
     }
     if (r.path === "/api/rewrite" && Array.isArray(r.body.answers)) {
-      const rewrite = parkedRewrite(prevOf(prev, `metaBranch:work:${id}`)?.job);
+      const rewrite = parkedRewrite(prevOf(prev, `${o.host}:work:${id}`)?.job);
       const answers = r.body.answers as unknown[];
       rewrite?.questions.forEach((question, index) => {
         const answer = typeof answers[index] === "string" ? (answers[index] as string) : "";

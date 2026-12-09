@@ -231,6 +231,8 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       const where = `${merged.target} as ${merged.sha.slice(0, 7)}${merged.batch !== undefined ? ` in batch ${merged.batch}` : ""}`;
       // The comment carries the `merged` marker where the host reads it back (GitHub).
       await write.closeWork(item, inertText(`Merged on ${where}. Closing this item.`) + SIGNATURE, merged);
+      // Read back, as after every other write: else the board shows it under way until the next poll.
+      await readAfterWrite(item);
       return "closed";
     },
 
@@ -445,10 +447,19 @@ export function createHostActions(deps: HostActionsDeps): Actions {
       ? {
         async postRewrite(item: Ref, rewrite: RewriteWrite) {
           if (!mine(item)) return null;
-          return write.postRewrite!(item, { ...rewrite, text: inertText(rewrite.text) });
+          const posted = await write.postRewrite!(item, { ...rewrite, text: inertText(rewrite.text) });
+          // Read back, so the store has the comment: a read without it after that is a person's deletion (`followRewrite`).
+          await readAfterWrite(item);
+          return posted;
         },
         async checkRewrite(item: Ref, id: string) {
           if (mine(item)) await write.checkRewrite!(item, id);
+        },
+        async rewriteThere(item: Ref, id: string) {
+          if (!mine(item)) return null;
+          await reread(item);
+          const read = deps.store.get<WorkItem>(item);
+          return read?.hostRecord?.rewrite?.id === id || (read?.answers ?? []).some((answer) => answer.to === id);
         },
       }
       : {}),

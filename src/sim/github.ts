@@ -1,0 +1,360 @@
+// The simulator's GitHub: the real adapter over the fake of GitHub's HTTP interface (src/hosts/github/fakeIssues.ts) with the world's clock,
+// a network between the two that breaks, and people who act on GitHub itself and not on the board.
+
+import type { GitHubHost } from "../hosts/github/adapter.ts";
+import { createGitHubHost } from "../hosts/github/adapter.ts";
+import type { FetchLike, FetchResponse } from "../hosts/github/client.ts";
+import { readMarker } from "../hosts/github/conventions.ts";
+import type { FakeIssues, FakeState } from "../hosts/github/fakeIssues.ts";
+import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
+import type { RestComment, RestIssue } from "../hosts/github/rest.ts";
+import type { MemoryRecords } from "../hosts/memoryRecords.ts";
+import type { WorkItem } from "../model/types.ts";
+import { optionText, refKey } from "../model/types.ts";
+import type { Rng } from "./random.ts";
+
+const REPO = "harbour/tides";
+const ISSUES = `/repos/${REPO}/issues`;
+export const TODO = "scopesoup:todo";
+export const NEEDS_DECISION = "scopesoup:needs-decision";
+/** Above every number in the texts people and agents write here. */
+const FIRST = 1001;
+
+/**
+ * What happens to one request: it never arrives (`unsent`); it takes effect and the connection breaks (`lost`) or GitHub answers 502
+ * (`lost-502`); GitHub answers 502 without doing it (`busy`); GitHub refuses it and every other for a minute (`limit`); a read is answered as
+ * it was before the last write (`behind`).
+ */
+export type NetworkFault = "unsent" | "lost" | "lost-502" | "busy" | "limit" | "behind";
+
+/** GitHub's copies follow each other within seconds. */
+const BEHIND_MS = 10_000;
+const LIMIT_S = 60;
+
+/** Who writes on GitHub besides the token's login: a collaborator, who is the board's person too, and someone who may only comment. */
+export const MEMBER = "ada-gh";
+export const STRANGER = "passer-by";
+
+export const labelsOf = (issue: RestIssue): string[] => issue.labels.map((label) => (typeof label === "string" ? label : label.name));
+
+/** A question comment of Scope Soup's, as its marker says. */
+export interface AskedComment {
+  id: number;
+  n: number;
+  question: string;
+  options: string[];
+  recommendation?: string;
+  withdrawn: boolean;
+}
+
+export function askedIn(comment: RestComment, login: string): AskedComment | null {
+  const marker = comment.user?.login === login ? readMarker(comment.body) : null;
+  if (marker?.kind !== "question") return null;
+  const { n, question, options, recommendation, withdrawn } = marker.data as { n?: number; question?: string; options?: Parameters<typeof optionText>[0][]; recommendation?: string; withdrawn?: boolean };
+  return { id: comment.id, n: n ?? 0, question: question ?? "", options: (options ?? []).map(optionText), ...(recommendation ? { recommendation } : {}), withdrawn: withdrawn === true };
+}
+
+/** One comment as it was posted, and as it was when it went. */
+export interface Posted {
+  issue: number;
+  comment: RestComment;
+  step: number;
+  /** Deleted by a person, at this step. */
+  deleted?: number;
+}
+
+export interface GithubContext {
+  ms: () => number;
+  /** A request takes time. */
+  pass: (ms: number) => void;
+  step: () => number;
+  /** Nothing is reachable. */
+  down: () => boolean;
+  machine: string;
+  count: (what: string) => void;
+}
+
+export class SimGithub {
+  readonly fake: FakeIssues;
+  readonly records: MemoryRecords;
+  private ctx: GithubContext;
+  private faults: { how: NetworkFault; after: number }[] = [];
+  private limitedUntil = 0;
+
+  get refusing(): boolean {
+    return this.ctx.ms() < this.limitedUntil;
+  }
+
+  private before: { at: number; state: FakeState } | null = null;
+  /** Every comment ever made, in order. */
+  readonly posted: Posted[] = [];
+  /** What Scope Soup changed or deleted of other people's, in words. */
+  readonly touched: string[] = [];
+  /** Ticks the records' remote (git) still cannot be reached while GitHub can. */
+  recordsDown = 0;
+  /** Since the last poll began: a request of Scope Soup's failed or was answered from before a write, or a person changed something here. */
+  disturbed = false;
+  /** Since the last poll began: every open issue was listed. */
+  listedAll = false;
+  /** Requests of Scope Soup's that failed, were refused or were answered from before a write. */
+  troubles = 0;
+  /** Writes that took effect though the connection then broke or GitHub answered 502. */
+  landed = 0;
+
+  constructor(ctx: GithubContext, items: number) {
+    this.ctx = ctx;
+    this.fake = fakeIssues(REPO, Array.from({ length: items }, (_, i) => FIRST + i));
+    this.fake.time = () => new Date(ctx.ms()).toISOString();
+    this.fake.clock = this.fake.time().replace(/\.\d+Z$/, "Z");
+    for (const [index, issue] of [...this.fake.issues.values()].entries()) {
+      Object.assign(issue, { title: `Item ${index + 1}`, body: `Do thing ${index + 1}.`, labels: [{ name: TODO }], updated_at: this.fake.clock });
+    }
+    this.records = this.fake.records.machine(ctx.machine);
+  }
+
+  /** The adapter as a process has it: a new one remembers nothing of what the one before it read. */
+  host(): GitHubHost {
+    return createGitHubHost({ token: "t", repo: REPO, apiUrl: ISSUES_API, fetchImpl: this.fetch, allowWrites: true, conventions: true, records: this.records, login: this.fake.login, now: this.ctx.ms });
+  }
+
+  /** Every issue as GitHub and the records have it, read by an adapter of its own over a network that works. */
+  async read(): Promise<Map<string, WorkItem>> {
+    const host = createGitHubHost({ token: "t", repo: REPO, apiUrl: ISSUES_API, fetchImpl: this.fake.fetch, conventions: true, records: this.fake.records.machine("observer"), login: this.fake.login, now: this.ctx.ms });
+    const out = new Map<string, WorkItem>();
+    for (const id of [...this.fake.issues.keys()]) {
+      const item = await host.work.getWork({ host: host.info.id, kind: "work", id });
+      if (item) out.set(refKey(item.ref), item);
+    }
+    this.fake.clear();
+    return out;
+  }
+
+  fault(how: NetworkFault, after: number): void {
+    this.faults.push({ how, after });
+  }
+
+  /** The network behaves from here on. How long a rate limit GitHub set still holds, which the adapter waits out as told. */
+  mend(): number {
+    const left = Math.max(0, this.limitedUntil - this.ctx.ms());
+    this.faults = [];
+    this.limitedUntil = 0;
+    this.recordsDown = 0;
+    return left;
+  }
+
+  private reachRecords(): void {
+    this.records.online = !this.ctx.down() && this.recordsDown === 0;
+  }
+
+  /** Called at each step: whether the records' remote can be reached now. */
+  settle(): void {
+    this.reachRecords();
+  }
+
+  private limited(): FetchResponse {
+    const headers: Record<string, string> = { "retry-after": String(LIMIT_S) };
+    const body = { message: "You have exceeded a secondary rate limit." };
+    return { status: 403, headers: { get: (name: string) => headers[name.toLowerCase()] ?? null }, json: async () => body, text: async () => JSON.stringify(body) };
+  }
+
+  /** The adapter's connection. */
+  private fetch: FetchLike = async (url, init) => {
+    const method = init?.method ?? "GET";
+    const reads = method === "GET" || url.endsWith("/graphql");
+    if (this.ctx.down()) {
+      this.disturbed = true;
+      this.troubles += 1;
+      throw new TypeError("fetch failed");
+    }
+    if (this.ctx.ms() < this.limitedUntil) {
+      this.disturbed = true;
+      this.troubles += 1;
+      return this.limited();
+    }
+    const due = this.faults.findIndex((each) => each.after <= 0 && (each.how !== "behind" || reads) && (!each.how.startsWith("lost") || !reads));
+    for (const each of this.faults) each.after -= 1;
+    const how = due >= 0 ? this.faults.splice(due, 1)[0]!.how : undefined;
+    if (how) this.ctx.count(`net-${how}`);
+    if (how) {
+      this.disturbed = true;
+      this.troubles += 1;
+    }
+    if (how === "unsent") throw new TypeError("fetch failed");
+    if (how === "busy") return { status: 502, headers: { get: () => null }, json: async () => ({ message: "Server Error" }), text: async () => "Server Error" };
+    if (how === "limit") {
+      this.limitedUntil = this.ctx.ms() + LIMIT_S * 1000;
+      return this.limited();
+    }
+    if (reads) {
+      if (url.includes("/issues?state=open")) this.listedAll = true;
+      if (how === "behind" && this.before && this.ctx.ms() - this.before.at < BEHIND_MS) {
+        this.ctx.count("net-read-behind");
+        this.fake.behind = structuredClone(this.before.state);
+      }
+      const answer = await this.fake.fetch(url, init);
+      delete this.fake.behind;
+      return answer;
+    }
+    this.watch(method, url);
+    const answer = await this.write(url, init);
+    if (how === "lost" || how === "lost-502") this.landed += 1;
+    if (how === "lost") throw new TypeError("fetch failed");
+    if (how === "lost-502") return { status: 502, headers: { get: () => null }, json: async () => ({ message: "Server Error" }), text: async () => "Server Error" };
+    return answer;
+  };
+
+  /** A write, anybody's: it takes time, what GitHub had before it is kept, and a comment it makes is noted. */
+  private async write(url: string, init?: Parameters<FetchLike>[1]): Promise<FetchResponse> {
+    this.ctx.pass(300);
+    this.before = { at: this.ctx.ms(), state: this.fake.state() };
+    const answer = await this.fake.fetch(url, init);
+    this.note();
+    return answer;
+  }
+
+  private note(): void {
+    const known = new Set(this.posted.map((each) => each.comment.id));
+    for (const [number, list] of this.fake.comments) for (const comment of list) if (!known.has(comment.id)) this.posted.push({ issue: Number(number), comment, step: this.ctx.step() });
+  }
+
+  /** Scope Soup edits and deletes only its own comments, and sets nobody's assignment. */
+  private watch(method: string, url: string): void {
+    const path = url.replace(`${ISSUES_API}${ISSUES}/`, "");
+    const id = /^comments\/(\d+)$/.exec(path)?.[1];
+    const comment = id ? [...this.fake.comments.values()].flat().find((each) => each.id === Number(id)) : undefined;
+    if (comment && comment.user?.login !== this.fake.login) this.touched.push(`${method} of comment ${id}, written by ${comment.user?.login}: ${comment.body}`);
+    if (/\/assignees$/.test(path)) this.touched.push(`${method} ${path}`);
+  }
+
+  // --- what people do on GitHub ---
+
+  issue(id: string): RestIssue | undefined {
+    return this.fake.issues.get(id);
+  }
+
+  comments(id: string): RestComment[] {
+    return this.fake.comments.get(id) ?? [];
+  }
+
+  /** A person's own change, through GitHub's page. */
+  async person(method: string, path: string, body?: unknown): Promise<void> {
+    this.disturbed = true;
+    await this.write(`${ISSUES_API}${ISSUES}${path}`, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+  }
+
+  reply(id: string, login: string, body: string): RestComment {
+    this.disturbed = true;
+    this.ctx.pass(300);
+    this.before = { at: this.ctx.ms(), state: this.fake.state() };
+    const comment = this.fake.reply(Number(id), login, login === MEMBER ? "COLLABORATOR" : "NONE", body);
+    this.note();
+    return comment;
+  }
+
+  /** Whether `above` is `below` or one of its parents, grandparents and so on. */
+  above(above: string, below: string): boolean {
+    for (let at: string | undefined = below; at !== undefined; at = /\/(\d+)$/.exec(this.issue(at)?.parent_issue_url ?? "")?.[1]) if (at === above) return true;
+    return false;
+  }
+
+  deleteComment(id: number): void {
+    this.disturbed = true;
+    this.ctx.pass(300);
+    this.before = { at: this.ctx.ms(), state: this.fake.state() };
+    this.fake.deleteComment(id);
+    const posted = this.posted.find((each) => each.comment.id === id);
+    if (posted) posted.deleted = this.ctx.step();
+  }
+
+  /** Scope Soup's questions on the issue that no answer names, by the comments alone. */
+  open(id: string): AskedComment[] {
+    return this.answered(id).filter((each) => each.answer === undefined).map((each) => each.asked);
+  }
+
+  /**
+   * Each question of Scope Soup's on the issue that stands, with the first answer that names it: a comment by Scope Soup for the board's
+   * person (its marker), or a collaborator's reply that begins `A<n>:`, or `A:` for the newest question open then. The checker's own reading.
+   */
+  answered(id: string): { asked: AskedComment; answer?: { comment: number; text: string; reply: boolean } }[] {
+    const out: { asked: AskedComment; answer?: { comment: number; text: string; reply: boolean } }[] = [];
+    for (const comment of [...this.comments(id)].sort((a, b) => a.id - b.id)) {
+      const asked = askedIn(comment, this.fake.login);
+      if (asked) {
+        if (!asked.withdrawn) out.push({ asked });
+        continue;
+      }
+      const marker = comment.user?.login === this.fake.login ? readMarker(comment.body) : null;
+      if (marker?.kind === "answer") {
+        const given = (Array.isArray(marker.data.answers) ? marker.data.answers : [marker.data]) as { to?: number | null; answer?: string }[];
+        for (const each of given) {
+          const target = out.find((one) => one.asked.id === each.to && !one.answer);
+          if (target && each.answer) target.answer = { comment: comment.id, text: each.answer, reply: false };
+        }
+        continue;
+      }
+      if (marker || (comment.user?.login !== MEMBER && comment.user?.login !== this.fake.login)) continue;
+      const text = (comment.body ?? "").trim();
+      if (!/^A\d*:/.test(text)) continue;
+      for (const part of text.split(/\n(?=A\d+:)/)) {
+        const [, n, answer] = /^A(\d*):([\s\S]*)$/.exec(part)!;
+        const free = out.filter((one) => !one.answer);
+        const target = n ? free.find((one) => one.asked.n === Number(n)) : free.at(-1);
+        if (target && answer!.trim()) target.answer = { comment: comment.id, text: answer!.trim(), reply: true };
+      }
+    }
+    return out;
+  }
+
+  /** A person replies about a question on the issue, also in odd ways. Returns what they did, or null with nothing to reply to. */
+  async replyTo(id: string, r: Rng, plain: boolean): Promise<string | null> {
+    const open = this.open(id);
+    const asked = plain ? open[0] : r.pick(open);
+    if (!asked) return null;
+    const label = (each: AskedComment): string => {
+      const recommended = each.options.find((option) => option === each.recommendation || option.startsWith(`${each.recommendation}:`));
+      if (recommended && (plain || r.chance(0.5))) return each.recommendation!;
+      return r.chance(0.6) ? (r.pick(each.options)?.split(":")[0] ?? "Go on.") : `In my words ${r.int(1000)}`;
+    };
+    const answer = label(asked);
+    const way = plain ? "named" : r.pick(["named", "named", "named", "bare", "several", "twice", "edited", "wrong-number", "quoted", "quoted-above", "no-prefix", "stranger"] as const)!;
+    const named = (each: AskedComment, text: string): string => `A${each.n}: ${text}`;
+    switch (way) {
+      case "named":
+        this.reply(id, MEMBER, named(asked, answer));
+        break;
+      case "bare":
+        this.reply(id, MEMBER, `A: ${answer}`);
+        break;
+      case "several":
+        this.reply(id, MEMBER, open.map((each) => named(each, label(each))).join("\n"));
+        break;
+      case "twice":
+        this.reply(id, MEMBER, named(asked, answer));
+        this.reply(id, MEMBER, named(asked, `No: ${answer}, ${r.int(1000)}`));
+        break;
+      case "edited": {
+        const comment = this.reply(id, MEMBER, r.chance(0.5) ? "I have to think." : named(asked, `Wait ${r.int(1000)}`));
+        await this.person("PATCH", `/comments/${comment.id}`, { body: named(asked, answer) });
+        break;
+      }
+      case "wrong-number":
+        this.reply(id, MEMBER, `A${asked.n + 1 + r.int(3)}: ${answer}`);
+        break;
+      case "quoted":
+        // The question quoted below their answer.
+        this.reply(id, MEMBER, `${named(asked, answer)}\n\n> **Q${asked.n}: ${asked.question}**\n> ${asked.options.join(", ")}`);
+        break;
+      case "quoted-above":
+        // As GitHub's "Quote reply" makes it.
+        this.reply(id, MEMBER, `> **Q${asked.n}: ${asked.question}**\n\n${named(asked, answer)}`);
+        break;
+      case "no-prefix":
+        this.reply(id, MEMBER, answer);
+        break;
+      case "stranger":
+        this.reply(id, STRANGER, named(asked, answer));
+        break;
+    }
+    return way;
+  }
+}

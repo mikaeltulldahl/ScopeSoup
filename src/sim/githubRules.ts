@@ -1,0 +1,388 @@
+// The rules for a world whose Items are on GitHub (src/sim/github.ts): those of rules.ts, of which some are read otherwise there, each with
+// its reason, and the P rules, which are about GitHub alone.
+
+import { readMarker } from "../hosts/github/conventions.ts";
+import { refKey } from "../model/types.ts";
+import { DECIDED_WAIT_MS } from "../orchestrator/cycle.ts";
+import { askOf, parkedOf, questionsSettled, rewritePosted } from "../orchestrator/jobs.ts";
+import { askedIn, MEMBER, NEEDS_DECISION } from "./github.ts";
+import type { ItemObs, Observation } from "./observe.ts";
+import type { Rule } from "./rules.ts";
+import { RULES } from "./rules.ts";
+import { recordOf } from "./waits.ts";
+import type { Request } from "./world.ts";
+
+const closed = (i: ItemObs): boolean => i.item.state === "done" || i.item.state === "abandoned";
+const isTick = (o: Observation): boolean => o.action.kind === "tick" || o.action.kind === "inside-tick";
+const squash = (text: string): string => text.replace(/\s+/g, " ").trim();
+const ids = (refs: readonly { id: string }[] | undefined): string => (refs ?? []).map((ref) => ref.id).sort().join();
+
+/** What people change on GitHub, as the Item has it. */
+const shape = (item: ItemObs["item"]): string => JSON.stringify([item.title, item.body ?? "", item.state === "doing" ? "todo" : item.state, item.priority ?? "", [...item.labels].sort(), ids(item.blockedBy), item.parent?.id ?? "", item.holder?.actor.bot ? "" : item.holder?.actor.id ?? ""]);
+
+type Memo = Record<string, unknown>;
+interface Reading {
+  why: string;
+  /** What the rule is given instead of the observation. */
+  as(o: Observation, memo: Memo): Observation;
+}
+
+/** What a person did on GitHub itself excuses a change in the store until the store has it. */
+const later = (why: string): Reading => ({ why, as: (o, memo) => ({ ...o, requests: [...o.requests, ...unread(o, memo)] }) });
+/** The rule is about what an accepted request of the board does at once; what was done on GitHub is no such request. */
+const boardOnly = (why: string, or: (r: Request) => boolean = () => false): Reading => ({ why, as: (o) => ({ ...o, requests: o.requests.filter((r) => !r.onGithub && !or(r)) }) });
+/** Checked against GitHub as this machine has read it: that it reads everything is P1. */
+const asRead = (why: string): Reading => ({ why, as: (o) => ({ ...o, items: o.items.map((i) => ({ ...i, host: i.host && i.item })) }) });
+/** As `asRead`, without the questions of closed issues: a comment on a closed issue stays, as GitHub's people know it, and the board asks nothing about it. */
+const closedAsksNothing = (why: string): Reading => ({
+  why, as: (o) => ({ ...o, items: o.items.map((i) => { const { openQuestions, ...silent } = i.item; void openQuestions; const item = closed(i) ? silent : i.item; return { ...i, item, host: i.host && item }; }) }),
+});
+
+/** Rings as this machine has read them, without those its board shows as a person's to end. */
+const ringShown = (i: ItemObs): boolean => i.card?.actor === "anyone" && i.card.reason.includes("wait on each other");
+const shownRing = (why: string): Reading => ({
+  why,
+  as: (o) => {
+    // A link read at a sync makes the ring there; the card shows it from the next tick.
+    if (!isTick(o)) return { ...o, items: [] };
+    return { ...o, items: o.items.filter((i) => !ringShown(i)).map((i) => ({ ...i, host: i.host && i.item })) };
+  },
+});
+
+/** A tick while GitHub cannot be reached or refuses every request after a rate limit does not count as one that could have done it. */
+const unreachedTicks = (why: string): Reading => ({ why, as: (o) => (isTick(o) && (o.github?.limited || o.remote.down) ? { ...o, action: { kind: "sync" } } : o) });
+
+/**
+ * Each write to GitHub takes 300 ms of the clock, also inside a tick, which reads the time once at its start: an Item whose timer ran out
+ * during the tick waited for it when the tick looked.
+ */
+const tickTime = (why: string): Reading => ({
+  why,
+  as: (o, memo) => {
+    const began = (memo.at as string | undefined) ?? o.at;
+    memo.at = o.at;
+    const timer = (i: ItemObs): string | undefined => /"notBefore":"([^"]+)"/.exec(JSON.stringify(i.job?.at ?? null))?.[1];
+    if (isTick(o) && o.github?.limited) return { ...o, items: [] };
+    return isTick(o) ? { ...o, items: o.items.filter((i) => { const t = timer(i); return !t || Date.parse(t) <= Date.parse(began); }) } : o;
+  },
+});
+
+const READINGS: Record<string, Reading> = {
+  A3: {
+    why: "a reply or a deleted comment on GitHub settles the question there before this machine has read it, and the tick after the read follows it (P4)",
+    as: (o) => ({ ...o, items: o.items.filter((i) => !(i.job && questionsSettled(i.job, i.item))).map((i) => ({ ...i, host: i.host && i.item })) }),
+  },
+  A7: {
+    why: "a rewrite decided on GitHub is settled by the board that decided it; when that board's request broke after its comment landed, this machine goes on once DECIDED_WAIT_MS is over (#432)",
+    as: (o) => ({ ...o, items: o.items.filter((i) => !decidedLately(i, o.at)) }),
+  },
+  H2: shownRing("GitHub takes a ring of blockers, or a child blocked by its parent (with Scope Soup's parents waiting for their children, a ring too), made there by a person or with a link of the board's before the next read of the relationships: the board shows it as a person's to end"),
+  B7: {
+    why: "an Accept whose connection broke after the description was written leaves the rewrite waiting over the new text; pressed again it posts only the decision",
+    as: (o) => ({ ...o, items: o.items.filter((i) => { const ask = askOf(i.job); return !(ask?.is === "rewrite" && ask.posted && squash(ask.rewrite.original) !== squash(ask.rewrite.text) && squash(i.item.body ?? "") === squash(ask.rewrite.text)); }) }),
+  },
+  F3: {
+    why: "a tick in which a request to GitHub failed, was refused or read from before a write could not do what it meant to, as a tick with the host down (which the rule excuses): the next one does",
+    as: (o, memo) => {
+      const seen = (memo.troubles ??= []) as number[];
+      seen.push(o.github?.troubles ?? 0);
+      if (seen.length > 3) seen.shift();
+      const before = seen.length === 3 && seen[1]! > seen[0]!;
+      return before ? { ...o, action: { kind: "sync" } } : o;
+    },
+  },
+  B12: {
+    why: "a line in the records is this machine's once written, also while GitHub cannot be read back (and one the records' remote could not take yet is owed: this machine has it, waiting, and shares it at the next read that reaches the remote)",
+    as: (o) => ({ ...o, items: o.items.map((i) => (o.github ? { ...i, item: { ...i.item, log: [...(i.item.log ?? []), ...o.github.mine(i.item.ref)] } } : i)) }),
+  },
+  C2: unreachedTicks("the close goes to GitHub, and waits while GitHub cannot be reached or refuses after a rate limit"),
+  H1: {
+    why: "people on GitHub can link two issues to block each other; the board shows such a ring as a person's to break, and the fair person does not break it",
+    as: (o) => ({ ...o, items: o.items.filter((i) => !ringShown(i)) }),
+  },
+  A6: tickTime("each write to GitHub takes time, and a timer may run out while the tick writes"),
+  K5: {
+    why: "as H2; and GitHub lets people link two issues to block each other, which Scope Soup cannot stop: a ring through a link a person made on GitHub is theirs (shown to them, H1)",
+    as: (o, memo) => {
+      const made = (memo.made ??= {}) as Record<string, true>;
+      for (const r of o.requests) {
+        if (!r.onGithub || r.path !== "/api/item/link") continue;
+        const add = r.body.add as { type?: string; item?: string } | undefined;
+        const remove = r.body.remove as { type?: string; item?: string } | undefined;
+        if (add?.type === "blockedBy") made[`${r.item} ${add.item}`] = true;
+        if (remove?.type === "blockedBy") delete made[`${r.item} ${remove.item}`];
+      }
+      const theirs = (item: ItemObs["item"]): ItemObs["item"] => ({ ...item, blockedBy: item.blockedBy.filter((each) => !made[`${item.ref.id} ${each.id}`]) });
+      return shownRing("").as({ ...o, items: o.items.map((i) => ({ ...i, item: theirs(i.item), host: i.host && theirs(i.host) })) }, memo);
+    },
+  },
+  H5: tickTime("as A6; and while GitHub refuses every request after a rate limit, nothing can be claimed to start"),
+  A5: {
+    why: "a reopen on GitHub is in the store after the next poll, so an Item whose state there is another is left out, also while GitHub cannot be read",
+    as: (o) => ({ ...o, items: o.items.filter((i) => (i.host ? closed(i) === closed({ ...i, item: i.host }) : closed(i) === !!o.github?.closed.has(i.id))) }),
+  },
+  B1: {
+    why: "a reply is the Item's answer from the poll that reads it (P4), for as long as its comment stands",
+    as: (o, memo) => {
+      const taken = (memo.taken ??= {}) as Record<string, true>;
+      for (const a of o.answers) taken[`${refKey(a.subject)}|${a.answer}`] = true;
+      // The answer to a question that stands, or one that names no question (an escalation's), in a comment that stands.
+      const stands = (a: { item: string; text: string }): boolean => {
+        const id = a.item.split(":").pop()!;
+        if ((o.github?.asked.get(id) ?? []).some((each) => each.answer && squash(each.answer.text) === squash(a.text))) return true;
+        return (o.github?.posted ?? []).some((each) => each.deleted === undefined && String(each.issue) === id && readMarker(each.comment.body)?.data.to === null && squash(each.comment.body ?? "").includes(squash(a.text)));
+      };
+      return { ...o, ledger: { ...o.ledger, answers: o.ledger.answers.filter((a) => taken[`${a.item}|${a.text}`] && stands(a)) } };
+    },
+  },
+  B4: closedAsksNothing("the close of the Item a question names is read at the next poll"),
+  C3: closedAsksNothing("a close on GitHub is read at the next poll"),
+  F2: {
+    why: "what a person does on GitHub is in GitHub's own history with their name, and an edit at the board is there with the account's, beside a line `via: board` in the records",
+    // At the first step the first read of the issues stands beside the request, and its events name nobody.
+    as: (o) => ({ ...o, requests: o.requests.filter((r) => !r.onGithub && r.path !== "/api/item/edit" && r.path !== "/api/item/link" && o.step > 0) }),
+  },
+  B5: boardOnly("a close on GitHub during a tick is read at the next poll"),
+  J3: {
+    why: "a person files an issue on GitHub with the To do label, or puts it on before this machine has read the issue",
+    as: (o, memo) => {
+      const acts = [...o.requests, ...unread(o, memo)];
+      return { ...o, requests: acts.map((r) => (r.onGithub && r.body.lane === "todo" ? { ...r, path: "/api/items", body: { ...r.body, todo: true } } : r)) };
+    },
+  },
+  J5: boardOnly("a label changed on GitHub moves that issue only: the move of a parent with its children is the board's"),
+  K1: {
+    why: "a person links issues on GitHub, and a link the board asked for is made when the write reached GitHub though its answer was lost",
+    as: (o, memo) => ({ ...o, requests: [...o.requests.map((r) => (r.landed ? { ...r, status: 200 } : r)), ...unread(o, memo)] }),
+  },
+  K3: boardOnly("a link made on GitHub is there by itself; GitHub reports it at the next read of the relationships"),
+};
+
+/** What a rule needs no GitHub reading of, and cannot hold here. */
+const LEFT_OUT: Record<string, string> = {
+  L2: "there is no assign on the board for an issue: its assignee is set on GitHub",
+  N1: "no drafts are played here: they are on the meta branch beside GitHub", N2: "as N1", N3: "as N1",
+  O1: "no restructurings are played here", O2: "as O1", O3: "as O1", O4: "as O1",
+};
+
+/** A rewrite the job waits on has its decision on GitHub, given less than `DECIDED_WAIT_MS` ago. */
+function decidedLately(i: ItemObs, at: string): boolean {
+  const id = rewritePosted(i.job)?.id;
+  const decided = id === undefined ? undefined : (i.item.answers ?? []).find((answer) => answer.to === id);
+  return !!decided && Date.parse(at) - Date.parse(decided.at) <= DECIDED_WAIT_MS;
+}
+
+/** Each Item with its log, which is in Scope Soup's records beside GitHub, where the rules look for it. */
+function withLogs(o: Observation): Observation {
+  // The records' lines, and what this machine owes them (its outbox, which the observation adds as a log of the Item's own).
+  const logged = (item: ItemObs["item"]): ItemObs["item"] => ({ ...item, log: [...recordOf(item), ...(item.log ?? [])] });
+  return { ...o, items: o.items.map((i) => ({ ...i, item: logged(i.item), host: i.host && logged(i.host) })) };
+}
+
+/** Adds what people did on GitHub in earlier steps and the store did not have until now. */
+function unread(o: Observation, memo: Memo): Request[] {
+  const waiting = (memo.unread ??= []) as Request[];
+  waiting.push(...o.requests.filter((r) => r.onGithub));
+  memo.unread = waiting.filter((r) => {
+    const id = r.item ?? String((r.response as { ref?: string } | null)?.ref ?? "").split(":").pop();
+    const i = o.items.find((each) => each.id === id);
+    return !i || !i.host || shape(i.item) !== shape(i.host);
+  });
+  return waiting.filter((r) => !o.requests.includes(r));
+}
+
+function onGithub(rule: Rule): Rule {
+  const reading = READINGS[rule.id];
+  return {
+    ...rule,
+    check: (o, prev, memo) => {
+      const own = ((memo.reading ??= {}) as Memo);
+      const seen = withLogs(o);
+      return rule.check(reading ? reading.as(seen, own) : seen, prev && withLogs(prev), memo);
+    },
+  };
+}
+
+/** Who holds the Item now: a claim that ran out holds nothing, whenever it was read. */
+const standing = (item: ItemObs["item"], at: string): string => (item.holder && (!item.holder.until || Date.parse(item.holder.until) > Date.parse(at)) ? item.holder.actor.id : "");
+
+const first = <T>(list: Iterable<T>, f: (each: T) => string | null): string | null => {
+  for (const each of list) {
+    const found = f(each);
+    if (found) return found;
+  }
+  return null;
+};
+
+const P: Rule[] = [
+  {
+    id: "P1",
+    why: "The store follows GitHub: after a poll that read everything, each Item is in the store as GitHub has it: its text, state, lane, labels, holder, questions and answers. Relationships are read at most once a minute.",
+    check(o, _prev, memo) {
+      if (!o.github?.polled) return null;
+      const missing = first(o.hostRead?.items.values() ?? [], (item) => (item.state === "todo" && !o.items.some((i) => i.key === refKey(item.ref)) ? `issue ${item.ref.id} is open on GitHub, and not in the store after a poll` : null));
+      if (missing) return missing;
+      const related = (memo.related ??= {}) as Record<string, { was: string; at: number }>;
+      return first(o.items, (i) => {
+        if (!i.host) return null;
+        const differs = (what: string, here: string, there: string): string | null => (here === there ? null : `${i.id}'s ${what} is ${here || "nothing"} in the store after a poll that read everything, and ${there || "nothing"} on GitHub`);
+        const asks = (item: ItemObs["item"]): string => (item.openQuestions ?? []).map((q) => q.id).join();
+        const answers = (item: ItemObs["item"]): string => (item.answers ?? []).map((a) => `${a.to ?? "-"}=${a.answer}`).join(" | ");
+        // A claim that ran out since the read: the state and lane the read derived from it are worked out again where they are used.
+        const ranOut = !!i.item.holder?.until && Date.parse(i.item.holder.until) <= Date.parse(o.at);
+        const found = differs("text", squash(`${i.item.title}: ${i.item.body ?? ""}`), squash(`${i.host.title}: ${i.host.body ?? ""}`))
+          ?? differs("state", i.item.state === "doing" ? "todo" : i.item.state, i.host.state === "doing" ? "todo" : i.host.state)
+          ?? differs("labels", [...i.item.labels].sort().join(), [...i.host.labels].sort().join())
+          ?? (ranOut ? null : differs("lane", String(i.item.backlog === true), String(i.host.backlog === true)))
+          ?? differs("holder", standing(i.item, o.at), standing(i.host, o.at));
+        if (found) return found;
+        // A deleted comment moves nothing on GitHub: a question that waits is looked for at each poll, anything else at the next full one.
+        if (o.github!.full || asks(i.item) !== "") {
+          const talk = differs("open questions", asks(i.item), asks(i.host)) ?? (o.github!.full ? differs("answers", answers(i.item), answers(i.host)) : null);
+          if (talk) return talk;
+        }
+        const now = JSON.stringify([ids(i.host.blockedBy), i.host.parent?.id ?? ""]);
+        const same = now === JSON.stringify([ids(i.item.blockedBy), i.item.parent?.id ?? ""]);
+        const since = related[i.key];
+        if (same || since?.was !== now) related[i.key] = { was: now, at: Date.parse(o.at) };
+        if (!same && since?.was === now && Date.parse(o.at) - since.at > 2 * 60_000 && !closed(i)) return `${i.id} has other blockers or another parent in the store than on GitHub, ${now}, after a poll more than two minutes later`;
+        return null;
+      });
+    },
+  },
+  {
+    id: "P2",
+    why: "No question is asked twice: an issue never has two question comments of Scope Soup's with the same text that both stand without an answer.",
+    check: (o) => first(o.github?.asked ?? [], ([id, asked]) => {
+      const open = asked.filter((each) => !each.answer).map((each) => each.asked.question);
+      const twice = open.find((question, index) => open.indexOf(question) !== index);
+      return twice ? `issue ${id} asks "${twice}" in two comments` : null;
+    }),
+  },
+  {
+    id: "P3",
+    why: "No comment is posted twice for one thing: one merge comment for a revision, one rewrite for a triage round, one answer comment for a question, one question comment of a number, and no other comment twice in a row with the same words while the first stands.",
+    check(o, _prev, memo) {
+      const had = (memo.had ??= {}) as Record<string, number>;
+      const from = (memo.from as number | undefined) ?? 0;
+      const posted = o.github?.posted ?? [];
+      memo.from = posted.length;
+      return first(posted.slice(from), ({ issue, comment, deleted }) => {
+        if (comment.user?.login !== o.github!.login) return null;
+        const marker = readMarker(comment.body);
+        const asked = askedIn(comment, o.github!.login);
+        const names = asked ? [`question number ${asked.n}`]
+          : marker?.kind === "merged" ? [`merge of ${String(marker.data.sha)}`]
+          : marker?.kind === "rewrite" ? [`rewrite of round ${String(marker.data.round)}`]
+          : marker?.kind === "answer" ? (Array.isArray(marker.data.answers) ? (marker.data.answers as { to?: number }[]) : [marker.data as { to?: number }]).filter((each) => each.to != null).map((each) => `answer to ${each.to}`)
+          : [`words ${comment.body ?? ""}`];
+        // Other words count twice only one right after the other: the same notice again after an answer is the next round's.
+        const last = (memo.last ??= {}) as Record<string, string>;
+        const said = names[0] ?? "";
+        if (said.startsWith("words ") && last[issue] !== said) for (const key of Object.keys(had)) if (key.startsWith(`${issue} words `)) delete had[key];
+        last[issue] = said;
+        return first(names, (name) => {
+          const key = `${issue} ${name}`;
+          const before = posted.find((each) => each.comment.id === had[key]);
+          had[key] = comment.id;
+          return before && before.deleted === undefined && deleted === undefined ? `issue ${issue} has two comments for one thing (${before.comment.id} and ${comment.id}): ${name.slice(0, 120)}` : null;
+        });
+      });
+    },
+  },
+  {
+    id: "P4",
+    why: "Every answer of a person's is taken exactly once: the first answer to each question, in whatever words the reply was made, is the one answer the Item has to it, and within two ticks of reading that each question a job waits on is answered or deleted, the job no longer waits.",
+    check(o, _prev, memo) {
+      const since = (memo.since ??= {}) as Record<string, number>;
+      return first(o.items, (i) => {
+        const asked = o.github?.asked.get(i.id) ?? [];
+        if (o.github?.polled && o.github.full) {
+          for (const each of asked) {
+            const taken = (i.item.answers ?? []).filter((answer) => answer.to === String(each.asked.id)).map((answer) => answer.answer.trim());
+            const given = each.answer ? [each.answer.text.trim()] : [];
+            if (taken.join("|") !== given.join("|")) return `${i.id}'s question ${each.asked.n} has the answer ${given[0] === undefined ? "nobody gave" : `"${given[0]}"`} on GitHub, and Scope Soup took ${taken.length === 0 ? "none" : taken.map((text) => `"${text}"`).join(" and ")}`;
+          }
+        }
+        const all = !!i.job && questionsSettled(i.job, i.item) !== null;
+        // Work only here, or a wrap-up, is seen to first (#271).
+        const held = i.job?.unpushed || o.remote.down || o.action.kind === "inside-tick" || i.w.kind === "session";
+        if (!all || held) delete since[i.key];
+        else if (!(i.key in since)) since[i.key] = 0;
+        else if (isTick(o)) since[i.key]!++;
+        return (since[i.key] ?? 0) > 2 ? `${i.id} still waits on questions that are all answered or deleted, after ${since[i.key]} ticks` : null;
+      });
+    },
+  },
+  {
+    id: "P5",
+    why: "Nothing a person wrote is overwritten by Scope Soup: it never edits or deletes another's comment or changes an assignee, and the description changes only by a person's request or one they accepted. (The Edit form writes over a newer text on GitHub as it does over another board's on the meta branch: GitHub's edit history keeps it.)",
+    check(o, prev) {
+      const touched = o.github?.touched[0];
+      if (touched) return `Scope Soup changed what is not its own: ${touched}`;
+      return first(o.github?.bodies ?? [], ([id, body]) => {
+        const before = prev?.github?.bodies.get(id);
+        if (before === undefined || squash(before) === squash(body) || o.requests.some((r) => r.item === id) || o.action.kind === "inside-tick") return null;
+        return `the description of issue ${id} changed from "${squash(before).slice(0, 60)}" with no request of a person's`;
+      });
+    },
+  },
+  {
+    id: "P6",
+    why: "What waits for a person shows: an open issue with a question of Scope Soup's that stands without an answer is a person's turn on the board once a poll has read it, or something works on it, and the label says so on GitHub.",
+    check(o, _prev, memo) {
+      const since = (memo.since ??= {}) as Record<string, number>;
+      return first(o.items, (i) => {
+        if (closed(i) || !i.card || !i.host) return null;
+        const open = (i.item.openQuestions ?? []).length;
+        const turn = i.card.actor === "anyone" || i.card.actor === "person";
+        if (open > 0 && !turn && i.w.kind !== "session" && i.w.kind !== "answered" && i.item.holder?.actor.bot !== true) return `${i.id} asks ${open} question(s), but the card is ${i.card.actor}'s turn ("${i.card.reason}")`;
+        // The label, at a quiet moment: the same wait for three ticks with the network whole.
+        const asked = (o.github?.asked.get(i.id) ?? []).some((each) => !each.answer);
+        const wrong = asked && i.w.kind === "person" && i.w.why === "answer" && !(o.github?.labels.get(i.id) ?? []).includes(NEEDS_DECISION) && !o.requests.some((r) => r.item === i.id);
+        if (!wrong) delete since[i.key];
+        else if (!(i.key in since)) since[i.key] = 0;
+        else if (isTick(o)) since[i.key]!++;
+        void since;
+        return null;
+      });
+    },
+  },
+  {
+    id: "P7",
+    why: "A triage rewrite that waits on GitHub can be decided: within two ticks it is what a job here is parked on, as only such a job takes Accept, Edit or Reject; a rewrite left with no job would wait for ever. Nor does a job wait on a rewrite comment a person deleted, and none is let go for a deleted rewrite comment GitHub still has.",
+    check(o, _prev, memo) {
+      const since = (memo.since ??= {}) as Record<string, number>;
+      // A job let go for its rewrite comment deleted: GitHub no longer has that comment (a read that missed it is not a deletion).
+      for (const e of o.events) {
+        const id = e.kind === "orchestrator.job_released" ? (e.data as Record<string, unknown> | undefined)?.deletedRewrite : undefined;
+        if (typeof id !== "string") continue;
+        const i = o.items.find((each) => each.key === e.subject);
+        if (i?.host?.hostRecord?.rewrite?.id === id) return `${i.id} was let go for its deleted rewrite comment ${id}, which GitHub still has`;
+      }
+      return first(o.items, (i) => {
+        // The other way round: the job waits on a rewrite comment that is gone from GitHub, with no decision.
+        const posted = rewritePosted(i.job);
+        // Counted from when this machine has read it gone: a poll that cannot reach GitHub reads nothing, and a tick while GitHub refuses
+        // every request after a rate limit cannot read it either (as `unreachedTicks`).
+        const goneFrom = (item: ItemObs["item"]): boolean => item.state !== "done" && item.state !== "abandoned" && item.hostRecord?.rewrite?.id !== posted!.id && !(item.answers ?? []).some((answer) => answer.to === posted!.id);
+        const gone = !!posted && !!i.host && goneFrom(i.host) && goneFrom(i.item);
+        const goneKey = `${i.key} gone`;
+        if (!gone || o.remote.down) delete since[goneKey];
+        else if (!(goneKey in since)) since[goneKey] = 0;
+        else if (isTick(o) && !o.github?.limited) since[goneKey]!++;
+        if ((since[goneKey] ?? 0) > 2) return `${i.id} is parked on the rewrite comment ${posted!.id}, which is gone from GitHub, after ${since[goneKey]} ticks`;
+        const waiting = i.item.hostRecord?.rewrite;
+        const orphan = !!waiting && !closed(i) && i.item.needsDecision === true && rewritePosted(i.job)?.id !== waiting.id && i.w.kind !== "session" && !o.remote.down;
+        if (!orphan) delete since[i.key];
+        else if (!(i.key in since)) since[i.key] = 0;
+        else if (isTick(o)) since[i.key]!++;
+        return (since[i.key] ?? 0) > 2 ? `${i.id}'s rewrite comment ${waiting!.id} waits on GitHub, and no job here is parked on it, after ${since[i.key]} ticks` : null;
+      });
+    },
+  },
+];
+
+void MEMBER;
+
+export const GITHUB_RULES: Rule[] = [...RULES.filter((rule) => !(rule.id in LEFT_OUT)).map(onGithub), ...P];
