@@ -198,7 +198,7 @@ One setting, `level`, says how much Scope Soup does; each level includes the one
 | 1 | Triage | Triage sessions only. A triaged item waits at its implement step. | - |
 | 2 | Implement | Triage and implement. An item that states its size (`size:small` or `size:medium`) skips triage. | The implementor merges it itself, as the project's CLAUDE.md says (or opens a pull request) |
 | 3 | Review | Also review: every built change is reviewed; findings go back to the implementor. | After the reviewer approves, the implementor merges it as CLAUDE.md says |
-| 4 | Autopilot | Everything, and Scope Soup merges every reviewed change through its merge queue (one waiting change is a batch of one). Needs `remoteUrl`, and `checkCommand` to merge anything (or with `mergeQueue.ci: "github"` a GitHub host with writes on). | Merged on the main branch by the queue |
+| 4 | Autopilot | Everything, and Scope Soup merges every reviewed change through its merge queue (one waiting change is a batch of one). Needs `remoteUrl`, and `checkCommand` to merge anything (or with `mergeQueue.ci: "github"` a GitHub host with writes on). | Merged on the main branch by the queue, after a person's review where one is asked for ("A person's review before the merge queue") |
 
 Start picks from To do in order (priority, then bugs, smaller, older). Agents never start an Item in Backlog ("Backlog and To do"). Below level 4 Scope Soup merges nothing ("Merging by the session"). A step above the level waits where it is and goes on when the level is raised. The keep-awake hold is off at level 0.
 
@@ -318,7 +318,7 @@ git config --global difftool.vscode.cmd "code --wait --diff \"$LOCAL\" \"$REMOTE
 
 Level 4 always merges through Scope Soup's own merge queue; whether its check command or the project's CI on GitHub checks the batches (`mergeQueue.ci`) is file-only. The project's name is saved from the header, not here.
 
-Below the level the page has: the most sessions at once, the usage budgets, the caps on what waits for you, the age after which a triage is taken again, the setup of a fresh clone, the limited resources, the images, what a review's `should` findings do and the model of each role. Everything else is file-only. The host is changed only with "Connect to GitHub Issues" or "Connect to Jira" (decision 98), which checks the token, reads the host once and says what connecting would do first; "Move back to the meta branch" (decision 99) does the reverse (between GitHub and Jira you go through the meta branch). Both are refused while an agent session runs on any machine. What each switch of host or players does: [`DESIGN.md`](DESIGN.md#hosts-and-players-the-switches).
+Below the level the page has: the most sessions at once, the usage budgets, the caps on what waits for you, the age after which a triage is taken again, the setup of a fresh clone, the limited resources, the images, what a review's `should` findings do, whether a person reviews an approved change before the merge queue (with its paths and words), and the model of each role. Everything else is file-only. The host is changed only with "Connect to GitHub Issues" or "Connect to Jira" (decision 98), which checks the token, reads the host once and says what connecting would do first; "Move back to the meta branch" (decision 99) does the reverse (between GitHub and Jira you go through the meta branch). Both are refused while an agent session runs on any machine. What each switch of host or players does: [`DESIGN.md`](DESIGN.md#hosts-and-players-the-switches).
 
 | Setting | Positions | What it sets |
 |---|---|---|
@@ -351,6 +351,21 @@ An item may carry a priority (`priority: blocker | critical | major | minor` in 
 ### The review
 
 From level 3 a built change goes straight to a review session on the strong model. "Changes requested" resumes the implementor's own session with the findings. This goes on within the limit of rounds (`persistence`); then the item goes to you with the open findings, or sooner when a round gets nowhere ([`AUTONOMY.md`](AUTONOMY.md), "Two guards against wandering"). Before review, the fence compares the change with the triage's paths and size and stops one well beyond them with a proposed split. An approval's `should` findings follow `review.shouldFindings`: `"fix"` (default) sends them back once before the merge, `"draft"` merges at once and makes them one draft. At level 2 there is no review.
+
+### A person's review before the merge queue
+
+At level 4 a change the agent reviewer approved may wait for a person before the merge queue takes it (decision 212). Below level 4 nobody waits: the implementor merges after the review, as the project's CLAUDE.md says. A person reviews when any one of these holds:
+
+- The Item has the label `person-review` ("needs my review"). A person sets it by hand in the Item's Edit; triage may propose it with its other labels, and it counts only once a person accepted them. It counts whatever the setting.
+- `review.personReviews` is `"always"`.
+- `review.personReviews` is `"criteria"`, and a file the change touches matches one of `review.personPaths` (one pattern per line: `*.sql` at any depth; a pattern with a slash before its end, such as `/src/billing/` or `src/billing/`, from the root; a match is a file or a folder with everything under it; `*` and `?` stay within a folder name, a whole `**` is any number of folders, `[0-9]` or `[!0-9]` one character of a class or not; letters match in any case; a moved file counts at both its paths). Scope Soup matches them itself, whatever the reviewer says.
+- `review.personReviews` is `"criteria"`, `review.personCriteria` says when in words ("a person reviews all production code"), and the agent reviewer judges that it holds: its verdict's `person` says why, or "no". A reviewer that gives no answer, or was not asked the criterion as it is now (it was changed since the review), leaves it to a person.
+
+```json
+"review": { "personReviews": "criteria", "personPaths": ["/src/billing/", "*.sql"], "personCriteria": "a person reviews all production code" }
+```
+
+These are shared project settings (default `"never"`), on the Settings page under Review. The Item then waits in Your turn and in the In review lane, with why. Its page asks one question: **Approve** (in any case; with more words it is findings) hands the approved revision to the merge queue; anything written under Other is findings, which go back to the implementor's own session as a reviewer's findings do (not counted toward the limit of rounds), then to the agent reviewer, then to the person again. A person's Merge queue pick on the board counts as their approval of the revision the reviewer approved. An approval holds only for that revision: a commit made while it waits (a push) goes back to the agent review first, and messages to its sessions are refused until the person answered. On GitHub the question and the answer are comments, as for an escalation; approving on GitHub's own pull request page does not count.
 
 ### Item drafts
 
@@ -444,7 +459,7 @@ Level 4 always merges through the merge queue (a batch of one is the same thing)
 - `checkCommand`: the program and its arguments, run without a shell in the queue's clone. On Windows it must be an `.exe`: a `.cmd` or `.bat` is refused, as for `claude`. Name `node.exe` and the tool's script, or start a script of the project's own with `["cmd.exe", "/d", "/c", "check.cmd"]`. Without it nothing merges: a reviewed change is parked as an escalation, and an answer once it is set hands it to the queue.
 - `checkTimeoutMinutes`: a check that runs longer is stopped, with everything it started, and counts as failed. Default 60.
 
-A reviewed change is not pushed on its own. It is parked as "queued" and the queue (`src/queue`) takes it, one check per batch:
+A reviewed change is not pushed on its own. Where a person reviews it first ("A person's review before the merge queue"), it waits for their Approve. Then it is parked as "queued" and the queue (`src/queue`) takes it, one check per batch:
 
 1. Changes that are ready together are built into one chain: each is replayed (cherry-picked) on the one before it, starting at the main branch, in a clone Scope Soup keeps in `<workspacesDir>/queue`. Nothing runs in an item's workspace or a person's checkout. A change that does not apply is sent back with the change it conflicts with.
 2. The setup runs there first when it must ("The setup of a fresh clone"), then `checkCommand` runs on the tip of the chain. Green: the tip is pushed to the main branch, fast-forward only, and every change in the chain is merged.

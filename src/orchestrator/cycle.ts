@@ -35,6 +35,7 @@ import type { QuestionWrite } from "../ports/host.ts";
 import { COMMENT_LIMIT, TooLarge, WriteLater } from "../ports/host.ts";
 import { mergeQueueOn, switchState } from "../store/control.ts";
 import { handOverToQueue } from "./queueMerge.ts";
+import { personReviewWhy, reviewQuestion } from "../core/personReview.ts";
 import { closeMerged } from "./mergedClose.ts";
 import { itemRepository } from "./workspaces.ts";
 import { setupFailedText } from "./setup.ts";
@@ -70,6 +71,7 @@ const PARK_EVENT: Record<ParkedAs, string> = {
   queued: "orchestrator.queued",
   "handed-over": "orchestrator.handed_over",
   "needs-decision": "orchestrator.needs_decision",
+  "needs-review": "orchestrator.needs_review",
   "not-ready": "orchestrator.not_ready",
   escalated: "orchestrator.escalated",
 };
@@ -100,7 +102,7 @@ export function holdUntil(config: ProjectConfig, stopped: string): string {
 }
 
 /** Which list of a person's a parked Item goes on. Queued work waits for the merge queue, so for nobody. */
-const LIST: Record<Exclude<ParkedAs, "queued">, Parameters<Actions["answerTurn"]>[1]> = { "needs-decision": "decision", escalated: "escalation", "not-ready": "not-ready", "handed-over": "handover" };
+const LIST: Record<Exclude<ParkedAs, "queued">, Parameters<Actions["answerTurn"]>[1]> = { "needs-decision": "decision", "needs-review": "decision", escalated: "escalation", "not-ready": "not-ready", "handed-over": "handover" };
 
 /**
  * Ends the cycle for now, and tells a person (`LIST`) unless it is queued or `silent`. `asks` is what a park on a decision asks (none:
@@ -498,7 +500,8 @@ async function tellPeople(ctx: Context, job: Job, as: Exclude<ParkedAs, "queued"
     const set = parkSet(job);
     await ctx.act("put the item on a person's list", key, () => actions.answerTurn(job.item, LIST[as], reason));
     // What has been done of a restructuring stays in the store: the log line keeps what a person decides on.
-    const asked = proposal ? [{ question: reason, proposal: proposedOf(proposal) }] : questions.length > 0 ? questions.map(questionFields) : [{ question: reason }];
+    const asked = proposal ? [{ question: reason, proposal: proposedOf(proposal) }] : questions.length > 0 ? questions.map(questionFields)
+      : as === "needs-review" ? [questionFields(reviewQuestion(reason))] : [{ question: reason }];
     const lines = asked.map((each): Record<string, unknown> => ({
       ...each, parked: as, set,
       // The implement step asked (or stopped): a machine that rebuilds the wait from the log goes on at that step (#271).
@@ -656,7 +659,9 @@ export async function followQuestions(ctx: Context, job: Job, item: WorkItem): P
   const key = refKey(job.item);
   const ids = parkedOf(job)?.questions ?? [];
   const texts = parkedOf(job)?.texts ?? [];
-  const was = releaseIn(ctx.jobs, key, ACTOR, settled.withdrawn ? "start-over" : "go-on");
+  // A person's review is approved or answered with findings by the answer's text (decision 212).
+  const answer = ids.flatMap((id) => (item.answers ?? []).filter((given) => given.to === id).map((given) => given.answer)).join("\n");
+  const was = releaseIn(ctx.jobs, key, ACTOR, settled.withdrawn ? "start-over" : "go-on", answer);
   if (!was) return false;
   ctx.commit("orchestrator.job_released", settled.reason, key, { was });
   const settle = ctx.deps.actions.settleQuestions;
@@ -824,7 +829,7 @@ export function followLog(ctx: Context, job: Job, item: WorkItem): boolean {
     if (begun && Date.parse(begun.until) > Date.parse(ctx.at) && (claimant === undefined || `${SCOPESOUP_WHO}@${begun.machine}` === claimant)) return false;
     const line = (item.log ?? []).filter((each) => each.kind === "answer" && !each.by.agent && each.fields.toSet === parkSet(job)).pop();
     const who = proposal ? restructuringDecided(item, proposal.id)?.by : line?.by.who;
-    const was = releaseIn(ctx.jobs, key, who ?? ACTOR);
+    const was = releaseIn(ctx.jobs, key, who ?? ACTOR, "go-on", line ? String(line.fields.answer ?? "") : undefined);
     if (!was) return false;
     ctx.commit("orchestrator.job_released", `${who ?? "A person"} ${proposal ? `decided on the restructuring of ${job.item.id}` : `answered: ${String(line?.fields.answer ?? "")}`} (read from the item's log)`, key, { was });
     return true;
@@ -846,7 +851,8 @@ export function followLog(ctx: Context, job: Job, item: WorkItem): boolean {
   }
   if (!answeredInLog(job, item)) return false;
   const said = asked.flatMap((each) => (each.answer ? [`${each.answer.by} answered: ${each.answer.text}`] : []));
-  const was = releaseIn(ctx.jobs, key, said.length > 0 ? asked.find((each) => each.answer)!.answer!.by : ACTOR);
+  const answers = asked.flatMap((each) => (each.answer ? [each.answer.text] : []));
+  const was = releaseIn(ctx.jobs, key, said.length > 0 ? asked.find((each) => each.answer)!.answer!.by : ACTOR, "go-on", answers.length > 0 ? answers.join("\n") : undefined);
   if (!was) return false;
   ctx.commit("orchestrator.job_released", said.length > 0 ? `${said.join(" | ")} (on another machine's board, read from the item's log)` : `The question${asked.length > 1 ? "s" : ""} ${job.item.id} parked on ${asked.length > 1 ? "are" : "is"} no longer open in its log.`, key, { was });
   return true;
@@ -1133,6 +1139,8 @@ async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?:
       const what = head === null ? `${job.branch} could not be read` : !approved ? "its review did not approve it" : `${job.branch} is at ${head.slice(0, 7)}, not at the revision the reviewer approved (${job.reviewedHead?.slice(0, 7) ?? "none"})`;
       return next(ctx, job, "review", `${asker}'s Merge queue pick is not carried out: ${what}. Next: review.`);
     }
+    // A person picked the merge queue for the revision the reviewer approved: that is a person's review of it too (decision 212).
+    job.personApproved = head;
   }
   const { runner } = ctx.deps;
   const empty = await emptyBranch(ctx, job);
@@ -1154,6 +1162,25 @@ async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?:
     job.resumeWith ??= "The merge queue sent this revision back. Fix what it found and commit.";
     next(ctx, job, "implement", `${job.branch} is still at ${head.slice(0, 7)}, the revision the merge queue sent back; it is not handed to the queue again. Next: the implementor fixes it.`);
     return;
+  }
+  // A person reviews the approved revision first, when anything asks for it and nobody approved that revision yet (decision 212).
+  const why = personReviewWhy({
+    setting: reviewSettings(ctx.config), files: paths, labels: (item ?? ctx.deps.store.get<WorkItem>(job.item))?.labels ?? [],
+    ...(job.review?.person ? { reviewerSays: job.review.person } : {}), ...(job.personAsked ? { askedCriterion: job.personAsked } : {}),
+  });
+  if (why.length > 0) {
+    // The person reviews (and approves) the revision the reviewer approved: a commit since (a push, a turn) goes to review first.
+    const now = head ?? (await headOf(ctx, job));
+    if (now === null || now !== job.reviewedHead) {
+      if (now !== null) job.head = now;
+      const what = now === null ? `${job.branch} could not be read` : `${job.branch} is at ${now.slice(0, 7)}, not at the revision the reviewer approved (${job.reviewedHead?.slice(0, 7) ?? "none"})`;
+      delete job.personApproved;
+      return next(ctx, job, "review", `A person reviews ${job.branch} before the merge queue, but ${what}. Next: review.`);
+    }
+  }
+  if (why.length > 0 && (job.personApproved === undefined || job.personApproved !== job.reviewedHead)) {
+    const at = job.reviewedHead ? ` at ${job.reviewedHead.slice(0, 7)}` : "";
+    return park(ctx, job, "needs-review", `The reviewer approved ${job.branch}${at}. A person reviews it before the merge queue: ${why.join("; ")}. Approve, or write findings for the implementor.`);
   }
   if (!mergeQueueOn(ctx.deps.store)) {
     // The session is over: the tick hands it over by itself once the merge queue is resumed, and settles nothing again meanwhile.
@@ -1429,7 +1456,9 @@ async function writeReview(ctx: Context, job: Job, answer: ReviewAnswer): Promis
     if (changedSince(ctx, job)) return;
     const pass = answer.verdict === "approve" && !answer.findings.some((finding) => finding.severity === "must");
     const findings = answer.findings.slice(0, 20).map((finding) => clipText(`[${finding.severity}]${finding.file ? ` ${finding.file}:` : ""} ${finding.text}`, 600));
-    await logLine(ctx, job.item, "review", { sha, verdict: pass ? "pass" : "fail", findings, model: ctx.config.roles.review.model }, `The review of ${sha.slice(0, 7)} ${pass ? "passed" : "asks for changes"}.`);
+    // The reviewer's word on a person's review criterion (decision 212) goes with it, so a machine without the store reads it back.
+    const person = { ...(answer.person ? { person: clipText(answer.person, 600) } : {}), ...(job.personAsked ? { criterion: job.personAsked } : {}) };
+    await logLine(ctx, job.item, "review", { sha, verdict: pass ? "pass" : "fail", findings, model: ctx.config.roles.review.model, ...person }, `The review of ${sha.slice(0, 7)} ${pass ? "passed" : "asks for changes"}.`);
   });
 }
 

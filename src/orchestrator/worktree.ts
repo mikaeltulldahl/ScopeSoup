@@ -463,12 +463,15 @@ export async function deleteBranch(git: Git, repoPath: string, branch: string): 
   if (result.code !== 0) throw new Error(`git branch -D ${branch} failed: ${result.stderr.trim()}`);
 }
 
-/** Paths that differ between the branch and where it left the base (see `baseRef`). */
+/**
+ * Paths that differ between the branch and where it left the base (see `baseRef`). A moved file counts at both its paths, and a name is
+ * read as it is, not quoted: a person's review matches path patterns on them (decision 212).
+ */
 export async function changedPaths(git: Git, repoPath: string, mainBranch: string, remote: string, branch: string): Promise<string[]> {
   const base = await baseRef(git, repoPath, mainBranch, remote);
-  const result = await git(["diff", "--name-only", `${base}...${branch}`], repoPath);
+  const result = await git(["diff", "--name-only", "--no-renames", "-z", `${base}...${branch}`], repoPath);
   if (result.code !== 0) throw new Error(`git diff ${base}...${branch} failed: ${result.stderr.trim()}`);
-  return result.stdout.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+  return result.stdout.split("\0").filter((path) => path !== "");
 }
 
 /** Each path the branch changes against where it left the base, with its changed lines (added plus removed; 0 for a binary file). */

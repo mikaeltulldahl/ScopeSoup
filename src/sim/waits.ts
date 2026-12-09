@@ -7,7 +7,7 @@ import { itemTextHash } from "../core/answerReuse.ts";
 import { askOf, mergeApproved, parkedOf, pickedFor, rewritePosted, sessionIdOf, stepAt, STEP_PICK, waitingOf, writingOf } from "../orchestrator/jobs.ts";
 
 export type Role = "triage" | "implement" | "review";
-export type PersonWait = "answer" | "rewrite" | "restructuring" | "not-ready" | "escalated" | "merge" | "holds";
+export type PersonWait = "answer" | "rewrite" | "restructuring" | "not-ready" | "escalated" | "merge" | "review" | "holds";
 export type StartCause = "backlog" | "switch" | "level" | "usage" | "pace" | "timer" | "text" | "same-files" | "claim" | "elsewhere" | "cap" | "slot";
 
 export type W =
@@ -162,6 +162,7 @@ export function waitsFor(input: WaitInput): W {
     if (settledInLog(item, job, input.claimant) || settledInComments(item, job)) return { kind: "answered" };
     if (parked.as === "not-ready") return { kind: "person", why: "not-ready" };
     if (parked.as === "escalated") return { kind: "person", why: "escalated" };
+    if (parked.as === "needs-review") return { kind: "person", why: "review" };
     const ask = askOf(job);
     if (ask?.is === "restructuring") return { kind: "person", why: "restructuring" };
     if (ask?.is === "rewrite") return { kind: "person", why: "rewrite" };

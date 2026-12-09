@@ -2,6 +2,8 @@
 // can act on, instead of stopping at the first.
 
 import { PROJECT_NAME_MAX } from "../core/views.ts";
+import type { PersonReviews } from "../core/personReview.ts";
+import { PERSON_REVIEWS } from "../core/personReview.ts";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SessionRole } from "../model/types.ts";
@@ -177,11 +179,25 @@ export function validateConfig(given: unknown, baseDir: string): ConfigResult {
   let review: ReviewConfig | undefined;
   if (raw.review !== undefined) {
     const given = isObj(raw.review) ? raw.review : null;
-    if (!given) err('review must be an object: "shouldFindings".');
+    if (!given) err('review must be an object: "shouldFindings", "personReviews", "personPaths" and "personCriteria".');
     else {
-      for (const key of Object.keys(given)) if (key !== "shouldFindings") err(`review: unknown key "${key}". Known keys: shouldFindings.`);
-      if (!SHOULD_FINDINGS.includes(given.shouldFindings as ReviewConfig["shouldFindings"])) err(`review.shouldFindings must be one of ${SHOULD_FINDINGS.map((each) => `"${each}"`).join(", ")}.`);
-      else review = { shouldFindings: given.shouldFindings as ReviewConfig["shouldFindings"] };
+      const known = ["shouldFindings", "personReviews", "personPaths", "personCriteria"];
+      for (const key of Object.keys(given)) if (!known.includes(key)) err(`review: unknown key "${key}". Known keys: ${known.join(", ")}.`);
+      const before = errors.length;
+      const shouldFindings = given.shouldFindings ?? "fix";
+      if (!SHOULD_FINDINGS.includes(shouldFindings as ReviewConfig["shouldFindings"])) err(`review.shouldFindings must be one of ${SHOULD_FINDINGS.map((each) => `"${each}"`).join(", ")}.`);
+      const personReviews = given.personReviews ?? "never";
+      if (!PERSON_REVIEWS.includes(personReviews as PersonReviews)) err(`review.personReviews must be one of ${PERSON_REVIEWS.map((each) => `"${each}"`).join(", ")}: whether a person reviews an approved change before the merge queue.`);
+      const personPaths = given.personPaths ?? [];
+      if (!Array.isArray(personPaths) || personPaths.some((each) => typeof each !== "string" || each.trim() === "" || each.length > 300) || personPaths.length > 200) err("review.personPaths must be a list of at most 200 path patterns (such as *.sql or /src/billing/), each not blank and at most 300 characters.");
+      const personCriteria = given.personCriteria ?? "";
+      if (typeof personCriteria !== "string" || personCriteria.length > 2000) err("review.personCriteria must be text of at most 2000 characters.");
+      if (errors.length === before) {
+        review = {
+          shouldFindings: shouldFindings as ReviewConfig["shouldFindings"], personReviews: personReviews as PersonReviews,
+          personPaths: (personPaths as string[]).map((each) => each.trim()), personCriteria: (personCriteria as string).trim(),
+        };
+      }
     }
   }
   let promptCacheTtl: PromptCacheTtl | undefined;

@@ -424,6 +424,7 @@ const PARKED_TITLES: Record<NonNullable<ItemPage["parked"]>["as"], string> = {
   escalated: "The agents need you",
   queued: "Handed to the merge queue",
   "handed-over": "Waiting for you to merge",
+  "needs-review": "Your review",
 };
 
 /**

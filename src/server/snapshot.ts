@@ -19,6 +19,7 @@ import { conflictsOf } from "../core/links.ts";
 import { knownAnswers } from "../store/answers.ts";
 import { readPacing } from "../orchestrator/pacing.ts";
 import { readControl } from "../store/control.ts";
+import { reviewQuestion } from "../core/personReview.ts";
 import { KEYS } from "../store/keys.ts";
 import type { Store } from "../store/store.ts";
 
@@ -117,6 +118,7 @@ function parkedView(job: Job, item: WorkItem | null, self: string | undefined): 
   // Answered here before the tick goes on: it asks nothing, as when another machine's board answered it.
   const settled = item ? settledWords(job, item, ask?.is === "questions" ? ask.list.map((each) => each.answer) : []) : undefined;
   if (settled) return { subject: job.item, as, reason: settled, at, ask: { is: "answered-elsewhere" } };
+  if (as === "needs-review") return { ...base, as, ask: { is: "question", decision: reviewQuestion(reason) } };
   return as === "needs-decision" ? { ...base, as, ask: ask! } : { ...base, as, ask: { is: "text" } };
 }
 
