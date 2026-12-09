@@ -27,6 +27,7 @@ import { totalUse, useShort, WINDOWS_ESTIMATE } from "../../src/core/usage.ts";
 import type { SessionUse } from "../../src/core/usage.ts";
 import { itemNoun, words } from "./theme.ts";
 import type { ItemListRow } from "./api.ts";
+import { idOfKey, linkSuggestions } from "./linkSuggest.ts";
 import { currentState, effectNote, implementAnyway, implementToast, requestNote, stateOptions, toastText, withBlocker } from "./stateMenu.ts";
 import type { StateOption } from "./stateMenu.ts";
 import { queueChange, usePendingState } from "./Pending.tsx";
@@ -1173,16 +1174,60 @@ function OtherRow({ item, words, children }: { item: ItemPage["links"][number]["
 
 const isParentSide = (side: string): boolean => side === "parent" || side === "child";
 
-/** A link's type and the other Item's id, as the add and the edit of a link take them. `parents`: Parent and Child too, which only the host keeps. */
-function LinkForm({ start, parents, busy, words, onSave, onCancel }: { start: { type: LinkKind; item: string }; parents: boolean; busy: boolean; words: string; onSave: (link: { type: LinkKind; item: string }) => void; onCancel?: () => void }) {
+/**
+ * A link's type and the other Item's id, as the add and the edit of a link take them. `parents`: Parent and Child too, which only the
+ * host keeps. The id field suggests Items by id and title words as one types (never `self`): arrows and Enter, or a click, pick one.
+ */
+function LinkForm({ self, start, parents, busy, words, onSave, onCancel }: { self: string; start: { type: LinkKind; item: string }; parents: boolean; busy: boolean; words: string; onSave: (link: { type: LinkKind; item: string }) => void; onCancel?: () => void }) {
   const [type, setType] = useState(start.type);
   const [item, setItem] = useState(start.item);
+  // The Items to suggest from: the Items list, read once when the form opens.
+  const [rows, setRows] = useState<ItemListRow[]>([]);
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const listId = useId();
+  useEffect(() => {
+    let live = true;
+    fetchItems("").then((view) => live && setRows(view.items), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
+  const shown = open ? linkSuggestions(rows, item, self) : [];
+  const choose = (row: ItemListRow) => {
+    setItem(idOfKey(row.key));
+    setOpen(false);
+  };
+  const onKey = (event: KeyboardEvent) => {
+    if (shown.length === 0) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      setActive((active + (event.key === "ArrowDown" ? 1 : shown.length - 1)) % shown.length);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      choose(shown[Math.min(active, shown.length - 1)]!);
+    } else if (event.key === "Escape") setOpen(false);
+  };
   return (
     <form class="link-form" onSubmit={(event) => { event.preventDefault(); onSave({ type, item: item.trim() }); }}>
       <select value={type} onChange={(event) => setType((event.target as HTMLSelectElement).value as LinkKind)} disabled={busy} aria-label="Link type">
         {TYPES.filter((each) => parents || !isParentSide(each)).map((each) => <option key={each} value={each}>{TYPE_WORDS[each]}</option>)}
       </select>{" "}
-      <input type="text" value={item} placeholder={`${itemNoun()} id`} onInput={(event) => setItem((event.target as HTMLInputElement).value)} disabled={busy} aria-label={`The other ${itemNoun()}`} />{" "}
+      <span class="link-pick">
+        <input type="text" autoComplete="off" role="combobox" aria-expanded={shown.length > 0} aria-controls={listId} aria-autocomplete="list" value={item} placeholder={`${itemNoun()} id or title`} onInput={(event) => { setItem((event.target as HTMLInputElement).value); setOpen(true); setActive(0); }} onKeyDown={onKey} onBlur={() => setOpen(false)} disabled={busy} aria-label={`The other ${itemNoun()}`} />
+        {shown.length > 0 && (
+          <ul class="state-list" role="listbox" id={listId}>
+            {shown.map((row, index) => (
+              <li key={row.key} role="option" aria-selected={index === active}>
+                {/* Picked on mouse down: the field's blur would close the list before a click. */}
+                <button type="button" tabIndex={-1} class={index === active ? "link-active" : undefined} onMouseDown={(event) => { event.preventDefault(); choose(row); }}>
+                  <span><span class="ref num">{row.label}</span> {row.title}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </span>{" "}
       <button type="submit" disabled={busy || item.trim() === ""}>{words}</button>
       {onCancel && <>{" "}<button type="button" onClick={onCancel} disabled={busy}>Cancel</button></>}
     </form>
@@ -1232,7 +1277,7 @@ function Relationships({ page, reload }: { page: ItemPage; reload: () => void })
         </span>
       </div>
       {page.ring && <p class="error">{page.ring}</p>}
-      {adding && <LinkForm start={{ type: "blockedBy", item: "" }} parents={parents} busy={busy} words="Add" onSave={(link) => write(() => postLink(page.item.key, { add: link }))} onCancel={() => setAdding(false)} />}
+      {adding && <LinkForm self={page.item.key} start={{ type: "blockedBy", item: "" }} parents={parents} busy={busy} words="Add" onSave={(link) => write(() => postLink(page.item.key, { add: link }))} onCancel={() => setAdding(false)} />}
       {page.links.length === 0 && page.proposals.length === 0 && !adding && <p class="empty">No links to other {itemNoun(true)}.</p>}
       <ul class="rows">
         {page.links.map((link, index) => (
@@ -1245,7 +1290,7 @@ function Relationships({ page, reload }: { page: ItemPage; reload: () => void })
                 {link.kept === "log" ? ` Kept on the project's meta branch: the host ${isParentSide(link.side) ? "cannot keep this parent" : "has no link of this type"}.` : ""}
               </p>
             )}
-            {can && editing === index && <LinkForm start={{ type: link.side === "duplicatedBy" ? "duplicateOf" : link.side, item: link.item.ref.id }} parents={parents} busy={busy} words="Save" onSave={(next) => change(link, next)} onCancel={() => setEditing(null)} />}
+            {can && editing === index && <LinkForm self={page.item.key} start={{ type: link.side === "duplicatedBy" ? "duplicateOf" : link.side, item: link.item.ref.id }} parents={parents} busy={busy} words="Save" onSave={(next) => change(link, next)} onCancel={() => setEditing(null)} />}
             {can && editing !== index && (parents || !isParentSide(link.side)) && (
               <p>
                 <button type="button" onClick={() => setEditing(index)} disabled={busy}>Edit</button>{" "}

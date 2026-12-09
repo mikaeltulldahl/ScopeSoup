@@ -792,6 +792,10 @@ button.decision-choice:hover:not(:disabled) { background: var(--accent-soft); fi
 .state-list button:disabled { color: var(--muted); cursor: default; opacity: 1; }
 .state-list button small { font-size: 0.78rem; color: var(--muted); }
 .state-list .state-current { font-weight: 600; }
+/* The link form's Item field and its suggestions (the State menu's list), the one picked by the arrows marked. */
+.link-pick { position: relative; display: inline-block; }
+.link-pick .state-list { min-width: 320px; max-width: 80vw; }
+.state-list button.link-active { background: var(--accent-soft); }
 .blocker-picker { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--sunken); max-width: 420px; }
 .blocker-picker ul { list-style: none; margin: 0; padding: 0; }
 .blocker-picker li button { width: 100%; text-align: left; border: 0; background: none; padding: 4px 6px; border-radius: 5px; }
