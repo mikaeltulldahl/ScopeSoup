@@ -9,6 +9,7 @@ import type { BoardView } from "./core/views.ts";
 import { at, ref, session, snapshot, work } from "./core/testing.ts";
 import { act, AWAY_MS } from "../web/src/lastActed.ts";
 import { happenings, startOf, withoutNames } from "../web/src/replay.ts";
+import { agentWords, pastSession, pastStepView, withPastSessions } from "./core/replay.ts";
 
 /** A frame `minutes` after T0 with the first `done` of 3 Items done and Item 3 being implemented from minute 1. */
 const frame = (minutes: number, done: number): { at: string; board: BoardView } => ({
@@ -55,10 +56,82 @@ test("the clean view has no names of people or machines", () => {
 
 const source = (name: string): string => readFileSync(new URL(`../web/src/${name}`, import.meta.url), "utf8");
 
-test("nothing can be pressed in the past: the board is inert and has the page to itself", () => {
+test("nothing can be pressed in the past: the board is inert and stands in for the Overview, with nothing of now beside it", () => {
   const replay = source("Replay.tsx");
+  const main = source("main.tsx");
   assert.match(replay, /<div class="past-board" inert>\s*<Overview /);
-  assert.match(source("main.tsx"), /if \(current\.view === "replay"\) return <Replay \/>;/, "no header, Stop, New item or Item page beside it");
+  assert.match(main, /const past = current\.view === "replay";/);
+  assert.match(main, /\{past && <Replay \/>\}/);
+  assert.match(main, /\{canWrite && !past && <NewItem \/>\}/, "no New item");
+  assert.match(main, /\{!past && <div class="actions">/, "no Sync now or Stop");
+  assert.match(main, /\{!past && <>\s*\{pausedList/, "no notices of now");
   assert.doesNotMatch(replay, /\bfetch\(|post[A-Z]|dangerouslySetInnerHTML|itemHref|src=/);
-  assert.deepEqual([...replay.matchAll(/href=(\S+)/g)].map((match) => match[1]), ["\"#/\">Back"]);
+  assert.deepEqual([...replay.matchAll(/href=(\S+)/g)].map((match) => match[1]), ["\"#/\"", "\"#/\""], "Now, and the close of the list of events");
+});
+
+test("the controls are symbols, each with a tooltip and a name for screen readers", () => {
+  const buttons = [...source("Replay.tsx").matchAll(/\{button\(("[^"]+"|playing[^,]+), ("[^"]+"|playing[^,]+),/g)];
+  assert.equal(buttons.length, 5);
+  assert.match(source("Replay.tsx"), /title=\{label\} aria-label=\{label\}/);
+  assert.match(source("StatusLine.tsx"), /href="#\/replay" title="Rewind: [^"]+" aria-label="Rewind"/);
+});
+
+/** Item 1 asked a person two questions, and its triage's `session` line was written in this step. */
+const triaged = (): { board: BoardView; works: ReturnType<typeof work>[] } => {
+  const works = [work(1, { holder: { actor: { id: "ada@laptop", name: "ada on laptop" } } }), work(2)];
+  return { works, board: buildBoard(snapshot({ works }), new Date(at(5))) };
+};
+const triageLine = { at: at(5), by: { who: "scopesoup", machine: "laptop", agent: true }, kind: "session", role: "triage", model: "haiku", outcome: "succeeded", summary: "Ready, small. 2 questions for a person.", durationMs: 120_000, ready: true, size: "small", sessionId: "s9" };
+const triage = { item: "1", fields: triageLine };
+
+test("a session whose line a step wrote shows on its card as at work, where the card was, with its role and model", () => {
+  const { board, works } = triaged();
+  const past = withPastSessions(board, works, [triage, { ...triage, item: "9" }, { item: "2", fields: { at: at(5), kind: "answer" } }]);
+  const card = past.lanes.flatMap((lane) => lane.cards).find((each) => each.key.endsWith(":1"))!;
+  assert.deepEqual([card.session?.role, card.session?.model, card.session?.live, card.session?.status, card.session?.startedAt], ["triage", "haiku", true, "running", at(3)]);
+  assert.equal(card.lane, board.lanes.flatMap((lane) => lane.cards).find((each) => each.key.endsWith(":1"))!.lane, "it stays in its lane");
+  assert.deepEqual(past.agents, [{ key: card.key, role: "triage", model: "haiku", outcome: "succeeded", ready: true, size: "small", questions: 2 }], "an Item not on the board has no line");
+  assert.equal(withPastSessions(board, works, []), board);
+});
+
+test("the line of what happened says what a session found, once, before what else moved", () => {
+  const { board: before, works } = triaged();
+  const after = withPastSessions(before, works, [triage]);
+  assert.deepEqual(happenings(before, after).map((each) => `${each.what}: ${each.words}`), ["Triage on #1: ready, small, 2 questions"]);
+  assert.equal(agentWords({ role: "triage", outcome: "succeeded", ready: false, size: "medium" }), "not ready, medium");
+  assert.equal(agentWords({ role: "triage", outcome: "succeeded", ready: true, questions: 1 }), "ready, 1 question");
+  assert.equal(agentWords({ role: "implement", outcome: "succeeded" }), "done");
+  assert.equal(agentWords({ role: "review", outcome: "failed" }), "failed");
+  assert.equal(agentWords({ role: "implement", outcome: "limit" }), "stopped at the usage limit");
+  const implement = withPastSessions(before, works, [{ item: "2", fields: { at: at(5), kind: "session", role: "implement", model: "sonnet", outcome: "succeeded", summary: "Wrote it." } }]);
+  assert.deepEqual(happenings(before, implement).map((each) => `${each.what}: ${each.words}`), ["Implementor on #2: done"]);
+});
+
+test("the clean view keeps the agents' roles and models and drops the names of people and machines", () => {
+  const { board, works } = triaged();
+  const past = withPastSessions(board, works, [triage]);
+  assert.match(JSON.stringify(past), /ada|laptop/);
+  const clean = withoutNames(past);
+  assert.doesNotMatch(JSON.stringify(clean), /ada|laptop/);
+  assert.deepEqual(clean.agents, past.agents);
+  assert.equal(clean.lanes.flatMap((lane) => lane.cards).find((each) => each.key.endsWith(":1"))?.session?.model, "haiku");
+});
+
+test("a session line is read for its fields only: the summary gives the triage's count of questions and nothing else", () => {
+  assert.deepEqual(pastSession("1", triageLine), { item: "1", at: at(5), role: "triage", outcome: "succeeded", model: "haiku", durationMs: 120_000, ready: true, size: "small", questions: 2 });
+  assert.equal(pastSession("1", { ...triageLine, kind: "question" }), undefined);
+  assert.equal(pastSession("1", { ...triageLine, at: "soon" }), undefined);
+  assert.equal(pastSession("1", { ...triageLine, role: "implement", summary: "Asked 3 questions for a person." })?.questions, undefined, "an agent's own summary is not read");
+});
+
+test("each step in the list of events says what it did and who did it", () => {
+  const step = (fields: Record<string, unknown>) => pastStepView({ commit: "c", at: at(5), items: ["L-1"], lines: [{ item: "L-1", fields }] });
+  const person = { who: "Trial Person", machine: "laptop", agent: false };
+  const agent = { who: "scopesoup", machine: "laptop", agent: true };
+  assert.deepEqual(step(triageLine), { commit: "c", at: at(5), label: "Triage on L-1: ready, small, 2 questions", who: "triage · haiku" });
+  assert.deepEqual([step({ by: agent, kind: "question", asks: ["a", "b"] }).label, step({ by: agent, kind: "question" }).who], ["L-1 asks 2 questions", "Scope Soup"]);
+  assert.deepEqual([step({ by: person, kind: "answer" }).label, step({ by: person, kind: "answer" }).who], ["L-1 answered", "Trial Person"]);
+  assert.equal(step({ by: person, kind: "edited", changed: ["state"], state: "todo" }).label, "L-1 moved to To do");
+  assert.equal(step({ by: person, kind: "edited", changed: ["description"] }).label, "L-1: description edited");
+  assert.equal(pastStepView({ commit: "c", at: at(5), items: ["L-1"], lines: [] }).label, "L-1 edited");
 });

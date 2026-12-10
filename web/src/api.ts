@@ -4,7 +4,7 @@ import { createContext } from "preact";
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import type { MergeQueueSetup, LevelChoice } from "../../src/config/levels.ts";
 import type { ProjectConfig } from "../../src/config/types.ts";
-import type { ActivityView, BoardView, ChatView, FolderName, CommitView, DiffView, HistoryView, ItemBranchState, ItemListView, ItemPage, DropView, SessionDetailsView, UsageView } from "../../src/core/views.ts";
+import type { ActivityView, BoardView, PastStepView, ChatView, FolderName, CommitView, DiffView, HistoryView, ItemBranchState, ItemListView, ItemPage, DropView, SessionDetailsView, UsageView } from "../../src/core/views.ts";
 import type { RestructureOp } from "../../src/model/restructure.ts";
 import { currentPerson, onPersonChange, personHeaders } from "./person.ts";
 import type { PickEntry } from "./heldDecisions.ts";
@@ -54,7 +54,7 @@ export const fetchHistory = (limit: number) => getJson<HistoryView>(`/api/histor
 /** What happened in the project, newest first: the History page's timeline. */
 export const fetchActivity = () => getJson<ActivityView>("/api/activity");
 /** Replay (#454): the meta branch's changes to Items, oldest first, and the board as it was at one. */
-export const fetchReplay = () => getJson<{ steps: { commit: string; at: string }[] }>("/api/replay");
+export const fetchReplay = () => getJson<{ steps: PastStepView[] }>("/api/replay");
 export const fetchPastBoard = (commit: string) => getJson<BoardView>(`/api/replay/board?commit=${encodeURIComponent(commit)}`);
 
 /** One save of the shared settings, from their log on the meta ref: who changed what. */

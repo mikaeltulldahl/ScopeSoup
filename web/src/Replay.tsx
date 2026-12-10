@@ -1,19 +1,21 @@
-// Replay (#454): the board as it was, one change to the Items at a time, rebuilt by the server from the meta branch's history. The same
-// overview at that step's time, inert, so nothing in it can be pressed. The clean view leaves only the board and a line of what
-// happened, without names, for recording the screen.
+// Rewind (#454): the Overview as it was, one change to the Items at a time, rebuilt by the server from the meta branch's history. It
+// stands in for the live Overview under the same header (main.tsx): the same lanes and cards, inert, so nothing in them can be pressed,
+// under a slim time bar. The clean view leaves only the board and a line of what happened, without names, for recording the screen.
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { BoardView } from "./api.ts";
+import type { BoardView, PastStepView } from "./api.ts";
 import { fetchPastBoard, fetchReplay, PastTime } from "./api.ts";
 import { awaySince } from "./lastActed.ts";
 import { Overview } from "./Overview.tsx";
 import { happenings, startOf, STEP_MS, withoutNames } from "./replay.ts";
 import "./replay.css";
 
-type Step = { commit: string; at: string };
+type Step = PastStepView;
 type Shown = { is: "loading" } | { is: "none"; text: string } | { is: "steps"; steps: Step[] };
 
-const back = <a class="button past-back" href="#/">Back to now</a>;
+/** A symbol shown as text, not as a coloured emoji. */
+const sym = (symbol: string): string => symbol + String.fromCharCode(0xfe0e);
+const back = <a class="button past-back" href="#/" title="Back to the board as it is now" aria-label="Back to now">{sym("⏹")} Now</a>;
 
 export function Replay() {
   const [shown, setShown] = useState<Shown>({ is: "loading" });
@@ -25,14 +27,16 @@ export function Replay() {
   }, []);
   if (shown.is === "steps") return <Player steps={shown.steps} />;
   return (
-    <header class="past-bar">
-      <div class="past-row"><b class="past-mark">Replay</b><span class="past-files">{back}</span></div>
+    <section class="past-bar" aria-label="Rewind">
+      <div class="past-row"><b class="past-mark">The past</b><span class="past-files">{back}</span></div>
       <p>{shown.is === "loading" ? "Loading…" : shown.text}</p>
-    </header>
+    </section>
   );
 }
 
 const when = (iso: string): string => new Date(iso).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+const clock = (iso: string): string => new Date(iso).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 function Player({ steps }: { steps: Step[] }) {
   const [index, setIndex] = useState(() => startOf(steps, awaySince()));
@@ -84,11 +88,13 @@ function Player({ steps }: { steps: Step[] }) {
   const before = boardOf(index - 1);
   const now = boardOf(index);
   const said = before && now ? happenings(before, now).map(({ what, words }) => `${what}: ${words}`) : [];
+  // In the clean view Space plays and pauses and Esc brings the controls back; with the controls the arrow keys go up and down the
+  // list of events (up is newer), except in a field of their own.
   useEffect(() => {
-    if (view !== "clean") return;
     const key = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setView("controls");
-      else if (event.key === " ") toggle();
+      if (view === "clean" && event.key === "Escape") setView("controls");
+      else if (view === "clean" && event.key === " ") toggle();
+      else if (view === "controls" && (event.key === "ArrowUp" || event.key === "ArrowDown") && !(event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement)) step(event.key === "ArrowUp" ? 1 : -1);
       else return;
       event.preventDefault();
     };
@@ -96,6 +102,9 @@ function Player({ steps }: { steps: Step[] }) {
     return () => window.removeEventListener("keydown", key);
   });
   const at = steps[index]!.at;
+  // The row of the step shown stays in sight while it plays.
+  const current = useRef<HTMLLIElement>(null);
+  useEffect(() => current.current?.scrollIntoView({ block: "nearest" }), [index, view]);
   // Drawn again only for another board, so that a press of Play does not start the glides anew.
   const board = useMemo(() => shown.current && (
     <PastTime.Provider value={Date.parse(shown.current.now)}>
@@ -107,35 +116,56 @@ function Player({ steps }: { steps: Step[] }) {
 
   if (view === "clean") {
     return (
-      <main class="past-clean">
+      <div class="past-clean">
         {board}
         <p class="past-caption">
-          <b class="past-mark">Replay</b>
+          <b class="past-mark">The past</b>
           <time class="num" dateTime={at}>{when(at)}</time>
           <span class="past-said">{said.slice(0, 2).map((line) => <span key={line}>{line}</span>)}</span>
         </p>
-      </main>
+      </div>
     );
   }
+  const button = (symbol: string, label: string, onClick: () => void, off = false, extra = "") => (
+    <button type="button" class={`past-sym${extra}`} title={label} aria-label={label} disabled={off} onClick={onClick}>{sym(symbol)}</button>
+  );
   return (
     <>
-      <header class="past-bar">
+      <section class="past-bar" aria-label="Rewind">
         <div class="past-row">
-          <b class="past-mark">The past</b>
+          <b class="past-mark" title="Rebuilt from the Items on the meta branch: what only Scope Soup's own store knew then, such as the switches and the usage, is not shown.">The past</b>
           <time class="past-time num" dateTime={at}>{when(at)}</time>
+          {button("⏮", "To the start", () => step(-index), index === 0)}
+          {button("◁", "One change back", () => step(-1), index === 0)}
+          {button(playing ? "⏸" : "▶", playing ? "Pause" : "Play", toggle, false, " past-play")}
+          {button("▷", "One change forward", () => step(1), index === last)}
+          {button("⏭", "To the newest change", () => step(last - index), index === last)}
+          <input class="past-scrub" type="range" min={0} max={last} value={index} aria-label="Change" title={`Change ${index + 1} of ${steps.length}`} onInput={(event) => step(Number((event.target as HTMLInputElement).value) - index)} />
+          <span class="past-count num">{index + 1} / {steps.length}</span>
+          <button type="button" title="Only the board, without names, for recording the screen. Space plays and pauses, Esc brings this back." onClick={() => setView("clean")}>Clean view</button>
           <span class="past-files">{back}</span>
         </div>
-        <div class="past-row">
-          <button type="button" disabled={index === 0} onClick={() => step(-1)}>Back</button>
-          <button type="button" class="primary past-play" onClick={toggle}>{playing ? "Pause" : "Play"}</button>
-          <button type="button" disabled={index === last} onClick={() => step(1)}>Forward</button>
-          <span class="past-count num">Change {index + 1} of {steps.length}</span>
-          <button type="button" title="Only the board, without names, for recording the screen. Space plays and pauses, Esc brings this back." onClick={() => setView("clean")}>Clean view</button>
-        </div>
         <p class="past-said">{said[0] ?? ""}</p>
-        <p class="past-note">Rebuilt from the Items on the meta branch: what only Scope Soup's own store knew then, such as the agents at work, is not shown.</p>
-      </header>
-      <main>{board ?? <p class="empty">Loading…</p>}</main>
+      </section>
+      <div class="past-layout">
+        {board ?? <p class="empty">Loading…</p>}
+        <aside class="past-events" aria-label="Events">
+          <div class="past-events-head">
+            <b>Events</b>
+            <a class="past-close" href="#/" title="Back to the board as it is now" aria-label="Close">✕</a>
+          </div>
+          <ol>
+            {steps.map((each, place) => ({ each, place })).reverse().map(({ each, place }) => (
+              <li key={each.commit} ref={place === index ? current : undefined} aria-current={place === index ? "step" : undefined}>
+                <button type="button" onClick={() => step(place - index)}>
+                  <span class="past-event">{each.label}</span>
+                  <span class="past-event-meta muted num">{clock(each.at)}{each.who ? ` · ${each.who}` : ""}</span>
+                </button>
+              </li>
+            ))}
+          </ol>
+        </aside>
+      </div>
     </>
   );
 }
