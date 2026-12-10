@@ -23,7 +23,7 @@ import { createServer } from "./server.ts";
 const at = "2026-11-22T09:00:00Z";
 const R = "/repos/harbour/tides/issues";
 const LABEL = "scopesoup:needs-decision";
-const fake = fakeIssues("harbour/tides", [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+const fake = fakeIssues("harbour/tides", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
 const hostOf = (now?: () => number) => createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot", ...(now ? { now } : {}) });
 const ref = (id: string): Ref => ({ host: "github", kind: "work", id });
 const key = (id: string): string => `github:work:${id}`;
@@ -234,7 +234,7 @@ describe("questions and answers as comments", () => {
     assert.equal(warned.length, 1);
   });
 
-  test("a board answer is not posted over a reply whose author's push rights could not be read now: it is tried again later (decision 221)", async () => {
+  test("a board answer or a withdrawal is not written over a reply whose author's push rights could not be read now: it is tried again later (decision 221)", async () => {
     const asked = await actions.askQuestions!(ref("9"), [asking[0]!]);
     let clock = Date.parse(at);
     const write = hostOf(() => clock).write!;
@@ -244,13 +244,46 @@ describe("questions and answers as comments", () => {
     const posts = (): number => fake.calls.filter((call) => call === `POST ${R}/9/comments`).length;
     const before = posts();
     await assert.rejects(write.answerQuestion!(ref("9"), asked!.ids[0]!, { answer: "down" }), { name: "WriteLater" });
-    await assert.rejects(write.settleQuestions!(ref("9")), { name: "WriteLater" });
+    // Settling waits for nothing: a reply not counted only leaves the question open, and the label with it.
+    await write.settleQuestions!(ref("9"));
+    assert.ok(fake.issues.get("9")!.labels.some((label) => (typeof label === "string" ? label : label.name) === LABEL));
     await assert.rejects(write.withdrawQuestions!(ref("9"), []), { name: "WriteLater" });
     assert.equal(posts(), before);
     // Once the rights can be read, the reply is the answer.
     clock += 60_000;
     await assert.rejects(write.answerQuestion!(ref("9"), asked!.ids[0]!, { answer: "down" }), { name: "AlreadyAnswered" });
     assert.equal(posts(), before);
+  });
+
+  test("an issue with no question, read again for a reply's push rights that could not be read, leaves the board once deleted (decision 221)", async () => {
+    let clock = Date.parse(at);
+    const host = hostOf(() => clock);
+    const first = await host.work.listWork();
+    fake.permissions.set("crew", "write");
+    fake.reply(10, "crew", "NONE", "A1: up");
+    fake.fail((call) => call.includes("/collaborators/crew/"), 502);
+    const second = await host.work.listWork(first.cursor);
+    assert.equal(second.items.find((each) => each.ref.id === "10")?.openQuestions, undefined);
+    fake.deleteIssue(10);
+    clock += 60_000;
+    const third = await host.work.listWork(second.cursor);
+    assert.deepEqual(third.removed?.filter((each) => each.id === "10").map((each) => each.id), ["10"]);
+  });
+
+  test("after a refusal of someone's push rights, an issue with no question is not read again for it (decision 221)", async () => {
+    let clock = Date.parse(at);
+    const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot", now: () => clock, onRightsRefused: () => undefined });
+    const first = await host.work.listWork();
+    fake.reply(11, "lookout", "NONE", "A1: up");
+    fake.fail((call) => call.includes("/collaborators/lookout/"), 403, { times: 100 });
+    const second = await host.work.listWork(first.cursor);
+    // Another issue changes later, so the next poll's listing does not bring issue 11 again by itself.
+    fake.reply(5, "passer-by", "NONE", "More plain talk.");
+    const third = await host.work.listWork(second.cursor);
+    fake.clear();
+    clock += 10 * 60_000;
+    await host.work.listWork(third.cursor);
+    assert.deepEqual(fake.calls.filter((call) => call.startsWith(`GET ${R}/11`)), []);
   });
 
   test("a reply answers only from a person with push rights: not a read-only member, a triager, a bot or a stranger; rights are asked once a while (decision 221)", async () => {

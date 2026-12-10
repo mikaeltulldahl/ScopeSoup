@@ -601,9 +601,6 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
     const list = [...(comments ?? [])];
     const self = await selfLogin();
     const rule = await deps.pushRights.mayAnswer(list, self);
-    // A reader's push rights that could not be read: the issue is read again once they may be asked again, though its comments did not change.
-    if (rule.failed) unsure.set(item.ref.id, rule.failed.again);
-    else unsure.delete(item.ref.id);
     const thread = readThread(item.ref, list, self, rule.may);
     const record = recordIn(records, item.ref);
     const filled = applyThread(item, thread, record, item.hostState === "open", deps.now(), (sha) => !!sha && deps.bodySha?.(item.ref.id) === sha);
@@ -613,8 +610,13 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
       const reopened = await reopenedSince(item.ref.id, filled.merged.at);
       if (reopened) filled.merged.reopened = reopened;
     }
-    if ((filled.openQuestions?.length ?? 0) > 0) parkedIssues.add(item.ref.id);
+    const open = (filled.openQuestions?.length ?? 0) > 0;
+    if (open) parkedIssues.add(item.ref.id);
     else parkedIssues.delete(item.ref.id);
+    // A reader's push rights that could not be read: the issue is read again once they may be asked again, though its comments did not
+    // change; after a refusal only while a question waits there, so a lasting one does not keep every issue it met.
+    if (rule.failed && (rule.failed.passing || open)) unsure.set(item.ref.id, rule.failed.again);
+    else unsure.delete(item.ref.id);
     return filled;
   };
 

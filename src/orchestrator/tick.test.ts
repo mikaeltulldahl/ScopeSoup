@@ -6453,6 +6453,40 @@ test("on GitHub an earlier person's review still open is withdrawn when the next
   assert.equal(readMarker(fake.comments.get("1")!.find((each) => String(each.id) === old!.ids[0])!.body)?.data.withdrawn, true);
 });
 
+test("on GitHub the earlier person's review is not withdrawn while a reply to it may count but cannot be told: the new one is posted later, not beside it (decision 221)", async () => {
+  const cfg = config({ level: 4, ...MERGES, review: { personReviews: "always" } });
+  const w = world(cfg, [ghItem("1")]);
+  w.queue = fakeQueue();
+  w.store.addUsageSample(usage(0.1, 0.1));
+  const fake = fakeIssues("harbour/tides", [1]);
+  for (const issue of fake.issues.values()) issue.labels.push({ name: "scopesoup:todo" });
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot", now: () => w.clock.ms });
+  const real = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => cfg, store: w.store });
+  Object.assign(w.depsFor().actions, { askQuestions: real.askQuestions, settleQuestions: real.settleQuestions, withdrawQuestions: real.withdrawQuestions, keepAnswers: real.keepAnswers });
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  await step(w, "1", "succeeded", IMPLEMENT_OK);
+  const old = await real.askQuestions!(ghRef("1"), [{ ...reviewQuestion("The reviewer approved scopesoup/1 at 1111111."), parked: "needs-review", step: "review" }]);
+  // A reply to it whose author's push rights GitHub cannot say now (a 502).
+  fake.permissions.set("mate", "write");
+  fake.reply(1, "mate", "NONE", "A1: Approve");
+  fake.fail((call) => call.includes("/collaborators/mate/"), 502);
+  const seen = await host.work.getWork(ghRef("1"));
+  w.store.put(seen!, "sync", new Date(w.clock.ms).toISOString());
+  const reviews = (): string[] => fake.comments.get("1")!.filter((each) => readMarker(each.body)?.kind === "question" && readMarker(each.body)?.data.parked === "needs-review").map((each) => String(each.id));
+  await step(w, "1", "succeeded", REVIEW_OK);
+  const parked = parkedOf(loadJobs(w.store)[ghKey("1")]);
+  assert.equal(parked?.retry, "post");
+  assert.equal(parked?.review, true);
+  assert.deepEqual(reviews(), [old!.ids[0]]);
+  assert.notEqual(readMarker(fake.comments.get("1")!.find((each) => String(each.id) === old!.ids[0])!.body)?.data.withdrawn, true);
+  // Once the rights can be read, the post goes through: the reply answered the old one, and the new one is asked.
+  w.clock.ms += 60_000;
+  await w.run();
+  assert.equal(parkedOf(loadJobs(w.store)[ghKey("1")])?.as, "needs-review");
+  assert.equal(reviews().length, 2);
+});
+
 test("on GitHub a person's review is a question comment with the label; its answer is read from there, also once a failing push went through (decision 221)", async () => {
   const cfg = config({ level: 4, ...MERGES, review: { personReviews: "always" } });
   const w = world(cfg, [ghItem("1")]);
@@ -6826,6 +6860,22 @@ test("deleting Q1 while Q2 is open withdraws Q2: edited to say so, and no longer
   fake.reply(1, "robin", "OWNER", "A2: feet");
   await sync();
   assert.equal(w.store.get<WorkItem>(ghRef("1"))?.answers, undefined);
+});
+
+test("deleting Q1 while a reply to Q2 may count but cannot be told keeps Q1 deleted, and leaves Q2 as it is (decision 221)", async () => {
+  const { w, fake, deps, sync } = await questionWorld(true);
+  w.runner.end("1", "succeeded", TWO_QUESTIONS);
+  await tick(deps);
+  const [first, second] = parkedOf(loadJobs(w.store)[ghKey("1")])!.questions!;
+  fake.permissions.set("mate", "write");
+  fake.reply(1, "mate", "NONE", "A2: feet");
+  fake.fail((call) => call.includes("/collaborators/mate/"), 502);
+  fake.deleteComment(Number(first));
+  await sync();
+  await tick(deps);
+  assert.deepEqual(fake.records.of({ host: "github", id: "1" }).filter((line) => line.kind === "withdrawn").map((line) => line.fields.questions), [[{ question: "Round up or down?", n: 1 }]]);
+  assert.notEqual(readMarker(fake.comments.get("1")!.find((comment) => String(comment.id) === second)!.body)?.data.withdrawn, true);
+  assert.match(w.reasons("orchestrator.host_write_failed").at(-1) ?? "", /^Kept the deleted question on github, but could not withdraw the other open ones/);
 });
 
 test("after Q1 (\"Which unit?\") is deleted, the next triage's prompt names it and says not to ask it again; later prompts too", async () => {

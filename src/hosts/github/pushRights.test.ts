@@ -85,3 +85,16 @@ test("push rights: a lasting refusal is said once, and nobody is asked again for
   assert.match(warned[0]!, /refused to say who has push rights/);
   assert.match(warned[0]!, /only people whose rights were read before count/);
 });
+
+test("push rights: after a read went through, the next refusal is said again; a failure other than a 403 is said as not read (decision 221)", async () => {
+  const { fake, warned, allowed } = setUp();
+  fake.permissions.set("w", "write");
+  fake.fail((call) => call.includes("/collaborators/x/"), 403);
+  await allowed(["x"]);
+  assert.deepEqual(await allowed(["w"]), { allowed: ["w"], failed: null });
+  fake.fail((call) => call.includes("/collaborators/y/"), 401);
+  await allowed(["y"]);
+  assert.equal(warned.length, 2);
+  assert.match(warned[0]!, /^GitHub refused to say who has push rights/);
+  assert.match(warned[1]!, /^Who has push rights on GitHub could not be read/);
+});

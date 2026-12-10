@@ -333,7 +333,7 @@ export function buildActivity(input: ActivityInput, now: string, limit = MAX_ACT
         break;
       // The token may not read who has push rights on GitHub, so replies there count only from people read before (decision 221).
       case "github.push_rights_refused":
-        add({ ...base, kind: "settings", text: `GitHub would not say who has push rights${str(data.repo) ? ` to ${str(data.repo)}` : ""}`, ...(reason ? { detail: clip(reason) } : {}), tone: "bad" });
+        add({ ...base, kind: "settings", text: `Who has push rights${str(data.repo) ? ` to ${str(data.repo)}` : ""} could not be read on GitHub`, ...(reason ? { detail: clip(reason) } : {}), tone: "bad" });
         break;
       case "scopesoup.upgrade_failed":
         add({ ...base, kind: "upgrade", text: "An upgrade failed", ...(reason ? { detail: clip(reason) } : {}), tone: "bad" });

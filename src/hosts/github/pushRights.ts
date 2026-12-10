@@ -44,7 +44,7 @@ interface PermissionAnswer {
   permission?: string;
 }
 
-/** `warn` is told once when the token may not read people's rights (a refusal that is not a 404). */
+/** `warn` is told once when people's rights cannot be read for a reason that does not pass by itself (a 403, a 401), and again after a read went through. */
 export function pushRights(client: Client, now: () => number, warn: (line: string) => void, ttl = PUSH_RIGHTS_TTL_MS): PushRights {
   const kept = new Map<string, { pushes: boolean; until: number }>();
   const failing = new Map<string, FailedRead>();
@@ -68,12 +68,14 @@ export function pushRights(client: Client, now: () => number, warn: (line: strin
       const result = PUSHES.has(data?.permission ?? "none");
       kept.set(login, { pushes: result, until: now() + ttl });
       failing.delete(login);
+      warned = false;
       return { pushes: result, failed: null };
     } catch (error) {
       // No such user (or no longer one): no rights, kept as any answer is.
       if (error instanceof GitHubError && error.status === 404) {
         kept.set(login, { pushes: false, until: now() + ttl });
         failing.delete(login);
+        warned = false;
         return { pushes: false, failed: null };
       }
       const passing = transient(error);
@@ -81,7 +83,8 @@ export function pushRights(client: Client, now: () => number, warn: (line: strin
       failing.set(login, read);
       if (!passing && !warned) {
         warned = true;
-        warn(`GitHub refused to say who has push rights (${error instanceof Error ? error.message : String(error)}). A reply on GitHub counts only from someone with push rights: until the token may read the repository's collaborators' permissions, only people whose rights were read before count, for up to ${(KEPT_WHILES * ttl) / 60_000} minutes, and nobody else does.`);
+        const said = error instanceof GitHubError && error.status === 403 ? "GitHub refused to say who has push rights" : "Who has push rights on GitHub could not be read";
+        warn(`${said} (${error instanceof Error ? error.message : String(error)}). A reply on GitHub counts only from someone with push rights: until the token may read the repository's collaborators' permissions, only people whose rights were read before count, for up to ${(KEPT_WHILES * ttl) / 60_000} minutes, and nobody else does.`);
       }
       return { pushes: keptOf(login), failed: read };
     }

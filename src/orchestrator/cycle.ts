@@ -562,12 +562,13 @@ async function askOnHost(ctx: Context, job: Job, questions: readonly (Decision &
   }));
   // An earlier person's review still open there asks about a revision this one replaces (a job rebuilt without its park, say, when that
   // revision had no passing review): it is withdrawn first, so no answer to it is taken for this one (decision 221). Only the reviews:
-  // another question can be open beside it (asked by hand, say), and it is not this one's to withdraw.
+  // another question can be open beside it (asked by hand, say), and it is not this one's to withdraw. A withdrawal that fails fails the
+  // post: tried again with it (`WriteLater`), so the new review is never asked beside the old one.
   const stale = review && (ctx.deps.store.get<WorkItem>(job.item)?.openQuestions ?? []).some((question) => question.review);
   const withdraw = actions.withdrawQuestions;
-  if (stale && withdraw) await ctx.act("withdraw the earlier person's review", key, () => withdraw(job.item, [], "reviews"));
   let asked: { ids: string[]; at: string; numbers?: number[] } | null;
   try {
+    if (stale && withdraw) await withdraw(job.item, [], "reviews");
     asked = await actions.askQuestions!(job.item, asking);
   } catch (error) {
     // A restructuring too large for a comment stays on Scope Soup's board, and the parked Item says so.
@@ -712,7 +713,9 @@ async function questionsDeleted(ctx: Context, item: Ref, deleted: AskedText[]): 
   try {
     await withdraw(item, deleted);
   } catch (error) {
-    ctx.commit("orchestrator.host_write_failed", `Could not keep the deleted question${deleted.length === 1 ? "" : "s"} on ${item.host} or withdraw the other open ones: ${errorText(error)}`, refKey(item));
+    // `WriteLater`: the host kept the deleted ones, and only the withdrawal waits (a reply there that may count could not be told now).
+    const kept = error instanceof WriteLater ? `Kept the deleted question${deleted.length === 1 ? "" : "s"} on ${item.host}, but could not withdraw the other open ones` : `Could not keep the deleted question${deleted.length === 1 ? "" : "s"} on ${item.host} or withdraw the other open ones`;
+    ctx.commit("orchestrator.host_write_failed", `${kept}: ${errorText(error)}`, refKey(item));
     return;
   }
   const settle = ctx.deps.actions.settleQuestions;
