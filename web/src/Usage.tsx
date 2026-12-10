@@ -9,7 +9,7 @@ import type { PacingView } from "../../src/core/views.ts";
 import type { ConfigView } from "./api.ts";
 import { fetchConfig, fetchUsage, postConfig, useView } from "./api.ts";
 import { clockTime, span as spanWords } from "./format.ts";
-import { budgetAtPointer, budgetStepped, expectedAtReset, paceInView, resetMarks, snapBudget, stackPlot, timeTicks, usageBar, usageParts, WINDOW_MS } from "../../src/core/usage.ts";
+import { budgetAtPointer, budgetStepped, expectedAtReset, paceInView, resetMarks, shareShort, snapBudget, stackPlot, timeTicks, usageBar, usageParts, WINDOW_MS } from "../../src/core/usage.ts";
 import type { UsageKey, UsagePlotKey } from "../../src/core/usage.ts";
 
 /** This project's roles, as the server splits its use; the allowance's bar is by role too. */
@@ -71,7 +71,7 @@ const SPANS = [
 const METHOD = { session: "one session ran", runtime: "split by run time", tokens: "split by tokens", outside: "outside Scope Soup" } as const;
 const TITLE = { five_hour: "5-hour window", seven_day: "Weekly window" } as const;
 
-const pct = (share: number) => `${(share * 100).toFixed(share >= 0.095 || share === 0 ? 0 : 1)} %`;
+const pct = shareShort;
 
 /** An element and its width in CSS pixels, kept up to date: the `ref` to give it, the element, the width. It may be drawn later than its component (a first reading). */
 function useWidth(): [(element: HTMLDivElement | null) => void, HTMLDivElement | null, number] {
@@ -546,7 +546,8 @@ function Plot({ window, parts, from, to }: { window: UsagePageWindow; parts: Par
 function WindowBlock({ window, view, parts: all }: { window: UsagePageWindow; view: UsageView; parts: Part[] }) {
   const shares = byProject(window.shares);
   const counts = byProject(window.sessions);
-  const rows = all.filter((part) => part.key !== "earlier" && (shares[part.key] ?? 0) > 0.0005);
+  // Every part with any use: a haiku session beside a person's own opus sessions can get well under 0.1 % (decision 228).
+  const rows = all.filter((part) => part.key !== "earlier" && (shares[part.key] ?? 0) > 0);
   const methods = (Object.keys(METHOD) as (keyof typeof METHOD)[]).filter((method) => window.methods[method] > 0);
   const parts = usageParts({ ...window, shares }, rows.map((part) => part.key));
   const sessions = rows.reduce((sum, part) => sum + (part.key === "outside" ? 0 : counts[part.key] ?? 0), 0);
@@ -590,9 +591,11 @@ function WindowBlock({ window, view, parts: all }: { window: UsagePageWindow; vi
       <details class="usage-how">
         <summary>How this is counted</summary>
         <p>
-          Between two readings the rise of the window is spread evenly over the time and given to whoever ran then, of every Scope Soup project on this machine: one session
-          gets it all; several share it by run time, or by tokens when every one of them has a token count. Use while no session of any project ran counts as outside Scope
-          Soup: a person's own use, or another machine on the same account. After a reset, what is read counts from the reset.
+          Between two readings the rise of the window is shared by the tokens every Claude Code session on this machine used then, read from Claude Code's own logs: each
+          Scope Soup session, of any project here, gets its tokens' share, and every other session's share counts as outside Scope Soup, as does a rise with no tokens on this
+          machine (claude.ai, another machine on the same account). A short session on a small model beside a person's own sessions may get well under 0.1 %. Where the logs
+          cannot tell, the rise is given to whoever ran then: one session gets it all, several share it by run time, or by tokens when every one of them has a token count,
+          and use while no session of any project ran is outside Scope Soup. After a reset, what is read counts from the reset.
           {" "}Over several windows the shares are of all use in the span.
         </p>
         {methods.length > 0 && (
@@ -611,14 +614,14 @@ function WindowBlock({ window, view, parts: all }: { window: UsagePageWindow; vi
 /** This project's part (decision 215): what runs now and "N of M at once", and its use in the span by role, of each window. */
 function OwnPart({ view, saver }: { view: UsageView; saver: Saver }) {
   const several = view.windows.some((window) => usageParts(window, OWN_ROLES).several);
-  const used = OWN_ROLES.filter((role) => view.windows.some((window) => window.shares[role] > 0.0005));
+  const used = OWN_ROLES.filter((role) => view.windows.some((window) => window.shares[role] > 0));
   return (
     <section class="panel usage-own">
       <h3>{view.project ? `${view.project}: this project` : "This project"}</h3>
       <Pacing saver={saver} pacing={view.pacing} />
       <h4>By role, in this span</h4>
       {used.length === 0 ? (
-        <p class="empty">No use by this project's sessions in this span.</p>
+        <p class="empty">{view.sessions === 0 ? "No session of this project ran in this span." : `${view.sessions} session${view.sessions === 1 ? "" : "s"} of this project ran in this span; no window rose between the readings while they ran.`}</p>
       ) : (
         <table class="usage-table">
           <thead>
@@ -634,7 +637,7 @@ function OwnPart({ view, saver }: { view: UsageView; saver: Saver }) {
                 <th scope="row">{LABEL[role]}</th>
                 {view.windows.map((window) => {
                   const parts = usageParts(window, [role]);
-                  return <td key={window.kind} class="num">{parts.several ? `${Math.round((window.shares[role] / window.total) * 100)} %` : pct(window.shares[role])}</td>;
+                  return <td key={window.kind} class="num">{pct(parts.several ? window.shares[role] / window.total : window.shares[role])}</td>;
                 })}
                 <td class="num">{Math.max(...view.windows.map((window) => window.sessions[role]))}</td>
               </tr>

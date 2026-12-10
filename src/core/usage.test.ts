@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { UsageSample } from "../model/types.ts";
 import { at, ref, T0 } from "./testing.ts";
 import { forecastWindow } from "./forecast.ts";
-import { attributeUsage, budgetAtPointer, budgetStepped, expectedAtReset, forecastLine, snapBudget, paceAt, sessionUse, paceInView, paceLines, resetMarks, stackPlot, timeTicks, totalUse, usageBar, useShort, useWords, usageParts, usagePlot, WINDOW_MS } from "./usage.ts";
+import { attributeUsage, budgetAtPointer, budgetStepped, expectedAtReset, forecastLine, snapBudget, paceAt, sessionUse, shareShort, paceInView, paceLines, resetMarks, stackPlot, timeTicks, totalUse, usageBar, useShort, useWords, usageParts, usagePlot, WINDOW_MS } from "./usage.ts";
 import type { UsageSession } from "./usage.ts";
 
 const t = (minutes: number) => Date.parse(at(minutes));
@@ -393,4 +393,11 @@ test("budgetStepped: past 200 % is no cap, and a step down from no cap lands on 
   assert.equal(budgetStepped(null, -0.05), 1.95);
   assert.equal(budgetStepped(null, -2), 0);
   assert.equal(budgetStepped(0.1, -2), 0);
+});
+
+test("a share for the Usage tab's tables says some use too small to show as a number, not 0 %", () => {
+  assert.equal(shareShort(0.00011), "<0.1 %");
+  assert.equal(shareShort(0), "0 %");
+  assert.equal(shareShort(0.004), "0.4 %");
+  assert.equal(shareShort(0.27), "27 %");
 });

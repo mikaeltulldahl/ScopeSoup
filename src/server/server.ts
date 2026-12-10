@@ -12,7 +12,7 @@ import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
 import { buildBoard } from "../core/board.ts";
-import { pastStepView, withPastSessions } from "../core/replay.ts";
+import { pastStepView, pastSteps, withPastSessions } from "../core/replay.ts";
 import { type HostConfig, mergeQueueCi, type ResourceConfig } from "../config/types.ts";
 import type { OffboardView } from "../offboard/plan.ts";
 import type { BranchProtection } from "./branchProtection.ts";
@@ -4404,7 +4404,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       }
       // Replay (#454): the meta branch's steps, and the board at one, built from its Items alone as a board without jobs is, with the
       // sessions whose line the step wrote shown at work.
-      if (path === "/api/replay" && options.replay) return sendJson(response, 200, { steps: (await options.replay.steps()).map(pastStepView) });
+      if (path === "/api/replay" && options.replay) return sendJson(response, 200, { steps: pastSteps(await options.replay.steps()).map(pastStepView) });
       if (path === "/api/replay/board" && options.replay) {
         const past = await options.replay.at(url.searchParams.get("commit") ?? "");
         if (!past) return sendError(response, 404, "NO_SUCH_STEP", "That step is not in the meta branch's history.");
