@@ -17,7 +17,7 @@
 import { ITEM_BRANCH_PREFIX } from "../../model/people.ts";
 import type { Actor, Ref, WorkItem } from "../../model/types.ts";
 import type { MarkerKind, Thread } from "../github/conventions.ts";
-import { applyThread, readMarker, readThread, rewriteText, writeMarker } from "../github/conventions.ts";
+import { applyThread, byAssociation, readMarker, readThread, rewriteText, writeMarker } from "../github/conventions.ts";
 import type { RestComment } from "../github/rest.ts";
 import type { ItemRecord } from "../records.ts";
 import { nameDuplicate } from "../records.ts";
@@ -120,7 +120,9 @@ export function readJiraThread(subject: Ref, thread: readonly JiraThreadComment[
     const body = readMarker(markdown) ? `${markdown}\n` + "​" : markdown;
     comments.push({ id: Number(comment.id), body, user, created_at: comment.created, author_association: association });
   }
-  return { thread: readThread(subject, comments, self), comments, handbacks };
+  // Jira has no repository rights: who may answer is its own rule (`mayAnswerAs`), read into the association above, and a person's review
+  // of the approved change is given on the board only (decision 221).
+  return { thread: readThread(subject, comments, self, (comment, review) => !review && byAssociation(comment)), comments, handbacks };
 }
 
 /**

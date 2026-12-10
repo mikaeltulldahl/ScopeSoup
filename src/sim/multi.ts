@@ -199,7 +199,7 @@ export function rulesFor(index: number): Rule[] {
   return RULES.filter((rule) => !NOT_PER_MACHINE.has(rule.id) && (index === 0 || !FIRST_MACHINE_ONLY.has(rule.id)));
 }
 
-/** The options a seed plays with: 2 or 3 machines, 3 to 5 Items (up to 8 in the long run), a level from 2 to 4, 1 to 2 slots. */
+/** The options a seed plays with: 2 or 3 machines, 3 to 5 Items (up to 8 in the long run), a level from 2 to 4, 1 to 2 slots, a person's review and review roles on a third of the seeds each. */
 export function multiOptionsFor(seed: number, long: boolean, steps: number): MultiOptions {
   const rnd = random(seed * 104_729);
   return {
@@ -212,6 +212,10 @@ export function multiOptionsFor(seed: number, long: boolean, steps: number): Mul
     long,
     // The long run plays a world where triages age and days pass (#264).
     ...(long ? { ageing: true as const } : {}),
+    // A third of the seeds have a person review every approved change, and a third two review roles (decisions 212, 216, 221). Drawn
+    // last, so the draws before them stay as they were.
+    ...(rnd.int(3) === 0 ? { personReviews: true as const } : {}),
+    ...(rnd.int(3) === 0 ? { reviewers: rnd.pick(["serial", "parallel"] as const)! } : {}),
   };
 }
 

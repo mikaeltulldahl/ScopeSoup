@@ -293,7 +293,7 @@ Triage may list several open decisions (`decisions`); the job keeps all of them 
 
 An answer to a question or an escalation from implement resumes that step: the job keeps its step, review round and findings, and the next session is the same step with the answer in its prompt (or after the implementor's resumed message). An answer to a triage question or a round-limit escalation starts at triage; an answer to an Item parked at hand-over keeps the job and repeats the hand-over.
 
-**A person's review** (decision 212) is a park of its own, "needs-review", at the review step after the hand-over's checks: a question with one option, Approve, read by the same answer path. Approve goes on with the hand-over; any other answer is findings for the implementor (`personReviewed` in `src/orchestrator/jobs.ts`).
+**A person's review** (decision 212) is a park of its own, "needs-review", at the review step after the hand-over's checks: a question with one option, Approve, read by the same answer path. Approve goes on with the hand-over; any other answer is findings for the implementor (`personReviewed` in `src/orchestrator/jobs.ts`). On GitHub and Jira it is a question comment whose marker says `parked: "needs-review"`, followed as other question comments are (`followQuestions`); a lost store parks it again from an open one, and from an answered one goes on as the answer says (decision 221).
 
 **Starting over.** An item parked as "needs-decision" or "escalated" from its implement step shows a **Start over** button: `POST /api/start-over` (`{ ref }`) drops the job (branch, review round and findings with it), so the item starts at triage.
 

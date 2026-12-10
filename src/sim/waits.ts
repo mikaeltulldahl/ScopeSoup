@@ -148,7 +148,11 @@ export function settledInComments(item: WorkItem, job: Job): boolean {
 }
 
 export function waitsFor(input: WaitInput): W {
-  const { item, job } = input;
+  const { item } = input;
+  // A merged job of an Item reopened since (its merge marker undone, or a close with nothing to change undone) is over: the next tick
+  // drops it, and the Item waits as one with no job (#482).
+  const reopened = input.job?.at.kind === "merged" && !closed(item) && (item.merged?.reopened !== undefined || input.job.nothingLeft !== undefined);
+  const job = reopened ? undefined : input.job;
   if (closed(item) || job?.at.kind === "merged") return { kind: "nothing" };
   // Decision 3: a person's hold; a running session; parked for a person; blocker; text; same files; switch or level; usage; timer;
   // claim; slot.
@@ -200,8 +204,10 @@ export function waitsFor(input: WaitInput): W {
     if (input.busy.some((other) => other.paths.some((p) => paths.includes(p)) || mine.includes(other.key.split(":").pop()!) || other.conflicts.includes(id))) return start("same-files");
   }
   const picked = pickedFor(job, STEP_PICK[role]);
-  // A pick runs whatever the level, but from the level that shows the role's switch the switch decides (decision 104).
-  if (input.switches[role] !== "started" && (!picked || input.level >= STEP_LEVEL[role])) return start("switch");
+  // A pick runs whatever the level, but from the level that shows the role's switch the switch decides (decision 104); below it,
+  // Stop (every role's switch stopped) holds the pick too (#482).
+  const stopped = Object.values(input.switches).every((each) => each === "stopped");
+  if (input.switches[role] !== "started" && (!picked || input.level >= STEP_LEVEL[role] || stopped)) return start("switch");
   if (STEP_LEVEL[role] > input.level && !picked) return start("level");
   if (input.usageReserve) return start("usage");
   if (input.paceHolds) return start("pace");

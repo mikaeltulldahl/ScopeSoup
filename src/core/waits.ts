@@ -122,8 +122,10 @@ function startWait(role: Step, run: Extract<Run, { is: "waiting" }>, first: bool
   if (facts.backlog && first && !picked) return start("backlog");
   if (run.text && run.text.from === facts.textHash && Date.parse(world.now) - Date.parse(run.text.at) < WRITING_WAIT_MS) return start("text");
   if (first && (world.sameFiles?.length ?? 0) > 0) return start("same-files");
-  // A pick runs whatever the level, but from the level that shows the role's switch the switch decides (decision 104).
-  if (world.switches && world.switches[role] !== "started" && (!picked || (world.level ?? 0) >= STEP_LEVEL[role])) return start("switch");
+  // A pick runs whatever the level, but from the level that shows the role's switch the switch decides (decision 104); below it, Stop
+  // (every switch stopped) holds the pick too, as the tick's \`switchOnFor\` does (#482).
+  const stopped = world.switches !== undefined && Object.values(world.switches).every((each) => each === "stopped");
+  if (world.switches && world.switches[role] !== "started" && (!picked || (world.level ?? 0) >= STEP_LEVEL[role] || stopped)) return start("switch");
   if (world.level !== undefined && STEP_LEVEL[role] > world.level && !picked) return start("level");
   if (world.usageReserve) return start("usage");
   if (world.paceHolds) return start("pace");

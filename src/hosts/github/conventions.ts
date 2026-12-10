@@ -15,6 +15,7 @@ import type { Client } from "./client.ts";
 import { GitHubError } from "./client.ts";
 import type { Scope } from "./map.ts";
 import { workRef } from "./map.ts";
+import type { PushRights } from "./pushRights.ts";
 import type { RestComment, RestTimelineEvent } from "./rest.ts";
 
 export type MarkerKind = "question" | "answer" | "rewrite" | "merged" | "batch" | "assumption" | "moved";
@@ -78,18 +79,27 @@ export function readReplies(body: string | null | undefined): { n?: number; answ
   });
 }
 
-/** Besides the token's own login, these may answer (marker or reply). */
+/**
+ * Who besides the token's own login may answer (an answer marker or a reply); `review` when the answer is to a person's review of the
+ * approved change. On GitHub: people with push rights (`pushRights`), the same for every answer. On Jira: its own rule, never a review.
+ */
+export type MayAnswer = (comment: RestComment, review?: boolean) => boolean;
+
+/** The associations Jira's reader gives a person who may answer there (`mayAnswerAs`), and only numbering reads them on GitHub. */
 export const ANSWERING_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+
+/** By the comment's association: Jira's reader sets it from its own rule. GitHub's own associations do not say who may push. */
+export const byAssociation: MayAnswer = (comment) => ANSWERING_ASSOCIATIONS.has(comment.author_association ?? "");
 
 /**
  * The trust rule: any marker counts from the token's own login (`self`, lower case); an answer marker
- * or a reply also from an owner, member or collaborator. Everything else is a plain comment.
+ * or a reply also from whom `mayAnswer` names. Everything else is a plain comment.
  */
-export function trusted(comment: RestComment, self: string | null, as: "marker" | "answer"): boolean {
+export function trusted(comment: RestComment, self: string | null, as: "marker" | "answer", mayAnswer: MayAnswer): boolean {
   const login = comment.user?.login?.toLowerCase();
   if (!login) return false;
   if (self !== null && login === self) return true;
-  return as === "answer" && ANSWERING_ASSOCIATIONS.has(comment.author_association ?? "");
+  return as === "answer" && mayAnswer(comment);
 }
 
 /** Worth keeping between polls: a comment that may carry a marker or be a reply. */
@@ -133,7 +143,7 @@ export interface ThreadRewrite {
 }
 
 /** One issue's questions and answers from its comments. Pure. */
-export function readThread(subject: Ref, comments: RestComment[], self: string | null): Thread {
+export function readThread(subject: Ref, comments: RestComment[], self: string | null, mayAnswer: MayAnswer): Thread {
   const questions: { id: number; n?: number; question: OpenQuestion; optionTexts: string[]; answered: boolean; rewrite?: number; keeps?: string[]; answer?: string }[] = [];
   const answers: RecordedAnswer[] = [];
   const rewrites: ThreadRewrite[] = [];
@@ -149,6 +159,7 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
       record.to = String(target.id);
       record.question = target.question.question;
       record.askedAt = target.question.at;
+      if (target.question.review) record.review = true;
     } else if (extra.question) record.question = extra.question;
     const options = extra.options ?? target?.optionTexts ?? [];
     if (options.length > 0) record.options = options;
@@ -157,9 +168,13 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
     answers.push(record);
   };
 
+  // A person's review counts from whom `mayAnswer` names for a review (decision 221), or from the token's own login (the board's answer).
+  const reviewBy = (comment: RestComment, target: (typeof questions)[number]): boolean =>
+    !target.question.review || (self !== null && comment.user?.login?.toLowerCase() === self) || mayAnswer(comment, true);
+
   for (const comment of [...comments].sort((a, b) => a.id - b.id)) {
     const marker = readMarker(comment.body);
-    const markerCounts = marker !== null && trusted(comment, self, marker.kind === "answer" ? "answer" : "marker");
+    const markerCounts = marker !== null && trusted(comment, self, marker.kind === "answer" ? "answer" : "marker", mayAnswer);
     if (marker && markerCounts) {
       const data = marker.data;
       if (marker.kind === "question") {
@@ -174,6 +189,7 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
         const context = str(data.context);
         if (context) question.context = context;
         if (data.multiSelect === true) question.multiSelect = true;
+        if (data.parked === "needs-review") question.review = true;
         const proposal = asProposedRestructuring(data.proposal);
         if (proposal) question.proposal = proposal;
         const n = typeof data.n === "number" && Number.isInteger(data.n) && data.n > 0 ? data.n : undefined;
@@ -202,7 +218,9 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
             answer(comment, text, undefined, { ...extra, question: str(entry.question) });
             continue;
           }
-          const target = questions.find((each) => each.id === entry.to && !each.answered);
+          const found = questions.find((each) => each.id === entry.to && !each.answered);
+          const target = found && reviewBy(comment, found) ? found : undefined;
+          if (found && !target) continue;
           if (target) answer(comment, text, target, extra);
           // A person's decision on a triage rewrite.
           const rewrite = target ? undefined : rewrites.find((each) => Number(each.id) === entry.to && !each.answered);
@@ -227,13 +245,14 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
       continue;
     }
     const replies = readReplies(comment.body);
-    if (replies.length === 0 || !trusted(comment, self, "answer")) continue;
+    if (replies.length === 0 || !trusted(comment, self, "answer", mayAnswer)) continue;
     // One reply may answer several questions, `A1:` and `A2:` on lines of their own.
     for (const reply of replies) {
       const open = questions.filter((each) => !each.answered);
       const target = reply.n === undefined ? open[open.length - 1] : open.find((each) => each.n === reply.n);
-      // A reply naming an answered or unknown number stays a plain comment.
-      if (target) answer(comment, reply.answer, target);
+      // A reply naming an answered or unknown number stays a plain comment, as does one to a person's review from someone who may not
+      // give it.
+      if (target && reviewBy(comment, target)) answer(comment, reply.answer, target);
     }
   }
   for (const each of questions) {
@@ -257,7 +276,9 @@ export function keepAnswered(subject: Ref, thread: Thread, kept: ReadonlyMap<str
   const keep = (to: string): boolean => {
     const one = kept.get(to);
     if (!one || answers.some((answer) => answer.to === to)) return false;
-    answers.push({ subject, to, ...one });
+    // In its place by time, as its comment stood among the others: a fresh read and a store that read it before agree on the order.
+    const later = answers.findIndex((answer) => Date.parse(answer.at) > Date.parse(one.at));
+    answers.splice(later < 0 ? answers.length : later, 0, { subject, to, ...one });
     return true;
   };
   const openQuestions = thread.openQuestions.filter((question) => question.id === undefined || !keep(question.id));
@@ -359,13 +380,14 @@ export function hostRecordOf(thread: Thread, kept: ItemRecord, bodyKnown: (sha: 
 
 /**
  * The number the next question on the issue gets: one more than any its trusted question or answer markers name, so none is reused.
- * And more than `used` (the record's highest, which counts deleted questions).
+ * And more than `used` (the record's highest, which counts deleted questions). A number counts here from more people than may answer
+ * (by association): a number too high only skips one.
  */
 export function nextQuestionNumber(comments: RestComment[], self: string | null, used = 0): number {
   let highest = used;
   for (const comment of comments) {
     const marker = readMarker(comment.body);
-    if (!marker || (marker.kind !== "question" && marker.kind !== "answer") || !trusted(comment, self, marker.kind === "answer" ? "answer" : "marker")) continue;
+    if (!marker || (marker.kind !== "question" && marker.kind !== "answer") || !trusted(comment, self, marker.kind === "answer" ? "answer" : "marker", byAssociation)) continue;
     const n = marker.data.n;
     if (typeof n === "number" && Number.isInteger(n) && n > highest) highest = n;
   }
@@ -501,6 +523,8 @@ export interface ConventionsDeps {
   bodySha?(id: string): string | undefined;
   /** Scope Soup's records of the issues; absent on a board with no project configuration. */
   records?: Records;
+  /** Who besides the token may answer: people with push rights to the repository (decision 221). */
+  pushRights: PushRights;
 }
 
 /**
@@ -558,6 +582,8 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
 
   /** Issues with an open question. Their comments are listed again each poll, so a deleted one is seen (a free 304 when none changed). */
   const parkedIssues = new Set<string>();
+  /** Issues whose last read could not tell whether a reply's author may answer (`pushRights`), and when they may be read again for it. */
+  const unsure = new Map<string, number>();
 
   /**
    * The time of the issue's last `reopened` event, if it is newer than its `merged` marker. Read only for an open issue with
@@ -572,7 +598,10 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
   const recordsHere = async (): Promise<RecordsView | null> => (await deps.records?.read("none")) ?? null;
 
   const fill = async (item: WorkItem, comments: Iterable<RestComment> | undefined, records: RecordsView | null): Promise<WorkItem> => {
-    const thread = readThread(item.ref, [...(comments ?? [])], await selfLogin());
+    const list = [...(comments ?? [])];
+    const self = await selfLogin();
+    const rule = await deps.pushRights.mayAnswer(list, self);
+    const thread = readThread(item.ref, list, self, rule.may);
     const record = recordIn(records, item.ref);
     const filled = applyThread(item, thread, record, item.hostState === "open", deps.now(), (sha) => !!sha && deps.bodySha?.(item.ref.id) === sha);
     // GitHub does not say which issue a duplicate duplicates; the record does.
@@ -581,8 +610,13 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
       const reopened = await reopenedSince(item.ref.id, filled.merged.at);
       if (reopened) filled.merged.reopened = reopened;
     }
-    if ((filled.openQuestions?.length ?? 0) > 0) parkedIssues.add(item.ref.id);
+    const open = (filled.openQuestions?.length ?? 0) > 0;
+    if (open) parkedIssues.add(item.ref.id);
     else parkedIssues.delete(item.ref.id);
+    // A reader's push rights that could not be read: the issue is read again once they may be asked again, though its comments did not
+    // change; after a refusal only while a question waits there, so a lasting one does not keep every issue it met.
+    if (rule.failed && (rule.failed.passing || open)) unsure.set(item.ref.id, rule.failed.again);
+    else unsure.delete(item.ref.id);
     return filled;
   };
 
@@ -630,10 +664,12 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
       const changed = await pollComments(since);
       const gone = new Set<string>();
       for (const id of await relistParked(gone)) changed.add(id);
+      for (const [id, again] of unsure) if (again <= deps.now()) changed.add(id);
       // A parkedIssues issue that was transferred or deleted leaves the board now, not at the next full sync.
       const removed: Ref[] = [];
       const movedTo: Record<string, string> = {};
       for (const id of gone) {
+        unsure.delete(id);
         const ref = workRef(scope, Number(id));
         try {
           const item = await work.getWork(ref);
@@ -649,9 +685,21 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
       const listed = new Set(page.items.map((item) => item.ref.id));
       const extra: WorkItem[] = [];
       for (const id of changed) {
-        if (listed.has(id)) continue;
-        const item = await work.getWork(workRef(scope, Number(id)));
+        if (listed.has(id) || removed.some((each) => each.id === id)) continue;
+        const ref = workRef(scope, Number(id));
+        let item: WorkItem | null;
+        try {
+          item = await work.getWork(ref);
+        } catch (error) {
+          // Moved or deleted since its comments changed (or since its readers' rights failed): it leaves the board, as a `gone` one does.
+          if (!(error instanceof WorkGone)) throw error;
+          unsure.delete(id);
+          removed.push(ref);
+          if (error.movedTo) movedTo[`${ref.host}:${ref.kind}:${ref.id}`] = error.movedTo;
+          continue;
+        }
         if (item) extra.push(item);
+        else unsure.delete(id);
       }
       if (page.unchanged && extra.length === 0 && removed.length === 0) return page;
       const items = [...page.items, ...extra];
