@@ -241,9 +241,12 @@ function todoTurn(situation: Situation, ctx: TurnContext): Draft {
   if (session && isLive(session)) return sessionTurn(session, ctx);
   if (item.state === "waiting") return { actor: "nobody", tone: "blocked", reason: `waiting on the host (status "${item.hostState}")` };
   const job = ctx.index.jobByWork.get(refKey(item.ref));
-  // A step a person picked runs whatever the switches, below the level that shows its switch (decision 104): no switch words then.
+  // A step a person picked runs whatever the switches, below the level that shows its switch (decision 104): no switch words then. But
+  // not after Stop (every switch stopped), as the tick has it (`switchOnFor`, #482): it waits for Resume all.
   const level = ctx.index.snapshot.level;
-  const pickRuns = !!job?.picked && level !== undefined && level < STEP_LEVEL[job.step];
+  const { snapshot } = ctx.index;
+  const stopped = snapshot.triage === "stopped" && snapshot.implement === "stopped" && snapshot.review === "stopped" && snapshot.mergeQueue === "stopped";
+  const pickRuns = !!job?.picked && level !== undefined && level < STEP_LEVEL[job.step] && !stopped;
   if (ctx.index.snapshot.paused && !pickRuns) return { actor: "nobody", tone: "blocked", reason: "ready, but agents are paused (press Resume all)" };
   if (ctx.index.snapshot.usage?.status === "rejected") return { actor: "nobody", tone: "blocked", reason: `ready, but the usage limit is reached${resetWords(ctx)}` };
   // Its next step is the triage and triage is paused: it waits for that switch, not for a slot. (A stated size skips the triage from level 2.)

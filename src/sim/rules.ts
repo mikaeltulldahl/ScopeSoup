@@ -9,6 +9,7 @@ import { itemTextHash } from "../core/answerReuse.ts";
 import { lostText, textLines } from "../core/movedText.ts";
 import type { RestructureOp } from "../model/restructure.ts";
 import { refKey } from "../model/types.ts";
+import type { LogRecord, RecordedAnswer, WorkItem } from "../model/types.ts";
 import type { ItemWrite } from "./metaHost.ts";
 import type { Restructured } from "./world.ts";
 import { SIM_REVIEWERS } from "./world.ts";
@@ -1971,24 +1972,49 @@ export const RULES: Rule[] = [
   },
   {
     id: "R2",
-    why: "Where a person reviews every approved change, the merge queue takes only the revision a person approved after the reviewer did: their Approve, or their Merge queue pick (decision 212).",
+    why: "Where a person reviews every approved change, the merge queue takes only a revision a person approved after the reviewer did: their Approve (on any board, or on the host), or their Merge queue pick (decision 212).",
     check(o, prev, memo) {
-      const approved = (memo.approved ??= {}) as Record<string, string>;
-      // A person's Approve of the review it waited for, or their Merge queue pick: for the revision the reviewer approved then.
+      const approved = (memo.approved ??= {}) as Record<string, string[]>;
+      const add = (key: string, sha: string): void => {
+        const list = (approved[key] ??= []);
+        if (!list.includes(sha)) list.push(sha);
+      };
+      // A person's Merge queue pick on this board, or their Approve of the review it waited for: for the revision the reviewer approved then.
       for (const r of o.requests) {
         if (r.status !== 200 || r.item === undefined) continue;
         const before = prev?.items.find((each) => each.key.endsWith(`:${r.item}`));
         const head = before?.job?.reviewedHead;
         if (!head) continue;
         const approves = r.path === "/api/answer" && parkedOf(before!.job)?.as === "needs-review" && picks(String(r.body.answer ?? ""), "Approve");
-        if (approves || (r.path === "/api/item/move" && r.body.to === "merge-queue")) approved[before!.key] = head;
+        if (approves || (r.path === "/api/item/move" && r.body.to === "merge-queue")) add(before!.key, head);
+      }
+      // A person's Approve as the Item's shared record has it, given on any machine's board or on the host (decision 221): for the
+      // revision of the newest review line before the person's review was asked.
+      for (const i of o.items) {
+        const reviewedBefore = (log: readonly LogRecord[], at: number): string | undefined => {
+          const line = log.filter((each) => each.kind === "review" && each.by.agent && Date.parse(each.at) <= at).at(-1);
+          return typeof line?.fields.sha === "string" ? line.fields.sha : undefined;
+        };
+        const log = i.item.log ?? [];
+        for (const answer of log) {
+          if (answer.kind !== "answer" || answer.by.agent || !picks(String(answer.fields.answer ?? ""), "Approve")) continue;
+          const asked = log.find((q) => q.kind === "question" && q.fields.parked === "needs-review" && ((typeof answer.fields.toSet === "string" && q.fields.set === answer.fields.toSet) || (typeof answer.fields.to === "string" && Date.parse(answer.fields.to) === Date.parse(q.at))));
+          const sha = asked && reviewedBefore(log, Date.parse(asked.at));
+          if (sha) add(i.key, sha);
+        }
+        const record = i.item.hostRecord?.log ?? [];
+        for (const answer of i.item.answers ?? []) {
+          if (!answer.review || !answer.askedAt || !picks(answer.answer, "Approve")) continue;
+          const sha = reviewedBefore(record, Date.parse(answer.askedAt));
+          if (sha) add(i.key, sha);
+        }
       }
       if (!o.personReviews || !prev) return null;
       return first(o.items, (i) => {
         const was = prevOf(prev, i.key)?.job;
         // What the queue took, not what was reviewed: a commit while it waited (a chat turn, a push) is not what the person approved.
         if (!i.job?.queued || was?.queued !== undefined) return null;
-        return approved[i.key] === i.job.queued ? null : `${i.id} went into the merge queue at ${i.job.queued.slice(0, 7)}, which no person approved after its reviewer did`;
+        return approved[i.key]?.includes(i.job.queued) ? null : `${i.id} went into the merge queue at ${i.job.queued.slice(0, 7)}, which no person approved after its reviewer did`;
       });
     },
   },
@@ -2044,7 +2070,74 @@ export const RULES: Rule[] = [
       });
     },
   },
+  // --- Q. Questions asked again (#489) ---
+  {
+    id: "Q1",
+    why: "A question a person answered is not asked again on the same Item while the answer stands (#489), as the asking machine knew it: not because the park it was asked in was replaced by another (a link proposal withdrawn). The same question is the same words of an agent's decision (a triage's or an implementor's; several decisions of one triage are all asked by design), a link or duplicate proposal aside (asked again after a reject by design); Scope Soup's own questions on the work as it is (a person's review, an escalation) are asked again for each new state of the work. The answer stands while the Item's text is the text it was given on, and until the Item's state changes (closed, reopened), a person restarts its work (Triage, To do, Backlog) or rejects a triage's rewrite.",
+    check(o, prev, memo) {
+      const seen = (memo.seen ??= {}) as Record<string, true>;
+      const me = o.machine ?? "laptop-a";
+      return first(o.items, (i) => {
+        const log = i.host?.log ?? [];
+        for (const line of log) {
+          if (line.kind !== "question" || !line.by.agent) continue;
+          const id = `${i.key}|${line.at}|${String(line.fields.question)}`;
+          if (seen[id]) continue;
+          seen[id] = true;
+          // What this machine knew before the step: only its own questions, and only one it asked in this step.
+          if (!prev || (line.by.machine ?? me) !== me) continue;
+          // Several decisions of one triage are all asked, a recorded answer or not (only a single one is answered from it).
+          const set = line.fields.set;
+          if (!Array.isArray(line.fields.asks) && log.some((other) => other !== line && other.kind === "question" && other.by.agent && set !== undefined && other.fields.set === set)) continue;
+          const found = answerStanding(i.host!, log, prev.answers.filter((answer) => !answersLine(answer, line, log)), asksOf(line.fields));
+          if (found) return `${i.id}: "${found.question}" was asked again at ${line.at}, though ${found.by} answered it at ${found.at} ("${found.answer}") and nothing since made that stale`;
+        }
+        return null;
+      });
+    },
+  },
 ];
+
+const strOf = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+/** A triage's proposal (a link or a duplicate) or Scope Soup's own question on a rewrite: asked again after a reject by design (Q1). */
+const isProposal = (text: string): boolean => /^Triage proposes a link: |^Triage found \S+ a duplicate of |^Triage(?: rewrite)?, round \d+/.test(text);
+/**
+ * The decisions a question line asks a person (Q1): a rewrite's questions (`asks`), or the line's own question when an agent's decision
+ * parked it (needs-decision, with options). Proposals aside, and Scope Soup's own words about the work as it is (a person's review, an
+ * escalation, a branch), which it asks again for each new state of the work.
+ */
+const asksOf = (fields: Record<string, unknown>): string[] => {
+  if (Array.isArray(fields.asks)) return fields.asks.map(strOf).filter((each) => each !== "" && !isProposal(each));
+  const decision = fields.parked === "needs-decision" && Array.isArray(fields.options) && fields.options.length > 0 && fields.branch === undefined && fields.rewrite === undefined && fields.proposal === undefined;
+  const question = strOf(fields.question);
+  return decision && question !== "" && !isProposal(question) ? [question] : [];
+};
+
+/**
+ * A person's answer on the Item to one of `asked` that stands (Q1): given on the Item's text as it is now, with no line since (at its time or
+ * later: the clocks of two machines and an answer's whole seconds do not order lines of one instant) that changes the Item's state, restarts
+ * its work, or rejects a triage's rewrite.
+ */
+function answerStanding(item: WorkItem, log: readonly LogRecord[], answers: readonly RecordedAnswer[], asked: readonly string[]): RecordedAnswer | undefined {
+  const hash = itemTextHash(item);
+  const ends = (line: LogRecord): boolean => {
+    if (line.kind === "edited") return line.fields.restart !== undefined || line.fields.state !== undefined || (Array.isArray(line.fields.changed) && line.fields.changed.includes("state"));
+    return line.kind === "answer" && !line.by.agent && /^Rejected/.test(strOf(line.fields.answer));
+  };
+  return answers.find((answer) => refKey(answer.subject) === refKey(item.ref) && answer.textHash === hash && asked.includes(strOf(answer.question))
+    && !log.some((line) => ends(line) && Date.parse(line.at) >= Date.parse(answer.at)));
+}
+
+/**
+ * Whether `answer` answers the question line `asked` itself (Q1): by the park's set it was given to, or by its answer line in the log naming
+ * that line or its set. A line written late (owed in the outbox) may reach the log after a person answered it from the job.
+ */
+function answersLine(answer: RecordedAnswer, asked: LogRecord, log: readonly LogRecord[]): boolean {
+  const set = asked.fields.set;
+  if (set !== undefined && answer.set === set) return true;
+  return log.some((line) => line.kind === "answer" && !line.by.agent && strOf(line.fields.answer) === answer.answer.trim()
+    && ((set !== undefined && line.fields.toSet === set) || (typeof line.fields.to === "string" && Date.parse(line.fields.to) === Date.parse(asked.at))));
+}
 
 /** What is wrong with what was written for a restructuring: read from the Items' files as each write left them, not from Scope Soup's own record. */
 function writtenWrong(o: Observation, id: string, restructured: Restructured): string | null {

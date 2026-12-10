@@ -404,9 +404,9 @@ export function createHostActions(deps: HostActionsDeps): Actions {
     // Deleted questions are kept in the records, and the other open ones withdrawn; the re-read goes into the store at once.
     ...(write?.withdrawQuestions
       ? {
-        async withdrawQuestions(item: Ref, deleted: { question: string; n?: number }[]) {
+        async withdrawQuestions(item: Ref, deleted: { question: string; n?: number }[], only?: "reviews") {
           if (!mine(item)) return;
-          await write.withdrawQuestions!(item, deleted);
+          await write.withdrawQuestions!(item, deleted, only);
           await readAfterWrite(item);
         },
       }

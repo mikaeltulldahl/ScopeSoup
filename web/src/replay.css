@@ -1,13 +1,27 @@
-/* Replay (#454): the board as it was. The bar stays in sight and says so; a dashed line sets the board off from now. */
-.past-bar { position: sticky; top: 0; z-index: 5; display: flex; flex-direction: column; gap: 6px; padding: 8px var(--gap); background: var(--yours-soft); border-bottom: 2px solid var(--yours); }
+/* Rewind (#454): the Overview as it was. A slim time bar stays in sight and says so; a plain grey edge sets the board off from now. Neutral
+   colours on purpose: amber (--yours) means a question for a person on the board, and the moving and done colours mean lanes. */
+.past-bar { position: sticky; top: 0; z-index: 5; display: flex; flex-direction: column; gap: 4px; margin-bottom: var(--gap); padding: 6px 10px; background: var(--sunken); border: 1px solid var(--line); border-radius: var(--radius); }
 .past-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
-.past-mark { padding: 2px 10px; border-radius: 999px; background: var(--yours); color: var(--surface); }
+.past-mark { padding: 2px 10px; border-radius: 999px; background: var(--muted); color: var(--surface); }
 .past-time { font-size: 1.05rem; font-weight: 650; }
 .past-files { display: flex; gap: 6px; margin-left: auto; }
-.past-back { border-color: var(--yours); color: var(--yours); font-weight: 650; }
-.past-play { min-width: 5rem; }
-.past-count { flex: 1; color: var(--muted); }
-.past-board { display: grid; gap: var(--gap); padding: 8px; border: 2px dashed var(--yours-line); border-radius: var(--radius); }
+.past-back { font-weight: 650; }
+.past-sym { min-width: 2.2rem; padding-inline: 6px; font-size: 1rem; line-height: 1; }
+.past-play { min-width: 3rem; }
+.past-scrub { flex: 1; min-width: 8rem; max-width: 24rem; accent-color: var(--muted); }
+.past-count { color: var(--muted); }
+.past-board { display: grid; gap: var(--gap); padding: 8px; border: 1px solid var(--line); border-left: 4px solid var(--muted); border-radius: var(--radius); }
+/* The list of events beside the board, newest first: the row shown is marked, and a press on a row goes there. */
+.past-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 300px); gap: var(--gap); align-items: start; }
+.past-events { position: sticky; top: 96px; max-height: calc(100vh - 110px); display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); font-size: 0.85rem; }
+.past-events-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.past-close { color: var(--muted); text-decoration: none; padding: 0 4px; }
+.past-events ol { list-style: none; margin: 0; padding: 4px; overflow-y: auto; }
+.past-events li button { display: grid; width: 100%; padding: 4px 8px; text-align: left; background: none; border: 0; border-left: 3px solid transparent; border-radius: 0; }
+.past-events li[aria-current] button { background: var(--sunken); border-left-color: var(--muted); }
+.past-event { overflow-wrap: anywhere; }
+.past-event-meta { font-size: 0.78rem; }
+@media (max-width: 900px) { .past-layout { grid-template-columns: minmax(0, 1fr); } .past-events { position: static; max-height: 40vh; } }
 /* The switches of then are not known: none are drawn. */
 .past-board .lane-switch { display: none; }
 .past-board .vote, .past-board .card-triage { display: none; }
@@ -15,11 +29,9 @@
 .past-board .your-turn { height: 164px; align-content: start; }
 .past-board .your-turn-list { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(240px, 320px); overflow: hidden; }
 /* Only the board, in one screen, for a video: what does not fit fades out at the foot. */
-.past-clean { position: fixed; inset: 0; max-width: none; padding: 12px 16px 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; background: var(--bg); cursor: none; }
+.past-clean { position: fixed; inset: 0; z-index: 20; max-width: none; padding: 12px 16px 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; background: var(--bg); cursor: none; }
 .past-clean .past-board { border: 0; padding: 2px; overflow: hidden; align-content: start; mask-image: linear-gradient(#000 calc(100% - 48px), transparent); }
 .past-clean .chevron, .past-clean .when { display: none; }
 .past-caption { display: flex; align-items: center; gap: 12px; height: 60px; font-size: 1.05rem; }
 .past-said { display: grid; min-width: 0; min-height: 1.4em; margin: 0; }
 .past-said > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.past-note { margin: 0; color: var(--muted); font-size: 0.82rem; }
-.replay-link { text-align: right; }

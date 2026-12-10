@@ -21,7 +21,7 @@
 import { restructuringNow } from "../core/restructure.ts";
 import { parseFinding } from "../core/rounds.ts";
 import { personScope, triageScope } from "../core/scope.ts";
-import type { LogRecord, OpenQuestion, WorkItem } from "../model/types.ts";
+import type { LogRecord, OpenQuestion, RecordedAnswer, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { holdStands } from "../model/people.ts";
 import { linkAsked, rewriteAsks } from "../core/questions.ts";
@@ -32,7 +32,7 @@ import { plainText } from "./hostText.ts";
 import type { Ask, Decision, Finding, Job, JobParked, JobStep, ParkedAs } from "./jobs.ts";
 import { atStep, editParked, owesHandOver, parkJob, parkedOf, pick, plainParked, proposing, stepAt, APPROVED, WRAPPED_UP } from "./jobs.ts";
 import { workBranch, workspaceKey } from "./paths.ts";
-import { approves, personFindings } from "../core/personReview.ts";
+import { approves, personFindings, reviewMove } from "../core/personReview.ts";
 import { asksForSplit } from "./scope.ts";
 
 const SEEN_KEY = "orchestrator.logs_read";
@@ -257,6 +257,14 @@ export function jobFromHost(item: WorkItem): Job | null {
   }
 
   const asked = open[open.length - 1];
+  // A person's review of the approved change waits again at the review step, its comment's answer read from the host (decision 221);
+  // only for a revision the reviewer approved, the newest. Else the change is reviewed again, and a person asked again after that.
+  if (asked?.review) {
+    job.at = atStep("review");
+    if (!approved) return job;
+    parkJob(job, { as: "needs-review", reason: asked.question, at: asked.at, ...(asked.id ? { questions: [asked.id] } : {}), askedAt: asked.at });
+    return job;
+  }
   if (asked) {
     const set = asked.proposal ? [] : open.filter((question) => !question.proposal && question.question.trim() !== "");
     if (set.length > 1) parkOnDecisions(job, set);
@@ -266,7 +274,52 @@ export function jobFromHost(item: WorkItem): Job | null {
     if (parked.as === "needs-decision") editParked(job, { ...parked, questions: ids, askedAt: asked.at });
     return job;
   }
+  // A person's review answered on the host, and nothing done since: Approve hands that revision over, findings go to the implementor.
+  const reviewed = reviewAnswered(item, log);
+  if (reviewed !== undefined) return afterPersonReview(job, approved, reviewed);
   return resumeFromLines(job, log, sessions, approved);
+}
+
+/**
+ * The answer to a person's review of the approved change on a GitHub or Jira Item (decision 221), when that review is the newest question
+ * answered there, it asked about the revision of the log's newest review, and the work did not go on since that review: no restart,
+ * close or reopen, no new revision or review, and no session after it but the review's own, which names no next step. The log's times
+ * are its machines' clocks and the comment's the host's, so they are not compared: the log's order and the revision the question names
+ * say it (fail closed: a question that names no revision is not taken). Pure.
+ */
+function reviewAnswered(item: WorkItem, log: readonly LogRecord[]): string | undefined {
+  const answered = (item.answers ?? []).filter((answer) => answer.askedAt !== undefined && !Number.isNaN(Date.parse(answer.askedAt)));
+  const newest = answered.reduce<RecordedAnswer | undefined>((last, each) => (!last || Date.parse(each.askedAt!) >= Date.parse(last.askedAt!) ? each : last), undefined);
+  if (!newest?.review) return undefined;
+  const at = log.findLastIndex((line) => line.kind === "review");
+  const sha = at < 0 ? "" : str(log[at]!.fields.sha);
+  if (sha.length < 7 || !(newest.question ?? "").includes(sha.slice(0, 7))) return undefined;
+  const since = log.slice(at + 1);
+  if (since.some((line) => resetsWork(line) || line.kind === "revision")) return undefined;
+  const ended = since.filter((line) => line.kind === "session" && line.fields.wrapUp !== true);
+  if (ended.length > 1 || ended.some((line) => line.fields.next !== undefined || line.fields.role !== "review")) return undefined;
+  return newest.answer;
+}
+
+/**
+ * A person's review of the approved change answered (decision 212): Approve hands that revision over; anything else is findings for the
+ * implementor, whatever the setting says now. A revision newer than the approved one is reviewed first.
+ */
+function afterPersonReview(job: Job, approved: boolean, text: string | undefined): Job {
+  // Answered by a move on the board: that move, not findings (decision 221). Its pick was the job's, lost with the store.
+  // A move needs no approved revision; an Approve (or a Merge queue move) does, else the change is reviewed again.
+  const move = reviewMove(text);
+  if (move === "todo" || move === "triage") job.at = atStep("triage");
+  else if (move === "implement") job.at = { kind: "implement", run: { is: "waiting" } };
+  else if (!approved || move === "in-review") job.at = atStep("review");
+  else if (approves(text) || move === "merge-queue") {
+    job.at = { kind: "hand-over", step: "review" };
+    if (job.reviewedHead !== undefined) job.personApproved = job.reviewedHead;
+  } else {
+    job.at = { kind: "implement", run: { is: "waiting" } };
+    job.resumeWith = personFindings(text);
+  }
+  return job;
 }
 
 /**
@@ -313,7 +366,9 @@ function fromLines(item: WorkItem, log: readonly LogRecord[], startedAt: string)
   if (implement) job.implement = { done: true, summary: str(implement.fields.summary) };
   const review = of("review").pop();
   if (review) {
-    const findings: Finding[] = (Array.isArray(review.fields.findings) ? review.fields.findings : []).filter((text): text is string => typeof text === "string").map((text) => ({ severity: "must", text }));
+    // Each finding's severity as its line has it (`[must]` or `[should]`); one without is a `must`. The text keeps the mark, as the
+    // implementor is told it.
+    const findings: Finding[] = (Array.isArray(review.fields.findings) ? review.fields.findings : []).filter((text): text is string => typeof text === "string").map((text) => ({ severity: parseFinding(text).severity ?? "must", text }));
     job.review = { verdict: review.fields.verdict === "pass" ? "approve" : "changes", findings: roundFindings(log, review) ?? findings, ...(str(review.fields.person) ? { person: str(review.fields.person) } : {}) };
     if (str(review.fields.sha)) job.reviewedHead = str(review.fields.sha);
     if (str(review.fields.criterion)) job.personAsked = str(review.fields.criterion);
@@ -332,7 +387,7 @@ ${str(line.fields.focus)}`, line])).values()];
         const parsed = parseFinding(text);
         return { severity: parsed.severity ?? "must", text: parsed.text };
       });
-      return { role: str(line.fields.reviewer), key: str(line.fields.focus), head: job.head ?? "", review: { verdict: line.fields.verdict === "pass" ? "approve" : "changes", findings, ...(str(line.fields.person) ? { person: str(line.fields.person) } : {}) } };
+      return { role: str(line.fields.reviewer), key: str(line.fields.focus), head: job.head ?? "", review: { verdict: line.fields.verdict === "pass" ? "approve" : "changes", findings, ...(str(line.fields.person) ? { person: str(line.fields.person) } : {}) }, ...(str(line.fields.criterion) ? { asked: str(line.fields.criterion) } : {}) };
     });
   }
   // The newest revision has a passing review. A revision line a host outage lost: the review names the revision it read (#268).
@@ -368,7 +423,7 @@ function roundFindings(log: readonly LogRecord[], review: LogRecord): Finding[] 
   if (lines.length === 0) return undefined;
   const newest = [...new Map(lines.map((line) => [`${str(line.fields.reviewer)}
 ${str(line.fields.focus)}`, line])).values()];
-  return newest.flatMap((line) => (Array.isArray(line.fields.findings) ? line.fields.findings : []).filter((text): text is string => typeof text === "string").map((text) => ({ severity: "must" as const, text: `(${str(line.fields.reviewer)}) ${text}` })));
+  return newest.flatMap((line) => (Array.isArray(line.fields.findings) ? line.fields.findings : []).filter((text): text is string => typeof text === "string").map((text) => ({ severity: parseFinding(text).severity ?? "must", text: `(${str(line.fields.reviewer)}) ${text}` })));
 }
 
 /** A review that asked for changes and no revision since: a fresh implementor gets the findings. The log's findings already carry their severity and file. */
@@ -406,20 +461,8 @@ function resumeFromLines(job: Job, log: readonly LogRecord[], sessions: readonly
     pick(job, answered.by, "hand-over");
     return job;
   }
-  // A person's review of the approved change (decision 212): Approve hands that revision over; anything else is findings for the
-  // implementor, whatever the setting says now.
-  if (answered?.line.fields.parked === "needs-review") {
-    // A revision newer than the approved one is reviewed first.
-    if (!approved) job.at = atStep("review");
-    else if (approves(answered.text)) {
-      job.at = { kind: "hand-over", step: "review" };
-      if (job.reviewedHead !== undefined) job.personApproved = job.reviewedHead;
-    } else {
-      job.at = { kind: "implement", run: { is: "waiting" } };
-      job.resumeWith = personFindings(answered.text);
-    }
-    return job;
-  }
+  // A person's review of the approved change (decision 212).
+  if (answered?.line.fields.parked === "needs-review") return afterPersonReview(job, approved, answered.text);
   if (answered) {
     toImplement(job, answered.line, approved);
     return job;

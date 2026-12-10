@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { CardView } from "../core/views.ts";
-import type { RecordedAnswer, ScopeSoupEvent, WorkItem } from "../model/types.ts";
+import type { LogRecord, RecordedAnswer, ScopeSoupEvent, WorkItem } from "../model/types.ts";
 import type { Job, JobAt } from "../orchestrator/jobs.ts";
 import type { SessionRequest } from "../orchestrator/ports.ts";
 import { FakeGit } from "./git.ts";
@@ -15,7 +15,7 @@ import { play } from "./play.ts";
 import type { Rule } from "./rules.ts";
 import { RULE_IDS, RULES } from "./rules.ts";
 import type { W } from "./waits.ts";
-import { wText } from "./waits.ts";
+import { waitsFor, wText } from "./waits.ts";
 import type { Action, Ledger, Restructured } from "./world.ts";
 import type { ItemFields } from "../hosts/metaBranch/item.ts";
 import type { RestructureOp } from "../model/restructure.ts";
@@ -1086,6 +1086,18 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("R2", waiting, answer("Rename the function."), queued(true)) ?? "", /which no person approved/, "findings approve nothing");
     // A commit made while it waited (a chat turn, a push) is not what the person approved: what the queue took is compared.
     assert.match(fires("R2", waiting, answer("Approve: into the merge queue"), queued(true, "2".repeat(40))) ?? "", /2222222, which no person approved/);
+    // An Approve on another machine's board or on the host is in the Item's shared record: for the revision the review before it read
+    // (decision 221; multiplayer seed 1, GitHub seed 2).
+    const by = { who: "scopesoup", machine: "laptop-b", agent: true };
+    const reviewLine = { at: AT, by, kind: "review", fields: { sha: head, verdict: "pass" } };
+    const asked = { at: "2026-11-18T10:00:01.000Z", by, kind: "question", fields: { question: "Review it.", parked: "needs-review", set: "1@2026-11-18T10:00:01.000Z" } };
+    const given = (text: string) => ({ at: "2026-11-18T10:00:02.000Z", by: { who: "Ada", machine: "laptop-b", agent: false }, kind: "answer", fields: { answer: text, toSet: "1@2026-11-18T10:00:01.000Z" } });
+    const logged = (text: string) => obs({ personReviews: true, items: [item("A-1", { kind: "person", why: "review" }, { item: workItem("A-1", { log: [reviewLine, asked, given(text)] }), job: waiting.items[0]!.job! })] });
+    assert.equal(fires("R2", waiting, logged("Approve"), queued(true)), null);
+    assert.match(fires("R2", waiting, logged("Rename it."), queued(true)) ?? "", /which no person approved/);
+    const onHost = (text: string) => obs({ personReviews: true, items: [item("A-1", { kind: "person", why: "review" }, { item: workItem("A-1", { hostRecord: { log: [reviewLine], rewriteRounds: 0, rewriteQuestions: [] }, answers: [{ subject: workItem("A-1").ref, to: "50", question: "Review it.", askedAt: asked.at, review: true, answer: text, by: "kim", at: AT }] }), job: waiting.items[0]!.job! })] });
+    assert.equal(fires("R2", waiting, onHost("Approve"), queued(true)), null);
+    assert.match(fires("R2", waiting, onHost("Not yet."), queued(true)) ?? "", /which no person approved/);
   });
   it("R3", "a round of review roles passes though a role failed, or without every role's verdict (#463)", () => {
     const sha = "1".repeat(40);
@@ -1110,6 +1122,39 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("R5", picked, at({})), null, "the round's verdict takes it");
     const asked = obs({ items: at({ reviewers: [verdict] }).items, requests: [{ step: 1, path: "/api/item/move", body: { to: "todo" }, status: 200, response: {}, item: "A-1" }] });
     assert.equal(fires("R5", picked, asked), null, "a person's own change");
+  });
+  it("Q1", "a question a person answered asked again while the answer stands (#489)", () => {
+    const soup = { who: "scopesoup", agent: true, machine: "laptop-a" };
+    const ada = { who: "Ada", agent: false, machine: "laptop-a" };
+    const LATER = "2026-11-18T10:05:00.000Z";
+    const asked = (set: string, asks: string[], at = AT) => ({ at, by: soup, kind: "question", fields: { question: `Triage, round 1: ${asks.join(" ")}`, set: `${set}@${at}`, rewrite: 1, asks } });
+    const edited = (fields: Record<string, unknown>) => ({ at: LATER, by: ada, kind: "edited", fields });
+    const rejected = { at: LATER, by: ada, kind: "answer", fields: { answer: "Rejected the triage's rewrite: work from the description as it stands." } };
+    const text = workItem("A-1", { body: "Do it." });
+    const answer = (over: Partial<RecordedAnswer> = {}): RecordedAnswer => ({ subject: text.ref, answer: "yes 10", by: "Ada", at: AT, question: "Should it do part 10?", textHash: itemTextHash(text), ...over });
+    const step = (log: LogRecord[], answers: RecordedAnswer[], over: Partial<WorkItem> = {}) => {
+      const now = { ...text, ...over, log };
+      return obs({ machine: "laptop-a", answers, items: [item("A-1", NOTHING, { item: now, host: now })] });
+    };
+    const first = [asked("1", ["Should it do part 10?", "Triage proposes a link: A-1 is related to A-2 \"Other\"."])];
+    const again = [...first, asked("2", ["Should it do part 10?"], LATER)];
+    assert.match(fires("Q1", step(first, [answer()]), step(again, [answer()])) ?? "", /A-1: "Should it do part 10\?" was asked again at .*, though Ada answered it/);
+    // Not answered, or answered on another text, or something since that makes the answer stale.
+    assert.equal(fires("Q1", step(first, []), step(again, [])), null);
+    assert.equal(fires("Q1", step(first, [answer()]), step(again, [answer()], { body: "Do it otherwise." })), null, "the Item's text changed");
+    assert.equal(fires("Q1", step(first, [answer()]), step([...first, edited({ changed: ["work"], restart: "triage" }), ...again.slice(1)], [answer()])), null, "a person sent it back to Triage");
+    assert.equal(fires("Q1", step(first, [answer()]), step([...first, rejected, ...again.slice(1)], [answer()])), null, "the rewrite was rejected");
+    assert.equal(fires("Q1", step(first, [answer()]), step([...first, edited({ changed: ["state"], state: "todo" }), ...again.slice(1)], [answer()])), null, "reopened");
+    // A link proposal is asked again after a reject; another machine's question is that machine's knowledge.
+    const proposal = answer({ question: "Triage proposes a link: A-1 is related to A-2 \"Other\"." });
+    assert.equal(fires("Q1", step(first, [proposal]), step([...first, asked("2", [proposal.question!], LATER)], [proposal])), null);
+    const elsewhere = [...first, { ...asked("2", ["Should it do part 10?"], LATER), by: { ...soup, machine: "laptop-b" } }];
+    assert.equal(fires("Q1", step(first, [answer()]), step(elsewhere, [answer()])), null);
+    // An agent's decision parked alone is one too; Scope Soup's own question on a person's review is asked again for each new state of the work.
+    const one = (question: string, parked: string, at = LATER) => ({ at, by: soup, kind: "question", fields: { question, options: [{ label: "yes 10", description: "go" }], parked, set: `2@${at}` } });
+    assert.match(fires("Q1", step(first, [answer()]), step([...first, one("Should it do part 10?", "needs-decision")], [answer()])) ?? "", /asked again/);
+    const review = "The reviewer approved scopesoup/A-1 at 0000000. A person reviews it before the merge queue.";
+    assert.equal(fires("Q1", step(first, [answer({ question: review })]), step([...first, one(review, "needs-review")], [answer({ question: review })])), null);
   });
   it("R4", "a review session that is no role's, on another model, or a parallel one shown earlier sessions (#463)", () => {
     const review = (over: Partial<SessionRequest>, reviewers: "serial" | "parallel" = "parallel") => obs({ reviewers, started: [started("A-1", "review", over)] });
@@ -1379,6 +1424,30 @@ describe("drafts agents propose (decision 173)", { concurrency: 1 }, () => {
     const result = await play(1, { items: 1, level: 3, slots: 2, steps: 20, profile: "calm" }, steps, RULES.filter((each) => each.id.startsWith("N")));
     assert.deepEqual(result.failures, []);
     assert.deepEqual(["draft-proposed", "lane-todo", "draft-approve"].map((what) => result.seen.get(what) ?? 0), [1, 1, 1]);
+  });
+});
+
+describe("the checker's own mistakes on long seeds 22 and 90 (#482)", { concurrency: 1 }, () => {
+  test("H5 and A6: long seed 22, shrunk: after Stop, a person's In review pick at level 2 waits for the switch, not a slot", async () => {
+    const options = { items: 12, level: 2, slots: 2, steps: 600, profile: "normal", ageing: true, personReviews: true, reviewers: "serial" } as const;
+    const steps: Action[] = [
+      { kind: "tick" }, { kind: "end", item: "A-1", v: 47573 }, { kind: "tick" }, { kind: "clock", ms: 10800000 }, { kind: "tick" }, { kind: "end", item: "A-1", v: 612323 },
+      { kind: "tick" }, { kind: "answer", item: "A-1", v: 211483 }, { kind: "move", item: "A-2", v: 390378 }, { kind: "inside-tick", inner: { kind: "reopen", item: "A-12" } },
+      { kind: "move", item: "A-1", v: 299025, keen: true }, { kind: "switch", to: "stop" }, { kind: "tick" },
+    ];
+    await holdsOn("H5", options, steps);
+    await holdsOn("A6", options, steps);
+  });
+
+  test("A4: long seed 90: a merged job of an Item reopened since is over, and the Item waits as one with no job", () => {
+    const sha = "a".repeat(40);
+    const merged = job("A-1", { at: { kind: "merged", step: "implement", sha } });
+    const input = (item: WorkItem) => ({
+      item, job: merged, live: [], open: new Map(), switches: { triage: "started", implement: "started", review: "started" }, level: 3, usageReserve: false, now: AT, liveCount: 0, slots: 1, busy: [], claimant: "scopesoup@laptop-a",
+    });
+    assert.equal(wText(waitsFor(input(workItem("A-1", { merged: { sha, target: "main", at: AT, reopened: AT } })))), "not-started");
+    // Merged and not reopened (its close is owed, say): nothing waits.
+    assert.equal(wText(waitsFor(input(workItem("A-1", { merged: { sha, target: "main", at: AT } })))), "nothing");
   });
 });
 

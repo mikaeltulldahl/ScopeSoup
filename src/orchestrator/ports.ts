@@ -234,9 +234,9 @@ export interface Actions {
   askQuestions?(item: Ref, questions: QuestionWrite[]): Promise<{ ids: string[]; at: string; numbers?: number[] } | null>;
   /**
    * Question comments were deleted on the item's host: the host keeps them (with their numbers, never used again) so every
-   * prompt names them, and withdraws the item's other open questions. Reads the item back.
+   * prompt names them, and withdraws the item's other open questions (with `only` "reviews", its open person's reviews). Reads the item back.
    */
-  withdrawQuestions?(item: Ref, deleted: { question: string; n?: number }[]): Promise<void>;
+  withdrawQuestions?(item: Ref, deleted: { question: string; n?: number }[], only?: "reviews"): Promise<void>;
   /** Posts the answer to question `to` (null: to none) and reads the item back. Throws `AlreadyAnswered` for a second answer. */
   answerQuestion?(item: Ref, to: string | null, answer: AnswerWrite): Promise<{ open: number } | null>;
   /** Several answers posted together in one comment, then the item read back. */

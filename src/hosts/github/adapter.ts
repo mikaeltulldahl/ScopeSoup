@@ -12,6 +12,7 @@ import type { Records } from "../records.ts";
 import { besideHost, checkVerdicts, recordWrites, withRecords, writeVerdicts } from "../records.ts";
 import type { ThreadRead } from "../threadWrites.ts";
 import { threadWrites } from "../threadWrites.ts";
+import { pushRights } from "./pushRights.ts";
 import { assumptionBody, batchBody, mergedBody, readMarker, readThread, withConventions } from "./conventions.ts";
 import type { Scope } from "./map.ts";
 import { actorOf, ASSUMPTION_LABEL, changeRef, CHECK_GREEN, hasLabel, issueRefFromUrl, issueToWork, labelNames, NEEDS_DECISION_LABEL, pullToChange, runToRun, runnerToRunner, spliceBody, TODO_LABEL, workRef } from "./map.ts";
@@ -49,6 +50,8 @@ export interface GitHubConfig {
   records?: Records;
   /** Told the name of each label Scope Soup created (not one that existed), for offboarding's manifest. */
   onLabelCreated?: (name: string) => void;
+  /** Told once when the token may not read who has push rights (decision 221), for the person to see. Default `console.warn`. */
+  onRightsRefused?: (line: string) => void;
 }
 
 export interface GitHubHost extends Host {
@@ -245,8 +248,10 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     },
   };
 
+  // Who may answer: people with push rights, asked of GitHub and kept a while (decision 221).
+  const rights = pushRights(client, now, config.onRightsRefused ?? ((line: string) => console.warn(line)));
   const commented = config.conventions
-    ? withConventions(plainWork, { client, scope, ownLogin, now, bodySha: (id) => bodyShas.get(id), ...(records ? { records } : {}) })
+    ? withConventions(plainWork, { client, scope, ownLogin, now, pushRights: rights, bodySha: (id) => bodyShas.get(id), ...(records ? { records } : {}) })
     : plainWork;
   const work = records ? withRecords(commented, records, scope.host) : commented;
 
@@ -563,11 +568,16 @@ export function createGitHubHost(config: GitHubConfig): GitHubHost {
     if (missed.length > 0) throw new Error(`GitHub answered but did not apply it on #${subject.id} (${missed.join("; ")}). Labels, assignees and dependencies need push access.`);
   };
 
-  /** The issue's comments (the path the conventions layer lists too, so they share one ETag) and its questions and answers. */
+  /**
+   * The issue's comments (the path the conventions layer lists too, so they share one ETag) and its questions and answers; `unsure` when a
+   * reply's author's push rights could not be read now, a failure that may pass.
+   */
   async function threadOf(subject: Ref): Promise<ThreadRead> {
     const self = await ownLogin();
     const comments = (await client.list<RestComment>(r(`/issues/${subject.id}/comments?per_page=100`))).data;
-    return { comments, self, thread: readThread(subject, comments, self?.toLowerCase() ?? null) };
+    const own = self?.toLowerCase() ?? null;
+    const rule = await rights.mayAnswer(comments, own);
+    return { comments, self, thread: readThread(subject, comments, own, rule.may), ...(rule.failed?.passing ? { unsure: true as const } : {}) };
   }
 
   /** A comment over the limit is refused before anything is written. */

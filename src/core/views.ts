@@ -318,6 +318,27 @@ export interface ResourcesView {
   }[];
 }
 
+/** A session that ended at a step of Replay: its role, model and verdict, never its text, so the clean view may show it. */
+export interface PastAgentView {
+  /** The card's key. */
+  key: string;
+  role: string;
+  model?: string;
+  outcome: string;
+  ready?: boolean;
+  size?: string;
+  questions?: number;
+}
+
+/** A step of Rewind (#454): a commit of the meta branch that changed an Item, what it did in a few words, and who did it. */
+export interface PastStepView {
+  commit: string;
+  at: string;
+  label: string;
+  /** A person's name, "Scope Soup", or an agent's role and model. */
+  who?: string;
+}
+
 export interface BoardView {
   /** The server's clock when the view was built. The browser animates from it. */
   now: string;
@@ -340,6 +361,11 @@ export interface BoardView {
   withoutTriage?: number;
   /** Set by the server when the board as it was can be replayed: the Items are on the meta branch (#454). */
   replay?: true;
+  /**
+   * Replay (#454), on a board of the past only: the sessions whose `session` line this step wrote, by card. Their cards show them at
+   * work; the line under the board says what they found. Absent when none.
+   */
+  agents?: PastAgentView[];
   /** Set by the server: which project this board belongs to. */
   project?: ProjectView;
   /** Work of jobs that went (their Item closed, or another machine went on) that this machine could not push yet (#271), one notice each. Absent when none. */

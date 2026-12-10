@@ -4,6 +4,7 @@
 
 import assert from "node:assert/strict";
 import { before, describe, test } from "node:test";
+import { reviewQuestion } from "../core/personReview.ts";
 import { linkQuestion } from "../core/questions.ts";
 import { askOfParked } from "../core/testing.ts";
 import { validateConfig } from "../config/validate.ts";
@@ -24,7 +25,7 @@ import { recoverFromLogs, rewriteRounds } from "./recover.ts";
 
 const at = "2026-11-22T09:00:00Z";
 const R = "/repos/harbour/tides/issues";
-const fake = fakeIssues("harbour/tides", [1, 2, 3, 4, 5, 6, 7]);
+const fake = fakeIssues("harbour/tides", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
 const records = fake.records.machine("laptop-a");
 const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records, login: "scopesoup-bot", now: () => Date.parse(fake.clock) });
 const ref = (id: string): Ref => ({ host: "github", kind: "work", id });
@@ -235,5 +236,85 @@ describe("recovery from GitHub", () => {
     assert.equal(parkedOf(job), undefined, events.join("\n"));
     assert.equal(stepAt(job), "review");
     assert.equal(job.head, "d".repeat(40));
+  });
+
+  test("a person's review is a question comment: after a store delete it waits again; answered, Approve hands that revision over and findings go to the implementor (decision 221)", async () => {
+    const sha = "e".repeat(40);
+    // The question names the revision, as the cycle's does.
+    const reviewed = async (id: string): Promise<string> => {
+      fake.issues.get(id)!.labels.push("scopesoup:todo");
+      const actions = actionsOn(openStore(":memory:"));
+      await actions.appendLog(ref(id), "session", { role: "triage", outcome: "succeeded", summary: "Ready, small.", size: "small", next: "implement" });
+      await actions.appendLog(ref(id), "revision", { sha, branch: `scopesoup/${id}` });
+      await actions.appendLog(ref(id), "session", { role: "implement", outcome: "succeeded", summary: "Built it.", next: "review" });
+      await actions.appendLog(ref(id), "review", { sha, verdict: "pass", findings: [] });
+      const asked = await actions.askQuestions!(ref(id), [{ ...reviewQuestion(`The reviewer approved scopesoup/${id} at ${sha.slice(0, 7)}. A person reviews it before the merge queue.`), parked: "needs-review", step: "review" }]);
+      await actions.appendLog(ref(id), "session", { role: "review", outcome: "succeeded", summary: "approve" });
+      return asked!.ids[0]!;
+    };
+    const comment = await reviewed("8");
+    let { jobs } = await deletedStore();
+    assert.equal(parkedOf(jobs[key("8")])?.as, "needs-review");
+    assert.deepEqual(parkedOf(jobs[key("8")])?.questions, [comment]);
+    assert.equal(stepAt(jobs[key("8")]!), "review");
+    fake.reply(8, "robin", "OWNER", "A1: Approve");
+    ({ jobs } = await deletedStore());
+    assert.equal(jobs[key("8")]?.at.kind, "hand-over");
+    assert.equal(jobs[key("8")]?.personApproved, sha);
+
+    await reviewed("9");
+    fake.reply(9, "robin", "OWNER", "A1: Rename the table.");
+    ({ jobs } = await deletedStore());
+    assert.equal(stepAt(jobs[key("9")]!), "implement");
+    assert.equal(parkedOf(jobs[key("9")]), undefined);
+    assert.match(jobs[key("9")]?.resumeWith ?? "", /asks for these changes:\nRename the table\./);
+  });
+
+  test("a person's review read back fails closed: not without an approving review of the newest revision, a board move is that move, and an answer about an older revision is not taken (decision 221)", async () => {
+    const sha = "e".repeat(40);
+    const newer = "f".repeat(40);
+    const actions = actionsOn(openStore(":memory:"));
+    const upTo = async (id: string, verdict: string): Promise<void> => {
+      fake.issues.get(id)!.labels.push("scopesoup:todo");
+      await actions.appendLog(ref(id), "session", { role: "triage", outcome: "succeeded", summary: "Ready, small.", size: "small", next: "implement" });
+      await actions.appendLog(ref(id), "revision", { sha, branch: `scopesoup/${id}` });
+      await actions.appendLog(ref(id), "session", { role: "implement", outcome: "succeeded", summary: "Built it.", next: "review" });
+      await actions.appendLog(ref(id), "review", { sha, verdict, findings: [] });
+      await actions.askQuestions!(ref(id), [{ ...reviewQuestion(`The reviewer approved scopesoup/${id} at ${sha.slice(0, 7)}.`), parked: "needs-review", step: "review" }]);
+    };
+    // An open review comment whose revision has no passing review: reviewed again, no person's review rebuilt on it.
+    await upTo("10", "fail");
+    // Answered by board moves.
+    await upTo("11", "pass");
+    fake.reply(11, "robin", "OWNER", "A1: To the merge queue");
+    await upTo("12", "pass");
+    fake.reply(12, "robin", "OWNER", "A1: Review again");
+    // Approved for the older revision; a newer one was reviewed since, and its person's review not asked yet.
+    await upTo("13", "pass");
+    fake.reply(13, "robin", "OWNER", "A1: Approve");
+    await actions.appendLog(ref("13"), "revision", { sha: newer, branch: "scopesoup/13" });
+    await actions.appendLog(ref("13"), "review", { sha: newer, verdict: "pass", findings: [] });
+    // A move needs no approved revision: Implement anyway, Put back in To do and Triage again, on a review that did not pass, are that move.
+    await upTo("14", "fail");
+    fake.reply(14, "robin", "OWNER", "A1: Implement anyway");
+    await upTo("15", "fail");
+    fake.reply(15, "robin", "OWNER", "A1: Put back in To do");
+    await upTo("16", "fail");
+    fake.reply(16, "robin", "OWNER", "A1: Triage again");
+    const { jobs } = await deletedStore();
+    assert.equal(parkedOf(jobs[key("10")]), undefined);
+    assert.equal(stepAt(jobs[key("10")]!), "review");
+    assert.equal(jobs[key("11")]?.at.kind, "hand-over");
+    assert.equal(jobs[key("11")]?.personApproved, sha);
+    assert.equal(stepAt(jobs[key("12")]!), "review");
+    assert.equal(jobs[key("12")]?.resumeWith, undefined);
+    assert.equal(jobs[key("13")]?.personApproved, undefined);
+    assert.equal(stepAt(jobs[key("14")]!), "implement");
+    assert.equal(jobs[key("14")]?.resumeWith, undefined);
+    for (const id of ["15", "16"]) {
+      assert.equal(stepAt(jobs[key(id)]!), "triage", id);
+      assert.equal(parkedOf(jobs[key(id)]), undefined, id);
+      assert.equal(jobs[key(id)]?.resumeWith, undefined, id);
+    }
   });
 });

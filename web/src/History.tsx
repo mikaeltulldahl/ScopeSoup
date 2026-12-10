@@ -259,14 +259,9 @@ function Commits() {
   );
 }
 
-export function ActivityPage({ replay }: { replay: boolean }) {
+export function ActivityPage() {
   return (
     <section class="panel history-page">
-      {replay && (
-        <p class="replay-link">
-          <a class="button" href="#/replay" title="The board as it was, one change to the Items at a time, from the meta branch's history">Replay the board</a>
-        </p>
-      )}
       <h3>Activity</h3>
       <Activity />
     </section>

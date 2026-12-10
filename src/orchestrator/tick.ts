@@ -93,7 +93,7 @@ export interface TickReport {
   capped?: string[];
 }
 
-const DECIDED = "Decided by a person (these settle the matter; do not ask again):";
+const DECIDED = "Decided by a person (a pick or a stated preference settles the matter; do not ask it again):";
 /** A person deleted these questions on the host: "don't ask that". */
 const DELETED = "Questions a person deleted on the host (do not ask them again; decide these points with your own judgement):";
 

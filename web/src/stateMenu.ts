@@ -109,7 +109,7 @@ export function stateOptions(page: MenuPage, theme: ThemeWords): StateOption[] {
   const inProgress = ((): Pick<StateOption, "why" | "steps"> => {
     if (closed) return { why: "reopen it first", steps: [] };
     if (currentState(page) === "in-progress") return { why: "in progress already", steps: [] };
-    if (page.item.ref?.host === "github") return { why: "GitHub has no In progress without an assignee: use Claim", steps: [] };
+    if (page.item.ref?.host === "github") return { why: "GitHub has no In progress without an assignee: assign it to yourself", steps: [] };
     return edit("doing");
   })();
 
