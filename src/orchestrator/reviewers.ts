@@ -63,6 +63,17 @@ export function combineReviews(roles: readonly ReviewRole[], verdicts: readonly 
 }
 
 /**
+ * The criterion for a person's review the round's present roles on `head` were asked (decision 212): one criterion only when every role
+ * was asked the same one, else undefined, which fails closed (a person reviews when the setting has a criterion). A role asked another
+ * criterion, or none, did not judge the one in force.
+ */
+export function roundAsked(roles: readonly ReviewRole[], verdicts: readonly ReviewerVerdict[], head: string): string | undefined {
+  const ordered = roles.flatMap((role) => verdicts.filter((each) => each.head === head && isOf(each, role)));
+  const asked = new Set(ordered.map((each) => each.asked));
+  return asked.size === 1 ? [...asked][0] : undefined;
+}
+
+/**
  * What a role's session is told of its focus (`{{focus}}`): its prompt, or its file as the remote's main branch has it (`mainRef`, the
  * full ref `refs/remotes/<remote>/<main>`, so no tag or local branch of the same short name can stand in for it), never as the branch
  * under review has it, so a change cannot rewrite its own reviewer's instructions. Throws when the file or the ref is not there; there is

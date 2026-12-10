@@ -355,6 +355,19 @@ test("a log read back: mid-session starts that step again, a new item and a pers
   assert.equal(jobFromLog({ ...workItem([line("session", { role: "triage", next: "implement" })]), state: "done" }), null);
 });
 
+test("a log read back: an approving review's findings keep their severity, so its `should` findings leave it approved (decision 221)", () => {
+  const reviewed = (lines: LogRecord[]) => jobFromLog(workItem([
+    line("session", { role: "implement", outcome: "succeeded", summary: "Added it.", next: "review" }), line("revision", { sha: SHA1, branch: "scopesoup/A-9" }), ...lines,
+  ]))!;
+  const one = reviewed([line("review", { sha: SHA1, verdict: "pass", findings: ["[should] src/a.ts: rename it", "older line, no mark"] })]);
+  assert.deepEqual(one.review?.findings.map((each) => each.severity), ["should", "must"]);
+  const roles = reviewed([
+    line("reviewer", { sha: SHA1, reviewer: "style", focus: "k1", verdict: "pass", findings: ["[should] rename it"] }),
+    line("review", { sha: SHA1, verdict: "pass", findings: ["[should] (style) rename it"] }),
+  ]);
+  assert.deepEqual(roles.review?.findings.map((each) => [each.severity, each.text]), [["should", "(style) [should] rename it"]]);
+});
+
 test("two questions of one park with another line of the same second between them both wait again (#390)", () => {
   const set = "6@2026-11-18T09:00:00.000Z";
   const asked = ["Feet or metres?", "Knots or km/h?"].map((question, n) => line("question", { question, options: [{ label: "a", description: "" }], recommendation: "a", parked: "needs-decision", set }, `2026-11-18T09:00:00.00${n}Z`));

@@ -106,7 +106,7 @@ export function metaBeside(config: ProjectConfig, configFile: string, shares: ()
  * and two machines could start the same Item. The GitHub host reads its token from SCOPESOUP_GITHUB_TOKEN, the Jira host from
  * SCOPESOUP_JIRA_TOKEN.
  */
-export function createHosts(settings: HostSettings, env: Env, log: (line: string) => void = console.log, onLabelCreated?: (repo: string, name: string) => void, onOutsideFilter?: (key: string, reason: string) => void): Host[] {
+export function createHosts(settings: HostSettings, env: Env, log: (line: string) => void = console.log, onLabelCreated?: (repo: string, name: string) => void, onOutsideFilter?: (key: string, reason: string) => void, onRightsRefused?: (repo: string, reason: string) => void): Host[] {
   const configured: Host[] = [];
   let records = settings.records;
   const meta = settings.meta;
@@ -137,7 +137,7 @@ export function createHosts(settings: HostSettings, env: Env, log: (line: string
   if (gh) {
     const token = env.SCOPESOUP_GITHUB_TOKEN;
     if (!token) throw new Error(`The GitHub host ${gh.repo} is configured but SCOPESOUP_GITHUB_TOKEN is not set. The token is only read from the environment.`);
-    configured.push(createGitHubHost({ token, repo: gh.repo, allowWrites: gh.write, conventions: true, ...(records ? { records } : {}), ...(onLabelCreated ? { onLabelCreated: (name: string) => onLabelCreated(gh.repo, name) } : {}) }));
+    configured.push(createGitHubHost({ token, repo: gh.repo, allowWrites: gh.write, conventions: true, onRightsRefused: onRightsRefused ? (line: string) => onRightsRefused(gh.repo, line) : log, ...(records ? { records } : {}), ...(onLabelCreated ? { onLabelCreated: (name: string) => onLabelCreated(gh.repo, name) } : {}) }));
   }
   const jira = settings.jira;
   if (jira) {

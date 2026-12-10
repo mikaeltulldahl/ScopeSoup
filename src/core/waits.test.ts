@@ -45,6 +45,9 @@ describe("waitsFor: one W from the phase, the Item and the world", { concurrency
     assert.deepEqual(w(waiting(), {}, { switches: { triage: "started", implement: "paused", review: "started" }, level: 2 }), { kind: "start", role: "implement", cause: "switch" });
     assert.deepEqual(w(waiting(), {}, { level: 1 }), { kind: "start", role: "implement", cause: "level" });
     assert.deepEqual(w(waiting(), {}, { level: 1 }, { by: "p", to: "implement" }), { kind: "start", role: "implement", cause: "slot" });
+    // Below the switch's level a pick runs while a switch is paused, but not after Stop, as the tick does (\`switchOnFor\`, #482).
+    assert.deepEqual(w(waiting(), {}, { level: 1, switches: { triage: "started", implement: "paused", review: "stopped" } }, { by: "p", to: "implement" }), { kind: "start", role: "implement", cause: "slot" });
+    assert.deepEqual(w(waiting(), {}, { level: 1, switches: { triage: "stopped", implement: "stopped", review: "stopped" } }, { by: "p", to: "implement" }), { kind: "start", role: "implement", cause: "switch" });
     assert.deepEqual(w(waiting(), {}, { usageReserve: true }), { kind: "start", role: "implement", cause: "usage" });
     assert.deepEqual(w(waiting(), {}, { paceHolds: true }), { kind: "start", role: "implement", cause: "pace" });
     const timer: Phase = { at: "review", run: { is: "waiting", timer: { time: "2026-01-01T13:00:00.000Z", failures: 1, limit: false } } };
