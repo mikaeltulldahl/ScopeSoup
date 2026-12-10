@@ -50,8 +50,8 @@ export interface Hold {
 // that made it, so that thread stays in the read loop until stdin closes.
 const SCRIPT = [
   "$ErrorActionPreference = 'Stop'",
-  "Add-Type -Namespace Scope Soup -Name Power -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint flags);'",
-  "if ([Scope Soup.Power]::SetThreadExecutionState([uint32]2147483649) -eq 0) { throw 'SetThreadExecutionState failed' }",
+  "Add-Type -Namespace ScopeSoup -Name Power -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint flags);'",
+  "if ([ScopeSoup.Power]::SetThreadExecutionState([uint32]2147483649) -eq 0) { throw 'SetThreadExecutionState failed' }",
   "[Console]::Out.WriteLine('held')",
   "[Console]::Out.Flush()",
   "while ($null -ne [Console]::In.ReadLine()) { }",

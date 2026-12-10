@@ -142,6 +142,14 @@ function waitLane(item: WorkItem): Lane {
 }
 
 /**
+ * The job owes its change's hand-over to the merge queue (from level 4, where there is one): the tick tries it when the merge queue is
+ * on. It may still go to a person's review, or back to review, first (an owed hand-over from a recovery or a person's Try again).
+ */
+export function owesQueue(job: JobStage, index: Index): boolean {
+  return job.phase.at === "hand-over" && (index.snapshot.level ?? 4) >= 4;
+}
+
+/**
  * With a job (Scope Soup's store), the lane follows what the Item waits for, in the order of decision 3: a session that runs is in its role's
  * lane; a wait for a person is in the lane of the stage its work is at (decision 2), never Queued or Checking; a blocker is Blocked; anything
  * else waits at its stage (a change from before, with the job back at its start, is not looked at). Null in the merge queue's hands.
@@ -160,6 +168,8 @@ function jobLane(job: JobStage, situation: Situation, index: Index): Lane | null
   const held = item.holder !== undefined && !item.holder.actor.bot;
   if (held) return atStage();
   if (session && isLive(session)) return roleLane(session.role, item);
+  // Its hand-over to the merge queue is owed (the merge queue is paused, say): it waits in the queue's lane, not for a reviewer (#507).
+  if (owesQueue(job, index)) return null;
   if (job.phase.at === "with-person") return "in-review";
   if (parkedForPerson(item.ref, index)) return atStage() ?? "in-review";
   if (job.stage === "start" && item.backlog) return "backlog";
@@ -182,7 +192,7 @@ export function situate(item: WorkItem, index: Index): Situation {
     const lane = jobLane(job, situation, index);
     if (lane) return { ...situation, lane };
     // In the merge queue's hands: waiting for a batch, or in one being checked.
-    if (job.stage === "queue") {
+    if (job.stage === "queue" || owesQueue(job, index)) {
       const testing = found && found.batch.status !== "failed" && found.batch.status !== "forming" && found.member.state !== "requeued" && found.member.state !== "culprit";
       return { ...situation, lane: testing ? "checking" : "queued" };
     }

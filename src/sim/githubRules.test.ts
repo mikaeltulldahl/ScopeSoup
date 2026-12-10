@@ -646,4 +646,39 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
       { kind: "tick" },
     ]);
   });
+  test("C2: seed 25 at level 4, shrunk (#486): a person merged a reviewed change escalated at its person's review; GitHub closes the issue, read at the next poll", async () => {
+    // The label of the person's review was refused (push access), so the review step escalated; a person merged its branch by hand.
+    await holdsOn("C2", { items: 5, level: 4, slots: 2, steps: 120, profile: "rough", on: "github", personReviews: true }, [
+      { kind: "tick" },
+      { kind: "end", item: "1001", v: 248173 },
+      { kind: "end", item: "1002", v: 456864 },
+      { kind: "network", how: "behind", after: 9 },
+      { kind: "tick" },
+      { kind: "answer", item: "1002", v: 171257 },
+      { kind: "answer", item: "1001", v: 766815 },
+      { kind: "tick" },
+      { kind: "end", item: "1001", v: 639462 },
+      { kind: "tick" },
+      { kind: "answer", item: "1001", v: 227346 },
+      { kind: "end", item: "1003", v: 289022 },
+      { kind: "inside-tick", inner: { kind: "close", item: "1002", state: "done" } },
+      { kind: "tick" },
+      { kind: "end", item: "1001", v: 732679 },
+      { kind: "end", item: "1004", v: 747370 },
+      { kind: "tick" },
+      { kind: "answer", item: "1004", v: 426069 },
+      { kind: "tick" },
+      { kind: "network", how: "behind", after: 2 },
+      { kind: "end", item: "1001", v: 118233 },
+      { kind: "tick" },
+      { kind: "person-merge", item: "1001" },
+      { kind: "tick" },
+      { kind: "tick" },
+      { kind: "tick" },
+      { kind: "sync" },
+      { kind: "tick" },
+      { kind: "tick" },
+      { kind: "tick" },
+    ]);
+  });
 });

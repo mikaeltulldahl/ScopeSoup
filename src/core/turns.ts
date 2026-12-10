@@ -7,9 +7,9 @@ import { batchProgress } from "./estimates.ts";
 import type { Self } from "./holdings.ts";
 import { actorParts, holdDetails, isSelfPerson } from "./holdings.ts";
 import type { Situation } from "./lanes.ts";
-import { currentVerdicts, isApproved, isLive, openBlockers, openChildren, parkedForPerson, pickedTriage, situate } from "./lanes.ts";
+import { currentVerdicts, isApproved, isLive, openBlockers, openChildren, owesQueue, parkedForPerson, pickedTriage, situate } from "./lanes.ts";
 import { childMap, openChildrenWords, ringOf, ringWords } from "./links.ts";
-import type { Index } from "./snapshot.ts";
+import type { Index, JobStage } from "./snapshot.ts";
 import { durationWords, ms, refLabel } from "./snapshot.ts";
 import { sameFilesWords } from "./sameFiles.ts";
 import { clearWithoutTriage } from "./statedSize.ts";
@@ -301,12 +301,17 @@ function nextStepTurn(situation: Situation, ctx: TurnContext, slot: Draft): Draf
   }
   if (session?.status === "limit") return sessionTurn(session, ctx);
   if (item.holder && item.holder.actor.bot && holdStands(item.holder, ctx.now.getTime())) return heldTurn(item, ctx);
-  // Its work is on another machine and not pushed yet (#344): nobody is asked; it goes on once that machine pushes it.
-  const away = job?.elsewhere;
-  if (away) return { actor: "nobody", tone: "blocked", since: away.since, reason: `its work (revision ${away.head.slice(0, 7)}) is on another machine and not pushed yet; it goes on once that machine pushes it, or move it to To do to start over` };
+  const away = elsewhereTurn(job);
+  if (away) return away;
   // The review found nothing left and the close waits to read the remote (#424): nobody is asked.
   if (job?.closeWaits) return { actor: "nobody", tone: "blocked", reason: `nothing is left to do, and it is closed as done once the remote can be read; it tries again by itself (${job.closeWaits})` };
   return slot;
+}
+
+/** Its work is on another machine and not pushed yet (#344): nobody is asked; it goes on once that machine pushes it. */
+function elsewhereTurn(job: JobStage | undefined): Draft | undefined {
+  const away = job?.elsewhere;
+  return away ? { actor: "nobody", tone: "blocked", since: away.since, reason: `its work (revision ${away.head.slice(0, 7)}) is on another machine and not pushed yet; it goes on once that machine pushes it, or move it to To do to start over` } : undefined;
 }
 
 function progressTurn(situation: Situation, ctx: TurnContext): Draft {
@@ -375,7 +380,16 @@ function queueTurn(situation: Situation, change: Change | undefined, ctx: TurnCo
     const merger = level >= 2 ? "its implementor or a person" : "a person";
     return { actor: "nobody", tone: "waiting", since: updatedAt, reason: `${again}; at level ${level} Scope Soup merges nothing itself: ${merger} merges it` };
   }
-  if (ctx.index.snapshot.paused) return { actor: "queue", tone: "blocked", since: updatedAt, reason: `${again}, but the queue is paused` };
+  // Its hand-over to the queue is owed (#507): not in the queue yet, and the next tick may still find it needs a person's review first.
+  const job = ctx.index.jobByWork.get(refKey(situation.item.ref));
+  const owed = !batch && !!job && owesQueue(job, ctx.index);
+  // Where Scope Soup runs (a level is known), the merge queue's own switch holds it; the agents' switches do not.
+  const queueSwitch = ctx.index.snapshot.mergeQueue;
+  if (level !== undefined && queueSwitch !== "started") {
+    return { actor: "queue", tone: "blocked", since: updatedAt, reason: owed ? `waits to be handed to the merge queue, which is ${queueSwitch} (Resume on Merge queue)` : `${again}, but the merge queue is ${queueSwitch} (Resume on Merge queue)` };
+  }
+  if (level === undefined && ctx.index.snapshot.paused) return { actor: "queue", tone: "blocked", since: updatedAt, reason: `${again}, but the queue is paused` };
+  if (owed) return { actor: "queue", tone: "waiting", since: updatedAt, reason: "waits to be handed to the merge queue" };
   const position = ctx.queue.indexOf(refKey(changeRef));
   const place = position >= 0 ? ` (position ${position + 1} of ${ctx.queue.length})` : "";
   return { actor: "queue", tone: "waiting", since: updatedAt, reason: `${again}; waiting in the queue${place}` };
@@ -537,7 +551,8 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
   if (sameFiles) return { actor: "nobody", tone: "waiting", reason: sameFilesWords(sameFiles.waitsFor, sameFiles.mayConflict) };
   if (lane === "todo" || lane === "blocked") return todoTurn(situation, ctx);
   // In the merge queue's hands, with or without a pull request: what it waits for is the queue's or the check's, not a claim's.
-  if (lane === "queued") return queueTurn(situation, change, ctx);
+  // An owed hand-over to the queue waits first for its work, when that is on another machine.
+  if (lane === "queued") return elsewhereTurn(ctx.index.jobByWork.get(key)) ?? queueTurn(situation, change, ctx);
   if (lane === "checking") return testTurn(situation, ctx);
   if (lane === "in-progress" || !change) return progressTurn(situation, ctx);
   if (lane === "in-review") return reviewTurn(situation, change, ctx);
