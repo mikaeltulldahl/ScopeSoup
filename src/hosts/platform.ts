@@ -8,7 +8,7 @@
 
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join, posix, resolve, win32 } from "node:path";
+import path, { delimiter, join, posix, win32 } from "node:path";
 
 type Env = Readonly<Record<string, string | undefined>>;
 export type Platform = NodeJS.Platform;
@@ -16,9 +16,18 @@ export type Platform = NodeJS.Platform;
 /** Windows, the system Scope Soup is made on; everything else is treated as POSIX. */
 export const isWindows = (platform: Platform = process.platform): boolean => platform === "win32";
 
+/**
+ * The path functions of `platform`: Node's own on this system, Windows' or POSIX's when asked about the other one (tests
+ * give Windows paths on Linux and the other way round).
+ */
+export function pathFor(platform: Platform = process.platform): typeof path {
+  if (platform === process.platform || isWindows(platform) === isWindows()) return path;
+  return isWindows(platform) ? win32 : posix;
+}
+
 /** A path as the OS compares it: case-insensitive on Windows (with backslashes), as it is elsewhere. */
-export function pathKey(path: string, platform: Platform = process.platform): string {
-  const full = resolve(path);
+export function pathKey(file: string, platform: Platform = process.platform): string {
+  const full = pathFor(platform).resolve(file);
   return isWindows(platform) ? full.replace(/\//g, "\\").toLowerCase() : full;
 }
 

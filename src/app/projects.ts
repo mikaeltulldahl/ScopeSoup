@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { knownConfigsPath, readKnownConfigs } from "../config/locate.ts";
-import { pathKey } from "../hosts/platform.ts";
+import { pathFor, pathKey } from "../hosts/platform.ts";
 
 export interface ProjectEntry {
   slug: string;
@@ -19,6 +19,7 @@ export interface ProjectEntry {
 
 
 export function projectSlug(configFile: string, platform: NodeJS.Platform = process.platform): string {
+  const { basename, dirname, resolve } = pathFor(platform);
   const name = basename(dirname(resolve(configFile))).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "project";
   const hash = createHash("sha256").update(pathKey(configFile, platform)).digest("hex").slice(0, 6);
   return `${name}-${hash}`;

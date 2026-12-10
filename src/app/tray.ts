@@ -8,7 +8,7 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { iconRgba } from "./icon.ts";
 import { isWindows } from "../hosts/platform.ts";
@@ -20,7 +20,7 @@ export function cscPath(env: Record<string, string | undefined>, platform: NodeJ
   if (!isWindows(platform)) return null;
   const windows = env.WINDIR ?? env.SystemRoot ?? "C:\\Windows";
   for (const framework of ["Framework64", "Framework"]) {
-    const csc = join(windows, "Microsoft.NET", framework, "v4.0.30319", "csc.exe");
+    const csc = win32.join(windows, "Microsoft.NET", framework, "v4.0.30319", "csc.exe");
     if (exists(csc)) return csc;
   }
   return null;

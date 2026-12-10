@@ -38,7 +38,8 @@ export function realish(path: string): string {
   }
   let real = existing;
   try {
-    real = realpathSync(existing);
+    // .native: also the long form of a Windows 8.3 short name (RUNNER~1), as git gives it, and macOS's /private/var.
+    real = realpathSync.native(existing);
   } catch {
     // Keep the unresolved path; the textual checks still apply.
   }
