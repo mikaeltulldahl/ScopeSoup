@@ -14,6 +14,7 @@ import { within } from "./validate.ts";
 export const MANIFEST_FILE = "scopesoup.manifest.jsonl";
 
 import type { ManifestEntry, ManifestThing, ProjectChange } from "./manifestTypes.ts";
+import { isWindows } from "../hosts/platform.ts";
 
 export type { ManifestEntry, ManifestThing, ProjectChange };
 
@@ -22,7 +23,7 @@ export const manifestPath = (configFile: string): string => join(dirname(configF
 
 /** One key per thing: the same thing is listed once. Paths compare as the OS does (case on Windows). */
 export function thingKey(thing: ManifestThing): string {
-  const path = (value: string) => (process.platform === "win32" ? value.replace(/\\/g, "/").toLowerCase() : value);
+  const path = (value: string) => (isWindows() ? value.replace(/\\/g, "/").toLowerCase() : value);
   switch (thing.kind) {
     case "folder": return `folder ${path(thing.path)}`;
     case "ref": return `ref ${thing.ref}`;

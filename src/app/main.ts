@@ -9,6 +9,7 @@ import { appendFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { installHome } from "../config/locate.ts";
+import { endGroup, isWindows, ownProcessGroup } from "../hosts/platform.ts";
 import { takeTokens } from "../config/tokens.ts";
 import { launcherIn, serverSpec } from "../open.ts";
 import { makeShortcuts, manifestConfigs, removeStartup, startupFile } from "../shortcut.ts";
@@ -33,7 +34,7 @@ const home = installHome(env);
 function spawnChild(spec: { command: string; args: string[]; cwd: string; env: Record<string, string | undefined> }): ChildHandle {
   mkdirSync(spec.cwd, { recursive: true });
   // On POSIX each project leads its own process group, so a forced kill ends what it started too; Windows has taskkill /T.
-  const child = spawn(spec.command, spec.args, { cwd: spec.cwd, env: spec.env as NodeJS.ProcessEnv, windowsHide: true, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(spec.command, spec.args, { cwd: spec.cwd, env: spec.env as NodeJS.ProcessEnv, windowsHide: true, detached: ownProcessGroup(), stdio: ["pipe", "pipe", "pipe"] });
   child.stdin.on("error", () => undefined);
   const exits: ((code: number | null) => void)[] = [];
   let exited = false;
@@ -63,14 +64,8 @@ function spawnChild(spec: { command: string; args: string[]; cwd: string; env: R
     kill() {
       if (child.pid === undefined || exited) return;
       // Its own process id, and what it started (the launcher's node).
-      if (process.platform === "win32") spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }).on("error", () => undefined);
-      else {
-        try {
-          process.kill(-child.pid, "SIGKILL");
-        } catch {
-          child.kill("SIGKILL");
-        }
-      }
+      if (isWindows()) spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }).on("error", () => undefined);
+      else endGroup(child.pid, 0);
     },
   };
 }
@@ -111,7 +106,7 @@ const refresh = (): void => {
 const startupFolder = env.APPDATA ? join(env.APPDATA, "Microsoft", "Windows", "Start Menu", "Programs", "Startup") : null;
 const startup: StartupPort = {
   unavailable: () => {
-    if (process.platform !== "win32") return "Run on startup is only made on Windows so far.";
+    if (!isWindows()) return "Run on startup is only made on Windows so far.";
     if (!launcherIn(home, process.platform)) return "Run on startup needs an installed Scope Soup (a development checkout has no launcher).";
     if (!startupFolder) return "Run on startup needs the APPDATA folder, and this environment names none.";
     return null;

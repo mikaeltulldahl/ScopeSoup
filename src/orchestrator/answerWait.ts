@@ -8,6 +8,7 @@ import { buildIndex } from "../core/snapshot.ts";
 import type { Snapshot } from "../core/snapshot.ts";
 import { assessAll, yourTurn } from "../core/turns.ts";
 import type { TickReport } from "./tick.ts";
+import { isWindows } from "../hosts/platform.ts";
 
 const STRETCH_KEY = "orchestrator.answers_wait";
 const SHOWN = 3;
@@ -126,7 +127,7 @@ const realRun: RunProgram = (file, args, env) =>
 export function desktopNotify(platform: NodeJS.Platform = process.platform, run: RunProgram = realRun): Notify {
   return (title, body) => {
     const env = { ...process.env, SCOPESOUP_NOTE_TITLE: title, SCOPESOUP_NOTE_BODY: body };
-    if (platform === "win32") return run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", POWERSHELL], env);
+    if (isWindows(platform)) return run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", POWERSHELL], env);
     if (platform === "darwin") {
       return run("osascript", ["-e", 'display notification (system attribute "SCOPESOUP_NOTE_BODY") with title (system attribute "SCOPESOUP_NOTE_TITLE")'], env);
     }

@@ -13,6 +13,7 @@ import { repositoryOf, validateFiles } from "../config/shared.ts";
 import { overlaps } from "../config/validate.ts";
 import { backupsOf } from "../config/write.ts";
 import { META_REF, SETTINGS_FILE } from "../hosts/metaBranch/settings.ts";
+import { pathKey } from "../hosts/platform.ts";
 import type { Git } from "../orchestrator/process.ts";
 import type { Found, FoundBranch, FoundFolder, FoundLocalBranch, FoundPull } from "./plan.ts";
 import { CLAUDE_MD, PLUGIN_SETTINGS, README, SECTION_HEADING, SETUP_SCRIPT, withoutPluginLines, withoutReadmePart } from "./projectFiles.ts";
@@ -131,7 +132,7 @@ async function holdsWork(git: Git, repo: string): Promise<string | undefined> {
   return undefined;
 }
 
-const samePath = (a: string, b: string): boolean => (process.platform === "win32" ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b));
+const samePath = (a: string, b: string): boolean => pathKey(a) === pathKey(b);
 
 const isDir = (path: string): boolean => {
   try {

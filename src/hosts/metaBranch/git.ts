@@ -9,6 +9,7 @@ import type { MetaFormat } from "./format.ts";
 import { FORMAT_FILE, readFormat } from "./format.ts";
 import { isItemId, isMetaRef, isSha } from "./ids.ts";
 import { MAX_FILE_BYTES } from "./limits.ts";
+import { endGroup, isWindows, ownProcessGroup, pathKey } from "../platform.ts";
 import { endWindowsTree } from "../processTree.ts";
 import type { CreationWindow, ProcessEntry } from "../processTree.ts";
 import { gitCommand as commandOf, retryGitOnce } from "../gitRetry.ts";
@@ -181,7 +182,7 @@ export function msysAdditions(tree: readonly ProcessEntry[], table: readonly Pro
  * handle, so its pid has not been reused). POSIX: the child leads its own process group, which is killed.
  */
 async function killTree(child: ChildProcess, pid: number, window: CreationWindow, executable: string): Promise<boolean> {
-  if (process.platform === "win32") {
+  if (isWindows()) {
     let msysListed = true;
     // The MSYS pids of the tree's processes so far: a later round finds the children they started before they were ended.
     const msysOfTree = new Set<number>();
@@ -209,15 +210,8 @@ async function killTree(child: ChildProcess, pid: number, window: CreationWindow
     if (!result.listed) child.kill();
     return result.listed && msysListed;
   }
-  try {
-    process.kill(-pid, "SIGKILL");
-  } catch {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      // Already gone.
-    }
-  }
+  // git cleans up its lock files on SIGTERM; what is left a second later is killed.
+  endGroup(pid, 1000);
   return true;
 }
 
@@ -246,7 +240,7 @@ export function gitIn(repoDir: string, options: GitInOptions = {}): StoppableGit
         stdio: ["pipe", "pipe", "pipe"],
         env: { ...gitEnvironment(), ...extra },
         // POSIX: its own process group, so a timeout ends the whole group.
-        detached: process.platform !== "win32",
+        detached: ownProcessGroup(),
       });
       // When git was created, at the earliest and the latest: a tree kill checks the root against it.
       const window: CreationWindow = { notBeforeMs: before - 100, notAfterMs: Date.now() + 100 };
@@ -350,10 +344,7 @@ export async function resolveRef(git: RunGit, ref: string): Promise<string | nul
 export async function checkRepoRoot(git: RunGit, repoDir: string): Promise<void> {
   const dir = resolve(repoDir);
   if (!existsSync(dir)) throw new Error(`The meta repository ${dir} does not exist.`);
-  const real = (path: string): string => {
-    const full = realpathSync.native(resolve(path));
-    return process.platform === "win32" ? full.toLowerCase() : full;
-  };
+  const real = (path: string): string => pathKey(realpathSync.native(resolve(path)));
   const here = real(dir);
   const ask = async (args: string[]): Promise<string | null> => {
     const result = await git(args);

@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { folderOf, versionOf } from "./version.ts";
+import { isWindows } from "../hosts/platform.ts";
 
 /** What a release folder must have to be started and to be set up (`pnpm release`). */
 export const RELEASE_FILES = ["package.json", "src/main.ts", "src/scopesoup.ts", "src/item.ts", "web/dist/index.html", "docs/RUNNING.md"];
@@ -15,14 +16,14 @@ export const sha256 = (bytes: Uint8Array): string => createHash("sha256").update
 
 /** The tar that reads zip files: Windows' own (bsdtar), not another one earlier on the PATH (GNU tar, from Git, does not). */
 export function zipTar(): string {
-  if (process.platform !== "win32") return "tar";
+  if (!isWindows()) return "tar";
   const own = join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
   return existsSync(own) ? own : "tar";
 }
 
 /** Unpacks `zip` into the empty folder `into` with a tool the machine has. Throws when none works. */
 export function extractZip(zip: string, into: string): void {
-  const attempts: [string, string[]][] = process.platform === "win32"
+  const attempts: [string, string[]][] = isWindows()
     ? [[zipTar(), ["-x", "-f", zip, "-C", into]], ["powershell", ["-NoProfile", "-NonInteractive", "-Command", `Expand-Archive -LiteralPath '${zip.replace(/'/g, "''")}' -DestinationPath '${into.replace(/'/g, "''")}'`]]]
     : [["unzip", ["-q", zip, "-d", into]], ["tar", ["-x", "-f", zip, "-C", into]]];
   const problems: string[] = [];

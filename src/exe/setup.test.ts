@@ -6,6 +6,7 @@ import { describe, test } from "node:test";
 import { Script } from "node:vm";
 import { BUNDLED_NODE, launcherCmd, launcherSh } from "../upgrade/home.ts";
 import { fakeReleaseFolder } from "../upgrade/testRelease.ts";
+import { defaultHome as platformHome } from "../hosts/platform.ts";
 import { exeName, exeProgram, exeRefusal, packEntries, runsScopeSoup } from "./build.ts";
 import { NODE_DIR, defaultHome, entryProblem, install, nextSteps, packFiles, parseArgs, partsOf, readPack, setupHomeCommand, type PackEntry } from "./setup.ts";
 
@@ -63,6 +64,8 @@ describe("the Windows .exe: the pack, the arguments and what goes where", { conc
     assert.equal(defaultHome({ LOCALAPPDATA: "C:\\Users\\sam\\AppData\\Local" }), "C:\\Users\\sam\\AppData\\Local\\ScopeSoup");
     assert.equal(defaultHome({ USERPROFILE: "C:\\Users\\sam" }), "C:\\Users\\sam\\AppData\\Local\\ScopeSoup");
     assert.throws(() => defaultHome({}), /--home/);
+    // The home src/hosts/platform.ts names for Windows is the one the .exe proposes.
+    for (const env of [{ LOCALAPPDATA: "C:\\Users\\sam\\AppData\\Local" }, { USERPROFILE: "C:\\Users\\sam" }]) assert.equal(platformHome(env, "win32"), defaultHome(env));
   });
 
   test("setup-home runs with the bundled Node, and the summary names the launcher", () => {

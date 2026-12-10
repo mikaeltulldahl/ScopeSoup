@@ -4,6 +4,7 @@
 // environment made here (sessions, the check, the setup) gets it without them too, but for the one a session's item commands need.
 
 import type { ProjectConfig } from "./types.ts";
+import { isWindows } from "../hosts/platform.ts";
 
 type Env = Record<string, string | undefined>;
 
@@ -22,7 +23,7 @@ export function withoutTokens(env: Env, keep?: string): Env {
 export function takeTokens(env: Env = process.env, platform: NodeJS.Platform = process.platform): Env {
   const all: Env = { ...env };
   for (const name of Object.keys(env)) if (isToken(name)) delete env[name];
-  if (platform !== "win32") return all;
+  if (!isWindows(platform)) return all;
   const key = (name: string | symbol): string | symbol => (typeof name === "string" ? (Object.keys(all).find((each) => each.toUpperCase() === name.toUpperCase()) ?? name) : name);
   return new Proxy(all, {
     get: (target, name) => Reflect.get(target, key(name)),

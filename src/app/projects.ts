@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { knownConfigsPath, readKnownConfigs } from "../config/locate.ts";
+import { pathKey } from "../hosts/platform.ts";
 
 export interface ProjectEntry {
   slug: string;
@@ -16,11 +17,6 @@ export interface ProjectEntry {
   folderName: string;
 }
 
-/** A path as the OS compares it: case-insensitive on Windows. */
-export function pathKey(path: string, platform: NodeJS.Platform = process.platform): string {
-  const full = resolve(path);
-  return platform === "win32" ? full.replace(/\//g, "\\").toLowerCase() : full;
-}
 
 export function projectSlug(configFile: string, platform: NodeJS.Platform = process.platform): string {
   const name = basename(dirname(resolve(configFile))).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "project";

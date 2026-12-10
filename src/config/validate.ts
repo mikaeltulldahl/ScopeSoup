@@ -4,7 +4,8 @@
 import { PROJECT_NAME_MAX } from "../core/views.ts";
 import type { PersonReviews } from "../core/personReview.ts";
 import { PERSON_REVIEWS } from "../core/personReview.ts";
-import { isAbsolute, resolve } from "node:path";
+import { isAbsolute, resolve, sep as pathSep } from "node:path";
+import { pathKey } from "../hosts/platform.ts";
 import { fileURLToPath } from "node:url";
 import type { SessionRole } from "../model/types.ts";
 import { COPILOT_DEFAULT_AUTO_TIER, COPILOT_DEFAULT_MODEL, defaultClaude, defaultCopilot, defaultRoles, defaultSettings, expandScopesoup, MACHINE_NAME } from "./defaults.ts";
@@ -832,18 +833,12 @@ function setupWatchOf(value: unknown, err: (message: string) => void): string[] 
   return bad ? undefined : watch;
 }
 
-function norm(path: string): string {
-  const resolved = resolve(path);
-  // Windows paths compare without case.
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-}
-
-/** True when `inner` is `outer` or lies below it. Compares resolved paths as text. */
+/** True when `inner` is `outer` or lies below it. Compares resolved paths as text (without case on Windows). */
 export function within(outer: string, inner: string): boolean {
-  const a = norm(outer);
-  const b = norm(inner);
+  const a = pathKey(outer);
+  const b = pathKey(inner);
   if (a === b) return true;
-  const sep = a.endsWith("/") || a.endsWith("\\") ? "" : process.platform === "win32" ? "\\" : "/";
+  const sep = a.endsWith("/") || a.endsWith("\\") ? "" : pathSep;
   return b.startsWith(a + sep);
 }
 

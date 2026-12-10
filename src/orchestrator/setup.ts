@@ -19,6 +19,7 @@ import { ROLES } from "../config/types.ts";
 import { createCheckRunner } from "./checkRunner.ts";
 import type { RunCheck } from "./checkRunner.ts";
 import type { Git, ProcessControl } from "./process.ts";
+import { isWindows } from "../hosts/platform.ts";
 
 /** The record's name in the folder's git directory. */
 export const STAMP_FILE = "scopesoup-setup.json";
@@ -71,8 +72,8 @@ function isInside(repo: string, path: string): boolean {
 }
 
 function segmentMatch(pattern: string, name: string): boolean {
-  if (!pattern.includes("*")) return process.platform === "win32" ? pattern.toLowerCase() === name.toLowerCase() : pattern === name;
-  const regex = new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")}$`, process.platform === "win32" ? "i" : "");
+  if (!pattern.includes("*")) return isWindows() ? pattern.toLowerCase() === name.toLowerCase() : pattern === name;
+  const regex = new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")}$`, isWindows() ? "i" : "");
   return regex.test(name);
 }
 

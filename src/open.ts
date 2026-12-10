@@ -15,6 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openWindow } from "./app/window.ts";
 import { findConfig, installHome } from "./config/locate.ts";
+import { launcherName, scriptCommand } from "./hosts/platform.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const NODE_FLAGS = "--disable-warning=ExperimentalWarning";
@@ -70,7 +71,7 @@ export function appUrl(env: Record<string, string | undefined>): string {
 /** The launcher in Scope Soup's home, when there is one: it restarts Scope Soup after an upgrade. */
 export function launcherIn(home: string | null, platform: NodeJS.Platform): string | null {
   if (!home) return null;
-  const file = join(home, "bin", platform === "win32" ? "scopesoup.cmd" : "scopesoup");
+  const file = join(home, "bin", launcherName(platform));
   return existsSync(file) ? file : null;
 }
 
@@ -78,9 +79,8 @@ export function launcherIn(home: string | null, platform: NodeJS.Platform): stri
 function commandSpec(home: string | null, platform: NodeJS.Platform, command: "start" | "app", devFile: string, cwd: string, env: Record<string, string | undefined>, logFile: string): ServerSpec {
   const launcher = launcherIn(home, platform);
   if (launcher) {
-    return platform === "win32"
-      ? { command: "cmd.exe", args: ["/d", "/c", launcher, command], cwd, env, logFile }
-      : { command: "sh", args: [launcher, command], cwd, env, logFile };
+    const run = scriptCommand(launcher, [command], platform);
+    return { command: run.command, args: run.args, cwd, env, logFile };
   }
   return { command: process.execPath, args: [NODE_FLAGS, join(ROOT, devFile)], cwd, env, logFile };
 }

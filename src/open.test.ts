@@ -88,6 +88,17 @@ test("with the launcher in Scope Soup's home, the app and each project are start
   assert.deepEqual([project.env.SCOPESOUP_CONFIG, project.env.SCOPESOUP_DATA], [config, join(folder, "data")]);
 }));
 
+test("on Linux and macOS the sh launcher is run with /bin/sh", () => fixture(async (config, folder) => {
+  const home = join(folder, "home");
+  mkdirSync(join(home, "bin"), { recursive: true });
+  writeFileSync(join(home, "bin", "scopesoup"), "#!/bin/sh\n");
+  const launcher = join(home, "bin", "scopesoup");
+  const app = appSpec({ cwd: folder, env: {}, home, platform: "linux" });
+  assert.deepEqual([app.command, app.args], ["/bin/sh", [launcher, "app"]]);
+  const project = serverSpec(home, "darwin", config, "log", join(folder, "data"), {});
+  assert.deepEqual([project.command, project.args], ["/bin/sh", [launcher, "start"]]);
+}));
+
 test("the app's address is 127.0.0.1:4310 unless SCOPESOUP_APP_PORT says another", () => {
   assert.equal(appUrl({}), "http://127.0.0.1:4310");
   assert.equal(appUrl({ SCOPESOUP_APP_PORT: "8080", SCOPESOUP_PORT: "9" }), "http://127.0.0.1:8080");

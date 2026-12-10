@@ -9,6 +9,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NODE_DIR, PAYLOAD_ASSET, packFiles, type PackEntry } from "./setup.ts";
+import { isWindows } from "../hosts/platform.ts";
 
 const SETUP_SOURCE = join(dirname(fileURLToPath(import.meta.url)), "setup.ts");
 
@@ -63,7 +64,7 @@ export function exeRefusal(options: Pick<ExeOptions, "nodeVersion" | "platform" 
   const platform = options.platform ?? process.platform;
   const arch = options.arch ?? process.arch;
   const version = options.nodeVersion ?? process.version;
-  if (platform !== "win32" || arch !== "x64") return `The .exe is built on Windows x64 from its own Node (this is ${platform} ${arch}).`;
+  if (!isWindows(platform) || arch !== "x64") return `The .exe is built on Windows x64 from its own Node (this is ${platform} ${arch}).`;
   if (!runsScopeSoup(version)) return `This Node is ${version}: the Node packed into the .exe must be 22.18 or newer, and is the one that runs the build.`;
   return null;
 }

@@ -7,13 +7,14 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { withoutTokens } from "../config/tokens.ts";
+import { isWindows, urlOpener } from "../hosts/platform.ts";
 
 /** The installed app's name, as the manifest (src/app/server.ts) gives it and the browser names its shortcut. */
 export const APP_NAME = "Scope Soup";
 
 /** Where a browser puts the shortcut of an installed web app named `name`, in the order they are tried. */
 export function appShortcutCandidates(env: Record<string, string | undefined>, platform: NodeJS.Platform, name: string = APP_NAME): string[] {
-  if (platform !== "win32" || !env.APPDATA) return [];
+  if (!isWindows(platform) || !env.APPDATA) return [];
   const programs = join(env.APPDATA, "Microsoft", "Windows", "Start Menu", "Programs");
   return [join(programs, "Chrome Apps", `${name}.lnk`), join(programs, `${name}.lnk`), join(programs, "Edge Apps", `${name}.lnk`)];
 }
@@ -48,8 +49,8 @@ export function openWindow(url: string, env: Record<string, string | undefined>,
     run("cmd.exe", ["/d", "/c", "start", "", shortcut]);
     return "app";
   }
-  if (platform === "win32") run("cmd.exe", ["/d", "/c", "start", "", url]);
-  else run(platform === "darwin" ? "open" : "xdg-open", [url]);
+  const opener = urlOpener(url, platform);
+  run(opener.command, opener.args);
   return "browser";
 }
 

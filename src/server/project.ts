@@ -6,6 +6,7 @@ import { statSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
 import type { ProjectConfig } from "../config/types.ts";
 import type { FolderName, ProjectView } from "../core/views.ts";
+import { fileManager } from "../hosts/platform.ts";
 
 export const FOLDER_NAMES: readonly FolderName[] = ["checkout", "clone", "config"];
 
@@ -120,12 +121,8 @@ export function projectView(info: ProjectInfo, folderThere: (path: string) => bo
   return { name: info.name, repository: info.repository, github: info.github, folders, ...(folders.includes("checkout") && checkout !== undefined ? { checkoutPath: checkout } : {}), remote: info.remote };
 }
 
-/** The file manager's program for a platform: Explorer, Finder (`open`), or `xdg-open`. */
-export function fileManager(platform: NodeJS.Platform): string {
-  if (platform === "win32") return "explorer.exe";
-  if (platform === "darwin") return "open";
-  return "xdg-open";
-}
+/** The file manager's program for a platform: Explorer, Finder (`open`), or `xdg-open` (src/hosts/platform.ts). */
+export { fileManager };
 
 /** Opens one folder in the file manager. The server calls it only with a path from the configuration; tests give a fake. */
 export type FolderOpener = (path: string) => Promise<void>;

@@ -13,6 +13,7 @@ import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } fro
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gitEnvironment } from "../hosts/metaBranch/git.ts";
+import { pathKey } from "../hosts/platform.ts";
 import { homeOf } from "../upgrade/home.ts";
 import { CONFIG_FILE } from "./loader.ts";
 import { repositoryOf } from "./shared.ts";
@@ -42,7 +43,7 @@ function samePath(a: string, b: string): boolean {
     } catch {
       // Not there: compared as written.
     }
-    return process.platform === "win32" ? real.replace(/\//g, "\\").toLowerCase() : real;
+    return pathKey(real);
   };
   return norm(a) === norm(b);
 }
