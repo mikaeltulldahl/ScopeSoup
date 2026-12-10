@@ -1246,16 +1246,25 @@ export const WRAPPED_UP = "The implementor before you stopped to ask a person a 
 
 /**
  * Pushes that fail are tried again on their own (#271): at every tick for `PUSH_EVERY_TICK_MS`, then every `PUSH_BACKOFF_MS`, without
- * end, while the claim and the worktree stay. After `PUSH_PATIENCE_MS` the board shows the failure as a person's turn (`pushNotice`).
+ * end, while the claim and the worktree stay. After `PUSH_PATIENCE_MS`, or at once when a person must mend it, the board shows the failure
+ * as a person's turn (`pushNotice`).
  */
 export const PUSH_PATIENCE_MS = 10 * 60_000;
 export const PUSH_EVERY_TICK_MS = 3 * 60_000;
 export const PUSH_BACKOFF_MS = 10 * 60_000;
 
-/** What the board shows while the job's push has failed for `PUSH_PATIENCE_MS`: since when, and the last error. Derived, not stored. */
+/**
+ * What the board shows as a person's turn while the job's push fails: since when, and the last error. Derived, not stored. A push that
+ * fails for a while (`PUSH_PATIENCE_MS`) is shown then. A parked job whose push cannot go through by trying again waits for a person to
+ * mend it (`answerWaitsFor`), so it is shown at once: no wait without someone asked to act (decision 229). Not shown is a conflict that
+ * the park's answer takes back to the implementor here, who merges it (#490): its question is the person's turn.
+ */
 export function pushNotice(job: Job, at: string): { since: string; error: string } | undefined {
   const failing = pushFailing(job);
-  if (!failing || Date.parse(at) - Date.parse(failing.since) < PUSH_PATIENCE_MS) return undefined;
+  if (!failing) return undefined;
+  const parked = !!parkedOf(job);
+  if (parked && pushConflicts(failing.lastError) && implementsHere(job, "go-on")) return undefined;
+  if (!(parked && pushStuck(failing.lastError)) && Date.parse(at) - Date.parse(failing.since) < PUSH_PATIENCE_MS) return undefined;
   return { since: failing.since, error: failing.lastError };
 }
 

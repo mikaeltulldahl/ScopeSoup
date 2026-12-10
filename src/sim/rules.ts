@@ -23,7 +23,7 @@ import { draftAction } from "../core/draftQuestion.ts";
 import { heldForSplit } from "../orchestrator/cycle.ts";
 import { logOf } from "../orchestrator/scope.ts";
 import { branchAnswer, branchAsked } from "../model/branchQuestion.ts";
-import { answeredInLog, askOf, keepsOf, parkedRewrite, picks, pushFailing, parkedOf, pickedFor, sessionIdOf, stepAt, STEP_PICK, waitingOf, writingOf } from "../orchestrator/jobs.ts";
+import { answeredInLog, askOf, keepsOf, parkedRewrite, picks, pushFailing, parkedOf, resumesStep, pickedFor, sessionIdOf, stepAt, STEP_PICK, waitingOf, writingOf } from "../orchestrator/jobs.ts";
 import type { Job, JobStep } from "../orchestrator/jobs.ts";
 
 /** The person who picked the step `role` runs (Triage, In review, Implement anyway), if the job carries that pick. */
@@ -1349,7 +1349,7 @@ export const RULES: Rule[] = [
   },
   {
     id: "H6",
-    why: "What a wait keeps here ends (#5, #271): the tick after its hold is over, or the first tick after a restart, resumes the implementor to wrap up or ends the hold; the tick after its wrap-up is over ends it; and work only here that a push could not take keeps its claim, shows on the board as a person's turn once it failed for 10 minutes, and is pushed by the second tick after the next try is due once the remote takes it (not while a person holds the Item or a session runs on it): no hold outlives its end with nothing running, and no work only here is let go, hidden or left unpushed. And a wait a person answered on another machine's board goes on here within a few ticks that read it, once nothing here holds it back (#390).",
+    why: "What a wait keeps here ends (#5, #271): the tick after its hold is over, or the first tick after a restart, resumes the implementor to wrap up or ends the hold; the tick after its wrap-up is over ends it; and work only here that a push could not take keeps its claim, shows on the board as a person's turn once it failed for 10 minutes (at once when a park waits for a person to mend it, decision 229; not a conflict an answer takes back to the implementor here, #490), and is pushed by the second tick after the next try is due once the remote takes it (not while a person holds the Item or a session runs on it): no hold outlives its end with nothing running, and no work only here is let go, hidden or left unpushed. And a wait a person answered on another machine's board goes on here within a few ticks that read it, once nothing here holds it back (#390).",
     check(o, prev, memo) {
       // Items that held when Scope Soup restarted: the next tick wraps up, whatever time the hold has left.
       const restarted = (memo.restarted ??= []) as string[];
@@ -1423,8 +1423,14 @@ export const RULES: Rule[] = [
           if ((was?.actor.id === me && !i.host?.holder) || released) return `${i.id}'s work is only here and not pushed, but this machine let its claim go`;
         }
         if (failing && !isClosed(i)) {
-          // Failing for 10 minutes: a person's turn on the board (unless a person holds it or a session runs, which come first).
-          const late = Date.parse(o.at) - Date.parse(failing.since) >= 10 * 60_000;
+          // Failing for 10 minutes: a person's turn on the board (unless a person holds it or a session runs, which come first). A park
+          // whose push cannot go through by trying again waits for a person to mend it: their turn at once, no wait without someone asked
+          // to act (decision 229). Unless it is a conflict the park's answer takes back to the implementor here, who merges it (#490).
+          const parked = parkedOf(i.job);
+          const error = failing.lastError ?? "";
+          const toImplementor = !!parked && error.startsWith(MERGE_CONFLICTS) && parked.retry !== "hand-over" && (resumesStep(i.job!) || parked.as === "needs-review");
+          const mend = !!parked && !toImplementor && (error.startsWith(MERGE_CONFLICTS) || error.startsWith(CHECKED_OUT));
+          const late = !toImplementor && (mend || Date.parse(o.at) - Date.parse(failing.since) >= 10 * 60_000);
           if (late && i.card && i.live.length === 0 && !(i.item.holder && !i.item.holder.actor.bot) && i.card.waits !== "a push that fails") return `${i.id}'s push has failed since ${failing.since}, but the card shows "${i.card.waits ?? i.card.reason}"`;
         }
         const was = keepsOf(prevOf(prev, i.key)?.job);

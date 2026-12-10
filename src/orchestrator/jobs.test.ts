@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { LogRecord, OpenQuestion } from "../model/types.ts";
 import type { Job, JobAt, JobParked } from "./jobs.ts";
 import { CHECKED_OUT, MERGE_CONFLICTS } from "../core/turns.ts";
-import { answeredElsewhere, answeredInLog, answerWaitsFor, releaseIn, stepAt, asImplement, askedInLog, nextPark, parkSet, asReview, asTriage, changedRewrite, hasMarkup, recoverFields, sameText, withoutVerification, dropUnreadable, loadJobs, saveJobs, parkedOf, writingOf, atStep, awaitText, endSession, handOverTaken, markMerged, nextStep, owesHandOver, parkJob, release, startSession, toReview, wait, editParked, toTriage, oweHandOver, oweClose } from "./jobs.ts";
+import { answeredElsewhere, answeredInLog, answerWaitsFor, pushNotice, releaseIn, stepAt, asImplement, askedInLog, nextPark, parkSet, asReview, asTriage, changedRewrite, hasMarkup, recoverFields, sameText, withoutVerification, dropUnreadable, loadJobs, saveJobs, parkedOf, writingOf, atStep, awaitText, endSession, handOverTaken, markMerged, nextStep, owesHandOver, parkJob, release, startSession, toReview, wait, editParked, toTriage, oweHandOver, oweClose } from "./jobs.ts";
 import { openStore } from "../store/store.ts";
 
 /** The sha of the job's change on main, once it merged. */
@@ -376,6 +376,19 @@ test("an answer that goes on with the implementor here does not wait for a perso
   assert.equal(answerWaitsFor(review({ unpushed: { since: at, lastError: `${CHECKED_OUT} w2` } })), "mended-push");
   // A push that fails otherwise still holds back an Approve, which hands over before any claim.
   assert.equal(answerWaitsFor(review({ unpushed: { since: at, lastError: "no network" } })), "push");
+
+  // No wait without someone asked to act (decision 229): a park whose push a person must mend is their turn on the board at once; a
+  // conflict its answer takes to the implementor is not (its question is the turn); any other failure after 10 minutes.
+  const soon = "2026-11-18T10:01:00.000Z";
+  const late = "2026-11-18T10:11:00.000Z";
+  assert.deepEqual(pushNotice(job({ as: "escalated", reason: "Failed.", at, retry: "hand-over" }, "implement"), soon), { since: at, error: conflicting.lastError });
+  assert.ok(pushNotice(review({ unpushed: { since: at, lastError: `${CHECKED_OUT} w2` } }), soon));
+  assert.equal(pushNotice(review(), soon), undefined);
+  assert.equal(pushNotice(review(), late), undefined);
+  assert.equal(pushNotice(review({ unpushed: { since: at, lastError: "no network" } }), soon), undefined);
+  assert.ok(pushNotice(review({ unpushed: { since: at, lastError: "no network" } }), late));
+  // Not parked, a step's next session merges it: shown after 10 minutes, as before.
+  assert.equal(pushNotice({ ...review(), at: atStep("implement") }, soon), undefined);
 });
 
 test("a parked state has only the fields of its case (#444 part 3)", () => {
