@@ -209,7 +209,9 @@ export const RULES: Rule[] = [
           // tick with no drain under way and no Stop (a merge the queue decided may still wait to be applied): until then the card shows
           // the queue.
           const heldInQueue = i.w.kind === "person" && i.w.why === "holds" && parkedOf(i.job)?.as === "queued" && leavingQueue(o, prev);
-          if (i.w.kind !== "queue" && i.w.kind !== "nothing" && !heldInQueue) return `${i.id} is in the ${lane} lane, but W is ${wText(i.w)}`;
+          // A hand-over to the merge queue that is owed (the merge queue is paused, say) waits in the queue's lane (#507).
+          const owedToQueue = i.job?.at.kind === "hand-over" && i.w.kind === "start";
+          if (i.w.kind !== "queue" && i.w.kind !== "nothing" && !heldInQueue && !owedToQueue) return `${i.id} is in the ${lane} lane, but W is ${wText(i.w)}`;
         }
         if (!card) return null;
         if (i.w.kind === "session" && !i.w.settling) {

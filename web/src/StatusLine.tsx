@@ -1,4 +1,4 @@
-// The status line: runners, usage windows, the last sync. The lanes and the Merge queue page say what the queue does.
+// The status line: runners, the account's usage windows, the last sync. The lanes and the Merge queue page say what the queue does.
 
 import { unsharedWords } from "../../src/core/status.ts";
 import type { BoardView, StatusLine as Status } from "./api.ts";
@@ -38,18 +38,18 @@ export function StatusLine({ status, unshared, rewind }: { status: Status; unsha
   const share = !unshared && status.share && (status.share.failed || stale) ? status.share : null;
   return (
     <section class="status" aria-label="Status">
-      <div class="status-group">
+      {/* The host's CI runners, as the sync reads them: with none known (a check that runs on this machine) there is nothing to say. */}
+      {runners.total > 0 && <div class="status-group">
         <span class="status-name">Runners</span>
-        {runners.total === 0 && <span class="muted">none known</span>}
         {runners.list.map((runner) => (
           <span class="status-item" key={runner.id}>
             <span class={`dot ${runner.online ? (runner.busy ? "dot-busy" : "dot-ok") : "dot-off"}`} aria-hidden="true" />
             <b>{runner.name}</b> <span class="num">{runner.words}</span>
           </span>
         ))}
-      </div>
+      </div>}
       <div class="status-group">
-        <span class="status-name">Usage</span>
+        <span class="status-name" title="The account's usage windows: all use on it, not only this project's">Account usage</span>
         {!usage && <span class="muted">not reported yet</span>}
         {usage?.windows.map((window) => (
           <span class="status-item" key={window.kind}>
@@ -62,7 +62,8 @@ export function StatusLine({ status, unshared, rewind }: { status: Status; unsha
                 <span class="num">{percent(window.utilization)}</span>
               </>
             )}{" "}
-            <span class="muted num">{window.reset ? `reset ${clockTime(window.resetsAt, now)}` : `resets ${clockTime(window.resetsAt, now)}`}</span>
+            {/* A reset that has passed is not told: the next one is not known until the next reading. */}
+            {!window.reset && <span class="muted num">resets {clockTime(window.resetsAt, now)}</span>}
             {window.forecast && <span class={`num ${window.forecast.outcome === "used_up" ? "" : "muted"}`}> · {window.forecast.words}</span>}
           </span>
         ))}

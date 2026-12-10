@@ -1,4 +1,4 @@
-// `pnpm item <verb>`: the item commands for a person at a terminal or an interactive Claude Code
+// `scopesoup item <verb>` (`pnpm item <verb>` in a checkout): the item commands for a person at a terminal or an interactive Claude Code
 // session (docs/RUNNING.md, "Item commands"). On the meta branch they go through the running Scope Soup
 // server's local API when it is up, and straight to the meta ref with the existing writer when not.
 // On GitHub they go to the API with the token from SCOPESOUP_GITHUB_TOKEN, on Jira with the one from SCOPESOUP_JIRA_TOKEN.
@@ -38,7 +38,7 @@ import { plural } from "../model/plural.ts";
 
 type Env = Record<string, string | undefined>;
 
-export const USAGE = `Usage: pnpm item <verb> [options]
+export const USAGE = `Usage: scopesoup item <verb> [options]
 
   new --title TEXT [--body-file FILE | --body TEXT] [--priority blocker|critical|major|minor] [--label NAME]... [--parent ID] [--claim]
       File an item, in Backlog: agents start nothing there until a person moves it to To do on the board. With --parent it is a
@@ -62,12 +62,12 @@ export const USAGE = `Usage: pnpm item <verb> [options]
   show ID [--json]
       One item in full: its facts, its relations to other items (parent, children, blocked by, blocks, related, conflicts with,
       duplicate of, each with its state, closed ones included), description and verification.
-  import github --repo OWNER/NAME [--closed N|all] [--comments N|none] [--on-github leave|label|close [--yes]] [--preview]
+  import github --repo OWNER/NAME [--closed N|all] [--comments N|none] [--on-github leave|label|close [--yes]] [--preview | --dry-run]
                 [--github-login LOGIN]
       Import the repository's GitHub Issues once into Items on the meta branch: every open issue (and the N most recently
       updated closed ones, or all, with --closed), in one meta commit by you, each with its last ${DEFAULT_COMMENTS} comments (--comments)
-      marked as imported. An issue imported before is not imported again. --preview prints what would be done and writes
-      nothing. The token is SCOPESOUP_GITHUB_TOKEN.
+      marked as imported. An issue imported before is not imported again. --preview (or --dry-run) prints what would be
+      done and writes nothing. The token is SCOPESOUP_GITHUB_TOKEN.
       GitHub is only read unless --on-github says otherwise: leave (the default) changes nothing there; label gives each open
       imported issue the label ${MOVED_LABEL} and a comment naming its Item; close does that and closes it as not planned.
       label and close are asked first in a terminal, or need --yes; pull requests are never touched. Run again to finish a
@@ -77,6 +77,11 @@ Common: --config FILE (else SCOPESOUP_CONFIG, else ./scopesoup.config.json, else
 repository you are in), --as NAME, --server URL, --no-server, --from SOURCE.
 The person is --as, else SCOPESOUP_PERSON, else the meta author name of the configuration, else git's user.name.
 On the meta branch the running server is used when it answers (SCOPESOUP_URL, else the one the project's data folder names, else http://127.0.0.1:${DEFAULT_PORT}).`;
+
+/** The help, naming the command as it was run: `pnpm item` in a checkout (pnpm names the script it runs), else the launcher's. */
+export function usage(env: Env): string {
+  return env.npm_lifecycle_event === "item" ? USAGE.replace("Usage: scopesoup item", "Usage: pnpm item") : USAGE;
+}
 
 export interface CliDeps {
   env: Env;
@@ -348,6 +353,7 @@ const OPTIONS = {
   repo: { type: "string" },
   closed: { type: "string" },
   preview: { type: "boolean" },
+  "dry-run": { type: "boolean" },
   "github-login": { type: "string" },
   comments: { type: "string" },
   "on-github": { type: "string" },
@@ -361,22 +367,22 @@ export async function runItemCli(argv: string[], deps: CliDeps): Promise<number>
   try {
     parsed = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true });
   } catch (error) {
-    deps.err(`${error instanceof Error ? error.message : String(error)}\n\n${USAGE}`);
+    deps.err(`${error instanceof Error ? error.message : String(error)}\n\n${usage(deps.env)}`);
     return 2;
   }
   const { values, positionals } = parsed;
   const [verb, id] = positionals;
   if (values.help || !verb) {
-    (values.help ? deps.out : deps.err)(USAGE);
+    (values.help ? deps.out : deps.err)(usage(deps.env));
     return values.help ? 0 : 2;
   }
   if (verb === "import") return runImport(positionals[1], values, deps);
   if (!["new", "claim", "handback", "release", "assign", "list", "show"].includes(verb)) {
-    deps.err(`Unknown verb "${verb}".\n\n${USAGE}`);
+    deps.err(`Unknown verb "${verb}".\n\n${usage(deps.env)}`);
     return 2;
   }
   if (verb !== "new" && verb !== "list" && !id) {
-    deps.err(`item ${verb} needs the item's id.\n\n${USAGE}`);
+    deps.err(`item ${verb} needs the item's id.\n\n${usage(deps.env)}`);
     return 2;
   }
   let opened: Opened | undefined;
@@ -443,16 +449,16 @@ export async function runItemCli(argv: string[], deps: CliDeps): Promise<number>
 /** `item import github`: GitHub Issues into Items on the meta branch, once. Straight on the meta ref, never through the server. */
 async function runImport(
   source: string | undefined,
-  values: { repo?: string; closed?: string; comments?: string; "on-github"?: string; yes?: boolean; preview?: boolean; "github-login"?: string; config?: string; as?: string },
+  values: { repo?: string; closed?: string; comments?: string; "on-github"?: string; yes?: boolean; preview?: boolean; "dry-run"?: boolean; "github-login"?: string; config?: string; as?: string },
   deps: CliDeps,
 ): Promise<number> {
   if (source !== "github") {
-    deps.err(`item import needs the source; only "github" is supported: item import github --repo OWNER/NAME\n\n${USAGE}`);
+    deps.err(`item import needs the source; only "github" is supported: item import github --repo OWNER/NAME\n\n${usage(deps.env)}`);
     return 2;
   }
   const repo = values.repo?.trim() ?? "";
   if (!isRepoName(repo)) {
-    deps.err(`item import github needs --repo OWNER/NAME${repo ? ` (got "${repo}")` : ""}.\n\n${USAGE}`);
+    deps.err(`item import github needs --repo OWNER/NAME${repo ? ` (got "${repo}")` : ""}.\n\n${usage(deps.env)}`);
     return 2;
   }
   let closed: ClosedChoice = "none";
@@ -461,7 +467,7 @@ async function runImport(
     if (text === "all") closed = "all";
     else if (/^[1-9][0-9]{0,6}$/.test(text)) closed = Number(text);
     else {
-      deps.err(`--closed takes a number of issues (1 or more) or "all" (got "${values.closed}").\n\n${USAGE}`);
+      deps.err(`--closed takes a number of issues (1 or more) or "all" (got "${values.closed}").\n\n${usage(deps.env)}`);
       return 2;
     }
   }
@@ -472,19 +478,19 @@ async function runImport(
     if (text === "none") comments = 0;
     else if (/^[0-9]{1,3}$/.test(text)) comments = Number(text);
     else {
-      deps.err(`--comments takes a number of comments (0 to 999) or "none" (got "${values.comments}").\n\n${USAGE}`);
+      deps.err(`--comments takes a number of comments (0 to 999) or "none" (got "${values.comments}").\n\n${usage(deps.env)}`);
       return 2;
     }
   }
-  const preview = values.preview === true;
+  const preview = values.preview === true || values["dry-run"] === true;
   // The step on GitHub. Never without a yes: --yes, or the answer to the question in a terminal; otherwise refused before anything.
   const onGitHub = (values["on-github"]?.trim().toLowerCase() ?? "leave") as OnGitHub;
   if (!["leave", "label", "close"].includes(onGitHub)) {
-    deps.err(`--on-github takes leave, label or close (got "${values["on-github"]}").\n\n${USAGE}`);
+    deps.err(`--on-github takes leave, label or close (got "${values["on-github"]}").\n\n${usage(deps.env)}`);
     return 2;
   }
   if (values.yes && onGitHub === "leave") {
-    deps.err(`--yes says yes to a step on GitHub, and --on-github is leave: there is nothing to say yes to.\n\n${USAGE}`);
+    deps.err(`--yes says yes to a step on GitHub, and --on-github is leave: there is nothing to say yes to.\n\n${usage(deps.env)}`);
     return 2;
   }
   if (onGitHub !== "leave" && !preview && !values.yes && !deps.ask) {

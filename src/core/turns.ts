@@ -376,6 +376,7 @@ function queueTurn(situation: Situation, change: Change | undefined, ctx: TurnCo
     return { actor: "nobody", tone: "waiting", since: updatedAt, reason: `${again}; at level ${level} Scope Soup merges nothing itself: ${merger} merges it` };
   }
   if (ctx.index.snapshot.paused) return { actor: "queue", tone: "blocked", since: updatedAt, reason: `${again}, but the queue is paused` };
+  if (ctx.index.snapshot.mergeQueue !== "started") return { actor: "queue", tone: "blocked", since: updatedAt, reason: `${again}, but the merge queue is ${ctx.index.snapshot.mergeQueue} (Resume on Merge queue)` };
   const position = ctx.queue.indexOf(refKey(changeRef));
   const place = position >= 0 ? ` (position ${position + 1} of ${ctx.queue.length})` : "";
   return { actor: "queue", tone: "waiting", since: updatedAt, reason: `${again}; waiting in the queue${place}` };

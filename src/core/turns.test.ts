@@ -188,6 +188,22 @@ test("a change not merged below level 3 waits for its implementor, and no reason
   // At level 4 it is in the queue once its job is (#230).
   const queued = { ...approved, jobs: [{ subject: ref("work", 2), stage: "queue" as const, step: "review" as const, phase: { at: "queued" as const } }], parked: [{ subject: ref("work", 2), as: "queued" as const, reason: "Reviewed.", at: T0 }] };
   assert.equal(turnOf({ ...queued, ...paused, paused: true, level: 4 }, 2).reason, "approved, but the queue is paused");
+  assert.equal(turnOf({ ...queued, mergeQueue: "paused", level: 4 }, 2).reason, "approved, but the merge queue is paused (Resume on Merge queue)");
+});
+
+test("an approved change whose hand-over to the paused merge queue is owed waits in Queued for the merge queue, not for a reviewer (#507)", () => {
+  const subject = ref("work", 2);
+  const owed = snapshot({
+    works: [work(2)],
+    changes: [change(20, [2], { verdicts: [verdict("review", "pass")] })],
+    jobs: [{ subject, stage: "review", step: "review", phase: { at: "hand-over" } }],
+  });
+  const paused = { ...owed, mergeQueue: "paused" as const, level: 4 };
+  assert.equal(laneOf(paused.works[0]!, buildIndex(paused)), "queued");
+  assert.deepEqual([turnOf(paused, 2).actor, turnOf(paused, 2).reason], ["queue", "approved, but the merge queue is paused (Resume on Merge queue)"]);
+  assert.equal(turnOf({ ...paused, review: "paused" }, 2).reason, "approved, but the merge queue is paused (Resume on Merge queue)");
+  // Below level 4 there is no merge queue: the hand-over is to a person, and the Item stays in review.
+  assert.equal(laneOf(owed.works[0]!, buildIndex({ ...owed, level: 3 })), "in-review");
 });
 
 test("a pull request Scope Soup will not review says who it waits for", () => {
