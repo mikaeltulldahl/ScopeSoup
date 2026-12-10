@@ -10,6 +10,9 @@ import { copilotProvider } from "./copilot/index.ts";
 
 const PROVIDERS: readonly AgentProvider[] = [claudeProvider, copilotProvider];
 
+/** Every provider. */
+export const allProviders = (): readonly AgentProvider[] => PROVIDERS;
+
 /** The provider sessions run on unless the configuration says otherwise. */
 export const defaultProvider: AgentProvider = claudeProvider;
 

@@ -327,8 +327,10 @@ a.mini-member:hover { border-color: var(--accent); }
 /* A section with nothing in it yet: the heading and one line, side by side. */
 .panel-empty { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 6px 12px; }
 .panel-empty .empty { padding: 0; }
-/* The Item section's place in To do: the line, then ▲ ▼ side by side. */
-.place { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+/* The Item section's meta row under the description: State menu, place in To do with its ▲ ▼, and Updated, small and muted. */
+.item-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; font-size: 0.86rem; color: var(--muted); }
+.item-meta .state-menu { margin: 0; }
+.place { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
 .place .vote-small { flex-direction: row; align-self: center; }
 .body-text { white-space: pre-wrap; }
 .verification { padding: 6px 8px; background: var(--sunken); border-radius: 6px; font-size: 0.9rem; }
@@ -344,6 +346,10 @@ a.mini-member:hover { border-color: var(--accent); }
 .row:first-child { border-top: 0; padding-top: 0; }
 .row-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 .row-title { font-weight: 600; }
+/* A row's own buttons, small, at its end: the relationships card's trash bin. */
+.row-actions { margin-left: auto; display: inline-flex; gap: 6px; align-items: center; }
+.row-button { min-height: 0; padding: 2px 6px; font-size: 0.78rem; display: inline-flex; align-items: center; }
+.link-type { font: inherit; font-size: 0.74rem; padding: 0 4px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text); }
 
 /* The answer box on the item page */
 .question { font-size: 1.02rem; font-weight: 600; margin: 4px 0 6px; overflow-wrap: anywhere; }
@@ -641,7 +647,7 @@ body.dialog-open { overflow: hidden; }
 /* the Item page's Rounds table. A table from 641 px; below, each row is a block with its cells stacked, so nothing scrolls sideways at 375 px. */
 .rounds { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 .rounds th, .rounds td { padding: 6px 6px; border-top: 1px solid var(--line); text-align: left; vertical-align: top; font-weight: normal; overflow-wrap: anywhere; }
-.rounds thead th { border-top: 0; font-size: 0.75rem; color: var(--muted); }
+.rounds thead th { border-top: 0; font-size: 0.75rem; color: var(--muted); white-space: nowrap; }
 .rounds p { margin: 0 0 2px; }
 .rounds thead .num, .round-cost { text-align: right; }
 .round-step { width: 9.5rem; border-left: 3px solid transparent; }
@@ -669,7 +675,7 @@ body.dialog-open { overflow: hidden; }
   .rounds th, .rounds td { display: block; border-top: 0; padding: 2px 6px 2px 9px; width: auto; }
   .rounds .round-step { padding-left: 6px; }
   .rounds .round-cost { text-align: left; }
-  .round-found:empty, .round-did:empty { display: none; }
+  .round-found:empty { display: none; }
   .round-toggle { display: inline-block; margin: 0 0 0 8px; }
   .rounds .round-more { border-top: 0; padding-top: 0; }
 }
@@ -794,6 +800,10 @@ button.decision-choice:hover:not(:disabled) { background: var(--accent-soft); fi
 .state-list button:disabled { color: var(--muted); cursor: default; opacity: 1; }
 .state-list button small { font-size: 0.78rem; color: var(--muted); }
 .state-list .state-current { font-weight: 600; }
+/* The link form's Item field and its suggestions (the State menu's list), the one picked by the arrows marked. */
+.link-pick { position: relative; display: inline-block; }
+.link-pick .state-list { min-width: 320px; max-width: 80vw; }
+.state-list button.link-active { background: var(--accent-soft); }
 .blocker-picker { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--sunken); max-width: 420px; }
 .blocker-picker ul { list-style: none; margin: 0; padding: 0; }
 .blocker-picker li button { width: 100%; text-align: left; border: 0; background: none; padding: 4px 6px; border-radius: 5px; }

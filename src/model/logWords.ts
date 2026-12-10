@@ -8,6 +8,8 @@ import { asOptions, optionText } from "./types.ts";
 export interface LineFields {
   kind: string;
   data: Record<string, unknown>;
+  /** When the line was written: a claim's end is told only as a span from it. */
+  at?: string;
 }
 
 export function actorOfWriter(by: LogWriter): Actor {
@@ -21,6 +23,18 @@ export const MAX_HISTORY_TEXT = 2000;
 
 const words = (value: unknown): string => (typeof value === "string" ? value.trim() : Array.isArray(value) ? asOptions(value).map(optionText).join("; ") : "");
 const short = (sha: unknown): string => (typeof sha === "string" ? sha.slice(0, 9) : "");
+
+/** A claim's end further than this from its line is no real deadline (a person's claim runs until they let go): not told. */
+const NEAR_DEADLINE_MS = 7 * 24 * 3_600_000;
+
+/** "for 2 h": how long a claim runs from its line, when that is a real, near deadline; else "". */
+function claimSpan(at: unknown, until: unknown): string {
+  const ms = typeof at === "string" && typeof until === "string" ? Date.parse(until) - Date.parse(at) : Number.NaN;
+  if (!(ms > 0 && ms <= NEAR_DEADLINE_MS)) return "";
+  const minutes = Math.max(1, Math.round(ms / 60_000));
+  const hours = Math.round(minutes / 60);
+  return ` for ${minutes < 60 ? `${minutes} min` : hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} d`}`;
+}
 
 /** One log line in words, for the item page. Nothing in it is interpreted, only quoted. */
 export function describeLine(entry: LineFields): string {
@@ -41,7 +55,7 @@ export function describeLine(entry: LineFields): string {
     case "blocked":
       return Array.isArray(d.on) && d.on.length > 0 ? `Blocked by ${words(d.on)}.` : "Not blocked any more.";
     case "claimed":
-      return typeof d.for === "string" && d.for.trim() ? `Gave the item to ${d.for.trim()}.` : `Took the item until ${words(d.until)}.`;
+      return typeof d.for === "string" && d.for.trim() ? `Gave the item to ${d.for.trim()}.` : `Took the item${claimSpan(entry.at ?? d.at, d.until)}.`;
     case "released":
       return `Let the item go.${tail("", d.reason)}`;
     case "scope":

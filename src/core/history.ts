@@ -26,7 +26,7 @@ export function historyOf(item: WorkItem): HistoryLine[] {
   for (const entry of item.hostRecord?.log ?? []) {
     // A restructuring is begun once; the lines that keep it are for the machines (decision 183).
     if (entry.kind === "restructuring" && entry.fields.follows !== undefined) continue;
-    lines.push(line(entry.at, actorOfWriter(entry.by), entry.kind, describeLine({ kind: entry.kind, data: entry.fields })));
+    lines.push(line(entry.at, actorOfWriter(entry.by), entry.kind, describeLine({ kind: entry.kind, data: entry.fields, at: entry.at })));
   }
   for (const question of item.openQuestions ?? []) {
     lines.push(questionLine(question, actorOfWriter(question.by)));

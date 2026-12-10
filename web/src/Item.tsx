@@ -23,10 +23,11 @@ import type { MediaView } from "./Markdown.tsx";
 import { BatchBox } from "./Batch.tsx";
 import type { ChatSessionView } from "../../src/core/views.ts";
 import { hostDiffers } from "../../src/core/lanes.ts";
-import { totalUse, useWords, WINDOWS_ESTIMATE } from "../../src/core/usage.ts";
+import { totalUse, useShort, WINDOWS_ESTIMATE } from "../../src/core/usage.ts";
 import type { SessionUse } from "../../src/core/usage.ts";
 import { itemNoun, words } from "./theme.ts";
 import type { ItemListRow } from "./api.ts";
+import { idOfKey, linkSuggestions } from "./linkSuggest.ts";
 import { currentState, effectNote, implementAnyway, implementToast, requestNote, stateOptions, toastText, withBlocker } from "./stateMenu.ts";
 import type { StateOption } from "./stateMenu.ts";
 import { queueChange, usePendingState } from "./Pending.tsx";
@@ -66,7 +67,7 @@ function SessionDetails({ id, now, onTalk }: { id: string; now: number; onTalk?:
         {CHAT_ROLES[session.role] ?? session.role}
         {session.model ? ` · ${session.model}` : ""} · {session.status} · started {ago(session.startedAt, now)}, {session.live ? `running for ${length}` : `took ${length}`}
         {session.attempt > 1 ? ` · attempt ${session.attempt}` : ""}
-        {session.use && useWords(session.use) && <> · <Used use={session.use} /></>}
+        {session.use && useShort(session.use) && <> · <Used use={session.use} /></>}
       </p>
       {session.lastAction && <p class="reason">{session.live ? "Now: " : "Last: "}{session.lastAction}</p>}
       {session.endReason && <p class="reason">Ended: {session.endReason}</p>}
@@ -106,26 +107,30 @@ function SessionDetails({ id, now, onTalk }: { id: string; now: number; onTalk?:
   );
 }
 
-/** What a session used, in what its plan counts (decision 209); a windows' estimate says so on hover. */
+/** What a windows use means, on hover: the share of each usage window, and that it is an estimate. */
+const WINDOWS_TITLE = `The share of the plan's 5-hour window and of its week that this used. ${WINDOWS_ESTIMATE}`;
+
+/** What a session used, in what its plan counts (decision 209), in short ("5 h: 1.0 % · week: <0.1 %"); a windows' estimate says so on hover. */
 function Used({ use }: { use: SessionUse }) {
-  return use.kind === "windows" ? <span class="estimate" title={WINDOWS_ESTIMATE}>{useWords(use)}</span> : <span>{useWords(use)}</span>;
+  return use.kind === "windows" ? <span class="estimate" title={WINDOWS_TITLE}>{useShort(use)}</span> : <span>{useShort(use)}</span>;
 }
 
-/** The Rounds table: one row per step of the cycle, what it found or decided, what it did, then the Item's outcome. */
+/** The Rounds table: one row per step of the cycle, what happened in it (what it found or decided, what it did), then the Item's outcome. */
 function Rounds({ rows, now, onTalk }: { rows: RoundRow[]; now: number; onTalk: (agentSession: string) => void }) {
   const [open, setOpen] = useState<Record<number, boolean>>({});
   if (rows.length === 0) return <p class="empty">No agent has worked on this yet.</p>;
   const steps = rows.filter((row) => row.kind !== "end");
-  const used = totalUse(steps.map((row) => row.use)).filter((use) => useWords(use) !== "");
+  const used = totalUse(steps.map((row) => row.use)).filter((use) => useShort(use) !== "");
   const time = steps.reduce((sum, row) => sum + (row.durationMs ?? 0), 0);
+  // The chat talks to the newest session of a role (`newestPerRole`): only that step's row offers it.
+  const reached = new Set([...new Map(rows.filter((row) => row.agentSession).map((row) => [row.step, row.agentSession!])).values()]);
   return (
     <>
       <table class="rounds">
         <thead>
           <tr>
             <th scope="col">Step</th>
-            <th scope="col">Found or decided</th>
-            <th scope="col">Did</th>
+            <th scope="col">What happened</th>
             <th scope="col" class="num">Time · used</th>
           </tr>
         </thead>
@@ -151,8 +156,6 @@ function Rounds({ rows, now, onTalk }: { rows: RoundRow[]; now: number; onTalk: 
                       ))}
                     </ul>
                   )}
-                </td>
-                <td class="round-did">
                   {row.did && <p><AgentText text={row.did} /></p>}
                   {row.commits.length > 0 && (
                     <p class="muted num">
@@ -163,7 +166,7 @@ function Rounds({ rows, now, onTalk }: { rows: RoundRow[]; now: number; onTalk: 
                 </td>
                 <td class="round-cost num muted">
                   {row.live ? "running" : row.durationMs !== undefined ? span(row.durationMs) : <time dateTime={row.at} title={row.at}>{ago(row.at, now)}</time>}
-                  {row.use && useWords(row.use) && <span class="round-used"><Used use={row.use} /></span>}
+                  {row.use && useShort(row.use) && <span class="round-used"><Used use={row.use} /></span>}
                   {row.session !== undefined && (
                     <button type="button" class="round-toggle" aria-expanded={shown} onClick={() => setOpen({ ...open, [index]: !shown })}>
                       {shown ? "Hide details" : "Details"}
@@ -173,10 +176,10 @@ function Rounds({ rows, now, onTalk }: { rows: RoundRow[]; now: number; onTalk: 
               </tr>,
             ];
             if (row.session !== undefined && shown) {
-              const agentSession = row.agentSession;
+              const agentSession = row.agentSession !== undefined && reached.has(row.agentSession) ? row.agentSession : undefined;
               out.push(
                 <tr key={`${index}-details`} class="round-more">
-                  <td colSpan={4}>
+                  <td colSpan={3}>
                     <SessionDetails id={row.session} now={now} {...(agentSession ? { onTalk: () => onTalk(agentSession) } : {})} />
                   </td>
                 </tr>,
@@ -1146,33 +1149,87 @@ const SIDE_WORDS: Record<ItemPage["links"][number]["side"], string> = { parent: 
 const TYPE_WORDS: Record<LinkKind, string> = { blockedBy: "Blocked by", blocks: "Blocks", related: "Related", duplicateOf: "Duplicate of", conflictsWith: "Conflicts with", parent: "Parent", child: "Child" };
 const TYPES = Object.keys(TYPE_WORDS) as LinkKind[];
 
-/** Another Item in a row of the relationships card: its number and title as a link, where it stands. */
-function OtherRow({ item, words, children }: { item: ItemPage["links"][number]["item"]; words?: string; children?: ComponentChildren }) {
+/**
+ * Another Item in one row of the relationships card: the link type's chip, its number and title as a link, its lane in the board's
+ * words, and the row's buttons at the end. `title`: what the row says on hover (who made the link, where it is kept).
+ */
+function OtherRow({ item, chip, title, actions, children }: { item: ItemPage["links"][number]["item"]; chip?: ComponentChildren; title?: string; actions?: ComponentChildren; children?: ComponentChildren }) {
   return (
-    <li class="row">
+    <li class="row" {...(title ? { title } : {})}>
       <div class="row-head">
-        {words && <span class="tag">{words}</span>}
+        {chip}
         <a href={itemHref(item.key)}><span class="ref num">{item.label}</span> {item.title}</a>
         <span class="tag">{laneWord(item.lane)}</span>
-        <span class="muted">{item.state}</span>
+        {actions && <span class="row-actions">{actions}</span>}
       </div>
       {children}
     </li>
   );
 }
 
+/** A trash bin, drawn in the text's colour so every theme shows it. */
+const TRASH = (
+  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.8 6.5v5M9.2 6.5v5" />
+  </svg>
+);
+
 const isParentSide = (side: string): boolean => side === "parent" || side === "child";
 
-/** A link's type and the other Item's id, as the add and the edit of a link take them. `parents`: Parent and Child too, which only the host keeps. */
-function LinkForm({ start, parents, busy, words, onSave, onCancel }: { start: { type: LinkKind; item: string }; parents: boolean; busy: boolean; words: string; onSave: (link: { type: LinkKind; item: string }) => void; onCancel?: () => void }) {
+/**
+ * A link's type and the other Item's id, as the add and the edit of a link take them. `parents`: Parent and Child too, which only the
+ * host keeps. The id field suggests Items by id and title words as one types (never `self`): arrows and Enter, or a click, pick one.
+ */
+function LinkForm({ self, start, parents, busy, words, onSave, onCancel }: { self: string; start: { type: LinkKind; item: string }; parents: boolean; busy: boolean; words: string; onSave: (link: { type: LinkKind; item: string }) => void; onCancel?: () => void }) {
   const [type, setType] = useState(start.type);
   const [item, setItem] = useState(start.item);
+  // The Items to suggest from: the Items list, read once when the form opens.
+  const [rows, setRows] = useState<ItemListRow[]>([]);
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const listId = useId();
+  useEffect(() => {
+    let live = true;
+    fetchItems("").then((view) => live && setRows(view.items), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
+  const shown = open ? linkSuggestions(rows, item, self) : [];
+  const choose = (row: ItemListRow) => {
+    setItem(idOfKey(row.key));
+    setOpen(false);
+  };
+  const onKey = (event: KeyboardEvent) => {
+    if (shown.length === 0) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      setActive((active + (event.key === "ArrowDown" ? 1 : shown.length - 1)) % shown.length);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      choose(shown[Math.min(active, shown.length - 1)]!);
+    } else if (event.key === "Escape") setOpen(false);
+  };
   return (
     <form class="link-form" onSubmit={(event) => { event.preventDefault(); onSave({ type, item: item.trim() }); }}>
       <select value={type} onChange={(event) => setType((event.target as HTMLSelectElement).value as LinkKind)} disabled={busy} aria-label="Link type">
         {TYPES.filter((each) => parents || !isParentSide(each)).map((each) => <option key={each} value={each}>{TYPE_WORDS[each]}</option>)}
       </select>{" "}
-      <input type="text" value={item} placeholder={`${itemNoun()} id`} onInput={(event) => setItem((event.target as HTMLInputElement).value)} disabled={busy} aria-label={`The other ${itemNoun()}`} />{" "}
+      <span class="link-pick">
+        <input type="text" autoComplete="off" role="combobox" aria-expanded={shown.length > 0} aria-controls={listId} aria-autocomplete="list" value={item} placeholder={`${itemNoun()} id or title`} onInput={(event) => { setItem((event.target as HTMLInputElement).value); setOpen(true); setActive(0); }} onKeyDown={onKey} onBlur={() => setOpen(false)} disabled={busy} aria-label={`The other ${itemNoun()}`} />
+        {shown.length > 0 && (
+          <ul class="state-list" role="listbox" id={listId}>
+            {shown.map((row, index) => (
+              <li key={row.key} role="option" aria-selected={index === active}>
+                {/* Picked on mouse down: the field's blur would close the list before a click. */}
+                <button type="button" tabIndex={-1} class={index === active ? "link-active" : undefined} onMouseDown={(event) => { event.preventDefault(); choose(row); }}>
+                  <span><span class="ref num">{row.label}</span> {row.title}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </span>{" "}
       <button type="submit" disabled={busy || item.trim() === ""}>{words}</button>
       {onCancel && <>{" "}<button type="button" onClick={onCancel} disabled={busy}>Cancel</button></>}
     </form>
@@ -1187,7 +1244,8 @@ function LinkForm({ start, parents, busy, words, onSave, onCancel }: { start: { 
  */
 function Relationships({ page, reload }: { page: ItemPage; reload: () => void }) {
   const { busy, error, send } = useSend();
-  const [editing, setEditing] = useState<number | null>(null);
+  // The row whose type chip is a dropdown now (a double-click on the chip); Esc or leaving it puts the chip back.
+  const [retyping, setRetyping] = useState<number | null>(null);
   const [adding, setAdding] = useState(false);
   const can = page.canLink !== undefined;
   // The parent is kept on the host only, as Blocked by is: neither is written where the host cannot be.
@@ -1198,14 +1256,18 @@ function Relationships({ page, reload }: { page: ItemPage; reload: () => void })
   // The link as the server takes it: Duplicated by is the other Item's Duplicate of.
   const asSent = (link: ItemPage["links"][number]): { ref: string; type: LinkKind; item: string } =>
     link.side === "duplicatedBy" ? { ref: link.item.key, type: "duplicateOf", item: id } : { ref: page.item.key, type: link.side, item: link.item.ref.id };
-  const write = (change: () => Promise<unknown>) => send(() => change().then(() => { setEditing(null); setAdding(false); reload(); }));
+  const write = (change: () => Promise<unknown>) => send(() => change().then(() => { setRetyping(null); setAdding(false); reload(); }));
   const remove = (link: ItemPage["links"][number]) => {
     const sent = asSent(link);
     if (!confirm(`Remove the link: ${id} ${SIDE_WORDS[link.side].toLowerCase()} ${link.item.label}?`)) return;
     write(() => postLink(sent.ref, { remove: { type: sent.type, item: sent.item } }));
   };
-  const change = (link: ItemPage["links"][number], next: { type: LinkKind; item: string }) => {
+  // A new type for a link to the same Item: the old link removed and the new one added, in one call when this Item holds it.
+  const retype = (link: ItemPage["links"][number], type: LinkKind | "duplicatedBy") => {
+    setRetyping(null);
+    if (type === link.side || type === "duplicatedBy") return;
     const sent = asSent(link);
+    const next = { type, item: link.item.ref.id };
     write(() => (sent.ref === page.item.key ? postLink(page.item.key, { remove: { type: sent.type, item: sent.item }, add: next }) : postLink(sent.ref, { remove: { type: sent.type, item: sent.item } }).then(() => postLink(page.item.key, { add: next }))));
   };
   const closeAsDuplicate = (other: ItemPage["links"][number]["item"]) => {
@@ -1222,31 +1284,47 @@ function Relationships({ page, reload }: { page: ItemPage; reload: () => void })
         </span>
       </div>
       {page.ring && <p class="error">{page.ring}</p>}
-      {adding && <LinkForm start={{ type: "blockedBy", item: "" }} parents={parents} busy={busy} words="Add" onSave={(link) => write(() => postLink(page.item.key, { add: link }))} onCancel={() => setAdding(false)} />}
+      {adding && <LinkForm self={page.item.key} start={{ type: "blockedBy", item: "" }} parents={parents} busy={busy} words="Add" onSave={(link) => write(() => postLink(page.item.key, { add: link }))} onCancel={() => setAdding(false)} />}
       {page.links.length === 0 && page.proposals.length === 0 && !adding && <p class="empty">No links to other {itemNoun(true)}.</p>}
       <ul class="rows">
-        {page.links.map((link, index) => (
-          <OtherRow key={`${link.side} ${link.item.key}`} item={link.item} words={SIDE_WORDS[link.side]}>
-            {(link.by || link.reason || link.kept !== "host") && (
-              <p class="muted">
-                {link.by ? `Made by ${link.by}.` : ""}
-                {link.reason ? ` ${link.reason}` : ""}
-                {link.kept === "scopesoup" ? " Kept by Scope Soup on this machine: the host does not keep this type." : ""}
-                {link.kept === "log" ? ` Kept on the project's meta branch: the host ${isParentSide(link.side) ? "cannot keep this parent" : "has no link of this type"}.` : ""}
-              </p>
-            )}
-            {can && editing === index && <LinkForm start={{ type: link.side === "duplicatedBy" ? "duplicateOf" : link.side, item: link.item.ref.id }} parents={parents} busy={busy} words="Save" onSave={(next) => change(link, next)} onCancel={() => setEditing(null)} />}
-            {can && editing !== index && (parents || !isParentSide(link.side)) && (
-              <p>
-                <button type="button" onClick={() => setEditing(index)} disabled={busy}>Edit</button>{" "}
-                <button type="button" onClick={() => remove(link)} disabled={busy}>Remove</button>
-                {link.side === "duplicateOf" && !finished && <>{" "}<button type="button" onClick={() => closeAsDuplicate(link.item)} disabled={busy}>Close as a duplicate</button></>}
-              </p>
-            )}
-          </OtherRow>
-        ))}
+        {page.links.map((link, index) => {
+          const changeable = can && (parents || !isParentSide(link.side));
+          const hover = [
+            link.by ? `Made by ${link.by}.` : "",
+            link.kept === "scopesoup" ? "Kept by Scope Soup on this machine: the host does not keep this type." : "",
+            link.kept === "log" ? `Kept on the project's meta branch: the host ${isParentSide(link.side) ? "cannot keep this parent" : "has no link of this type"}.` : "",
+          ].filter(Boolean).join(" ");
+          const chip = changeable && retyping === index ? (
+            <select
+              class="link-type"
+              value={link.side}
+              autoFocus
+              disabled={busy}
+              aria-label="Link type"
+              onChange={(event) => retype(link, (event.target as HTMLSelectElement).value as LinkKind | "duplicatedBy")}
+              onKeyDown={(event) => event.key === "Escape" && setRetyping(null)}
+              onBlur={() => setRetyping(null)}
+            >
+              {link.side === "duplicatedBy" && <option value="duplicatedBy">{SIDE_WORDS.duplicatedBy}</option>}
+              {TYPES.filter((each) => parents || !isParentSide(each)).map((each) => <option key={each} value={each}>{TYPE_WORDS[each]}</option>)}
+            </select>
+          ) : (
+            <span class="tag" {...(changeable ? { title: "Link type: double-click to change", onDblClick: () => setRetyping(index) } : {})}>{SIDE_WORDS[link.side]}</span>
+          );
+          const actions = changeable ? (
+            <>
+              {link.side === "duplicateOf" && !finished && <button type="button" class="row-button" onClick={() => closeAsDuplicate(link.item)} disabled={busy}>Close as a duplicate</button>}
+              <button type="button" class="row-button" title="Remove this link" aria-label={`Remove this link to ${link.item.label}`} onClick={() => remove(link)} disabled={busy}>{TRASH}</button>
+            </>
+          ) : undefined;
+          return (
+            <OtherRow key={`${link.side} ${link.item.key}`} item={link.item} chip={chip} title={hover} actions={actions}>
+              {link.reason && <p class="muted">{link.reason}</p>}
+            </OtherRow>
+          );
+        })}
         {page.proposals.map((proposal) => (
-          <OtherRow key={`proposal ${proposal.index}`} item={proposal.item} words={TYPE_WORDS[proposal.type]}>
+          <OtherRow key={`proposal ${proposal.index}`} item={proposal.item} chip={<span class="tag">{TYPE_WORDS[proposal.type]}</span>}>
             <p class="muted">
               Proposed by triage, waiting for you: answer it in the triage's questions below.{proposal.reason ? ` ${proposal.reason}` : ""}
             </p>
@@ -1588,19 +1666,18 @@ function Status({ page, waits, now }: { page: ItemPage; waits: { name: string; s
   return status.kind === "text" ? <p class="reason reason-big">{status.text}</p> : null;
 }
 
-/** The place in To do in one line, with the score's why and Vote up / Vote down as ▲ ▼. */
+/**
+ * The place in To do for the card's meta row: "1st of To do ▲ ▼ — minor, small", the ▲ ▼ (Vote up / Vote down) beside the place
+ * they change. A button that is off says why in its tooltip.
+ */
 function Place({ page }: { page: ItemPage }) {
   const { place, why } = placeText(page.why!);
   return (
-    <div class="place">
-      <p>
-        <b>Place in To do:</b> {place ? <span class="num">{place}</span> : null}
-        {place && why ? " — " : ""}
-        {why}
-      </p>
+    <span class="place">
+      <span>{place ? <><span class="num">{place}</span> of To do</> : "To do"}</span>
       {page.canVote && <VoteButtons itemKey={page.item.key} off={page.voteOff} small />}
-      {page.canVote && (page.voteOff?.up || page.voteOff?.down) && <span class="vote-off">{[page.voteOff.up, page.voteOff.down].filter(Boolean).join(" ")}</span>}
-    </div>
+      {why && <span>— {why}</span>}
+    </span>
   );
 }
 
@@ -1717,7 +1794,7 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
 
       <section class="panel" hidden={editing}>
         <div class="panel-head">
-          <h3>{itemNoun(false, true)}</h3>
+          <h3>Description</h3>
           {page.canEdit && (
             <button type="button" onClick={() => setEditing(true)}>
               Edit
@@ -1727,12 +1804,15 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
         {item.body ? <Markdown text={item.body} /> : <p class="empty">No description.</p>}
         {item.verification && (
           <p class="verification">
-            <b>Verification:</b> {item.verification}
+            <span class="muted">Verification:</span> {item.verification}
           </p>
         )}
-        {page.why && <Place page={page} />}
-        {/* The State menu stands alone, with no label (decision 104): the dropdown says the state. */}
-        <StateMenu page={page} />
+        {/* The facts about the Item, quieter than its description. The State menu has no label (decision 104): the dropdown says the state. */}
+        <div class="item-meta">
+          <StateMenu page={page} />
+          {page.why && <Place page={page} />}
+          <span class="num">Updated {ago(item.updatedAt, now)}</span>
+        </div>
         <dl class="facts">
           {facts.host !== null && (
             <>
@@ -1740,8 +1820,6 @@ function Body({ page, reload, resources }: { page: ItemPage; reload: () => void;
               <dd>{facts.host}</dd>
             </>
           )}
-          <dt>Updated</dt>
-          <dd class="num">{ago(item.updatedAt, now)}</dd>
           {item.holder && (
             <>
               <dt>Held by</dt>

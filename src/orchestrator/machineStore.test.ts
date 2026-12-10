@@ -310,11 +310,11 @@ describe("the machine's store, read by projects at once", { concurrency: 4 }, ()
 });
 
 describe("the projects' histories, for the Usage tab (decision 215)", { concurrency: 4 }, () => {
-  test("a project writes its name, its sessions' times and its readings; the others read them, not their own nor the same config under another name", () => {
+  test("a project writes its name, its sessions' times and agent session ids (decision 228) and its readings; the others read them, not their own nor the same config under another name", () => {
     const dir = folder();
     const a = folderMachineStore(dir, "a", { config: "/srv/a/scopesoup.config.json" });
     const b = folderMachineStore(dir, "b", { config: "/srv/b/scopesoup.config.json" });
-    const history = { at: NOW, name: "shop", sessions: [{ startedAt: "2026-11-25T10:00:00.000Z", finishedAt: "2026-11-25T10:30:00.000Z" }, { startedAt: "2026-11-25T11:50:00.000Z" }], readings: [reading("2026-11-25T10:40:00.000Z", 0.3, 0.2)] };
+    const history = { at: NOW, name: "shop", sessions: [{ startedAt: "2026-11-25T10:00:00.000Z", finishedAt: "2026-11-25T10:30:00.000Z", agent: "agent-1" }, { startedAt: "2026-11-25T11:50:00.000Z" }], readings: [reading("2026-11-25T10:40:00.000Z", 0.3, 0.2)] };
     a.writeHistory(history);
     assert.deepEqual(a.histories(), []);
     const read = b.histories();
