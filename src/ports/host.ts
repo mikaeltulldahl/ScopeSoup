@@ -375,6 +375,17 @@ export class WriteLater extends Error {
   }
 }
 
+/**
+ * A write held back because whether a reply's author may answer could not be read now (GitHub's push rights, decision 221): a
+ * `WriteLater` that says so, so a caller can tell it from a failed write. What the write keeps all the same was kept.
+ */
+export class UnsureLater extends WriteLater {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnsureLater";
+  }
+}
+
 /** The person named was assigned, but the others could not all be taken off: the item has more assignees than the one named (#370). */
 export class PartlyAssigned extends Error {
   constructor(message: string) {
