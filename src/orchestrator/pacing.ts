@@ -8,6 +8,9 @@ import { estimateSession, paceCheck, sessionsThatFit } from "../core/forecast.ts
 import type { PaceDecision, PaceHold, PastSession, SessionEstimate } from "../core/forecast.ts";
 import { sessionUse, usageRole } from "../core/usage.ts";
 import type { UsageSession } from "../core/usage.ts";
+import { withoutRuns } from "../core/localTokens.ts";
+import type { LocalTokens } from "../core/localTokens.ts";
+import { localTokensNow } from "./localUse.ts";
 import { RETRIAGE_WINDOW_MS, retriageBudget } from "../core/retriage.ts";
 import type { RetriageBudget } from "../core/retriage.ts";
 import { countWaiting } from "../core/waitingCaps.ts";
@@ -60,7 +63,7 @@ export function ownHistory(store: Store, at: string, name: string): ProjectHisto
   const from = Date.parse(at) - SHARED_HISTORY_MS;
   const sessions = store.list<Session>("session")
     .filter((session) => drawsOnWindows(session) && (session.finishedAt === undefined || Date.parse(session.finishedAt) >= from))
-    .map((session) => ({ startedAt: session.startedAt, ...(session.finishedAt ? { finishedAt: session.finishedAt } : {}) }));
+    .map((session) => ({ startedAt: session.startedAt, ...(session.finishedAt ? { finishedAt: session.finishedAt } : {}), ...(session.agentSessionId ? { agent: session.agentSessionId } : {}) }));
   return { at, name, sessions, readings: thinReadings(store.usageSamplesSince(new Date(from).toISOString()), from) };
 }
 
@@ -160,7 +163,7 @@ export function sessionsElsewhere(histories: Histories, to: number): UsageSessio
     const stopped = to - written > 2 * HISTORY_EVERY_MS;
     return history.sessions.map((session, index): UsageSession => {
       const finishedAt = session.finishedAt ?? (stopped ? history.at : undefined);
-      return { ref: { host: "machine", kind: "session", id: `${history.key}:${index}` }, role: "implement", who: projectWho(history.key), startedAt: session.startedAt, ...(finishedAt ? { finishedAt } : {}) };
+      return { ref: { host: "machine", kind: "session", id: `${history.key}:${index}` }, role: "implement", who: projectWho(history.key), startedAt: session.startedAt, ...(finishedAt ? { finishedAt } : {}), ...(session.agent ? { agentSession: session.agent } : {}) };
     });
   });
 }
@@ -173,14 +176,20 @@ export interface WindowSplit {
   samples: UsageSample[];
   /** This project's sessions that draw on the windows, by role, and the other projects' sessions, each under its project. */
   sessions: UsageSession[];
+  /**
+   * The agent sessions' tokens on this machine (decision 228), without this project's sessions that draw on no window; absent
+   * without the logs. A rise is split by them where they reach (`attributeUsage`, `sessionUse`, `usagePlot`).
+   */
+  local?: LocalTokens;
 }
 
 /**
- * The one split of the windows (decisions 209, 215 and 220), for the Usage tab, each session's share and the pace's estimate: every
- * rise goes to the sessions that ran then, of this project (only those that draw on the windows) and of the other projects on the
- * machine (`histories`). Without histories (no machine store) it is this project's alone. `tokens` gives a finished session's count.
+ * The one split of the windows (decisions 209, 215, 220 and 228), for the Usage tab, each session's share and the pace's estimate:
+ * every rise goes to the sessions that ran then, of this project (only those that draw on the windows) and of the other projects on
+ * the machine (`histories`), by their tokens in the machine's logs (`local`) where those reach, else by run time. Without histories
+ * (no machine store) it is this project's alone. `tokens` gives a finished session's count from its stream.
  */
-export function windowSplit(store: Store, sessions: readonly Session[], histories: Histories, range: { from: number; to: number }, tokens?: (session: Session) => number | undefined): WindowSplit {
+export function windowSplit(store: Store, sessions: readonly Session[], histories: Histories, range: { from: number; to: number }, tokens?: (session: Session) => number | undefined, local: LocalTokens | undefined = localTokensNow()): WindowSplit {
   const { from, to } = range;
   const ran = (startedAt: string, finishedAt: string | undefined) => Date.parse(startedAt) < to && (finishedAt === undefined || Date.parse(finishedAt) > from);
   const own = store.usageSamplesSince(new Date(from).toISOString()).filter((sample) => Date.parse(sample.at) <= to);
@@ -188,10 +197,12 @@ export function windowSplit(store: Store, sessions: readonly Session[], historie
   const samples = histories.length === 0 ? own : [...own, ...histories.flatMap((history) => history.readings.filter(inTime))].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const mine = sessions.filter((session) => drawsOnWindows(session) && ran(session.startedAt, session.finishedAt)).map((session): UsageSession => {
     const count = session.finishedAt === undefined ? undefined : tokens?.(session);
-    return { ref: session.ref, role: session.role, startedAt: session.startedAt, ...(session.finishedAt ? { finishedAt: session.finishedAt } : {}), ...(count ? { tokens: count } : {}) };
+    return { ref: session.ref, role: session.role, startedAt: session.startedAt, ...(session.finishedAt ? { finishedAt: session.finishedAt } : {}), ...(count ? { tokens: count } : {}), ...(session.agentSessionId ? { agentSession: session.agentSessionId } : {}) };
   });
   const elsewhere = sessionsElsewhere(histories, to).filter((session) => ran(session.startedAt, session.finishedAt));
-  return { own, samples, sessions: [...mine, ...elsewhere] };
+  // This project's sessions on an API key ran on the machine too, but their tokens are no one's share of a window.
+  const free = local ? sessions.filter((session) => !drawsOnWindows(session) && session.agentSessionId).map((session) => ({ session: session.agentSessionId!, from: Date.parse(session.startedAt), to: session.finishedAt ? Date.parse(session.finishedAt) : to })) : [];
+  return { own, samples, sessions: [...mine, ...elsewhere], ...(local ? { local: withoutRuns(local, free) } : {}) };
 }
 
 /** The pacing state the Usage tab shows: sessions running by role, the cap in use and why, and what waits for a person. */
@@ -240,7 +251,8 @@ export function pacer(store: Store, config: ProjectConfig, at: string, machine?:
       const recent = sessions.filter((session) => drawsOnWindows(session) && Date.parse(session.startedAt) >= from && Date.parse(session.startedAt) <= now);
       // Split as the Usage tab splits it: a rise while another project ran is partly that project's (decision 220).
       const split = windowSplit(store, sessions, machine?.histories() ?? [], { from, to: now });
-      const used = { five_hour: sessionUse(split.samples, split.sessions, "five_hour", { from, to: now }), seven_day: sessionUse(split.samples, split.sessions, "seven_day", { from, to: now }) };
+      const options = { from, to: now, ...(split.local ? { local: split.local } : {}) };
+      const used = { five_hour: sessionUse(split.samples, split.sessions, "five_hour", options), seven_day: sessionUse(split.samples, split.sessions, "seven_day", options) };
       const maxMs = config.settings.sessionTimeoutMinutes.value * 60_000;
       const past = (role: SessionRole): PastSession[] => recent.filter((session) => session.finishedAt && !session.chat && usageRole(session.role) === role).map((session) => {
         const key = refKey(session.ref);

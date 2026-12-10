@@ -88,9 +88,9 @@ export function sessionUses(store: Store, wanted: readonly Session[], now: Date,
   const to = now.getTime();
   // A reading from before the first session, to start its first rise; every session that drew on the windows then shares them.
   const from = Math.min(...windowed.map((session) => Date.parse(session.startedAt))) - 8 * 24 * HOUR;
-  const { samples, sessions } = windowSplit(store, store.list<Session>("session"), histories, { from, to });
-  const five = sessionUse(samples, sessions, "five_hour", { from, to });
-  const week = sessionUse(samples, sessions, "seven_day", { from, to });
+  const { samples, sessions, local } = windowSplit(store, store.list<Session>("session"), histories, { from, to });
+  const five = sessionUse(samples, sessions, "five_hour", { from, to, ...(local ? { local } : {}) });
+  const week = sessionUse(samples, sessions, "seven_day", { from, to, ...(local ? { local } : {}) });
   for (const session of windowed) {
     const key = refKey(session.ref);
     if (!five.has(key) && !week.has(key)) continue;
@@ -131,15 +131,15 @@ export function buildUsageView(store: Store, snapshot: Snapshot, span: { span: s
   const since = from - 8 * 24 * HOUR;
   // The account's readings: this project's and the other projects' (each reads the same windows), and every project's sessions that
   // draw on the windows (decision 220).
-  const { own: samples, samples: accountSamples, sessions: accountSessions } = windowSplit(store, snapshot.sessions, histories, { from: since, to }, (session) => streamTokens(session.streamPath, session.provider));
+  const { own: samples, samples: accountSamples, sessions: accountSessions, local } = windowSplit(store, snapshot.sessions, histories, { from: since, to }, (session) => streamTokens(session.streamPath, session.provider));
   const inSpan = snapshot.sessions.filter((session) => Date.parse(session.startedAt) < to && (session.finishedAt === undefined ? to : Date.parse(session.finishedAt)) > from)
     .map((session) => ({ tokens: session.finishedAt === undefined ? undefined : streamTokens(session.streamPath, session.provider) }));
   // The newest reading of any project on the machine (decision 213): the windows are the account's.
   const latest = newestReading([samples.at(-1), ...others.map((share) => share.reading)], to) ?? undefined;
   const load = forecastLoad(buildIndex(snapshot));
   const windows = (["five_hour", "seven_day"] as const).map((kind): UsagePageWindow => {
-    const attribution = attributeUsage(accountSamples, accountSessions, kind, { from, to });
-    const plot = usagePlot(accountSamples, accountSessions, kind, { from, to, steps: plotSteps(span.ms) });
+    const attribution = attributeUsage(accountSamples, accountSessions, kind, { from, to, ...(local ? { local } : {}) });
+    const plot = usagePlot(accountSamples, accountSessions, kind, { from, to, steps: plotSteps(span.ms), ...(local ? { local } : {}) });
     const reading = latest?.windows.find((window) => window.kind === kind);
     const view: UsagePageWindow = { ...attribution, plot, forecastLine: [] };
     if (budget) view.budget = budget[kind];

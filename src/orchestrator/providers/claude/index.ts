@@ -5,6 +5,7 @@ import { promptCacheTtl } from "../../../config/types.ts";
 import type { AgentProvider } from "../../agent.ts";
 import { buildCommand } from "./command.ts";
 import { allowedCommandsText, allowedProgramIn } from "./commands.ts";
+import { lazyLocalLog } from "./lazyLocalLog.ts";
 import { replyIn, tokensIn, toolCallsIn } from "./readers.ts";
 import { createStreamParser } from "./stream.ts";
 
@@ -40,6 +41,7 @@ export const claudeProvider: AgentProvider = {
   refusedProgram: allowedProgramIn,
 
   // No `readUsage`: `rate_limit_event` lines in the stream carry the usage windows.
+  localLog: lazyLocalLog,
 
   replyIn,
   toolCallsIn,
