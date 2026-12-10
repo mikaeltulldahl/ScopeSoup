@@ -1,4 +1,4 @@
-// The other Item's field of the Item page's link form suggests Items as a person types (owner's feedback): by id and by the words
+// The other Item's field of the Item page's link form suggests Items as a person types: by id and by the words
 // of the title. Pure.
 
 /** What a suggestion needs of an Item: the Items list's row. */
