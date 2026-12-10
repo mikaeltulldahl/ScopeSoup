@@ -4,7 +4,7 @@
 import { changeText } from "../model/labels.ts";
 import type { Ref } from "../model/types.ts";
 import type { WritePort } from "../ports/host.ts";
-import { AlreadyAnswered, BodyChanged, WriteLater } from "../ports/host.ts";
+import { AlreadyAnswered, BodyChanged, UnsureLater, WriteLater } from "../ports/host.ts";
 import type { Thread } from "./github/conventions.ts";
 import { answersBody, keepAnswered, nextQuestionNumber, questionBody, questionNumber, readMarker, rewriteBody, waitsForAnswer, withdrawnBody } from "./github/conventions.ts";
 import type { RestComment } from "./github/rest.ts";
@@ -103,7 +103,7 @@ export function threadWrites(source: ThreadHost): ThreadWrites {
     return read;
   }
   function unsureLater(subject: Ref): never {
-    throw new WriteLater(`${host.name} could not say now whether a reply on ${host.nameOf(subject)} is from someone who may answer; tried again later.`);
+    throw new UnsureLater(`${host.name} could not say now whether a reply on ${host.nameOf(subject)} is from someone who may answer; tried again later.`);
   }
 
   /** The label goes once the Item no longer waits for an answer (`waitsForAnswer`). */
@@ -153,9 +153,9 @@ export function threadWrites(source: ThreadHost): ThreadWrites {
      * Questions deleted on the host: every other open question of Scope Soup's (with `only` "reviews", every open person's review) is edited
      * to withdrawn (its marker keeps its number), then the record keeps the deleted ones and the highest number used, so neither is asked
      * or used again. While a reply may count but cannot be told now (`unsure`), the deleted ones are kept all the same, nothing is
-     * withdrawn, and it throws `WriteLater`.
+     * withdrawn, and it throws `UnsureLater`. A failure that can change by itself throws `WriteLater`, as `askQuestions`.
      */
-    async withdrawQuestions(subject, deleted, only) {
+    withdrawQuestions: (subject, deleted, only) => orLater(async () => {
       const read = await host.read(subject);
       const { comments, self, thread } = read;
       const open = new Set(thread.openQuestions.filter((question) => only !== "reviews" || question.review).map((question) => question.id));
@@ -167,7 +167,7 @@ export function threadWrites(source: ThreadHost): ThreadWrites {
       }
       await keepDeleted(host.records!, subject, deleted, nextQuestionNumber(comments, self?.toLowerCase() ?? null) - 1);
       if (read.unsure) unsureLater(subject);
-    },
+    }),
 
     answerQuestion: (subject, to, answer) => writes.answerQuestions(subject, [{ to, answer }]),
 

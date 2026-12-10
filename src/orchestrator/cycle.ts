@@ -32,7 +32,7 @@ import { providerFor } from "./providers/index.ts";
 import type { Actions, ClaimResult, SessionResultRecord } from "./ports.ts";
 import { CLAIM_EXPIRY_MINUTES } from "./ports.ts";
 import type { QuestionWrite } from "../ports/host.ts";
-import { COMMENT_LIMIT, TooLarge, WriteLater } from "../ports/host.ts";
+import { COMMENT_LIMIT, TooLarge, UnsureLater, WriteLater } from "../ports/host.ts";
 import { mergeQueueOn, switchState } from "../store/control.ts";
 import { handOverToQueue } from "./queueMerge.ts";
 import { personReviewWhy, reviewQuestion } from "../core/personReview.ts";
@@ -713,8 +713,8 @@ async function questionsDeleted(ctx: Context, item: Ref, deleted: AskedText[]): 
   try {
     await withdraw(item, deleted);
   } catch (error) {
-    // `WriteLater`: the host kept the deleted ones, and only the withdrawal waits (a reply there that may count could not be told now).
-    const kept = error instanceof WriteLater ? `Kept the deleted question${deleted.length === 1 ? "" : "s"} on ${item.host}, but could not withdraw the other open ones` : `Could not keep the deleted question${deleted.length === 1 ? "" : "s"} on ${item.host} or withdraw the other open ones`;
+    // `UnsureLater`: the host kept the deleted ones, and only the withdrawal waits (a reply there that may count could not be told now).
+    const kept = error instanceof UnsureLater ? `Kept the deleted question${deleted.length === 1 ? "" : "s"} on ${item.host}, but could not withdraw the other open ones` : `Could not keep the deleted question${deleted.length === 1 ? "" : "s"} on ${item.host} or withdraw the other open ones`;
     ctx.commit("orchestrator.host_write_failed", `${kept}: ${errorText(error)}`, refKey(item));
     return;
   }
