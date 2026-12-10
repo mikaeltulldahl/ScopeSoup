@@ -12,6 +12,7 @@ import { programFound } from "./program.ts";
 import type { CheckCandidate, MergeQueueSetup } from "./levels.ts";
 import { commandWords } from "./commandLine.ts";
 import type { ProjectConfig } from "./types.ts";
+import { isWindows } from "../hosts/platform.ts";
 
 export type { MergeQueueSetup };
 
@@ -70,7 +71,7 @@ export function proposeCheckCommand(repoPath: string, options: MergeQueueOptions
 
 /** Whether the package manager is a .cmd file here, which starts only through a shell (Windows). */
 function isShim(manager: string, options: MergeQueueOptions): boolean {
-  if ((options.platform ?? process.platform) !== "win32") return false;
+  if (!isWindows(options.platform)) return false;
   try {
     resolveExecutable(manager, { env: options.env, platform: "win32" });
     return false;
@@ -197,8 +198,8 @@ function cmdInner(args: readonly string[]): string | undefined {
 
 /**
  * Why a check command cannot be started, or null when it can: its program must resolve the way the merge queue starts it
- * (without a shell; on Windows an .exe, not a .cmd shim), and for `cmd.exe /c <program> ...` the program after /c must be
- * found too. A program named with a folder is the project's own, relative to its repository. The check itself is not run.
+ * (without a shell; on Windows an .exe, not a .cmd shim), and for `cmd.exe /c <program> ...` the program after /c, and for
+ * `sh -c "<program> ..."` the line's program, must be found too. A program named with a folder is the project's own, relative to its repository. The check itself is not run.
  */
 export function checkCommandProblem(command: readonly string[], repoPath: string, options: MergeQueueOptions = {}): string | null {
   const env = options.env ?? process.env;
@@ -206,7 +207,7 @@ export function checkCommandProblem(command: readonly string[], repoPath: string
   const [program = "", ...args] = command;
   const own = (name: string): string => (/[\\/]/.test(name) && !isAbsolute(name) ? resolve(repoPath, name) : name);
   const path = own(program);
-  if (platform === "win32") {
+  if (isWindows(platform)) {
     try {
       resolveExecutable(path, { env, platform, advice: CHECK_ADVICE });
     } catch (error) {
@@ -220,7 +221,16 @@ export function checkCommandProblem(command: readonly string[], repoPath: string
     }
     return null;
   }
-  return programFound(path, env, platform) ? null : `Could not find ${program}${path === program && !isAbsolute(program) ? " on PATH" : ""}. ${CHECK_ADVICE.missing}`;
+  if (!programFound(path, env, platform)) return `Could not find ${program}${path === program && !isAbsolute(program) ? " on PATH" : ""}. ${CHECK_ADVICE.missing}`;
+  // `sh -c "<line>"`: the line's program must be found too.
+  const shell = basename(path);
+  if (/^(sh|bash|dash|zsh)$/.test(shell) && args[0] === "-c") {
+    const inner = commandWords(args[1] ?? "")[0];
+    if (inner === undefined || inner === "") return `${shell} -c needs the command to run, for example ["/bin/sh", "-c", "npm test"].`;
+    const innerPath = own(inner);
+    if (!programFound(innerPath, env, platform)) return `Could not find ${inner}${innerPath === inner && !isAbsolute(inner) ? " on PATH" : ""}, which ${shell} is told to run. ${CHECK_ADVICE.missing}`;
+  }
+  return null;
 }
 
 /** `git remote get-url <remote>` in the project's clone. Local only: it reads the clone's configuration and contacts nothing. */

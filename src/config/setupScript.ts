@@ -232,14 +232,16 @@ function venvPython(cwd) {
   return process.platform === "win32" ? join(cwd, ".venv", "Scripts", "python.exe") : join(cwd, ".venv", "bin", "python");
 }
 const quote = (word) => (/^[A-Za-z0-9_.:\\/=@+-]+$/.test(word) ? word : \`"\${word.replace(/"/g, '\\\\"')}"\`);
+const shQuote = (word) => (/^[A-Za-z0-9_.:/=@+-]+$/.test(word) ? word : \`'\${word.replace(/'/g, "'\\\\''")}'\`);
 for (const step of STEPS) {
   const cwd = step.cwd ? resolve(here, step.cwd) : here;
   const words = step.run.map((word) => (word === "{venv-python}" ? venvPython(cwd) : word));
   console.log(\`> \${words.join(" ")}\${step.cwd ? \` (in \${step.cwd})\` : ""}\`);
-  // On Windows package managers are .cmd shims, which only a shell starts.
+  // Each step goes through the system's shell, as typed in a terminal (on Windows package managers are .cmd shims, which
+  // only a shell starts): shellCommand in Scope Soup's src/hosts/platform.ts, which this script cannot import.
   const result = process.platform === "win32"
     ? spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", \`"\${words.map(quote).join(" ")}"\`], { cwd, stdio: "inherit", windowsVerbatimArguments: true })
-    : spawnSync(words[0], words.slice(1), { cwd, stdio: "inherit" });
+    : spawnSync("/bin/sh", ["-c", words.map(shQuote).join(" ")], { cwd, stdio: "inherit" });
   if (result.status !== 0) fail(\`\${words.join(" ")} \${result.error ? \`could not start (\${result.error.message})\` : \`exited with \${result.status ?? result.signal}\`}.\`);
 }
 console.log("Setup done.");

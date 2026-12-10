@@ -1,21 +1,27 @@
 // The project's check command as the permission rule a session needs to run it. `checkCommand` is a list run without a shell
-// (`["cmd.exe", "/d", "/c", "npm", "run", "check"]`); a session types what it would type in a shell (`npm run check`).
+// (`["cmd.exe", "/d", "/c", "npm", "run", "check"]`, `["/bin/sh", "-c", "npm run check"]`); a session types what it would type
+// in a shell (`npm run check`).
 // No I/O, so the board could import it.
 
-import { commandText } from "./commandLine.ts";
+import { commandText, commandWords } from "./commandLine.ts";
 import type { SessionRole } from "../model/types.ts";
 
 /** The roles that may run the check: the implementor checks its change, the reviewer re-runs it (everything else read-only). */
 export const CHECK_ROLES: readonly SessionRole[] = ["implement", "review"];
 
-/** The words a person types for a command list: the `cmd.exe /d /c` wrapper the list needs on Windows is dropped. */
+/**
+ * The words a person types for a command list: a shell's wrapper is dropped, `cmd.exe /d /c` (Windows) or `sh -c "<line>"`
+ * (Linux, macOS; the line is split into its words).
+ */
 export function typedWords(command: readonly string[]): string[] {
   const words = [...command];
-  if (/^cmd(\.exe)?$/i.test(words[0] ?? "")) {
+  const program = (words[0] ?? "").replace(/^.*[\/]/, "");
+  if (/^cmd(\.exe)?$/i.test(program)) {
     let at = 1;
     while (at < words.length && /^\/[dsq]$/i.test(words[at] ?? "")) at++;
     if (/^\/c$/i.test(words[at] ?? "")) return words.slice(at + 1);
   }
+  if (/^(sh|bash|dash|zsh)$/.test(program) && words[1] === "-c" && words.length === 3) return commandWords(words[2] ?? "");
   return words;
 }
 

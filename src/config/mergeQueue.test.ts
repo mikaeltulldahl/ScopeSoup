@@ -55,6 +55,15 @@ test("checkCommandProblem: the program must be found on PATH, or in the reposito
   assert.match(checkCommandProblem(["./missing.sh"], repo, linux) ?? "", /^Could not find \.\/missing\.sh\./);
 });
 
+test("checkCommandProblem on Linux and macOS: the program sh -c is told to run must be found too", () => {
+  const bin = project({ "sh": "", "npm": "" });
+  const repo = project({});
+  const linux = { platform: "linux" as const, env: { PATH: bin } };
+  assert.equal(checkCommandProblem(["sh", "-c", "npm run check"], repo, linux), null);
+  assert.match(checkCommandProblem(["sh", "-c", "yarn test"], repo, linux) ?? "", /^Could not find yarn on PATH, which sh is told to run/);
+  assert.match(checkCommandProblem(["sh", "-c", ""], repo, linux) ?? "", /needs the command to run/);
+});
+
 test("checkCommandProblem on Windows: a shim is refused with the reason, and the program cmd.exe runs must be found too", windowsOnly, () => {
   const bin = project({ "npm.cmd": "", "cmd.exe": "", "node.exe": "" });
   const repo = project({});
