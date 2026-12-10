@@ -169,6 +169,12 @@ export async function postStartOver(ref: string): Promise<void> {
   await sendJson("/api/start-over", { ref });
 }
 
+/** A person takes back their Triage ask before it runs ("Triage asked" pressed again); the views load again at once. */
+export async function postUntriage(ref: string): Promise<void> {
+  await postJson("/api/item/untriage", { ref });
+  listeners.forEach((listener) => listener());
+}
+
 /** Settles the triage's rewrite, or sends answers that run the triage again. */
 export async function postRewrite(ref: string, parkedAt: string, answers: string[], action: "accept" | "edit" | "reject", text?: string, labels?: { add: string[]; remove: string[] }): Promise<{ rerun: boolean; settled?: string }> {
   const body = await sendJson<{ rerun?: boolean; settled?: string }>("/api/rewrite", { ref, parkedAt, answers, action, ...(text !== undefined ? { text } : {}), ...(labels !== undefined ? { labels } : {}) });

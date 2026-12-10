@@ -343,3 +343,16 @@ test("a done card says when its Item was finished (the Item's last change), newe
   const done = board.lanes.find((lane) => lane.lane === "done")!;
   assert.deepEqual(done.cards.map((card) => [card.label, card.since]), [["#2", at(-10)], ["#3", at(-200)], ["#1", at(-3000)]]);
 });
+
+test("a Backlog card whose triage a person asked for, not started yet, says so (triageAsked) with why it waits; one running or not asked does not", () => {
+  const asked = (over: Partial<Snapshot> = {}, run: { is: "waiting" } | { is: "running"; session: string } = { is: "waiting" }, picked = true) => {
+    const board = buildBoard(snapshot({ works: [work(1, { backlog: true })], jobs: [{ subject: ref("work", 1), stage: "start", step: "triage", ...(picked ? { picked: true as const } : {}), phase: { at: "triage", run, why: "first" } }], level: 4, triage: "paused", ...over }), new Date(T0));
+    return board.lanes.flatMap((lane) => lane.cards).find((card) => card.key === "demo:work:1");
+  };
+  const card = asked();
+  assert.equal(card?.lane, "backlog");
+  assert.equal(card?.triageAsked, true);
+  assert.match(card?.reason ?? "", /paused/i);
+  assert.equal(asked({}, { is: "waiting" }, false)?.triageAsked, undefined);
+  assert.equal(asked({ triage: "started" }, { is: "running", session: "s1" })?.triageAsked, undefined);
+});

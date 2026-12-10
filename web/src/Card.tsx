@@ -1,8 +1,8 @@
 // One item on the board, with one short line of text (cardText.ts); the Item page has the long reason.
 
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import type { CardView, SessionView } from "./api.ts";
-import { fetchItem, useNow, usePerson } from "./api.ts";
+import { fetchItem, postUntriage, useNow, usePerson } from "./api.ts";
 import { liftCard, VOTE_GLIDE_MS } from "./flip.ts";
 import { queueChange, useAsked } from "./Pending.tsx";
 import { boardLanes } from "./boardMoves.ts";
@@ -82,26 +82,36 @@ export function VoteButtons({ itemKey, off, small = false, board = false }: { it
 /**
  * Triage now on a Backlog card (decision 120, #321): one triage, for its questions and a size, while the Item stays in Backlog.
  * It waits 5 s with Undo like the board's other picks, and reads "Triage asked" from the press on, unless it is undone or the
- * server refuses it (the toast then says why: the Item is held, a triage runs already).
+ * server refuses it (the toast then says why: the Item is held, a triage runs already). The board says so too while the ask waits
+ * (`asked`, from the store, so a reload or a restart shows it), with why it has not started (`waits`). Pressed then, it takes the
+ * ask back: nothing runs.
  */
-export function TriageButton({ itemKey, label }: { itemKey: string; label: string }) {
+export function TriageButton({ itemKey, label, asked: stored, waits }: { itemKey: string; label: string; asked?: boolean; waits?: string }) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const [queued, setQueued] = useState<number>();
-  const asked = useAsked(queued);
+  const waiting = useAsked(queued);
+  // Once the board has the ask, it decides: the button turns back when the triage starts or the ask is taken back.
+  useEffect(() => {
+    if (stored) setQueued(undefined);
+  }, [stored]);
+  const asked = stored === true || waiting;
+  const fail = (error: unknown) => setProblem(error instanceof Error ? error.message : String(error));
   const press = (event: Event) => {
     event.preventDefault();
     event.stopPropagation();
     setBusy(true);
     setProblem("");
-    fetchItem(itemKey)
-      .then((page) => setQueued(queueChange({ itemKey, ...triageNow(label, page.item.stamp, words()) })))
-      .catch((error: unknown) => setProblem(error instanceof Error ? error.message : String(error)))
-      .finally(() => setBusy(false));
+    const sent = stored
+      ? postUntriage(itemKey)
+      : fetchItem(itemKey).then((page) => setQueued(queueChange({ itemKey, ...triageNow(label, page.item.stamp, words()) })));
+    sent.catch(fail).finally(() => setBusy(false));
   };
+  // Asked in this browser and not on the board yet (the Undo wait, or the send): nothing to take back here; the toast's Undo does.
+  const title = stored ? `Not started yet${waits ? `: ${waits}` : ""}. Press to take the ask back.` : asked ? "Asked: it starts once the board has it" : "Run one triage on it; it stays in Backlog";
   return (
     <span class="card-triage">
-      <button type="button" class="triage-now" disabled={busy || asked} title="Run one triage on it; it stays in Backlog" onClick={press}>
+      <button type="button" class="triage-now" disabled={busy || (asked && !stored)} title={title} onClick={press}>
         {asked ? "Triage asked" : triageNowText(words())}
       </button>
       {problem && <span class="vote-problem" role="alert" title={problem}>!</span>}
@@ -134,7 +144,7 @@ export function Card({ card, showLane = false }: { card: CardView; showLane?: bo
         <span class="ref num">{card.label}</span>
         <span class="card-title">{card.title}</span>
         {card.why && !showLane && <VoteButtons itemKey={card.key} off={card.voteOff} small board />}
-        {card.lane === "backlog" && !card.session && !showLane && card.actor === "nobody" && <TriageButton itemKey={card.key} label={card.label} />}
+        {card.lane === "backlog" && !card.session && !showLane && (card.actor === "nobody" || card.triageAsked) && <TriageButton itemKey={card.key} label={card.label} asked={card.triageAsked} waits={card.reason} />}
       </div>
       {text.kind === "text" && <p class={card.tone === "done" ? "reason epitaph" : "reason"}>{text.text}</p>}
       {text.kind === "held" && (

@@ -9,7 +9,7 @@ import type { BoardView } from "./core/views.ts";
 import { at, ref, session, snapshot, work } from "./core/testing.ts";
 import { act, AWAY_MS } from "../web/src/lastActed.ts";
 import { happenings, startOf, withoutNames } from "../web/src/replay.ts";
-import { agentWords, pastSession, pastStepView, withPastSessions } from "./core/replay.ts";
+import { agentWords, pastSession, pastSteps, pastStepView, withPastSessions } from "./core/replay.ts";
 
 /** A frame `minutes` after T0 with the first `done` of 3 Items done and Item 3 being implemented from minute 1. */
 const frame = (minutes: number, done: number): { at: string; board: BoardView } => ({
@@ -134,4 +134,25 @@ test("each step in the list of events says what it did and who did it", () => {
   assert.equal(step({ by: person, kind: "edited", changed: ["state"], state: "todo" }).label, "L-1 moved to To do");
   assert.equal(step({ by: person, kind: "edited", changed: ["description"] }).label, "L-1: description edited");
   assert.equal(pastStepView({ commit: "c", at: at(5), items: ["L-1"], lines: [] }).label, "L-1 edited");
+});
+
+test("one person's edit is one step in the list of events, with its who: the commit of the Item's file goes with its log line's", () => {
+  const person = { who: "Trial Person", machine: "laptop", agent: false };
+  const seconds = (s: number) => new Date(Date.parse(at(0)) + s * 1000).toISOString();
+  const file = (commit: string, s: number, item = "L-5") => ({ commit, at: seconds(s), items: [item], lines: [] });
+  const logged = (commit: string, s: number, changed: string, item = "L-5") => ({ commit, at: seconds(s), items: [item], lines: [{ item, fields: { by: person, kind: "edited", changed: [changed] } }] });
+  const steps = [file("a", 0), logged("b", 1, "description"), file("c", 1), logged("d", 2, "related to"), file("e", 60, "L-1"), logged("f", 120, "lane", "L-1"), file("g", 200, "L-2"), logged("h", 201, "lane", "L-3")];
+  const rows = pastSteps(steps).map(pastStepView);
+  assert.deepEqual(rows.map((row) => [row.commit, row.label, row.who ?? ""]), [
+    ["b", "L-5: description edited", "Trial Person"],
+    ["d", "L-5: related to edited", "Trial Person"],
+    // Too far apart to be one change, and another Item's line: each stays a step.
+    ["e", "L-1 edited", ""],
+    ["f", "L-1: lane edited", "Trial Person"],
+    ["g", "L-2 edited", ""],
+    ["h", "L-3: lane edited", "Trial Person"],
+  ]);
+  // A commit's row names who when any of its lines does.
+  const both = pastStepView({ commit: "x", at: at(5), items: ["L-1"], lines: [{ item: "L-1", fields: { kind: "edited", changed: ["title"] } }, { item: "L-1", fields: { by: person, kind: "answer" } }] });
+  assert.deepEqual([both.label, both.who], ["L-1 answered", "Trial Person"]);
 });

@@ -511,8 +511,9 @@ function noteBlockersChanged(ctx: Context, since: number): void {
 async function dropAsked(ctx: Context, jobs: Jobs, key: string, job: Job, item: WorkItem | null): Promise<void> {
   const { actions, runner } = ctx.deps;
   const by = pickedFor(job, "todo");
+  // In Backlog the Item stays there (a taken-back Triage ask, or To do picked on it, #390): nothing is put back in To do.
   const reason = by !== undefined
-    ? `${by} put ${item?.ref.id ?? key} back in To do on the board: the work under way is dropped (the branch stays).`
+    ? item?.backlog ? `${by} dropped what was asked or under way on ${item.ref.id} on the board; it stays in Backlog (the branch stays).` : `${by} put ${item?.ref.id ?? key} back in To do on the board: the work under way is dropped (the branch stays).`
     : `${item?.ref.id ?? key} is in Backlog (moved there on another machine): the work under way here is dropped (the branch stays), and nothing runs on it until a person moves it to To do.`;
   // The branch stays, and so does its work for whichever machine starts the Item again (#271): work only here is pushed before the job
   // goes (`saveWork`, whatever case the job is in). A push that fails keeps the job and its worktree (and this machine's claim, when it

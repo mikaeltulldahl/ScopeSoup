@@ -99,11 +99,34 @@ function eventOf(item: string, fields: Record<string, unknown>, session: PastSes
   return { label, who };
 }
 
-/** A step for Rewind's list of events: what its commit did, in a few words, and who did it. */
+/** Whether a log line names who wrote it. */
+const hasWho = (fields: Record<string, unknown>): boolean => {
+  const by = fields.by;
+  return typeof by === "object" && by !== null && ((by as Record<string, unknown>).agent === true || text((by as Record<string, unknown>).who) !== "");
+};
+
+/** A step for Rewind's list of events: what its commit did, in a few words, and who did it (a line that names who is preferred). */
 export function pastStepView(step: PastStep): PastStepView {
-  const line = step.lines.find(({ fields }) => fields.kind === "session") ?? step.lines[0];
+  const line = step.lines.find(({ fields }) => fields.kind === "session") ?? step.lines.find(({ fields }) => hasWho(fields)) ?? step.lines[0];
   if (!line) return { commit: step.commit, at: step.at, label: step.items.length > 0 ? `${step.items.slice(0, 3).join(", ")} edited` : "Changed" };
   return { commit: step.commit, at: step.at, ...eventOf(line.item, line.fields, pastSession(line.item, line.fields)) };
+}
+
+/** How soon after a commit that only changed Items' files the commit with its log line comes, at most, to be one change with it. */
+export const FOLD_MS = 10_000;
+
+/**
+ * Rewind's steps: one change of a person or an agent is one step. An edit is written as two commits, the Item's file and then the
+ * line in its log that says what and who; the first is left out when the next, at most `FOLD_MS` later, adds a line to the same
+ * Items, so the change shows once, with its who, at the board after both.
+ */
+export function pastSteps(steps: readonly PastStep[]): PastStep[] {
+  return steps.filter((step, index) => {
+    const next = steps[index + 1];
+    if (step.lines.length > 0 || !next || next.lines.length === 0) return true;
+    const soon = Date.parse(next.at) - Date.parse(step.at) <= FOLD_MS;
+    return !(soon && step.items.length > 0 && step.items.every((item) => next.lines.some((line) => line.item === item)));
+  });
 }
 
 const QUESTIONS = /\b(\d+) questions? for a person\./;

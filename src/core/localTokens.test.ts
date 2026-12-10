@@ -116,3 +116,25 @@ test("a request's line written a few seconds after the reading it came with coun
   near(result.shares.triage, 0.1);
   near(result.shares.outside, 0.1);
 });
+
+test("a session's first request, a few seconds after its start, counts for it (the trial's implement and review)", () => {
+  // The session starts at minute 10; its first request is 3 seconds later, the reading with it a second after that.
+  const seconds = (s: number) => t(0) + s * 1000;
+  const samples = [reading(0, 0.1), { ...reading(0, 0.2), at: new Date(seconds(10 * 60 + 4)).toISOString() }];
+  const local = localTokens([{ at: seconds(10 * 60 + 3), session: "agent", weight: 1 }, { at: seconds(5 * 60), session: "person", weight: 1 }], cover);
+  const session: UsageSession = { ...run(1, 10, 11, "agent"), role: "implement" };
+  const result = attributeUsage(samples, [session], "five_hour", { from: t(0), to: t(20), local });
+  near(result.shares.implement, 0.05);
+  near(result.shares.outside, 0.05);
+});
+
+test("a session started just after a reading counts its requests in that reading's stretch, where the lag puts them", () => {
+  const seconds = (s: number) => t(0) + s * 1000;
+  const samples = [reading(0, 0.1), reading(10, 0.2)];
+  // It starts 2 seconds after the reading at minute 10 and makes a request a second later: that line is in (0 + lag, 10 + lag].
+  const local = localTokens([{ at: seconds(10 * 60 + 3), session: "agent", weight: 1 }, { at: seconds(5 * 60), session: "person", weight: 1 }], cover);
+  const session: UsageSession = { ...run(1, 0, 20, "agent"), startedAt: new Date(seconds(10 * 60 + 2)).toISOString() };
+  const result = attributeUsage(samples, [session], "five_hour", { from: t(0), to: t(20), local });
+  near(result.shares.triage, 0.05);
+  near(result.shares.outside, 0.05);
+});

@@ -59,6 +59,12 @@ function personCard(card: CardView, assessment: Assessment, self: Self | undefin
   return { ...card, person: { name: actorParts(turn.person).who, mine: isSelfPerson(turn.person, self) }, ...(mine ? {} : { tone: card.tone === "yours" ? "waiting" : card.tone }) };
 }
 
+/** Marks a card whose triage a person asked for and that has not started (`triageAsked`). */
+function withAsk(card: CardView, index: Index): CardView {
+  const job = index.jobByWork.get(card.key);
+  return job?.picked && job.phase.at === "triage" && job.phase.run.is === "waiting" && !card.session ? { ...card, triageAsked: true } : card;
+}
+
 export function cardView(assessment: Assessment): CardView {
   const { situation, turn, tone } = assessment;
   const { item, change, session, batch } = situation;
@@ -203,7 +209,7 @@ function planBacklog(cards: CardView[], planned: string[]): CardView[] {
  */
 export function buildBoard(snapshot: Snapshot, now: Date, planned?: string[], self?: Self, notTriaged?: Set<string>): BoardView {
   const index = buildIndex(snapshot);
-  const cards = assessAll(index, now, notTriaged).map((assessment) => ({ ...personCard(cardView(assessment), assessment, self), turn: assessment.turn }));
+  const cards = assessAll(index, now, notTriaged).map((assessment) => ({ ...personCard(withAsk(cardView(assessment), index), assessment, self), turn: assessment.turn }));
   const queue = buildQueue(index, now);
   const unshared = unsharedNotice(snapshot.share, now);
   const strip = ({ turn: _turn, ...card }: (typeof cards)[number]): CardView => card;

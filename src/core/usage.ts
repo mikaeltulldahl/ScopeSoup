@@ -137,12 +137,14 @@ function byTokens(from: number, to: number, sessions: readonly UsageSession[], l
   // written to the transcript (up to a few seconds, measured on real sessions).
   const lag = TOKEN_LAG_MS;
   if (from + lag < local.from || to + lag > local.to) return undefined;
-  const ran = sessions.filter((session) => overlapMs(session, from, to) > 0);
+  // A session's tokens are the requests in the stretch's (from + lag, to + lag] made after it started: its first request comes a few
+  // seconds after its start, before the lag is over, and is often its largest (the prompt written to the cache).
+  const ran = sessions.filter((session) => overlapMs(session, from, to + lag) > 0);
   if (ran.some((session) => session.agentSession === undefined || (session.finishedAt !== undefined && !local.knows(session.agentSession)))) return undefined;
   const parts = ran.map((session) => {
-    const start = Math.max(from, Date.parse(session.startedAt));
-    const stop = session.finishedAt === undefined ? to : Math.min(to, Date.parse(session.finishedAt));
-    return { session, weight: local.of(session.agentSession!, start + lag, stop + lag) };
+    const start = Math.max(from + lag, Date.parse(session.startedAt));
+    const stop = (session.finishedAt === undefined ? to : Math.min(to, Date.parse(session.finishedAt))) + lag;
+    return { session, weight: local.of(session.agentSession!, start, stop) };
   });
   const own = parts.reduce((sum, part) => sum + part.weight, 0);
   const all = local.total(from + lag, to + lag);
@@ -650,7 +652,8 @@ export function useWords(use: SessionUse): string {
 }
 
 /** A share of a window in a few characters: "12 %", "1.0 %", "<0.1 %". */
-const shareShort = (share: number): string => shareWords(share).replace(/^under /, "<");
+/** A share for a table cell: "12 %", "0.4 %", "<0.1 %" (some use, too little to show as a number), "0 %". */
+export const shareShort = (share: number): string => shareWords(share).replace(/^under /, "<");
 
 /**
  * A session's use for a table cell: "$1.42", "2 premium requests", "5 h: 1.0 % · week: <0.1 %" (the estimate is said in the

@@ -12,7 +12,7 @@ import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
 import { buildBoard } from "../core/board.ts";
-import { pastStepView, withPastSessions } from "../core/replay.ts";
+import { pastStepView, pastSteps, withPastSessions } from "../core/replay.ts";
 import { type HostConfig, mergeQueueCi, type ResourceConfig } from "../config/types.ts";
 import type { OffboardView } from "../offboard/plan.ts";
 import type { BranchProtection } from "./branchProtection.ts";
@@ -60,7 +60,7 @@ import { acceptedLinks, rewriteGiven, sameAnswerTo, REJECT_LINK, LINK_TYPES, nam
 import { restartedSince, workLines } from "../orchestrator/recover.ts";
 import { readProposedRewrites, writeProposedRewrites } from "../orchestrator/aboutOthers.ts";
 import { MOVE_ANSWERS as MOVE_WORDS } from "../core/personReview.ts";
-import { applyMove, childPlan, isMove, MOVES, moveWhys, openDescendants, pickTarget, ROLE_WORDS, runningRole } from "./moves.ts";
+import { applyMove, childPlan, isMove, MOVES, moveWhys, openDescendants, pickTarget, ROLE_WORDS, runningRole, takeBackTriage } from "./moves.ts";
 import { personScope, readScope, scopeInUse, scopeProposal } from "../core/scope.ts";
 import { freeingForSplit as freeing, heldForSplit } from "../orchestrator/cycle.ts";
 import { asksForSplit, logOf } from "../orchestrator/scope.ts";
@@ -388,6 +388,9 @@ interface AnswerEntry {
   to?: string;
   index?: number;
 }
+
+/** How many of the newest person moves are looked through for a parent's Triage press that took its children along. */
+const MAX_SCANNED_MOVES = 2000;
 
 /** The answer a person's move writes to the questions the Item's log still holds open (`MOVE_ANSWERS` of core). */
 const MOVE_ANSWERS: Record<Move, string> = MOVE_WORDS;
@@ -1363,12 +1366,15 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       const problem = await logRestart(work, to, MOVE_ANSWERS[to]);
       if (problem) return sendError(response, 502, "WRITE_REFUSED", `${work.ref.id} is not moved: the restart could not be written to its log (${problem}). Try again.`);
     }
+    // Activity says "again" only for an Item that was triaged before, and that one asked in Backlog stays there.
+    const triagedBefore = to === "triage" && (!!(loadJobs(store)[ref]?.triage ?? loadJobs(store)[ref]?.triaged) || (work.log ?? []).some((line) => line.kind === "session" && line.fields.role === "triage"));
+    const triageWords = to === "triage" ? { ...(triagedBefore ? {} : { first: true }), ...(work.backlog ? { backlog: true } : {}) } : {};
     const done = store.tx(() => {
       const jobs = loadJobs(store);
       const result = applyMove(jobs, ref, to, { ...moveInput(work, lane), job: jobs[ref] }, who, at);
       if (!result.ok) return result;
       saveJobs(store, jobs);
-      store.appendEvent({ kind: "person.moved", subject: ref, actor: who, data: { to, reason: result.reason, via: "board" } }, at);
+      store.appendEvent({ kind: "person.moved", subject: ref, actor: who, data: { to, reason: result.reason, via: "board", ...triageWords } }, at);
       return result;
     });
     if (!done.ok) return sendError(response, 409, "REFUSED", `${work.ref.id}: ${done.why}.`);
@@ -1381,6 +1387,65 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     }
     options.onRefresh?.();
     return sendJson(response, 200, { ref, message: done.reason });
+  }
+
+  /**
+   * A person takes back their Triage ask before it runs (`{ ref }`; the card's "Triage asked" pressed again, `takeBackTriage`): the tick
+   * drops the job before it starts anything, and the Item stays in its lane.
+   */
+  async function untriage(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const body = await jsonBody(request, response);
+    if (body === undefined) return;
+    const { ref } = body;
+    if (typeof ref !== "string") return sendError(response, 400, "BAD_FIELD", 'Give { "ref": "host:work:id" }.');
+    const snapshot = snapshotHere();
+    const work = snapshot.works.find((each) => refKey(each.ref) === ref);
+    if (!work) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
+    const lane = buildItemPage(snapshot, ref, now())?.lane ?? null;
+    const at = now().toISOString();
+    const who = by().who;
+    // The open children the same press sent to triage (#362) are taken back with it, where theirs has not started either.
+    const came = new Set(childrenAsked(ref));
+    const kids = came.size === 0 ? [] : openDescendants(snapshot.works, work.ref).filter((child) => came.has(child.ref.id));
+    const done = store.tx(() => {
+      const jobs = loadJobs(store);
+      const result = takeBackTriage(jobs, ref, { ...moveInput(work, lane), job: jobs[ref] }, who);
+      if (!result.ok) return result;
+      const taken: string[] = [];
+      const stayed: { item: string; why: string }[] = [];
+      for (const child of kids) {
+        const key = refKey(child.ref);
+        const childLane = buildItemPage(snapshot, key, now())?.lane ?? null;
+        const back = takeBackTriage(jobs, key, { ...moveInput(child, childLane), job: jobs[key] }, who);
+        if (back.ok) {
+          taken.push(child.ref.id);
+          store.appendEvent({ kind: "person.moved", subject: key, actor: who, data: { to: "untriage", reason: back.reason, via: "board" } }, at);
+        } else stayed.push({ item: child.ref.id, why: back.why });
+      }
+      saveJobs(store, jobs);
+      const also = [taken.length > 0 ? `taken back for ${taken.join(", ")} too` : "", ...stayed.map((each) => `${each.item} not (${each.why})`)].filter((each) => each !== "").join("; ");
+      const reason = also ? `${result.reason} Its open children's asks from the same press: ${also}.` : result.reason;
+      store.appendEvent({ kind: "person.moved", subject: ref, actor: who, data: { to: "untriage", reason, via: "board", ...(kids.length > 0 ? { children: { taken, stayed } } : {}) } }, at);
+      return { ok: true as const, reason, ...(kids.length > 0 ? { children: { taken, stayed } } : {}) };
+    });
+    if (!done.ok) return sendError(response, 409, "REFUSED", `${work.ref.id}: ${done.why}.`);
+    options.onRefresh?.();
+    return sendJson(response, 200, { ref, message: done.reason, ...(done.children ? { children: done.children } : {}) });
+  }
+
+  /**
+   * The ids of the open children a parent's newest Triage press took along (`moveChildren`'s event), if that press is the parent's newest
+   * triage ask: its children's event is written after the parent's own move, and a taken-back ask ends the search.
+   */
+  function childrenAsked(ref: string): string[] {
+    for (const event of store.eventsOfKinds(["person.moved"], MAX_SCANNED_MOVES)) {
+      if (event.subject !== ref) continue;
+      const data = event.data as { to?: unknown; children?: { moved?: unknown } };
+      if (data.to !== "triage" && data.to !== "untriage") continue;
+      const moved = data.to === "triage" ? data.children?.moved : undefined;
+      return Array.isArray(moved) ? moved.filter((each): each is string => typeof each === "string") : [];
+    }
+    return [];
   }
 
   /**
@@ -4119,7 +4184,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   };
 
   /** The POST endpoints that record who did it; the board names its picked person, or the request is refused. */
-  const NEEDS_PERSON = new Set(["/api/answer", "/api/answers", "/api/proposal", "/api/rewrite", "/api/proposed-rewrite", "/api/start-over", "/api/chat", "/api/decisions", "/api/item/edit", "/api/item/link", "/api/item/vote", "/api/item/place", "/api/item/resolve", "/api/item/media/delete", "/api/item/move", "/api/item/pick"]);
+  const NEEDS_PERSON = new Set(["/api/answer", "/api/answers", "/api/proposal", "/api/rewrite", "/api/proposed-rewrite", "/api/start-over", "/api/chat", "/api/decisions", "/api/item/edit", "/api/item/link", "/api/item/vote", "/api/item/place", "/api/item/resolve", "/api/item/media/delete", "/api/item/move", "/api/item/pick", "/api/item/untriage"]);
 
   /** The Item a request names by its key, as the store has it. */
   const workByKey = (key: string): WorkItem | undefined => snapshotHere().works.find((work) => refKey(work.ref) === key);
@@ -4258,6 +4323,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         if (path === "/api/item/place") return place(request, response);
         if (path === "/api/item/move") return withChildren(moveItem, request, response);
         if (path === "/api/item/pick") return pickState(request, response);
+        if (path === "/api/item/untriage") return untriage(request, response);
         if (path === "/api/item/resolve") return resolve(request, response);
         if (path === "/api/item/media/delete") return deleteMedia(request, response);
         if (path === "/api/item/claim") return person(request, response, "claim");
@@ -4404,7 +4470,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       }
       // Replay (#454): the meta branch's steps, and the board at one, built from its Items alone as a board without jobs is, with the
       // sessions whose line the step wrote shown at work.
-      if (path === "/api/replay" && options.replay) return sendJson(response, 200, { steps: (await options.replay.steps()).map(pastStepView) });
+      if (path === "/api/replay" && options.replay) return sendJson(response, 200, { steps: pastSteps(await options.replay.steps()).map(pastStepView) });
       if (path === "/api/replay/board" && options.replay) {
         const past = await options.replay.at(url.searchParams.get("commit") ?? "");
         if (!past) return sendError(response, 404, "NO_SUCH_STEP", "That step is not in the meta branch's history.");
