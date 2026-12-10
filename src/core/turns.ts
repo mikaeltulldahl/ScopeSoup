@@ -31,6 +31,11 @@ export function pushStuck(error: string): boolean {
   return error.startsWith(MERGE_CONFLICTS) || error.startsWith(CHECKED_OUT);
 }
 
+/** A push that fails so (`pushWork`'s words): the branch here and what another machine pushed on it conflict. */
+export function pushConflicts(error: string): boolean {
+  return error.startsWith(MERGE_CONFLICTS);
+}
+
 /** What a person does about a push that fails (#271), by how it failed (`pushWork`'s words), for `branch`. */
 export function pushAdvice(error: string, branch: string): string {
   if (error.startsWith(COMMIT_REFUSED)) return "Fix the files or the hook; Scope Soup tries again on its own";

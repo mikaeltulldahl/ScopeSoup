@@ -11,7 +11,7 @@ import type { Store } from "../store/store.ts";
 import { closeAnswer, itemTextHash } from "../core/answerReuse.ts";
 import type { DecidedOn } from "../core/restructure.ts";
 import { restructuringDecided } from "../core/restructure.ts";
-import { pushStuck } from "../core/turns.ts";
+import { pushConflicts, pushStuck } from "../core/turns.ts";
 import { sameText } from "../core/rewriteBody.ts";
 import type { ProposedDraft } from "./drafts.ts";
 import { resumesStep as phaseResumes } from "../core/phase.ts";
@@ -1246,16 +1246,25 @@ export const WRAPPED_UP = "The implementor before you stopped to ask a person a 
 
 /**
  * Pushes that fail are tried again on their own (#271): at every tick for `PUSH_EVERY_TICK_MS`, then every `PUSH_BACKOFF_MS`, without
- * end, while the claim and the worktree stay. After `PUSH_PATIENCE_MS` the board shows the failure as a person's turn (`pushNotice`).
+ * end, while the claim and the worktree stay. After `PUSH_PATIENCE_MS`, or at once when a person must mend it, the board shows the failure
+ * as a person's turn (`pushNotice`).
  */
 export const PUSH_PATIENCE_MS = 10 * 60_000;
 export const PUSH_EVERY_TICK_MS = 3 * 60_000;
 export const PUSH_BACKOFF_MS = 10 * 60_000;
 
-/** What the board shows while the job's push has failed for `PUSH_PATIENCE_MS`: since when, and the last error. Derived, not stored. */
+/**
+ * What the board shows as a person's turn while the job's push fails: since when, and the last error. Derived, not stored. A push that
+ * fails for a while (`PUSH_PATIENCE_MS`) is shown then. A parked job whose push cannot go through by trying again waits for a person to
+ * mend it (`answerWaitsFor`), so it is shown at once: no wait without someone asked to act (decision 229). Not shown is a conflict that
+ * the park's answer takes back to the implementor here, who merges it (#490): its question is the person's turn.
+ */
 export function pushNotice(job: Job, at: string): { since: string; error: string } | undefined {
   const failing = pushFailing(job);
-  if (!failing || Date.parse(at) - Date.parse(failing.since) < PUSH_PATIENCE_MS) return undefined;
+  if (!failing) return undefined;
+  const parked = !!parkedOf(job);
+  if (parked && pushConflicts(failing.lastError) && implementsHere(job, "go-on")) return undefined;
+  if (!(parked && pushStuck(failing.lastError)) && Date.parse(at) - Date.parse(failing.since) < PUSH_PATIENCE_MS) return undefined;
   return { since: failing.since, error: failing.lastError };
 }
 
@@ -1264,15 +1273,24 @@ export function pushNotice(job: Job, at: string): { since: string; error: string
  * log, goes on then, #271), or work only here. Work only here does not hold back an answer that resumes the step: this machine keeps the
  * claim and the worktree, and a failing push only stops the claim from going (#337 step 4). Any other answer waits for the push: a
  * hand-over tried again acts before it claims (it takes a clone, or takes a person's merge for done), and one that forgets the job would
- * lose what it owes. So does an answer while the push cannot go through by trying again (the branch here conflicts with the remote's, or
- * is checked out elsewhere): no implementor goes on with a branch a person must mend first.
+ * lose what it owes. So does an answer while the push cannot go through by trying again (the branch is checked out elsewhere, or it
+ * conflicts with the remote's and the answer does not go on with the implementor here): a person mends it first. A conflict does not
+ * hold back an answer that goes on with an implement step here (one that resumes the step, or a person's review, `personReviewed`): the
+ * implementor's session is told to merge the remote's branch and resolve it (`catchUpHeld`), and nobody else would (#490).
  */
 export function answerWaitsFor(job: Job, then: "go-on" | "start-over" = "go-on"): "wrap-up" | "push" | "mended-push" | undefined {
   if (keepsOf(job)?.is === "wrapping") return "wrap-up";
   if (!job.unpushed) return undefined;
   const failing = pushFailing(job);
+  if (failing && pushConflicts(failing.lastError) && implementsHere(job, then)) return undefined;
   if (failing && pushStuck(failing.lastError)) return "mended-push";
   return parkedOf(job)?.retry === "hand-over" || then === "start-over" || !resumesStep(job) ? "push" : undefined;
+}
+
+/** Whether an answer to the parked job goes on with an implement step on this machine: it resumes the step, or answers a person's review. */
+function implementsHere(job: Job, then: "go-on" | "start-over"): boolean {
+  const parked = parkedOf(job);
+  return then === "go-on" && parked?.retry !== "hand-over" && (resumesStep(job) || (parked?.as === "needs-review" && job.at.kind === "parked"));
 }
 
 /** `releaseJob` on a map of jobs the caller saves (the tick's). Returns the parked state it was released from, or null when there was none. */
@@ -1299,6 +1317,9 @@ export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" 
   return was;
 }
 
+/** What the implementor is told when a person approved a revision whose branch conflicts with what another machine pushed on it (#490). */
+export const PERSON_APPROVED_CONFLICTS = "A person approved the change, but another machine pushed work on this branch that conflicts with it, so it cannot go to the merge queue as it is. Merge the remote's branch into it, resolve the conflicts so both sides keep what they meant, and commit; the merged change is reviewed again.";
+
 /**
  * A person answered the review the job waited for (decision 212): Approve hands the revision the reviewer approved to the merge queue (the
  * next tick's hand-over, which needs no person for it again); anything else is findings, which go back to the implementor as a
@@ -1306,16 +1327,13 @@ export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" 
  * implementor reads the Item's answers in its prompt.
  */
 function personReviewed(job: Job, answer: string | undefined): void {
+  const failing = pushFailing(job);
+  // Approved while the branch here conflicts with what another machine pushed on it: that revision lacks the other machine's work, so
+  // the implementor merges it in first, and the merged revision is reviewed again (#490).
+  const conflicts = !!failing && pushConflicts(failing.lastError);
   // An Approve counts only for a revision the reviewer approved (decision 221): with no approving verdict here (a job rebuilt from what
   // it could read, say), the change is reviewed again first.
-  if (approves(answer) && (job.review?.verdict !== "approve" || job.reviewedHead === undefined)) {
-    release(job);
-    delete job.personApproved;
-    job.failures = 0;
-    nextStep(job, "review");
-    return;
-  }
-  if (approves(answer)) {
+  if (approves(answer) && !conflicts && job.review?.verdict === "approve" && job.reviewedHead !== undefined) {
     release(job, "hand-over");
     job.personApproved = job.reviewedHead;
     return;
@@ -1323,8 +1341,9 @@ function personReviewed(job: Job, answer: string | undefined): void {
   release(job);
   delete job.personApproved;
   job.failures = 0;
+  if (approves(answer) && !conflicts) return nextStep(job, "review");
   nextStep(job, "implement");
-  job.resumeWith = personFindings(answer);
+  job.resumeWith = approves(answer) ? PERSON_APPROVED_CONFLICTS : personFindings(answer);
 }
 
 /**

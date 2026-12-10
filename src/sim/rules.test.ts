@@ -717,6 +717,24 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("H6", held, gone({ owed: [{ branch: "scopesoup/A-1", error: "refused", since: AT }] })), null, "owed");
     assert.equal(fires("H6", held, gone({}, "abandoned")), null, "a person's abandon");
   });
+  it("H6", "a park whose push a person must mend is not their turn at once (decision 229)", () => {
+    const ask: W = { kind: "person", why: "answer", n: 1 };
+    const conflicts = "Merging what another machine pushed conflicts: merging the remote's scopesoup/A-1 into this one conflicts";
+    const checkedOut = "The branch is checked out in another worktree: w2";
+    const parkedAt = (lastError: string, parked: Record<string, unknown>, waits?: string) => obs({ machine: "laptop-a", action: tick, at: "2026-11-18T10:01:00.000Z", items: [item("A-1", ask, {
+      job: job("A-1", { unpushed: { since: AT, lastError }, at: { kind: "parked", step: "implement", parked: { reason: "Which?", at: AT, ...parked } } as JobAt }),
+      card: card("A-1", { actor: "anyone", ...(waits ? { waits } : { reason: "Answer the question" }) }),
+    })] });
+    const before = obs({ machine: "laptop-a", items: [item("A-1", ask)] });
+    // A hand-over tried again while the push conflicts, and a branch checked out elsewhere: a person mends it, so the card says so.
+    assert.match(fires("H6", before, parkedAt(conflicts, { as: "escalated", retry: "hand-over" })) ?? "", /push has failed since/);
+    assert.match(fires("H6", before, parkedAt(checkedOut, { as: "escalated", byStep: true })) ?? "", /push has failed since/);
+    assert.equal(fires("H6", before, parkedAt(checkedOut, { as: "escalated", byStep: true }, "a push that fails")), null);
+    // A conflict the answer takes back to the implementor here (#490): the question is the turn.
+    assert.equal(fires("H6", before, parkedAt(conflicts, { as: "escalated", byStep: true })), null);
+    // Another failure is shown after 10 minutes, as before.
+    assert.equal(fires("H6", before, parkedAt("no network", { as: "escalated", retry: "hand-over" })), null);
+  });
   it("I1", "a branch of Scope Soup's belongs to no Item", () => {
     const g = new FakeGit();
     g.ensureWorktree("w-A-9", "scopesoup/A-9", key("A-9"));

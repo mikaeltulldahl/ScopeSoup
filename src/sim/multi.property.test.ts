@@ -164,3 +164,13 @@ it("seeds 16, 17 and 31: a smaller size or an answered question is taken over by
 it("seed 191: only a person's size ends another machine's question about a split (#437)", async () => {
   await holds150([191], ["M9"]);
 });
+
+// Laptop-b's B-6 waited for a person's review with work not pushed; laptop-a then pushed its own work on the branch, and laptop-b's push
+// conflicted with it. The answered review waited for a person to merge by hand, whom nobody asked, so B-6 still waited after the fair
+// tail (#490). Now an answer that goes on with the implementor here goes on, and the implementor merges. H1 failed on seed 39 with the
+// long settings.
+it("seed 39 (long settings): an answered person's review goes back to the implementor when the branch push conflicts (#490)", async () => {
+  const result = await playMulti(39, { ...multiOptionsFor(39, true, 400) });
+  const failed = result.failures.filter((failure) => failure.rule === "H1");
+  assert.deepEqual(failed.map((failure) => failure.message), [], result.reports.get("H1"));
+});
