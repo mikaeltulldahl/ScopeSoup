@@ -614,8 +614,9 @@ export function withConventions(work: WorkPort, deps: ConventionsDeps): WorkPort
     if (open) parkedIssues.add(item.ref.id);
     else parkedIssues.delete(item.ref.id);
     // A reader's push rights that could not be read: the issue is read again once they may be asked again, though its comments did not
-    // change; after a refusal only while a question waits there, so a lasting one does not keep every issue it met.
-    if (rule.failed && (rule.failed.passing || open)) unsure.set(item.ref.id, rule.failed.again);
+    // change; after a refusal only while a question or a rewrite waits there (a rewrite with no open question is decided by an answer
+    // comment too), so a lasting one does not keep every issue it met.
+    if (rule.failed && (rule.failed.passing || open || filled.hostRecord?.rewrite)) unsure.set(item.ref.id, rule.failed.again);
     else unsure.delete(item.ref.id);
     return filled;
   };
