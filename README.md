@@ -1,5 +1,7 @@
 # Scope Soup
 
+[The website](https://mikaeltulldahl.github.io/ScopeSoup/) has a short tour and a recording of a run.
+
 You've probably built this already: a `todo.md` and a loop that hands each line to Claude Code. Most people who run coding agents are writing some version of it right now: a place to keep the todos, and some glue between the todos and the agents.
 
 Scope Soup is that loop, after it met real work. The list became a board of Items and the loop became a scheduler, but the idea is the same. The rest is what my own loop did to me, one case at a time:
