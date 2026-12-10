@@ -139,8 +139,11 @@ export interface AllowanceBudget extends AllowanceWords {
  * model and token counts are read, and only the time, the session and a price-weighted sum are kept.
  */
 export interface LocalLog {
-  /** Reads what the logs added since the last call, for requests from `since` (ms) on; false when there are none to read. */
-  refresh(since: number): Promise<boolean>;
+  /**
+   * Reads what the logs added since the last call, for requests from `since` (ms) on; false when there are none to read. `running`:
+   * agent session ids of sessions running now, whose logs are looked at whatever their age (one resumed after hours).
+   */
+  refresh(since: number, running?: ReadonlySet<string>): Promise<boolean>;
   /** The requests read, from the last refresh's `since` on, in no order. */
   requests(): readonly LocalRequest[];
 }

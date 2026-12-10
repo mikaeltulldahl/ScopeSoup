@@ -106,3 +106,13 @@ test("where the logs cannot split a stretch, it is split by run time as before",
   // A running session they do not know yet counts no tokens, and the stretch is split by tokens.
   near(byTime([run(1, 0, undefined, "new-agent")]).outside, 0.4);
 });
+
+test("a request's line written a few seconds after the reading it came with counts in that reading's stretch", () => {
+  // The stream gives the reading just before Claude Code writes the request's line (measured: up to about 2 seconds).
+  const samples = [reading(0, 0.1), reading(10, 0.2), reading(20, 0.3)];
+  const seconds = (s: number) => t(0) + s * 1000;
+  const local = localTokens([{ at: seconds(10 * 60 + 2), session: "agent", weight: 1 }, { at: seconds(20 * 60 + 2), session: "person", weight: 1 }], cover);
+  const result = attributeUsage(samples, [run(1, 0, 15, "agent")], "five_hour", { from: t(0), to: t(20), local });
+  near(result.shares.triage, 0.1);
+  near(result.shares.outside, 0.1);
+});

@@ -151,7 +151,7 @@ test("with the machine's transcripts, the Usage tab and each session's share spl
     // Weights over the hour: this project's session 1, the other project's 2, a person's own session 1, and the API key's 10 (no one's).
     const requests = [["agent-own", 1], ["agent-shop", 2], ["agent-person", 1], ["agent-keyed", 10]].map(([agent, weight]) => ({ at: Date.parse(at(-30)), session: agent as string, weight: weight as number }));
     useLocalLogs([{ refresh: async () => true, requests: () => requests }]);
-    await refreshLocalLogs(now.getTime());
+    await refreshLocalLogs(now.getTime() + 60_000);
     const near = (actual: number | undefined, expected: number) => assert.ok(Math.abs((actual ?? 0) - expected) < 1e-9, `${actual} is not ${expected}`);
     const view = buildUsageView(store, snapshot({ sessions: store.list("session") }), { span: "5h", ms: 5 * 3600_000 }, now, undefined, [], { histories: [history], name: "garden" });
     near(view.windows[0]!.shares.implement, 0.1);
@@ -163,7 +163,7 @@ test("with the machine's transcripts, the Usage tab and each session's share spl
     else assert.fail("a windows share");
     // Without the transcripts, by run time as before: half each with the other project.
     useLocalLogs([{ refresh: async () => false, requests: () => [] }]);
-    await refreshLocalLogs(now.getTime());
+    await refreshLocalLogs(now.getTime() + 60_000);
     const without = sessionUses(store, [own], now, [history]).get("own");
     if (without?.kind === "windows") near(without.five_hour, 0.2);
     else assert.fail("a windows share");

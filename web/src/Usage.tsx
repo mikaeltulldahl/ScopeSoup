@@ -68,7 +68,7 @@ const SPANS = [
   { id: "7d", label: "week" },
   { id: "30d", label: "30 days" },
 ];
-const METHOD = { session: "one session ran", runtime: "split by run time", tokens: "split by tokens", outside: "no session ran" } as const;
+const METHOD = { session: "one session ran", runtime: "split by run time", tokens: "split by tokens", outside: "outside Scope Soup" } as const;
 const TITLE = { five_hour: "5-hour window", seven_day: "Weekly window" } as const;
 
 const pct = (share: number) => `${(share * 100).toFixed(share >= 0.095 || share === 0 ? 0 : 1)} %`;

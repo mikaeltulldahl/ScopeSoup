@@ -9,14 +9,14 @@ type Reader = { localLogIn(folder: string): LocalLog; logsFolder(env: Env): stri
 export function lazyLocalLog(env: Env): LocalLog {
   let log: LocalLog | undefined;
   return {
-    async refresh(since) {
+    async refresh(since, running) {
       if (!log) {
         // Not a literal, so neither the board's typecheck nor its bundler follows it.
         const path = "./localLog.ts";
         const reader = (await import(/* @vite-ignore */ path)) as Reader;
         log = reader.localLogIn(reader.logsFolder(env));
       }
-      return log.refresh(since);
+      return log.refresh(since, running);
     },
     requests: () => log?.requests() ?? [],
   };

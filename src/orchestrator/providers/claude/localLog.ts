@@ -4,12 +4,13 @@
 //
 // Only an assistant entry's `type`, `timestamp`, `sessionId`, `message.id`, `message.model` and `message.usage` are decoded; every
 // other value (a message's content, a tool's input or output) is skipped over without being decoded, and nothing else is kept or logged. What is kept per request is its time, its
-// session id and a price-weighted sum (`prices.ts`). Files are read incrementally: each file's offset is remembered and only new
+// session id, its message id (to count it once) and a price-weighted sum (`prices.ts`). Files are read incrementally: each file's offset is remembered and only new
 // bytes are read; a file not written since the span began is not opened.
 //
-// Two kinds of repeated line are skipped: a message written as several lines (one per content block, each with the same usage), by
-// its id among the file's last few; and the earlier session's lines a resumed session copies into its own file, which keep their
-// first session's id (only a line of the file's own session counts).
+// A message is counted once: one written as several lines (one per content block, each with the same usage), and one in several
+// files because a session was resumed or forked (its lines copied into the new file, some keeping the first session's id, some
+// stamped with the new one's): by its message id, in the file made first. A line counts for the session its `sessionId` names
+// (a subagent's lines name their parent's).
 
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -25,18 +26,23 @@ export function logsFolder(env: Env): string {
 }
 
 interface FileState {
-  session: string;
   offset: number;
   size: number;
   mtimeMs: number;
   /** The bytes after the last full line read. */
   carry: Buffer;
-  /** The last message ids read, for a message written as several lines. */
-  recent: string[];
-  requests: LocalRequest[];
+  /** Which file counts a message that is in several: the earliest made, then the path's order (`owners` in `localLogIn`). */
+  rank: string;
+  /** Set while the rest of a line longer than `MAX_LINE` is skipped. */
+  skipping: boolean;
+  /** The message ids this file counts (`owners` in `localLogIn`). */
+  ids: Set<string>;
+  /** Its requests, each with its message id, for a message that moves to another file. */
+  requests: (LocalRequest & { id?: string })[];
 }
 
-const RECENT = 8;
+/** A line longer than this is skipped, not kept whole while it is read. */
+const MAX_LINE = 64 << 20;
 const CHUNK = 1 << 20;
 
 type Obj = Record<string, unknown>;
@@ -116,7 +122,7 @@ function membersOf(bytes: Buffer, at: number, wanted: readonly string[]): Map<st
 }
 
 /** Each request on the lines of `bytes` before `end` (a newline), in order: only the lines of an assistant message are looked at. */
-function* requestsIn(bytes: Buffer, end: number, session: string): Generator<{ id?: string; request: LocalRequest }> {
+function* requestsIn(bytes: Buffer, end: number): Generator<{ id?: string; request: LocalRequest }> {
   let from = 0;
   while (from < end) {
     const hit = bytes.indexOf(ASSISTANT, from);
@@ -124,17 +130,17 @@ function* requestsIn(bytes: Buffer, end: number, session: string): Generator<{ i
     const start = bytes.lastIndexOf(0x0a, hit) + 1;
     let stop = bytes.indexOf(0x0a, hit);
     if (stop < 0 || stop > end) stop = end;
-    const found = requestOnLine(bytes.subarray(start, stop), session);
+    const found = requestOnLine(bytes.subarray(start, stop));
     if (found) yield found;
     from = stop + 1;
   }
 }
 
 /**
- * One line's request in the session `session`, with its message id; undefined for a line that is not an assistant message's.
+ * One line's request, in the session its `sessionId` names, with its message id; undefined for a line that is not an assistant message's.
  * Only `type`, `sessionId`, `timestamp`, and the message's `id`, `model` and `usage` are decoded.
  */
-export function requestOnLine(line: Buffer, session: string): { id?: string; request: LocalRequest } | undefined {
+export function requestOnLine(line: Buffer): { id?: string; request: LocalRequest } | undefined {
   if (line.indexOf(ASSISTANT) < 0 || line.indexOf(USAGE) < 0) return undefined;
   let entry: Map<string, unknown> | undefined;
   let message: Map<string, unknown> | undefined;
@@ -145,7 +151,8 @@ export function requestOnLine(line: Buffer, session: string): { id?: string; req
   } catch {
     return undefined;
   }
-  if (!entry || !message || entry.get("type") !== "assistant" || entry.get("sessionId") !== session) return undefined;
+  const session = entry?.get("sessionId");
+  if (!entry || !message || entry.get("type") !== "assistant" || typeof session !== "string" || session === "") return undefined;
   const timestamp = entry.get("timestamp");
   const usage = message.get("usage");
   if (typeof timestamp !== "string" || !isObj(usage)) return undefined;
@@ -178,8 +185,8 @@ async function listing(dir: string): Promise<Dirent[]> {
   }
 }
 
-/** Reads a file's new bytes into its state. */
-async function readNew(path: string, state: FileState, size: number, since: number): Promise<void> {
+/** Reads a file's new bytes into its state; `claim` says whether a message id is this file's to count (`localLogIn`). */
+async function readNew(path: string, state: FileState, size: number, since: number, claim: (id: string) => boolean, maxLine: number): Promise<void> {
   const handle = await open(path, "r");
   try {
     while (state.offset < size) {
@@ -187,20 +194,32 @@ async function readNew(path: string, state: FileState, size: number, since: numb
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, state.offset);
       if (bytesRead === 0) break;
       state.offset += bytesRead;
-      const bytes = state.carry.length > 0 ? Buffer.concat([state.carry, buffer.subarray(0, bytesRead)]) : buffer.subarray(0, bytesRead);
+      let bytes = state.carry.length > 0 ? Buffer.concat([state.carry, buffer.subarray(0, bytesRead)]) : buffer.subarray(0, bytesRead);
+      if (state.skipping) {
+        // The rest of a line too long to keep: on from the next newline.
+        const next = bytes.indexOf(0x0a);
+        if (next < 0) {
+          state.carry = Buffer.alloc(0);
+          continue;
+        }
+        state.skipping = false;
+        bytes = bytes.subarray(next + 1);
+      }
       const end = bytes.lastIndexOf(0x0a);
       if (end < 0) {
-        state.carry = Buffer.from(bytes);
+        if (bytes.length > maxLine) {
+          state.carry = Buffer.alloc(0);
+          state.skipping = true;
+        } else state.carry = Buffer.from(bytes);
         continue;
       }
       state.carry = Buffer.from(bytes.subarray(end + 1));
-      for (const found of requestsIn(bytes, end, state.session)) {
+      for (const found of requestsIn(bytes, end)) {
         if (found.id !== undefined) {
-          if (state.recent.includes(found.id)) continue;
-          state.recent.push(found.id);
-          if (state.recent.length > RECENT) state.recent.shift();
+          if (!claim(found.id)) continue;
+          state.ids.add(found.id);
         }
-        if (found.request.weight > 0 && found.request.at >= since) state.requests.push(found.request);
+        if (found.request.weight > 0 && found.request.at >= since) state.requests.push(found.id === undefined ? found.request : { ...found.request, id: found.id });
       }
     }
   } finally {
@@ -211,27 +230,53 @@ async function readNew(path: string, state: FileState, size: number, since: numb
 export interface LocalLogOptions {
   /** The clock, for tests. */
   now?: () => number;
+  /** `MAX_LINE`, for tests. */
+  maxLine?: number;
 }
 
 /**
  * The log in `folder` (`logsFolder`). Each refresh lists the project folders, and looks at a transcript (its size and time) when it
- * is new, was written in the last `HOT_MS`, or was not looked at for `COLD_EVERY_MS`; a session's subagents likewise, by its own
- * transcript's time. Only the new bytes of a file that changed are read.
+ * is new, was written in the last `HOT_MS`, is of a session the caller says runs, or was not looked at for `COLD_EVERY_MS`; a
+ * session's subagents likewise. Only the new bytes of a file that changed are read.
  */
 export function localLogIn(folder: string, options: LocalLogOptions = {}): LocalLog {
   const now = options.now ?? Date.now;
+  const maxLine = options.maxLine ?? MAX_LINE;
   const files = new Map<string, FileState>();
   /** Every transcript seen, read or not: its time when last looked at, and when that was. */
   const looked = new Map<string, { mtimeMs: number; at: number }>();
   /** Each session folder's subagent transcripts, and when they were listed. */
   const agents = new Map<string, { at: number; files: string[] }>();
+  /**
+   * Which file counts each message: a message is in several files when a session was resumed or forked (its lines copied, some
+   * stamped with the new file's session id). The file made first counts it (the original), then the one whose path sorts first,
+   * whatever order the files are read in, so every project on the machine splits alike.
+   */
+  const owners = new Map<string, string>();
+  const rankOf = (path: string): string => files.get(path)?.rank ?? path;
   let all: LocalRequest[] | undefined;
   let running: Promise<boolean> | undefined;
-  const due = (path: string, at: number): boolean => {
-    const last = looked.get(path);
-    return !last || at - last.mtimeMs < HOT_MS || at - last.at >= COLD_EVERY_MS;
+  const release = (path: string, state: FileState) => {
+    for (const id of state.ids) if (owners.get(id) === path) owners.delete(id);
   };
-  const refresh = async (since: number): Promise<boolean> => {
+  const claimFor = (path: string) => (id: string): boolean => {
+    const owner = owners.get(id);
+    if (owner === undefined) {
+      owners.set(id, path);
+      return true;
+    }
+    if (owner === path || rankOf(owner) <= rankOf(path)) return false;
+    // This file comes first: the message moves to it.
+    const before = files.get(owner);
+    if (before) before.requests = before.requests.filter((request) => request.id !== id);
+    owners.set(id, path);
+    return true;
+  };
+  const due = (path: string, session: string, at: number, hot: ReadonlySet<string>): boolean => {
+    const last = looked.get(path);
+    return !last || hot.has(session) || at - last.mtimeMs < HOT_MS || at - last.at >= COLD_EVERY_MS;
+  };
+  const refresh = async (since: number, hot: ReadonlySet<string>): Promise<boolean> => {
     const at = now();
     let projects;
     try {
@@ -240,6 +285,7 @@ export function localLogIn(folder: string, options: LocalLogOptions = {}): Local
       files.clear();
       looked.clear();
       agents.clear();
+      owners.clear();
       all = undefined;
       return false;
     }
@@ -257,14 +303,21 @@ export function localLogIn(folder: string, options: LocalLogOptions = {}): Local
     await inBatches(sessionDirs, async ({ dir, session }) => {
       const known = agents.get(dir);
       const parent = own.get(session);
-      if (!known || at - known.at >= COLD_EVERY_MS || (parent !== undefined && due(parent, at))) {
+      if (!known || at - known.at >= COLD_EVERY_MS || hot.has(session) || (parent !== undefined && due(parent, session, at, hot))) {
         const sub = join(dir, "subagents");
         agents.set(dir, { at, files: (await listing(sub)).filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl")).map((entry) => join(sub, entry.name)) });
       }
       for (const path of agents.get(dir)!.files) found.push({ path, session });
     });
     const seen = new Set(found.map((each) => each.path));
-    await inBatches(found.filter((each) => due(each.path, at)), async ({ path, session }) => {
+    let changed = false;
+    for (const [path, state] of files) {
+      if (seen.has(path)) continue;
+      release(path, state);
+      files.delete(path);
+      changed = true;
+    }
+    await inBatches(found.filter((each) => due(each.path, each.session, at, hot)), async ({ path }) => {
       const info = await stat(path).catch(() => undefined);
       if (!info) return;
       looked.set(path, { mtimeMs: info.mtimeMs, at });
@@ -272,37 +325,41 @@ export function localLogIn(folder: string, options: LocalLogOptions = {}): Local
       if (!state && info.mtimeMs < since) return;
       // A file that shrank was written anew: read it again.
       if (!state || info.size < state.offset) {
-        state = { session, offset: 0, size: 0, mtimeMs: 0, carry: Buffer.alloc(0), recent: [], requests: [] };
+        if (state) release(path, state);
+        const made = Number.isFinite(info.birthtimeMs) && info.birthtimeMs > 0 ? info.birthtimeMs : info.mtimeMs;
+        state = { rank: `${String(Math.floor(made)).padStart(16, "0")} ${path}`, offset: 0, size: 0, mtimeMs: 0, carry: Buffer.alloc(0), skipping: false, ids: new Set(), requests: [] };
         files.set(path, state);
       }
       if (info.size === state.size && info.mtimeMs === state.mtimeMs) return;
+      changed = true;
       try {
-        await readNew(path, state, info.size, since);
+        await readNew(path, state, info.size, since, claimFor(path), maxLine);
         state.size = info.size;
         state.mtimeMs = info.mtimeMs;
       } catch {
         // Read on from where it stopped next time.
       }
     });
-    for (const [path, state] of files) {
-      if (!seen.has(path)) files.delete(path);
-      else if (state.requests.some((request) => request.at < since)) state.requests = state.requests.filter((request) => request.at >= since);
+    for (const state of files.values()) {
+      if (!state.requests.some((request) => request.at < since)) continue;
+      state.requests = state.requests.filter((request) => request.at >= since);
+      changed = true;
     }
     for (const path of looked.keys()) if (!seen.has(path)) looked.delete(path);
     const dirs = new Set(sessionDirs.map((each) => each.dir));
     for (const dir of agents.keys()) if (!dirs.has(dir)) agents.delete(dir);
-    all = undefined;
+    if (changed) all = undefined;
     return true;
   };
   return {
-    refresh(since) {
-      running ??= refresh(since).finally(() => {
+    refresh(since, hot = new Set<string>()) {
+      running ??= refresh(since, hot).finally(() => {
         running = undefined;
       });
       return running;
     },
     requests() {
-      all ??= [...files.values()].flatMap((state) => state.requests);
+      all ??= [...files.values()].flatMap((state) => state.requests.map(({ at, session, weight }) => ({ at, session, weight })));
       return all;
     },
   };

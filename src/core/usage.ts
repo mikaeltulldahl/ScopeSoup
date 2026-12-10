@@ -122,6 +122,9 @@ function changesOf(readings: readonly Reading[]): Change[] {
   return changes;
 }
 
+/** How much later than a reading the transcript's line of the request it came with may be written (`byTokens`). */
+export const TOKEN_LAG_MS = 5_000;
+
 type Give = (a: number, b: number, key: string, amount: number, method: UsageMethod, session?: UsageSession) => void;
 
 /**
@@ -130,16 +133,19 @@ type Give = (a: number, b: number, key: string, amount: number, method: UsageMet
  * cover, or a session that ran has no agent session id or, finished, is not in them at all (another provider, another config folder).
  */
 function byTokens(from: number, to: number, sessions: readonly UsageSession[], local: LocalTokens): { parts: { session: UsageSession; weight: number }[]; outside: number; total: number } | undefined {
-  if (from < local.from || to > local.to) return undefined;
+  // The tokens are looked for a little later than the readings: a request's reading comes in the stream just before its line is
+  // written to the transcript (up to a few seconds, measured on real sessions).
+  const lag = TOKEN_LAG_MS;
+  if (from + lag < local.from || to + lag > local.to) return undefined;
   const ran = sessions.filter((session) => overlapMs(session, from, to) > 0);
   if (ran.some((session) => session.agentSession === undefined || (session.finishedAt !== undefined && !local.knows(session.agentSession)))) return undefined;
   const parts = ran.map((session) => {
     const start = Math.max(from, Date.parse(session.startedAt));
     const stop = session.finishedAt === undefined ? to : Math.min(to, Date.parse(session.finishedAt));
-    return { session, weight: local.of(session.agentSession!, start, stop) };
+    return { session, weight: local.of(session.agentSession!, start + lag, stop + lag) };
   });
   const own = parts.reduce((sum, part) => sum + part.weight, 0);
-  const all = local.total(from, to);
+  const all = local.total(from + lag, to + lag);
   return { parts, outside: Math.max(0, all - own), total: Math.max(all, own) };
 }
 

@@ -46,15 +46,14 @@ describe("reading the transcripts", { concurrency: 4 }, () => {
 
   test("an assistant line gives its time, session and price-weighted tokens; tool inputs and other lines give nothing", () => {
     const line = assistant("s-1", 0, "m-1", { input_tokens: 1000, output_tokens: 100, cache_creation_input_tokens: 2000, cache_read_input_tokens: 50_000 });
-    const found = requestOnLine(Buffer.from(line.trimEnd()), "s-1")!;
+    const found = requestOnLine(Buffer.from(line.trimEnd()))!;
     assert.equal(found.id, "m-1");
     assert.equal(found.request.at, T);
     assert.equal(found.request.session, "s-1");
     const price = priceOf("claude-sonnet-5-5");
     assert.equal(found.request.weight, (1000 * price.input + 100 * price.output + 2000 * price.cacheWrite + 50_000 * price.cacheRead) / 1e6);
-    assert.equal(requestOnLine(Buffer.from(line.trimEnd()), "another-session"), undefined);
-    assert.equal(requestOnLine(Buffer.from(user("s-1", 0).trimEnd()), "s-1"), undefined);
-    assert.equal(requestOnLine(Buffer.from("not json"), "s-1"), undefined);
+    assert.equal(requestOnLine(Buffer.from(user("s-1", 0).trimEnd())), undefined);
+    assert.equal(requestOnLine(Buffer.from("not json")), undefined);
   });
 
   test("prices: by family, an unknown model as the middle one; only the ratio matters", () => {
@@ -64,21 +63,65 @@ describe("reading the transcripts", { concurrency: 4 }, () => {
     assert.deepEqual(priceOf("claude-opus-4-8"), priceOf("claude-opus-5-5"));
   });
 
-  test("sessions, subagents, repeated lines and copies of another session's lines", async () => {
+  test("sessions, subagents, and a message counted once: repeated lines, and copies in a resumed or forked session's file", async () => {
     const { projects, done } = folder();
     try {
       const dir = join(projects, "C--made-up-project");
       const u = { output_tokens: 1000 };
-      // One message written as three lines (one per content block), then another; a copy of an older session's line; a user line.
-      writeFileSync(join(dir, "s-1.jsonl"), assistant("s-1", 1, "m-1", u) + user("s-1", 1) + assistant("s-1", 1, "m-1", u) + assistant("s-1", 1, "m-1", u) + assistant("s-1", 2, "m-2", u) + assistant("s-0", -60, "m-0", u));
+      // The first session's own transcript, written first.
+      writeFileSync(join(dir, "s-0.jsonl"), assistant("s-0", -60, "m-0", u) + assistant("s-0", -59, "m-00", u));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      // The session resumed as s-1: one message written as three lines (one per content block), then another; a copy of the first
+      // session's line keeping its id, and one stamped with the new session's id; a user line.
+      writeFileSync(join(dir, "s-1.jsonl"), assistant("s-0", -60, "m-0", u) + assistant("s-1", -59, "m-00", u) + assistant("s-1", 1, "m-1", u) + user("s-1", 1) + assistant("s-1", 1, "m-1", u) + assistant("s-1", 1, "m-1", u) + assistant("s-1", 2, "m-2", u));
       mkdirSync(join(dir, "s-1", "subagents"), { recursive: true });
       writeFileSync(join(dir, "s-1", "subagents", "agent-a1.jsonl"), assistant("s-1", 3, "m-3", u, "claude-haiku-5-5"));
       writeFileSync(join(dir, "s-1", "subagents", "agent-a1.meta.json"), "{}");
       const log = localLogIn(projects, { now: () => T + 10 * 60_000 });
       assert.equal(await log.refresh(T - DAY), true);
       const requests = [...log.requests()].sort((a, b) => a.at - b.at);
-      assert.deepEqual(requests.map((each) => [each.session, each.at]), [["s-1", T + 60_000], ["s-1", T + 120_000], ["s-1", T + 180_000]]);
-      assert.equal(requests[2]!.weight, weigh("claude-haiku-5-5", { input: 0, output: 1000, cacheWrite: 0, cacheRead: 0 }));
+      assert.deepEqual(requests.map((each) => [each.session, each.at]), [["s-0", T - 60 * 60_000], ["s-0", T - 59 * 60_000], ["s-1", T + 60_000], ["s-1", T + 120_000], ["s-1", T + 180_000]]);
+      assert.equal(requests[4]!.weight, weigh("claude-haiku-5-5", { input: 0, output: 1000, cacheWrite: 0, cacheRead: 0 }));
+      // Read again from scratch in the other order of files, the same.
+      const again = localLogIn(projects, { now: () => T + 10 * 60_000 });
+      await again.refresh(T - DAY);
+      assert.deepEqual([...again.requests()].sort((a, b) => a.at - b.at), requests);
+    } finally {
+      done();
+    }
+  });
+
+  test("a running session's transcript is looked at every refresh, however long it was quiet; a line too long is skipped", async () => {
+    const { projects, done } = folder();
+    try {
+      const file = join(projects, "C--made-up-project", "s-1.jsonl");
+      writeFileSync(file, assistant("s-1", 0, "m-1", { input_tokens: 10 }));
+      utimesSync(file, new Date(T), new Date(T));
+      let now = T;
+      const log = localLogIn(projects, { now: () => now, maxLine: 4096 });
+      await log.refresh(T - DAY);
+      // Quiet for two hours: no longer looked at every refresh.
+      now += 2 * 3600_000;
+      await log.refresh(T - DAY);
+      appendFileSync(file, `{"type":"user","pad":"${"x".repeat(10_000)}"}
+` + assistant("s-1", 121, "m-2", { input_tokens: 10 }));
+      now += 60_000;
+      utimesSync(file, new Date(now), new Date(now));
+      await log.refresh(T - DAY);
+      assert.equal(log.requests().length, 1);
+      // Said to run: looked at now.
+      now += 60_000;
+      await log.refresh(T - DAY, new Set(["s-1"]));
+      assert.deepEqual(log.requests().map((each) => each.at).sort(), [T, T + 121 * 60_000]);
+      // A line longer than the cap, read while it is written: not kept, and the line after it is read.
+      appendFileSync(file, `{"type":"assistant","usage":"${"x".repeat(10_000)}`);
+      now += 60_000;
+      await log.refresh(T - DAY, new Set(["s-1"]));
+      appendFileSync(file, `${"y".repeat(5000)}"}
+` + assistant("s-1", 124, "m-3", { input_tokens: 10 }));
+      now += 60_000;
+      await log.refresh(T - DAY, new Set(["s-1"]));
+      assert.deepEqual(log.requests().map((each) => each.at).sort(), [T, T + 121 * 60_000, T + 124 * 60_000]);
     } finally {
       done();
     }
