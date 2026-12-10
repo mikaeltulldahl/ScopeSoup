@@ -173,6 +173,8 @@ a.status-item { text-decoration: underline; text-decoration-color: var(--line); 
 .tone-blocked { border-left-color: var(--blocked); }
 .tone-blocked .reason { color: var(--blocked); }
 .tone-yours .reason { color: var(--yours); }
+/* A card in Your turn shows there first: its copy in a lane is the secondary one. */
+.lanes .card.tone-yours:not(:hover, :focus-visible) { opacity: 0.6; }
 .tone-done { opacity: 0.8; }
 .tone-done .card-title { font-weight: 500; }
 

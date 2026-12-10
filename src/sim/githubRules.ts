@@ -100,7 +100,10 @@ const READINGS: Record<string, Reading> = {
     why: "a line in the records is this machine's once written, also while GitHub cannot be read back (and one the records' remote could not take yet is owed: this machine has it, waiting, and shares it at the next read that reaches the remote)",
     as: (o) => ({ ...o, items: o.items.map((i) => (o.github ? { ...i, item: { ...i.item, log: [...(i.item.log ?? []), ...o.github.mine(i.item.ref)] } } : i)) }),
   },
-  C2: unreachedTicks("the close goes to GitHub, and waits while GitHub cannot be reached or refuses after a rate limit"),
+  C2: {
+    why: "the close goes to GitHub, and waits while GitHub cannot be reached or refuses after a rate limit; and a change a person merged there closes its issue on GitHub (decision 114), which the board reads at its next poll (#486)",
+    as: (o, memo) => unreachedTicks("").as({ ...o, items: o.items.map((i) => (o.github?.closed.has(i.item.ref.id) && !closed(i) ? { ...i, item: { ...i.item, state: "done" } } : i)) }, memo),
+  },
   H1: {
     why: "people on GitHub can link two issues to block each other; the board shows such a ring as a person's to break, and the fair person does not break it, so an Item blocked by one in the ring waits too",
     as: (o) => {
