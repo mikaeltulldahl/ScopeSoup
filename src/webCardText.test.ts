@@ -86,3 +86,8 @@ test("a Backlog card's triage button sits on the meta row, so the title keeps th
   // One layout in every theme: no theme moves the button or the title.
   assert.doesNotMatch(css, /data-theme[^{]*\.(card-triage|card-title)/);
 });
+
+test("a card in Your turn is the secondary copy in its lane: a lane's card coloured yours is the viewer's turn (isMyTurn), and is dimmed", () => {
+  const css = readFileSync(new URL("../web/src/styles.css", import.meta.url), "utf8");
+  assert.match(css, /^\.lanes \.card\.tone-yours:not\(:hover, :focus-visible\) \{ opacity: 0\.6; \}$/m);
+});

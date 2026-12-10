@@ -556,6 +556,7 @@ function WindowBlock({ window, view, parts: all }: { window: UsagePageWindow; vi
       <h3>{TITLE[window.kind]}</h3>
       <Plot window={window} parts={all} from={Date.parse(view.from)} to={Date.parse(view.to)} />
       <h4>Who used it</h4>
+      <p class="muted">What the readings in this span rose by. The status line's figure is the account's whole window, use before the span or the readings included, so the two need not add up.</p>
       {rows.length === 0 ? (
         <p class="empty">{window.readings < 2 ? "Too few readings in this span." : "No use in this span."}</p>
       ) : (
