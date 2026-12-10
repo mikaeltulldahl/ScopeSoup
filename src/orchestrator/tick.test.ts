@@ -4737,7 +4737,8 @@ test("a hold's end without a wrap-up (#5): no session to resume, or a restart, k
 
 // A person answered while a held implementor wrapped up, and a restart lost the wrap-up. The first tick ends the hold and goes on here with
 // the answer, also while the work's push fails: this machine keeps the claim and the worktree, and the push is still owed (#337 step 4,
-// multiplayer seeds 52 and 644). A push that cannot succeed by trying again (it conflicts with another machine's) keeps the wait.
+// multiplayer seeds 52 and 644). So it does while the push conflicts with another machine's: the implementor's session is told to merge
+// the remote's branch (#490).
 test("an answer given while a wrap-up ran goes on here at the first tick after a restart, also while the push fails (#337)", async () => {
   for (const push of ["goes", "fails", "conflicts"] as const) {
     const mine = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
@@ -4760,20 +4761,13 @@ test("an answer given while a wrap-up ran goes on here at the first tick after a
     }
     await w.run();
     assert.match(w.reasons("orchestrator.hold_ended")[0] ?? "", /could not wrap up/, push);
-    if (push === "conflicts") {
-      // The branch here split from the remote's: no implementor goes on with it; the answer waits until a person merged it by hand.
-      assert.equal(parkedOf(w.job("1"))?.as, "needs-decision", push);
-      assert.equal(w.runner.requests.length, 0, push);
-      assert.ok(w.job("1")?.unpushed, push);
-      continue;
-    }
     assert.equal(parkedOf(w.job("1")), undefined, `${push}: the answer in the log goes on at the first tick`);
     assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /^Ada answered: Metres\. \(read from the item's log\)/, push);
     const fresh = w.runner.requests.at(-1);
     assert.deepEqual([fresh?.subject.id, fresh?.role, fresh?.resume], ["1", "implement", undefined], push);
     assert.match(fresh?.message ?? "", /Asked about metres\./, push);
     assert.equal(w.calls.some((call) => call.startsWith("release 1")), false, `${push}: the claim stays`);
-    assert.equal(!!w.job("1")?.unpushed, push === "fails", `${push}: the push is still owed while it fails`);
+    assert.equal(!!w.job("1")?.unpushed, push !== "goes", `${push}: the push is still owed while it fails`);
   }
 });
 
