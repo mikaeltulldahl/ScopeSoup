@@ -73,8 +73,9 @@ function App() {
   const anyStopped = Object.values(switches).some((state) => state === "stopped");
   const working = board ? board.status.runners.list.filter((runner) => runner.online && runner.busy).length + board.status.queue.testing : 0;
 
-  // The past has the page to itself: nothing of now is there to press. What waits for its Undo is still sent (Pending.tsx).
-  if (current.view === "replay") return <Replay />;
+  // Rewound (#454): the Overview as it was stands in for the live one under the same header, and nothing of now is there to press:
+  // no New item, Sync now or Stop, no notices of now, no status line. What waits for its Undo is still sent (Pending.tsx).
+  const past = current.view === "replay";
 
   return (
     <>
@@ -90,9 +91,9 @@ function App() {
         {!IN_APP && board?.project && <ProjectHeader project={board.project} onError={setFailed} onRenamed={reload} />}
         {IN_APP && board?.project?.folders.includes("checkout") && <FolderButton folder="checkout" onError={setFailed} iconOnly title={checkoutHover(board.project)} />}
         {!IN_APP && <PersonPicker known={board?.people ?? []} names={board?.peopleNames} />}
-        {canWrite && <NewItem />}
+        {canWrite && !past && <NewItem />}
         <nav aria-label="Views">
-          <a href="#/" aria-current={route.view === "overview" ? "page" : undefined}>{theme.words.startPage}</a>
+          <a href="#/" aria-current={route.view === "overview" || past ? "page" : undefined}>{theme.words.startPage}</a>
           <a href="#/items" aria-current={route.view === "items" ? "page" : undefined}>{theme.words.itemMany.replace(/^./, (first) => first.toUpperCase())}</a>
           {(!board || queueShown(level, mergeLane(board.lanes.find((lane) => lane.lane === "queued"), board.lanes.find((lane) => lane.lane === "checking"), board.queue).count)) && (
             <a href="#/queue" aria-current={route.view === "queue" ? "page" : undefined}>Merge queue</a>
@@ -107,7 +108,7 @@ function App() {
             </svg>
           </a>
         </nav>
-        <div class="actions">
+        {!past && <div class="actions">
           <button type="button" disabled={busy} onClick={() => act("/api/refresh")}>Sync now</button>
           {level !== undefined && (
             <button
@@ -121,9 +122,10 @@ function App() {
               Stop
             </button>
           )}
-        </div>
+        </div>}
       </header>
       {/* Whatever is paused is named here, with one button for all of it; the lanes' own buttons stay. */}
+      {!past && <>
       {pausedList.length > 0 && (
         <p class="notice notice-paused" role="status" id="paused-banner">
           {allPaused(switches, level) ? (
@@ -159,15 +161,17 @@ function App() {
         </p>
       ))}
       {board?.unshared && <UnsharedNotice notice={board.unshared} />}
+      </>}
       <main>
-        {board && onBoard && <StatusLine status={board.status} unshared={board.unshared !== undefined} />}
+        {past && <Replay />}
+        {board && onBoard && <StatusLine status={board.status} unshared={board.unshared !== undefined} rewind={route.view === "overview" && board.replay === true} />}
         {!board && !error && onBoard && <p class="empty">Loading…</p>}
         {board && route.view === "overview" && <Overview board={board} busy={busy} onSwitch={act} />}
         {board && route.view === "queue" && <Queue board={board} />}
         {route.view === "items" && <ItemList key={route.query} query={route.query} />}
         {route.view === "settings" && <Settings project={board?.project} openHistory={route.history === true} />}
         {route.view === "stop" && <StopUsing stopped={allStopped} busy={busy} onStop={() => act("/api/stop")} />}
-        {route.view === "activity" && <ActivityPage replay={board?.replay === true} />}
+        {route.view === "activity" && <ActivityPage />}
         {route.view === "commits" && <CommitsPage />}
         {route.view === "usage" && <Usage />}
       </main>

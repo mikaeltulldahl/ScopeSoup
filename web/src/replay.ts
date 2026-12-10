@@ -1,6 +1,7 @@
 // Replay (#454): one change to the Items after the other at a steady pace, whatever the time between them was, and what each did to
 // the cards in words. Pure, so src/webReplay.test.ts can test it.
 
+import { agentWords, roleName } from "../../src/core/replay.ts";
 import type { BoardView, CardView } from "../../src/core/views.ts";
 
 /** How long each change is on the screen when it plays: the time to follow a card to its lane and read the line under the board. */
@@ -24,19 +25,29 @@ const AGENT: Record<string, string> = { triage: "an agent reads it", implement: 
 const agentOn = (card: CardView | undefined): string | undefined => (card?.session?.live && !card.session.chat ? AGENT[card.session.role] : undefined);
 const places = (board: BoardView) => new Map(board.lanes.flatMap((lane) => lane.cards.map((card) => [card.key, { card, title: lane.title }] as const)));
 
-/** What happened between two boards: a card waits for a person, an agent started on it, or it is in another lane. */
+/**
+ * What happened between two boards: a session ended on a card ("Triage on L-1: ready, small, 2 questions"), a card waits for a person,
+ * an agent started on it, or it is in another lane.
+ */
 export function happenings(before: BoardView, after: BoardView): Happening[] {
   const old = places(before);
   const asked = new Set(before.yourTurn.map((card) => card.key));
   const asks = new Set(after.yourTurn.map((card) => card.key));
-  return [...places(after).values()].flatMap(({ card, title }) => {
-    const was = old.get(card.key);
-    const words = asks.has(card.key) && !asked.has(card.key) ? "waits for a person"
-      : agentOn(card) && agentOn(card) !== agentOn(was?.card) ? agentOn(card)
-      : was?.title !== title ? (was ? `moves to ${title}` : `new in ${title}`)
-      : undefined;
-    return words ? [{ key: card.key, what: `${card.label} ${card.title}`, words }] : [];
+  const now = places(after);
+  const agents = after.agents ?? [];
+  const ended = new Set(agents.map((agent) => agent.key));
+  const sessions = agents.flatMap((agent) => {
+    const card = now.get(agent.key)?.card;
+    return card ? [{ key: card.key, what: `${roleName(agent.role)} on ${card.label}`, words: agentWords(agent) }] : [];
   });
+  return [...sessions, ...[...now.values()].flatMap(({ card, title }) => {
+    const was = old.get(card.key);
+    // A card whose session ended here has its own line above: its running look is that session's, not a new start.
+    const starts = !ended.has(card.key) && agentOn(card) && agentOn(card) !== agentOn(was?.card) ? agentOn(card) : undefined;
+    const words = asks.has(card.key) && !asked.has(card.key) ? "waits for a person"
+      : starts ?? (was?.title !== title ? (was ? `moves to ${title}` : `new in ${title}`) : undefined);
+    return words ? [{ key: card.key, what: `${card.label} ${card.title}`, words }] : [];
+  })];
 }
 
 const WAITS = /^(\d+ questions?|a (rewrite|restructuring) to accept|not ready|escalated|to merge)$/;

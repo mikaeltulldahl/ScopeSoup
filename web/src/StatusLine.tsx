@@ -28,7 +28,8 @@ function Meter({ value }: { value: number }) {
 }
 
 /** `unshared`: the board shows the notice for this machine's unshared state (decision 160), so the status line does not say it too. */
-export function StatusLine({ status, unshared }: { status: Status; unshared?: boolean }) {
+/** `rewind`: the Overview can be rewound (Items on the meta branch, #454): a button at the line's end puts it in the past. */
+export function StatusLine({ status, unshared, rewind }: { status: Status; unshared?: boolean; rewind?: boolean }) {
   const now = useNow();
   const live = useLive();
   const { runners, usage, sync } = status;
@@ -87,6 +88,17 @@ export function StatusLine({ status, unshared }: { status: Status; unshared?: bo
             </span>
           </span>
         </div>
+      )}
+      {rewind && (
+        <a class="button status-rewind" href="#/replay" title="Rewind: the board as it was, one change at a time" aria-label="Rewind">
+          {/* A clock with an arrow turning back around it. */}
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 2.64-6.36L3 8.3" />
+            <path d="M3 3.5v4.8h4.8" />
+            <path d="M12 7.5V12l3 2" />
+          </svg>
+          Rewind
+        </a>
       )}
       {status.idle && <p class="status-idle muted">{status.idle}</p>}
       {status.alerts.length > 0 && (
