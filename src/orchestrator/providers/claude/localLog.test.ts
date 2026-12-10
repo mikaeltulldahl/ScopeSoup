@@ -1,4 +1,4 @@
-// Reading Claude Code's transcripts for the split of the windows (decision 227): the format, incremental reading, and that no
+// Reading Claude Code's transcripts for the split of the windows (decision 228): the format, incremental reading, and that no
 // message content is ever decoded. Synthetic transcripts in a temporary folder.
 
 import assert from "node:assert/strict";

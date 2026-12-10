@@ -1,4 +1,4 @@
-// The agent sessions' tokens on this machine, from the agent CLI's own logs (decision 227), as the split of the windows reads them.
+// The agent sessions' tokens on this machine, from the agent CLI's own logs (decision 228), as the split of the windows reads them.
 // Pure: the requests come in as arguments. Every agent session on the machine is here, Scope Soup's and a person's own alike;
 // a window's rise between two readings is split by these weights (`splitRise` in `usage.ts`).
 

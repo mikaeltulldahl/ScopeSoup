@@ -54,7 +54,7 @@ export interface ProjectHistory {
   config?: string;
   /** The project's name, as its board's header shows it. */
   name: string;
-  /** Its sessions' starts and ends (none while one runs), and each one's agent session id, to find its tokens in the machine's logs (decision 227). */
+  /** Its sessions' starts and ends (none while one runs), and each one's agent session id, to find its tokens in the machine's logs (decision 228). */
   sessions: { startedAt: string; finishedAt?: string; agent?: string }[];
   readings: UsageSample[];
 }

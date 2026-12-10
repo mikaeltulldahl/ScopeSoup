@@ -1,4 +1,4 @@
-// The transcripts' reader (`localLog.ts`, decision 227), loaded only when it is first read: it uses Node's file system, and this
+// The transcripts' reader (`localLog.ts`, decision 228), loaded only when it is first read: it uses Node's file system, and this
 // provider's module is also read by the board's build, which has no Node.
 
 import type { Env, LocalLog } from "../../agent.ts";

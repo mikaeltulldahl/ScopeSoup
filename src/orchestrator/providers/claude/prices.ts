@@ -1,4 +1,4 @@
-// What a request's tokens weigh when a window's rise is split by tokens (decision 227): the API list price per million tokens of
+// What a request's tokens weigh when a window's rise is split by tokens (decision 228): the API list price per million tokens of
 // each model family. Only the ratio between sessions matters, so the newest model of each family stands for it, and a cache write
 // is priced as a 5-minute one (1.25 times the input). Source: Anthropic's API pricing as of 2026-11 (Claude Fable 5.2, Opus 5.5,
 // Sonnet 5.5, Haiku 5.5); cache reads as listed for each, Haiku's at a tenth of its input.

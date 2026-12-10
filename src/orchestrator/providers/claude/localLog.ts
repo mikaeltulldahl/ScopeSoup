@@ -1,4 +1,4 @@
-// Claude Code's own logs of every session on this machine (decision 227): each session's transcript, a JSON line per entry, in
+// Claude Code's own logs of every session on this machine (decision 228): each session's transcript, a JSON line per entry, in
 // `<config folder>/projects/<folder>/<session id>.jsonl`, and a subagent's in `<folder>/<session id>/subagents/<agent>.jsonl` (its
 // lines carry the parent's session id). The config folder is `CLAUDE_CONFIG_DIR`, else `.claude` in the home folder.
 //

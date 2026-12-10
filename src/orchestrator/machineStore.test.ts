@@ -310,7 +310,7 @@ describe("the machine's store, read by projects at once", { concurrency: 4 }, ()
 });
 
 describe("the projects' histories, for the Usage tab (decision 215)", { concurrency: 4 }, () => {
-  test("a project writes its name, its sessions' times and agent session ids (decision 227) and its readings; the others read them, not their own nor the same config under another name", () => {
+  test("a project writes its name, its sessions' times and agent session ids (decision 228) and its readings; the others read them, not their own nor the same config under another name", () => {
     const dir = folder();
     const a = folderMachineStore(dir, "a", { config: "/srv/a/scopesoup.config.json" });
     const b = folderMachineStore(dir, "b", { config: "/srv/b/scopesoup.config.json" });

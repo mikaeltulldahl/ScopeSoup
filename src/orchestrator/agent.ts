@@ -135,7 +135,7 @@ export interface AllowanceBudget extends AllowanceWords {
 }
 
 /**
- * The requests an agent CLI logged on this machine, read incrementally (decision 227): only each request's time, agent session id,
+ * The requests an agent CLI logged on this machine, read incrementally (decision 228): only each request's time, agent session id,
  * model and token counts are read, and only the time, the session and a price-weighted sum are kept.
  */
 export interface LocalLog {
@@ -196,7 +196,7 @@ export interface AgentProvider {
   readUsage?(config: ProjectConfig, env: Env): Promise<UsageSample | null>;
   /**
    * The CLI's own logs of every session on this machine (Scope Soup's and a person's own), for splitting the windows' rises by
-   * tokens (decision 227). Absent: the CLI keeps none that say tokens per session.
+   * tokens (decision 228). Absent: the CLI keeps none that say tokens per session.
    */
   localLog?(env: Env): LocalLog;
 

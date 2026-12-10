@@ -169,7 +169,7 @@ async function main(): Promise<void> {
   // The other projects on this machine count this one's running sessions only while its file is fresh: written every minute, whatever
   // the tick is waiting for (decision 213).
   setInterval(() => shareWithMachine(store, machineStore, iso()), HEARTBEAT_MS).unref();
-  // Every agent session's tokens on this machine, for splitting the windows' rises (decision 227).
+  // Every agent session's tokens on this machine, for splitting the windows' rises (decision 228).
   watchLocalLogs(env);
   // This version's folder stays while this runs, whatever another project's upgrade cleans up (decision 174).
   if (home) markInUse(home, basename(root));

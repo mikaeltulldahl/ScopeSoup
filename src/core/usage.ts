@@ -6,7 +6,7 @@
 //  - one session ran: it gets the moment ("session");
 //  - several ran: split by run time ("runtime"), or, when every one of them has a token count from its
 //    stream, by tokens per second of run time ("tokens"), so a chatty session counts for more.
-// With the agent CLI's logs of this machine (`LocalTokens`, decision 227) a rise is instead split by the price-weighted tokens every
+// With the agent CLI's logs of this machine (`LocalTokens`, decision 228) a rise is instead split by the price-weighted tokens every
 // agent session on the machine used between the two readings ("tokens"): each Scope Soup session its own, the rest "outside"; no
 // tokens at all in the stretch is "outside" too. A stretch the logs do not cover, or with a session they cannot find, is split as above.
 // A reset is the reset time passing (or a later one being reported): the new window's reading is what was used since the reset.
@@ -37,7 +37,7 @@ export type UsageSession = Pick<Session, "ref" | "role" | "startedAt" | "finishe
   tokens?: number;
   /** The part its use counts under instead of its role: another project on the machine (decision 215). */
   who?: string;
-  /** The agent CLI's own session id, to find its tokens in the machine's logs (decision 227). */
+  /** The agent CLI's own session id, to find its tokens in the machine's logs (decision 228). */
   agentSession?: string;
 };
 
@@ -66,7 +66,7 @@ export interface UsageAttribution {
 export interface AttributeOptions {
   from: number;
   to: number;
-  /** The agent sessions' tokens on this machine (decision 227); without them, or where they do not reach, a rise is split by run time. */
+  /** The agent sessions' tokens on this machine (decision 228); without them, or where they do not reach, a rise is split by run time. */
   local?: LocalTokens;
 }
 
@@ -125,7 +125,7 @@ function changesOf(readings: readonly Reading[]): Change[] {
 type Give = (a: number, b: number, key: string, amount: number, method: UsageMethod, session?: UsageSession) => void;
 
 /**
- * A stretch between two readings split by the machine's tokens (decision 227): each session that ran its own tokens in the stretch,
+ * A stretch between two readings split by the machine's tokens (decision 228): each session that ran its own tokens in the stretch,
  * every other agent session on the machine "outside". Undefined when the logs cannot split it: the stretch reaches outside what they
  * cover, or a session that ran has no agent session id or, finished, is not in them at all (another provider, another config folder).
  */

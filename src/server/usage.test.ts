@@ -136,7 +136,7 @@ test("a session's share of the windows is split with the other projects' session
   }
 });
 
-test("with the machine's transcripts, the Usage tab and each session's share split a rise by tokens (decision 227)", async () => {
+test("with the machine's transcripts, the Usage tab and each session's share split a rise by tokens (decision 228)", async () => {
   const store = openStore(":memory:");
   try {
     const now = new Date("2026-11-25T12:00:00.000Z");

@@ -1,4 +1,4 @@
-// The agent CLIs' own logs of this machine's sessions (decision 227), read in the background for the split of the windows: every
+// The agent CLIs' own logs of this machine's sessions (decision 228), read in the background for the split of the windows: every
 // `REFRESH_MS` each provider's log reads what was added, and the split (`windowSplit`) takes the index of the last read. Until the
 // first read is done, or with no log to read, there is none, and a rise is split by run time as before.
 

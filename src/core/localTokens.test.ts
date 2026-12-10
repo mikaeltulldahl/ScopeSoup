@@ -1,4 +1,4 @@
-// The split of a window's rise by the machine's tokens (decision 227): `localTokens` and the token path of `splitRise`.
+// The split of a window's rise by the machine's tokens (decision 228): `localTokens` and the token path of `splitRise`.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";

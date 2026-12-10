@@ -177,14 +177,14 @@ export interface WindowSplit {
   /** This project's sessions that draw on the windows, by role, and the other projects' sessions, each under its project. */
   sessions: UsageSession[];
   /**
-   * The agent sessions' tokens on this machine (decision 227), without this project's sessions that draw on no window; absent
+   * The agent sessions' tokens on this machine (decision 228), without this project's sessions that draw on no window; absent
    * without the logs. A rise is split by them where they reach (`attributeUsage`, `sessionUse`, `usagePlot`).
    */
   local?: LocalTokens;
 }
 
 /**
- * The one split of the windows (decisions 209, 215, 220 and 227), for the Usage tab, each session's share and the pace's estimate:
+ * The one split of the windows (decisions 209, 215, 220 and 228), for the Usage tab, each session's share and the pace's estimate:
  * every rise goes to the sessions that ran then, of this project (only those that draw on the windows) and of the other projects on
  * the machine (`histories`), by their tokens in the machine's logs (`local`) where those reach, else by run time. Without histories
  * (no machine store) it is this project's alone. `tokens` gives a finished session's count from its stream.
