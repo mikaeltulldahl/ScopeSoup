@@ -657,3 +657,33 @@ describe("a Triage ask taken back before it runs (the card's \"Triage asked\" pr
     }
   });
 });
+
+test("taking back a parent's Triage ask takes back the asks the same press made for its open children, where those have not started", async () => {
+  const parent = work(20, { title: "The parent", backlog: true });
+  const kid = (n: number) => work(n, { title: `Child ${n}`, backlog: true, parent: parent.ref });
+  const [a, b, c] = [kid(21), kid(22), kid(23)];
+  const store = openStore(":memory:");
+  for (const each of [parent, a, b]) store.put(each, "sync", T0);
+  const server = createServer({ store, now: () => new Date(T0), port: 0, heartbeatMs: 20, configFile: "scopesoup.config.json", planning: () => ({ bugLabels: [], level: 4 }) });
+  const base = (await server.start()).url;
+  try {
+    const post = (path: string, body: unknown) => fetch(`${base}${path}`, { method: "POST", headers: { "Content-Type": "application/json", "X-ScopeSoup-Person": "Ada" }, body: JSON.stringify(body) });
+    const seen = ((await (await fetch(`${base}/api/item?ref=${refKey(parent.ref)}`)).json()) as ItemPage).item.stamp;
+    assert.equal((await post("/api/item/pick", { ref: refKey(parent.ref), seen, steps: [{ kind: "move", to: "triage" }] })).status, 200);
+    assert.deepEqual([parent, a, b].map((each) => pickedFor(loadJobs(store)[refKey(each.ref)], "triage")), ["Ada", "Ada", "Ada"]);
+    // A child that came later, with an ask of its own, is not the press's; one whose triage runs already is left to finish.
+    store.put(c, "sync", T0);
+    assert.equal((await post("/api/item/move", { ref: refKey(c.ref), to: "triage" })).status, 200);
+    const jobs = loadJobs(store);
+    jobs[refKey(b.ref)]!.at = atStep("triage", { is: "running", session: "s22" });
+    saveJobs(store, jobs);
+    const back = await post("/api/item/untriage", { ref: refKey(parent.ref) });
+    assert.equal(back.status, 200);
+    assert.deepEqual(((await back.json()) as { children?: unknown }).children, { taken: ["21"], stayed: [{ item: "22", why: "its triage runs already" }] });
+    const after = loadJobs(store);
+    assert.deepEqual([parent, a, b, c].map((each) => pickedFor(after[refKey(each.ref)], "todo") ?? (pickedFor(after[refKey(each.ref)], "triage") ? "asked" : "-")), ["Ada", "Ada", "asked", "asked"]);
+  } finally {
+    await server.stop();
+    store.close();
+  }
+});

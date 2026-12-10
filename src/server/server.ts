@@ -389,6 +389,9 @@ interface AnswerEntry {
   index?: number;
 }
 
+/** How many of the newest person moves are looked through for a parent's Triage press that took its children along. */
+const MAX_SCANNED_MOVES = 2000;
+
 /** The answer a person's move writes to the questions the Item's log still holds open (`MOVE_ANSWERS` of core). */
 const MOVE_ANSWERS: Record<Move, string> = MOVE_WORDS;
 
@@ -1401,17 +1404,48 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const lane = buildItemPage(snapshot, ref, now())?.lane ?? null;
     const at = now().toISOString();
     const who = by().who;
+    // The open children the same press sent to triage (#362) are taken back with it, where theirs has not started either.
+    const came = new Set(childrenAsked(ref));
+    const kids = came.size === 0 ? [] : openDescendants(snapshot.works, work.ref).filter((child) => came.has(child.ref.id));
     const done = store.tx(() => {
       const jobs = loadJobs(store);
       const result = takeBackTriage(jobs, ref, { ...moveInput(work, lane), job: jobs[ref] }, who);
       if (!result.ok) return result;
+      const taken: string[] = [];
+      const stayed: { item: string; why: string }[] = [];
+      for (const child of kids) {
+        const key = refKey(child.ref);
+        const childLane = buildItemPage(snapshot, key, now())?.lane ?? null;
+        const back = takeBackTriage(jobs, key, { ...moveInput(child, childLane), job: jobs[key] }, who);
+        if (back.ok) {
+          taken.push(child.ref.id);
+          store.appendEvent({ kind: "person.moved", subject: key, actor: who, data: { to: "untriage", reason: back.reason, via: "board" } }, at);
+        } else stayed.push({ item: child.ref.id, why: back.why });
+      }
       saveJobs(store, jobs);
-      store.appendEvent({ kind: "person.moved", subject: ref, actor: who, data: { to: "untriage", reason: result.reason, via: "board" } }, at);
-      return result;
+      const also = [taken.length > 0 ? `taken back for ${taken.join(", ")} too` : "", ...stayed.map((each) => `${each.item} not (${each.why})`)].filter((each) => each !== "").join("; ");
+      const reason = also ? `${result.reason} Its open children's asks from the same press: ${also}.` : result.reason;
+      store.appendEvent({ kind: "person.moved", subject: ref, actor: who, data: { to: "untriage", reason, via: "board", ...(kids.length > 0 ? { children: { taken, stayed } } : {}) } }, at);
+      return { ok: true as const, reason, ...(kids.length > 0 ? { children: { taken, stayed } } : {}) };
     });
     if (!done.ok) return sendError(response, 409, "REFUSED", `${work.ref.id}: ${done.why}.`);
     options.onRefresh?.();
-    return sendJson(response, 200, { ref, message: done.reason });
+    return sendJson(response, 200, { ref, message: done.reason, ...(done.children ? { children: done.children } : {}) });
+  }
+
+  /**
+   * The ids of the open children a parent's newest Triage press took along (`moveChildren`'s event), if that press is the parent's newest
+   * triage ask: its children's event is written after the parent's own move, and a taken-back ask ends the search.
+   */
+  function childrenAsked(ref: string): string[] {
+    for (const event of store.eventsOfKinds(["person.moved"], MAX_SCANNED_MOVES)) {
+      if (event.subject !== ref) continue;
+      const data = event.data as { to?: unknown; children?: { moved?: unknown } };
+      if (data.to !== "triage" && data.to !== "untriage") continue;
+      const moved = data.to === "triage" ? data.children?.moved : undefined;
+      return Array.isArray(moved) ? moved.filter((each): each is string => typeof each === "string") : [];
+    }
+    return [];
   }
 
   /**
