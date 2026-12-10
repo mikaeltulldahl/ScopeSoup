@@ -163,7 +163,7 @@ function moveVote(order: WorkItem[], scores: Map<string, Score>, index: number, 
   const far = order[index - 2 * sign];
   const group = (score: Score): string => `${score.triaged}/${score.inProgress}/${score.blocker}`;
   const edge = direction === "up" ? "first" : "last";
-  if (!near) return { ok: false, reason: `Already ${edge} of the backlog.` };
+  if (!near) return { ok: false, reason: `Already ${edge} in To do.` };
   const nearScore = scoreOf(index - sign);
   if (group(nearScore) !== group(self)) {
     return { ok: false, reason: self.triaged !== nearScore.triaged ? `Already ${edge} among the Items ${self.triaged ? "triaged" : "not triaged yet"}.` : self.inProgress !== nearScore.inProgress ? `Already ${edge} among the Items ${self.inProgress ? "marked In progress" : "not marked In progress"}.` : `Already ${edge} among the ${self.blocker ? "blockers" : "Items that are not blockers"}.` };
@@ -190,7 +190,7 @@ function moveVote(order: WorkItem[], scores: Map<string, Score>, index: number, 
 /** The vote for one press of Vote up or Vote down on the Item with `key`, given the board's order of the backlog. */
 export function voteForPlace(order: WorkItem[], key: string, direction: "up" | "down", context: ScoreContext): VoteMove {
   const index = order.findIndex((item) => refKey(item.ref) === key);
-  if (index < 0) return { ok: false, reason: "Not in the backlog." };
+  if (index < 0) return { ok: false, reason: "Not in To do." };
   return moveVote(order, scoreItems(order, context), index, direction);
 }
 

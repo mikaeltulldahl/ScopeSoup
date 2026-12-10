@@ -140,7 +140,7 @@ test("vote: the second Item goes a fixed margin above the top; the last stays a 
   assert.deepEqual(order(up, jobs), ["2", "1", "3"]);
   // Major 30 + age 0.5 = 30.5; the vote puts 2 a margin above it: 0.25 + vote = 30.5 + 1.
   assert.equal(up[1]!.vote, 31.25);
-  assert.equal(limitsOf(up, jobs).get(refKey(work(2).ref))!.up, "Already first of the backlog.");
+  assert.equal(limitsOf(up, jobs).get(refKey(work(2).ref))!.up, "Already first in To do.");
   assert.deepEqual(order(press(items, 2, "down", jobs)!, jobs), ["1", "3", "2"]);
   assert.equal(press(items, 1, "up", jobs), undefined);
   assert.equal(press(items, 3, "down", jobs), undefined);
@@ -163,12 +163,12 @@ test("vote: stays inside its group: the triage boundary is not crossed, and a bl
   const jobs = { ...job(1), ...job(2) };
   assert.deepEqual(order(items, jobs), ["1", "2", "5", "3", "4"]);
   const limits = limitsOf(items, jobs);
-  assert.equal(limits.get(refKey(work(1).ref))!.up, "Already first of the backlog.");
+  assert.equal(limits.get(refKey(work(1).ref))!.up, "Already first in To do.");
   assert.equal(limits.get(refKey(work(2).ref))!.down, "Already last among the Items triaged.");
   assert.equal(limits.get(refKey(work(5).ref))!.up, "Already first among the Items not triaged yet.");
   assert.equal(limits.get(refKey(work(5).ref))!.down, "Already last among the blockers.");
   assert.equal(limits.get(refKey(work(3).ref))!.up, "Already first among the Items that are not blockers.");
-  assert.equal(limits.get(refKey(work(4).ref))!.down, "Already last of the backlog.");
+  assert.equal(limits.get(refKey(work(4).ref))!.down, "Already last in To do.");
   assert.equal(limits.get(refKey(work(4).ref))!.up, undefined);
   // Items not triaged yet move up one place at a time and stop below the triage group.
   const untriaged = [work(1, TRIAGED), work(2), work(3), work(4)];
