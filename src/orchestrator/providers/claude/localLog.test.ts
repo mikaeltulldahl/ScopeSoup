@@ -6,6 +6,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { lazyLocalLog } from "./lazyLocalLog.ts";
 import { localLogIn, logsFolder, requestOnLine } from "./localLog.ts";
 import { priceOf, weigh } from "./prices.ts";
 
@@ -112,6 +113,19 @@ describe("reading the transcripts", { concurrency: 4 }, () => {
       now += 60_000;
       await log.refresh(T + 60_000);
       assert.deepEqual(log.requests().map((each) => each.at), [T + 7 * 60_000]);
+    } finally {
+      done();
+    }
+  });
+
+  test("the provider's log loads its reader at the first refresh and reads CLAUDE_CONFIG_DIR's transcripts", async () => {
+    const { root, projects, done } = folder();
+    try {
+      writeFileSync(join(projects, "C--made-up-project", "s-1.jsonl"), assistant("s-1", 0, "m-1", { input_tokens: 10 }));
+      const log = lazyLocalLog({ CLAUDE_CONFIG_DIR: root });
+      assert.deepEqual(log.requests(), []);
+      assert.equal(await log.refresh(T - DAY), true);
+      assert.deepEqual(log.requests().map((each) => each.session), ["s-1"]);
     } finally {
       done();
     }
