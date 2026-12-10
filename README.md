@@ -18,6 +18,8 @@ If your loop runs one session at a time and that is enough, keep your loop.
 
 ![The Overview](docs/images/overview.png)
 
+![A run, replayed](docs/images/rewind.gif)
+
 
 ## One Item, from Backlog to merged
 
