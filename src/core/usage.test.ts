@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { UsageSample } from "../model/types.ts";
 import { at, ref, T0 } from "./testing.ts";
 import { forecastWindow } from "./forecast.ts";
-import { attributeUsage, expectedAtReset, forecastLine, snapBudget, paceAt, sessionUse, paceInView, paceLines, resetMarks, stackPlot, timeTicks, totalUse, usageBar, useShort, useWords, usageParts, usagePlot, WINDOW_MS } from "./usage.ts";
+import { attributeUsage, budgetAtPointer, budgetStepped, expectedAtReset, forecastLine, snapBudget, paceAt, sessionUse, paceInView, paceLines, resetMarks, stackPlot, timeTicks, totalUse, usageBar, useShort, useWords, usageParts, usagePlot, WINDOW_MS } from "./usage.ts";
 import type { UsageSession } from "./usage.ts";
 
 const t = (minutes: number) => Date.parse(at(minutes));
@@ -375,4 +375,22 @@ test("sessionUse: what each session used of the window, for the sessions the rea
   const b = used.get("scopesoup:session:2")!;
   assert.ok(a > b && b > 0, `${a} ${b}`);
   assert.equal(sessionUse([], [run(1, "implement", 0, 60)], "five_hour", options).size, 0);
+});
+
+test("budgetAtPointer: the far end of the bar or past it is no cap (null), as the end of Settings' slider is", () => {
+  assert.equal(budgetAtPointer(0.5), 0.5);
+  assert.equal(budgetAtPointer(0.99), 1);
+  assert.equal(budgetAtPointer(1), null);
+  assert.equal(budgetAtPointer(1.6), null);
+  assert.equal(budgetAtPointer(-0.3), 0);
+});
+
+test("budgetStepped: past 200 % is no cap, and a step down from no cap lands on 200 %", () => {
+  assert.equal(budgetStepped(1.95, 0.05), 2);
+  assert.equal(budgetStepped(2, 0.05), null);
+  assert.equal(budgetStepped(0.5, 3), null);
+  assert.equal(budgetStepped(null, 0.05), null);
+  assert.equal(budgetStepped(null, -0.05), 1.95);
+  assert.equal(budgetStepped(null, -2), 0);
+  assert.equal(budgetStepped(0.1, -2), 0);
 });

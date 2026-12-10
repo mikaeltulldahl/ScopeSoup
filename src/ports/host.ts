@@ -460,9 +460,10 @@ export interface WritePort {
   /**
    * Question comments of Scope Soup's were deleted on the host (a person's "don't ask that"): they are kept with the item
    * (in its record) with their numbers, which are never used again, and every other open question of Scope Soup's on
-   * the item is withdrawn (edited to say so), because the triage runs again. The texts are as they were asked.
+   * the item is withdrawn (edited to say so), because the triage runs again. The texts are as they were asked. With `only`
+   * "reviews", only the open person's reviews are withdrawn (one about an earlier revision, before the next is asked).
    */
-  withdrawQuestions?(work: Ref, deleted: { question: string; n?: number }[]): Promise<void>;
+  withdrawQuestions?(work: Ref, deleted: { question: string; n?: number }[], only?: "reviews"): Promise<void>;
   /**
    * Posts the answer to question `to` (null: to none, an escalation's answer). Throws `AlreadyAnswered` when the
    * question has an answer already. With the last open question answered, the item stops waiting (the label goes). Returns how

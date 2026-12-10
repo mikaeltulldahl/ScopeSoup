@@ -54,6 +54,7 @@ import { createHostActions } from "./hostActions.ts";
 import { writable } from "../hosts/jira/testHost.ts";
 import { createGitHubHost } from "../hosts/github/adapter.ts";
 import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
+import { reviewQuestion } from "../core/personReview.ts";
 import { readMarker } from "../hosts/github/conventions.ts";
 import { createMetaBranchHost } from "../hosts/metaBranch/index.ts";
 import { cloneTestRepo, createTestRepo } from "../hosts/metaBranch/testRepo.ts";
@@ -620,6 +621,40 @@ test("a commit made while the change waits for a person (a push, a turn) is not 
   assert.deepEqual(queue.enqueued, []);
 });
 
+test("a commit made while a person's review waits, and the setting no longer asks for one: the commit is not handed over unreviewed (decision 221)", async () => {
+  const queue = fakeQueue();
+  const cfg = (personReviews: string) => config({ level: 4, ...MERGES, review: { personReviews } });
+  let state: ReturnType<ConfigSource["load"]> = { config: cfg("always"), changed: true };
+  const w = world({ load: () => state }, [item("1")]);
+  w.queue = queue;
+  await toHandOver(w);
+  assert.equal(parkedOf(w.job("1"))?.as, "needs-review");
+  w.runner.headSha = "6".repeat(40);
+  state = { config: cfg("never"), changed: true };
+  assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "Ada approved.", "go-on", "Approve: into the merge queue"));
+  answerInLog(w, "1", "Approve: into the merge queue");
+  await w.run();
+  assert.deepEqual(queue.enqueued, [], "the new commit is not handed over");
+  assert.equal(stepAt(w.job("1")!), "review");
+});
+
+test("a person's Approve with no approving verdict here is no approval: the change is reviewed again (decision 221)", async () => {
+  const queue = fakeQueue();
+  const w = world(config({ level: 4, ...MERGES, review: { personReviews: "always" } }), [item("1")]);
+  w.queue = queue;
+  await toHandOver(w);
+  assert.equal(parkedOf(w.job("1"))?.as, "needs-review");
+  const jobs = loadJobs(w.store);
+  jobs[refKey(ref("1"))]!.review = { verdict: "changes", findings: [] };
+  saveJobs(w.store, jobs);
+  assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "Ada approved.", "go-on", "Approve: into the merge queue"));
+  assert.equal(w.job("1")?.personApproved, undefined);
+  assert.equal(stepAt(w.job("1")!), "review");
+  answerInLog(w, "1", "Approve: into the merge queue");
+  await w.run();
+  assert.deepEqual(queue.enqueued, []);
+});
+
 test("a person's findings on the approved change go back to the implementor, then review, then the person again (decision 212)", async () => {
   const queue = fakeQueue();
   const w = world(config({ level: 4, ...MERGES, review: { personReviews: "always" } }), [item("1")]);
@@ -734,6 +769,26 @@ test("review roles and a person's review: the criterion holds when any role judg
   assert.equal(holds.as, "needs-review");
   assert.match(holds.reason, /the reviewer judged the project's criterion to hold: style: It changes production code\./);
   assert.match((await run(["no", undefined])).reason, /the reviewer did not say whether the project's criterion holds/);
+});
+
+test("review roles and a person's review: the criterion changed between two roles of one round, so a person reviews (decision 221)", async () => {
+  const cfg = (criteria: string) => config({ level: 4, ...MERGES, review: { roles: ROLES_463, personReviews: "criteria", personCriteria: criteria } });
+  let state: ReturnType<ConfigSource["load"]> = { config: cfg("it touches billing"), changed: true };
+  const w = world({ load: () => state }, [item("1")]);
+  w.queue = fakeQueue();
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  await step(w, "1", "succeeded", IMPLEMENT_OK);
+  w.runner.end("1", "succeeded", { ...REVIEW_OK, person: "no" });
+  await w.run();
+  state = { config: cfg("it touches authentication"), changed: true };
+  w.clock.ms += 1000;
+  await w.run();
+  assert.equal(w.runner.requests.at(-1)?.reviewer?.name, "style");
+  await step(w, "1", "succeeded", { ...REVIEW_OK, person: "no" });
+  assert.equal(parkedOf(w.job("1"))?.as, "needs-review");
+  assert.match(parkedOf(w.job("1"))?.reason ?? "", /not asked the project's criterion as it is now/);
 });
 
 test("review roles: a verdict on an earlier revision does not count; that role reviews the new one (#463)", async () => {
@@ -6368,6 +6423,118 @@ test("an Item parked on two questions posts two question comments and the label;
   assert.match(w.runner.requests[1]?.vars?.itemBody ?? "", /Asked: Which unit\?\n  Answered: feet/);
 });
 
+test("on GitHub an earlier person's review still open is withdrawn when the next one is asked, so its answer is not taken for the new revision; another open question stays (decision 221)", async () => {
+  const cfg = config({ level: 4, ...MERGES, review: { personReviews: "always" } });
+  const w = world(cfg, [ghItem("1")]);
+  w.queue = fakeQueue();
+  w.store.addUsageSample(usage(0.1, 0.1));
+  const fake = fakeIssues("harbour/tides", [1]);
+  for (const issue of fake.issues.values()) issue.labels.push({ name: "scopesoup:todo" });
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
+  const real = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => cfg, store: w.store });
+  Object.assign(w.depsFor().actions, { askQuestions: real.askQuestions, settleQuestions: real.settleQuestions, withdrawQuestions: real.withdrawQuestions, keepAnswers: real.keepAnswers });
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  await step(w, "1", "succeeded", IMPLEMENT_OK);
+  // A review question about an older revision, left open (a job rebuilt after a lost store when that revision had no passing review).
+  const old = await real.askQuestions!(ghRef("1"), [{ ...reviewQuestion("The reviewer approved scopesoup/1 at 1111111."), parked: "needs-review", step: "review" }]);
+  // And a question that is no review, asked by hand meanwhile: not the review's to withdraw.
+  const other = await real.askQuestions!(ghRef("1"), [{ question: "Which unit?", options: ["metres", "feet"], recommendation: "metres", parked: "needs-decision", step: "review" }]);
+  const seen = await host.work.getWork(ghRef("1"));
+  w.store.put(seen!, "sync", new Date(w.clock.ms).toISOString());
+  assert.equal(w.store.get<WorkItem>(ghRef("1"))?.openQuestions?.[0]?.review, true);
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.equal(parkedOf(loadJobs(w.store)[ghKey("1")])?.as, "needs-review");
+  const after = await host.work.getWork(ghRef("1"));
+  const open = after?.openQuestions ?? [];
+  assert.deepEqual(open.map((each) => !!each.review), [false, true]);
+  assert.equal(open[0]?.id, other!.ids[0]);
+  assert.notEqual(open[1]?.id, old!.ids[0]);
+  assert.equal(readMarker(fake.comments.get("1")!.find((each) => String(each.id) === old!.ids[0])!.body)?.data.withdrawn, true);
+});
+
+test("on GitHub the earlier person's review is not withdrawn while a reply to it may count but cannot be told: the new one is posted later, not beside it (decision 221)", async () => {
+  const cfg = config({ level: 4, ...MERGES, review: { personReviews: "always" } });
+  const w = world(cfg, [ghItem("1")]);
+  w.queue = fakeQueue();
+  w.store.addUsageSample(usage(0.1, 0.1));
+  const fake = fakeIssues("harbour/tides", [1]);
+  for (const issue of fake.issues.values()) issue.labels.push({ name: "scopesoup:todo" });
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot", now: () => w.clock.ms });
+  const real = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => cfg, store: w.store });
+  Object.assign(w.depsFor().actions, { askQuestions: real.askQuestions, settleQuestions: real.settleQuestions, withdrawQuestions: real.withdrawQuestions, keepAnswers: real.keepAnswers });
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  await step(w, "1", "succeeded", IMPLEMENT_OK);
+  const old = await real.askQuestions!(ghRef("1"), [{ ...reviewQuestion("The reviewer approved scopesoup/1 at 1111111."), parked: "needs-review", step: "review" }]);
+  // A reply to it whose author's push rights GitHub cannot say now (a 502).
+  fake.permissions.set("mate", "write");
+  fake.reply(1, "mate", "NONE", "A1: Approve");
+  fake.fail((call) => call.includes("/collaborators/mate/"), 502);
+  const seen = await host.work.getWork(ghRef("1"));
+  w.store.put(seen!, "sync", new Date(w.clock.ms).toISOString());
+  const reviews = (): string[] => fake.comments.get("1")!.filter((each) => readMarker(each.body)?.kind === "question" && readMarker(each.body)?.data.parked === "needs-review").map((each) => String(each.id));
+  await step(w, "1", "succeeded", REVIEW_OK);
+  const parked = parkedOf(loadJobs(w.store)[ghKey("1")]);
+  assert.equal(parked?.retry, "post");
+  assert.equal(parked?.review, true);
+  assert.deepEqual(reviews(), [old!.ids[0]]);
+  assert.notEqual(readMarker(fake.comments.get("1")!.find((each) => String(each.id) === old!.ids[0])!.body)?.data.withdrawn, true);
+  // Once the rights can be read, the post goes through: the reply answered the old one, and the new one is asked.
+  w.clock.ms += 60_000;
+  await w.run();
+  assert.equal(parkedOf(loadJobs(w.store)[ghKey("1")])?.as, "needs-review");
+  assert.equal(reviews().length, 2);
+});
+
+test("on GitHub a person's review is a question comment with the label; its answer is read from there, also once a failing push went through (decision 221)", async () => {
+  const cfg = config({ level: 4, ...MERGES, review: { personReviews: "always" } });
+  const w = world(cfg, [ghItem("1")]);
+  w.claimant = "scopesoup@laptop-a";
+  w.claims = true;
+  w.queue = fakeQueue();
+  w.store.addUsageSample(usage(0.1, 0.1));
+  const fake = fakeIssues("harbour/tides", [1]);
+  for (const issue of fake.issues.values()) issue.labels.push({ name: "scopesoup:todo" });
+  const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot" });
+  const real = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => cfg, store: w.store });
+  Object.assign(w.depsFor().actions, { askQuestions: real.askQuestions, settleQuestions: real.settleQuestions, withdrawQuestions: real.withdrawQuestions, keepAnswers: real.keepAnswers });
+  const ghJob = () => loadJobs(w.store)[ghKey("1")];
+  const sync = async (): Promise<void> => {
+    const item = await host.work.getWork(ghRef("1"));
+    if (item) w.store.put(item, "sync", new Date(w.clock.ms).toISOString());
+  };
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  await step(w, "1", "succeeded", IMPLEMENT_OK);
+  // The push of the work fails from here on, so the park keeps work only here.
+  w.runner.aheadOfRemote = true;
+  w.runner.saveFails = true;
+  await step(w, "1", "succeeded", REVIEW_OK);
+  const parked = parkedOf(ghJob());
+  assert.equal(parked?.as, "needs-review");
+  const comment = fake.comments.get("1")!.at(-1)!;
+  assert.deepEqual(parked?.questions, [String(comment.id)]);
+  assert.equal(readMarker(comment.body)?.data.parked, "needs-review");
+  assert.match(comment.body!, /^\*\*Q1: The reviewer approved scopesoup\/1/);
+  assert.deepEqual(labelsOn(fake), ["scopesoup:needs-decision"]);
+  assert.ok(ghJob()?.unpushed);
+  // A collaborator approves on GitHub while the push fails: the job waits for the push, and the answer is not lost.
+  fake.reply(1, "kim", "COLLABORATOR", "A1: Approve");
+  await sync();
+  await w.run();
+  assert.equal(parkedOf(ghJob())?.as, "needs-review");
+  w.runner.saveFails = false;
+  for (let i = 0; i < 4 && parkedOf(ghJob())?.as !== "queued"; i++) {
+    w.clock.ms += 1000;
+    await w.run();
+  }
+  assert.match(w.reasons("orchestrator.job_released").at(-1) ?? "", /Answered: Approve$/);
+  assert.equal(parkedOf(ghJob())?.as, "queued");
+  assert.equal((w.queue as ReturnType<typeof fakeQueue>).enqueued.length, 1);
+  assert.deepEqual(labelsOn(fake), []);
+});
+
 test("a deleted question comment un-parks the Item, and it starts again at its triage; a quiet poll costs nothing", async () => {
   const { w, fake, host, deps } = await questionWorld();
   w.runner.end("1", "succeeded", { ...TRIAGE_OK, questions: [{ question: "Round up or down?", options: ["up", "down"], recommendation: "down" }] });
@@ -6693,6 +6860,22 @@ test("deleting Q1 while Q2 is open withdraws Q2: edited to say so, and no longer
   fake.reply(1, "robin", "OWNER", "A2: feet");
   await sync();
   assert.equal(w.store.get<WorkItem>(ghRef("1"))?.answers, undefined);
+});
+
+test("deleting Q1 while a reply to Q2 may count but cannot be told keeps Q1 deleted, and leaves Q2 as it is (decision 221)", async () => {
+  const { w, fake, deps, sync } = await questionWorld(true);
+  w.runner.end("1", "succeeded", TWO_QUESTIONS);
+  await tick(deps);
+  const [first, second] = parkedOf(loadJobs(w.store)[ghKey("1")])!.questions!;
+  fake.permissions.set("mate", "write");
+  fake.reply(1, "mate", "NONE", "A2: feet");
+  fake.fail((call) => call.includes("/collaborators/mate/"), 502);
+  fake.deleteComment(Number(first));
+  await sync();
+  await tick(deps);
+  assert.deepEqual(fake.records.of({ host: "github", id: "1" }).filter((line) => line.kind === "withdrawn").map((line) => line.fields.questions), [[{ question: "Round up or down?", n: 1 }]]);
+  assert.notEqual(readMarker(fake.comments.get("1")!.find((comment) => String(comment.id) === second)!.body)?.data.withdrawn, true);
+  assert.match(w.reasons("orchestrator.host_write_failed").at(-1) ?? "", /^Kept the deleted question on github, but could not withdraw the other open ones/);
 });
 
 test("after Q1 (\"Which unit?\") is deleted, the next triage's prompt names it and says not to ask it again; later prompts too", async () => {
