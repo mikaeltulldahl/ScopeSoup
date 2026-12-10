@@ -144,7 +144,6 @@ export function Card({ card, showLane = false }: { card: CardView; showLane?: bo
         <span class="ref num">{card.label}</span>
         <span class="card-title">{card.title}</span>
         {card.why && !showLane && <VoteButtons itemKey={card.key} off={card.voteOff} small board />}
-        {card.lane === "backlog" && !card.session && !showLane && (card.actor === "nobody" || card.triageAsked) && <TriageButton itemKey={card.key} label={card.label} asked={card.triageAsked} waits={card.reason} />}
       </div>
       {text.kind === "text" && <p class={card.tone === "done" ? "reason epitaph" : "reason"}>{text.text}</p>}
       {text.kind === "held" && (
@@ -162,6 +161,8 @@ export function Card({ card, showLane = false }: { card: CardView; showLane?: bo
         {quiet && theme.staleBadge && <span class="tag tag-flair tag-stale">{fill(theme.staleBadge, { date: dateOf(card.since!) })}</span>}
         {card.priority && card.priority !== "major" && <span class={`tag tag-priority-${card.priority}`}>{card.priority}</span>}
         {card.unblocks > 0 && <span class="tag tag-unblocks">unblocks {card.unblocks}</span>}
+        {/* On the meta row, not beside the title: there it took the title's width and broke its words. */}
+        {card.lane === "backlog" && !card.session && !showLane && (card.actor === "nobody" || card.triageAsked) && <TriageButton itemKey={card.key} label={card.label} asked={card.triageAsked} waits={card.reason} />}
         {card.tone !== "done" && card.tone !== "moving" && card.since && <span class="when num">{ago(card.since, now)}</span>}
       </div>
     </a>

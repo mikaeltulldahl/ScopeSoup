@@ -26,3 +26,16 @@ export const at = (path: string, base: string = BASE): string => `${base}${path}
 
 /** A key in this browser's storage, of this project's board only. */
 export const storageKey = (key: string, base: string = BASE): string => (base ? `${base} ${key}` : key);
+
+/** The board's own script named in a page (`assets/index-<hash>.js`): which build it is. None on the dev server's page. */
+export function boardBuild(html: string): string | undefined {
+  return /assets\/index-[\w-]+\.js/.exec(html)?.[0];
+}
+
+/**
+ * Whether a page should load again after its server came back: the server now serves another build than the one the page runs
+ * (restarted on newer code). The version alone does not tell: a checkout keeps its version from commit to commit.
+ */
+export function newerBuild(running: string | undefined, served: string | undefined): boolean {
+  return running !== undefined && served !== undefined && running !== served;
+}

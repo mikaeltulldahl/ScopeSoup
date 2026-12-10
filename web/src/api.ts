@@ -13,7 +13,7 @@ export type { ProjectConfig };
 export type { BoardView, DiffView, DropView, ItemPage };
 export type * from "../../src/core/views.ts";
 import type { SwitchPath } from "./switches.ts";
-import { at } from "./base.ts";
+import { at, boardBuild, newerBuild } from "./base.ts";
 
 /** Every request names the board's picked person, so the server shows that person's "Your turn" and records who acted. */
 function call(path: string, init: RequestInit = {}): Promise<Response> {
@@ -313,12 +313,27 @@ function setLive(live: boolean): void {
   connection.watchers.forEach((watcher) => watcher(live));
 }
 
+/** The stream was open before: a later open is the server back, maybe restarted on another build. */
+let opened = false;
+
+/**
+ * A page left open across a restart on newer code keeps running the old board, which reads the new server's views the old way
+ * (a Usage tab that hid what the new one shows). When the stream comes back, a page of another build loads again, as after an upgrade.
+ */
+async function reloadIfNewerBuild(): Promise<void> {
+  const running = boardBuild(document.querySelector('script[type="module"][src]')?.getAttribute("src") ?? "");
+  const served = await fetch(at("/"), { cache: "no-store" }).then((response) => (response.ok ? response.text() : ""), () => "");
+  if (newerBuild(running, boardBuild(served))) location.reload();
+}
+
 function connect(): void {
   if (source || typeof EventSource === "undefined") return;
   source = new EventSource(at("/api/events"));
   source.onopen = () => {
     setLive(true);
     notify();
+    if (opened) void reloadIfNewerBuild();
+    opened = true;
   };
   source.onmessage = notify;
   // The browser reconnects by itself and sends Last-Event-ID; the server replays what was missed.

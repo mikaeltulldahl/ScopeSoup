@@ -2,6 +2,7 @@
 // the lane. All names are synthetic.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { CardView } from "./core/views.ts";
 import { cardText, placeText, sessionShown, statusText } from "../web/src/cardText.ts";
@@ -70,4 +71,18 @@ test("a card's session tag shows while the session runs or is stalled, not once 
   assert.equal(sessionShown({ live: false, status: "stalled" }), true);
   assert.equal(sessionShown({ live: false, status: "succeeded" }), false);
   assert.equal(sessionShown({ live: false, status: "failed" }), false);
+});
+
+test("a Backlog card's triage button sits on the meta row, so the title keeps the card's width and breaks no word", () => {
+  const source = readFileSync(new URL("../web/src/Card.tsx", import.meta.url), "utf8");
+  const head = /<div class="card-head">([\s\S]*?)<\/div>/.exec(source)?.[1] ?? "";
+  const tags = /<div class="tags">([\s\S]*?)<\/div>/.exec(source)?.[1] ?? "";
+  assert.match(head, /card-title/);
+  assert.doesNotMatch(head, /TriageButton/);
+  assert.match(tags, /<TriageButton /);
+  // The page breaks long strings anywhere (body); a title breaks only a word too long for a whole line.
+  const css = readFileSync(new URL("../web/src/styles.css", import.meta.url), "utf8");
+  assert.match(/^\.card-title \{[^}]*\}/m.exec(css)?.[0] ?? "", /overflow-wrap: break-word/);
+  // One layout in every theme: no theme moves the button or the title.
+  assert.doesNotMatch(css, /data-theme[^{]*\.(card-triage|card-title)/);
 });

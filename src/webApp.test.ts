@@ -2,7 +2,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { at, basePath, inFrame, storageKey } from "../web/src/base.ts";
+import { readFileSync } from "node:fs";
+import { at, basePath, boardBuild, inFrame, newerBuild, storageKey } from "../web/src/base.ts";
 import { NEW_TAB, shownTab, tabFromHash, tabLabels, tabTitle } from "../web/src/app/shell.ts";
 import type { AppProject } from "../web/src/app/shell.ts";
 
@@ -42,4 +43,17 @@ test("a board is in the app only inside its frame: opened on its own it keeps it
   assert.equal(inFrame({ top: self, self }), false);
   assert.equal(inFrame({ top: {}, self }), true);
   assert.equal(inFrame(undefined), false);
+});
+
+test("a page left open across a restart on another build loads again; the same build or the dev server's page does not", () => {
+  const page = (hash: string) => `<!doctype html><title>Scope Soup</title><script type="module" crossorigin src="./assets/index-${hash}.js"></script><link rel="modulepreload" href="./assets/styles-x1.js">`;
+  assert.equal(boardBuild(page("Ab_9-z")), "assets/index-Ab_9-z.js");
+  assert.equal(boardBuild('<script type="module" src="/src/main.tsx"></script>'), undefined);
+  assert.equal(newerBuild(boardBuild("./assets/index-old1.js"), boardBuild(page("new2"))), true);
+  assert.equal(newerBuild(boardBuild("./assets/index-same.js"), boardBuild(page("same"))), false);
+  assert.equal(newerBuild(undefined, boardBuild(page("new2"))), false);
+  assert.equal(newerBuild(boardBuild("./assets/index-old1.js"), boardBuild("")), false); // the server did not answer
+  // The stream's second open (the server back) is where the board looks.
+  const api = readFileSync(new URL("../web/src/api.ts", import.meta.url), "utf8");
+  assert.match(api, /if \(opened\) void reloadIfNewerBuild\(\);/);
 });
