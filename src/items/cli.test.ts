@@ -216,6 +216,20 @@ test("a branch pushed from another clone is fetched into the repository; one tha
   assert.equal((await item(host, "A-1")).holder?.actor.name, "Ada on laptop-a");
 });
 
+test("a server that is there but slow is waited for and then refused, never skipped", async () => {
+  const { dir } = shared();
+  const env = { ...metaEnv(dir), SCOPESOUP_URL: "http://127.0.0.1:1" };
+  const slow = () => Promise.reject(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+  const stuck = cli(dir, env, { fetch: slow });
+  assert.equal(await stuck.run("claim", "A-1"), 1);
+  assert.match(stuck.err.at(-1)!, /did not answer in time.*--no-server/);
+  // One slow answer is waited out: the probe tries again, and finds no server this time, so the command goes on without one.
+  let calls = 0;
+  const once = cli(dir, env, { fetch: async () => (++calls === 1 ? slow() : Promise.reject(new Error("no server"))) });
+  assert.equal(await once.run("list"), 0, once.err.join("\n"));
+  assert.equal(calls, 2);
+});
+
 test("usage errors exit 2; a read-only meta ref and a missing host are said plainly", async () => {
   const { dir } = shared();
   const c = cli(dir, metaEnv(dir));
