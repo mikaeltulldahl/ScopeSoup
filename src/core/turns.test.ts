@@ -187,8 +187,11 @@ test("a change not merged below level 3 waits for its implementor, and no reason
   assert.doesNotMatch(turnOf({ ...approved, ...paused, paused: true, level: 3 }, 2).reason, /queue/);
   // At level 4 it is in the queue once its job is (#230).
   const queued = { ...approved, jobs: [{ subject: ref("work", 2), stage: "queue" as const, step: "review" as const, phase: { at: "queued" as const } }], parked: [{ subject: ref("work", 2), as: "queued" as const, reason: "Reviewed.", at: T0 }] };
-  assert.equal(turnOf({ ...queued, ...paused, paused: true, level: 4 }, 2).reason, "approved, but the queue is paused");
+  assert.equal(turnOf({ ...queued, ...paused, paused: true, level: 4 }, 2).reason, "approved, but the merge queue is paused (Resume on Merge queue)");
   assert.equal(turnOf({ ...queued, mergeQueue: "paused", level: 4 }, 2).reason, "approved, but the merge queue is paused (Resume on Merge queue)");
+  // With the agents paused (after a start-up, say) the merge queue's own switch decides: started, it goes on.
+  assert.equal(turnOf({ ...queued, ...paused, mergeQueue: "started", paused: true, level: 4 }, 2).reason, "approved; waiting in the queue (position 1 of 1)");
+  assert.equal(turnOf({ ...queued, mergeQueue: "stopped", paused: true, level: 4 }, 2).reason, "approved, but the merge queue is stopped (Resume on Merge queue)");
 });
 
 test("an approved change whose hand-over to the paused merge queue is owed waits in Queued for the merge queue, not for a reviewer (#507)", () => {
@@ -200,8 +203,10 @@ test("an approved change whose hand-over to the paused merge queue is owed waits
   });
   const paused = { ...owed, mergeQueue: "paused" as const, level: 4 };
   assert.equal(laneOf(paused.works[0]!, buildIndex(paused)), "queued");
-  assert.deepEqual([turnOf(paused, 2).actor, turnOf(paused, 2).reason], ["queue", "approved, but the merge queue is paused (Resume on Merge queue)"]);
-  assert.equal(turnOf({ ...paused, review: "paused" }, 2).reason, "approved, but the merge queue is paused (Resume on Merge queue)");
+  assert.deepEqual([turnOf(paused, 2).actor, turnOf(paused, 2).reason], ["queue", "waits to be handed to the merge queue, which is paused (Resume on Merge queue)"]);
+  assert.equal(turnOf({ ...paused, review: "paused", paused: true }, 2).reason, "waits to be handed to the merge queue, which is paused (Resume on Merge queue)");
+  // The merge queue on, the hand-over waits for the tick (a free clone, its claim): it is not in the queue yet.
+  assert.equal(turnOf({ ...owed, level: 4 }, 2).reason, "waits to be handed to the merge queue");
   // Below level 4 there is no merge queue: the hand-over is to a person, and the Item stays in review.
   assert.equal(laneOf(owed.works[0]!, buildIndex({ ...owed, level: 3 })), "in-review");
 });

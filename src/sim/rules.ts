@@ -209,11 +209,17 @@ export const RULES: Rule[] = [
           // tick with no drain under way and no Stop (a merge the queue decided may still wait to be applied): until then the card shows
           // the queue.
           const heldInQueue = i.w.kind === "person" && i.w.why === "holds" && parkedOf(i.job)?.as === "queued" && leavingQueue(o, prev);
-          // A hand-over to the merge queue that is owed (the merge queue is paused, say) waits in the queue's lane (#507).
-          const owedToQueue = i.job?.at.kind === "hand-over" && i.w.kind === "start";
+          // A hand-over to the merge queue that is owed (the merge queue is paused, say) waits in the queue's lane from level 4 (#507).
+          const owedToQueue = i.job?.at.kind === "hand-over" && i.w.kind === "start" && o.level >= 4 && lane === "queued";
           if (i.w.kind !== "queue" && i.w.kind !== "nothing" && !heldInQueue && !owedToQueue) return `${i.id} is in the ${lane} lane, but W is ${wText(i.w)}`;
         }
         if (!card) return null;
+        // An owed hand-over (no person's hold, no session) waits for the merge queue in its lane from level 4, where there is one, and
+        // never there below it (#507).
+        if (i.job?.at.kind === "hand-over" && i.w.kind === "start" && !(rebuild[i.key] && !i.job)) {
+          if (o.level >= 4 && lane !== "queued") return `${i.id} owes its hand-over to the merge queue at level ${o.level}, but is in ${lane}`;
+          if (o.level < 4 && lane === "queued") return `${i.id} owes a hand-over at level ${o.level}, where there is no merge queue, but is in the queued lane`;
+        }
         if (i.w.kind === "session" && !i.w.settling) {
           if (card.actor !== "agent") return `${i.id}: a ${i.w.role} session runs, but the card's actor is ${card.actor}`;
           if (lane !== roleLane(i.w.role, i.item)) return `${i.id}: a ${i.w.role} session runs, but the card is in ${lane}`;

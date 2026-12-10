@@ -7,7 +7,7 @@ import { batchProgress } from "./estimates.ts";
 import type { Self } from "./holdings.ts";
 import { actorParts, holdDetails, isSelfPerson } from "./holdings.ts";
 import type { Situation } from "./lanes.ts";
-import { currentVerdicts, isApproved, isLive, openBlockers, openChildren, parkedForPerson, pickedTriage, situate } from "./lanes.ts";
+import { currentVerdicts, isApproved, isLive, openBlockers, openChildren, owesQueue, parkedForPerson, pickedTriage, situate } from "./lanes.ts";
 import { childMap, openChildrenWords, ringOf, ringWords } from "./links.ts";
 import type { Index, JobStage } from "./snapshot.ts";
 import { durationWords, ms, refLabel } from "./snapshot.ts";
@@ -380,9 +380,16 @@ function queueTurn(situation: Situation, change: Change | undefined, ctx: TurnCo
     const merger = level >= 2 ? "its implementor or a person" : "a person";
     return { actor: "nobody", tone: "waiting", since: updatedAt, reason: `${again}; at level ${level} Scope Soup merges nothing itself: ${merger} merges it` };
   }
-  if (ctx.index.snapshot.paused) return { actor: "queue", tone: "blocked", since: updatedAt, reason: `${again}, but the queue is paused` };
-  // Where Scope Soup runs (a level is known), its merge queue's switch holds the queue too.
-  if (level !== undefined && ctx.index.snapshot.mergeQueue !== "started") return { actor: "queue", tone: "blocked", since: updatedAt, reason: `${again}, but the merge queue is ${ctx.index.snapshot.mergeQueue} (Resume on Merge queue)` };
+  // Its hand-over to the queue is owed (#507): not in the queue yet, and the next tick may still find it needs a person's review first.
+  const job = ctx.index.jobByWork.get(refKey(situation.item.ref));
+  const owed = !batch && !!job && owesQueue(job, ctx.index);
+  // Where Scope Soup runs (a level is known), the merge queue's own switch holds it; the agents' switches do not.
+  const queueSwitch = ctx.index.snapshot.mergeQueue;
+  if (level !== undefined && queueSwitch !== "started") {
+    return { actor: "queue", tone: "blocked", since: updatedAt, reason: owed ? `waits to be handed to the merge queue, which is ${queueSwitch} (Resume on Merge queue)` : `${again}, but the merge queue is ${queueSwitch} (Resume on Merge queue)` };
+  }
+  if (level === undefined && ctx.index.snapshot.paused) return { actor: "queue", tone: "blocked", since: updatedAt, reason: `${again}, but the queue is paused` };
+  if (owed) return { actor: "queue", tone: "waiting", since: updatedAt, reason: "waits to be handed to the merge queue" };
   const position = ctx.queue.indexOf(refKey(changeRef));
   const place = position >= 0 ? ` (position ${position + 1} of ${ctx.queue.length})` : "";
   return { actor: "queue", tone: "waiting", since: updatedAt, reason: `${again}; waiting in the queue${place}` };

@@ -141,7 +141,10 @@ function waitLane(item: WorkItem): Lane {
   return item.state === "doing" && !item.holder?.actor.bot ? "in-progress" : "todo";
 }
 
-/** The job owes its change's hand-over to the merge queue (from level 4, where there is one): the next tick hands it over. */
+/**
+ * The job owes its change's hand-over to the merge queue (from level 4, where there is one): the tick tries it when the merge queue is
+ * on. It may still go to a person's review, or back to review, first (an owed hand-over from a recovery or a person's Try again).
+ */
 export function owesQueue(job: JobStage, index: Index): boolean {
   return job.phase.at === "hand-over" && (index.snapshot.level ?? 4) >= 4;
 }
