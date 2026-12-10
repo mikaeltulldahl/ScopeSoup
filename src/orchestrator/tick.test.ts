@@ -6878,6 +6878,19 @@ test("deleting Q1 while a reply to Q2 may count but cannot be told keeps Q1 dele
   assert.match(w.reasons("orchestrator.host_write_failed").at(-1) ?? "", /^Kept the deleted question on github, but could not withdraw the other open ones/);
 });
 
+test("deleting Q1 while withdrawing Q2 fails for now says the deleted question was not kept (#497)", async () => {
+  const { w, fake, deps, sync } = await questionWorld();
+  w.runner.end("1", "succeeded", TWO_QUESTIONS);
+  await tick(deps);
+  const [first, second] = parkedOf(loadJobs(w.store)[ghKey("1")])!.questions!;
+  fake.fail((call) => call.startsWith(`PATCH /repos/harbour/tides/issues/comments/${second}`), 502);
+  fake.deleteComment(Number(first));
+  await sync();
+  await tick(deps);
+  assert.deepEqual(fake.records.of({ host: "github", id: "1" }).filter((line) => line.kind === "withdrawn"), []);
+  assert.match(w.reasons("orchestrator.host_write_failed").at(-1) ?? "", /^Could not keep the deleted question on github or withdraw the other open ones/);
+});
+
 test("after Q1 (\"Which unit?\") is deleted, the next triage's prompt names it and says not to ask it again; later prompts too", async () => {
   const { w, fake, deps, sync } = await questionWorld();
   w.runner.end("1", "succeeded", { ...TRIAGE_OK, questions: [{ question: "Which unit?", options: ["metres", "feet"], recommendation: "metres" }] });

@@ -231,6 +231,26 @@ export const SITUATIONS: Situation[] = [
     ],
   },
   {
+    // A withdrawal is tried again as a post is, so a person's review that withdraws an earlier one is not parked as an escalation (#497).
+    name: "a withdrawal that fails for now is tried again",
+    async play(w) {
+      await w.did("ask", () => w.a.askQuestions(w.ref, [QUESTION]));
+      w.fails("edit", 502);
+      await w.did("withdraw", () => w.a.withdrawQuestions(w.ref, []));
+      await w.did("withdraw again", () => w.a.withdrawQuestions(w.ref, []));
+      await w.shows();
+    },
+    gives: [
+      "ask: {\"ids\":[\"c1\"],\"numbers\":[1]}",
+      "  read comments, label on, post, read comments",
+      "withdraw: WriteLater 502",
+      "  read comments, edit",
+      "withdraw again: done",
+      "  read comments, edit",
+      "shows 1 comments, labelled",
+    ],
+  },
+  {
     name: "a person replies just before the board's answer is posted",
     async play(w) {
       const asked = await w.did("ask", () => w.a.askQuestions(w.ref, [QUESTION, UNIT]));

@@ -6,7 +6,7 @@ import { after, before, describe, test } from "node:test";
 import { validateConfig } from "../config/validate.ts";
 import { reusableAnswer } from "../core/answerReuse.ts";
 import { createGitHubHost } from "../hosts/github/adapter.ts";
-import { readMarker } from "../hosts/github/conventions.ts";
+import { answerBody, readMarker } from "../hosts/github/conventions.ts";
 import { fakeIssues, ISSUES_API } from "../hosts/github/fakeIssues.ts";
 import type { Ref, WorkItem } from "../model/types.ts";
 import { createHostActions } from "../orchestrator/hostActions.ts";
@@ -23,7 +23,7 @@ import { createServer } from "./server.ts";
 const at = "2026-11-22T09:00:00Z";
 const R = "/repos/harbour/tides/issues";
 const LABEL = "scopesoup:needs-decision";
-const fake = fakeIssues("harbour/tides", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+const fake = fakeIssues("harbour/tides", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
 const hostOf = (now?: () => number) => createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot", ...(now ? { now } : {}) });
 const ref = (id: string): Ref => ({ host: "github", kind: "work", id });
 const key = (id: string): string => `github:work:${id}`;
@@ -243,11 +243,11 @@ describe("questions and answers as comments", () => {
     fake.fail((call) => call.includes("/collaborators/mate/"), 502);
     const posts = (): number => fake.calls.filter((call) => call === `POST ${R}/9/comments`).length;
     const before = posts();
-    await assert.rejects(write.answerQuestion!(ref("9"), asked!.ids[0]!, { answer: "down" }), { name: "WriteLater" });
+    await assert.rejects(write.answerQuestion!(ref("9"), asked!.ids[0]!, { answer: "down" }), { name: "UnsureLater" });
     // Settling waits for nothing: a reply not counted only leaves the question open, and the label with it.
     await write.settleQuestions!(ref("9"));
     assert.ok(fake.issues.get("9")!.labels.some((label) => (typeof label === "string" ? label : label.name) === LABEL));
-    await assert.rejects(write.withdrawQuestions!(ref("9"), []), { name: "WriteLater" });
+    await assert.rejects(write.withdrawQuestions!(ref("9"), []), { name: "UnsureLater" });
     assert.equal(posts(), before);
     // Once the rights can be read, the reply is the answer.
     clock += 60_000;
@@ -284,6 +284,26 @@ describe("questions and answers as comments", () => {
     clock += 10 * 60_000;
     await host.work.listWork(third.cursor);
     assert.deepEqual(fake.calls.filter((call) => call.startsWith(`GET ${R}/11`)), []);
+  });
+
+  test("after a refusal of someone's push rights, an issue whose rewrite waits with no question is read again for it (#497)", async () => {
+    let clock = Date.parse(at);
+    const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true, conventions: true, records: fake.records.machine("laptop-a"), login: "scopesoup-bot", now: () => clock, onRightsRefused: () => undefined });
+    const posted = await host.write!.postRewrite!(ref("12"), { round: 1, text: "Show the tides in metres.\n\n## Verification\n\nThe table says m." });
+    const first = await host.work.listWork();
+    assert.equal(first.items.find((each) => each.ref.id === "12")?.hostRecord?.rewrite?.id, posted!.id);
+    // Another machine's person decides it on their board, under their own login.
+    fake.permissions.set("skipper", "write");
+    fake.reply(12, "skipper", "NONE", answerBody(Number(posted!.id), undefined, { answer: "Accept", by: "skipper", proposal: "accepted" }));
+    fake.fail((call) => call.includes("/collaborators/skipper/"), 403);
+    const second = await host.work.listWork(first.cursor);
+    assert.equal(second.items.find((each) => each.ref.id === "12")?.answers, undefined);
+    // Another issue changes later, so the next poll's listing does not bring issue 12 again by itself.
+    fake.reply(5, "passer-by", "NONE", "Yet more plain talk.");
+    const third = await host.work.listWork(second.cursor);
+    clock += 10 * 60_000;
+    const fourth = await host.work.listWork(third.cursor);
+    assert.deepEqual(fourth.items.find((each) => each.ref.id === "12")?.answers?.map((each) => [each.answer, each.by, each.proposal]), [["Accept", "skipper", "accepted"]]);
   });
 
   test("a reply answers only from a person with push rights: not a read-only member, a triager, a bot or a stranger; rights are asked once a while (decision 221)", async () => {
