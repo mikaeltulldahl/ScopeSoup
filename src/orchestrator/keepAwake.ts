@@ -2,13 +2,17 @@
 //   shouldStayAwake  the decision, pure
 //   startWindowsHold the Windows mechanism: a long-lived powershell child that asks for
 //                    "system required" and holds it until its stdin closes
-//   createKeepAwake  follows the decision, starting and ending the hold; a no-op off Windows
+//   startPosixHold   macOS (`caffeinate -i -w <pid>`) and Linux (`systemd-inhibit`), from src/hosts/platform.ts
+//   createKeepAwake  follows the decision, starting and ending the hold; where there is no mechanism, it says so
+//                    once and does nothing
 //
-// The hold needs no dependency and no elevation. It is tied to the pipe to its parent, so
-// it ends when Scope Soup stops, and also when Scope Soup dies without stopping it.
+// The hold needs no dependency and no elevation. It is tied to Scope Soup's process (the pipe to its parent, or
+// caffeinate's -w), so it ends when Scope Soup stops, and also when Scope Soup dies without stopping it.
 
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
+import { isWindows, posixKeepAwake } from "../hosts/platform.ts";
+import type { KeepAwakeCommand } from "../hosts/platform.ts";
 import { trackSpawn } from "../hosts/processTree.ts";
 
 export interface AwakeInput {
@@ -50,8 +54,8 @@ export interface Hold {
 // that made it, so that thread stays in the read loop until stdin closes.
 const SCRIPT = [
   "$ErrorActionPreference = 'Stop'",
-  "Add-Type -Namespace Scope Soup -Name Power -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint flags);'",
-  "if ([Scope Soup.Power]::SetThreadExecutionState([uint32]2147483649) -eq 0) { throw 'SetThreadExecutionState failed' }",
+  "Add-Type -Namespace ScopeSoup -Name Power -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint flags);'",
+  "if ([ScopeSoup.Power]::SetThreadExecutionState([uint32]2147483649) -eq 0) { throw 'SetThreadExecutionState failed' }",
   "[Console]::Out.WriteLine('held')",
   "[Console]::Out.Flush()",
   "while ($null -ne [Console]::In.ReadLine()) { }",
@@ -72,12 +76,25 @@ export interface WindowsHoldOptions {
 /** Starts the powershell child that holds the request. Windows only. */
 export function startWindowsHold(options: WindowsHoldOptions = {}): Hold {
   const encoded = Buffer.from(SCRIPT, "utf16le").toString("base64");
+  return startHold({
+    command: options.powershell ?? "powershell.exe",
+    args: options.args ?? ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+    ready: "held",
+  }, options);
+}
+
+/** Starts the macOS or Linux holder (`posixKeepAwake` in src/hosts/platform.ts). */
+export function startPosixHold(command: KeepAwakeCommand, options: Omit<WindowsHoldOptions, "powershell" | "args"> = {}): Hold {
+  return startHold(command, options);
+}
+
+/**
+ * Starts a holder process. It holds once it started (`spawn`, caffeinate) or once it printed `held`. It is released by
+ * closing its input (a holder that waits on it), or ended when it is still there after a grace period.
+ */
+function startHold(holder: KeepAwakeCommand, options: Omit<WindowsHoldOptions, "powershell" | "args">): Hold {
   const before = Date.now();
-  const child: ChildProcess = spawn(
-    options.powershell ?? "powershell.exe",
-    options.args ?? ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
-    { stdio: ["pipe", "pipe", "pipe"], windowsHide: true },
-  );
+  const child: ChildProcess = spawn(holder.command, holder.args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
   // So that a tree kill knows this pid is still the child it started (src/hosts/processTree.ts).
   trackSpawn(child, before);
   const endChild = (): void => {
@@ -91,7 +108,7 @@ export function startWindowsHold(options: WindowsHoldOptions = {}): Hold {
   let settleReady: { ok: () => void; fail: (error: Error) => void };
   const ready = new Promise<void>((ok, fail) => (settleReady = { ok, fail }));
   ready.catch(() => undefined);
-  // A powershell that hangs before it holds anything must not leave the hold looking made.
+  // A holder that hangs before it holds anything must not leave the hold looking made.
   const startTimer = setTimeout(() => {
     settleReady.fail(new Error(`The keep-awake process did not take the request within ${Math.round((options.startTimeoutMs ?? START_TIMEOUT_MS) / 1000)} s and was ended.${stderr ? ` ${stderr.trim().slice(-300)}` : ""}`));
     endChild();
@@ -110,6 +127,7 @@ export function startWindowsHold(options: WindowsHoldOptions = {}): Hold {
       resolve();
     });
   });
+  if (holder.ready === "spawn") child.on("spawn", () => settleReady.ok());
   child.stdin?.on("error", () => undefined);
   child.stdout?.setEncoding("utf8");
   child.stdout?.on("data", (chunk: string) => {
@@ -126,7 +144,8 @@ export function startWindowsHold(options: WindowsHoldOptions = {}): Hold {
     async release() {
       if (exited) return;
       child.stdin?.end();
-      const timer = setTimeout(endChild, RELEASE_GRACE_MS);
+      // A holder that does not read its input (caffeinate) is ended at once.
+      const timer = setTimeout(endChild, holder.ready === "spawn" ? 0 : RELEASE_GRACE_MS);
       await ended;
       clearTimeout(timer);
     },
@@ -144,8 +163,10 @@ export interface KeepAwake {
 
 export interface KeepAwakeDeps {
   platform?: NodeJS.Platform;
-  /** Replaceable in tests. */
-  start?: () => Hold;
+  /** Replaceable in tests. Returns why there is no way to keep this machine awake, or the hold. */
+  start?: () => Hold | { unavailable: string };
+  /** Said once, when the machine has no way to be kept awake: a log line. */
+  log?: (line: string) => void;
   /** Called when a hold could not be made or died, once per episode. */
   onProblem?: (message: string) => void;
   /** Called when a hold is in force (once it has been made) and when it ends. */
@@ -154,9 +175,15 @@ export interface KeepAwakeDeps {
 
 export function createKeepAwake(deps: KeepAwakeDeps = {}): KeepAwake {
   const platform = deps.platform ?? process.platform;
-  const start = deps.start ?? (() => startWindowsHold());
+  const start = deps.start ?? (() => {
+    if (isWindows(platform)) return startWindowsHold();
+    const holder = posixKeepAwake(process.pid, platform);
+    return "unavailable" in holder ? holder : startPosixHold(holder);
+  });
   let hold: Hold | null = null;
   let failed = false;
+  // No mechanism on this machine: said once, then nothing is tried again.
+  let unavailable = false;
   let stopped = false;
   let releasing: Promise<void> = Promise.resolve();
 
@@ -169,7 +196,13 @@ export function createKeepAwake(deps: KeepAwakeDeps = {}): KeepAwake {
   };
 
   function begin(): void {
-    const mine = start();
+    const made = start();
+    if ("unavailable" in made) {
+      unavailable = true;
+      deps.log?.(`Keep-awake is off: ${made.unavailable}.`);
+      return;
+    }
+    const mine = made;
     hold = mine;
     mine.ready.then(
       () => {
@@ -196,7 +229,7 @@ export function createKeepAwake(deps: KeepAwakeDeps = {}): KeepAwake {
       return hold !== null;
     },
     set(awake) {
-      if (platform !== "win32" || stopped) return;
+      if (unavailable || stopped) return;
       if (awake && hold === null) {
         // A hold that died on its own is made again at the next call. One that could not be made at all is not
         // tried again until there has been nothing to do in between: otherwise every tick would start a process.
