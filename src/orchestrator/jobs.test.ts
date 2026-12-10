@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { LogRecord, OpenQuestion } from "../model/types.ts";
 import type { Job, JobAt, JobParked } from "./jobs.ts";
-import { CHECKED_OUT } from "../core/turns.ts";
-import { answeredElsewhere, answeredInLog, asImplement, askedInLog, nextPark, parkSet, asReview, asTriage, changedRewrite, hasMarkup, recoverFields, sameText, withoutVerification, dropUnreadable, loadJobs, saveJobs, parkedOf, writingOf, atStep, awaitText, endSession, handOverTaken, markMerged, nextStep, owesHandOver, parkJob, release, startSession, toReview, wait, editParked, toTriage, oweHandOver, oweClose } from "./jobs.ts";
+import { CHECKED_OUT, MERGE_CONFLICTS } from "../core/turns.ts";
+import { answeredElsewhere, answeredInLog, answerWaitsFor, releaseIn, stepAt, asImplement, askedInLog, nextPark, parkSet, asReview, asTriage, changedRewrite, hasMarkup, recoverFields, sameText, withoutVerification, dropUnreadable, loadJobs, saveJobs, parkedOf, writingOf, atStep, awaitText, endSession, handOverTaken, markMerged, nextStep, owesHandOver, parkJob, release, startSession, toReview, wait, editParked, toTriage, oweHandOver, oweClose } from "./jobs.ts";
 import { openStore } from "../store/store.ts";
 
 /** The sha of the job's change on main, once it merged. */
@@ -348,6 +348,34 @@ test("a wait answered on another machine says when the work goes on, and only a 
   const ended = (who: LogRecord["by"], fields: object) => answeredElsewhere(job, { log: [{ at, by, kind: "question", fields: { question: "Split it.", set: `1@${at}`, proposal: { id: "r1" } } }, { at, by: who, kind: "answer", fields: { to: at, toBy: by, ...fields } }], openQuestions: [] }, "scopesoup@laptop-a");
   assert.match(ended(ada, { answer: "Rejected.", proposal: "rejected" })!, /^Ada answered on laptop-b: Rejected\. /);
   assert.equal(ended({ ...by, machine: "laptop-b" }, { answer: "Ended." }), undefined, "Scope Soup ended it");
+});
+
+test("an answer that goes on with the implementor here does not wait for a person to mend a conflicting push (#490)", () => {
+  const at = "2026-11-18T10:00:00.000Z";
+  const conflicting = { since: at, lastError: `${MERGE_CONFLICTS} merging the remote's scopesoup/A-1 into this one conflicts` };
+  const job = (parked: JobParked, step: "implement" | "review", over: Partial<Job> = {}): Job => ({
+    item: { host: "meta", kind: "work", id: "A-1" }, workspace: "w", branch: "scopesoup/A-1", failures: 0, fixRounds: 0, startedAt: at, parks: 1,
+    at: { kind: "parked", step, parked }, unpushed: conflicting, review: { verdict: "approve", findings: [] }, reviewedHead: "h1", head: "h1", ...over,
+  });
+  const review = (over: Partial<Job> = {}): Job => job({ as: "needs-review", reason: "Approve, or write findings.", at }, "review", over);
+  const key = "meta:work:A-1";
+  // A person's review: findings and Approve both go back to the implementor here, which merges the remote's branch; Approve does not
+  // hand a revision without the other machine's work to the merge queue.
+  assert.equal(answerWaitsFor(review()), undefined);
+  for (const [answer, told] of [["Rename it.", /Rename it\./], ["Approve", /approved the change, but another machine pushed work/]] as const) {
+    const jobs = { [key]: review() };
+    assert.ok(releaseIn(jobs, key, "Ada", "go-on", answer), answer);
+    assert.equal(stepAt(jobs[key]!), "implement", answer);
+    assert.match(jobs[key]!.resumeWith ?? "", told);
+    assert.equal(jobs[key]!.personApproved, undefined);
+  }
+  // A resumed implement step goes on here too; a hand-over tried again, a start over, or a branch checked out elsewhere still waits.
+  assert.equal(answerWaitsFor(job({ as: "escalated", reason: "Which?", at, byStep: true }, "implement")), undefined);
+  assert.equal(answerWaitsFor(job({ as: "escalated", reason: "Failed.", at, retry: "hand-over" }, "implement")), "mended-push");
+  assert.equal(answerWaitsFor(review(), "start-over"), "mended-push");
+  assert.equal(answerWaitsFor(review({ unpushed: { since: at, lastError: `${CHECKED_OUT} w2` } })), "mended-push");
+  // A push that fails otherwise still holds back an Approve, which hands over before any claim.
+  assert.equal(answerWaitsFor(review({ unpushed: { since: at, lastError: "no network" } })), "push");
 });
 
 test("a parked state has only the fields of its case (#444 part 3)", () => {
