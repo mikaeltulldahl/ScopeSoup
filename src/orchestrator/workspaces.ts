@@ -121,8 +121,10 @@ function pool(config: ProjectConfig): { paths: string[]; projectSubdir: string }
   return config.workspaces;
 }
 
+/** Whether two paths name one folder, links followed (macOS /var is /private/var; a Windows 8.3 short name is the long one). */
 export function samePath(a: string, b: string): boolean {
-  return within(a, b) && within(b, a);
+  const [x, y] = [realish(a), realish(b)];
+  return within(x, y) && within(y, x);
 }
 
 /**
