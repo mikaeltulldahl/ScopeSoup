@@ -308,3 +308,18 @@ export function childPlan(target: Target, child: WorkItem, underWay: boolean, at
   return { steps: [{ kind: "move", to: "triage" }] };
 }
 
+
+/**
+ * A person takes back their Triage ask before it runs (the card's "Triage asked" pressed again): the job is marked put back, as To do
+ * marks it, and the tick drops it before it starts anything, with its claim and workspace. Only a triage a person asked for that has not
+ * started: once its session runs, it is the triage's to finish (or To do's to end). Returns the event's words, or why not.
+ */
+export function takeBackTriage(jobs: Jobs, key: string, input: MoveInput, by: string): { ok: true; reason: string } | { ok: false; why: string } {
+  const job = jobs[key];
+  const id = input.item.ref.id;
+  if (input.elsewhere) return { ok: false, why: `its work runs on ${input.elsewhere}` };
+  if (!job || pickedFor(job, "triage") === undefined || job.at.kind !== "triage") return { ok: false, why: "no triage is asked on it" };
+  if (runningRole(input) || job.at.run.is === "running" || job.pick?.ending) return { ok: false, why: "its triage runs already" };
+  pick(job, by, "todo");
+  return { ok: true, reason: `${by} took back the triage ask on ${id}: it does not run${input.item.backlog ? ", and the Item stays in Backlog" : ""}.` };
+}

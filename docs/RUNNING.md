@@ -536,7 +536,7 @@ The pool's clones belong to Scope Soup; developers do not work in them (decision
 The board has two lanes for work not started (decision 121). **Backlog** holds what a person has not chosen yet: no agent triages or implements it. **To do** holds what agents may start; triage runs when an Item comes there. A person moves an Item with the State menu; moving an Item with work under way to To do or Backlog drops that work. An Item a triage parks as not ready stays where it is.
 
 - **New Items land in Backlog**: approved drafts, follow-ups an agent files, and a person's New item ("Create in To do" in the dialog and `item new --claim` file in To do). A person's overturn rework goes to To do. A person's claim, hand-back or Implement anyway on a Backlog Item moves it to To do.
-- **Triage on a Backlog card** runs one triage, at any level, for its questions and a size; the Item stays in Backlog until a person moves it to To do.
+- **Triage on a Backlog card** runs one triage, at any level, for its questions and a size; the Item stays in Backlog until a person moves it to To do. Until the triage starts the button reads "Triage asked", and its tooltip says why it waits (a paused switch, the pace or budget, a session running). Press it again to take the ask back: nothing runs.
 - **Hosts.** Meta branch: a `lane: backlog` line in `item.md`'s header. GitHub: the label `scopesoup:todo` (an open issue without it is in Backlog; Scope Soup takes it off when it closes the issue, and a reopen from the board puts the issue in To do). Jira: the status named by `host.transitions.backlog` (default "Backlog"); on a Jira project with no such status a new Item is refused with the reason ("Create in To do" still works).
 
 ## How Items are ordered
