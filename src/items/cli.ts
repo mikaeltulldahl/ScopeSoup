@@ -165,16 +165,23 @@ async function personName(deps: CliDeps, setup: Setup, asked: string | undefined
 
 // --- the server, when it is up ---
 
-/** Whether a server answers at `base`, and which project it says it serves (absent when it does not say). */
+/**
+ * Whether a server answers at `base`, and which project it says it serves (absent when it does not say). Nothing listening is
+ * `null`: the commands go to the meta ref themselves. A server that is there but slow (busy, or a loaded machine) is waited for
+ * and then refused, never skipped: going around it would write past its guards, such as an Item a session runs on.
+ */
 async function serverAt(deps: CliDeps, base: string): Promise<{ project?: ProjectIdentity | null } | null> {
-  try {
-    const response = await (deps.fetch ?? fetch)(`${base}/api/health`, { signal: AbortSignal.timeout(1500) });
-    if (!response.ok) return null;
-    const body = (await response.json().catch(() => null)) as { project?: ProjectIdentity | null } | null;
-    return { project: body?.project ?? null };
-  } catch {
-    return null;
+  for (const wait of [1500, 15000]) {
+    try {
+      const response = await (deps.fetch ?? fetch)(`${base}/api/health`, { signal: AbortSignal.timeout(wait) });
+      if (!response.ok) return null;
+      const body = (await response.json().catch(() => null)) as { project?: ProjectIdentity | null } | null;
+      return { project: body?.project ?? null };
+    } catch (error) {
+      if ((error as { name?: string } | null)?.name !== "TimeoutError") return null;
+    }
   }
+  throw new Refused(`The Scope Soup server at ${base} did not answer in time. Try again, or give --no-server to go to the meta ref without it.`);
 }
 
 function serverDoer(deps: CliDeps, base: string, who: string): Doer {
