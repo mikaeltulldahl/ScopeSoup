@@ -57,6 +57,34 @@ export const SITUATIONS: Situation[] = [
     ],
   },
   {
+    name: "a person's review: a reply approves it on GitHub, from someone with push rights; on Jira only the board's answer does (decision 221)",
+    async play(w) {
+      const asked = await w.did("ask", () => w.a.askQuestions(w.ref, [{ ...QUESTION, question: "Review the change.", options: ["Approve"], recommendation: "Approve", parked: "needs-review", step: "review", keeps: [] }]));
+      await w.says("robin", "A1: Approve");
+      await w.shows();
+      await w.did("the board's Approve", () => w.a.answerQuestion(w.ref, asked!.ids[0]!, { answer: "Approve", by: "Ada" }));
+      await w.shows();
+    },
+    gives: {
+      github: [
+        "ask: {\"ids\":[\"c1\"],\"numbers\":[1]}",
+        "  read comments, label on, post, read comments",
+        "shows 2 comments, labelled; c1 = \"Approve\" by <robin>",
+        "the board's Approve: AlreadyAnswered: Question c1 on <item> has an answer already.",
+        "  read comments",
+        "shows 2 comments, labelled; c1 = \"Approve\" by <robin>",
+      ],
+      jira: [
+        "ask: {\"ids\":[\"c1\"],\"numbers\":[1]}",
+        "  read comments, label on, post, read comments",
+        "shows 2 comments, labelled, waits; open c1",
+        "the board's Approve: {\"open\":0}",
+        "  read comments, post, read comments, label off",
+        "shows 3 comments, no label; c1 = \"Approve\" by Ada",
+      ],
+    },
+  },
+  {
     name: "two questions, answered by one reply; then the label is settled",
     async play(w) {
       await w.did("ask", () => w.a.askQuestions(w.ref, [QUESTION, UNIT]));
@@ -168,7 +196,9 @@ export const SITUATIONS: Situation[] = [
       "  read comments",
       "keep again: done",
       "  read comments",
-      "shows 3 comments, labelled; c2 = \"down\" by Ada; c3 = \"feet\" by <robin>; c1 = \"Accepted.\" by Ada (accepted)",
+      // The kept answers in the order they were given (the rewrite accepted with c2's answer, robin's reply after), as a read before
+      // the comments went listed them (decision 221).
+      "shows 3 comments, labelled; c2 = \"down\" by Ada; c1 = \"Accepted.\" by Ada (accepted); c3 = \"feet\" by <robin>",
       "answer the kept one again: AlreadyAnswered: Question c3 on <item> has an answer already.",
       "  read comments",
     ],

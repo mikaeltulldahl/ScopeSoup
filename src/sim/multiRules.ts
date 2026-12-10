@@ -299,7 +299,7 @@ export const MULTI_RULES: MultiRule[] = [
   },
   {
     id: "M9",
-    why: "A wait for a person's answers belongs to no machine, and one machine goes on after the answer (#271): no machine holds a live claim on an Item while its job there only waits for a person's answers (its questions posted), once it has ticked with the remote up since; and between one person's input on an Item (an answer, or a pick that changes its job, or a smaller size where it waited for a split, on any board) and the next, one machine only acts on it (starts a session, or writes a line of Scope Soup's to its log: a question, a revision, a merge, a close), unless that machine's claim ran out before the other's claim was written or it has no job on the Item any more (it let it go: blocked, dropped); a machine whose claim lapsed may still write up what it began under it.",
+    why: "A wait for a person's answers belongs to no machine, and one machine goes on after the answer (#271): no machine holds a live claim on an Item while its job there only waits for a person's answers (its questions posted; not a person's review of the approved change, which keeps it as the hand-over does, decision 221), once it has ticked with the remote up since; and between one person's input on an Item (an answer, or a pick that changes its job, or a smaller size where it waited for a split, on any board) and the next, one machine only acts on it (starts a session, or writes a line of Scope Soup's to its log: a question, a revision, a merge, a close), unless that machine's claim ran out before the other's claim was written or it has no job on the Item any more (it let it go: blocked, dropped); a machine whose claim lapsed may still write up what it began under it.",
     check(o, memo) {
       // 1. No claim on a wait for answers. The tick that parks lets the claim go; a tick that could not write (offline, or other
       // machines' pushes kept getting in first) leaves it to the next one, so a claim is wrong once the machine ticked online since.
@@ -320,7 +320,8 @@ export const MULTI_RULES: MultiRule[] = [
           else delete owedFrom[id];
           const owes = owedFrom[id] !== undefined && m.onlineTicks <= owedFrom[id]! + 3;
           const excused = keeps?.is === "holding" || keeps?.is === "wrapping" || !!job.unpushed || owes;
-          const waits = !!parked && parked.as !== "queued" && parked.as !== "handed-over" && parked.retry !== "post" && !excused;
+          // A person's review of the approved change keeps the claim, as the hand-over it comes before does (decision 212, 221).
+          const waits = !!parked && parked.as !== "queued" && parked.as !== "handed-over" && parked.as !== "needs-review" && parked.retry !== "post" && !excused;
           const files = o.remote.get(idOf(key));
           const holder = files ? foldLog(parseLog(files.log)).holder : undefined;
           const holds = !!holder && holder.by.agent === true && holder.by.machine === m.name && !!holder.until && Date.parse(holder.until) > m.now;

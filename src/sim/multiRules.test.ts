@@ -72,6 +72,9 @@ describe("M9: a wait for answers belongs to no machine, and one machine goes on 
     assert.equal(fires(obs([b(3, { down: true })], held), obs([b(4, { down: true })], held)), null);
     const queued: Job = { ...parked, at: { kind: "parked", step: "review", parked: { as: "queued", reason: "In the queue.", at: iso(1) } } };
     assert.equal(fires(obs([b(3, { jobs: { [KEY]: queued } })], held), obs([b(4, { jobs: { [KEY]: queued } })], held)), null);
+    // A person's review of the approved change keeps the claim, as the hand-over it comes before does (decision 212, 221).
+    const review: Job = { ...parked, at: { kind: "parked", step: "review", parked: { as: "needs-review", reason: "Review it.", at: iso(1) } } };
+    assert.equal(fires(obs([b(3, { jobs: { [KEY]: review } })], held), obs([b(4, { jobs: { [KEY]: review } })], held)), null);
   });
 
   it("fires when a second machine goes on after the same answer while the first still holds the Item", () => {

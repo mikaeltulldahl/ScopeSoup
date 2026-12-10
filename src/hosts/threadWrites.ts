@@ -18,6 +18,8 @@ export interface ThreadRead {
   comments: RestComment[];
   /** The token's own account; null when the token cannot say it (GitHub), and then only people's answers count. */
   self: string | null;
+  /** Whether a reply's author may answer could not be read now, a failure that may pass (GitHub's push rights): a reply may count later. */
+  unsure?: true;
 }
 
 /**
@@ -91,6 +93,19 @@ export function threadWrites(source: ThreadHost): ThreadWrites {
     }
   }
 
+  /**
+   * The thread for a write that must not pass over an answer: while a reply may count but cannot be told now (`unsure`), the write is
+   * tried again later (`WriteLater`), so no question is answered again over it.
+   */
+  async function sure(subject: Ref): Promise<ThreadRead> {
+    const read = await host.read(subject);
+    if (read.unsure) unsureLater(subject);
+    return read;
+  }
+  function unsureLater(subject: Ref): never {
+    throw new WriteLater(`${host.name} could not say now whether a reply on ${host.nameOf(subject)} is from someone who may answer; tried again later.`);
+  }
+
   /** The label goes once the Item no longer waits for an answer (`waitsForAnswer`). */
   async function settle(subject: Ref, thread: Thread): Promise<void> {
     if (!waitsForAnswer(thread)) await host.removeNeedsDecision(subject);
@@ -135,17 +150,23 @@ export function threadWrites(source: ThreadHost): ThreadWrites {
     }),
 
     /**
-     * Questions deleted on the host: every other open question of Scope Soup's is edited to withdrawn (its marker keeps its number), then
-     * the record keeps the deleted ones and the highest number used, so neither is asked or used again.
+     * Questions deleted on the host: every other open question of Scope Soup's (with `only` "reviews", every open person's review) is edited
+     * to withdrawn (its marker keeps its number), then the record keeps the deleted ones and the highest number used, so neither is asked
+     * or used again. While a reply may count but cannot be told now (`unsure`), the deleted ones are kept all the same, nothing is
+     * withdrawn, and it throws `WriteLater`.
      */
-    async withdrawQuestions(subject, deleted) {
-      const { comments, self, thread } = await host.read(subject);
-      const open = new Set(thread.openQuestions.map((question) => question.id));
-      for (const comment of comments) {
-        const marker = readMarker(comment.body);
-        if (open.has(String(comment.id)) && marker?.kind === "question") await host.withdraw(subject, String(comment.id), withdrawnBody(marker.data));
+    async withdrawQuestions(subject, deleted, only) {
+      const read = await host.read(subject);
+      const { comments, self, thread } = read;
+      const open = new Set(thread.openQuestions.filter((question) => only !== "reviews" || question.review).map((question) => question.id));
+      if (!read.unsure) {
+        for (const comment of comments) {
+          const marker = readMarker(comment.body);
+          if (open.has(String(comment.id)) && marker?.kind === "question") await host.withdraw(subject, String(comment.id), withdrawnBody(marker.data));
+        }
       }
       await keepDeleted(host.records!, subject, deleted, nextQuestionNumber(comments, self?.toLowerCase() ?? null) - 1);
+      if (read.unsure) unsureLater(subject);
     },
 
     answerQuestion: (subject, to, answer) => writes.answerQuestions(subject, [{ to, answer }]),
@@ -157,7 +178,7 @@ export function threadWrites(source: ThreadHost): ThreadWrites {
     async answerQuestions(subject, entries) {
       const item = host.nameOf(subject);
       if (entries.length === 0) throw new Error(`No answer to post on ${item}.`);
-      const { comments, self, thread } = await host.read(subject);
+      const { comments, self, thread } = await sure(subject);
       const numbered = entries.map(({ to, answer: given }) => {
         if (to === null) return { to: null, given };
         if (thread.answers.some((answer) => answer.to === to)) throw new AlreadyAnswered(`Question ${to} on ${item} has an answer already.`);
@@ -205,6 +226,7 @@ export function threadWrites(source: ThreadHost): ThreadWrites {
       if ((await host.descriptionSha(subject)) !== rewrite.bodySha) throw new BodyChanged(`The description of ${item} changed on ${host.name} since the rewrite of round ${rewrite.round} was written.`);
     },
 
+    // A reply not counted now leaves only more questions open, which keeps the label: no need to wait.
     settleQuestions: async (subject) => settle(subject, (await host.read(subject)).thread),
 
     /** The answers on the thread the work went on from are kept in the record, so a deleted answer comment opens nothing again (#472). */

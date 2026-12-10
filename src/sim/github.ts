@@ -35,6 +35,10 @@ const LIMIT_S = 60;
 /** Who writes on GitHub besides the token's login: a collaborator, who is the board's person too, and someone who may only comment. */
 export const MEMBER = "ada-gh";
 export const STRANGER = "passer-by";
+/** Without push rights, though GitHub calls them a member: a read-only member of the organisation (decision 221). */
+export const READER = "reads-only";
+/** An app's account, with write access: it is no person, so it does not answer either. */
+export const BOT = "helper[bot]";
 
 export const labelsOf = (issue: RestIssue): string[] => issue.labels.map((label) => (typeof label === "string" ? label : label.name));
 
@@ -115,6 +119,9 @@ export class SimGithub {
       Object.assign(issue, { title: `Item ${index + 1}`, body: `Do thing ${index + 1}.`, labels: [{ name: TODO }], updated_at: this.fake.clock });
     }
     this.records = this.fake.records.machine(ctx.machine);
+    this.fake.permissions.set(MEMBER, "write");
+    this.fake.permissions.set(READER, "read");
+    this.fake.permissions.set(BOT, "write");
   }
 
   /** The adapter as a process has it: a new one remembers nothing of what the one before it read. */
@@ -264,7 +271,8 @@ export class SimGithub {
     this.disturbed = true;
     this.ctx.pass(300);
     this.before = { at: this.ctx.ms(), state: this.fake.state() };
-    const comment = this.fake.reply(Number(id), login, login === MEMBER ? "COLLABORATOR" : "NONE", body);
+    const comment = this.fake.reply(Number(id), login, login === MEMBER ? "COLLABORATOR" : login === READER ? "MEMBER" : "NONE", body);
+    if (login === BOT) comment.user!.type = "Bot";
     this.note();
     return comment;
   }
@@ -337,6 +345,8 @@ export class SimGithub {
     const label = (each: AskedComment): string => {
       const recommended = each.options.find((option) => option === each.recommendation || option.startsWith(`${each.recommendation}:`));
       if (recommended && (plain || r.chance(0.5))) return each.recommendation!;
+      // Under Fair a question with options and none recommended gets its first, as on the board (a person's review: Approve).
+      if (plain && !recommended && each.options.length > 0) return each.options[0]!.split(":")[0]!;
       return r.chance(0.6) ? (r.pick(each.options)?.split(":")[0] ?? "Go on.") : `In my words ${r.int(1000)}`;
     };
     const answer = label(asked);
@@ -375,9 +385,12 @@ export class SimGithub {
       case "no-prefix":
         this.reply(id, MEMBER, answer);
         break;
-      case "stranger":
-        this.reply(id, STRANGER, named(asked, answer));
-        break;
+      case "stranger": {
+        // Someone without push rights: a passer-by, a read-only member or an app. None of them answers (decision 221).
+        const who = r.pick([STRANGER, READER, BOT])!;
+        this.reply(id, who, named(asked, answer));
+        return who === STRANGER ? way : who === READER ? "reader" : "bot";
+      }
     }
     return way;
   }
