@@ -2,6 +2,7 @@ name: CI
 
 # Started by hand only (Actions tab, "Run workflow"): the account's Actions minutes are used up.
 # The same checks run before every push as `pnpm check`.
+# Windows is the system Scope Soup is made on; Linux and macOS are experimental (docs/RUNNING.md, "Linux and macOS").
 on:
   workflow_dispatch:
 
@@ -10,7 +11,17 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    strategy:
+      # One system failing says nothing about the others: let each finish.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    # The slow tests start many git processes; Windows runners take the longest.
+    timeout-minutes: 60
+    env:
+      # Hosted runners have 3 or 4 processors; the default (a quarter of them) would run one test file at a time.
+      SCOPESOUP_TEST_JOBS: 2
     steps:
       - uses: actions/checkout@v7
       # Reads the pnpm version from "packageManager" in package.json.
@@ -20,6 +31,10 @@ jobs:
         with:
           node-version-file: package.json
           cache: pnpm
+      # A synthetic identity for the tests' own commits; nothing is pushed anywhere.
+      - run: |
+          git config --global user.name "Scope Soup CI"
+          git config --global user.email "ci@example.invalid"
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
