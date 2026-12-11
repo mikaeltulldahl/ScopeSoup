@@ -24,6 +24,7 @@ import { buildExe, exeName, exeRefusal } from "./exe/build.ts";
 import { checkedRecordName } from "./releasePublish.ts";
 import { zipTar } from "./upgrade/unpack.ts";
 import { versionOf } from "./upgrade/version.ts";
+import { isMain, isWindows } from "./hosts/platform.ts";
 
 const SCOPESOUP_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const NODE_FLAGS = "--disable-warning=ExperimentalWarning";
@@ -192,7 +193,7 @@ export function zipFolder(folder: string): string | null {
   rmSync(zip, { force: true });
   const parent = dirname(folder);
   const name = folder.slice(parent.length + 1);
-  const attempts: [string, string[]][] = process.platform === "win32"
+  const attempts: [string, string[]][] = isWindows()
     ? [[zipTar(), ["-a", "-c", "-f", zip, "-C", parent, name]],
        ["powershell", ["-NoProfile", "-Command", `Compress-Archive -Path '${folder}' -DestinationPath '${zip}'`]]]
     : [["zip", ["-q", "-r", zip, name]], ["tar", ["-a", "-c", "-f", zip, "-C", parent, name]]];
@@ -242,7 +243,7 @@ export function cutRelease(options: CutOptions = {}): { out: string; zip: string
   const print = options.print ?? console.log;
   const first = releaseRefusal(root, git);
   if ("refused" in first) throw new Error(first.refused);
-  const check = options.check ?? ((dir: string) => spawnSync("pnpm", ["check"], { cwd: dir, stdio: "inherit", shell: process.platform === "win32" }).status === 0);
+  const check = options.check ?? ((dir: string) => spawnSync("pnpm", ["check"], { cwd: dir, stdio: "inherit", shell: isWindows() }).status === 0);
   if (!options.noCheck) {
     print(`Checking ${first.commit} (pnpm check)...`);
     if (!check(root)) throw new Error(`The check failed on ${first.commit}: no release was made.`);
@@ -294,4 +295,4 @@ function main(): void {
   }
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) main();
+if (isMain(import.meta.url)) main();

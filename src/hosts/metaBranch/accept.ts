@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { createMetaBranchHost, DEFAULT_META_REF } from "./adapter.ts";
 import type { AcceptReport } from "./writer.ts";
+import { isMain } from "../platform.ts";
 
 /** What the command prints, one line per fact. */
 export function describeAccept(report: AcceptReport, ref: string): string[] {
@@ -62,7 +63,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env, print: (line: s
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   main().then((code) => {
     process.exitCode = code;
   });

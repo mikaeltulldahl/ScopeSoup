@@ -12,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFileSyncRetrying } from "./hosts/spawnRetry.ts";
 import { CONFIG_VERSION } from "./config/migrate.ts";
 import { metaSettings } from "./config/metaSettings.ts";
+import { isMain } from "./hosts/platform.ts";
 
 const SCOPESOUP_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -243,4 +244,4 @@ async function main(): Promise<void> {
   }
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) await main();
+if (isMain(import.meta.url)) await main();

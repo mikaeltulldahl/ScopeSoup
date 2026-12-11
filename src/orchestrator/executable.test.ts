@@ -7,8 +7,13 @@ function on(files: string[], env: NodeJS.ProcessEnv = { Path: "C:\\npm;C:\\Users
   return { platform: "win32" as const, env, isFile: (path: string) => set.has(path.toLowerCase()) };
 }
 
-test("outside Windows the command is left to the operating system", () => {
-  assert.equal(resolveExecutable("claude", { platform: "linux" }), "claude");
+test("on Linux and macOS a bare name is looked up on PATH, with no suffixes; a path is left as it is", () => {
+  const files = new Set(["/usr/local/bin/claude", "/opt/bin/claude.exe"]);
+  const posix = { platform: "linux" as const, env: { PATH: "/opt/bin::/usr/local/bin" }, isFile: (path: string) => files.has(path) };
+  assert.equal(resolveExecutable("claude", posix), "/usr/local/bin/claude");
+  assert.equal(resolveExecutable("./bin/claude", posix), "./bin/claude");
+  assert.equal(resolveExecutable("/somewhere/else/claude", posix), "/somewhere/else/claude");
+  assert.throws(() => resolveExecutable("copilot", posix), (error) => error instanceof ExecutableNotFound && /Could not find copilot on PATH/.test(error.message));
 });
 
 test("on Windows an .exe on PATH is found, whatever the case of Path", () => {

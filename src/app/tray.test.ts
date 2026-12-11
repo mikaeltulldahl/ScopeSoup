@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { test } from "node:test";
 import { createTrayKeeper, cscPath, icoOf, prepareTray, startTray, TRAY_RESTARTS } from "./tray.ts";
 
@@ -13,7 +13,7 @@ test("csc.exe is looked for in .NET Framework 4 on Windows only, 64-bit first", 
     seen.push(path);
     return path.includes("Framework\\");
   });
-  assert.equal(found, join("C:\\Win", "Microsoft.NET", "Framework", "v4.0.30319", "csc.exe"));
+  assert.equal(found, win32.join("C:\\Win", "Microsoft.NET", "Framework", "v4.0.30319", "csc.exe"));
   assert.ok(seen[0]!.includes("Framework64"));
   assert.equal(cscPath({ WINDIR: "C:\\Win" }, "win32", () => false), null);
   assert.equal(cscPath({}, "linux", () => true), null);

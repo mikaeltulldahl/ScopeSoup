@@ -11,7 +11,7 @@ How to install, configure and start Scope Soup, and what the board shows. A Clau
 
 **Network.** With a meta branch host the server makes no network request of its own: only git talks to the project's remote (a test checks that sync, the board and item writes never call `fetch`). A GitHub or Jira host is read over its API, and the daily update check asks GitHub unless `SCOPESOUP_UPDATE_CHECK=off`. Nothing needs admin rights or a service.
 
-The machine has to stay on. Scope Soup does nothing while it is asleep and picks up where it was when it starts again. On Windows it keeps the laptop awake itself while it has work (see "Windows").
+The machine has to stay on. Scope Soup does nothing while it is asleep and picks up where it was when it starts again. It keeps the laptop awake itself while it has work (see "Windows", and "Linux and macOS").
 
 ## Installing and upgrading
 
@@ -789,3 +789,25 @@ Scope Soup runs on Windows 11 with the same commands; use PowerShell or Git Bash
 **Known limits.**
 - Closing the lid is a separate Windows setting: if the laptop is set to sleep on lid close, the request does not override it.
 - The request does not stop a sleep or shutdown that a person asks for, nor a forced hibernation at critical battery.
+
+## Linux and macOS
+
+Experimental: the same commands, with the differences below. The tray icon, the shortcuts, Run on startup and the `.exe` are Windows only; elsewhere they are left out without an error.
+
+**Install.** Install Node 22.18 or newer yourself (the `.exe` with its own Node is for Windows), then unpack the release zip into Scope Soup's home and run `setup-home` from it:
+
+```
+home="${XDG_DATA_HOME:-$HOME/.local/share}/scopesoup"     # macOS: home="$HOME/Library/Application Support/ScopeSoup"
+mkdir -p "$home" && unzip scopesoup-<version>.zip -d "$home"
+node "$home/scopesoup-<version>/src/scopesoup.ts" setup-home
+export PATH="$home/bin:$PATH"                             # and the same line in ~/.profile
+scopesoup version
+```
+
+The launcher is `bin/scopesoup`, a `/bin/sh` script; Scope Soup itself runs it with `/bin/sh`, so it needs no execute bit. The release's own `scopesoup.sh` (one project's server, like `scopesoup.cmd`) is run as `sh scopesoup.sh`: a zip made on Windows does not keep the execute bit.
+
+**How it differs from Windows.**
+- `claude`, `git`, `node` and a check or setup command are looked up on `PATH` as they are named, with no `.exe` or `.cmd`. A check command that needs a shell is `["/bin/sh", "-c", "<the command>"]`; the setup script runs each step through `/bin/sh -c`.
+- Every session, check and git command runs in its own process group; Stop ends the group with SIGTERM, and what is left after a few seconds with SIGKILL.
+- Keep-awake: on macOS `caffeinate -i -w <Scope Soup's pid>`; on Linux `systemd-inhibit` (sleep and idle), when it is installed and allowed. Without it Scope Soup says so once in its output and the machine may sleep.
+- `scopesoup open` and the board's folder links use `open` (macOS) or `xdg-open` (Linux); the notification uses `osascript` or `notify-send`.

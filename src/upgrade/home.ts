@@ -16,6 +16,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { RESTART_EXIT_CODE, compareVersions, folderOf, versionOf, versionOfFolder } from "./version.ts";
+import { isWindows } from "../hosts/platform.ts";
 
 const NODE_FLAGS = "--disable-warning=ExperimentalWarning";
 export const POINTER = "current";
@@ -298,7 +299,7 @@ export function setupHome(root: string, platform: NodeJS.Platform = process.plat
   const pointed = readPointer(home);
   if (!pointed || !existsSync(join(home, pointed, "package.json"))) writePointer(home, folder);
   const current = readPointer(home) ?? folder;
-  const pathAdvice = platform === "win32"
+  const pathAdvice = isWindows(platform)
     ? [
         `Add ${bin} to your PATH yourself; Scope Soup does not change it. In Windows: Settings, search "environment variables",`,
         `"Edit environment variables for your account", Path, New, ${bin}. Or in PowerShell, for your account only:`,

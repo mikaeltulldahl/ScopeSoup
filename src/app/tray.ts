@@ -8,18 +8,19 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { iconRgba } from "./icon.ts";
+import { isWindows } from "../hosts/platform.ts";
 
 export const TRAY_SOURCE = join(dirname(fileURLToPath(import.meta.url)), "tray", "ScopeSoupTray.cs");
 
 /** The C# compiler of .NET Framework 4.x, when Windows has it. */
 export function cscPath(env: Record<string, string | undefined>, platform: NodeJS.Platform, exists: (path: string) => boolean = existsSync): string | null {
-  if (platform !== "win32") return null;
+  if (!isWindows(platform)) return null;
   const windows = env.WINDIR ?? env.SystemRoot ?? "C:\\Windows";
   for (const framework of ["Framework64", "Framework"]) {
-    const csc = join(windows, "Microsoft.NET", framework, "v4.0.30319", "csc.exe");
+    const csc = win32.join(windows, "Microsoft.NET", framework, "v4.0.30319", "csc.exe");
     if (exists(csc)) return csc;
   }
   return null;
@@ -102,7 +103,7 @@ export async function prepareTray(dir: string, csc: string, compile: (csc: strin
 /** Why there can be no tray here, or null. */
 export function trayUnavailable(home: string | null, env: Record<string, string | undefined>, platform: NodeJS.Platform): string | null {
   if (env.SCOPESOUP_TRAY === "off") return "SCOPESOUP_TRAY=off";
-  if (platform !== "win32") return "the tray icon is made on Windows only";
+  if (!isWindows(platform)) return "the tray icon is made on Windows only";
   if (!home) return "the tray icon needs an installed Scope Soup (a development checkout has no home)";
   if (!cscPath(env, platform)) return "there is no csc.exe of .NET Framework 4.x";
   return null;

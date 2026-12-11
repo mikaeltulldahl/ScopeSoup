@@ -3,6 +3,7 @@
 import { execFile, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { uptime } from "node:os";
+import { endGroup, isWindows, ownProcessGroup } from "../hosts/platform.ts";
 import { endWindowsTree, trackSpawn, trackedWindow, windowAround } from "../hosts/processTree.ts";
 import { retryGitOnce } from "../hosts/gitRetry.ts";
 import { isSpawnRefused, retrySpawn, retrySpawnSync } from "../hosts/spawnRetry.ts";
@@ -54,7 +55,7 @@ export const realProcesses: ProcessControl = {
         windowsHide: true,
         // POSIX: the child leads its own process group, so the whole group can be signalled.
         // Windows: not detached (that would open a console); killTree walks the tree instead.
-        detached: process.platform !== "win32",
+        detached: ownProcessGroup(),
       });
       // Its creation window, so that killTree can tell it from a later process with the same pid.
       trackSpawn(child, before);
@@ -63,7 +64,7 @@ export const realProcesses: ProcessControl = {
   },
 
   killTree(pid, createdMs) {
-    if (process.platform === "win32") {
+    if (isWindows()) {
       const own = trackedWindow(pid);
       const window = createdMs !== undefined ? windowAround(createdMs) : own;
       // Not a child that is still running, and no creation time to check it by: its pid may be another program's now.
@@ -81,19 +82,8 @@ export const realProcesses: ProcessControl = {
       });
       return;
     }
-    const signal = (name: NodeJS.Signals): void => {
-      try {
-        process.kill(-pid, name);
-      } catch {
-        try {
-          process.kill(pid, name);
-        } catch {
-          // Already gone.
-        }
-      }
-    };
-    signal("SIGTERM");
-    setTimeout(() => signal("SIGKILL"), KILL_GRACE_MS).unref();
+    // POSIX: the child leads its own process group (spawned with ownProcessGroup): SIGTERM, then SIGKILL.
+    endGroup(pid, KILL_GRACE_MS);
   },
 
   isAlive(pid) {
@@ -113,7 +103,7 @@ export const realProcesses: ProcessControl = {
   startTimeMs(pid) {
     if (!Number.isInteger(pid) || pid <= 0) return Promise.resolve(null);
     const [command, args, env]: [string, string[], NodeJS.ProcessEnv] =
-      process.platform === "win32"
+      isWindows()
         ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `(Get-Process -Id ${pid}).StartTime.ToUniversalTime().ToString('o')`], process.env]
         : ["ps", ["-o", "lstart=", "-p", String(pid)], { ...process.env, LC_ALL: "C" }];
     return new Promise((resolve) => {

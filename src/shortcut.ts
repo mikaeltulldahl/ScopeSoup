@@ -18,6 +18,7 @@ import { findConfig, installHome, knownConfigs } from "./config/locate.ts";
 import { recordInManifest } from "./config/manifest.ts";
 import { writeAppSettings } from "./app/settings.ts";
 import { launcherIn } from "./open.ts";
+import { isMain, isWindows } from "./hosts/platform.ts";
 
 export type Place = "Programs" | "Desktop" | "Startup";
 
@@ -73,7 +74,7 @@ export const isAppShortcut = (what: string): boolean => what.startsWith(APP_SHOR
  * desktop (also under OneDrive). For the last offboarding, which looks for them by name.
  */
 export function shortcutFolders(env: Record<string, string | undefined>, platform: NodeJS.Platform): string[] {
-  if (platform !== "win32") return [];
+  if (!isWindows(platform)) return [];
   const programs = env.APPDATA ? join(env.APPDATA, "Microsoft", "Windows", "Start Menu", "Programs") : null;
   return [
     ...(programs ? [programs, join(programs, "Startup")] : []),
@@ -120,7 +121,7 @@ export const startupFile = (folder: string): string => join(folder, `${SHORTCUT_
 export type ShortcutResult = { ok: true; files: { place: Place; file: string }[] } | { ok: false; error: string };
 
 export function makeShortcuts(options: ShortcutOptions, run: RunPowerShell = realPowerShell): ShortcutResult {
-  if (options.platform !== "win32") return { ok: false, error: "Shortcuts are not supported on this system yet. Run `scopesoup open`." };
+  if (!isWindows(options.platform)) return { ok: false, error: "Shortcuts are not supported on this system yet. Run `scopesoup open`." };
   const launcher = launcherIn(options.home, options.platform);
   if (!launcher || !options.home) return { ok: false, error: "There is no launcher in Scope Soup's home (bin/scopesoup.cmd). Run `setup-home` from the release first." };
   const files: { place: Place; file: string }[] = [];
@@ -177,11 +178,14 @@ export function parseArgs(args: string[]): Parsed | null {
   return out;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const parsed = parseArgs(process.argv.slice(2));
   if (!parsed) {
     console.error(USAGE);
     process.exitCode = 2;
+  } else if (!isWindows()) {
+    // Not an error: there is nothing to make here.
+    console.log("The shortcuts, Run on startup and the tray icon are made on Windows only. Start Scope Soup with `scopesoup open`.");
   } else {
     const cwd = process.env.INIT_CWD ?? process.cwd();
     const home = installHome();

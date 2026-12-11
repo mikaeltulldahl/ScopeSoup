@@ -4,6 +4,8 @@ import { checkRules, withCheckRules } from "./checkRule.ts";
 
 test("the check command becomes the rule a session types", () => {
   assert.deepEqual(checkRules(["cmd.exe", "/d", "/c", "npm", "run", "check"]), ["Bash(npm run check*)"]);
+  assert.deepEqual(checkRules(["/bin/sh", "-c", "npm run check"]), ["Bash(npm run check*)"]);
+  assert.deepEqual(checkRules(["sh", "-c", "make check"]), ["Bash(make check*)"]);
   assert.deepEqual(checkRules(["pnpm", "check"]), ["Bash(pnpm check*)"]);
   assert.deepEqual(checkRules(["pnpm", "run", "check"]), ["Bash(pnpm run check*)", "Bash(pnpm check*)"]);
   assert.deepEqual(checkRules(["npm", "run", "test"]), ["Bash(npm run test*)", "Bash(npm test*)"]);

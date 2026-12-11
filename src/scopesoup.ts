@@ -4,6 +4,7 @@
 
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { isMain, launcherName } from "./hosts/platform.ts";
 import { setupHome } from "./upgrade/home.ts";
 import { versionOf } from "./upgrade/version.ts";
 
@@ -52,7 +53,7 @@ async function main(args: string[]): Promise<void> {
     const setup = setupHome(root);
     console.log(`Scope Soup's home: ${setup.home}`);
     console.log(`Current version: ${setup.current}`);
-    console.log(`Launcher: ${join(setup.bin, process.platform === "win32" ? "scopesoup.cmd" : "scopesoup")}`);
+    console.log(`Launcher: ${join(setup.bin, launcherName())}`);
     for (const line of setup.pathAdvice) console.log(line);
     return;
   }
@@ -68,7 +69,7 @@ async function main(args: string[]): Promise<void> {
   await import(pathToFileURL(path).href);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   await main(process.argv.slice(2)).catch((error: unknown) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;

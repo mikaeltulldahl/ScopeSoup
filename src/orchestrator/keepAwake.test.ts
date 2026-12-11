@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { createKeepAwake, shouldStayAwake, startWindowsHold } from "./keepAwake.ts";
+import { createKeepAwake, shouldStayAwake, startPosixHold, startWindowsHold } from "./keepAwake.ts";
 import type { AwakeInput, Hold } from "./keepAwake.ts";
 import { realProcesses } from "./process.ts";
 import { execFileSyncRetrying } from "../hosts/spawnRetry.ts";
@@ -171,13 +171,28 @@ test("a hold that never takes the request is ended after the start timeout and r
   await awake.stop();
 });
 
-test("off Windows nothing is ever started", async () => {
+test("a machine with no way to keep awake says so once and starts nothing", async () => {
   let starts = 0;
-  const awake = createKeepAwake({ platform: "linux", start: () => (starts++, fakeHold().hold) });
+  const lines: string[] = [];
+  const awake = createKeepAwake({ platform: "linux", start: () => (starts++, { unavailable: "there is no systemd-inhibit on this machine" }), log: (line) => lines.push(line) });
+  awake.set(true);
+  awake.set(false);
   awake.set(true);
   assert.equal(awake.holding, false);
   await awake.stop();
-  assert.equal(starts, 0);
+  assert.equal(starts, 1);
+  assert.deepEqual(lines, ["Keep-awake is off: there is no systemd-inhibit on this machine."]);
+});
+
+test("a POSIX holder is in force once it started, or once it printed held, and is gone after release", async () => {
+  const spawned = startPosixHold({ command: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"], ready: "spawn" });
+  await spawned.ready;
+  await spawned.release();
+  await spawned.ended;
+  const held = startPosixHold({ command: process.execPath, args: ["-e", "process.stdout.write('held'); process.stdin.resume(); process.stdin.on('end', () => process.exit(0))"], ready: "held" });
+  await held.ready;
+  await held.release();
+  await held.ended;
 });
 
 async function until(check: () => boolean, what: string, ms = 15_000): Promise<void> {

@@ -48,7 +48,7 @@ describe("not shared with the remote", { concurrency: 2 }, () => {
         assert.deepEqual(share, { machine: "laptop-a", lastOkAt: T0 });
 
         const moved = join(dir, "moved.git");
-        if (kind === "refuses pushes") writeFileSync(join(origin, "hooks", "pre-receive"), "#!/bin/sh\necho 'pushes from this machine are refused' >&2\nexit 1\n");
+        if (kind === "refuses pushes") writeFileSync(join(origin, "hooks", "pre-receive"), "#!/bin/sh\necho 'pushes from this machine are refused' >&2\nexit 1\n", { mode: 0o755 });
         else renameSync(origin, moved);
         // The write commits to the local ref and is read back; only sharing it fails.
         const saved = await save(2);

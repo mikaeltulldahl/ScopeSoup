@@ -13,6 +13,7 @@ import { recordInManifest } from "./manifest.ts";
 import { type MetaSettings, metaSettings } from "./metaSettings.ts";
 import { repositoryOf, SaveRefused, SHARED_WHERE, validateFiles } from "./shared.ts";
 import { plural } from "../model/plural.ts";
+import { isMain } from "../hosts/platform.ts";
 
 const USAGE = "Usage: pnpm settings:init <settings.json> --as <your name> [--config <this machine's scopesoup.config.json>]";
 
@@ -64,7 +65,7 @@ export async function initSettings(sharedFile: string, privateFile: string, by: 
   };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   void (async () => {
     let parsed;
     try {

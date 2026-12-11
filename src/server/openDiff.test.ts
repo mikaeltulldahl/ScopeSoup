@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { request } from "node:http";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -107,7 +107,8 @@ test("the change opens with the global tool; the repository's tool settings are 
   assert.deepEqual(await response.json(), { opened: true, tool: "good" });
   assert.equal(launched.length, 1);
   const { args, cwd } = launched[0]!;
-  assert.equal(cwd, clone);
+  // The real path: the temporary folder may be named through a link (macOS /var) or in its 8.3 short form (Windows runners).
+  assert.equal(realpathSync.native(cwd), realpathSync.native(clone));
   const settings = args.filter((_, index) => args[index - 1] === "-c");
   assert.deepEqual(settings, [
     "diff.tool=good",

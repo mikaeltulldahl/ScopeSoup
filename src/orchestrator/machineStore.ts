@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { recordInManifest } from "../config/manifest.ts";
+import { pathFor, pathKey } from "../hosts/platform.ts";
 import type { AllowanceSessionUse } from "../core/allowanceBudget.ts";
 import type { Budget, SessionRole, UsageSample, UsageWindowKind } from "../model/types.ts";
 
@@ -87,9 +88,10 @@ export function machineStoreDir(home: string | null, dataDir: string): string {
 
 /** A project's file name: its data folder's name, made safe, and a short hash of the folder's path (case-insensitive on Windows). */
 export function projectKey(dataDir: string, platform: NodeJS.Platform = process.platform): string {
+  const { basename, resolve } = pathFor(platform);
   const full = resolve(dataDir);
   const name = basename(resolve(full, "..")).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "project";
-  const hash = createHash("sha256").update(platform === "win32" ? full.replace(/\//g, "\\").toLowerCase() : full).digest("hex").slice(0, 8);
+  const hash = createHash("sha256").update(pathKey(full, platform)).digest("hex").slice(0, 8);
   return `${name}-${hash}`;
 }
 
@@ -126,8 +128,7 @@ export function newestReading(readings: readonly (UsageSample | null | undefined
 
 /** A path as the OS compares it: case-insensitive on Windows. */
 export function configKey(configFile: string, platform: NodeJS.Platform = process.platform): string {
-  const full = resolve(configFile);
-  return platform === "win32" ? full.replace(/\//g, "\\").toLowerCase() : full;
+  return pathKey(configFile, platform);
 }
 
 /** Whether a process lives (one we may not signal lives too). */

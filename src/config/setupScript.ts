@@ -18,6 +18,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_SETUP_WATCH } from "./defaults.ts";
 import { watchedFiles } from "../orchestrator/setup.ts";
+import { isMain } from "../hosts/platform.ts";
 
 /** One step of the script: a program and its arguments, run in the folder (or a subfolder of it). */
 export interface SetupStep {
@@ -232,14 +233,16 @@ function venvPython(cwd) {
   return process.platform === "win32" ? join(cwd, ".venv", "Scripts", "python.exe") : join(cwd, ".venv", "bin", "python");
 }
 const quote = (word) => (/^[A-Za-z0-9_.:\\/=@+-]+$/.test(word) ? word : \`"\${word.replace(/"/g, '\\\\"')}"\`);
+const shQuote = (word) => (/^[A-Za-z0-9_.:/=@+-]+$/.test(word) ? word : \`'\${word.replace(/'/g, "'\\\\''")}'\`);
 for (const step of STEPS) {
   const cwd = step.cwd ? resolve(here, step.cwd) : here;
   const words = step.run.map((word) => (word === "{venv-python}" ? venvPython(cwd) : word));
   console.log(\`> \${words.join(" ")}\${step.cwd ? \` (in \${step.cwd})\` : ""}\`);
-  // On Windows package managers are .cmd shims, which only a shell starts.
+  // Each step goes through the system's shell, as typed in a terminal (on Windows package managers are .cmd shims, which
+  // only a shell starts): shellCommand in Scope Soup's src/hosts/platform.ts, which this script cannot import.
   const result = process.platform === "win32"
     ? spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", \`"\${words.map(quote).join(" ")}"\`], { cwd, stdio: "inherit", windowsVerbatimArguments: true })
-    : spawnSync(words[0], words.slice(1), { cwd, stdio: "inherit" });
+    : spawnSync("/bin/sh", ["-c", words.map(shQuote).join(" ")], { cwd, stdio: "inherit" });
   if (result.status !== 0) fail(\`\${words.join(" ")} \${result.error ? \`could not start (\${result.error.message})\` : \`exited with \${result.status ?? result.signal}\`}.\`);
 }
 console.log("Setup done.");
@@ -273,4 +276,4 @@ export function main(argv: string[]): number {
   return 0;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2));
+if (isMain(import.meta.url)) process.exitCode = main(process.argv.slice(2));

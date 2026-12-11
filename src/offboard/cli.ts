@@ -25,6 +25,7 @@ import { githubPort } from "./github.ts";
 import { chosen, GROUPS, offboardPlan, planText, type Group, type OffboardPlan } from "./plan.ts";
 import { defaultOutFolder, readSetup, scan, type OffboardGitHub, type OffboardSetup } from "./scan.ts";
 import { CLAUDE_MD, PLUGIN_SETTINGS, README, SETUP_SCRIPT } from "./projectFiles.ts";
+import { isMain } from "../hosts/platform.ts";
 
 export const INSTALL = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -203,4 +204,4 @@ async function main(): Promise<void> {
   process.exitCode = result.ok ? 0 : 1;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
+if (isMain(import.meta.url)) await main();

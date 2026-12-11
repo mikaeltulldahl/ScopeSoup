@@ -12,6 +12,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { exeName } from "./exe/build.ts";
+import { isMain } from "./hosts/platform.ts";
 
 const SCOPESOUP_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -125,4 +126,4 @@ function main(): void {
   }
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) main();
+if (isMain(import.meta.url)) main();

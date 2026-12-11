@@ -63,6 +63,7 @@ import { demoMedia } from "./demoMedia.ts";
 import { demoCommit, demoHistory, demoSettingsLog, demoSha, seedDemoActivity } from "./demoHistory.ts";
 import { createPublicCode } from "./publicCode.ts";
 import { memoryRequests } from "../hosts/metaBranch/requests.ts";
+import { isMain } from "../hosts/platform.ts";
 
 const SUITE = "full suite";
 const reviewer = { id: "reviewer", name: "reviewer", bot: true };
@@ -1181,4 +1182,4 @@ async function main(): Promise<void> {
   process.on("SIGTERM", stop);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();
+if (isMain(import.meta.url)) await main();

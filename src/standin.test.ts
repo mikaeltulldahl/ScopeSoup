@@ -2,7 +2,7 @@
 // loader and its check passes in a pool clone. All names are synthetic.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
@@ -40,7 +40,8 @@ test("the stand-in's configuration passes Scope Soup's own validation and its ch
   for (const clone of standin.pool) {
     const project = join(clone, config.workspaces.projectSubdir);
     // The submodule is a repository of its own whose remote is the one Scope Soup merges on.
-    assert.equal(git(project, "rev-parse", "--show-toplevel").toLowerCase(), project.replace(/\\/g, "/").toLowerCase());
+    // The real path: a temporary folder may be named in its 8.3 short form (RUNNER~1) or through a link (macOS /var), and git gives the long one.
+    assert.equal(git(project, "rev-parse", "--show-toplevel").toLowerCase(), realpathSync.native(project).replace(/\\/g, "/").toLowerCase());
     assert.ok(config.remoteUrl && sameRepository(git(project, "remote", "get-url", config.remote), config.remoteUrl));
   }
 

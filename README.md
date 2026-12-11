@@ -43,7 +43,7 @@ The Item page keeps the whole record: each session's step, model, duration and s
 
 ## Try it
 
-It runs on Windows today. Linux and macOS are planned.
+It runs on Windows. Linux and macOS are experimental.
 
 You can try it without trusting it: the demo runs no agent, a real project starts at a level that only shows the board, and leaving is one command that lists what it will remove.
 
@@ -61,7 +61,7 @@ Needs Node 22.18 or newer, pnpm and git. `pnpm web:build` is needed once: after 
 
 **Use it on your repository.** You need git, and `claude` installed and logged in.
 
-1. Install: download `scopesoup-<version>-win-x64.exe` from the [latest release](https://github.com/mikaeltulldahl/ScopeSoup/releases/latest) and run it. It brings its own Node, needs no admin rights, and sets up Scope Soup's home (default `%LOCALAPPDATA%\ScopeSoup`) with the `scopesoup` launcher; add its `bin` folder to your PATH. With Node 22.18 or newer already installed, the release zip from the same page works the same way. Running from a clone with `pnpm start` is documented in `docs/RUNNING.md` as the developer route; the onboarding skill expects a release install.
+1. Install: download `scopesoup-<version>-win-x64.exe` from the [latest release](https://github.com/mikaeltulldahl/ScopeSoup/releases/latest) and run it. It brings its own Node, needs no admin rights, and sets up Scope Soup's home (default `%LOCALAPPDATA%\ScopeSoup`) with the `scopesoup` launcher; add its `bin` folder to your PATH. With Node 22.18 or newer already installed, the release zip from the same page works the same way. On Linux and macOS, install Node 22.18 or newer yourself and use the zip (`docs/RUNNING.md`, "Linux and macOS"). Running from a clone with `pnpm start` is documented in `docs/RUNNING.md` as the developer route; the onboarding skill expects a release install.
 2. Onboard: in a Claude Code session in your repository, run `/scopesoup:scopesoup-onboard`. It asks three questions, shows one summary, and acts on one yes. It writes this machine's config outside the repository and never commits in your clone. Install the plugin once, in any Claude Code session: `/plugin marketplace add mikaeltulldahl/scopesoup`, then `/plugin install scopesoup@scopesoup`.
 3. Open the board: `scopesoup open`.
 
