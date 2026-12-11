@@ -399,6 +399,10 @@ test("import github: misuse, a preview that writes nothing, then the import, and
   assert.equal(c.out.at(-1), "Preview: 2 of 2 issues from harbour/tides would be imported. Nothing was written.");
   assert.match(c.out.at(-3)!, /^#1 +would be +A-1 +todo +Tide table 1$/);
   assert.equal(meta(), settings);
+  // --dry-run is the same flag.
+  assert.equal(await c.run("import", "github", "--repo", "harbour/tides", "--dry-run"), 0, c.err.join("\n"));
+  assert.equal(c.out.at(-1), "Preview: 2 of 2 issues from harbour/tides would be imported. Nothing was written.");
+  assert.equal(meta(), settings);
 
   assert.equal(await c.run("import", "github", "--repo", "harbour/tides"), 0, c.err.join("\n"));
   assert.match(c.out.at(-1)!, /^Imported 2 issues from harbour\/tides in one meta commit \([0-9a-f]{9}\)\. GitHub was not changed\.$/);
@@ -471,4 +475,14 @@ test("import github --on-github: refused without a yes, asked in a terminal, don
   assert.deepEqual(writes(), []);
   assert.ok(![...c.out, ...c.err, ...no.out, ...yes.out].some((line) => line.includes("synthetic-token")));
 });
+});
+
+test("the help names the command as it was run: pnpm item in a checkout, scopesoup item from the launcher", async () => {
+  const help = async (env: Record<string, string>) => {
+    const c = cli(tmpdir(), env);
+    assert.equal(await c.run("--help"), 0);
+    return c.out.join("\n");
+  };
+  assert.match(await help({ npm_lifecycle_event: "item" }), /^Usage: pnpm item <verb>/);
+  assert.match(await help({}), /^Usage: scopesoup item <verb>/);
 });

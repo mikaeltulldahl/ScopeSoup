@@ -968,6 +968,14 @@ export class SimWorld {
         if (!head || this.git.contains(head, this.git.main)) return this.skip();
         this.git.mergeToMain(head, "person", this.key(action.item));
         this.count("person-merge");
+        // On GitHub the person merges a pull request that closes the issue ("Closes #N"): GitHub's close-on-merge, which Scope Soup leaves
+        // to GitHub there (decision 114, #486).
+        const issue = this.github?.issue(action.item);
+        if (issue && issue.state !== "closed") {
+          await this.github!.person("PATCH", `/${action.item}`, { state: "closed", state_reason: "completed" });
+          this.ledger.closesAsked.set(this.key(action.item), this.step);
+          this.did(action.item, "/api/item/edit", { state: "done" });
+        }
         return;
       }
       case "fair":

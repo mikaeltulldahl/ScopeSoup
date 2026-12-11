@@ -117,6 +117,14 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const asked = item("A-1", { kind: "person", why: "answer", n: 1 }, { job: job("A-1", { at: atStep("implement"), head: "1".repeat(40) }), card: card("A-1", { lane: "todo", actor: "anyone" }) });
     assert.match(fires("A1", obs({ items: [asked] })) ?? "", /its lane is in-progress/);
   });
+  it("A1", "an owed hand-over waits in Queued from level 4, and never there below it (#507)", () => {
+    const owed = (lane: "queued" | "in-review", level: number) =>
+      obs({ level, items: [item("A-1", { kind: "start", role: "review", cause: "slot" }, { job: job("A-1", { at: { kind: "hand-over", step: "review" } }), card: card("A-1", { lane, actor: lane === "queued" ? "queue" : "agent" }) })] });
+    assert.equal(fires("A1", owed("queued", 4)), null);
+    assert.match(fires("A1", owed("in-review", 4)) ?? "", /owes its hand-over to the merge queue at level 4, but is in in-review/);
+    assert.equal(fires("A1", owed("in-review", 3)), null);
+    assert.match(fires("A1", owed("queued", 3)) ?? "", /queued lane/);
+  });
   it("A1", "a blocker in To do, unless another machine's Scope Soup asks a person about it and this one has no job, or one the next tick drops (#282, #390)", () => {
     const blocked = (by: string, over: Partial<Observation> = {}, mine?: Job) => {
       const work = workItem("A-1", { needsDecision: true, openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true, machine: by }, question: "Which one?", options: [] }] });
@@ -2180,6 +2188,82 @@ describe("runs the simulator shrank, held since their fix", { concurrency: 1 }, 
       {kind: "sync"},
       {kind: "tick"},
       {kind: "clock", ms: 1000},
+    ]);
+  });
+  // Fixed (#507): with person reviews on, an approved Item whose hand-over to the paused merge queue was owed stayed In review.
+  test("A1: an owed hand-over to the merge queue waits in Queued (seed 1, lifecycle)", async () => {
+    await holdsOn("A1", { items: 5, level: 4, slots: 2, steps: 80, profile: "rough", personReviews: true }, [
+      {"kind":"tick"},
+      {"kind":"fair"},
+      {"kind":"lane","item":"A-1","to":"todo"},
+      {"kind":"release","item":"A-2"},
+      {"kind":"lane","item":"A-2","to":"todo"},
+      {"kind":"lane","item":"A-4","to":"todo"},
+      {"kind":"lane","item":"A-5","to":"todo"},
+      {"kind":"lane","item":"A-6","to":"todo"},
+      {"kind":"sync"},
+      {"kind":"tick"},
+      {"kind":"clock","ms":1000},
+      {"kind":"tick"},
+      {"kind":"end","item":"A-1","v":32},
+      {"kind":"end","item":"A-2","v":33},
+      {"kind":"end","item":"A-4","v":35},
+      {"kind":"sync"},
+      {"kind":"tick"},
+      {"kind":"clock","ms":1000},
+      {"kind":"tick"},
+      {"kind":"end","item":"A-1","v":63},
+      {"kind":"end","item":"A-2","v":64},
+      {"kind":"end","item":"A-4","v":66},
+      {"kind":"sync"},
+      {"kind":"tick"},
+      {"kind":"clock","ms":1860000},
+      {"kind":"tick"},
+      {"kind":"lane","item":"A-1","to":"backlog"},
+      {"kind":"lane","item":"A-1","to":"todo"},
+      {"kind":"lane","item":"A-4","to":"backlog"},
+      {"kind":"lane","item":"A-4","to":"todo"},
+      {"kind":"clock","ms":3660000},
+      {"kind":"tick"},
+      {"kind":"answer","item":"A-1","v":3},
+      {"kind":"answer","item":"A-2","v":3},
+      {"kind":"answer","item":"A-4","v":3},
+      {"kind":"sync"},
+      {"kind":"tick"},
+      {"kind":"clock","ms":1000},
+      {"kind":"tick"},
+      {"kind":"end","item":"A-2","v":126},
+      {"kind":"answer","item":"A-2","v":4},
+      {"kind":"sync"},
+      {"kind":"tick"},
+      {"kind":"clock","ms":1000},
+      {"kind":"tick"},
+      {"kind":"end","item":"A-1","v":156},
+      {"kind":"end","item":"A-2","v":157},
+      {"kind":"end","item":"A-4","v":159},
+      {"kind":"sync"},
+      {"kind":"tick"},
+      {"kind":"clock","ms":1860000},
+      {"kind":"tick"},
+      {"kind":"end","item":"A-2","v":188},
+      {"kind":"end","item":"A-4","v":190},
+      {"kind":"end","item":"A-5","v":191},
+      {"kind":"sync"},
+      {"kind":"tick"},
+      {"kind":"clock","ms":1000},
+      {"kind":"tick"},
+      {"kind":"answer","item":"A-2","v":7},
+      {"kind":"end","item":"A-4","v":221},
+      {"kind":"end","item":"A-5","v":222},
+      {"kind":"sync"},
+      {"kind":"tick"},
+      {"kind":"clock","ms":1000},
+      {"kind":"tick"},
+      {"kind":"answer","item":"A-5","v":8},
+      {"kind":"sync"},
+      {"kind":"tick"},
+      {"kind":"clock","ms":1860000},
+      {"kind":"tick"},
     ]);
   });
   test("K4: a link accepted in answers that send the triage round again is written all the same (seed 13)", async () => {
