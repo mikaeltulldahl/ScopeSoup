@@ -18,7 +18,7 @@ import { findConfig, installHome, knownConfigs } from "./config/locate.ts";
 import { recordInManifest } from "./config/manifest.ts";
 import { writeAppSettings } from "./app/settings.ts";
 import { launcherIn } from "./open.ts";
-import { isWindows } from "./hosts/platform.ts";
+import { isMain, isWindows } from "./hosts/platform.ts";
 
 export type Place = "Programs" | "Desktop" | "Startup";
 
@@ -178,7 +178,7 @@ export function parseArgs(args: string[]): Parsed | null {
   return out;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const parsed = parseArgs(process.argv.slice(2));
   if (!parsed) {
     console.error(USAGE);

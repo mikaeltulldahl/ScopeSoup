@@ -24,7 +24,7 @@ import { buildExe, exeName, exeRefusal } from "./exe/build.ts";
 import { checkedRecordName } from "./releasePublish.ts";
 import { zipTar } from "./upgrade/unpack.ts";
 import { versionOf } from "./upgrade/version.ts";
-import { isWindows } from "./hosts/platform.ts";
+import { isMain, isWindows } from "./hosts/platform.ts";
 
 const SCOPESOUP_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const NODE_FLAGS = "--disable-warning=ExperimentalWarning";
@@ -295,4 +295,4 @@ function main(): void {
   }
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) main();
+if (isMain(import.meta.url)) main();

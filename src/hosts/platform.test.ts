@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { defaultHome, endGroup, fileManager, launcherName, onPath, pathKey, posixKeepAwake, scriptCommand, shellCommand, urlOpener } from "./platform.ts";
+import { fileURLToPath } from "node:url";
+import { defaultHome, endGroup, fileManager, isMain, launcherName, onPath, pathKey, posixKeepAwake, scriptCommand, shellCommand, urlOpener } from "./platform.ts";
 
 test("the default home: %LOCALAPPDATA% on Windows, Application Support on macOS, XDG on Linux", () => {
   const windows = { LOCALAPPDATA: "C:\\Users\\sam\\AppData\\Local" };
@@ -78,6 +79,20 @@ test("a program is found on PATH, with PATHEXT on Windows only", () => {
     assert.equal(onPath("absent", { PATH: dir }, process.platform), false);
     if (process.platform === "win32") assert.equal(onPath("other", { PATH: dir, PATHEXT: ".EXE" }, "win32"), true);
     else assert.equal(onPath("other", { PATH: dir }, "linux"), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a module is the program when the command line names it, through a link too", () => {
+  const self = fileURLToPath(import.meta.url);
+  assert.equal(isMain(import.meta.url, self), true);
+  assert.equal(isMain(import.meta.url, join(self, "..", "platform.ts")), false);
+  if (process.platform === "win32") return; // a symlink needs rights there
+  const dir = mkdtempSync(join(tmpdir(), "scopesoup-main-"));
+  try {
+    symlinkSync(join(self, ".."), join(dir, "linked"), "dir");
+    assert.equal(isMain(import.meta.url, join(dir, "linked", "platform.test.ts")), true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

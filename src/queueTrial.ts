@@ -20,6 +20,7 @@ import { createHosts, hostSettings } from "./hostSetup.ts";
 import { SCOPESOUP } from "./orchestrator/hostActions.ts";
 import { buildStandin, STANDIN } from "./standin.ts";
 import { execFileSyncRetrying } from "./hosts/spawnRetry.ts";
+import { isMain } from "./hosts/platform.ts";
 
 export const TRIAL_PORT = 4340;
 const SUBDIR = STANDIN.subdir;
@@ -161,7 +162,7 @@ async function main(): Promise<void> {
   console.log(`Start Scope Soup (Git Bash): SCOPESOUP_CONFIG="${join(folder, "scopesoup.config.json")}" SCOPESOUP_DATA="${data}" SCOPESOUP_PORT=${TRIAL_PORT} pnpm start`);
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+if (isMain(import.meta.url)) {
   main().catch((error: unknown) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;

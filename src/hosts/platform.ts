@@ -6,9 +6,10 @@
 // It sits under src/hosts because a host may import only hosts, ports and model (src/core/boundaries.test.ts); the rest of
 // the code imports it from here, as it does src/hosts/processTree.ts. No I/O at import.
 
-import { statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import path, { delimiter, join, posix, win32 } from "node:path";
+import path, { delimiter, join, posix, resolve, win32 } from "node:path";
+import { fileURLToPath } from "node:url";
 
 type Env = Readonly<Record<string, string | undefined>>;
 export type Platform = NodeJS.Platform;
@@ -155,4 +156,21 @@ export function posixKeepAwake(pid: number, platform: Platform = process.platfor
     args: ["--what=sleep:idle", "--who=Scope Soup", "--why=Sessions run or work is waiting", "--mode=block", "/bin/sh", "-c", "echo held; exec cat >/dev/null"],
     ready: "held",
   };
+}
+
+/**
+ * Whether the module at `url` (its `import.meta.url`) is the program Node was started with. Both sides are real paths: Node
+ * gives a module's URL with links followed, and the command line may name the file through a link (macOS's /var is
+ * /private/var; a home under a linked folder), or in a Windows 8.3 short form.
+ */
+export function isMain(url: string, argv1: string | undefined = process.argv[1]): boolean {
+  if (!argv1) return false;
+  const real = (file: string): string => {
+    try {
+      return realpathSync.native(file);
+    } catch {
+      return resolve(file);
+    }
+  };
+  return pathKey(real(resolve(argv1))) === pathKey(real(fileURLToPath(url)));
 }

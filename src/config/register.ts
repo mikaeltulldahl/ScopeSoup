@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { installHome, knownConfigsPath, registerConfig } from "./locate.ts";
+import { isMain } from "../hosts/platform.ts";
 
 const USAGE = "Usage: scopesoup config:register <path to scopesoup.config.json>";
 
@@ -23,7 +24,7 @@ export function register(home: string | null, file: string): { ok: boolean; line
   return { ok: true, lines: [added ? `Added ${file} to ${knownConfigsPath(home)}: scopesoup commands run in the project's repository use it.` : `${file} is on ${knownConfigsPath(home)} already.`] };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const args = process.argv.slice(2);
   if (args.length !== 1 || args[0]!.startsWith("-")) {
     console.error(USAGE);

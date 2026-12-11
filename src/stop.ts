@@ -4,6 +4,7 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appUrl, askApp, quitApp } from "./open.ts";
+import { isMain } from "./hosts/platform.ts";
 
 export async function stopApp(env: Record<string, string | undefined>, timeoutMs = 90_000): Promise<{ ok: boolean; message: string }> {
   const url = appUrl(env);
@@ -19,7 +20,7 @@ export async function stopApp(env: Record<string, string | undefined>, timeoutMs
   return { ok: false, message: `Scope Soup's app still answers on ${url} after ${Math.round(timeoutMs / 1000)} seconds.` };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   if (process.argv.length > 2) {
     console.error("Usage: scopesoup stop");
     process.exitCode = 2;

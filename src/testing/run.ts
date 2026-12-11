@@ -11,8 +11,8 @@
 // spent in git processes, and on Windows starting a process costs processor time), but it pinned
 // the whole machine. The number used is printed on the first line, so a slow run can be explained.
 
-import { readdirSync } from "node:fs";
-import { availableParallelism } from "node:os";
+import { readdirSync, realpathSync } from "node:fs";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSyncRetrying } from "../hosts/spawnRetry.ts";
 
@@ -48,11 +48,24 @@ const files = testFiles("src")
   .filter((file) => (kind === "all" ? true : kind === "slow" ? slow(file) : !slow(file)))
   .sort();
 
+/**
+ * The temporary folder as a real path, for the tests: they compare the paths they made with the ones git and Scope Soup give,
+ * which follow links (macOS's /var is /private/var) and use long names (a Windows runner's TEMP is the 8.3 RUNNER~1).
+ */
+function realTemp(): Record<string, string> {
+  try {
+    const real = realpathSync.native(tmpdir());
+    return { TMPDIR: real, TMP: real, TEMP: real };
+  } catch {
+    return {};
+  }
+}
+
 const why = process.env.SCOPESOUP_TEST_JOBS ? "from SCOPESOUP_TEST_JOBS" : `a quarter of ${availableParallelism()} logical processors; SCOPESOUP_TEST_JOBS sets it`;
 console.log(`${files.length} test files, ${jobs} at once (${why})`);
 const result = spawnSyncRetrying(
   process.execPath,
   ["--disable-warning=ExperimentalWarning", "--test", `--test-concurrency=${jobs}`, "--test-reporter=./src/testing/reporter.ts", ...files],
-  { stdio: "inherit", env: { ...process.env, ...(process.argv.includes("--long") ? { SCOPESOUP_LONG: "1" } : {}) } },
+  { stdio: "inherit", env: { ...process.env, ...realTemp(), ...(process.argv.includes("--long") ? { SCOPESOUP_LONG: "1" } : {}) } },
 );
 process.exit(result.status ?? 1);

@@ -15,7 +15,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openWindow } from "./app/window.ts";
 import { findConfig, installHome } from "./config/locate.ts";
-import { launcherName, scriptCommand } from "./hosts/platform.ts";
+import { isMain, launcherName, scriptCommand } from "./hosts/platform.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const NODE_FLAGS = "--disable-warning=ExperimentalWarning";
@@ -199,7 +199,7 @@ export const realDeps: OpenDeps = {
   now: () => Date.now(),
 };
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const args = process.argv.slice(2);
   if (args.some((arg) => arg !== "--background")) {
     console.error("Usage: scopesoup open [--background]");

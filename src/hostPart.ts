@@ -13,6 +13,7 @@ import { parseArgs } from "node:util";
 import { validateFiles } from "./config/shared.ts";
 import { type ConnectDeps, connectionOf, lookAtHost } from "./server/connect.ts";
 import { plural } from "./model/plural.ts";
+import { isMain } from "./hosts/platform.ts";
 
 const USAGE = "Usage: pnpm config:host jira --site <https address> --project <KEY> [--deployment cloud|datacenter] [--email <Cloud account email>] [--filter <JQL condition>] [--component <name>]... [--read-only] [--look]";
 
@@ -54,7 +55,7 @@ export async function jiraHostPart(answers: JiraAnswers, deps: ConnectDeps, look
   return { ok: true, code: 0, lines: [...lines, ...seen.lines] };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   void (async () => {
     let parsed;
     try {

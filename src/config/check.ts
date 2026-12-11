@@ -13,6 +13,7 @@ import { CONFIG_VERSION } from "./migrate.ts";
 import { recommendations } from "./recommend.ts";
 import { fileSettings, parseShared, repositoryOf, SHARED_WHERE, type SharedSettings, validateFiles } from "./shared.ts";
 import { plural } from "../model/plural.ts";
+import { isMain } from "../hosts/platform.ts";
 
 export interface CheckResult {
   ok: boolean;
@@ -67,7 +68,7 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const args = process.argv.slice(2);
   const at = args.indexOf("--shared");
   const sharedPath = at < 0 ? undefined : args[at + 1];

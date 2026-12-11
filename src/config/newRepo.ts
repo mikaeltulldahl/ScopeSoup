@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "nod
 import { basename, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSyncRetrying } from "../hosts/spawnRetry.ts";
+import { isMain } from "../hosts/platform.ts";
 
 export const FIRST_BRANCH = "main";
 export const FIRST_COMMIT_MESSAGE = "First commit";
@@ -124,4 +125,4 @@ export function main(argv: string[]): number {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2));
+if (isMain(import.meta.url)) process.exitCode = main(process.argv.slice(2));

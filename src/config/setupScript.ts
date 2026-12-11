@@ -18,6 +18,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_SETUP_WATCH } from "./defaults.ts";
 import { watchedFiles } from "../orchestrator/setup.ts";
+import { isMain } from "../hosts/platform.ts";
 
 /** One step of the script: a program and its arguments, run in the folder (or a subfolder of it). */
 export interface SetupStep {
@@ -275,4 +276,4 @@ export function main(argv: string[]): number {
   return 0;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = main(process.argv.slice(2));
+if (isMain(import.meta.url)) process.exitCode = main(process.argv.slice(2));
