@@ -1,10 +1,17 @@
 name: CI
 
-# Started by hand only (Actions tab, "Run workflow"): the account's Actions minutes are used up.
-# The same checks run before every push as `pnpm check`.
+# The same checks as `pnpm check`, on every pull request, every push to main, and by hand (Actions tab, "Run workflow").
 # Windows is the system Scope Soup is made on; Linux and macOS are experimental (docs/RUNNING.md, "Linux and macOS").
 on:
+  pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
+
+# A newer run on the same ref (a new push to the pull request, say) cancels the older one.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
