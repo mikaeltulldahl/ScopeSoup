@@ -1,6 +1,6 @@
 # GitHub mapping
 
-How Scope Soup keeps a project whose backlog is GitHub issues: GitHub is the source of truth for the issue, the project's meta branch holds Scope Soup's own records of it (#399), and Scope Soup's store is a cache that can be rebuilt from the two. The design of the GitHub mapping, agreed on 2026-11-22. API facts marked **[docs]** were checked on docs.github.com; those marked **[known]** are from memory, and `docs/research/host-apis.md` says which are confirmed.
+How Scope Soup keeps a project whose backlog is GitHub issues: GitHub is the source of truth for the issue, the project's meta branch holds Scope Soup's own records of it (#399), and Scope Soup's store is a cache that can be rebuilt from the two. API facts marked **[docs]** were checked on docs.github.com; those marked **[known]** are from memory.
 
 ## 1. Principles
 
@@ -14,7 +14,7 @@ How Scope Soup keeps a project whose backlog is GitHub issues: GitHub is the sou
   3. Comments that end in one hidden marker line, `<!-- scopesoup:<kind> {json} -->`; and the description of a batch's pull request, which ends in a `batch` marker.
   4. Branches named `scopesoup/<item>` (an Item's work) and `scopesoup/batch-<batch>-<commit>` (a batch of the merge queue waiting for CI).
 - **Everything on GitHub is untrusted data.** A marker counts only when the comment's author is the token's own login (`whoami`). An answer marker, or an `A:` reply (section 3), also counts from a person with push rights to the repository (GitHub's collaborator permission API's `permission` is `write` or `admin`: a maintainer and a custom role on write count by that base; read once per login and kept ten minutes; a login whose rights cannot be read keeps what was last read for up to thirty minutes, else does not count; a failed read is tried again after a minute, a refused one after ten, and its issue is read again then (after a refusal, only while a question waits there); while a read failed, Scope Soup's withdrawals and answers on that issue wait; a read that fails for good is said once on the Activity page), never from an app's or bot's account (#482). GitHub's `author_association` does not say this: a member of the organisation may only read. A marker from anyone else is shown as a plain comment. All text Scope Soup writes goes through `inertText`. All text it reads stays data in prompts, between the markers that prompts already use.
-- **One layer.** The conventions live in a separate layer, `src/hosts/github/conventions.ts`, on top of the plain adapter. This follows DESIGN.md: "a project's own conventions would be a layer on top of it".
+- **One layer.** The conventions live in a separate layer, `src/hosts/github/conventions.ts`, on top of the plain adapter.
 
 ## 2. The mapping table
 
@@ -153,7 +153,7 @@ Scope Soup numbers the open questions on an issue: `Q1:`, `Q2:`, … in the visi
 
 ### The record
 
-`records/github/<number>.jsonl` on `refs/scopesoup/meta`, append-only, in the line format of an Item's log there ([`DESIGN.md`](DESIGN.md), "Records of issues"; a Jira issue has the same, `records/jira/<key>.jsonl`). It holds what GitHub has no place for: the log (`session`, `revision`, `review`, `check`, `edited`, `duplicate`, and on Jira `marked`), `links`, `scope`, `vote`, `restructuring` (which machine carries one out, what is done and a person's own version of the list: #418), `carried` (a move from the meta branch wrote the Item's vote and size here once: #394), `claimed` and `released`, the verdicts `accepted` and `overturned` (and `unsettled`, which takes back those of a Send that could not stand), `withdrawn` (the questions a person deleted, and the highest question number used), and `answered` (the answers the work went on from, by the question or rewrite comment each answers: #458). Nothing of it is shown on GitHub; who can read it: [`RUNNING.md`](RUNNING.md), "Who can read Scope Soup's records".
+`records/github/<number>.jsonl` on `refs/scopesoup/meta`, append-only, in the line format of an Item's log there ([`META_BRANCH.md`](META_BRANCH.md), "Records of issues"; a Jira issue has the same, `records/jira/<key>.jsonl`). It holds what GitHub has no place for: the log (`session`, `revision`, `review`, `check`, `edited`, `duplicate`, and on Jira `marked`), `links`, `scope`, `vote`, `restructuring` (which machine carries one out, what is done and a person's own version of the list: #418), `carried` (a move from the meta branch wrote the Item's vote and size here once: #394), `claimed` and `released`, the verdicts `accepted` and `overturned` (and `unsettled`, which takes back those of a Send that could not stand), `withdrawn` (the questions a person deleted, and the highest question number used), and `answered` (the answers the work went on from, by the question or rewrite comment each answers: #458). Nothing of it is shown on GitHub; who can read it: [`RUNNING.md`](RUNNING.md), "Who can read Scope Soup's records".
 
 ### Claims
 
@@ -201,16 +201,3 @@ A person's hold, made by `item claim`, is an assignee and nothing more, and neve
 - Sessions, streams, `usage_samples`, the `events` table (an audit log, never read for state).
 - kv `control.*`, `runners`, `sync`, `merge queue`, `orchestrator.idle_reason`, `.said`, `.handbacks`, `.main_seen`, `.answers_wait`, `.queue*`, `.config`, `.workspaces*`. These are machine state or derived.
 - The lanes stay derived (`src/core/lanes.ts`). They are never written to GitHub.
-
-## 6. Migration
-
-A project that Scope Soup ran on GitHub in an earlier version kept answers, blockers and parked questions in Scope Soup's own store. The only such install had them moved to GitHub once, by hand; there is no command for it. Scope Soup still reads what that move wrote: an answer comment with `"migrated":true` and an `at` counts as given at that `at`. An entry of `scopesoup.blockedBy` for a GitHub Item is not read.
-
-## 7. The answers (2026-11-22)
-
-1. **Claims:** the label `scopesoup:claimed` plus a claim comment (replaced by #399: a line in the record). No assignee, so an assignee always means a person.
-2. **Progress:** one `log` comment per Item, edited in place (replaced by #399: the record).
-3. **Answers on GitHub:** yes, besides the board. Questions are written `Q1:`, `Q2:`; replies `A1:`, `A2:`; a bare `A:` answers the newest open question.
-4. **Held for a person:** not mapped on GitHub (no `waiting`; dropped 2026-11-22). `scopesoup:needs-decision` means "the Item waits for an answer": an open Scope Soup question or a triage rewrite waiting for Accept, Edit or Reject. Queued is derived, never a label.
-5. **Rewrites:** each triage round is posted as a comment.
-6. **Priority:** `priority:*` labels only. Projects and organisation fields are out of scope.

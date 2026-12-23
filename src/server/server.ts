@@ -4,7 +4,7 @@
 // tool. That is why the server refuses to bind to anything but loopback unless `allowLan`
 // is set explicitly, and without it answers only requests whose Host header names loopback
 // (src/server/local.ts). Put it behind a tunnel or a proxy that authenticates until the login
-// exists (docs/DESIGN.md, "What is not here yet").
+// exists.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";

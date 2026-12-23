@@ -1222,7 +1222,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       ctx.commit("orchestrator.push_owed", `${rebuilt.item.id}, rebuilt from its log, has work on ${rebuilt.branch} found only here: it is pushed before the claim goes.`, key);
     }
   }
-  // A person handed an item back with a branch: the cycle goes on from the review (docs/PEOPLE.md).
+  // A person handed an item back with a branch: the cycle goes on from the review.
   const handbacksWaiting = await adoptHandbacks(ctx, items, store.list<Change>("change"));
 
   // Below level 4 the merge queue finishes what level 4 began and lets every change go (levels 2 and 3, where the implementor merges).
@@ -1401,7 +1401,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
       reasons.push(`${item.ref.id} waits: a person is talking to one of its sessions`);
       continue;
     }
-    // A person took the item (docs/PEOPLE.md): Scope Soup leaves it alone until it is handed back or released.
+    // A person took the item: Scope Soup leaves it alone until it is handed back or released.
     if (item.holder && !item.holder.actor.bot && holdStands(item.holder, Date.parse(at))) {
       reasons.push(`${item.ref.id} is held by ${item.holder.actor.name}`);
       // Implement anyway meant "now": a person who took the Item since has it, and after their release the level decides again.

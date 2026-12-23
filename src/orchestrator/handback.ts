@@ -1,4 +1,4 @@
-// A person's hand-back (docs/PEOPLE.md): the work is on a branch and the cycle goes on with review,
+// A person's hand-back: the work is on a branch and the cycle goes on with review,
 // check and merging, as for an agent's change. The item command writes the signal; this reads it.
 //   metaBranch: a `revision` line by a person with `handback: true` (and the hold released after it).
 //   GitHub:  an open pull request labelled `scopesoup:review` that names the item.

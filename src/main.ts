@@ -7,7 +7,7 @@
 //   SCOPESOUP_PORT           port (default 0: one the system picks, written to scopesoup.server.json in the data folder)
 //   SCOPESOUP_APP_CHILD      "1" when the app runs it: a line "quit" on the input, or the input closing, stops it
 //   SCOPESOUP_ALLOW_LAN      "1" to allow an address other than loopback; there is no login yet
-//   SCOPESOUP_META_REPO      a git repository (path) whose meta ref holds the items (docs/DESIGN.md,
+//   SCOPESOUP_META_REPO      a git repository (path) whose meta ref holds the items (docs/META_BRANCH.md,
 //                         "Items on a meta branch"); read straight from its object store; fetched and
 //                         written only with SCOPESOUP_META_WRITE=1 ("Writing to the meta branch")
 //   SCOPESOUP_META_WRITE     "1" to let Scope Soup create and edit items, append to their logs, and fetch and push the meta ref

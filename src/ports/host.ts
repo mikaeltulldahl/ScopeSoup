@@ -236,7 +236,7 @@ export interface LogLineInput {
   kind: string;
   /** The person or agent the line is from. */
   by: { who: string; agent: boolean };
-  /** The kind's own fields (docs/DESIGN.md, "Items on a meta branch"). */
+  /** The kind's own fields (docs/META_BRANCH.md, "Items on a meta branch"). */
   fields?: Record<string, unknown>;
   /**
    * Fields worked out from the item's log as it is at the moment of the write, inside the host's write (after any other write of this

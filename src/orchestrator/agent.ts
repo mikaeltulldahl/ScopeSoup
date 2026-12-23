@@ -1,7 +1,7 @@
 // The one interface between Scope Soup and an agent provider: the agent CLI Scope Soup starts for a session.
 // Everything that depends on which CLI runs sits behind it, in `providers/<name>/`: starting a session, reading its events,
 // resuming it, limiting its commands, reading usage, and asking for an answer that fits a schema. The runner, the cycle and
-// the board use only this. `docs/research/providers.md` is what it was shaped from.
+// the board use only this.
 
 import type { LocalRequest } from "../core/localTokens.ts";
 import type { ProjectConfig } from "../config/types.ts";

@@ -1,4 +1,4 @@
-// The item commands (docs/PEOPLE.md, "Claiming and handing back"): file, claim, hand back, release, list.
+// The item commands (docs/RUNNING.md, "Item commands"): file, claim, hand back, release, list.
 // One set of rules over the host ports, used by the command line (directly on the meta ref or on
 // GitHub) and by the server's endpoints (meta branch, when the server is up). It writes through the
 // existing writers: a `claimed`, `revision` and `released` line on the meta branch, an assignee, a pull

@@ -1,5 +1,5 @@
 // `items/<id>/log.jsonl`: one JSON object per line, append-only. Pure parsing, and the fold of a
-// log into the item's current picture. The format is in docs/DESIGN.md ("Items on a meta branch").
+// log into the item's current picture. The format is in docs/META_BRANCH.md ("Items on a meta branch").
 //
 // Nothing here is fatal: a line that cannot be read, or a known kind with fields that do not fit,
 // is kept with its problem and counted; a kind Scope Soup does not know is kept and counted.

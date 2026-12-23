@@ -1,5 +1,5 @@
 // The meta branch adapter: items and changes kept on a branch of the project's own repository
-// (docs/DESIGN.md). Reading needs nothing; with `allowWrites` it also
+// (docs/META_BRANCH.md). Reading needs nothing; with `allowWrites` it also
 // creates and edits items, appends to logs and shares the ref with the remote (writer.ts).
 
 import type { Actor, Change, Ref, WorkItem } from "../../model/types.ts";

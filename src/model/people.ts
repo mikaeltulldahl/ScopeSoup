@@ -1,4 +1,4 @@
-// What people and Scope Soup agree on when a person takes an item and hands it back (docs/PEOPLE.md).
+// What people and Scope Soup agree on when a person takes an item and hands it back.
 
 /** The label a hand-back puts on the pull request (GitHub): "Scope Soup, review this and take it on". */
 export const HANDBACK_LABEL = "scopesoup:review";

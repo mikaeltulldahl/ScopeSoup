@@ -1,6 +1,6 @@
 // Merging two histories of the meta ref, one commit at a time. Pure: the trees come in as maps
 // from path to entry, the log texts through a lookup, and the result is the set of paths to change
-// on top of the other side. The rules are in docs/DESIGN.md ("Writing to the meta branch").
+// on top of the other side. The rules are in docs/META_BRANCH.md ("Writing to the meta branch").
 
 import { isItemId } from "./ids.ts";
 import { mergeSettings, SETTINGS_FILE, SETTINGS_LOG } from "./settings.ts";

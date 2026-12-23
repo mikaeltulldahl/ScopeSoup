@@ -1,5 +1,5 @@
 // What the deny rules refuse, read as Claude Code documents its Bash rules: a `*` matches any text, a rule matches the whole command,
-// a trailing ` *` also matches the bare command and a trailing `:*` is a prefix. Checked against a real session too (docs/TRIALS.md).
+// a trailing ` *` also matches the bare command and a trailing `:*` is a prefix. Checked against a real session too.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
