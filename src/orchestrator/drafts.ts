@@ -10,7 +10,9 @@ import type { DraftRole, Ref, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import type { Host, NewWork, Page, WritePort } from "../ports/host.ts";
 import type { Store } from "../store/store.ts";
+import { itemName } from "./assumptions.ts";
 import { inertText, withoutMarks } from "./hostText.ts";
+import type { Finding } from "./jobs.ts";
 
 /** A draft as an agent gave it. Text from an agent: data. */
 export interface ProposedDraft {
@@ -36,6 +38,23 @@ export function asDrafts(value: unknown, hasMarkup: (value: unknown) => boolean)
     out.push({ title, description: text(given.description, 20_000), verification: text(given.verification, 5_000) });
   }
   return out.slice(0, MAX_DRAFTS);
+}
+
+const clipped = (text: string, chars: number): string => (text.length > chars ? `${text.slice(0, chars - 1)}…` : text);
+
+/** The one draft the `should` findings of an approved change of `item` become (`review.shouldFindings: "draft"`). Their text is data from an agent. */
+export function shouldDraft(item: Pick<WorkItem, "ref" | "title">, should: readonly Finding[]): ProposedDraft {
+  const name = itemName(item as WorkItem);
+  const listed = should.map((finding) => `- ${finding.file ? `\`${finding.file}\`: ` : ""}${clipped(finding.text.trim(), 600)}`).join("\n");
+  return {
+    title: `Follow-ups from the review of ${name} (${clipped(item.title.trim().replace(/\s+/g, " "), 60)})`,
+    description: [
+      `The review of ${name} ("${item.title}") approved its change and said ${should.length === 1 ? "this finding" : "these findings"} should still change:`,
+      listed,
+      `${name}'s change went on to the merge without ${should.length === 1 ? "it" : "them"}. One small change that does what the finding${should.length === 1 ? " says" : "s say"}.`,
+    ].join("\n\n"),
+    verification: `Each finding of the review of ${name} listed above is done.`,
+  };
 }
 
 /** Text as drafts are compared: case and spacing aside. */

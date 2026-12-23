@@ -43,9 +43,8 @@ import { triagedNow, triagedText } from "./recheck.ts";
 import type { PendingOverturn } from "./overturns.ts";
 import { dropOverturns, overturnMessage, overturnsFor } from "./overturns.ts";
 import { restructuringId, restructuringOf } from "./restructure.ts";
-import { findingKey, noProgress, shouldDraft } from "./progress.ts";
 import type { ProposedDraft, ProposedResult } from "./drafts.ts";
-import { proposeDrafts } from "./drafts.ts";
+import { proposeDrafts, shouldDraft } from "./drafts.ts";
 import type { ProjectConfig } from "../config/types.ts";
 import { aiLabelOf, reviewRoles, reviewSettings } from "../config/types.ts";
 import { busyWhy, duplicateAsked, duplicatePairSettled, isOpenItem, keepAboutOthers, linkedItem as namedItem, proposeRewrite, readWaitingAbouts, reportedDuplicates, writeWaitingAbouts } from "./aboutOthers.ts";
@@ -1432,11 +1431,11 @@ export async function sendBack(ctx: Context, job: Job, finding: string, what: st
     return;
   }
   // The same failing check (or conflict) as at the merge before: the same failure twice in a row ends the run.
-  if (failure && job.progress?.mergeQueue === failure) {
+  if (failure && job.mergeFailure === failure) {
     await park(ctx, job, "escalated", `${what}, the same failure as at the merge before. The same failure twice in a row ends the run. Nothing was pushed. ${finding}`);
     return;
   }
-  if (failure) job.progress = { ...job.progress, mergeQueue: failure };
+  if (failure) job.mergeFailure = failure;
   // The change goes back to its implementor: no hand-over is owed until a new revision is reviewed. A person's pick of the merge
   // queue was for the revision it sent back; what comes next goes as the level says.
   handOverTaken(job);
@@ -1881,15 +1880,12 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
       return next(ctx, job, "review", `The review found nothing left to do, but ${job.branch} has commits since. Next: review of those.`);
     }
     if (answer.verdict === "approve" && must.length === 0) {
-      // An approval starts the review rounds' progress afresh; the merge's stays.
-      if (job.progress?.mergeQueue) job.progress = { mergeQueue: job.progress.mergeQueue };
-      else delete job.progress;
       // A person overturned a decision while it was in review: back to the implementor, not on to the merge.
       if (overturnsBack(ctx, job)) return;
       // The `should` findings go back to the implementor once ("fix"), or become one draft and the merge goes on.
       const should = answer.findings.filter((finding) => finding.severity === "should" && finding.text.trim());
       if (should.length > 0 && reviewSettings(ctx.config).shouldFindings === "fix" && job.shouldSent === undefined) {
-        job.shouldSent = should.map(findingKey);
+        job.shouldSent = true;
         return backToImplementor(
           ctx, job, `The reviewer approves, and asks for these smaller changes before the merge:\n${formatFindings(should)}\nFix them and commit.`,
           `The review approves with ${plural(should.length, "\`should\` finding")}. Next: the implementor fixes them before the merge (review.shouldFindings "fix"); this round is not counted toward the limit of rounds.`,
@@ -1911,13 +1907,6 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
       const open = answer.findings.map((finding) => finding.text).join(" / ") || "none listed";
       return park(ctx, job, "escalated", `The review still asks for changes after ${plural(job.fixRounds, "round")} back to the implementor; the limit is ${max}. Open findings: ${open}`);
     }
-    // A round that got nowhere ends the run before the limit.
-    const stuck = noProgress(job.progress, must);
-    if (stuck) {
-      const open = answer.findings.map((finding) => finding.text).join(" / ") || "none listed";
-      return park(ctx, job, "escalated", `${stuck} After ${plural(job.fixRounds, "round")} back to the implementor (the limit is ${max}). Open findings: ${open}`);
-    }
-    job.progress = { ...job.progress, must: must.length, findings: must.map(findingKey) };
     job.fixRounds++;
     job.reviewSendBacks = (job.reviewSendBacks ?? 0) + 1;
     // A recorded decision that should have been a question: the implementor stops and asks it, and undoes nothing for it yet.

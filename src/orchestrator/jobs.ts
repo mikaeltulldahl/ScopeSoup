@@ -450,16 +450,10 @@ export interface Job {
   reviewSendBacks?: number;
   /** The model the last implement session started on, so a step-up is said once, when the model changes (#159). */
   implementModel?: string;
-  /**
-   * The progress guards' memory. `must` and `findings`: the `must` findings of the last review round that asked for changes
-   * (their count and `findingKey`s), cleared by an approval. `mergeQueue`: the last merging failure's key (`failureKey`).
-   */
-  progress?: { must?: number; findings?: string[]; mergeQueue?: string };
-  /**
-   * With `review.shouldFindings: "fix"`: the `findingKey`s of the `should` findings of an approval sent back to the implementor. They
-   * go back once; what an approval still says `should` after that merges and becomes a draft (#126).
-   */
-  shouldSent?: string[];
+  /** The last merging failure's key (`failureKey`): the same one again ends the run. */
+  mergeFailure?: string;
+  /** With `review.shouldFindings: "fix"`: the `should` findings of an approval went back to the implementor, which happens once (#126). */
+  shouldSent?: true;
   /**
    * The implementor answered done with nothing committed (#386), and what it said: the review checks that nothing is left; its
    * approval (`approved`) closes the Item as done, once no blocker and no child holds it, its changes send it back. Cleared when the

@@ -1851,28 +1851,16 @@ async function toReview(paths: string[], triage: Record<string, unknown> = TRIAG
 
 const musts = (...texts: string[]) => ({ verdict: "changes", findings: texts.map((text) => ({ severity: "must", text })) });
 
-test("progress: a review round that does not lower the must findings escalates before the round limit", async () => {
+test("review rounds go on to the limit whatever the review finds: other findings each time, more of them, or the same one again", async () => {
   const w = await toReview(["src/a.ts"]);
-  await step(w, "1", "succeeded", musts("Off by one.", "No test."));
-  await step(w, "1", "succeeded", { done: true, summary: "Tried." });
-  await step(w, "1", "succeeded", musts("Wrong time zone.", "Name is unclear."));
-  const job = w.job("1");
-  assert.equal(parkedOf(job)?.as, "escalated");
-  assert.equal(job?.fixRounds, 1);
-  assert.match(w.reasons("orchestrator.escalated")[0] ?? "", /^The review round left 2 `must` findings, not fewer than the 2 of the round before: a round that gets nowhere ends the run\. After 1 round back to the implementor \(the limit is 4\)\. Open findings: Wrong time zone\. \/ Name is unclear\./);
-  assert.deepEqual(roles(w), ["triage", "implement", "review", "implement", "review"]);
-});
-
-test("progress: fewer must findings go on; the same finding twice in a row escalates", async () => {
-  const w = await toReview(["src/a.ts"]);
-  await step(w, "1", "succeeded", musts("Off by one.", "No test.", "Wrong time zone."));
-  await step(w, "1", "succeeded", { done: true, summary: "Tried." });
-  await step(w, "1", "succeeded", musts("Missing doc.", "Name is unclear."));
-  assert.deepEqual([parkedOf(w.job("1")), roles(w).at(-1), w.job("1")?.progress?.must], [undefined, "implement", 2]);
-  await step(w, "1", "succeeded", { done: true, summary: "Tried again." });
-  await step(w, "1", "succeeded", musts("name  is UNCLEAR."));
-  assert.equal(parkedOf(w.job("1"))?.as, "escalated");
-  assert.match(w.reasons("orchestrator.escalated")[0] ?? "", /^The review gives the same finding as the round before: name {2}is UNCLEAR\. The same failure twice in a row ends the run\. After 2 rounds/);
+  for (const found of [musts("Off by one."), musts("Wrong time zone.", "Name is unclear."), musts("Name is unclear."), musts("Name is unclear.")]) {
+    await step(w, "1", "succeeded", found);
+    assert.deepEqual([parkedOf(w.job("1")), roles(w).at(-1)], [undefined, "implement"]);
+    await step(w, "1", "succeeded", { done: true, summary: "Fixed." });
+  }
+  await step(w, "1", "succeeded", musts("No test."));
+  assert.deepEqual([parkedOf(w.job("1"))?.as, w.job("1")?.fixRounds], ["escalated", 4]);
+  assert.match(w.reasons("orchestrator.escalated")[0] ?? "", /^The review still asks for changes after 4 rounds back to the implementor; the limit is 4\. Open findings: No test\./);
 });
 
 test("should findings with review.shouldFindings \"fix\" (the default): back to the implementor once, not counted as a round; what is left after it becomes a draft", async () => {

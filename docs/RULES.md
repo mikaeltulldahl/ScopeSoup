@@ -43,10 +43,6 @@ At level 4 only the merge queue pushes to the main branch for Scope Soup:
 - One batch at a time, built in the queue's own clone on the newest main.
 - Only the commit the check passed on is pushed, fast-forward, never forced, to `remoteUrl` and nowhere else. Git's hooks run.
 - If main moved meanwhile, the batch is built and checked again.
-- A failed check or a conflict goes back to the implementor. Scope Soup never resolves a conflict itself.
+- A failed check or a conflict goes back to the implementor. The same failure twice in a row goes to a person. Scope Soup never resolves a conflict itself.
 - Without a check nothing merges; the Item goes to a person.
 - After Stop nothing is pushed.
-
-## When review rounds get nowhere
-
-**Progress.** A review round must leave fewer `must` findings than the one before, and the same failure may not come twice in a row. Otherwise the Item goes to a person, also before the round limit (`persistence`).
