@@ -1,4 +1,4 @@
-// Scope Soup's app (decision 174): one address on this computer (http://127.0.0.1:4310) for every project, installable as a
+// Scope Soup's app (#382): one address on this computer (http://127.0.0.1:4310) for every project, installable as a
 // web app. It serves the app's page (web/app.html: a tab per project and a "+" tab), its manifest and icons, a small API under
 // /app/api/, and each project's own board under /p/<slug>/, passed through to that project's server (src/app/supervisor.ts)
 // with the prefix taken off. Requests keep their Host and Origin headers, so a project's server sees them as its own.

@@ -168,7 +168,7 @@ export function readThread(subject: Ref, comments: RestComment[], self: string |
     answers.push(record);
   };
 
-  // A person's review counts from whom `mayAnswer` names for a review (decision 221), or from the token's own login (the board's answer).
+  // A person's review counts from whom `mayAnswer` names for a review (#482), or from the token's own login (the board's answer).
   const reviewBy = (comment: RestComment, target: (typeof questions)[number]): boolean =>
     !target.question.review || (self !== null && comment.user?.login?.toLowerCase() === self) || mayAnswer(comment, true);
 
@@ -523,7 +523,7 @@ export interface ConventionsDeps {
   bodySha?(id: string): string | undefined;
   /** Scope Soup's records of the issues; absent on a board with no project configuration. */
   records?: Records;
-  /** Who besides the token may answer: people with push rights to the repository (decision 221). */
+  /** Who besides the token may answer: people with push rights to the repository (#482). */
   pushRights: PushRights;
 }
 

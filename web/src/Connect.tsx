@@ -1,5 +1,5 @@
-// Settings' "Connect to GitHub Issues" and "Connect to Jira" (#127, decision 98) and "Move back to the meta branch" (#134, decision
-// 99): a dialog that asks what the host needs, lets the server check it (the configuration, the token from the environment, one look
+// Settings' "Connect to GitHub Issues" and "Connect to Jira" (#127) and "Move back to the meta branch" (#134):
+// a dialog that asks what the host needs, lets the server check it (the configuration, the token from the environment, one look
 // at the host, no agent session running anywhere) and say what it would do, and only then connects. The host the Items are on now
 // lists its open Items (or issues); the ticked ones move. In join mode ("Set up this machine") the host is the project's, shown and
 // not changed: only this machine's part is asked for. The token is never asked for here: the server says which variable to set.

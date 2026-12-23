@@ -28,7 +28,7 @@ test("compareItems: Items with a triage first (bugs ahead), then the rest by pri
   assert.deepEqual([...items].sort(compareItems(["bug"], {}, items)).map((item) => item.ref.id), ["5", "4", "3", "1", "2", "6"]);
 });
 
-test("readyItems holds a parent while children are open, and starts one whose children are all done (decision 175); labels do not matter", () => {
+test("readyItems holds a parent while children are open, and starts one whose children are all done (#386); labels do not matter", () => {
   const items = [work(1, { openChildren: 2, children: 2 }), work(2, { openChildren: 0, children: 2 }), work(3, { labels: ["go"] }), work(4, { labels: ["go"], openChildren: 1, children: 1 })];
   const { ready, held } = readyItems(items, [], {}, T0);
   assert.deepEqual(ready.map((item) => item.ref.id), ["2", "3"]);
@@ -46,7 +46,7 @@ test("the orchestrator picks planOrder's ready Items in its order, passing over 
   assert.deepEqual(picks, ["1", "2", "9"]);
 });
 
-test("readyItems holds a Backlog Item (decision 121) and planOrder keeps it in the one order", () => {
+test("readyItems holds a Backlog Item (#221) and planOrder keeps it in the one order", () => {
   const items = [work(1, { backlog: true, priority: "minor" }), work(2), work(3, { backlog: true, priority: "critical" })];
   const { ready, held } = readyItems(items, [], {}, T0);
   assert.deepEqual(ready.map((item) => item.ref.id), ["2"]);

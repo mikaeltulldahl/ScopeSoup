@@ -65,7 +65,7 @@ export function streamTokens(path: string | undefined, provider?: string): numbe
 }
 
 /**
- * What each of `wanted` used, in what its plan counts (decision 209), by Scope Soup's session id; a session with nothing known is
+ * What each of `wanted` used, in what its plan counts, by Scope Soup's session id; a session with nothing known is
  * left out. Dollars only for a session on an API key; a monthly allowance's unit from the session's result (premium
  * requests); else each window's share as the pacing estimates it (`sessionUse` over the Usage tab's split, `windowSplit`: every
  * session that draws on the windows then, of this project and of the other projects in `histories`).
@@ -106,7 +106,7 @@ function plotSteps(ms: number): number {
   return Math.min(720, Math.round(ms / HOUR));
 }
 
-/** What the machine's store tells the Usage page (decisions 213 and 215). */
+/** What the machine's store tells the Usage page (#384). */
 export interface MachineUsage {
   /** The other projects' shares: their newest readings and their month's requests. */
   others?: readonly ProjectShare[];
@@ -117,7 +117,7 @@ export interface MachineUsage {
 }
 
 /**
- * The Usage page, for the account (decision 215): per window the newest reading with the status line's forecast (planned with the
+ * The Usage page, for the account (#384): per window the newest reading with the status line's forecast (planned with the
  * snapshot's sessions, pause and planned sessions), the budget, how full it got over the span, and who used it: this project's
  * roles, each other project on the machine, and outside Scope Soup (no session of any project ran).
  */
@@ -130,11 +130,11 @@ export function buildUsageView(store: Store, snapshot: Snapshot, span: { span: s
   // window since its last reset; the sessions of that time too.
   const since = from - 8 * 24 * HOUR;
   // The account's readings: this project's and the other projects' (each reads the same windows), and every project's sessions that
-  // draw on the windows (decision 220).
+  // draw on the windows.
   const { own: samples, samples: accountSamples, sessions: accountSessions, local } = windowSplit(store, snapshot.sessions, histories, { from: since, to }, (session) => streamTokens(session.streamPath, session.provider));
   const inSpan = snapshot.sessions.filter((session) => Date.parse(session.startedAt) < to && (session.finishedAt === undefined ? to : Date.parse(session.finishedAt)) > from)
     .map((session) => ({ tokens: session.finishedAt === undefined ? undefined : streamTokens(session.streamPath, session.provider) }));
-  // The newest reading of any project on the machine (decision 213): the windows are the account's.
+  // The newest reading of any project on the machine (#384): the windows are the account's.
   const latest = newestReading([samples.at(-1), ...others.map((share) => share.reading)], to) ?? undefined;
   const load = forecastLoad(buildIndex(snapshot));
   const windows = (["five_hour", "seven_day"] as const).map((kind): UsagePageWindow => {
@@ -156,7 +156,7 @@ export function buildUsageView(store: Store, snapshot: Snapshot, span: { span: s
   const allowances = plans.map((plan): AllowanceView => {
     const period = allowancePeriod(to, plan.resetDay);
     const use = allowanceUse(allowanceSessionUse(store, plan.provider), period);
-    // The month is the account's: the other projects on the machine count in what is used (decision 213).
+    // The month is the account's: the other projects on the machine count in what is used (#384).
     const elsewhere = allowanceUse(allowanceElsewhere(others, plan.provider, period), period).used;
     return {
       provider: plan.provider, label: plan.label, unit: plan.unit, setting: plan.setting, from: new Date(period.start).toISOString(), resetsAt: new Date(period.end).toISOString(),

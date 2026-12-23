@@ -1,4 +1,4 @@
-// The meta branch's format (decision 63). The file `format` at the root of the meta tree holds a whole number and a
+// The meta branch's format. The file `format` at the root of the meta tree holds a whole number and a
 // line end. It is raised only for a breaking change: a field whose meaning changes, a new required field, a moved file.
 // A meta branch without the file is format 0: everything Scope Soup wrote before the format entry. Format 1 is format 0 with the file;
 // nothing else differs, so the step from 0 to 1 only writes it.

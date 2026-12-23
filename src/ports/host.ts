@@ -174,7 +174,7 @@ export interface NewWork {
   body?: string;
   /** Default `todo`. */
   state?: WorkState;
-  /** Backlog or To do (decision 121). Default Backlog: only a person's pick puts a new Item straight in To do. */
+  /** Backlog or To do (#221). Default Backlog: only a person's pick puts a new Item straight in To do. */
   lane?: ItemLane;
   labels?: string[];
   parent?: Ref;
@@ -194,7 +194,7 @@ export interface WorkPatch {
   title?: string;
   body?: string;
   state?: WorkState;
-  /** Moves an open Item between Backlog and To do (decision 121). */
+  /** Moves an open Item between Backlog and To do (#221). */
   lane?: ItemLane;
   labels?: string[];
   parent?: Ref | null;
@@ -376,7 +376,7 @@ export class WriteLater extends Error {
 }
 
 /**
- * A write held back because whether a reply's author may answer could not be read now (GitHub's push rights, decision 221): a
+ * A write held back because whether a reply's author may answer could not be read now (GitHub's push rights, #482): a
  * `WriteLater` that says so, so a caller can tell it from a failed write. What the write keeps all the same was kept.
  */
 export class UnsureLater extends WriteLater {
@@ -500,7 +500,7 @@ export interface WritePort {
   logLinks?(work: Ref, change: { links?: LinkDelta; parent?: string | null }): Promise<string | null>;
   /**
    * Keeps in the issue's record what Scope Soup kept of an Item that moved here and the host has no field for: a vote and a person's size
-   * and paths (decision 177). One commit; a `carried` line in it says it is done, so a second call writes nothing, and a vote or size a
+   * and paths (#394). One commit; a `carried` line in it says it is done, so a second call writes nothing, and a vote or size a
    * person set on the issue meanwhile is never overwritten. Returns what it wrote. Throws when it was not written.
    */
   carryOver?(work: Ref, facts: CarriedFacts): Promise<{ vote: boolean; scope: boolean }>;

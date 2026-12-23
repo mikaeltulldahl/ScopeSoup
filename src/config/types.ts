@@ -50,7 +50,7 @@ export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
 export const PROVIDER_NAMES = ["claude", "copilot"] as const;
 export type ProviderName = (typeof PROVIDER_NAMES)[number];
 
-/** Triage's size of an Item: the implementor's effort (decision 105). */
+/** Triage's size of an Item: the implementor's effort (#159). */
 export const TASK_SIZES = ["small", "medium", "large"] as const;
 export type TaskSize = (typeof TASK_SIZES)[number];
 
@@ -60,7 +60,7 @@ export interface RoleConfig {
   /** The model, in the words of the role's provider. */
   model: string;
   /**
-   * Implement only: the model per triage size (decision 105). A size left out, or the whole map, takes `model`. With it, the
+   * Implement only: the model per triage size (#159). A size left out, or the whole map, takes `model`. With it, the
    * implementor steps up to the next stronger known model after two send-backs by review.
    */
   modelBySize?: Partial<Record<TaskSize, string>>;
@@ -198,7 +198,7 @@ export interface JiraHostConfig {
   childIssueType?: string;
   /**
    * The transition (or the status it goes to) per target; defaults "Backlog", "To Do", "In Progress", "Done", "Won't Do". `backlog`
-   * is also the status read as Backlog (decision 121): an issue in it waits for a person to move it to To do.
+   * is also the status read as Backlog (#221): an issue in it waits for a person to move it to To do.
    */
   transitions?: Partial<Record<"backlog" | "todo" | "doing" | "done" | "abandoned", string>>;
   /** The resolution a transition's screen gets when it asks for one; defaults "Done", "Won't Do", "Duplicate". */
@@ -246,8 +246,8 @@ export function mediaSettings(config: Pick<ProjectConfig, "media">): MediaConfig
 }
 
 /**
- * The review's project settings. What a reviewer's `should` findings on an approved change do (decision 95), and whether a person reviews
- * an approved change before the merge queue (level 4, decision 212). Absent: `fix`, and a person reviews only Items with the label.
+ * The review's project settings. What a reviewer's `should` findings on an approved change do (#126), and whether a person reviews
+ * an approved change before the merge queue (level 4, #462). Absent: `fix`, and a person reviews only Items with the label.
  */
 export interface ReviewConfig {
   /** "fix": back to the implementor once before the merge. "draft": the change merges and they become one Item draft. */
@@ -300,7 +300,7 @@ export function parallelReviewers(config: Pick<ProjectConfig, "review">): boolea
   return reviewRoles(config).length > 1 && config.review?.roleMode === "parallel";
 }
 
-/** The label on Items an AI made or rewrote (#129; decision 97). A project setting. Absent: off. */
+/** The label on Items an AI made or rewrote (#129; ). A project setting. Absent: off. */
 export interface LabelsConfig {
   /** The label's name, or false for none. */
   aiGenerated: string | false;
@@ -317,7 +317,7 @@ export function aiLabelOf(config: Pick<ProjectConfig, "labels">): string | undef
 /**
  * How long the prompt cache of the sessions Scope Soup starts stays warm after their last request (#338). A project setting, which
  * each provider passes on to its sessions as it can (`AgentProvider.cacheMinutes`). An implementor that stopped to ask holds its Item
- * for a quick answer until shortly before its cache would go cold (decision 139). On API-key billing a 1-hour cache write costs 2x the
+ * for a quick answer until shortly before its cache would go cold (#271). On API-key billing a 1-hour cache write costs 2x the
  * input price, a 5-minute one 1.25x.
  */
 export const PROMPT_CACHE_TTLS = ["5m", "1h"] as const;

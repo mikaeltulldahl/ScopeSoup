@@ -179,7 +179,7 @@ test("an item run to reviewed is found where it was after the local store is del
   assert.equal(second.requests.length, 0);
 });
 
-test("the reviewer's word on a person's review criterion goes into the log with the review, so a deleted store reads it back (decision 212)", async () => {
+test("the reviewer's word on a person's review criterion goes into the log with the review, so a deleted store reads it back (#462)", async () => {
   const { host, item } = await project();
   const first = start(host);
   await first.run();
@@ -238,7 +238,7 @@ test("a pending question and its later answer both survive the deleted local sto
   assert.deepEqual(answers.map((answer) => [answer.answer, answer.question]), [["letters", "Letters or digits in ids?"]]);
   assert.equal(third.requests.length, 1);
   assert.equal(third.requests[0]?.role, "triage");
-  // In the earlier rounds, after the triage that asked it (decision 112).
+  // In the earlier rounds, after the triage that asked it (#176).
   assert.match(third.requests[0]?.vars.history ?? "", /Triage 1: [^\n]*\nA person answered "Letters or digits in ids\?": letters\n/);
 });
 
@@ -355,7 +355,7 @@ test("a log read back: mid-session starts that step again, a new item and a pers
   assert.equal(jobFromLog({ ...workItem([line("session", { role: "triage", next: "implement" })]), state: "done" }), null);
 });
 
-test("a log read back: an approving review's findings keep their severity, so its `should` findings leave it approved (decision 221)", () => {
+test("a log read back: an approving review's findings keep their severity, so its `should` findings leave it approved (#482)", () => {
   const reviewed = (lines: LogRecord[]) => jobFromLog(workItem([
     line("session", { role: "implement", outcome: "succeeded", summary: "Added it.", next: "review" }), line("revision", { sha: SHA1, branch: "scopesoup/A-9" }), ...lines,
   ]))!;
@@ -440,7 +440,7 @@ test("a failed hand-over is read back at the step whose work it hands over, not 
   }
 });
 
-test("a person's review answered before the store was lost is read back: findings go to the implementor, Approve to the hand-over, whatever the setting (decision 212)", () => {
+test("a person's review answered before the store was lost is read back: findings go to the implementor, Approve to the hand-over, whatever the setting (#462)", () => {
   const set = "1@2026-11-18T10:05:00.000Z";
   const person = { who: "robin", agent: false };
   const reviewed = [
@@ -616,7 +616,7 @@ test("an implementer's question with options survives a deleted store, and the a
   }
   await second.run();
   assert.equal(second.requests.length, 1);
-  // In the earlier rounds, after the implement session that asked it (decision 112).
+  // In the earlier rounds, after the implement session that asked it (#176).
   assert.match(second.requests[0]?.vars.history ?? "", /Implement 1: [^\n]*\nA person answered "Digits or letters\?": digits\n/);
 });
 });

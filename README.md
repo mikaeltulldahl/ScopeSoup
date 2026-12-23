@@ -140,6 +140,6 @@ Version 0.10. The core loop (triage, implement, review, merge queue on the meta 
 - [docs/RUNNING.md](docs/RUNNING.md): install, upgrade, configuration keys, running, Item commands and releases.
 - [docs/RULES.md](docs/RULES.md): the rules that always hold, and the levels in full.
 - [docs/PEOPLE.md](docs/PEOPLE.md): people taking Items by hand: claiming, handing back, and the same road to main.
-- [docs/DESIGN.md](docs/DESIGN.md) and [docs/DECISIONS.md](docs/DECISIONS.md): how it is built, and the decisions behind it.
+- [docs/DESIGN.md](docs/DESIGN.md): how it is built. Why something is as it is: the issue or pull request that made it.
 
 MIT licence.

@@ -31,7 +31,7 @@ describe("the claim that stands", () => {
     assert.equal(holder([claimed(1, "a", 30), claimed(30, "b", 100), claimed(31, "a", 200)]), "b");
   });
 
-  test("it makes an open Item doing and takes it out of Backlog (decision 121); beside an assignee the person is the holder", () => {
+  test("it makes an open Item doing and takes it out of Backlog (#221); beside an assignee the person is the holder", () => {
     const record = foldRecord(ONE, [claimed(1, "a", 100)]);
     const item = applyRecord(work("1", { backlog: true }), record, true, Date.parse(T(5)));
     assert.deepEqual([item.state, item.backlog, item.holder], ["doing", undefined, { actor: { id: "scopesoup@a", name: "scopesoup on a", bot: true }, until: T(100) }]);

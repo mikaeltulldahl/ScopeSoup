@@ -24,7 +24,7 @@ export function historyOf(item: WorkItem): HistoryLine[] {
   const lines: HistoryLine[] = [];
   const seen = new Set<string>();
   for (const entry of item.hostRecord?.log ?? []) {
-    // A restructuring is begun once; the lines that keep it are for the machines (decision 183).
+    // A restructuring is begun once; the lines that keep it are for the machines (#418).
     if (entry.kind === "restructuring" && entry.fields.follows !== undefined) continue;
     lines.push(line(entry.at, actorOfWriter(entry.by), entry.kind, describeLine({ kind: entry.kind, data: entry.fields, at: entry.at })));
   }

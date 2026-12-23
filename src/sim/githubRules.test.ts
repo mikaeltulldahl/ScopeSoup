@@ -36,7 +36,7 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
     ]);
   });
 
-  test("P9: an `A1:` reply from a read-only member or from an app's account answers nothing (decision 221)", async () => {
+  test("P9: an `A1:` reply from a read-only member or from an app's account answers nothing (#482)", async () => {
     // v 76 replies as the read-only member, v 7 as the app.
     for (const v of [76, 7]) {
       await holdsOn("P9", { items: 6, level: 2, slots: 2, steps: 80, profile: "normal", on: "github" }, [
@@ -430,7 +430,7 @@ describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
     ]);
   });
 
-  test("B7: seed 20 at level 4, shrunk again (#486): a person's review of the change (decision 212) is a step of its own, on top of three asks", async () => {
+  test("B7: seed 20 at level 4, shrunk again (#486): a person's review of the change (#462) is a step of its own, on top of three asks", async () => {
     await holdsOn("B7", { items: 6, level: 4, slots: 3, steps: 120, profile: "normal", on: "github", personReviews: true }, [
       { kind: "on-github", item: "1002", act: "assign", v: 748004 },
       { kind: "on-github", item: "1002", act: "assign", v: 347639 },

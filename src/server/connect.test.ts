@@ -1,4 +1,4 @@
-// Settings' connect dialogs (#127, decision 98): `POST /api/connect` says what connecting would do, or why it cannot, and writes
+// Settings' connect dialogs (#127): `POST /api/connect` says what connecting would do, or why it cannot, and writes
 // only when confirmed; from the meta branch it moves the ticked Items; in join mode it sets up this machine only. The token comes
 // from the given environment, the hosts are the fakes, the shared settings are in memory and the meta branch's writes are recorded.
 
@@ -480,7 +480,7 @@ describe("POST /api/connect back to the meta branch (#134)", { concurrency: 4 },
     }
   });
 
-  test("the plan says which priority and labels come, and which do not (decision 189)", async () => {
+  test("the plan says which priority and labels come, and which do not (#430)", async () => {
     const github = tides();
     Object.assign(github.issues.get("1")!, { labels: [{ name: "charts" }, { name: "priority:minor" }, { name: "scopesoup:todo" }] });
     const s = await setUp(deps(github), { own: BARE, shared: GITHUB, meta: fakeMeta("B") });

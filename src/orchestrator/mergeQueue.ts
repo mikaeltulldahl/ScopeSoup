@@ -1,4 +1,4 @@
-// The merge queue lease: only one machine merges at a time (decision 31). The lease is a chain of empty
+// The merge queue lease: only one machine merges at a time. The lease is a chain of empty
 // commits on `refs/scopesoup/merge-queue` of the remote, next to the meta ref. Each commit's message holds
 // one JSON line: who took the lease, until when, or that it was let go.
 //
@@ -14,7 +14,7 @@
 //
 // The same lease holds a unit of a shared resource (`resources.ts`): one ref per unit, named by `ref`.
 //
-// Singleplayer (`multiplayer: false`, decision 93): nothing is fetched or pushed under `refs/scopesoup/`, and what an earlier
+// Singleplayer (`multiplayer: false`, #125): nothing is fetched or pushed under `refs/scopesoup/`, and what an earlier
 // multiplayer run left there is left alone. The same chain is kept on a local ref instead (`refs/scopesoup-local/lease/...`),
 // moved by compare-and-swap (`update-ref` with the old value) and never pushed, so two Scope Soup processes on one clone still
 // exclude each other. Its lines name the process too (`pid`): a lease of a process that is no longer running is free.

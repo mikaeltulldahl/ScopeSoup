@@ -90,7 +90,7 @@ export function copilotRules(allowedTools: readonly string[], level = 0): Copilo
 }
 
 /**
- * What a person is told wherever a role is set to Copilot (the Settings page, `docs/RUNNING.md`, `docs/DECISIONS.md`): a Copilot
+ * What a person is told wherever a role is set to Copilot (the Settings page, `docs/RUNNING.md`): a Copilot
  * rule names a program and its first word, never a flag, so a role that may run `git commit` or `git push` on Copilot runs them with
  * any flags. The prompt forbids `--no-verify` and force pushes there; nothing on the command line holds it to that.
  */
@@ -144,7 +144,7 @@ export interface CopilotLaunchRequest {
 
 /**
  * `--additional-mcp-config`'s JSON for a role's servers, or null for none. `env` carries `${NAME}` for the CLI to fill from the
- * environment, so no value is in the command line or any file (not verified against the real CLI: docs/DECISIONS.md).
+ * environment, so no value is in the command line or any file (not verified against the real CLI).
  */
 export function mcpConfigJson(servers: Record<string, McpServer> | undefined): string | null {
   const entries = Object.entries(servers ?? {});

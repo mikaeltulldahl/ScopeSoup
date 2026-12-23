@@ -150,7 +150,7 @@ test("priority: set on creation, edited, cleared, logged and shown on the card; 
   assert.equal((await post("/api/item/edit", { ref, priority: "urgent" })).status, 400);
 });
 
-test("Abandoned picked over a running session marks its job for the tick to end that session now (decision 104)", async () => {
+test("Abandoned picked over a running session marks its job for the tick to end that session now (#156)", async () => {
   const made = await post("/api/items", { title: "Oil the hinges", body: "", verification: "", labels: "", blockedBy: [] });
   const ref = made.body.ref as string;
   const page = await getJson<ItemPage>(`/api/item?ref=${ref}`);
@@ -227,7 +227,7 @@ test("a lane edit to Backlog whose restart could not be written changes nothing,
   assert.equal(lines.filter((line) => line.restart === "todo").length, 1);
 });
 
-test("Backlog and To do (decision 121): a new Item is in Backlog, Create in To do is not; Backlog drops the work; Implement anyway moves it to To do", async () => {
+test("Backlog and To do (#221): a new Item is in Backlog, Create in To do is not; Backlog drops the work; Implement anyway moves it to To do", async () => {
   const backlog = await post("/api/items", { title: "Tide graph" });
   const now = await post("/api/items", { title: "Tide graph now", todo: true });
   const pageOf = (ref: unknown) => getJson<ItemPage>(`/api/item?ref=${String(ref)}`);

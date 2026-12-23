@@ -8,7 +8,7 @@ import { ago, clockTime, percent } from "./format.ts";
 /** Without a good sharing round for this long, the status line says the shared state may be old. */
 const STALE_SHARE_MS = 5 * 60_000;
 
-/** This machine's state has not been shared with the remote for 30 minutes (decision 160): one notice for the machine, on its own board. */
+/** This machine's state has not been shared with the remote for 30 minutes (#347): one notice for the machine, on its own board. */
 export function UnsharedNotice({ notice }: { notice: NonNullable<BoardView["unshared"]> }) {
   const now = useNow();
   return (
@@ -27,7 +27,7 @@ function Meter({ value }: { value: number }) {
   );
 }
 
-/** `unshared`: the board shows the notice for this machine's unshared state (decision 160), so the status line does not say it too. */
+/** `unshared`: the board shows the notice for this machine's unshared state (#347), so the status line does not say it too. */
 /** `rewind`: the Overview can be rewound (Items on the meta branch, #454): a button at the line's end puts it in the past. */
 export function StatusLine({ status, unshared, rewind }: { status: Status; unshared?: boolean; rewind?: boolean }) {
   const now = useNow();

@@ -1,4 +1,4 @@
-// Approve and Deny of draft Items (decision 173) over HTTP. On a meta branch project Approve clears the mark; on a GitHub project it
+// Approve and Deny of draft Items (#339) over HTTP. On a meta branch project Approve clears the mark; on a GitHub project it
 // moves the draft there (one issue, made only then) and keeps its link to the Item it was proposed from; Deny closes it as abandoned,
 // in History. All names are synthetic; the meta branch is the simulator's in memory and GitHub is the fake one.
 
@@ -108,7 +108,7 @@ describe("draft Items on a meta branch project", { concurrency: 1 }, () => {
     }
   });
 
-  test("an approved draft whose change waits for a person's review takes Approve as that review, not as a stale draft answer (decision 212)", async () => {
+  test("an approved draft whose change waits for a person's review takes Approve as that review, not as a stale draft answer (#462)", async () => {
     const s = await setUp({ metaProject: true });
     try {
       const source: Ref = { host: "metaBranch", kind: "work", id: "A-1" };
@@ -118,7 +118,7 @@ describe("draft Items on a meta branch project", { concurrency: 1 }, () => {
       const ref = s.store.list<WorkItem>("work").find((work) => refKey(work.ref) === key)!.ref;
       const head = "2".repeat(40);
       // Parked as a person's review is parked: on the reviewer's approval of that revision, without which an Approve counts for nothing
-      // (decision 221).
+      // (#482).
       saveJobs(s.store, { [key!]: { item: ref, workspace: "w", branch: `scopesoup/${ref.id}`, failures: 0, fixRounds: 0, review: { verdict: "approve", findings: [] }, startedAt: AT, reviewedHead: head, at: { kind: "parked", step: "review", parked: { as: "needs-review", reason: "A person reviews it before the merge queue.", at: AT } } } });
       const got = await s.call("/api/answers", "mira", { ref: key, answers: [{ answer: "Approve: into the merge queue" }] });
       assert.equal(got.status, 200, JSON.stringify(got.body));

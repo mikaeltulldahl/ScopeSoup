@@ -1,4 +1,4 @@
-// The machine's store (decision 213): one pace for the projects on a machine. The file store itself, and the pace, the usage stop and
+// The machine's store (#384): one pace for the projects on a machine. The file store itself, and the pace, the usage stop and
 // Copilot's month read through it.
 
 import assert from "node:assert/strict";
@@ -64,7 +64,7 @@ describe("the machine's store", { concurrency: 4 }, () => {
     assert.deepEqual(b.budgets(), DEFAULT_BUDGETS);
   });
 
-  test("no cap is a budget of null (decision 226): written and read back as null, and refused in no other shape", () => {
+  test("no cap is a budget of null: written and read back as null, and refused in no other shape", () => {
     const dir = folder();
     const a = folderMachineStore(dir, "a");
     assert.deepEqual(a.setBudgets({ seven_day: null }), { five_hour: 0.8, seven_day: null });
@@ -303,14 +303,14 @@ describe("the machine's store, read by projects at once", { concurrency: 4 }, ()
     const dataDir = join(configDir, "data");
     openMachineStore(home, dataDir, configFile).write(share());
     const entries = readManifest(manifestPath(configFile));
-    // The history (decision 215) is a file of the project's in the store too.
+    // The history (#384) is a file of the project's in the store too.
     const dir = machineStoreDir(home, dataDir);
     assert.deepEqual(entries.map((each) => each.kind === "folder" ? each.path : ""), [projectFile(dir, projectKey(dataDir)), historyPath(dir, projectKey(dataDir))]);
   });
 });
 
-describe("the projects' histories, for the Usage tab (decision 215)", { concurrency: 4 }, () => {
-  test("a project writes its name, its sessions' times and agent session ids (decision 228) and its readings; the others read them, not their own nor the same config under another name", () => {
+describe("the projects' histories, for the Usage tab (#384)", { concurrency: 4 }, () => {
+  test("a project writes its name, its sessions' times and agent session ids and its readings; the others read them, not their own nor the same config under another name", () => {
     const dir = folder();
     const a = folderMachineStore(dir, "a", { config: "/srv/a/scopesoup.config.json" });
     const b = folderMachineStore(dir, "b", { config: "/srv/b/scopesoup.config.json" });
@@ -352,7 +352,7 @@ describe("the projects' histories, for the Usage tab (decision 215)", { concurre
     store.close();
   });
 
-  test("sessions that draw on no window are not told to the other projects as window sessions; Copilot's requests still are (decision 220)", () => {
+  test("sessions that draw on no window are not told to the other projects as window sessions; Copilot's requests still are", () => {
     const store = openStore(":memory:");
     const at = "2026-11-25T12:00:00.000Z";
     store.put(session("c1", ref("work", 1), { status: "running", provider: "copilot", startedAt: "2026-11-25T11:50:00.000Z" }), "test", at);
@@ -363,7 +363,7 @@ describe("the projects' histories, for the Usage tab (decision 215)", { concurre
     store.close();
   });
 
-  test("this project's own running Copilot session does not count against the windows in its pace (decision 220)", () => {
+  test("this project's own running Copilot session does not count against the windows in its pace", () => {
     const store = openStore(":memory:");
     store.addUsageSample(reading("2026-11-25T11:59:00.000Z", 0.3));
     const alone = pacer(store, config(), NOW, memoryMachine().project("a")).fits(32).count;
@@ -372,7 +372,7 @@ describe("the projects' histories, for the Usage tab (decision 215)", { concurre
     store.close();
   });
 
-  test("the pace's estimate splits a rise with the other projects' sessions, as the Usage tab does (decision 220)", () => {
+  test("the pace's estimate splits a rise with the other projects' sessions, as the Usage tab does", () => {
     const store = openStore(":memory:");
     // Three implementors of 40 minutes, each with a rise of 12 points over its run; another project ran over the same times.
     const slots = [9, 10, 11].map((hour) => ({ startedAt: `2026-11-25T${String(hour).padStart(2, "0")}:00:00.000Z`, finishedAt: `2026-11-25T${String(hour).padStart(2, "0")}:40:00.000Z` }));

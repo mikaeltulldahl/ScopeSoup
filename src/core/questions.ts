@@ -37,7 +37,7 @@ export function linkAsked(subject: Ref, text: string): { type: LinkType; item: R
 }
 
 /**
- * The snapshot as a person is asked (decision 184): a triage's link proposal about an Item that is closed asks nothing, on any board,
+ * The snapshot as a person is asked (#422): a triage's link proposal about an Item that is closed asks nothing, on any board,
  * before the machine that asked has withdrawn it. The rewrite it came with still waits.
  */
 export function asksNow(snapshot: Snapshot): Snapshot {

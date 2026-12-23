@@ -109,7 +109,7 @@ test("the plot rises with the readings, split the same way as the shares, and ho
   near(result.points[6]!.parts.triage!, shares.triage);
 });
 
-test("another project's session counts under its `who`, in the shares, the sessions and the plot, not as outside (decision 215)", () => {
+test("another project's session counts under its `who`, in the shares, the sessions and the plot, not as outside (#384)", () => {
   // 0.4 over 0-60: here an implementor 0-60, another project's session 30-60 (split by run time), nobody before 0.
   const sessions = [run(1, "implement", 0, 60), { ...run(2, "implement", 30, 60), who: "project:other" }];
   const result = attributeUsage([reading(0, 0), reading(60, 0.4)], sessions, "five_hour", options);

@@ -1,4 +1,4 @@
-// The notice for a machine whose state is not shared (decision 160), with a real writer and git: a remote that refuses its pushes,
+// The notice for a machine whose state is not shared (#347), with a real writer and git: a remote that refuses its pushes,
 // and one that cannot be reached. All names are synthetic.
 
 import assert from "node:assert/strict";

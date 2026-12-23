@@ -157,7 +157,7 @@ export function cleanUp(home: string, now: Date, beforeUpgrade = false, alive: (
   const previous = previousFolder(home);
   const cleanDay = state?.startedAt !== undefined && !state.failedStart && now.getTime() - Date.parse(state.startedAt) >= CLEAN_DAY_MS;
   // A folder a live process runs from stays, whatever the policy says: the app and its other projects keep their version
-  // until they are restarted (decision 174), when one project upgraded.
+  // until they are restarted (#382), when one project upgraded.
   const keep = new Set([current, ...(previous && !beforeUpgrade && !cleanDay ? [previous] : []), ...foldersInUse(home, alive)]);
   const removed: string[] = [];
   for (const folder of versionFolders(home)) {

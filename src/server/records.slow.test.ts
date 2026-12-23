@@ -1,4 +1,4 @@
-// Scope Soup's records of GitHub's and Jira's issues on a real meta branch (decision 176): two machines with a clone each of one origin,
+// Scope Soup's records of GitHub's and Jira's issues on a real meta branch (#399): two machines with a clone each of one origin,
 // on the fake GitHub and the fake Jira. What one machine writes leaves nothing on the issue and is the other's after one fetch; votes
 // order both boards; of two claims at once one stands; singleplayer pushes nothing. All names are synthetic.
 

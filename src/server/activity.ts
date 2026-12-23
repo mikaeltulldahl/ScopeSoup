@@ -23,7 +23,7 @@ export function activityView(store: Store, settings: SettingsSave[], now: Date, 
       batches: store.list<Batch>("batch"),
       events: store.eventsOfKinds(ACTIVITY_EVENTS, MAX_EVENTS),
       settings,
-      // What the last week's sessions used where they bill no dollars (decision 209); older rows keep only their dollars.
+      // What the last week's sessions used where they bill no dollars; older rows keep only their dollars.
       uses: sessionUses(store, sessions.filter((session) => Date.parse(session.startedAt) >= now.getTime() - USES_MS), now, histories),
     },
     now.toISOString(),

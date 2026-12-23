@@ -36,7 +36,7 @@ type SettingName = (typeof SETTINGS)[number];
 /** What a role set to the Copilot provider is told (`COPILOT_WARNING` in src/orchestrator/providers/copilot/command.ts; the board reads no server code). */
 const COPILOT_WARNING = "Copilot's rules name a program and its first word only (such as git push), never a flag. So --no-verify and --force cannot be refused on Copilot: this role may use them on any git command it may run, and only its prompt says not to. Protect the main branch on the remote (no force push) to be safe.";
 
-/** Singleplayer or multiplayer, as the page names them (decision 93). */
+/** Singleplayer or multiplayer, as the page names them (#125). */
 const PLAYERS: [boolean, string, string][] = [
   [false, "Singleplayer", "Scope Soup stays on this machine: nothing under refs/scopesoup/ is pushed."],
   [true, "Multiplayer", "Several machines share the Items, the merge queue and (if on) images through the remote."],
@@ -64,9 +64,9 @@ interface Draft {
   media: { push: boolean; keepDays: string; keepMode: "never" | "after" };
   /** Multiplayer (refs/scopesoup/* shared on the remote) or singleplayer (they stay in this clone): this machine's. */
   multiplayer: boolean;
-  /** What a reviewer's `should` findings on an approved change do (decision 95). */
+  /** What a reviewer's `should` findings on an approved change do (#126). */
   shouldFindings: "fix" | "draft";
-  /** Whether a person reviews an approved change before the merge queue (decision 212), its paths one per line, and its criterion in words. */
+  /** Whether a person reviews an approved change before the merge queue (#462), its paths one per line, and its criterion in words. */
   person: { reviews: "never" | "criteria" | "always"; paths: string; criteria: string };
   /** Focused reviewers (#463): each role's name, its focus in words or a file of the repository, its model ("" for the reviewer's); and how they run. */
   reviewers: { roles: { name: string; prompt: string; promptFile: string; model: string }[]; mode: "serial" | "parallel" };
@@ -928,7 +928,7 @@ export function Settings({ project, openHistory = false }: { project?: ProjectVi
 const SIZES = ["small", "medium", "large"] as const;
 
 /**
- * The implementor's model per triage size (decision 105): three selects, each "same as above" (the role's model) or one of the
+ * The implementor's model per triage size (#159): three selects, each "same as above" (the role's model) or one of the
  * provider's known models. A provider that names none shows what the file sets.
  */
 function ModelBySize({ saved, models, save, marked }: { saved: Partial<Record<(typeof SIZES)[number], string>> | undefined; models: readonly string[]; save: (bySize: Record<string, string> | null) => void; marked: ComponentChildren }) {

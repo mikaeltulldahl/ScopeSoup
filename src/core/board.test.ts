@@ -248,7 +248,7 @@ test("the queue's pause, flakes and problems reach the queue view and the status
   assert.equal(buildBoard(snapshot({}), now).queue.health, undefined);
 });
 
-test("a parent with open children waits in Blocked; once they are done it is numbered in To do like any card (decision 175)", () => {
+test("a parent with open children waits in Blocked; once they are done it is numbered in To do like any card (#386)", () => {
   const snap = snapshot({ works: [work(1, { title: "Parent", openChildren: 2 }), work(2, { title: "First" }), work(3, { title: "Second" })] });
   const order = snap.works.map((item) => `${item.ref.host}:${item.ref.kind}:${item.ref.id}`);
   const board = buildBoard(snap, now, order);
@@ -266,7 +266,7 @@ test("every todo card takes a number in the plan, whatever its labels: there is 
   assert.ok(cards.every((card) => card.reason.startsWith("ready")));
 });
 
-test("Backlog is in the planned order too, unnumbered: nothing starts there (decision 121); To do numbers only its own", () => {
+test("Backlog is in the planned order too, unnumbered: nothing starts there (#221); To do numbers only its own", () => {
   const snap = snapshot({ works: [work(1, { backlog: true }), work(2), work(3, { backlog: true })] });
   const board = buildBoard(snap, now, ["demo:work:2", "demo:work:3", "demo:work:1"]);
   assert.deepEqual(board.lanes.find((lane) => lane.lane === "backlog")!.cards.map((card) => [card.label, card.position]), [["#3", undefined], ["#1", undefined]]);

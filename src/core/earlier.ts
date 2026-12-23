@@ -1,4 +1,4 @@
-// What earlier sessions on an Item did and what a person answered, for the next session's prompt (`{{history}}`, decision 112).
+// What earlier sessions on an Item did and what a person answered, for the next session's prompt (`{{history}}`, #176).
 // Read from the item's log as `cycle.ts` writes it (a step's `review`, `question` and `assumption` lines come before its
 // `session` line) and the answers Scope Soup knows. The model gets facts, not rules: what it does with them is its judgement. Pure.
 

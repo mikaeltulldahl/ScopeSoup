@@ -1,4 +1,4 @@
-// Several projects on one machine, one pace (decision 213): the smallest world that can check it. The lifecycle simulator plays one
+// Several projects on one machine, one pace (#384): the smallest world that can check it. The lifecycle simulator plays one
 // project (several machines in `multi.ts`, each with its own windows), so this is a focused property test of its own: two to four
 // projects, each its own store and its own ceiling, sharing one machine's store (`memoryMachine`), each dispatching as the tick does
 // (`shareWithMachine` at the tick's start, then `pacer` with `check` and `started`), with ticks of several projects under way at once

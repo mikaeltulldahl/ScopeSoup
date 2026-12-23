@@ -101,7 +101,7 @@ describe("a GitHub Item's links and parent on its page (#368, #365)", () => {
     for (const id of ["1", "2", "3"]) store.put(work(id), "sync", at);
     for (const issue of fake.issues.values()) issue.parent_issue_url = null;
     fake.clear();
-    // The parent is a link (decision 175): added, edited (a remove and an add in one request) and removed.
+    // The parent is a link (#386): added, edited (a remove and an add in one request) and removed.
     assert.equal((await postJson("/api/item/link", { ref: "github:work:3", add: { type: "parent", item: "1" } })).status, 200);
     store.put(work("3", { parent: ref("1") }), "sync", at);
     assert.equal((await postJson("/api/item/link", { ref: "github:work:3", remove: { type: "parent", item: "1" }, add: { type: "parent", item: "#2" } })).status, 200);

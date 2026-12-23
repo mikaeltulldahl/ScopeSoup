@@ -1,4 +1,4 @@
-// `scopesoup stop`: quits Scope Soup's app and every project it runs, as the app's "Quit Scope Soup" does (decision 174). Each
+// `scopesoup stop`: quits Scope Soup's app and every project it runs, as the app's "Quit Scope Soup" does (#382). Each
 // project stops as Ctrl-C stops it: running sessions are ended as Stop ends them. Waits until the app no longer answers.
 
 import { resolve } from "node:path";

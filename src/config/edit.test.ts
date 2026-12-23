@@ -106,7 +106,7 @@ test("a valid change is merged into each file, keeping the other fields and thei
 
 test("a change of this machine's settings only is written to its file, with no commit", async () => {
   const file = setup();
-  // The budgets were the second of this machine's settings here; they are the machine's store's now (decision 213).
+  // The budgets were the second of this machine's settings here; they are the machine's store's now (#384).
   const result = await edit(file, { settings: { maxParallelSessions: { value: 3 } } }, { ...found, by: undefined });
   assert.ok(result.ok && result.changed && result.shared === undefined);
   assert.equal(saves.get(file), undefined);
@@ -172,7 +172,7 @@ test("a save of a format-0 file writes it migrated, with \"version\": 1 and a co
   const file = setup();
   writeFileSync(file, JSON.stringify({ machineName: "laptop-a", repoPath: "repo", settings: { maxParallelSessions: { value: 4, reason: "Room." }, parallelSessions: { value: 2, reason: "Two builders." } } }, null, 2) + "\n");
   const old = readFileSync(file, "utf8");
-  // A shared setting, now that the budgets are not this file's (decision 213): the private part is only migrated.
+  // A shared setting, now that the budgets are not this file's (#384): the private part is only migrated.
   const saved = await edit(file, { settings: { retriageShare: { value: 0.2 } } }, found);
   assert.equal(saved.ok, true);
   if (saved.ok) assert.equal(saved.config.settings.maxParallelSessions.value, 2);

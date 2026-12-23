@@ -1,4 +1,4 @@
-// The check of a restructuring's operations (decision 179): what is refused and why, and the order of what is written. Names are synthetic.
+// The check of a restructuring's operations (#395): what is refused and why, and the order of what is written. Names are synthetic.
 
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
@@ -43,7 +43,7 @@ describe("the check of a restructuring", () => {
     refused([create("new-1"), { op: "edit", item: "new-1", seen: "", title: "T" }], /its text goes in the operation that makes it/);
   });
 
-  test("no loop of parents, no ring of waiting, and one parent each, also through Items outside the list (decision 106)", () => {
+  test("no loop of parents, no ring of waiting, and one parent each, also through Items outside the list (#168)", () => {
     const under = [work("1"), work("2", { parent: ref("1") }), work("3", { blockedBy: [ref("2")] }), work("4")];
     refused([link("1", "parent", "2")], /^0: .*under .* already/, { works: under });
     refused([link("2", "parent", "4")], /^0: .*has a parent already, .*1/, { works: under });
@@ -155,7 +155,7 @@ test("a list from triage or a person is read whole or named as wrong; `#` before
   for (const bad of [undefined, [], [{ op: "edit", item: "2" }], [{ op: "close" }], [{ op: "link", item: "2", type: "blocks-ish", to: "1" }]]) assert.ok("problem" in asOps(bad), JSON.stringify(bad));
 });
 
-describe("a restructuring begun on some machine (decision 183)", () => {
+describe("a restructuring begun on some machine (#418)", () => {
   const at = (minute: number): string => `2026-11-18T09:${String(minute).padStart(2, "0")}:00Z`;
   const begins = (machine: string, minute: number, until: number, fields: Record<string, unknown> = {}) => ({ at: at(minute), kind: "restructuring", by: { who: `ada on ${machine}`, machine }, fields: { id: "abc12345", until: at(until), take: `${machine}${minute}`, ...fields } });
   const OPS: RestructureOp[] = [create("new-1"), create("new-2")];

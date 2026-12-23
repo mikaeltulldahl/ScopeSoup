@@ -1,4 +1,4 @@
-// What a move carries of an Item's relationships (decision 177): its parent, its blockers and its other links, as source ids that
+// What a move carries of an Item's relationships (#394): its parent, its blockers and its other links, as source ids that
 // are moved (now, or by an earlier run), and what it leaves behind with the reason. Pure: no host is called here.
 
 import { LINK_WORDS } from "../core/links.ts";
@@ -20,7 +20,7 @@ const open = (item: WorkItem | undefined): boolean => !!item && item.state !== "
  * caller has confirmed on the new host: an old `moved` line alone proves nothing); any other is left out and named: an open Item that stays, one already closed, or one on another host. The meta branch's own link to such an Item
  * stays on the old Item, which is closed.
  *
- * A parent waits on its children as an Item on its blockers (decision 175), so a parent loop and a blocker ring are the same thing here:
+ * A parent waits on its children as an Item on its blockers (#386), so a parent loop and a blocker ring are the same thing here:
  * a ring of waits. Edges are taken in id order, the parent first, and one that would close a ring is left out and named, so the same
  * data gives the same answer on every run, and a move that is run again writes the same links. The Items moved before take part with
  * their own edges, so a rerun with fewer Items ticked leaves out the same edge as the first run.

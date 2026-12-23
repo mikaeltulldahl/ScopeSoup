@@ -37,9 +37,9 @@ export interface TickDeps {
    * tick, up to a whole interval later: the drain calls this when it has something to apply.
    */
   wakeTick?: () => void;
-  /** Where agents' drafts are made (decision 173): a meta branch with writes on. Without it a proposed draft is dropped, with an event. */
+  /** Where agents' drafts are made (#339): a meta branch with writes on. Without it a proposed draft is dropped, with an event. */
   drafts?: DraftsHost;
-  /** The machine's store (decision 213): the budgets, and the readings and running sessions of every project here. Absent: the defaults, this project alone. */
+  /** The machine's store (#384): the budgets, and the readings and running sessions of every project here. Absent: the defaults, this project alone. */
   machine?: MachineStore;
 }
 

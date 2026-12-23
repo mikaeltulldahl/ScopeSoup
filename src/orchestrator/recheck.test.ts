@@ -458,7 +458,7 @@ test("changeStat: each path the branch changes against where it left main, with 
   }
 });
 
-test("changedPaths: a moved file counts at both paths, and a name with letters outside ASCII is read as it is (decision 212)", async () => {
+test("changedPaths: a moved file counts at both paths, and a name with letters outside ASCII is read as it is (#462)", async () => {
   const dir = mkdtempSync(join(tmpdir(), "scopesoup-paths-"));
   try {
     const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: dir, encoding: "utf8" }).trim();

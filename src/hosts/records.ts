@@ -1,5 +1,5 @@
 // Scope Soup's own records of GitHub's and Jira's issues: one append-only file per issue on the project's meta branch,
-// `records/<host>/<id>.jsonl` (decision 176), in the line format of an Item's log there. They hold what the host has no place for: the
+// `records/<host>/<id>.jsonl` (#399), in the line format of an Item's log there. They hold what the host has no place for: the
 // log, the links it cannot keep, a person's size and paths, votes, agents' claims, the verdicts on recorded decisions, and which
 // questions were deleted. Everything is folded from the lines in the file's order, which is the order the remote took them in (a push is
 // fast-forward only, and a refused one puts its lines after the others'), so every machine reads the same whatever its clock says.
@@ -75,7 +75,7 @@ export interface ItemRecord {
   /** The claim that took the Item last and was not let go; it may have run out (`liveClaim`). */
   claim?: RecordClaim;
   vote?: number;
-  /** The links of the types the host has no link for (#368), as ids on the same host; and the parent it cannot keep (decision 175). */
+  /** The links of the types the host has no link for (#368), as ids on the same host; and the parent it cannot keep (#386). */
   links: Map<KeptLinkType, string[]>;
   parent?: string;
   /** The verdicts on recorded decisions, by the decision's id (`<comment id>-<n>`), with the send each came with. */
@@ -213,7 +213,7 @@ export function applyRecord(item: WorkItem, record: ItemRecord, open: boolean, n
     // The same actor as a claim on the meta branch gives.
     if (!item.holder) item.holder = { actor: { id: `scopesoup@${claim.machine}`, name: `scopesoup on ${claim.machine}`, bot: true }, until: claim.until };
     if (item.state === "todo") item.state = "doing";
-    // Backlog is only for an Item in state todo (decision 121).
+    // Backlog is only for an Item in state todo (#221).
     delete item.backlog;
   }
   if (record.vote !== undefined) item.vote = record.vote;

@@ -1,4 +1,4 @@
-// `scopesoup app`: Scope Soup's app (decision 174), started by `scopesoup open` in the background. It listens on
+// `scopesoup app`: Scope Soup's app (#382), started by `scopesoup open` in the background. It listens on
 // http://127.0.0.1:4310 (SCOPESOUP_APP_PORT changes it, for tests), then runs every project on this machine's list
 // (`configs.json` in Scope Soup's home) in a process of its own, reads the list again every few seconds and starts the
 // projects that are new on it (a project onboarded from the "+" tab). Quit (the app's menu, `scopesoup stop`, Ctrl-C) quits

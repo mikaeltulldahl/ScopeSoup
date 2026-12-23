@@ -1,4 +1,4 @@
-// The simulator's meta branch: a remote in memory with compare-and-swap writes (decision 7, and the plan's later remote-only
+// The simulator's meta branch: a remote in memory with compare-and-swap writes (#211, and the plan's later remote-only
 // writes), and a Host over it built from the pure parts of the real one (`serialize.ts`, `item.ts`, `map.ts`). Every write reads
 // the remote's version, builds the next files, and swaps only if the remote has not moved; otherwise it reads again and decides
 // again. No three-way merge, no local state. The remote refuses a write that changes or removes a log line (rule E2).
@@ -43,7 +43,7 @@ export class MetaRemote {
   refusedRewrites: string[] = [];
   /** How many swaps lost the race and were decided again. */
   retries = 0;
-  /** While set, each write that changes an Item's file is noted here (an accepted restructuring, decision 179). */
+  /** While set, each write that changes an Item's file is noted here (an accepted restructuring, #395). */
   watched: ItemWrite[] | null = null;
   /** The connection breaks at a write, `after` more: before it is made, after it (the answer is lost), or `then` runs after it and the write stands. */
   cut: { after: number; how: "before" | "lost" } | { after: number; then: () => void } | null = null;
@@ -150,7 +150,7 @@ export function metaHost(options: MetaHostOptions): Host {
         title: input.title, ...(input.body !== undefined ? { body: input.body } : {}), ...(input.state ? { state: input.state } : {}),
         ...(input.labels ? { labels: input.labels } : {}), ...(input.blockedBy ? { blockedBy: input.blockedBy.map(idOf) } : {}), ...(input.parent ? { parent: idOf(input.parent) } : {}),
         ...(input.verification ? { verification: input.verification } : {}), ...(input.priority ? { priority: input.priority } : {}),
-        // As the real adapter: new Items land in Backlog (decision 121).
+        // As the real adapter: new Items land in Backlog (#221).
         ...(input.lane !== "todo" && (input.state ?? "todo") === "todo" ? { lane: "backlog" as const } : {}),
       });
       return write(null, (files, id) => {

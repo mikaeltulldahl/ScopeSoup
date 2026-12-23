@@ -1,4 +1,4 @@
-// Migrating the meta branch to this Scope Soup's format (decision 63): one commit, made only by the machine that
+// Migrating the meta branch to this Scope Soup's format: one commit, made only by the machine that
 // holds the merge queue lease, so two laptops never migrate at once. The lease is the one merging uses
 // (src/orchestrator/mergeQueue.ts, `refs/scopesoup/merge-queue` on the remote); it is taken for the migration alone, at any level,
 // and let go right after. A meta branch that is not shared (no remote) needs no lease, and neither does a project that

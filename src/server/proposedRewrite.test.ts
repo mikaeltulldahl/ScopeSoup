@@ -1,4 +1,4 @@
-// A rewrite of an Item's description that another Item's triage proposed with no question (decision 110): shown in "your turn" and
+// A rewrite of an Item's description that another Item's triage proposed with no question (#171): shown in "your turn" and
 // on the Item page, decided with POST /api/proposed-rewrite, and never touching the Item's job.
 
 import assert from "node:assert/strict";

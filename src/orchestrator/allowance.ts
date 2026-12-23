@@ -49,7 +49,7 @@ export function allowanceSessionUse(store: Store, provider: string): AllowanceSe
 }
 
 /**
- * What the other projects on the machine told of the provider's sessions in `period` (decision 213): the month is the account's. A
+ * What the other projects on the machine told of the provider's sessions in `period` (#384): the month is the account's. A
  * file not written since the period began (a project gone, or whose data folder moved) is left out.
  */
 export function allowanceElsewhere(others: readonly ProjectShare[], provider: string, period: AllowancePeriod): AllowanceSessionUse[] {

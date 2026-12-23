@@ -1,7 +1,6 @@
 # Scope Soup: instructions for Claude
 
 A server program with a web board that runs a project's work loop with coding agents. [`README.md`](README.md) says what it is and what works today. Read next:
-- `docs/DECISIONS.md`: what has been decided, and what is open. Do not assume answers to open questions; ask a person.
 - `docs/DESIGN.md`: the parts, the model, the meta branch format, and which directory may import which.
 - `docs/RULES.md`: the always-on core rules and the levels.
 - `docs/RUNNING.md`: configuration and how to run it.
@@ -23,7 +22,7 @@ A server program with a web board that runs a project's work loop with coding ag
 ## How the work is organised
 - The backlog is GitHub Issues in this repository. One issue, one branch `scopesoup/<issue>`, one pull request that closes it, each issue with a `## Verification` section.
 - An implementor (a subagent) does an item in its own worktree; the orchestrating session reads the diff, or gives larger and riskier ones to a reviewer on another model. Keep it to one implementor at a time.
-- Record what has been run for real in `docs/TRIALS.md`, and new decisions in `docs/DECISIONS.md`. Use the smallest models for trials.
+- Record what has been run for real in `docs/TRIALS.md`. Use the smallest models for trials.
 - When something the plan does not settle comes up, ask a person with options and a recommendation.
 
 ## Easy to get wrong

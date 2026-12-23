@@ -6,7 +6,7 @@ import type { Phase, Pick, Run, Step } from "./phase.ts";
 export type PersonWhy = "answer" | "rewrite" | "restructuring" | "not-ready" | "escalated" | "merge" | "review" | "holds";
 
 /**
- * Why a known next step has not started, in the order of decision 3. `backlog`: in Backlog, the implement step waits for a person's move
+ * Why a known next step has not started, in the order of #211. `backlog`: in Backlog, the implement step waits for a person's move
  * to To do; `text`: the description Scope Soup wrote is not read back yet; `elsewhere`: the revision its log names is neither here nor on
  * the remote, so its work is on another machine and not pushed yet (#344); `next`: nothing holds it, the next tick does it (an owed
  * hand-over needs no session).
@@ -20,7 +20,7 @@ export type Wait =
   | { kind: "session"; role: Step }
   /** `n`: the questions still unanswered, when it asks several. */
   | { kind: "person"; why: PersonWhy; n?: number }
-  /** Parked for a person, and everything it asked is answered: the next tick goes on, or the push it waits for does (decision 197). */
+  /** Parked for a person, and everything it asked is answered: the next tick goes on, or the push it waits for does (#447). */
   | { kind: "answered" }
   /** Parked on questions an issue host could not take yet: nobody's turn, and the next tick posts them again. */
   | { kind: "posting" }
@@ -36,7 +36,7 @@ export interface WaitFacts {
   /** Everything the parked job asked is answered, as the board shows it. */
   answered: boolean;
   backlog: boolean;
-  /** The keys of what holds it as a blocker does: its open blockers, the host's and Scope Soup's own, and its open children (decision 175). */
+  /** The keys of what holds it as a blocker does: its open blockers, the host's and Scope Soup's own, and its open children (#386). */
   blockers: readonly string[];
   /** `itemTextHash` of the Item as read now. */
   textHash: string;
@@ -58,7 +58,7 @@ export interface WaitWorld {
   claimedElsewhere?: boolean;
   /** Its work (the revision its log names, made by another machine) is neither here nor on the remote (#344). */
   workElsewhere?: boolean;
-  /** As many things wait for a person as the cap on new work, or more (decision 133). */
+  /** As many things wait for a person as the cap on new work, or more (#223). */
   workCapped?: boolean;
 }
 
@@ -78,7 +78,7 @@ export const STEP_LEVEL: Record<Step, number> = { triage: 1, implement: 2, revie
 export function waitsFor(input: WaitInput): Wait {
   const { phase, facts } = input;
   if (facts.closed) return { kind: "nothing" };
-  // Decision 3: a person's hold comes first, then the job's own state.
+  // #211: a person's hold comes first, then the job's own state.
   const held = (): Wait | null => (facts.heldByPerson ? { kind: "person", why: "holds" } : null);
   const heldOrAnswered = (): Wait | null => held() ?? (facts.answered ? { kind: "answered" } : null);
   switch (phase.at) {
@@ -109,20 +109,20 @@ export function waitsFor(input: WaitInput): Wait {
   }
 }
 
-/** A step that has not started: the first cause in the order of decision 3 that holds, else a free slot. */
+/** A step that has not started: the first cause in the order of #211 that holds, else a free slot. */
 function startWait(role: Step, run: Extract<Run, { is: "waiting" }>, first: boolean, input: WaitInput): Wait {
   const { pick, facts, world } = input;
   const picked = pick?.to === role;
-  // A person's Triage pick runs on a blocked Item too (decision 104).
+  // A person's Triage pick runs on a blocked Item too (#156).
   if (facts.blockers.length > 0 && !(picked && role === "triage")) return { kind: "blocker", on: [...facts.blockers] };
   // Put back by a person: the next tick drops it.
   if (pick?.to === "drop") return { kind: "not-started" };
   const start = (cause: StartCause): Wait => ({ kind: "start", role, cause });
-  // In Backlog after a one-off triage, new work waits for a person's move to To do (decision 121).
+  // In Backlog after a one-off triage, new work waits for a person's move to To do (#221).
   if (facts.backlog && first && !picked) return start("backlog");
   if (run.text && run.text.from === facts.textHash && Date.parse(world.now) - Date.parse(run.text.at) < WRITING_WAIT_MS) return start("text");
   if (first && (world.sameFiles?.length ?? 0) > 0) return start("same-files");
-  // A pick runs whatever the level, but from the level that shows the role's switch the switch decides (decision 104); below it, Stop
+  // A pick runs whatever the level, but from the level that shows the role's switch the switch decides (#156); below it, Stop
   // (every switch stopped) holds the pick too, as the tick's \`switchOnFor\` does (#482).
   const stopped = world.switches !== undefined && Object.values(world.switches).every((each) => each === "stopped");
   if (world.switches && world.switches[role] !== "started" && (!picked || (world.level ?? 0) >= STEP_LEVEL[role] || stopped)) return start("switch");

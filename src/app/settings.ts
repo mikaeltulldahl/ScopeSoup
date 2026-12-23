@@ -1,4 +1,4 @@
-// The app's own settings on this computer (decision 174), in `app.json` in Scope Soup's home: whether it shows a tray icon.
+// The app's own settings on this computer (#382), in `app.json` in Scope Soup's home: whether it shows a tray icon.
 // The app's menu and `scopesoup shortcut --tray` write it; the app reads it again every few seconds.
 
 import { readFileSync, renameSync, writeFileSync } from "node:fs";

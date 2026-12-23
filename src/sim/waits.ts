@@ -39,9 +39,9 @@ export interface WaitInput {
   switches: Record<Role, string>;
   level: number;
   usageReserve: boolean;
-  /** Nothing runs and a window is over its pace line and not fresh: no session starts (decision 133). */
+  /** Nothing runs and a window is over its pace line and not fresh: no session starts (#223). */
   paceHolds?: boolean;
-  /** As many things wait for a person as the cap on new work, or more (decision 133). */
+  /** As many things wait for a person as the cap on new work, or more (#223). */
   workCapped?: boolean;
   now: string;
   /** Live sessions in all, and the limit. */
@@ -94,7 +94,7 @@ export function personHolds(item: WorkItem, claimant: string): boolean {
 
 /**
  * The host counts more children of `item` than the store has, and more open ones: a child made one elsewhere, read here only as the
- * parent's count. The parent waits on it as on any open child (decision 175). `items`: the store's, closed ones too.
+ * parent's count. The parent waits on it as on any open child (#386). `items`: the store's, closed ones too.
  */
 export function unreadChild(item: WorkItem, items: readonly WorkItem[]): boolean {
   const self = `${item.ref.host}:${item.ref.kind}:${item.ref.id}`;
@@ -106,7 +106,7 @@ export function unreadChild(item: WorkItem, items: readonly WorkItem[]): boolean
 export const unreadChildKey = (parent: string): string => `${parent}'s unread child`;
 
 /**
- * Nothing the parked job asked is open any more in the Item's log as this store has it (decision 197): its question lines (those of its
+ * Nothing the parked job asked is open any more in the Item's log as this store has it (#447): its question lines (those of its
  * park's set; for a job rebuilt from the log, the set of the line of its time) are all answered or ended. Before they are read back, an
  * answer to the whole set, or one to each question. Not a rewrite answered on this machine's board: its own request settles it, and a write
  * of it that failed leaves it to be pressed again. The checker's own reading, apart from the product's (`answeredInLog`).
@@ -154,7 +154,7 @@ export function waitsFor(input: WaitInput): W {
   const reopened = input.job?.at.kind === "merged" && !closed(item) && (item.merged?.reopened !== undefined || input.job.nothingLeft !== undefined);
   const job = reopened ? undefined : input.job;
   if (closed(item) || job?.at.kind === "merged") return { kind: "nothing" };
-  // Decision 3: a person's hold; a running session; parked for a person; blocker; text; same files; switch or level; usage; timer;
+  // #211: a person's hold; a running session; parked for a person; blocker; text; same files; switch or level; usage; timer;
   // claim; slot.
   if (personHolds(item, input.claimant)) return { kind: "person", why: "holds" };
   const role = (job ? stepAt(job) : "triage") as Role;
@@ -177,20 +177,20 @@ export function waitsFor(input: WaitInput): W {
     const answered = ask?.is === "questions" ? ask.answered?.length ?? 0 : 0;
     return { kind: "person", why: "answer", n: Math.max(0, asked - answered) };
   }
-  // In Backlog with no work under way, nothing starts until a person moves it to To do, whatever else holds it back (decision 121): the
+  // In Backlog with no work under way, nothing starts until a person moves it to To do, whatever else holds it back (#221): the
   // board shows it in Backlog, blocked or not (a person's Triage pick there that found a blocker, say).
   if (!job && item.backlog) return { kind: "not-started" };
   const self = `${item.ref.host}:${item.ref.kind}:${item.ref.id}`;
-  // A parent waits on its open children as on its blockers (decision 175).
+  // A parent waits on its open children as on its blockers (#386).
   const children = [...input.open.entries()].filter(([, other]) => other.parent && `${other.parent.host}:${other.parent.kind}:${other.parent.id}` === self).map(([key]) => key);
   const blockers = [...item.blockedBy.map((ref) => `${ref.host}:${ref.kind}:${ref.id}`).filter((key) => input.open.has(key)), ...children, ...(input.unreadChild ? [unreadChildKey(self)] : [])];
-  // A person's Triage pick runs on a blocked Item too (decision 104): they asked for a look at it as it is, blockers and all (#243, A4).
+  // A person's Triage pick runs on a blocked Item too (#156): they asked for a look at it as it is, blockers and all (#243, A4).
   const pickedTriage = role === "triage" && pickedFor(job, "triage") !== undefined;
   if (blockers.length > 0 && !pickedTriage) return { kind: "blocker", on: [...new Set(blockers)] };
   // A job a person put back (To do, Backlog) is dropped by the next tick: nothing of it waits.
   if (!job || pickedFor(job, "todo")) return { kind: "not-started" };
   const start = (cause: StartCause): W => ({ kind: "start", role, cause });
-  // In Backlog after a person's one-off triage, the implement step waits for a person to move it to To do (decision 121); work begun
+  // In Backlog after a person's one-off triage, the implement step waits for a person to move it to To do (#221); work begun
   // (a revision, an implementor's result or session, something to resume, a failed attempt, an approval to merge) is never held there.
   if (item.backlog && role === "implement" && !pickedFor(job, "implement") && newWork(job)) return start("backlog");
   const writing = writingOf(job);
@@ -204,7 +204,7 @@ export function waitsFor(input: WaitInput): W {
     if (input.busy.some((other) => other.paths.some((p) => paths.includes(p)) || mine.includes(other.key.split(":").pop()!) || other.conflicts.includes(id))) return start("same-files");
   }
   const picked = pickedFor(job, STEP_PICK[role]);
-  // A pick runs whatever the level, but from the level that shows the role's switch the switch decides (decision 104); below it,
+  // A pick runs whatever the level, but from the level that shows the role's switch the switch decides (#156); below it,
   // Stop (every role's switch stopped) holds the pick too (#482).
   const stopped = Object.values(input.switches).every((each) => each === "stopped");
   if (input.switches[role] !== "started" && (!picked || input.level >= STEP_LEVEL[role] || stopped)) return start("switch");
@@ -217,7 +217,7 @@ export function waitsFor(input: WaitInput): W {
   if (holder && holder.actor.bot === true && holder.actor.id !== input.claimant && (!holder.until || holder.until > input.now)) return start("claim");
   // Its work is on another machine and not pushed yet: it waits for that, not for a slot (#344).
   if (input.workElsewhere) return start("elsewhere");
-  // New work waits while too much waits for a person; a person's pick does not (decision 133).
+  // New work waits while too much waits for a person; a person's pick does not (#223).
   if (input.workCapped && newWork(job) && !pickedFor(job, "implement")) return start("cap");
   return start("slot");
 }
@@ -259,7 +259,7 @@ export function wText(w: W): string {
   }
 }
 
-/** The lane a person's wait is in under decision 2 (a): the stage the work is at; with no change yet, To do (or Backlog, #221). */
+/** The lane a person's wait is in under #211 (a): the stage the work is at; with no change yet, To do (or Backlog, #221). */
 export function stageLane(item: WorkItem, job: Job | undefined): string {
   if (job && (stepAt(job) === "review" || job.reviewedHead)) return "in-review";
   if (job && (job.head || (stepAt(job) === "implement" && job.implement))) return "in-progress";

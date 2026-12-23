@@ -30,9 +30,9 @@ let origin: string;
 let repo: string;
 let settings: MetaSettings;
 let changes = 0;
-/** The sharing reports the Settings page handed on, as main.ts records them (decision 160). */
+/** The sharing reports the Settings page handed on, as main.ts records them (#347). */
 const recorded: { state: string; machine: string }[] = [];
-/** The machine's store (decision 213): the budgets every project here shares, and what another project on the machine sees. */
+/** The machine's store (#384): the budgets every project here shares, and what another project on the machine sees. */
 const machine = memoryMachine();
 const machineStore = machine.project("demo");
 
@@ -144,7 +144,7 @@ test("POST /api/config saves a budget in the machine's store for every project, 
   assert.equal(wrong.status, 400);
   assert.match(((await wrong.json()) as { errors: string[] }).errors[0] ?? "", /5-hour budget must be a number from 0 to 2/);
   assert.deepEqual([machineStore.budgets().five_hour, JSON.parse(readFileSync(file, "utf8")).settings.maxParallelSessions.value], [0.65, 2]);
-  // The slider's far end is no cap (decision 226): null.
+  // The slider's far end is no cap: null.
   const none = await post({ settings: { budgetSevenDay: { value: null } } });
   assert.equal(none.status, 200);
   assert.deepEqual(((await none.json()) as { budgets: unknown }).budgets, { five_hour: 0.65, seven_day: null });

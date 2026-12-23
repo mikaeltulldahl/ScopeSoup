@@ -1,4 +1,4 @@
-// A proposed restructuring (decision 179) in the store: the job parked on it, what has been done of it, and the texts it writes. A person
+// A proposed restructuring (#395) in the store: the job parked on it, what has been done of it, and the texts it writes. A person
 // accepts, edits or rejects it on the item page (`POST /api/proposal`); nothing is written before. Its check is `src/core/restructure.ts`.
 
 import { createHash } from "node:crypto";
@@ -106,7 +106,7 @@ export function newWork(op: CreateOp, options: { subject: Ref; id: string; inert
     body: `${inert(`${op.description}${carriedSection(subject, options.carried)}`)}${inBody}\n\n${newMarker(subject, options.id, op.item, options.issueNumbers)}`.trim(),
     ...(options.parent ? { parent: options.parent } : {}),
     labels: options.label ? [options.label] : [],
-    // It goes where the Item triage ran on is (decision 121): a person accepted the split of work they had chosen, or not yet.
+    // It goes where the Item triage ran on is (#221): a person accepted the split of work they had chosen, or not yet.
     lane: options.lane,
     ...(!options.verificationInBody && verification ? { verification } : {}),
     log: [{ kind: "created", by: options.by, fields: { via: `restructuring of ${subject.id}` } }],

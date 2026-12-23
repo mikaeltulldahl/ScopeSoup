@@ -172,7 +172,7 @@ function changesLinks(plan: LinkPlan): boolean {
   return plan.slots.some((slot) => links(slot.was) !== links(slot.now));
 }
 
-/** A parent link change a person asked for (decision 175): set `parent` as `child`'s parent, or take it away. */
+/** A parent link change a person asked for (#386): set `parent` as `child`'s parent, or take it away. */
 interface ParentChange {
   op: "add" | "remove";
   child: WorkItem;
@@ -225,7 +225,7 @@ export interface ServerOptions {
   /** Scope Soup's records of GitHub's and Jira's issues, for the hosts a Connect and a move back make. */
   records?: Records;
   /**
-   * The draft Items agents proposed (decision 173): the meta branch they are on (the project's own, or one beside GitHub or Jira),
+   * The draft Items agents proposed (#339): the meta branch they are on (the project's own, or one beside GitHub or Jira),
    * where Approve and Deny write, and where an approved one moves. Its drafts are edited on the Item page through it too.
    */
   drafts?: DraftsPort & { write: WritePort };
@@ -234,14 +234,14 @@ export interface ServerOptions {
    * server's: each request names who is at the board (`X-ScopeSoup-Person`, from the board's picker).
    */
   machine?: string;
-  /** The machine's store (decision 213): the budgets, saved here for every project, and the other projects' readings. */
+  /** The machine's store (#384): the budgets, saved here for every project, and the other projects' readings. */
   machineStore?: MachineStore;
   /** Brings the store up to date after a write, so the answer and the board show it. */
   syncNow?: () => Promise<void>;
-  /** How long a link or a reopen waits to read what the other machines shared (decision 193). Default `FETCH_WITHIN_MS`. */
+  /** How long a link or a reopen waits to read what the other machines shared (#390). Default `FETCH_WITHIN_MS`. */
   fetchWithinMs?: number;
   /**
-   * The picks' requests on the meta ref (decision 104, src/hosts/metaBranch/requests.ts): a pick for an Item whose work runs on
+   * The picks' requests on the meta ref (#156, src/hosts/metaBranch/requests.ts): a pick for an Item whose work runs on
    * another machine is written here, and the requests for this machine are carried out by `carryOutRequests`. `machine` is this
    * machine's name, as its agents' claims name it. Absent without a configuration: such a pick is refused.
    */
@@ -369,7 +369,7 @@ export interface ServerOptions {
   replay?: MetaHistory;
   /** The board's warning about an unprotected main branch on the GitHub remote (`branchProtection.ts`). Absent: no GitHub host, so none. */
   branchProtection?: BranchProtection;
-  /** The board's warning about a private tracker beside a public code repository (`publicCode.ts`, decision 178). Absent: none. */
+  /** The board's warning about a private tracker beside a public code repository (`publicCode.ts`, #410). Absent: none. */
   publicCode?: PublicCode;
 }
 
@@ -558,7 +558,7 @@ export interface RestructureHost {
   verificationInBody?: boolean;
   /** Its items are numbered issues (GitHub): a new Item's marker line names the Item `#N`, which the host links. */
   issueNumbers?: boolean;
-  /** This machine, as its lines in the Items' logs and records name it: it takes a restructuring there before it decides on it (decision 183). */
+  /** This machine, as its lines in the Items' logs and records name it: it takes a restructuring there before it decides on it (#418). */
   machine?: string;
 }
 
@@ -579,7 +579,7 @@ export function sharedSavedText(saved: SharedSaved, by: string): string {
   return at;
 }
 
-/** Where the picks' requests are read and written (decision 104). */
+/** Where the picks' requests are read and written (#156). */
 export interface PickRequestPort {
   machine: string;
   /** Every request on the meta ref as this machine has it, oldest first. */
@@ -592,7 +592,7 @@ export interface ScopeSoupServer {
   /** Starts listening. Resolves with where. */
   start(): Promise<{ host: string; port: number; url: string }>;
   /**
-   * Carries out the picks requested for this machine (decision 104), each through the same code as a pick on this board, and
+   * Carries out the picks requested for this machine (#156), each through the same code as a pick on this board, and
    * writes what it did or why it refused. Called after each fetch of the meta ref. Returns how many it answered.
    */
   carryOutRequests(): Promise<number>;
@@ -604,7 +604,7 @@ export interface ScopeSoupServer {
 
 export const DEFAULT_PORT = 4310;
 
-/** The store's list of the pick requests this machine took to carry out (decision 104). */
+/** The store's list of the pick requests this machine took to carry out (#156). */
 const HANDLED_KEY = "pickRequests.taken";
 /** The answers of those picks that could not be pushed to the meta ref yet. */
 const UNANSWERED_KEY = "pickRequests.unanswered";
@@ -672,7 +672,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   const snapshotNow = (): string => now().toISOString();
   // This machine's claimant, as its agents' claims name it (`SCOPESOUP`): the board does not take its own claims for another machine's.
   const ownClaimant = options.machine ? `${SCOPESOUP.who}@${options.machine}` : undefined;
-  /** The snapshot, with the newest usage reading of any project on this machine: the windows are the account's (decision 213). */
+  /** The snapshot, with the newest usage reading of any project on this machine: the windows are the account's (#384). */
   const snapshotHere = (): Snapshot => {
     const snapshot = loadSnapshot(store, snapshotNow(), ownClaimant);
     const newest = newestReading([snapshot.usage, newestReading((options.machineStore?.others() ?? []).map((share) => share.reading), now().getTime())]);
@@ -934,11 +934,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const item = snapshot.works.find((work) => refKey(work.ref) === ref);
     if (!item) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${ref}.`);
     const subject: Ref = item.ref;
-    // A draft's one question, Approve or Deny (decision 173): the answer is the decision, nothing else is recorded.
+    // A draft's one question, Approve or Deny (#339): the answer is the decision, nothing else is recorded.
     if (item.draft) return answerDraft(response, item, entries);
     const parked = (snapshot.parked ?? []).find((each) => refKey(each.subject) === ref);
     // Its Approve or Deny sent after the draft was decided elsewhere (a page read before), naming no question: not another Item's answer.
-    // A person's review of its change asks Approve too, and takes it (decision 212).
+    // A person's review of its change asks Approve too, and takes it (#462).
     if (item.proposedBy && parked?.as !== "needs-review" && entries.some((each) => each.to === undefined && each.index === undefined && draftAction(each.text) !== undefined)) return sendError(response, 409, "NOT_A_DRAFT", `${item.ref.id} is not a draft any more: reload it.`);
     const job = loadJobs(store)[ref];
     const sink = answerSink(item, parked, job);
@@ -1290,7 +1290,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /**
-   * The machine whose agent holds the Item's work, when it is not this one and a request can reach it (decision 104). Agents'
+   * The machine whose agent holds the Item's work, when it is not this one and a request can reach it (#156). Agents'
    * claims name `scopesoup@<machine>` on every host.
    */
   function workElsewhere(work: WorkItem): string | undefined {
@@ -1306,7 +1306,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     return found ? { ...found, state: stateOf(found) } : undefined;
   }
 
-  /** Marks the job of an Item a person made abandoned whose session runs here: the tick ends that session at once (decision 104). */
+  /** Marks the job of an Item a person made abandoned whose session runs here: the tick ends that session at once (#156). */
   function interruptForAbandon(ref: string, who: string): void {
     store.tx(() => {
       const jobs = loadJobs(store);
@@ -1380,7 +1380,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (!done.ok) return sendError(response, 409, "REFUSED", `${work.ref.id}: ${done.why}.`);
     // A push this machine owes kept its claim on the Item: a start over lets it go, and the push stays owed (#344).
     if (to === "todo" || to === "triage") letGoOwedClaim(store, ref, who, at);
-    // Implement anyway is work under way, which is never in Backlog (decision 121): the Item moves to To do.
+    // Implement anyway is work under way, which is never in Backlog (#221): the Item moves to To do.
     if (to === "implement" && work.backlog) {
       const moved = await inProcess(editItem, { ref, lane: "todo" });
       store.appendEvent({ kind: "person.moved", subject: ref, actor: who, data: { to: "todo", reason: moved.status < 400 ? `${work.ref.id} moved from Backlog to To do: ${who}'s Implement anyway puts work under way.` : `${work.ref.id} could not be moved from Backlog to To do for ${who}'s Implement anyway: ${moved.message ?? `the server answered ${moved.status}`}`, via: "board" } }, now().toISOString());
@@ -1638,11 +1638,11 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const ref = refKey(work.ref);
     const changed = changedSince(work, seen);
     if (changed) return { ok: false, status: 409, code: "CHANGED", message: changed };
-    // A draft (decision 173) gets no session and no claim until a person approves it: a parent's move leaves it where it is too.
+    // A draft (#339) gets no session and no claim until a person approves it: a parent's move leaves it where it is too.
     if (work.draft && typed.some((step) => step.kind === "move" || step.kind === "claim")) return { ok: false, status: 409, code: "REFUSED", message: `${work.ref.id} is a draft: approve it first.` };
     // The Item's work runs on another machine: a pick that acts on that work (a move, or Abandoned, which ends its session) is
-    // written on the meta ref for that machine, which carries it out at its next fetch with these same steps (decision 104). A job
-    // here then is stale (decision 139: the claim decides who goes on), and the pick is not made on it (#281).
+    // written on the meta ref for that machine, which carries it out at its next fetch with these same steps (#156). A job
+    // here then is stale (#271: the claim decides who goes on), and the pick is not made on it (#281).
     const elsewhere = workElsewhere(work);
     if (elsewhere && typed.some((step) => step.kind === "move" || (step.kind === "state" && step.state === "abandoned"))) {
       // Backlog (the work dropped, then the lane) goes there whole: that machine drops the work and writes the lane, so nothing
@@ -1674,14 +1674,14 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         const message = `${done.length > 0 ? `${done.join(", ").replace(/^./, (first) => first.toUpperCase())}; then refused: ` : ""}${answer.message ?? `the server answered ${answer.status}`}`;
         return { ok: false, status: answer.status, message };
       }
-      // Abandoned replaces the step that runs: its session is ended now (decision 104).
+      // Abandoned replaces the step that runs: its session is ended now (#156).
       if (step.kind === "state" && step.state === "abandoned") interruptForAbandon(ref, by().who);
       done.push(words[step.kind]!);
     }
     return { ok: true, done };
   }
 
-  /** The requests for this machine still waiting, carried out in order (decision 104); see `ScopeSoupServer.carryOutRequests`. */
+  /** The requests for this machine still waiting, carried out in order (#156); see `ScopeSoupServer.carryOutRequests`. */
   async function carryOutRequests(): Promise<number> {
     const port = options.requests;
     if (!port) return 0;
@@ -1782,7 +1782,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (item.draft) return sendError(response, 409, "REFUSED", `${item.ref.id} is a draft: approve it first.`);
     const parked = loadJobs(store)[refKey(item.ref)];
     if (!parked || !resumesStep(parked)) return sendError(response, 409, "NOT_PARKED", `${ref} is not parked on a question or escalation of an implement step.`);
-    // Another machine's agent holds the Item: that machine went on with it, and the job here is stale (decision 139), so it is not
+    // Another machine's agent holds the Item: that machine went on with it, and the job here is stale (#271), so it is not
     // started over here; a To do picked on the Item page asks that machine (#281, #282).
     const elsewhere = workElsewhere(item);
     if (elsewhere) return sendError(response, 409, "ELSEWHERE", `${item.ref.id}'s work runs on ${elsewhere} now: pick To do on the Item page, which asks that machine to start it over.`);
@@ -2125,7 +2125,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /**
-   * A person decides a rewrite of an Item's description that another Item's triage proposed with no question (decision 110):
+   * A person decides a rewrite of an Item's description that another Item's triage proposed with no question (#171):
    * `{ ref, at, action, text? }`, `at` naming the proposal the page showed. It never touches the Item's job. Accept writes the rewrite
    * as the description, Edit a person's `text`, both as an accepted triage rewrite is written (the meta branch's `edited` line, GitHub's
    * body; elsewhere the text is kept as an answer the agents use) and counted as the text the Item's triage saw; Reject drops it.
@@ -2231,7 +2231,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     };
   }
 
-  /** Work that a close would leave without its Item (decision 175), as read last: an open page asks again and again, and the answer reads the git remote. */
+  /** Work that a close would leave without its Item (#386), as read last: an open page asks again and again, and the answer reads the git remote. */
   const left = new Map<string, { at: number; why?: string }>();
   async function workLeft(item: Ref, fresh: boolean): Promise<string | undefined> {
     const key = refKey(item);
@@ -2294,7 +2294,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /**
-   * A person decides on a proposed restructuring (decision 179). This machine takes it first (`holdRestructuring`, decision 183): while
+   * A person decides on a proposed restructuring (#395). This machine takes it first (`holdRestructuring`, #418): while
    * another has it, and when that cannot be shared, nothing is done. Then it is decided on as the Items stand (`decideOnList`), and let go
    * unless it is over.
    */
@@ -2453,7 +2453,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const decided = await decide(text, decision);
     const gone = plan.ops.some((op) => op.op === "close" && refKey(opRef({ subject, done: plan.done! }, plan.ops, op.item)) === ref);
     const untold = "code" in decided && decided.code === "WRITE_REFUSED";
-    // A close in the log ended the question with the Item, so no page offers another press: it is over without its decision (decision 186).
+    // A close in the log ended the question with the Item, so no page offers another press: it is over without its decision (#390).
     if (untold && (onHost || !gone)) return refused(decided, " The restructuring is done: accept again to write the decision.");
     if (untold) keepHere = false;
     return settle(text, "told" in decided ? decided.told : untold ? { logged: false, problem: decided.message } : {}, { created: plan.done!.flatMap((each) => (each.made ? [refKey(each.made)] : [])) }, (at) => endRestructuring(store, subject, gone ? "closed" : "done", who, at, `Restructured: ${lines}.`));
@@ -2817,7 +2817,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
 
   /**
    * What an Item's page and the board's drag both read to say where it may go (the State menu's inputs): the hold buttons, the
-   * State menu's moves, and the machine that runs its work with the newest pick requested of it (decision 104).
+   * State menu's moves, and the machine that runs its work with the newest pick requested of it (#156).
    */
   async function menuParts(snapshot: ReturnType<typeof loadSnapshot>, page: ItemPage) {
     const work = snapshot.works.find((each) => refKey(each.ref) === refKey(page.item.ref));
@@ -2926,7 +2926,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   /** A turn that failed before it could say why (`writeLinks` says a host's refusal itself). */
   const linkFailure = (error: unknown): LinkProblem => ({ status: 502, code: "WRITE_FAILED", message: `The links could not be written: ${error instanceof Error ? error.message : String(error)}` });
   /**
-   * What the other machines shared, read into the store before a ring of waits is looked for (decision 193). A remote that does not answer
+   * What the other machines shared, read into the store before a ring of waits is looked for (#390). A remote that does not answer
    * in time, or a sync that waits for it, holds nobody up: the plan is made on what is here.
    */
   async function readShared(): Promise<void> {
@@ -2966,7 +2966,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
    * The link changes of one request, planned against one read of the store (#368): each Item's links as kept (its header blockers, its
    * own blockers from its log on the meta branch, and per other type the Items, on the host or in Scope Soup's record) before and after
    * the changes, in order. A change that cannot be made (`refused`) is left out, and the others are planned on without it: a blocker
-   * that would make a ring of waits (decision 106, with the blockers planned so far), one on a host with writes off, the undoing of a
+   * that would make a ring of waits (#168, with the blockers planned so far), one on a host with writes off, the undoing of a
    * host's close as a duplicate. Related and Conflicts with read the same from both Items: an add that is there from the other Item
    * changes nothing, and a remove takes it from whichever Item has it. Who made an added link is in `made`.
    */
@@ -3059,7 +3059,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
 
   /**
    * Writes a plan (`planLinks`): each Item's changed fields in one write where its host keeps them (a newer `blocked` line in its log
-   * for its own blockers, decision 148), then Scope Soup's record of who made each link added, and the links it keeps itself; a link that
+   * for its own blockers, #298), then Scope Soup's record of who made each link added, and the links it keeps itself; a link that
    * was there before and after is left as it was. A host's refusal is said in an event about `about`, and stops the writes there.
    */
   async function writeLinks(plan: LinkPlan, who: string, about: Ref, how: SharedWrite = {}): Promise<LinkProblem | null> {
@@ -3278,7 +3278,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (refKey(other.ref) === refKey(subject.ref)) return sendError(response, 400, "SELF_LINK", `${subject.ref.id} cannot be linked to itself.`);
       const words = `${op === "add" ? "added" : "removed"} ${subject.ref.id} ${link.type === "parent" || link.type === "child" ? PARENT_WORDS[link.type] : LINK_WORDS[link.type]} ${other.ref.id}`;
       said.push(words);
-      // The parent is a link with one rule, at most one per Item (decision 175): it is the child's own field, set or taken away.
+      // The parent is a link with one rule, at most one per Item (#386): it is the child's own field, set or taken away.
       if (link.type === "parent") parents.push({ op, child: subject, parent: other });
       else if (link.type === "child") parents.push({ op, child: other, parent: subject });
       else changes.push({ op, subject, type: link.type, other });
@@ -3304,10 +3304,10 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /**
-   * The parent changes of one link request (decision 175), planned after its other links (`plan`), against the same read: each child's
+   * The parent changes of one link request (#386), planned after its other links (`plan`), against the same read: each child's
    * parent as it will be, in order. Refused, with nothing written: a second parent (an Item has at most one), a loop (#365), a ring of
    * waits (a parent waits on its open children, so a child that already waits on its parent, through blockers or children, would wait
-   * for good, decision 106), or a host with writes off. A change that is there already writes nothing.
+   * for good, #168), or a host with writes off. A change that is there already writes nothing.
    */
   function planParents(changes: readonly ParentChange[], plan: LinkPlan, read: readonly WorkItem[] = store.list<WorkItem>("work")): { writes: ParentWrite[] } | { problem: LinkProblem; change: ParentChange } {
     if (changes.length === 0) return { writes: [] };
@@ -3401,7 +3401,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const refOf = (name: string): Ref => (issues ? { host: target.host, kind: "work", id: name.startsWith(`${target.host}:work:`) ? name.slice(target.host.length + 6) : name.replace(/^#/, "") } : itemRef(name));
     const parent = parentName ? namedWork(refOf(parentName), parentName) : undefined;
     if (parentName && !parent) return sendError(response, 404, "ITEM_NOT_FOUND", `No item ${parentName} to put it under.`);
-    // A blocker that is the parent, or waits on it, would wait on the new Item too (decision 106): the parent waits on its children.
+    // A blocker that is the parent, or waits on it, would wait on the new Item too (#168): the parent waits on its children.
     if (parent && blockedBy.length > 0) {
       await readShared();
       const works = store.list<WorkItem>("work");
@@ -3429,7 +3429,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         ...(issues ? {} : { blockedBy: blockedBy.map(refOf) }),
         ...(parent ? { parent: parent.ref } : {}),
         ...(priority ? { priority: priority as Priority } : {}),
-        // A person who takes the Item as they file it has chosen it: To do (decision 121).
+        // A person who takes the Item as they file it has chosen it: To do (#221).
         lane: body.todo === true || body.claim === true ? "todo" : "backlog",
       });
       // An issue host takes the blockers as links after the issue is made; one it refused is said, and the Item stays.
@@ -3583,7 +3583,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       }
     }
     const reopens = (current.state === "done" || current.state === "abandoned") && patch.state !== undefined && patch.state !== "done" && patch.state !== "abandoned";
-    /** Why opening it again is refused: it would close a ring of waits (decision 184). `blockers`: its blockers once this request is written. */
+    /** Why opening it again is refused: it would close a ring of waits (#422). `blockers`: its blockers once this request is written. */
     const ringOnReopen = (blockers?: string[] | null): string | undefined => {
       const work = store.get<WorkItem>(current.ref) ?? current;
       const ring = ringOf(blockers ? { ...work, blockedBy: blockers.map((name) => ({ host: work.ref.host, kind: "work", id: idNamed(work.ref, name) })) } : work, store.list<WorkItem>("work"));
@@ -3607,7 +3607,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       // A closed Item keeps no lane on GitHub and Jira: the pick that reopens it writes the lane it goes to.
       if (body.lane !== (current.backlog ? "backlog" : "todo") || current.state !== "todo") (patch.lane = body.lane), changed.push("lane");
     }
-    // Backlog is no work (decision 121): a job on the Item here is dropped first, as To do drops it, or the move is refused.
+    // Backlog is no work (#221): a job on the Item here is dropped first, as To do drops it, or the move is refused.
     if (patch.lane === "backlog") {
       const key = refKey(current.ref);
       const lane = buildItemPage(snapshotHere(), key, now())?.lane ?? null;
@@ -3675,7 +3675,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
         }
       }
     }
-    // The parent is a link (decision 175): set, changed and taken away with the other links, where the ring check sees it.
+    // The parent is a link (#386): set, changed and taken away with the other links, where the ring check sees it.
     if (body.parent !== undefined) return sendError(response, 400, "BAD_FIELD", 'The parent is a link: add, change or remove it with POST /api/item/link ({ "type": "parent" | "child" }).');
     // Closed as a duplicate (#368): with state abandoned, the Item it duplicates.
     if (body.duplicateOf !== undefined) {
@@ -3779,7 +3779,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const body = await jsonBody(request, response);
     if (body === undefined) return;
     const person = picked();
-    // A switch to multiplayer whose remote names another project or host: the person's choice, "join" or "mine" (decision 98).
+    // A switch to multiplayer whose remote names another project or host: the person's choice, "join" or "mine" (#127).
     // `confirm`: the person saw what a new Jira filter adds and said yes (#141).
     const { players, confirm, ...change } = body;
     // Join theirs replaces this clone's Items: not while an agent works on them, here or (by its claims) elsewhere.
@@ -3791,7 +3791,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     // A new Jira filter is asked of Jira first: refused with Jira's message when Jira cannot read it, and confirmed when it adds Items.
     const filter = await filterCheck(change, confirm === true);
     if (filter) return sendJson(response, filter.status, filter.body);
-    // The budgets are the machine's (decision 213): saved in its store for every project, not in this project's file.
+    // The budgets are the machine's (#384): saved in its store for every project, not in this project's file.
     const budgets = budgetsIn(change);
     if (budgets) {
       const problem = options.machineStore ? budgetProblem(budgets) : "The budgets are kept in the machine's store, and this server has none.";
@@ -3874,7 +3874,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /**
-   * Settings' "Connect to GitHub Issues" / "Connect to Jira" (#127, decision 98). Without `confirm` it only says what connecting
+   * Settings' "Connect to GitHub Issues" / "Connect to Jira" (#127). Without `confirm` it only says what connecting
    * would do, or why it cannot: the configuration checked as a whole, the token from the environment, one look at the host, no
    * agent session running on any machine; from the meta branch it lists the open Items to tick (`move`). With `confirm` and nothing
    * in the way it moves the ticked Items, then writes the shared `host` (one meta commit) and this machine's part. `mode: "join"`
@@ -3898,7 +3898,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const host = connection.host;
     const target = kind === "github" ? `GitHub Issues (${String(host.repo)})` : `Jira (project ${String(host.project)})`;
     const snapshot = snapshotHere();
-    // From another host only through the meta branch: GitHub and Jira are not connected to each other (decision 98).
+    // From another host only through the meta branch: GitHub and Jira are not connected to each other (#127).
     const across = !join && (current?.kind === "github" || current?.kind === "jira") && current.kind !== kind;
     const busy = join ? [] : busyMachines(snapshot.works, snapshot.sessions, options.machine, now());
     // The open Items a person may tick to move: from the meta branch only.
@@ -3908,7 +3908,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     const moving = open.filter((work) => ticked.has(work.ref.id));
     const checked = across ? null : await connectHost(options.configFile, connection, { ...editOptions, checkOnly: true });
     const looked = checked?.ok ? await lookAtHost(kind, connection, deps, { waitsForGitHubCi: view.present && view.config != null && mergeQueueCi(view.config) === "github" }) : { problems: [], lines: [] };
-    // Said before anything is written (decision 178): a private tracker beside a public code repository. Only a warning.
+    // Said before anything is written (#410): a private tracker beside a public code repository. Only a warning.
     const publicCodeWords = checked?.ok && !join && options.publicCode
       ? await options.publicCode.before(kind === "github" ? { kind: "github", repo: String(host.repo) } : { kind: "jira", site: String(host.site), project: String(host.project) })
       : null;
@@ -3917,7 +3917,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       ...(checked && !checked.ok ? checked.errors : looked.problems),
       ...(busy.length > 0 ? [busyText(busy, "Connecting")] : []),
       ...(moving.length > 0 && host.write !== true ? ['Moving Items needs writes on: tick "Let Scope Soup write", or move none.'] : []),
-      // Links and parents the host cannot keep go in Scope Soup's records of the new issues: without them they would be lost silently (decision 177).
+      // Links and parents the host cannot keep go in Scope Soup's records of the new issues: without them they would be lost silently (#394).
       ...(moving.length > 0 && !options.records ? ["Moving Items needs Scope Soup's records of the issues, which are kept on the meta branch with writes on: set it up (SCOPESOUP_META_WRITE=1 with an author) or move none."] : []),
     ];
     const stay = open.length - moving.length;
@@ -4003,7 +4003,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   }
 
   /**
-   * Settings' "Move back to the meta branch" (#134, decision 99), and "Set up this machine" for a project on the meta branch. Without
+   * Settings' "Move back to the meta branch" (#134), and "Set up this machine" for a project on the meta branch. Without
    * `confirm` it says what it would do: this machine's meta part checked, the old host's open issues listed to tick (`move`), no agent
    * session on any machine. With `confirm` the ticked issues move (`src/items/moveToMeta.ts`), and only once every one moved the shared
    * `host` becomes the meta branch (one meta commit) and this machine's `meta` part is written; the old host's part stays beside it.
@@ -4106,7 +4106,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
     if (!(await connected(response, connection, editOptions, { kind: "metaBranch", join, person, lines, ...(moved ? { moved: moveBackLines(moved) } : {}) }))) resume();
   }
 
-  /** What this machine lacks for the project's host (decision 98), for the board's "Set up this machine" note; null when nothing. */
+  /** What this machine lacks for the project's host (#127), for the board's "Set up this machine" note; null when nothing. */
   function setupNow(): { setup: MachineSetup; host: Record<string, unknown> } | null {
     if (!options.machineSetup) return null;
     const host = options.configFile === undefined ? undefined : readConfigView(options.configFile, configOptions);
@@ -4190,7 +4190,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   const workByKey = (key: string): WorkItem | undefined => snapshotHere().works.find((work) => refKey(work.ref) === key);
   /**
    * The meta branch an Item lives on, with its write port: the project's Items, or the meta branch a GitHub or Jira project keeps its
-   * drafts on (decision 173), so a draft is edited, linked, scoped and closed there like any meta branch Item. Undefined for an Item of
+   * drafts on (#339), so a draft is edited, linked, scoped and closed there like any meta branch Item. Undefined for an Item of
    * another host (GitHub, Jira: `hostEdit`). The Item page and every Item endpoint that writes the meta branch ask this.
    */
   const metaOf = (ref: Ref): { host: string; write: WritePort } | undefined =>
@@ -4232,7 +4232,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
   const deciding = new Set<string>();
 
   /**
-   * A person's answer to a draft's question (decision 173): Approve or Deny (`src/server/drafts.ts`). A refused one writes no answer,
+   * A person's answer to a draft's question (#339): Approve or Deny (`src/server/drafts.ts`). A refused one writes no answer,
    * so the question stays open and the reply says why. An Approve that stopped part way (the move, or the `approved` line after it)
    * leaves a draft, which Approve again finishes: nothing is made twice.
    */
@@ -4577,7 +4577,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
           const checked = await structureNow(page.item.ref, ops, page.proposal.done.map(({ op, made }) => ({ op, ...(made ? { made: made.ref } : {}) })), false).then((now) => checkOps(ops, now), () => undefined);
           if (checked && "problems" in checked) page.proposal.problems = checked.problems;
         }
-        // What each session used where its log line has no dollars: a provider's allowance, or the windows' estimate (decision 209).
+        // What each session used where its log line has no dollars: a provider's allowance, or the windows' estimate.
         const ownSessions = snapshot.sessions.filter((session) => refKey(session.subject) === refKey(page!.item.ref));
         const uses = sessionUses(store, ownSessions, now(), options.machineStore?.histories());
         for (const row of page.rounds) if (!row.use && row.session && uses.has(row.session)) row.use = uses.get(row.session)!;

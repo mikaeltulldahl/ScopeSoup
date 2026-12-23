@@ -140,7 +140,7 @@ export function validateConfig(given: unknown, baseDir: string): ConfigResult {
   // This machine's own clone, which a setup script copies personal files from: `{{ownClone}}` in setupCommand.
   const ownClone = raw.ownClone === undefined ? undefined : path(str(raw, "ownClone", ""));
   const keepAwake = bool(raw, "keepAwake", "", true);
-  // Singleplayer (false) keeps everything under refs/scopesoup/* in this clone; this machine's choice (decision 93).
+  // Singleplayer (false) keeps everything under refs/scopesoup/* in this clone; this machine's choice (#125).
   const multiplayer = bool(raw, "multiplayer", "", true);
   let machineName = "";
   if (raw.machineName === undefined) err(MACHINE_NAME_MISSING);
@@ -731,7 +731,7 @@ function hostOf(value: unknown, repoPath: string, remote: string, err: (message:
     else fetchSeconds = given;
   }
   // Without this machine's author (meta.authorName, meta.authorEmail) or prefix the host is valid: the machine is not set up for it
-  // yet (`machineSetup`), reads no Items and starts no agent, and its board asks "Set up this machine" (#134, decision 99).
+  // yet (`machineSetup`), reads no Items and starts no agent, and its board asks "Set up this machine" (#134).
   return {
     kind: "metaBranch",
     repoPath,

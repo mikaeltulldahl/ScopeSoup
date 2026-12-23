@@ -124,7 +124,7 @@ test("links that would make a ring, link an Item to itself or name an unknown It
   assert.doesNotMatch(header(b), /blockedBy/);
 });
 
-test("the parent is a link (decision 175): set when made, added, changed and removed as a link from either side; a second parent, a loop and a ring are refused", async () => {
+test("the parent is a link (#386): set when made, added, changed and removed as a link from either side; a second parent, a loop and a ring are refused", async () => {
   const top = await make("First-run screens");
   const other = await make("Settings screens");
   const child = await make("Welcome tour", { parent: idOf(top) });
@@ -175,7 +175,7 @@ test("rings through a parent are refused: a new child blocked by its parent or b
   assert.equal((await post("/api/item/link", { ref: child, add: { type: "blockedBy", item: idOf(top) } })).status, 409);
 });
 
-test("a reopen that would close a ring of waits is refused, naming the Items and a link to remove; without the link it goes through (decision 184)", async () => {
+test("a reopen that would close a ring of waits is refused, naming the Items and a link to remove; without the link it goes through (#422)", async () => {
   const a = await make("Chart index");
   const b = await make("Chart borders", { todo: true });
   const c = await make("Chart colours");
@@ -203,7 +203,7 @@ test("a reopen that would close a ring of waits is refused, naming the Items and
   assert.equal((await post("/api/item/edit", { ref: b, state: "todo" })).status, 200);
 });
 
-test("a reopen and the link that would close the ring with it, sent at once, are not both written (decision 184)", async () => {
+test("a reopen and the link that would close the ring with it, sent at once, are not both written (#422)", async () => {
   for (let round = 0; round < 3; round++) {
     const a = await make(`Buoy list ${round}`);
     const b = await make(`Buoy icons ${round}`, { blockedBy: [idOf(a)] });
@@ -310,7 +310,7 @@ test("a triage's proposal shows only on its own Item; accepted, the link is writ
   assert.equal((await page(a)).links[0]?.reason, "Needs the harbour first.");
 });
 
-test("a link proposal about an Item a person closes is off the board at once, and its place stays; a reopen brings it back (decision 184)", async () => {
+test("a link proposal about an Item a person closes is off the board at once, and its place stays; a reopen brings it back (#422)", async () => {
   const a = await make("Tide alarm", { body: "Ring at high tide." });
   const b = await make("Alarm sounds");
   const c = await make("Alarm times");

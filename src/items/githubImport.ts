@@ -1,4 +1,4 @@
-// Importing a project's GitHub Issues once into Items on its meta branch (decision 67). GitHub is only read here: the
+// Importing a project's GitHub Issues once into Items on its meta branch. GitHub is only read here: the
 // open issues (and closed ones when asked for), their parents and their blockers. Every issue becomes one Item of a single
 // batch, written in one meta commit by the person who runs it; links between the imported issues become links between the
 // Items. Each Item carries `importedFrom: github:owner/name#N` in its header, so a second run finds it and imports it again
@@ -18,7 +18,7 @@ import type { WorkState } from "../model/types.ts";
 import { farUntil } from "./service.ts";
 import { plural } from "../model/plural.ts";
 
-/** The header key that says where an Item came from. Optional: an older Scope Soup keeps it and ignores it (decision 63). */
+/** The header key that says where an Item came from. Optional: an older Scope Soup keeps it and ignores it. */
 export const IMPORTED_FROM = "importedFrom";
 
 /** Which closed issues are imported too: none (the default), the N most recently updated, or all. */
@@ -280,7 +280,7 @@ export function importBatch(issues: readonly SourceIssue[], context: BatchContex
         input: {
           title: oneLine(issue.title) || `Issue ${issue.number}`,
           state: stateOf(issue),
-          // In Backlog on GitHub (no `scopesoup:todo` label, decision 121): in Backlog here too.
+          // In Backlog on GitHub (no `scopesoup:todo` label, #221): in Backlog here too.
           ...(issue.open && !issue.labels.some((label) => label.toLowerCase() === TODO_LABEL) ? { lane: "backlog" as const } : {}),
           labels,
           ...(parent ? { parent } : {}),

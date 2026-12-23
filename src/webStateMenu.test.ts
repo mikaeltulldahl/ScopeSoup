@@ -63,7 +63,7 @@ test("work under way: To do drops it, Backlog drops it too, In review starts the
   assert.equal(menu["in-progress"].why, "in progress already");
 });
 
-test("another person's hold: To do, Done and Abandoned release it first; In progress only marks it started and leaves the hold (decision 169)", () => {
+test("another person's hold: To do, Done and Abandoned release it first; In progress only marks it started and leaves the hold (#379)", () => {
   const held = page({ hold: { claim: { why: "held by Ana" }, release: {} } }, { holder: { actor: { id: "ana", name: "Ana" } } });
   const menu = byKey(held);
   assert.deepEqual(menu.todo.steps, [{ kind: "release" }]);
@@ -87,7 +87,7 @@ test("the toast: the theme's words, and what the pick does to work under way", (
   assert.equal(toastText("A-2", "backlog", "", theme), "A-2 → Backlog");
   assert.equal(toastText("A-2", "abandoned", "", THEMES.graveyard.words), "Murdered A-2");
   const running = page({ sessions: { live: [{ role: "implement" }] } });
-  // A pick that replaces the step that runs ends its session at once (decision 104); Done lets it finish.
+  // A pick that replaces the step that runs ends its session at once (#156); Done lets it finish.
   for (const key of ["abandoned", "backlog", "triage", "in-review", "merge-queue"] as const) assert.equal(effectNote(key, running, theme), "interrupts the implementor", key);
   assert.equal(effectNote("abandoned", running, THEMES.graveyard.words), "interrupts the detective");
   assert.equal(effectNote("done", running, theme), "stops after the implementor");
@@ -186,7 +186,7 @@ test("below level 4 the server offers no Merge queue, and the menu leaves it out
   assert.equal(keys(page()).includes("merge-queue"), true);
 });
 
-test("Implement anyway is a button by triage's verdict, not a menu option: the server's move, waiting as In progress (decision 105)", () => {
+test("Implement anyway is a button by triage's verdict, not a menu option: the server's move, waiting as In progress (#159)", () => {
   assert.equal(implementAnyway(page()), undefined);
   const offered = page({ moves: { ...page().moves, implement: {} } });
   assert.deepEqual(implementAnyway(offered), { key: "in-progress", steps: [{ kind: "move", to: "implement" }] });
@@ -196,7 +196,7 @@ test("Implement anyway is a button by triage's verdict, not a menu option: the s
   assert.equal(implementToast("A-2"), "A-2 → Implement anyway");
 });
 
-test("an Item in Backlog (decision 121): To do moves it there, Triage runs one triage and it stays", () => {
+test("an Item in Backlog (#221): To do moves it there, Triage runs one triage and it stays", () => {
   const menu = byKey(page({ lane: "backlog", moves: { triage: {}, "in-review": { why: "nothing to review yet" } } }));
   assert.deepEqual(menu.todo.steps, [{ kind: "lane", lane: "todo" }]);
   assert.equal(menu.backlog.why, "in Backlog already");
@@ -205,7 +205,7 @@ test("an Item in Backlog (decision 121): To do moves it there, Triage runs one t
   assert.equal(byKey(page({ lane: "backlog", canEdit: false })).todo.why, "can't be changed here");
 });
 
-test("GitHub keeps no In progress without an assignee: the option says why and points to assigning it to yourself (decision 169)", () => {
+test("GitHub keeps no In progress without an assignee: the option says why and points to assigning it to yourself (#379)", () => {
   const github = page({}, { ref: { host: "github", kind: "work", id: "7" } });
   assert.equal(byKey(github)["in-progress"].why, "GitHub has no In progress without an assignee: assign it to yourself");
   assert.deepEqual(byKey(page({}, { ref: { host: "jira", kind: "work", id: "DEMO-7" } }))["in-progress"].steps, [{ kind: "state", state: "doing" }]);

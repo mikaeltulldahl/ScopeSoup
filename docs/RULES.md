@@ -16,7 +16,7 @@ Refused on the command line (Claude Code's deny rules, `disallowedTools` in `src
 - from level 4, any `git push`;
 - for triage and review, git's `--output` option, which writes a file.
 
-These rules stop mistakes in the ordinary spellings; they are no wall. A session that means to get past them can: an implementor may run every git command, and git can start other programs (an alias, a hook, a `-c` option), so in effect it can run programs; a project command it may run (a script, the test command) can push too. A role on GitHub Copilot CLI cannot refuse a flag at all (decision 85). The guard that holds is branch protection on the remote: no force pushes and no deletion of the main branch, and from level 4 no direct pushes to it but the merge queue's. After every session Scope Soup checks that the remote's main moved only fast-forward; if not, it pauses the three agent roles (decision 208).
+These rules stop mistakes in the ordinary spellings; they are no wall. A session that means to get past them can: an implementor may run every git command, and git can start other programs (an alias, a hook, a `-c` option), so in effect it can run programs; a project command it may run (a script, the test command) can push too. A role on GitHub Copilot CLI cannot refuse a flag at all (#2). The guard that holds is branch protection on the remote: no force pushes and no deletion of the main branch, and from level 4 no direct pushes to it but the merge queue's. After every session Scope Soup checks that the remote's main moved only fast-forward; if not, it pauses the three agent roles.
 
 ## Levels
 
@@ -34,7 +34,7 @@ No change waits for a person's approval. A project that wants a person to merge 
 
 ## Always on with the levels: the usage stop and claims
 
-- **The usage stop.** From level 1 Scope Soup paces to the machine's two budgets, one per window (default 80 % of each window's even pace; set once for every project on the machine, decision 213), and no session starts once a window is at its budget (or full, for a budget above 100 %). The budgets are the usage settings (decision 133).
+- **The usage stop.** From level 1 Scope Soup paces to the machine's two budgets, one per window (default 80 % of each window's even pace; set once for every project on the machine, #384), and no session starts once a window is at its budget (or full, for a budget above 100 %). The budgets are the usage settings (#223).
 - **Claims.** When the host is shared with other machines, Scope Soup claims each Item before it starts work on it, so two machines do not start the same Item: a `claimed` line on the meta branch, with writes on and a remote to share it with; for a GitHub or Jira issue in Scope Soup's record of it there. A claim lasts a fixed 120 minutes and is renewed once less than half is left. On a meta branch with no remote nothing is claimed.
 
 ## The queue is the only writer of the main branch

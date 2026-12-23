@@ -40,7 +40,7 @@ export interface Backend {
   onBehalf?: boolean;
   work: WorkPort;
   write: WritePort;
-  /** GitHub or Jira: the meta branch beside the host, whose drafts (decision 173) `list` shows too. */
+  /** GitHub or Jira: the meta branch beside the host, whose drafts (#339) `list` shows too. */
   drafts?: WorkPort;
   now: () => Date;
   /** The links only Scope Soup keeps (this machine's record), read when relations are listed; without it only the host's links show. */
@@ -193,7 +193,7 @@ export async function createItem(backend: Backend, input: NewItem): Promise<{ re
     ...(input.labels && input.labels.length > 0 ? { labels: input.labels } : {}),
     ...(priority && backend.kind !== "github" ? { priority } : {}),
     ...(parent ? { parent } : {}),
-    // In Backlog (decision 121), unless the person takes it as they file it: then they chose it, and it is in To do.
+    // In Backlog (#221), unless the person takes it as they file it: then they chose it, and it is in To do.
     lane: input.claim ? "todo" : "backlog",
     // metaBranch: the item and its first lines (`created`, and the person's `claimed`) are one commit. GitHub: the assignee is part of the create call.
     ...(backend.kind === "metaBranch"
@@ -221,7 +221,7 @@ export interface ClaimOptions {
 }
 
 /**
- * A person's claim or hand-back puts work under way, which is never in Backlog (decision 121): an Item there moves to To do, with
+ * A person's claim or hand-back puts work under way, which is never in Backlog (#221): an Item there moves to To do, with
  * an `edited` line on a host that keeps a log. True when it moved.
  */
 async function outOfBacklog(backend: Backend, ref: Ref, before: WorkItem): Promise<boolean> {
@@ -415,7 +415,7 @@ const holdsAs = (backend: Backend, item: WorkItem, to: Assignee, now: Date): boo
 
 /**
  * Gives the Item to `to` (#370): they hold it, as their own claim would, so Scope Soup does not start it. People are equals, so a person's
- * hold (anyone's) is replaced, and the host says who gave it to whom. A hold never moves the Item's card (decision 128). Someone who never
+ * hold (anyone's) is replaced, and the host says who gave it to whom. A hold never moves the Item's card (#230). Someone who never
  * used Scope Soup may be named: it is written to the host only. Meta branch: a `released` line for the hold it replaces and a `claimed` line
  * with `for`, in one commit. GitHub: the assignees, and a comment. Jira: the assignee, and a comment.
  */
@@ -505,7 +505,7 @@ export function matchesSearch(item: WorkItem, search: string): boolean {
 export async function listItems(backend: Backend, filter: ListFilter = {}): Promise<Row[]> {
   const now = backend.now();
   const page = await backend.work.listWork();
-  // A GitHub or Jira project's drafts are on the meta branch beside it (decision 173).
+  // A GitHub or Jira project's drafts are on the meta branch beside it (#339).
   const drafts = backend.drafts ? (await backend.drafts.listWork()).items.filter((item) => item.proposedBy) : [];
   const rows: Row[] = [];
   const childrenOf = filter.childrenOf ? refKey(itemRef(backend, filter.childrenOf)) : undefined;
@@ -527,7 +527,7 @@ export async function listItems(backend: Backend, filter: ListFilter = {}): Prom
     // A Jira issue's revisions are in its record (`hostRecord`) and a person's hand-back as `handedBack`.
     const revised = (item.log ?? []).some((line) => line.kind === "revision") || !!item.handedBack || (backend.kind === "jira" && (item.hostRecord?.log ?? []).some((line) => line.kind === "revision"));
     const inReview = open(item) && !held && revised;
-    // A draft (decision 173) is nobody's to take until a person approves it.
+    // A draft (#339) is nobody's to take until a person approves it.
     const free = open(item) && !held && !inReview && !item.draft;
     if (filter.mine && !mine) continue;
     if (filter.free && !free) continue;

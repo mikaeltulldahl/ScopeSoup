@@ -1,4 +1,4 @@
-// The orchestrator's tick while a person's decision on a restructuring is on its way (decision 183), in the simulator's world: the request
+// The orchestrator's tick while a person's decision on a restructuring is on its way (#418), in the simulator's world: the request
 // writes the answer to the Item's log, and only then settles the job.
 
 import assert from "node:assert/strict";

@@ -28,7 +28,7 @@ export function NewItem() {
     setWriting(null);
     setDirty(false);
   };
-  // In Backlog, or straight to To do when the person means it now (decision 120).
+  // In Backlog, or straight to To do when the person means it now (#211).
   const create = (fields: ItemFields, todo: boolean) =>
     postItem(fields, todo).then(({ ref }) => {
       close();

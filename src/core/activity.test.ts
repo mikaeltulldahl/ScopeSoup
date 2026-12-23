@@ -219,7 +219,7 @@ test("a leftover ref kept in Scope Soup's clone shows on its Item, with the sha"
   assert.deepEqual(rows.map((row) => [row.items[0]?.id, row.text, row.tone]), [["3", "Kept wip-3 at 3333333 in Scope Soup's clone: an agent left it, and it holds work found nowhere else", "bad"]]);
 });
 
-test("a session on a plan shows its share of the windows, as an estimate, and the fold adds it up (decision 209)", () => {
+test("a session on a plan shows its share of the windows, as an estimate, and the fold adds it up", () => {
   const item = work(70, { title: "Plan", log: [line(-90, SOUP, "session", { role: "implement", outcome: "succeeded", durationMs: 600_000, sessionId: "p1" }), line(-80, SOUP, "session", { role: "review", outcome: "succeeded", durationMs: 600_000, sessionId: "p2" })] });
   const uses = new Map([["p1", { kind: "windows" as const, five_hour: 0.04, seven_day: 0.006 }], ["p2", { kind: "windows" as const, five_hour: 0.02 }]]);
   const rows = buildActivity(input({ works: [item], uses }), T0).rows;
@@ -227,7 +227,7 @@ test("a session on a plan shows its share of the windows, as an estimate, and th
   assert.equal(foldSessions(rows)[0]!.text, "2 sessions on #70: implement, review · 20 min · ≈ 6.0 % of 5 h · 0.6 % of week");
 });
 
-test("push rights GitHub would not give are a row with the reason (decision 221)", () => {
+test("push rights GitHub would not give are a row with the reason (#482)", () => {
   const reason = "GitHub refused to say who has push rights (403). A reply on GitHub counts only from someone with push rights.";
   const events = [event(-10, "github.push_rights_refused", "scopesoup", { repo: "harbour/tides", reason })];
   const rows = buildActivity(input({ events }), T0).rows;

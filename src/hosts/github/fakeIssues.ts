@@ -5,7 +5,7 @@
 // and reopened events) and a close as a duplicate, which needs the target's database id. Also transferred (301) and deleted
 // (410) issues, and answers put in by a test (a 502 after GitHub took the post, a 429 with `retry-after`). Also the
 // repository's label list. Also the labels' descriptions. Also `state` and `direction` on the issues list, and
-// `/user`, and the GraphQL query of the open issues' relationships. As on GitHub (decision 180), a parent or blocker added or removed moves
+// `/user`, and the GraphQL query of the open issues' relationships. As on GitHub (#413), a parent or blocker added or removed moves
 // no issue's `updated_at`, nor does a close or reopen move another issue's. Also a repository with no pull requests and no CI runs. With
 // `time` its clock is the caller's, and with `behind` a read is answered from an earlier state (src/sim/github.ts). Records every call.
 // Never touches the network.

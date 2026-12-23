@@ -75,9 +75,9 @@ function from3to4(raw: Obj, changes: string[]): string[] {
 const BUDGETS: readonly [string, string][] = [["reserveFiveHour", "budgetFiveHour"], ["reserveSevenDay", "budgetSevenDay"]];
 
 /**
- * Format 2 to 3: the reserve kept of each window became a budget, the share of the window's even pace Scope Soup may use (decision
- * 132): `settings.budgetFiveHour` = 1 − `settings.reserveFiveHour`, and the same for the week. A reserve that is no number is dropped,
- * and the default budget applies. Since decision 213 the budgets are the machine's store's: the keys this writes are ignored.
+ * Format 2 to 3: the reserve kept of each window became a budget, the share of the window's even pace Scope Soup may use
+ * (#223): `settings.budgetFiveHour` = 1 − `settings.reserveFiveHour`, and the same for the week. A reserve that is no number is dropped,
+ * and the default budget applies. Since #384 the budgets are the machine's store's: the keys this writes are ignored.
  */
 function from2to3(raw: Obj, changes: string[]): string[] {
   if (!isObj(raw.settings)) return [];
@@ -182,7 +182,7 @@ function from0to1(raw: Obj, changes: string[]): string[] {
 
   for (const [key, why] of Object.entries(KEYS_0)) {
     if (!Object.hasOwn(raw, key)) continue;
-    // Only format 0's `review` (its `checklist`) is dropped; `review.shouldFindings` is today's (decision 95).
+    // Only format 0's `review` (its `checklist`) is dropped; `review.shouldFindings` is today's (#126).
     if (key === "review" && !(typeof raw.review === "object" && raw.review !== null && Object.hasOwn(raw.review, "checklist"))) continue;
     delete raw[key];
     dropped(key === "review" ? "review.checklist" : key, why);

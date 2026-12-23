@@ -49,12 +49,12 @@ export type Phase =
   | { at: "queued" }
   /** Handed over to a person to merge. */
   | { at: "with-person" }
-  /** The reviewer approved, and a person reviews the change before the merge queue (level 4, decision 212): Approve, or findings. */
+  /** The reviewer approved, and a person reviews the change before the merge queue (level 4, #462): Approve, or findings. */
   | { at: "person-review" }
   /** The change is on main. `closeOwed`: closing the Item on the host failed, and each tick tries again. */
   | { at: "merged"; sha: string; closeOwed: boolean };
 
-/** A person's pick on the board that the job carries out (decision 104): a step that runs whatever the level, the queue, or a drop. */
+/** A person's pick on the board that the job carries out (#156): a step that runs whatever the level, the queue, or a drop. */
 export type Pick = { by: string; to: Step | "queue" | "drop" };
 
 /** The step a phase runs (or would run next), for the phases that have one. */
@@ -112,7 +112,7 @@ export function waitsForAnswer(phase: Phase): boolean {
   return parkedForAnswer(phase) && !(phase.at === "stuck" && phase.from === "hand-over");
 }
 
-/** The implement step has not begun: no change, no attempt, nothing to resume. Its start is new work (decision 133). */
+/** The implement step has not begun: no change, no attempt, nothing to resume. Its start is new work (#223). */
 export function firstImplement(phase: Phase): boolean {
   return phase.at === "implement" && phase.why === "first";
 }

@@ -52,7 +52,7 @@ test("issues become work items; pull requests in the issues list are left out", 
     children: 3,
     updatedAt: "2026-11-10T08:00:00Z",
     body: "Body of item 11.",
-    // No `scopesoup:todo` label: in Backlog (decision 121).
+    // No `scopesoup:todo` label: in Backlog (#221).
     backlog: true,
   });
   // An assignee is a hold, not a column: it is still todo, and still in Backlog (#379).

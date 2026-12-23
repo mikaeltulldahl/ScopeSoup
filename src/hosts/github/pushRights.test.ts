@@ -20,7 +20,7 @@ function setUp(ttl = 1000) {
   return { fake, clock, warned, rights, allowed };
 }
 
-test("push rights: write, maintain and admin answer; read, triage and an unknown login do not (decision 221)", async () => {
+test("push rights: write, maintain and admin answer; read, triage and an unknown login do not (#482)", async () => {
   const { fake, rights, allowed } = setUp();
   // `role_name` as GitHub gives it; `permission` is its base, which is what counts.
   for (const [login, role] of [["w", "write"], ["m", "maintain"], ["a", "admin"], ["r", "read"], ["t", "triage"]]) fake.permissions.set(login!, role!);
@@ -31,7 +31,7 @@ test("push rights: write, maintain and admin answer; read, triage and an unknown
   assert.deepEqual(fake.calls.filter((call) => /plain|self|Bot/.test(call)), []);
 });
 
-test("push rights: a custom repository role counts by its base permission (decision 221)", async () => {
+test("push rights: a custom repository role counts by its base permission (#482)", async () => {
   const { fake, allowed } = setUp();
   fake.permissions.set("rel", "release-manager");
   fake.customBase.set("release-manager", "write");
@@ -40,7 +40,7 @@ test("push rights: a custom repository role counts by its base permission (decis
   assert.deepEqual(await allowed(["rel", "look"]), { allowed: ["rel"], failed: null });
 });
 
-test("push rights: a failed read is reported and waits a while before it is asked again; what was read before is kept for three whiles (decision 221)", async () => {
+test("push rights: a failed read is reported and waits a while before it is asked again; what was read before is kept for three whiles (#482)", async () => {
   const { fake, clock, warned, allowed } = setUp();
   const asked = (): number => fake.calls.filter((call) => call.includes("/collaborators/w/")).length;
   fake.permissions.set("w", "write");
@@ -67,7 +67,7 @@ test("push rights: a failed read is reported and waits a while before it is aske
   assert.deepEqual(warned, []);
 });
 
-test("push rights: a lasting refusal is said once, and nobody is asked again for the while (decision 221)", async () => {
+test("push rights: a lasting refusal is said once, and nobody is asked again for the while (#482)", async () => {
   const { fake, clock, warned, allowed } = setUp();
   const asked = (): number => fake.calls.filter((call) => call.includes("/collaborators/")).length;
   fake.fail((call) => call.includes("/collaborators/"), 403, { times: 100 });
@@ -86,7 +86,7 @@ test("push rights: a lasting refusal is said once, and nobody is asked again for
   assert.match(warned[0]!, /only people whose rights were read before count/);
 });
 
-test("push rights: after a read went through, the next refusal is said again; a failure other than a 403 is said as not read (decision 221)", async () => {
+test("push rights: after a read went through, the next refusal is said again; a failure other than a 403 is said as not read (#482)", async () => {
   const { fake, warned, allowed } = setUp();
   fake.permissions.set("w", "write");
   fake.fail((call) => call.includes("/collaborators/x/"), 403);

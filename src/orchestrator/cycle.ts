@@ -92,7 +92,7 @@ export const LAST_REQUEST_MS = 60_000;
 export const COLD_LEAD_MS = 60_000;
 
 /**
- * When a held implementor's hold ends (#338, decision 139): 1 minute before its session's prompt cache would go cold. The cache's timer
+ * When a held implementor's hold ends (#338, #271): 1 minute before its session's prompt cache would go cold. The cache's timer
  * runs from the start of the session's last request, which is not known; it is taken to be at most `LAST_REQUEST_MS` before the
  * session's last event (`stopped`). So a 1-hour cache holds 58 minutes from the session's stop, and a 5-minute one 3 minutes. The
  * 1-minute lead assumes `tickSeconds` is at most 60: a longer tick may read an answer, or end the hold, after the cache went cold.
@@ -124,7 +124,7 @@ export async function park(ctx: Context, job: Job, how: ParkedAs | Parking, reas
   if (changedSince(ctx, job)) return;
   parkJob(job, parked, marks.asks, keeps);
   job.parks = nextPark(job, ctx.deps.store.get<WorkItem>(job.item)?.log);
-  // A person's ask was for the step that ended here (decision 104). One whose session is still to be ended (a lost claim parks the job
+  // A person's ask was for the step that ended here (#156). One whose session is still to be ended (a lost claim parks the job
   // while the pick waits for it) stays until that is over, so a session that does not go is still reported (`endingOver` drops it then).
   if (!job.pick?.ending) pickDone(job, "triage", "in-review", "merge-queue", "implement");
   ctx.commit(PARK_EVENT[as], reason, key, { step: stepAt(job) });
@@ -333,7 +333,7 @@ export function outOfDate(ctx: Context, job: Job, item: WorkItem): string | unde
   const at = job.at.kind;
   // A park whose questions are still to be posted (`retry: "post"` on an issue host, or owed in the outbox and not written yet) never
   // reached the log: to every other machine the job still waits at its step, so another may have taken the Item and gone on meanwhile
-  // (#284, decision 163).
+  // (#284, #337).
   const posting = at === "parked" && (parkedOf(job)?.retry === "post" || owesQuestion(ctx.deps.store, job));
   const here = posting || at === "hand-over" || ((at === "triage" || at === "implement" || at === "review") && !sessionIdOf(job));
   // A job a person put back in To do here goes by `dropAsked`, which keeps it while its push fails: dropped as out of date (its own
@@ -460,7 +460,7 @@ export async function dropForOther(ctx: Context, job: Job, why: string, data: Re
 
 /**
  * The questions or the rewrite of a parked Item could not be posted on an issue host for a reason that can change (GitHub down, a 5xx, a
- * rate limit; on the meta branch the log's lines are owed in the outbox instead, decision 163):
+ * rate limit; on the meta branch the log's lines are owed in the outbox instead, #337):
  * each tick posts them again by itself, until they are through (the parked Item is a person's question again) or refused for good (it
  * stays escalated). What GitHub took before it failed is found by the host and not posted twice.
  */
@@ -493,14 +493,14 @@ async function tellPeople(ctx: Context, job: Job, as: Exclude<ParkedAs, "queued"
   // Triage may find several decisions: each is its own question in the log.
   const questions = asking?.is === "question" ? [asking.decision] : asking?.is === "questions" ? asking.list : [];
   // On GitHub the questions are comments, which tell a person too. So are each triage round's rewrite and a proposed restructuring, and
-  // a person's review of the approved change (decision 221): its answer is then read from the host as a question's is.
+  // a person's review of the approved change (#482): its answer is then read from the host as a question's is.
   const posted = as === "needs-review" ? actions.askQuestions !== undefined && (await askOnHost(ctx, job, [reviewQuestion(reason)])) : as === "needs-decision" && (rewriting
     ? actions.postRewrite !== undefined && (await rewriteOnHost(ctx, job, rewriting))
     : actions.askQuestions !== undefined && (await askOnHost(ctx, job, proposal
       ? [{ question: `Proposed restructuring: ${proposal.reason}`, options: [], recommendation: "", proposal: proposedOf(proposal) }]
       : questions.length > 0 ? questions : [{ question: reason, options: [], recommendation: "" }])));
   if (!posted) {
-    // The questions of one park are one set: a later park's set replaces it in the log (decision 1 of #211).
+    // The questions of one park are one set: a later park's set replaces it in the log (#211).
     const set = parkSet(job);
     await ctx.act("put the item on a person's list", key, () => actions.answerTurn(job.item, LIST[as], reason));
     // What has been done of a restructuring stays in the store: the log line keeps what a person decides on.
@@ -517,7 +517,7 @@ async function tellPeople(ctx: Context, job: Job, as: Exclude<ParkedAs, "queued"
       ...(retry ? { retry } : {}),
     }));
     // Where Scope Soup keeps the log (meta branch) each line goes through the outbox: owed until it is read back, and asked meanwhile, for
-    // every reader here (decision 163). One the log refuses for good parks the job as an escalation that says so.
+    // every reader here (#337). One the log refuses for good parks the job as an escalation that says so.
     for (const line of lines) {
       // A person ended this park meanwhile (a move, an answer): a question written now would stay open with nobody to ask (#451).
       const now = jobNow(ctx.deps.store, ctx.jobs, key);
@@ -555,13 +555,13 @@ const textsOf = (questions: readonly { question: string }[], numbers: readonly n
 async function askOnHost(ctx: Context, job: Job, questions: readonly (Decision & Pick<QuestionWrite, "proposal">)[]): Promise<boolean> {
   const key = refKey(job.item);
   const { actions } = ctx.deps;
-  // A person's review keeps its kind on the host, so a machine without the store parks it as one again (decision 221).
+  // A person's review keeps its kind on the host, so a machine without the store parks it as one again (#482).
   const review = postedParked(parkedOf(job)!).as === "needs-review";
   const asking = questions.map((each): QuestionWrite => ({
     ...questionFields(each), parked: review ? "needs-review" : "needs-decision", step: stepAt(job), ...(each.proposal ? { proposal: each.proposal } : {}),
   }));
   // An earlier person's review still open there asks about a revision this one replaces (a job rebuilt without its park, say, when that
-  // revision had no passing review): it is withdrawn first, so no answer to it is taken for this one (decision 221). Only the reviews:
+  // revision had no passing review): it is withdrawn first, so no answer to it is taken for this one (#482). Only the reviews:
   // another question can be open beside it (asked by hand, say), and it is not this one's to withdraw. A withdrawal that fails fails the
   // post: tried again with it (`WriteLater`), so the new review is never asked beside the old one.
   const stale = review && (ctx.deps.store.get<WorkItem>(job.item)?.openQuestions ?? []).some((question) => question.review);
@@ -608,7 +608,7 @@ async function hostFailed(ctx: Context, job: Job, what: string, error: unknown, 
     const reason = postingReason(job.item.host, problem, said);
     if (was.retry === "post" && was.reason === reason) return;
     ctx.commit("orchestrator.host_write_failed", `Could not post ${what} on ${job.item.host}: ${problem} It is tried again at the next tick.`, key);
-    // A person's review stays one, posted at the next tick that gets through (decision 221).
+    // A person's review stays one, posted at the next tick that gets through (#482).
     const review = was.as === "needs-review" || was.review ? { review: true as const } : {};
     editParked(job, { as: "escalated", reason, at: was.at, ...byStep, retry: "post", posting: was.posting ?? was.reason, ...review });
     ctx.commit(PARK_EVENT.escalated, reason, key, { step: stepAt(job) });
@@ -678,7 +678,7 @@ export async function followQuestions(ctx: Context, job: Job, item: WorkItem): P
   const key = refKey(job.item);
   const ids = parkedOf(job)?.questions ?? [];
   const texts = parkedOf(job)?.texts ?? [];
-  // A person's review is approved or answered with findings by the answer's text (decision 212).
+  // A person's review is approved or answered with findings by the answer's text (#462).
   const answer = ids.flatMap((id) => (item.answers ?? []).filter((given) => given.to === id).map((given) => given.answer)).join("\n");
   const was = releaseIn(ctx.jobs, key, ACTOR, settled.withdrawn ? "start-over" : "go-on", answer);
   if (!was) return false;
@@ -853,7 +853,7 @@ export function followLog(ctx: Context, job: Job, item: WorkItem): boolean {
   const asked = askedInLog(job, item);
   const key = refKey(job.item);
   if (!asked) {
-    // A restructuring decided on another machine's board (decision 183), which starts the Item afresh as it does there. Or its question not
+    // A restructuring decided on another machine's board (#418), which starts the Item afresh as it does there. Or its question not
     // read back yet (posted late, after a failed post), but already answered by its set: on this board while its work could not be pushed or
     // its implementor wrapped up, which the answer could not release then (#271, #337).
     if (!answeredInLog(job, item)) return false;
@@ -997,7 +997,7 @@ function handable(ctx: Context, job: Job): PendingOverturn[] {
 
 /**
  * A person overturned decisions while the change has not merged: the implementor's own session is resumed with the answers
- * before the next step (review, a hand-over, or the implement step that waits), as review findings are (decision 57). An implement
+ * before the next step (review, a hand-over, or the implement step that waits), as review findings are. An implement
  * step that waits keeps what it was to be told and gets the answers after it. True when it went back.
  */
 export function overturnsBack(ctx: Context, job: Job): boolean {
@@ -1078,7 +1078,7 @@ export async function emptyBranch(ctx: Context, job: Job): Promise<string | null
 }
 
 /**
- * Null when the Item's branch and workspace were read and hold no work (decision 175), else what is there or why that cannot be told.
+ * Null when the Item's branch and workspace were read and hold no work (#386), else what is there or why that cannot be told.
  * Throws `RemoteUnread` when only the pushed branch is unknown, which is not a reason for a person but for trying again.
  */
 async function workHeld(ctx: Context, job: Job): Promise<string | null> {
@@ -1162,7 +1162,7 @@ async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?:
   if (ctx.config.level < 4) return sessionMerged(ctx, job, item, askedBy);
   if (await reviewedOnMain(ctx, job)) return;
   // A person's Merge queue pick was checked against the job as it was then: only the revision the reviewer approved goes to the
-  // queue. A session may have committed since (one the pick ended), so the branch's head is read again (decision 104).
+  // queue. A session may have committed since (one the pick ended), so the branch's head is read again (#156).
   const queuePick = pickedFor(job, "merge-queue");
   if (queuePick !== undefined) {
     const head = await headOf(ctx, job);
@@ -1174,7 +1174,7 @@ async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?:
       const what = head === null ? `${job.branch} could not be read` : !approved ? "its review did not approve it" : `${job.branch} is at ${head.slice(0, 7)}, not at the revision the reviewer approved (${job.reviewedHead?.slice(0, 7) ?? "none"})`;
       return next(ctx, job, "review", `${asker}'s Merge queue pick is not carried out: ${what}. Next: review.`);
     }
-    // A person picked the merge queue for the revision the reviewer approved: that is a person's review of it too (decision 212).
+    // A person picked the merge queue for the revision the reviewer approved: that is a person's review of it too (#462).
     job.personApproved = head;
   }
   const { runner } = ctx.deps;
@@ -1198,14 +1198,14 @@ async function handOver(ctx: Context, job: Job, item: WorkItem | null, askedBy?:
     next(ctx, job, "implement", `${job.branch} is still at ${head.slice(0, 7)}, the revision the merge queue sent back; it is not handed to the queue again. Next: the implementor fixes it.`);
     return;
   }
-  // A person reviews the approved revision first, when anything asks for it and nobody approved that revision yet (decision 212).
+  // A person reviews the approved revision first, when anything asks for it and nobody approved that revision yet (#462).
   const why = personReviewWhy({
     setting: reviewSettings(ctx.config), files: paths, labels: (item ?? ctx.deps.store.get<WorkItem>(job.item))?.labels ?? [],
     ...(job.review?.person ? { reviewerSays: job.review.person } : {}), ...(job.personAsked ? { askedCriterion: job.personAsked } : {}),
   });
   // The queue takes the branch as it is: only the revision the reviewer approved goes to it, and a person reviews (and approves) that one.
   // A commit since (a push, a turn; one made while a person's review waited, say, and the setting no longer asks for one) goes to
-  // review first (decision 221).
+  // review first (#482).
   if (why.length > 0 || job.reviewedHead !== undefined) {
     const now = head ?? (await headOf(ctx, job));
     if (now === null || now !== job.reviewedHead) {
@@ -1301,7 +1301,7 @@ async function mergedUnderEarlierLevel(ctx: Context, job: Job, item: WorkItem | 
 
 /**
  * What an implement session told to commit and stop merged to main before a person's pick reached it (#485): the pick drops its result,
- * but not the merge, which a person is told of as any untold merge (decision 108). The head main holds, new since the round began; null
+ * but not the merge, which a person is told of as any untold merge (#169). The head main holds, new since the round began; null
  * when there is none, when the session was allowed to merge, or when it cannot be read (the pick then goes on as it was).
  */
 export async function mergedBeforePick(ctx: Context, job: Job, session: Session): Promise<string | null> {
@@ -1454,7 +1454,7 @@ function afterAnswer(ctx: Context, job: Job, name: string, askedBy: string): voi
  * implementor merges. Its own session is resumed to merge it, as level 2 does after a build.
  */
 export async function reviewOffAtLevel2(ctx: Context, job: Job): Promise<void> {
-  // Nothing committed (decision 175): there is nothing to merge, and nobody checks it, so a person does.
+  // Nothing committed (#386): there is nothing to merge, and nobody checks it, so a person does.
   if (job.nothingLeft) return parkNothing(ctx, job, `Nothing to change: the implementor found nothing left to do, and the project is at level 2, where nobody reviews that. It said: ${job.nothingLeft.summary} If that is right, close the Item; answer here to have it try again.`);
   backToImplementor(
     ctx, job,
@@ -1555,7 +1555,7 @@ async function reviewerDone(ctx: Context, job: Job, session: Session, own: Revie
     return undefined;
   }
   const combined = combineReviews(roles, job.reviewers, head);
-  // Each role judged the criterion it was asked when it started: the round counts as asked one only when all were asked the same (decision 221).
+  // Each role judged the criterion it was asked when it started: the round counts as asked one only when all were asked the same (#482).
   const asked = roundAsked(roles, job.reviewers, head);
   if (asked === undefined) delete job.personAsked;
   else job.personAsked = asked;
@@ -1578,7 +1578,7 @@ async function writeReview(ctx: Context, job: Job, answer: ReviewAnswer, byRoles
     const sha = job.head ?? (await runner.head(job.branch));
     if (changedSince(ctx, job)) return;
     const fields = reviewFields(answer);
-    // The reviewer's word on a person's review criterion (decision 212) goes with it, so a machine without the store reads it back.
+    // The reviewer's word on a person's review criterion (#462) goes with it, so a machine without the store reads it back.
     await logLine(ctx, job.item, "review", { sha, ...fields, ...(byRoles ? {} : { model: ctx.config.roles.review.model }), ...(job.personAsked ? { criterion: job.personAsked } : {}) }, `The review of ${sha.slice(0, 7)} ${fields.verdict === "pass" ? "passed" : "asks for changes"}.`);
   });
 }
@@ -1613,7 +1613,7 @@ async function writeSession(ctx: Context, job: Job, session: Session, record: Se
     ...(typeof session.costUsd === "number" && Number.isFinite(session.costUsd) ? { costUsd: Math.round(session.costUsd * 10_000) / 10_000 } : {}),
   };
   if (triage) fields.ready = output.ready;
-  // The triage's links, for the next sessions' `{{history}}` (decision 112).
+  // The triage's links, for the next sessions' `{{history}}` (#176).
   const links = triage && Array.isArray(output.links) ? linkWords(output.links) : [];
   if (links.length > 0) fields.links = links;
   // The paths it named, so another machine's same-files wait reads them while this machine holds the Item (#296).
@@ -1694,7 +1694,7 @@ export async function settle(ctx: Context, job: Job, session: Session | null, re
   // A person's pick came before the result was saved: their job still names the session, whose result is then not taken (#451). Once it
   // was saved, the session has its line whatever a person did to the job since.
   if (!session || sessionIdOf(jobNow(store, ctx.jobs, key)) === session.ref.id) return;
-  // A restart in the log since is not ended by the line of work from before it, as with a line owed then (decision 159).
+  // A restart in the log since is not ended by the line of work from before it, as with a line owed then (#337).
   if (restarts() > before) return ctx.commit("orchestrator.line_dropped", `${job.item.id}'s ${session.role} session ended (${session.status}). It is not written to the Item's log: a person started the Item again since.`, key, { line: "session" });
   await writeSession(ctx, job, session, record);
 }
@@ -1767,11 +1767,11 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
   const now = ctx.deps.store.get<WorkItem>(job.item) ?? null;
   if (stepAt(job) === "triage" && (!now || !isOpenItem(now))) {
     endSession(job);
-    // What is only here goes first, as for any job that goes with its worktree (decision 139; `pushBeforeGoing`).
+    // What is only here goes first, as for any job that goes with its worktree (#271; `pushBeforeGoing`).
     const failed = await pushBeforeGoing(ctx, job, `${job.item.id} was closed while its triage ran`);
     delete ctx.jobs[key];
     // A triage again on work that was built (a recheck) keeps its branch: commits on it are not Scope Soup's to throw away. A push that
-    // failed keeps it too: it is owed. An abandoned Item's branch with work not on main is kept until a person says (decision 162).
+    // failed keeps it too: it is owed. An abandoned Item's branch with work not on main is kept until a person says (#342).
     const judged = failed ? { kept: `its work could not be pushed (${failed.text}); the push is owed` } : now?.state === "abandoned" ? await closedBranch(ctx, now, job.branch) : now?.state === "done" ? await keptDone(ctx, job, await mergedHeads(ctx, job)) : { kept: await keptBranch(ctx, job) };
     const kept = judged.kept;
     ctx.commit("orchestrator.result_dropped", `${job.item.id} ${now ? `was ${now.duplicateOf ? `closed as a duplicate of ${now.duplicateOf.id}` : now.state}` : "left the store"} while its triage ran: the triage's result is dropped, nothing of it is written on ${job.item.id} or on other Items, and its job is closed.${kept ? ` Its branch ${job.branch} is kept: ${kept}.` : ""}`, key, { step: stepAt(job) });
@@ -1781,7 +1781,7 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
   }
 
   if (stepAt(job) === "triage") {
-    // A person's Triage pick (decision 104) was for this step.
+    // A person's Triage pick (#156) was for this step.
     pickDone(job, "triage");
     const answer = asTriage(record.output);
     if (!answer) return failed(ctx, job, `The triage answer does not have the expected shape, has tool-call markup inside a string, or gives no reason for "not ready" or no question for "needs decision". The answer was: ${JSON.stringify(record.output ?? null).slice(0, 4000)}`);
@@ -1858,7 +1858,7 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     }
     const empty = await emptyBranch(ctx, job);
     // It merged although its instructions said to commit and stop: it says so (`mergedAs`), or its branch has nothing over main and
-    // main holds a head that is new since the work started. Merged under the level its session started with (decision 108), the
+    // main holds a head that is new since the work started. Merged under the level its session started with (#169), the
     // Item is done as after a level 2 merge; merged untold, it is escalated. Either way it is not "nothing to change".
     if (answer.mergedAs || (empty && job.roundBase)) {
       if (await mergedUnderEarlierLevel(ctx, job, item, job.sessionStart?.mayMerge === true)) {
@@ -1867,7 +1867,7 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
       }
     }
     // Done with nothing committed, on the first build or in a round a review of that sent back (no revision yet): the review checks that
-    // nothing is left, and its approval closes the Item as done without a person (decision 175). Work that is not on the branch, or a
+    // nothing is left, and its approval closes the Item as done without a person (#386). Work that is not on the branch, or a
     // branch that cannot be read, is never "nothing": that goes to a person, as does a level where no review runs (to close it, or to
     // answer, which runs the step again). In any other fix round the step failed.
     const first = job.fixRounds === 0 || job.head === undefined;
@@ -1913,10 +1913,10 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
     const byRoles = reviewRoles(ctx.config).length > 0 || session.reviewer !== undefined;
     const answer = byRoles ? await reviewerDone(ctx, job, session, own) : own;
     if (!answer) return;
-    // A person's In review pick (decision 104) was for this review, all its roles; what comes next goes as the level says.
+    // A person's In review pick (#156) was for this review, all its roles; what comes next goes as the level says.
     pickDone(job, "in-review");
     job.review = answer;
-    // A review of nothing committed (decision 175) while the branch still has nothing: there is no revision to write or approve.
+    // A review of nothing committed (#386) while the branch still has nothing: there is no revision to write or approve.
     const checkedNothing = job.nothingLeft !== undefined;
     const nothing = checkedNothing && (await emptyBranch(ctx, job)) !== null;
     if (!nothing) delete job.nothingLeft;
@@ -1986,7 +1986,7 @@ async function settleStep(ctx: Context, job: Job, session: Session | null, recor
 }
 
 /**
- * The implementor committed nothing and the review agrees nothing is left (decision 175): the Item is closed as done without a person,
+ * The implementor committed nothing and the review agrees nothing is left (#386): the Item is closed as done without a person,
  * with what the implementor said; a reopen undoes it. Its branch and workspace are read once more first: anything there goes to a
  * person instead. Scope Soup's claim goes first, as after a merge. Where writes are off, it parks for a person to close it.
  */
@@ -2051,7 +2051,7 @@ async function shouldNothingNew(ctx: Context, job: Job, item: WorkItem | null): 
 }
 
 /**
- * An agent's `drafts`: each made a draft Item on the meta branch, linked to this Item (decision 173). One proposed before from this Item
+ * An agent's `drafts`: each made a draft Item on the meta branch, linked to this Item (#339). One proposed before from this Item
  * is not made again. Without a meta branch that can be written here, they are dropped, with an event that says so.
  */
 async function keepDrafts(ctx: Context, job: Job, role: DraftRole, drafts: readonly ProposedDraft[] | undefined): Promise<void> {
@@ -2172,7 +2172,7 @@ const finishedItem = (ctx: Context, work: WorkItem): boolean =>
 
 /**
  * True when `from` already waits on `target`, directly or through other open Items' `blockedBy` (Scope Soup's own blockers too) and
- * open children (a parent waits on them, decision 175). A blocker of `target` on `from` would then close a cycle.
+ * open children (a parent waits on them, #386). A blocker of `target` on `from` would then close a cycle.
  */
 function waitsOn(ctx: Context, from: WorkItem, target: Ref): boolean {
   const { store } = ctx.deps;
@@ -2198,8 +2198,8 @@ function waitsOn(ctx: Context, from: WorkItem, target: Ref): boolean {
  * Every link the triage names is a proposal for a person (#368): a question on the rewrite with Accept and Reject (and, for Duplicate of,
  * the answer that also closes this Item as a duplicate). Nothing of it is written before a person accepts it. Left out: a link to an
  * Item not known here, to the Item itself, to one closed or Done, a link the Items have already, and, each said in an event, a
- * blocker that would make a ring of waits (decision 106: the other Item waits on this one already) and a second Duplicate of, beside
- * one of this answer or one the Item has: an Item has one, so accepting it would lose the first (decision 188).
+ * blocker that would make a ring of waits (#168: the other Item waits on this one already) and a second Duplicate of, beside
+ * one of this answer or one the Item has: an Item has one, so accepting it would lose the first (#390).
  */
 function linkProposals(ctx: Context, job: Job, links: readonly ItemLinkAnswer[], item: WorkItem | null): Decision[] {
   const self = job.item.id;
@@ -2299,7 +2299,7 @@ function rewriteReason(rewrite: Rewrite): string {
 /**
  * Duplicate proposals parked on this Item about a pair a person settled since (on the other Item: a close that took effect,
  * `duplicatePairSettled`), and link proposals about an Item a person closed since (#284), are withdrawn, each with an event: answering
- * them could only contradict that close, and the duplicate's close may close the one Item left (decision 119). Their comments on the
+ * them could only contradict that close, and the duplicate's close may close the one Item left (#209). Their comments on the
  * host are withdrawn and what is left is asked again, less the questions a person answered meanwhile (#489); with nothing left (no other question, a rewrite that changes nothing, no labels),
  * the Item goes on from triage's other verdicts as if the proposal were rejected.
  * True when the job is no longer parked as it was. The wait holds no claim, so
@@ -2445,11 +2445,11 @@ export async function afterRewrite(ctx: Context, job: Job): Promise<void> {
   const rewrite = settled?.rewrite;
   // Questions and a rewrite from agents of other Items: once settled, this Item is triaged again with the answers.
   if (rewrite?.askedBy) {
-    // In Backlog nothing runs (decision 121): the job goes, and the answers wait in the store for the triage that runs once a person
+    // In Backlog nothing runs (#221): the job goes, and the answers wait in the store for the triage that runs once a person
     // moves the Item to To do.
     const work = ctx.deps.store.get<WorkItem>(job.item);
     if (work?.backlog && pickedFor(job, "triage") === undefined) {
-      // What is only here, or a push owed from an earlier park, goes first: the worktree is freed once the job is gone (decision 139).
+      // What is only here, or a push owed from an earlier park, goes first: the worktree is freed once the job is gone (#271).
       await pushBeforeGoing(ctx, job, `${job.item.id} is in Backlog`);
       if (changedSince(ctx, job)) return;
       delete ctx.jobs[refKey(job.item)];
@@ -2462,7 +2462,7 @@ export async function afterRewrite(ctx: Context, job: Job): Promise<void> {
     return next(ctx, job, "triage", `${said}. Next: triage again, with the answers.`);
   }
   // The Item it duplicates was closed meanwhile (a person answered on that one): closing this one too would close both, so it goes on
-  // as if a person had kept it (decision 119).
+  // as if a person had kept it (#209).
   let stop = settled?.stop;
   const partner = stop?.duplicateOf ? ctx.deps.store.get<WorkItem>(stop.duplicateOf) : undefined;
   if (partner?.state === "abandoned") {
@@ -2612,8 +2612,8 @@ export async function mergedHeads(ctx: Context, job: Job): Promise<string[]> {
 }
 
 /**
- * Why an abandoned Item's branch is kept at its job's close (abandoned, or closed as a duplicate), or null when it goes (#342, decision
- * 162). The Item's log says what a person answered about it (`branchAnswer`): Delete lets it go, Keep keeps it, and a question not
+ * Why an abandoned Item's branch is kept at its job's close (abandoned, or closed as a duplicate), or null when it goes (#342).
+ * The Item's log says what a person answered about it (`branchAnswer`): Delete lets it go, Keep keeps it, and a question not
  * answered yet keeps it. Not asked yet, it goes when it has no commits that main does not, here or pushed (judged as the closed-branch
  * sweep judges, `runner.clearBranches`; by the commits here when the remote cannot be read), and is asked about otherwise (`askAboutBranch`).
  * `deleted`: the judgement deleted it already. `localOnly`: only the branch here goes, as its pushed head was not judged.
@@ -2659,7 +2659,7 @@ export async function closedBranch(ctx: Context, item: WorkItem, branch: string)
 }
 
 /**
- * Asks once, on a closed Item, whether to delete the work on its branch or keep it (#342, decision 162): a question on the Item's host
+ * Asks once, on a closed Item, whether to delete the work on its branch or keep it (#342): a question on the Item's host
  * (GitHub: a comment) or in its log (the meta branch, with `branch` naming it), which the board shows in Your turn. Where claims are shared,
  * the Item is claimed for the ask (unless this machine holds it already) and its log read again: a machine that finds the question there
  * already, or loses the claim, asks nothing. True when it asked.

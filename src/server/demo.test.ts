@@ -34,7 +34,7 @@ test("the demo data covers every lane, one batch being bisected, the triages' qu
   assert.deepEqual(bisecting.members.map((each) => each.mark), ["good", "good", "in-doubt", "in-doubt"]);
   assert.equal(bisecting.members.filter((each) => each.suspect).length, 1);
   assert.deepEqual([board.queue.forming.length, board.queue.waiting.length, board.queue.recent.length], [0, 7, 2]);
-  // Everyone's questions, the proposed restructuring, a rewrite whose description changed (#89; #88 waits to be posted and is nobody's turn), the two drafts agents proposed (#96, #97), the change that waits for a person's review (#51, decision 212) and Mira's own hold (she is picked); Jonas's hold is on the board, named, but not in her list.
+  // Everyone's questions, the proposed restructuring, a rewrite whose description changed (#89; #88 waits to be posted and is nobody's turn), the two drafts agents proposed (#96, #97), the change that waits for a person's review (#51, #462) and Mira's own hold (she is picked); Jonas's hold is on the board, named, but not in her list.
   assert.deepEqual(board.yourTurn.map((card) => card.label).sort(), ["#41", "#46", "#48", "#51", "#52", "#53", "#87", "#89", "#96", "#97"]);
   assert.deepEqual(board.lanes.flatMap((lane) => lane.cards).find((card) => card.label === "#49")?.person, { name: "jonas", mine: false });
   // A person is not tied to a machine: picked on the demo's board, Jonas has his laptop-b hold in his list.
@@ -62,7 +62,7 @@ test("the demo's usage on the 30-day span has several 5-hour resets, a weekly re
   for (const key of ["implement", "review", "triage", "outside"] as const) assert.ok(five.shares[key] > 0.05, key);
   assert.ok(five.current && five.current.utilization > 0 && Date.parse(five.current.resetsAt) > now.getTime());
   assert.ok(five.plot.firstAt && Date.parse(five.plot.firstAt) > now.getTime() - 31 * 24 * 3600_000);
-  // With the other project on the demo's machine (decision 215), its sessions take a part of the account's use, and outside keeps one.
+  // With the other project on the demo's machine (#384), its sessions take a part of the account's use, and outside keeps one.
   const machine = memoryMachine();
   seedDemoMachine(machine.project("website"), now);
   const shared = buildUsageView(store, loadSnapshot(store, new Date().toISOString()), { span: "30d", ms: 30 * 24 * 3600_000 }, now, undefined, [], { histories: machine.project("demo").histories() }).windows[0]!;

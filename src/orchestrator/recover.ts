@@ -75,7 +75,7 @@ export function jobFromLog(item: WorkItem): Job | null {
     }
     // A failed hand-over is past triage: it waits at the step whose work is handed over, as where it failed. At triage a person's restart
     // since would not end it (`outOfDate`), and it would ask them again (#437).
-    // A person's review of the approved change waits at the review step, as its hand-over would (decision 212).
+    // A person's review of the approved change waits at the review step, as its hand-over would (#462).
     if (as === "needs-review") job.at = atStep("review");
     if (line?.fields.retry === "hand-over") {
       if (sessions[sessions.length - 1]?.fields.role === "review") job.at = atStep("review");
@@ -257,7 +257,7 @@ export function jobFromHost(item: WorkItem): Job | null {
   }
 
   const asked = open[open.length - 1];
-  // A person's review of the approved change waits again at the review step, its comment's answer read from the host (decision 221);
+  // A person's review of the approved change waits again at the review step, its comment's answer read from the host (#482);
   // only for a revision the reviewer approved, the newest. Else the change is reviewed again, and a person asked again after that.
   if (asked?.review) {
     job.at = atStep("review");
@@ -281,7 +281,7 @@ export function jobFromHost(item: WorkItem): Job | null {
 }
 
 /**
- * The answer to a person's review of the approved change on a GitHub or Jira Item (decision 221), when that review is the newest question
+ * The answer to a person's review of the approved change on a GitHub or Jira Item (#482), when that review is the newest question
  * answered there, it asked about the revision of the log's newest review, and the work did not go on since that review: no restart,
  * close or reopen, no new revision or review, and no session after it but the review's own, which names no next step. The log's times
  * are its machines' clocks and the comment's the host's, so they are not compared: the log's order and the revision the question names
@@ -302,11 +302,11 @@ function reviewAnswered(item: WorkItem, log: readonly LogRecord[]): string | und
 }
 
 /**
- * A person's review of the approved change answered (decision 212): Approve hands that revision over; anything else is findings for the
+ * A person's review of the approved change answered (#462): Approve hands that revision over; anything else is findings for the
  * implementor, whatever the setting says now. A revision newer than the approved one is reviewed first.
  */
 function afterPersonReview(job: Job, approved: boolean, text: string | undefined): Job {
-  // Answered by a move on the board: that move, not findings (decision 221). Its pick was the job's, lost with the store.
+  // Answered by a move on the board: that move, not findings (#482). Its pick was the job's, lost with the store.
   // A move needs no approved revision; an Approve (or a Merge queue move) does, else the change is reviewed again.
   const move = reviewMove(text);
   if (move === "todo" || move === "triage") job.at = atStep("triage");
@@ -461,7 +461,7 @@ function resumeFromLines(job: Job, log: readonly LogRecord[], sessions: readonly
     pick(job, answered.by, "hand-over");
     return job;
   }
-  // A person's review of the approved change (decision 212).
+  // A person's review of the approved change (#462).
   if (answered?.line.fields.parked === "needs-review") return afterPersonReview(job, approved, answered.text);
   if (answered) {
     toImplement(job, answered.line, approved);
@@ -571,7 +571,7 @@ export function recoverFromLogs(ctx: Context, items: readonly WorkItem[]): strin
     if (!item.log && !onHost) continue;
     const job = onHost ? jobFromHost(item) : jobFromLog(item);
     if (!job) continue;
-    // Backlog is no work (decision 121): a step that would start again there is not rebuilt, as a move to Backlog drops it (the
+    // Backlog is no work (#221): a step that would start again there is not rebuilt, as a move to Backlog drops it (the
     // move's drop may have been lost with the store). What waits for a person there still waits. Said with an event, as an owed
     // hand-over of approved work is not made either (a GitHub Item whose To do label was taken off, say).
     if (item.backlog && !parkedOf(job)) {
@@ -580,7 +580,7 @@ export function recoverFromLogs(ctx: Context, items: readonly WorkItem[]): strin
       ctx.commit("orchestrator.recover_skipped", `Not rebuilt from the item's ${onHost ? `record and comments on ${item.ref.host}` : "log"}: ${item.ref.id} is in Backlog, so ${what}. A person moves it to To do to start it again.`, key, { step: stepAt(job), ...(owes ? { owes: "hand-over" } : {}) });
       continue;
     }
-    // Rebuilt on an Item in To do: seen there, so a move to Backlog on another machine gives it up (`readInBacklog`, decision 121).
+    // Rebuilt on an Item in To do: seen there, so a move to Backlog on another machine gives it up (`readInBacklog`, #221).
     if (!item.backlog) job.seenInTodo = true;
     // It takes the Item on with what its log says now, other machines' work in it too.
     job.epoch = othersLines(claimant, item);

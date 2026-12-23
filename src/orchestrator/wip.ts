@@ -1,5 +1,5 @@
 // Uncommitted work in a worktree that is about to be removed when the Item is parked. It is written as a patch in
-// the streams folder (like the discarded leftovers, decision 34), and put back when the item's next session
+// the streams folder (like the discarded leftovers), and put back when the item's next session
 // gets a fresh worktree. No refs are added to the project's repository.
 
 import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";

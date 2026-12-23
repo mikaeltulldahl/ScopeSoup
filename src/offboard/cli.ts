@@ -80,7 +80,7 @@ export async function boardRunning(port: number): Promise<boolean> {
 }
 
 /**
- * True when Scope Soup's app (decision 174) runs this project: its slug is on the app's status and not ended. The app's own
+ * True when Scope Soup's app (#382) runs this project: its slug is on the app's status and not ended. The app's own
  * address answers no /api/health, and the project's server is on a port the system picked, so the board check alone misses it.
  */
 export async function runsInApp(configFile: string, url: string = appUrl(process.env), fetchImpl: typeof fetch = fetch): Promise<boolean> {

@@ -110,7 +110,7 @@ export async function dismissBranchProtection(): Promise<void> {
   await call("/api/branch-protection/dismiss", { method: "POST" });
 }
 
-/** The warning about a private tracker beside a public code repository (decision 178); null when there is none. */
+/** The warning about a private tracker beside a public code repository (#410); null when there is none. */
 export type PublicCodeNotice = import("../../src/server/publicCode.ts").PublicCodeNotice;
 
 export async function fetchPublicCode(): Promise<PublicCodeNotice | null> {
@@ -181,7 +181,7 @@ export async function postRewrite(ref: string, parkedAt: string, answers: string
   return { rerun: body?.rerun === true, ...(body?.settled ? { settled: body.settled } : {}) };
 }
 
-/** A person's decision on a rewrite another Item's triage proposed with no question (decision 110), naming the one shown by its `at`. */
+/** A person's decision on a rewrite another Item's triage proposed with no question (#171), naming the one shown by its `at`. */
 export async function postProposedRewrite(ref: string, at: string, action: "accept" | "edit" | "reject", text?: string): Promise<void> {
   await sendJson("/api/proposed-rewrite", { ref, at, action, ...(text !== undefined ? { text } : {}) });
 }
@@ -201,7 +201,7 @@ export interface ItemFields {
   body: string;
   verification: string;
   labels: string;
-  /** The parent Item's id (#365); empty for none. Only a new Item's: an Item's parent is changed with its links (decision 175). */
+  /** The parent Item's id (#365); empty for none. Only a new Item's: an Item's parent is changed with its links (#386). */
   parent?: string;
   /** blocker, critical, major or minor; empty for none. */
   priority: string;
@@ -215,11 +215,11 @@ async function postJson(path: string, body: unknown): Promise<{ ref: string; mes
 /** Deletes one of an Item's images: here and, when it was pushed, from its media ref (the server records who). */
 export const postMediaDelete = (ref: string, name: string) => postJson("/api/item/media/delete", { ref, name });
 
-/** Creates an item, in Backlog, or in To do with `todo` (decision 120). Resolves with its ref key. */
+/** Creates an item, in Backlog, or in To do with `todo` (#211). Resolves with its ref key. */
 export const postItem = (fields: ItemFields, todo = false) => postJson("/api/items", { ...fields, ...(todo ? { todo: true } : {}) });
 /** Changes an item's fields. */
 export const postEdit = (ref: string, fields: Partial<ItemFields> & { state?: string; duplicateOf?: string }) => postJson("/api/item/edit", { ref, ...fields });
-/** A link type as the server takes it (#368); `parent` and `child` set or take away a parent (decision 175). */
+/** A link type as the server takes it (#368); `parent` and `child` set or take away a parent (#386). */
 export type LinkKind = "blockedBy" | "blocks" | "related" | "duplicateOf" | "conflictsWith" | "parent" | "child";
 /** Adds, removes or changes (both: the remove first) a link of an Item to another, named by its id (#368). */
 export const postLink = (ref: string, change: { add?: { type: LinkKind; item: string }; remove?: { type: LinkKind; item: string } }) => postJson("/api/item/link", { ref, ...change });
@@ -422,7 +422,7 @@ export function useView<T extends { now: string }>(load: () => Promise<T>, key: 
  */
 export type ConfigView =
   | { present: false }
-  | { present: true; file: string; raw: unknown; config: ProjectConfig | null; errors: string[]; safeFields: string[]; sharedFields?: string[]; defaultModels: Readonly<Record<string, string>>; setupWatchDefault?: readonly string[]; levels: LevelChoice[]; mergeQueue?: MergeQueueSetup | null; implementModels?: readonly string[]; /** The machine's budgets (decision 213), the same for every project here. */ budgets?: { five_hour: number | null; seven_day: number | null } };
+  | { present: true; file: string; raw: unknown; config: ProjectConfig | null; errors: string[]; safeFields: string[]; sharedFields?: string[]; defaultModels: Readonly<Record<string, string>>; setupWatchDefault?: readonly string[]; levels: LevelChoice[]; mergeQueue?: MergeQueueSetup | null; implementModels?: readonly string[]; /** The machine's budgets (#384), the same for every project here. */ budgets?: { five_hour: number | null; seven_day: number | null } };
 
 export const fetchConfig = () => getJson<ConfigView>("/api/config");
 
@@ -468,7 +468,7 @@ export async function postConnect(body: Record<string, unknown>): Promise<Connec
   return { lines, problems, ...(items ? { items } : {}), ...(moved ? { moved } : {}), ...(done ? { done, view: answer as ConfigView } : {}), ...(shared ? { shared } : {}) };
 }
 
-/** What this machine lacks for the project's host (decision 98), and the host as the shared settings name it. */
+/** What this machine lacks for the project's host (#127), and the host as the shared settings name it. */
 export interface MachineSetupView {
   setup: { kind: "github" | "jira" | "metaBranch"; missing: string[] } | null;
   host?: { kind: "github" | "jira" | "metaBranch"; repo?: string; site?: string; project?: string; deployment?: "cloud" | "datacenter"; write?: boolean };

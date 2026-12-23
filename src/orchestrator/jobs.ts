@@ -23,7 +23,7 @@ export type JobStep = "triage" | "implement" | "review";
 
 /**
  * Why a job parked. "queued" and "handed-over" are the good ends of the cycle. "needs-review": the agent reviewer approved, and a person
- * reviews the change before the merge queue takes it (level 4, decision 212).
+ * reviews the change before the merge queue takes it (level 4, #462).
  */
 export type ParkedAs = "queued" | "handed-over" | "needs-decision" | "needs-review" | "not-ready" | "escalated";
 
@@ -189,7 +189,7 @@ export interface TriageAnswer {
   blockers?: string[];
   /** Every open decision triage found, in the order it gave them: each has a question. Absent when there is none. */
   decisions?: Decision[];
-  /** A restructuring triage proposes, with why (decision 179). */
+  /** A restructuring triage proposes, with why (#395). */
   restructure?: { reason: string; ops: RestructureOp[] };
   /** The description rewritten as if a person takes every recommendation. Absent in answers from earlier. */
   rewrite?: string;
@@ -199,7 +199,7 @@ export interface TriageAnswer {
   labels?: LabelChange;
   /** Questions about other Items, each with a rewrite of that Item's description when it needs one. */
   aboutOthers?: AboutOther[];
-  /** New Items it proposes, made draft Items for a person (decision 173). */
+  /** New Items it proposes, made draft Items for a person (#339). */
   drafts?: ProposedDraft[];
 }
 
@@ -215,7 +215,7 @@ export interface ImplementAnswer {
   decisions?: TakenDecision[];
   /** Questions about other Items (never a rewrite). */
   aboutOthers?: AboutOther[];
-  /** New Items it proposes, made draft Items for a person (decision 173). */
+  /** New Items it proposes, made draft Items for a person (#339). */
   drafts?: ProposedDraft[];
 }
 
@@ -238,9 +238,9 @@ export interface Finding {
 export interface ReviewAnswer {
   verdict: "approve" | "changes";
   findings: Finding[];
-  /** New Items it proposes, made draft Items for a person (decision 173). */
+  /** New Items it proposes, made draft Items for a person (#339). */
   drafts?: ProposedDraft[];
-  /** Why the project's free-text criterion for a person's review holds for the change (decision 212); absent when it does not. */
+  /** Why the project's free-text criterion for a person's review holds for the change (#462); absent when it does not. */
   person?: string;
 }
 
@@ -253,7 +253,7 @@ export interface ReviewerVerdict {
   key: string;
   head: string;
   review: ReviewAnswer;
-  /** The criterion for a person's review this role's session was asked to judge (decision 212), if any. */
+  /** The criterion for a person's review this role's session was asked to judge (#462), if any. */
   asked?: string;
 }
 
@@ -268,8 +268,8 @@ export type ParkedCase =
   /** The good ends of the cycle: nothing more. */
   | Only<"queued" | "handed-over", {}>
   /**
-   * A person's review of the approved change (decision 212). On an issue host (GitHub, Jira) it is a question comment, as a question is
-   * (decision 221): `questions`, `texts` and `askedAt` as for a question.
+   * A person's review of the approved change (#462). On an issue host (GitHub, Jira) it is a question comment, as a question is
+   * (#482): `questions`, `texts` and `askedAt` as for a question.
    */
   | Only<"needs-review", { questions?: string[]; texts?: AskedText[]; askedAt?: string }>
   /** `verdict`: parked by triage's verdict (not ready, or too large): a person may overrule it with Implement anyway. */
@@ -289,8 +289,8 @@ export type ParkedCase =
   /**
    * A question whose questions or rewrite could not be posted on an issue host (GitHub) for a reason that can change (down, a 5xx, a rate
    * limit): each tick posts them again by itself, and then it is the question again, with its own reason (`posting`). On the meta branch
-   * the log's question lines are owed in the outbox instead (decision 163). `byStep` as for the question; `review`: it is a person's
-   * review of the approved change (decision 221), which it is again once posted.
+   * the log's question lines are owed in the outbox instead (#337). `byStep` as for the question; `review`: it is a person's
+   * review of the approved change (#482), which it is again once posted.
    */
   | Only<"escalated", { byStep?: true; retry: "post"; posting: string; review?: true }>;
 
@@ -365,7 +365,7 @@ export interface RewritePosted {
 export interface Job {
   /** Where the job is: read with `stepAt`, `parkedOf` and the like or a switch on it, and changed only by the moves below. */
   at: JobAt;
-  /** The implement session started last: the level it started at, and whether its finish text told it to merge (decision 108). */
+  /** The implement session started last: the level it started at, and whether its finish text told it to merge (#169). */
   sessionStart?: { level: number; mayMerge: boolean };
   /** Sessions of this step left by an earlier run of Scope Soup in a row (`Session.orphaned`); at the attempts' limit a person is asked. */
   orphanRestarts?: number;
@@ -416,16 +416,16 @@ export interface Job {
   reviewers?: ReviewerVerdict[];
   /** The branch head `review` was given on, so an approval counts only for that revision (a person's "Merge queue" on the board). */
   reviewedHead?: string;
-  /** The revision a person approved into the merge queue after the agent reviewer did (decision 212): only that one needs no person again. */
+  /** The revision a person approved into the merge queue after the agent reviewer did (#462): only that one needs no person again. */
   personApproved?: string;
-  /** The criterion in words the newest review was asked to judge (decision 212), set when it starts: a later change of it asks a person. */
+  /** The criterion in words the newest review was asked to judge (#462), set when it starts: a later change of it asks a person. */
   personAsked?: string;
   /** A person's pick on the board that the job carries out, at most one: read with `pickedFor`, changed only by the moves below. */
   pick?: JobPick;
   /**
    * The tick has seen this job's Item in To do. Read in Backlog after that, another machine's person moved it there, and the job is
    * given up as a move to Backlog here gives it up (#243). A job never seen in To do (a person's Triage pick in Backlog and what
-   * follows, or work a person put under way whose move to To do the store has not read yet) goes on as decision 121 says.
+   * follows, or work a person put under way whose move to To do the store has not read yet) goes on as #221 says.
    */
   seenInTodo?: true;
   /** Work only here that waits to be pushed (#271); none: nothing of the job is only here, or it was never looked at. */
@@ -444,12 +444,12 @@ export interface Job {
   epoch?: number;
   /**
    * The job was made by questions other Items' agents asked about this Item (`writeAboutOthers`), not by a person's pick. In Backlog its
-   * triage does not run again with the answers (decision 121): the tick closes it, and the answers wait for the triage after a move to To do.
+   * triage does not run again with the answers (#221): the tick closes it, and the answers wait for the triage after a move to To do.
    */
   othersAsked?: true;
   /** How many times review sent the change back with `changes` (not merging failures): the step-up of the implementor's model reads it. */
   reviewSendBacks?: number;
-  /** The model the last implement session started on, so a step-up is said once, when the model changes (decision 105). */
+  /** The model the last implement session started on, so a step-up is said once, when the model changes (#159). */
   implementModel?: string;
   /**
    * The progress guards' memory. `must` and `findings`: the `must` findings of the last review round that asked for changes
@@ -458,11 +458,11 @@ export interface Job {
   progress?: { must?: number; findings?: string[]; mergeQueue?: string };
   /**
    * With `review.shouldFindings: "fix"`: the `findingKey`s of the `should` findings of an approval sent back to the implementor. They
-   * go back once; what an approval still says `should` after that merges and becomes a draft (decision 95).
+   * go back once; what an approval still says `should` after that merges and becomes a draft (#126).
    */
   shouldSent?: string[];
   /**
-   * The implementor answered done with nothing committed (decision 175), and what it said: the review checks that nothing is left; its
+   * The implementor answered done with nothing committed (#386), and what it said: the review checks that nothing is left; its
    * approval (`approved`) closes the Item as done, once no blocker and no child holds it, its changes send it back. Cleared when the
    * implementor ends with anything else, or work is found. `waits`: why the close waits for the remote (the pushed branch cannot be read);
    * the next tick tries again, and the board shows it.
@@ -491,7 +491,7 @@ export interface Job {
 }
 
 /**
- * What a person picked (decision 104): a move on the board, Abandoned, or Try again on a failed hand-over (`hand-over`).
+ * What a person picked (#156): a move on the board, Abandoned, or Try again on a failed hand-over (`hand-over`).
  * - `triage`, `in-review`, `implement` (Implement anyway): that step runs whatever the level; settled with the step, or by a park.
  * - `merge-queue`: the hand-over reads the branch's head again and gives the change to the queue only at the revision the reviewer
  *   approved; taken by the hand-over.
@@ -1014,7 +1014,7 @@ export function awaitText(job: Job, written: TextWritten | undefined): void {
 /** A job's fields other than where it is. */
 export type JobFields = Omit<Job, "at">;
 
-/** The job as stored, or null when it is not of the stored shape (an older one): such a job is dropped, not read (decision 136). */
+/** The job as stored, or null when it is not of the stored shape (an older one): such a job is dropped, not read (#211). */
 function parseJob(value: unknown): Job | null {
   if (typeof value !== "object" || value === null) return null;
   const job = value as Partial<Job> & Record<string, unknown>;
@@ -1071,7 +1071,7 @@ function unreadable(store: Store): string[] {
 
 /**
  * Drops the stored jobs that do not have the stored shape (a job an older Scope Soup wrote), each with an event, as a lost store loses
- * them: the Item is rebuilt from its log or starts again at triage (decision 136). No older shape is read. Call it in a transaction.
+ * them: the Item is rebuilt from its log or starts again at triage (#211). No older shape is read. Call it in a transaction.
  */
 export function dropUnreadable(store: Store, at: string): void {
   const gone = unreadable(store);
@@ -1105,7 +1105,7 @@ export function changedInStore(store: Store, jobs: Jobs, key: string): boolean {
 }
 
 /**
- * What someone else did to the job in the store since `jobs` was loaded or last saved: nothing, a person's pick (decision 104: it
+ * What someone else did to the job in the store since `jobs` was loaded or last saved: nothing, a person's pick (#156: it
  * asks for an interrupt or a drop, or changes the step, the kind of case or what the job is parked on), or another change (an answer, a
  * hold). A job someone made meanwhile for an Item that had none (`starting` undefined) is a pick too.
  */
@@ -1256,7 +1256,7 @@ export const PUSH_BACKOFF_MS = 10 * 60_000;
 /**
  * What the board shows as a person's turn while the job's push fails: since when, and the last error. Derived, not stored. A push that
  * fails for a while (`PUSH_PATIENCE_MS`) is shown then. A parked job whose push cannot go through by trying again waits for a person to
- * mend it (`answerWaitsFor`), so it is shown at once: no wait without someone asked to act (decision 229). Not shown is a conflict that
+ * mend it (`answerWaitsFor`), so it is shown at once: no wait without someone asked to act (#490). Not shown is a conflict that
  * the park's answer takes back to the implementor here, who merges it (#490): its question is the person's turn.
  */
 export function pushNotice(job: Job, at: string): { since: string; error: string } | undefined {
@@ -1321,7 +1321,7 @@ export function releaseIn(jobs: Jobs, key: string, actor: string, then: "go-on" 
 export const PERSON_APPROVED_CONFLICTS = "A person approved the change, but another machine pushed work on this branch that conflicts with it, so it cannot go to the merge queue as it is. Merge the remote's branch into it, resolve the conflicts so both sides keep what they meant, and commit; the merged change is reviewed again.";
 
 /**
- * A person answered the review the job waited for (decision 212): Approve hands the revision the reviewer approved to the merge queue (the
+ * A person answered the review the job waited for (#462): Approve hands the revision the reviewer approved to the merge queue (the
  * next tick's hand-over, which needs no person for it again); anything else is findings, which go back to the implementor as a
  * reviewer's do, then to the agent review again and to the person again. An answer whose text is not known here is findings too: the
  * implementor reads the Item's answers in its prompt.
@@ -1331,7 +1331,7 @@ function personReviewed(job: Job, answer: string | undefined): void {
   // Approved while the branch here conflicts with what another machine pushed on it: that revision lacks the other machine's work, so
   // the implementor merges it in first, and the merged revision is reviewed again (#490).
   const conflicts = !!failing && pushConflicts(failing.lastError);
-  // An Approve counts only for a revision the reviewer approved (decision 221): with no approving verdict here (a job rebuilt from what
+  // An Approve counts only for a revision the reviewer approved (#482): with no approving verdict here (a job rebuilt from what
   // it could read, say), the change is reviewed again first.
   if (approves(answer) && !conflicts && job.review?.verdict === "approve" && job.reviewedHead !== undefined) {
     release(job, "hand-over");

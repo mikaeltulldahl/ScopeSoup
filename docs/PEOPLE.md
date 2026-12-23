@@ -1,10 +1,10 @@
 # People doing the work
 
-Status: design, agreed in outline on 2026-11-18. It is built together with three laptops, next after the queue follow-ups (decision 39). Built so far: claiming an item and handing it back with a branch from the command line (`pnpm item`, `docs/RUNNING.md`), the board's cards and Item pages showing who holds what, each person's own "your turn" and no stall timer for people, and people as equals: a person picker on the board, questions in everyone's "your turn", and anyone releasing anyone's hold. Also built: the Item page's "Assignee" dropdown (claim, assign, release) and Done (hand back), which shows the Item's branch and reads it from the remote. Not built: a person taking one step of an item rather than the whole item.
+Status: design, agreed in outline on 2026-11-18. It is built together with three laptops, next after the queue follow-ups. Built so far: claiming an item and handing it back with a branch from the command line (`pnpm item`, `docs/RUNNING.md`), the board's cards and Item pages showing who holds what, each person's own "your turn" and no stall timer for people, and people as equals: a person picker on the board, questions in everyone's "your turn", and anyone releasing anyone's hold. Also built: the Item page's "Assignee" dropdown (claim, assign, release) and Done (hand back), which shows the Item's branch and reads it from the remote. Not built: a person taking one step of an item rather than the whole item.
 
 Scope Soup is not only for agents. Any step of an item's cycle can be done by a person, item by item.
 
-The people on a project are equals and trust each other (decision 69). Scope Soup has no login: whoever is at a board says who they are with the picker at its top, and anyone may answer Scope Soup's questions, claim an Item, and release anyone's hold.
+The people on a project are equals and trust each other. Scope Soup has no login: whoever is at a board says who they are with the picker at its top, and anyone may answer Scope Soup's questions, claim an Item, and release anyone's hold.
 
 ## Every step has a doer
 

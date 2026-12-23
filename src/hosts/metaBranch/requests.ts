@@ -1,4 +1,4 @@
-// A person's pick on the board for an Item whose work runs on another machine (decision 104): written on the meta ref as a
+// A person's pick on the board for an Item whose work runs on another machine (#156): written on the meta ref as a
 // request, which every project has whatever its Items' host. The machine that holds the work carries it out at its next fetch
 // and writes one answer line. Pure: the files' names, the lines' shapes, and the fold of the lines into each request's state.
 //
@@ -73,7 +73,7 @@ function asStep(value: unknown): RequestStep | null {
   return null;
 }
 
-/** Backlog for work on another machine: the work dropped there, then the lane written there (decision 121). */
+/** Backlog for work on another machine: the work dropped there, then the lane written there (#221). */
 const isBacklogPick = (steps: readonly unknown[]): boolean => {
   const [drop, lane] = steps as Record<string, unknown>[];
   return steps.length === 2 && drop?.kind === "move" && drop.to === "todo" && lane?.kind === "lane" && lane.lane === "backlog";

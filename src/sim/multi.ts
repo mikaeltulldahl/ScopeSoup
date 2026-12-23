@@ -212,7 +212,7 @@ export function multiOptionsFor(seed: number, long: boolean, steps: number): Mul
     long,
     // The long run plays a world where triages age and days pass (#264).
     ...(long ? { ageing: true as const } : {}),
-    // A third of the seeds have a person review every approved change, and a third two review roles (decisions 212, 216, 221). Drawn
+    // A third of the seeds have a person review every approved change, and a third two review roles (#462, #463, #482). Drawn
     // last, so the draws before them stay as they were.
     ...(rnd.int(3) === 0 ? { personReviews: true as const } : {}),
     ...(rnd.int(3) === 0 ? { reviewers: rnd.pick(["serial", "parallel"] as const)! } : {}),

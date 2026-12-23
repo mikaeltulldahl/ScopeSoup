@@ -192,11 +192,11 @@ function planTodo(cards: CardView[], planned: string[], notTriaged?: Set<string>
   const rank = new Map(planned.map((key, position) => [key, position]));
   const at = (card: CardView): number => rank.get(card.key) ?? Number.MAX_SAFE_INTEGER;
   const below = (card: CardView): number => (notTriaged?.has(card.key) ? 1 : 0);
-  // Every card is numbered, a parent too (decision 175): its place counts when its children are done.
+  // Every card is numbered, a parent too (#386): its place counts when its children are done.
   return cards.sort((a, b) => below(a) - below(b) || at(a) - at(b) || cardOrder(a, b)).map((card, index) => ({ ...card, position: index + 1 }));
 }
 
-/** Backlog in the same planned order (decision 121), for a person choosing what to pull in; unnumbered, as nothing starts there. */
+/** Backlog in the same planned order (#221), for a person choosing what to pull in; unnumbered, as nothing starts there. */
 function planBacklog(cards: CardView[], planned: string[]): CardView[] {
   const rank = new Map(planned.map((key, position) => [key, position]));
   const at = (card: CardView): number => rank.get(card.key) ?? Number.MAX_SAFE_INTEGER;

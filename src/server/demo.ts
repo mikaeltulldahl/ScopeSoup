@@ -311,7 +311,7 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
   };
 
   store.tx(() => {
-    // Backlog (decision 121): ideas nobody has chosen yet. No agent triages or starts them until a person moves them to To do.
+    // Backlog (#221): ideas nobody has chosen yet. No agent triages or starts them until a person moves them to To do.
     item(84, "Coastline map that works without a connection", { backlog: true, priority: "major", body: "Ship a small vector map of the coast with the app, so the harbour picker works offline." });
     item(85, "Tide graph in landscape", { backlog: true, body: "Turning the phone shows the day's tide curve across the whole screen." });
     item(86, "A home-screen widget with the next high tide", { backlog: true });
@@ -356,7 +356,7 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
       triage: { ready: true, size: "small", paths: ["src/week"], rewrite: REWRITE_TEXT },
       at: { kind: "parked", step: "triage", parked: { as: "needs-decision", reason: "Triage, round 1: a rewrite of the description waits for a person to accept, edit or reject.", at: at(-6) }, ask: { is: "rewrite", rewrite: { original: REWRITE_ORIGINAL, text: REWRITE_TEXT, questions: [], round: 1 } } },
     });
-    // Triage found item 46 too large and proposed no split: a person may split it, or press Implement anyway (decision 105).
+    // Triage found item 46 too large and proposed no split: a person may split it, or press Implement anyway (#159).
     item(46, "Tide alerts for every harbour", { body: "Push an alert before each high tide, for any harbour, with per-harbour thresholds and quiet hours." });
     step("t-46", 46, "triage", "opus", 12, 3);
     job(46, {
@@ -375,7 +375,7 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
     });
     item(44, "Export a harbour's table as PDF", { blockedBy: [ref("work", 52)] });
     item(47, "Offline copy of the last viewed harbour", { blockedBy: [ref("work", 44)] });
-    // Item 55 is a parent with children in three lanes, one of them with children of its own: it waits on the open ones (decision 175).
+    // Item 55 is a parent with children in three lanes, one of them with children of its own: it waits on the open ones (#386).
     const subItems: { id: number; title: string; parent: number; over: Partial<WorkItem> }[] = [
       { id: 90, title: "Welcome tour of the three main screens", parent: 55, over: { backlog: true } },
       { id: 91, title: "Ask for the home harbour on first launch", parent: 55, over: {} },
@@ -407,7 +407,7 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
       });
     held(48, "Darker map tiles at night", "mira", "demo", -40);
     held(49, "Tide alarm with a gentle sound", "jonas", "laptop-b", -150);
-    // An agent on another machine runs item 62's work: a pick for it goes there as a request (decision 104).
+    // An agent on another machine runs item 62's work: a pick for it goes there as a request (#156).
     item(62, "Sunrise and sunset times on the day view", { state: "doing", holder: { actor: { id: "scopesoup@laptop-b", name: "scopesoup on laptop-b", bot: true }, until: at(25) } });
     // Links people made (#368): 60 is related to 58, and 62 conflicts with 60 (both change the day view's header).
     item(60, "Wind arrows on the hourly view", { state: "doing", links: [{ type: "related", item: ref("work", 58) }] });
@@ -468,7 +468,7 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
     };
     store.setValue(chatKey(refKey(ref("work", 66))), JSON.stringify([earlier]));
 
-    // Item 51: the reviewer approved it, and a person reviews it before the merge queue, as its label asks (decision 212).
+    // Item 51: the reviewer approved it, and a person reviews it before the merge queue, as its label asks (#462).
     item(51, "Store the account's harbours in the new table", { state: "doing", labels: ["person-review"], body: "Move each account's saved harbours from the settings file to the harbours table, and read them from there." });
     step("i-51", 51, "implement", "sonnet", 60, 12);
     step("r-51", 51, "review", "opus", 45, 6);
@@ -523,7 +523,7 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
     }
     saveJobs(store, jobs);
 
-    // Two draft Items wait in Backlog and Your turn (decision 173): a review's should finding of item 66, and something item 63's
+    // Two draft Items wait in Backlog and Your turn (#339): a review's should finding of item 66, and something item 63's
     // implementor noticed. Each links to the Item it was proposed from.
     const draftItem = (from: number, role: "reviewer" | "implementor", title: string, description: string, verification: string, when: string): void => {
       const id = String(Math.max(0, ...store.list<WorkItem>("work", "demo").map((each) => Number(each.ref.id)).filter(Number.isFinite)) + 1);
@@ -601,7 +601,7 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
   applyControl(store, "agents.start", at(-200), "demo", "mira");
   applyControl(store, "mergeQueue.start", at(-200), "demo", "mira");
   store.setValue(KEYS.sync, JSON.stringify({ lastAt: at(-0.5) }));
-  // What the orchestrator's last tick decided about pacing and the waiting caps (decision 133), for the Usage tab.
+  // What the orchestrator's last tick decided about pacing and the waiting caps (#223), for the Usage tab.
   store.setValue(KEYS.pacing, JSON.stringify({
     at: at(-0.5), running: { triage: 0, implement: 2, review: 1 }, ceiling: 4, cap: 3,
     why: "the weekly window is at 52 %; one more session would put it at about 55 % by 18:40, over its pace line (54 % then)",
@@ -626,7 +626,7 @@ export function seedDemo(store: Store, now: Date, dir?: string): void {
 }
 
 /**
- * Another project on the demo's machine (decision 215): its history (the sessions `demoUsage` made for it and the same readings) and
+ * Another project on the demo's machine (#384): its history (the sessions `demoUsage` made for it and the same readings) and
  * its share, so the Usage tab splits the account's use between two projects.
  */
 export function seedDemoMachine(other: MachineStore, now: Date): void {
@@ -690,7 +690,7 @@ export async function writeDemoConfig(dir: string, settings: MetaSettings = meta
     host: process.env.DEMO_HOST === "github" ? { kind: "github", repo: DEMO_REPO, write: true } : process.env.DEMO_HOST === "jira" ? DEMO_JIRA_HOST : { kind: "metaBranch", write: true },
     level: 4,
     bugLabels: ["bug"],
-    // The implementor's model per triage size (decision 105).
+    // The implementor's model per triage size (#159).
     roles: { ...allowanceDemo.roles, implement: { modelBySize: { small: "haiku", large: "opus" } } },
     checkCommand: ["pnpm", "run", "check"],
     setupCommand: ["node", ".scopesoup/scopesoup-setup.mjs", "--from-clone", "{{ownClone}}"],
@@ -806,7 +806,7 @@ export function demoItemsHost(store: Store, now: () => Date = () => new Date()):
     if (line.kind === "claimed" && typeof fields.until === "string" && (!held || (assignee ? theirs : own) || (held.actor.bot && held.until !== undefined && Date.parse(held.until) <= Date.parse(at)))) {
       next.holder = { actor: actorOf(holds), until: fields.until };
     }
-    // A draft's `created` line names its source; an `approved` line clears the mark (decision 173), as the meta branch folds them.
+    // A draft's `created` line names its source; an `approved` line clears the mark (#339), as the meta branch folds them.
     if (line.kind === "created" && typeof fields.proposedBy === "string" && typeof fields.draft === "string" && (fields.role === "triage" || fields.role === "implementor" || fields.role === "reviewer")) {
       const [sourceHost = "", , ...rest] = fields.proposedBy.split(":");
       next.proposedBy = { item: { host: sourceHost, kind: "work", id: rest.join(":") }, role: fields.role, id: fields.draft };
@@ -834,7 +834,7 @@ export function demoItemsHost(store: Store, now: () => Date = () => new Date()):
       let item: WorkItem = {
         ...work(id, { title: input.title, updatedAt: at, labels: input.labels ?? [], blockedBy: input.blockedBy ?? [] }),
         ...(input.body ? { body: input.body } : {}), ...(input.verification ? { verification: input.verification } : {}), ...(input.priority ? { priority: input.priority } : {}),
-        // New Items land in Backlog (decision 121).
+        // New Items land in Backlog (#221).
         ...(input.lane === "todo" ? {} : { backlog: true as const }),
         ...(input.parent ? { parent: input.parent } : {}),
       };
@@ -865,7 +865,7 @@ export function demoItemsHost(store: Store, now: () => Date = () => new Date()):
       const change = patch.links?.blockedBy;
       const blockedBy = change ? [...item.blockedBy.filter((ref) => ![...change.remove, ...change.add].some((each) => same(each, ref))), ...change.add] : patch.blockedBy;
       const closed = patch.state === "abandoned" ? { state: "abandoned" as const, hostState: "closed" } : patch.state ? { state: patch.state } : {};
-      // A closed draft is no draft (decision 173).
+      // A closed draft is no draft (#339).
       if (patch.state === "abandoned") delete rest.draft;
       store.put({
         ...rest, ...closed, ...(patch.title !== undefined ? { title: patch.title } : {}), ...(patch.body !== undefined ? { body: patch.body } : {}), ...(patch.verification !== undefined ? { verification: patch.verification ?? undefined } : {}),

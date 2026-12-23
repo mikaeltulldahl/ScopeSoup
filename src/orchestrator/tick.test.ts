@@ -153,7 +153,7 @@ interface World {
   claims?: boolean;
   /** The merge queue lease, when a test needs one. */
   mergeQueue?: MergeQueue;
-  /** The machine's store (decision 213), when a test sets the budgets or plays other projects; absent: the defaults, this project alone. */
+  /** The machine's store (#384), when a test sets the budgets or plays other projects; absent: the defaults, this project alone. */
   machine?: MachineStore;
   /** The merge queue's driver, when a test merges through the queue. */
   queue?: QueueDriver;
@@ -176,7 +176,7 @@ interface World {
   job(id: string): ReturnType<typeof loadJobs>[string] | undefined;
 }
 
-/** The open draft Items (decision 173) the store has, oldest first: their source, role, title and text. */
+/** The open draft Items (#339) the store has, oldest first: their source, role, title and text. */
 function draftItemsOf(store: Store): { from: Ref; role: DraftRole; title: string; description: string; id: string }[] {
   return store.list<WorkItem>("work").filter((work) => work.draft && work.proposedBy)
     .sort((a, b) => a.ref.id.localeCompare(b.ref.id, undefined, { numeric: true }))
@@ -202,7 +202,7 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
   setRolesForTest(store, "started");
   store.setValue(KEYS.mergeQueue, "started");
   for (const entry of items) store.put(entry, "sync", now());
-  // Agents' drafts go to a meta branch in memory (decision 173).
+  // Agents' drafts go to a meta branch in memory (#339).
   const draftsMeta = metaHost({ remote: new MetaRemote(), machine: "laptop-a", idPrefix: "D", now });
   const drafts = { host: draftsMeta.info.id, write: draftsMeta.write!, read: (ref: Ref) => draftsMeta.work!.getWork(ref) };
   let count = 0;
@@ -322,7 +322,7 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
       if (out.closeResult === "throw") throw new Error("GitHub refused: 403");
       return out.closeResult;
     },
-    // Closed as done with nothing to change (decision 175): written done into the store, as a host's re-read does.
+    // Closed as done with nothing to change (#386): written done into the store, as a host's re-read does.
     async closeDone(target, reason) {
       out.closes.push(`${target.id} done: ${reason}`);
       if (out.closeResult === "throw") throw new Error("GitHub refused: 403");
@@ -583,7 +583,7 @@ test("level 4 (Autopilot): triage, implement and review start, and the reviewed 
   assert.equal(w.runner.main, MAIN_START, "the session did not merge: Scope Soup merges at level 4");
 });
 
-test("level 4 with a person's review always (decision 212): the approved change waits for a person; Approve hands it to the merge queue", async () => {
+test("level 4 with a person's review always (#462): the approved change waits for a person; Approve hands it to the merge queue", async () => {
   const queue = fakeQueue();
   const w = world(config({ level: 4, ...MERGES, review: { personReviews: "always" } }), [item("1")]);
   w.queue = queue;
@@ -600,7 +600,7 @@ test("level 4 with a person's review always (decision 212): the approved change 
   assert.deepEqual(roles(w), ["triage", "implement", "review"]);
 });
 
-test("a commit made while the change waits for a person (a push, a turn) is not what they approved: back to review, not to the queue (decision 212)", async () => {
+test("a commit made while the change waits for a person (a push, a turn) is not what they approved: back to review, not to the queue (#462)", async () => {
   const queue = fakeQueue();
   const w = world(config({ level: 4, ...MERGES, review: { personReviews: "always" } }), [item("1")]);
   w.queue = queue;
@@ -621,7 +621,7 @@ test("a commit made while the change waits for a person (a push, a turn) is not 
   assert.deepEqual(queue.enqueued, []);
 });
 
-test("a commit made while a person's review waits, and the setting no longer asks for one: the commit is not handed over unreviewed (decision 221)", async () => {
+test("a commit made while a person's review waits, and the setting no longer asks for one: the commit is not handed over unreviewed (#482)", async () => {
   const queue = fakeQueue();
   const cfg = (personReviews: string) => config({ level: 4, ...MERGES, review: { personReviews } });
   let state: ReturnType<ConfigSource["load"]> = { config: cfg("always"), changed: true };
@@ -638,7 +638,7 @@ test("a commit made while a person's review waits, and the setting no longer ask
   assert.equal(stepAt(w.job("1")!), "review");
 });
 
-test("a person's Approve with no approving verdict here is no approval: the change is reviewed again (decision 221)", async () => {
+test("a person's Approve with no approving verdict here is no approval: the change is reviewed again (#482)", async () => {
   const queue = fakeQueue();
   const w = world(config({ level: 4, ...MERGES, review: { personReviews: "always" } }), [item("1")]);
   w.queue = queue;
@@ -655,7 +655,7 @@ test("a person's Approve with no approving verdict here is no approval: the chan
   assert.deepEqual(queue.enqueued, []);
 });
 
-test("a person's findings on the approved change go back to the implementor, then review, then the person again (decision 212)", async () => {
+test("a person's findings on the approved change go back to the implementor, then review, then the person again (#462)", async () => {
   const queue = fakeQueue();
   const w = world(config({ level: 4, ...MERGES, review: { personReviews: "always" } }), [item("1")]);
   w.queue = queue;
@@ -673,7 +673,7 @@ test("a person's findings on the approved change go back to the implementor, the
   assert.deepEqual(queue.enqueued, []);
 });
 
-test("a person's review by the criteria: a guarded path, the reviewer's verdict on the words, or the Item's label; else straight to the queue (decision 212)", async () => {
+test("a person's review by the criteria: a guarded path, the reviewer's verdict on the words, or the Item's label; else straight to the queue (#462)", async () => {
   const run = async (review: Record<string, unknown>, opts: { paths?: string[]; person?: string; labels?: string[] } = {}) => {
     const queue = fakeQueue();
     const w = world(config({ level: 4, ...MERGES, review }), [item("1", { labels: opts.labels ?? [] })]);
@@ -704,7 +704,7 @@ test("a person's review by the criteria: a guarded path, the reviewer's verdict 
   assert.equal((await run({ personReviews: "never" }, { labels: ["person-review"] })).as, "needs-review", "the label asks for a person whatever the setting");
 });
 
-test("below level 4 nobody waits for a person's review: the implementor merges after the agent review (decision 212)", async () => {
+test("below level 4 nobody waits for a person's review: the implementor merges after the agent review (#462)", async () => {
   const w = world(config({ level: 3, ...MERGES, review: { personReviews: "always" } }), [item("1")]);
   w.queue = fakeQueue();
   await toHandOver(w);
@@ -753,7 +753,7 @@ test("review roles: each reviews in turn, the findings of all go back in one mes
   assert.deepEqual(roles(w), ["triage", "implement", "review", "review", "implement", "review", "review"]);
 });
 
-test("review roles and a person's review: the criterion holds when any role judges it to, and fails closed when one did not say (#463, decision 212)", async () => {
+test("review roles and a person's review: the criterion holds when any role judges it to, and fails closed when one did not say (#463, #462)", async () => {
   const run = async (says: (string | undefined)[]) => {
     const w = world(config({ level: 4, ...MERGES, review: { roles: ROLES_463, personReviews: "criteria", personCriteria: "production code" } }), [item("1")]);
     w.queue = fakeQueue();
@@ -771,7 +771,7 @@ test("review roles and a person's review: the criterion holds when any role judg
   assert.match((await run(["no", undefined])).reason, /the reviewer did not say whether the project's criterion holds/);
 });
 
-test("review roles and a person's review: the criterion changed between two roles of one round, so a person reviews (decision 221)", async () => {
+test("review roles and a person's review: the criterion changed between two roles of one round, so a person reviews (#482)", async () => {
   const cfg = (criteria: string) => config({ level: 4, ...MERGES, review: { roles: ROLES_463, personReviews: "criteria", personCriteria: criteria } });
   let state: ReturnType<ConfigSource["load"]> = { config: cfg("it touches billing"), changed: true };
   const w = world({ load: () => state }, [item("1")]);
@@ -907,7 +907,7 @@ test("a level change is an event, and a change built after the level went below 
   assert.deepEqual(w.reasons("orchestrator.level_changed"), ["The level changed from level 3 (Review) to level 2 (Implement)."]);
 });
 
-test("a session started at level 2 that merged, finished after the level became 3, is done: no escalation, a line says which level it merged under (decision 108)", async () => {
+test("a session started at level 2 that merged, finished after the level became 3, is done: no escalation, a line says which level it merged under (#169)", async () => {
   let state: ReturnType<ConfigSource["load"]> = { config: config({ level: 2 }), changed: true };
   const w = world({ load: () => state }, [item("1")]);
   w.runner.commitsAhead = async () => 0;
@@ -966,7 +966,7 @@ test("main moved before the implementor's branch was cut and it changed nothing:
   await step(w, "1", "succeeded", TRIAGE_OK);
   assert.equal(w.runner.requests.at(-1)?.role, "implement");
   await step(w, "1", "succeeded", IMPLEMENT_OK);
-  // Nothing committed: its review checks that nothing is left (decision 175).
+  // Nothing committed: its review checks that nothing is left (#386).
   assert.equal(parkedOf(w.job("1")), undefined);
   assert.equal(stepAt(w.job("1")!), "review");
   assert.ok(w.job("1")?.nothingLeft);
@@ -1043,7 +1043,7 @@ test("a change in the merge queue when the level is lowered to 3 leaves the queu
   assert.equal(shaOf(w.job("1")), HEAD);
 });
 
-test("level 3, nothing committed and nothing merged (the answer names no merge): \"nothing to change\", for its review to check (decision 175)", async () => {
+test("level 3, nothing committed and nothing merged (the answer names no merge): \"nothing to change\", for its review to check (#386)", async () => {
   const w = world(config({ level: 3 }), [item("1")]);
   w.runner.commitsAhead = async () => 0;
   w.store.addUsageSample(usage(0.1, 0.1));
@@ -1372,7 +1372,7 @@ test("nothing to do says why", async () => {
   assert.equal(w.store.getValue("orchestrator.idle_reason"), report.idle, "the board reads the reason from the store");
 });
 
-test("a parent whose last open child closes gets the same event as one whose blocker closes (decision 175)", async () => {
+test("a parent whose last open child closes gets the same event as one whose blocker closes (#386)", async () => {
   const w = world(config(), [item("1", { openChildren: 1, children: 1 }), item("2", { needsDecision: true, parent: ref("1") })]);
   await w.run();
   assert.equal(w.events("orchestrator.unblocked").length, 0);
@@ -1508,7 +1508,7 @@ async function toHandOver(w: World): Promise<void> {
   if (mergeApproved(w.job("1")!)) await step(w, "1", "succeeded", IMPLEMENT_OK);
 }
 
-test("a child added while the parent's implement step runs holds its review until the child is done (decisions 130, 175)", async () => {
+test("a child added while the parent's implement step runs holds its review until the child is done (#243, #386)", async () => {
   const w = world(config({ level: 3 }), [item("1")]);
   w.store.addUsageSample(usage(0.1, 0.1));
   await w.run();
@@ -1621,7 +1621,7 @@ test("triage that finds a decision, or an item that is not ready, goes to a pers
   await w.run();
   assert.equal(w.reasons("orchestrator.needs_decision")[0], "Round up or down? Options: up | down. Recommended: down.");
   assert.deepEqual(w.reasons("orchestrator.not_ready"), ["Triage: not ready. No acceptance criteria.", "Triage: too large for one change (large means a story), and it proposed no split. Split it into smaller Items first, or answer here to have triage propose the split."]);
-  // Both are triage's verdicts, which a person may overrule with Implement anyway (decision 105).
+  // Both are triage's verdicts, which a person may overrule with Implement anyway (#159).
   assert.deepEqual([parkedOf(w.job("2"))?.verdict, parkedOf(w.job("3"))?.verdict], [true, true]);
   assert.deepEqual(w.calls, ["answerTurn 1 decision", "answerTurn 2 not-ready", "answerTurn 3 not-ready"]);
   // In the item's log: the question with its options and why the item parked, then the session, with no next step.
@@ -1713,7 +1713,7 @@ test("two open questions from triage: the first answer leaves the item parked, t
   await w.run();
   assert.equal(w.runner.requests.length, 2);
   assert.equal(w.runner.requests[1]?.role, "triage");
-  // The triage's session line is in the log: the answers given since it show in the earlier block (decision 112).
+  // The triage's session line is in the log: the answers given since it show in the earlier block (#176).
   assert.match(w.runner.requests[1]?.vars.history ?? "", /A person answered "Round up or down\?": Round down\.\nA person answered "Which currency\?": Swedish kronor\./);
 });
 
@@ -1968,7 +1968,7 @@ test("drafts in the triage's, the implementor's and the reviewer's answers are f
   assert.equal(w.hostWrites.some((write) => write.includes("Tidy the parser")), false);
 });
 
-test("an agent's proposal makes a draft Item on the meta branch linked to its source; no agent ever starts a draft, even one a person moved to To do (decision 173)", async () => {
+test("an agent's proposal makes a draft Item on the meta branch linked to its source; no agent ever starts a draft, even one a person moved to To do (#339)", async () => {
   const w = await toReview(["src/a.ts"], { ...TRIAGE_OK, drafts: [{ title: "Tidy the parser", description: "Found it while reading.", verification: "It is done." }] });
   const made = w.store.list<WorkItem>("work").find((work) => work.draft)!;
   assert.deepEqual([made.ref.host, made.backlog, made.proposedBy?.item.id, made.proposedBy?.role, made.verification], ["metaBranch", true, "1", "triage", "It is done."]);
@@ -2058,7 +2058,7 @@ test("a handed-over item gone from the store finishes too, and its built branch 
 });
 
 // A job's close keeps an abandoned Item's branch with commits that main does not have, whether it was abandoned or closed as a duplicate,
-// and asks a person once whether to delete it (#342, decision 162; this replaces decision 156's "deleted at once" for a duplicate).
+// and asks a person once whether to delete it (#342; this replaces #337's "deleted at once" for a duplicate).
 test("a job closed at triage keeps an abandoned Item's branch with commits not on main and asks once, also for a duplicate (#342)", async () => {
   for (const duplicate of [false, true]) {
     const w = world(config(), [item("1"), item("2")]);
@@ -2160,7 +2160,7 @@ function logCalls(w: World): string[] {
   return w.calls.filter((call) => call.startsWith("appendLog"));
 }
 
-test("a first build with nothing committed goes to review, which checks nothing is left (decision 175); a branch with no commits over main is never merged", async () => {
+test("a first build with nothing committed goes to review, which checks nothing is left (#386); a branch with no commits over main is never merged", async () => {
   const w = world(config(QUEUE), [item("1")]);
   const queue = fakeQueue();
   w.queue = queue;
@@ -2198,7 +2198,7 @@ test("a first build with nothing committed goes to review, which checks nothing 
   assert.deepEqual(roles(), ["triage", "implement", "review", "implement", "review"]);
 });
 
-/** An Item whose implementor committed nothing, at its review (decision 175). */
+/** An Item whose implementor committed nothing, at its review (#386). */
 async function toNothingReview(held: { why: string | null } = { why: null }, over: Parameters<typeof config>[0] = { level: 3 }): Promise<World> {
   const w = world(config(over), [item("1")]);
   w.runner.commitsAhead = async () => 0;
@@ -2210,7 +2210,7 @@ async function toNothingReview(held: { why: string | null } = { why: null }, ove
   return w;
 }
 
-describe("nothing committed closes an Item only when there is nothing anywhere (decision 175)", () => {
+describe("nothing committed closes an Item only when there is nothing anywhere (#386)", () => {
   for (const [name, why] of [
     ["uncommitted edits", "The workspace has uncommitted changes (src/a.ts)."],
     ["a workspace on another branch", "The workspace is on other-work, not on scopesoup/1, so the work may be there."],
@@ -2283,7 +2283,7 @@ describe("nothing committed closes an Item only when there is nothing anywhere (
     assert.deepEqual([w.closes.length, w.runner.requests.at(-1)?.subject.id, w.runner.requests.at(-1)?.role], [1, "2", "triage"]);
   });
 
-  test("a child added during the review: the close waits until it is done (decision 130)", async () => {
+  test("a child added during the review: the close waits until it is done (#243)", async () => {
     const w = await toNothingReview();
     w.store.put(item("2", { parent: ref("1"), backlog: true }), "sync", new Date(w.clock.ms).toISOString());
     await step(w, "1", "succeeded", REVIEW_OK);
@@ -2473,7 +2473,7 @@ test("persistence: each slider position sets the attempts per step and the fix r
 
 test("budget: each window has its own budget, and the scheduler stops at each for its own window", async () => {
   for (const [five, week] of [[0, 0], [0.15, 0.4], [0.5, 0.05], [0.05, 0.5]] as [number, number][]) {
-    // The budgets are the machine's (decision 213).
+    // The budgets are the machine's (#384).
     const budgets = { five_hour: 1 - five, seven_day: 1 - week };
     const starts = async (fiveUsed: number, weekUsed: number): Promise<boolean> => {
       const w = world(config({ rules: STAGE1 }), [item("1")]);
@@ -4067,7 +4067,7 @@ test("a hold a person answered while its wrap-up failed to start is not said to 
   assert.equal(w.job("1")?.agentSession, "agent-s1", "the answer goes on with the session that asked");
 });
 
-test("a store lost after the queue pushed an Item's change: the job rebuilt from the log is merged and the Item closed, not built again (decision 129)", async () => {
+test("a store lost after the queue pushed an Item's change: the job rebuilt from the log is merged and the Item closed, not built again (#238)", async () => {
   const by = { who: "scopesoup", machine: "laptop-a", agent: true };
   const log = [
     { at: "2026-11-18T09:00:00.000Z", by, kind: "session", fields: { role: "implement", outcome: "succeeded", next: "review" } },
@@ -4471,7 +4471,7 @@ test("a hold's wrap-up line the log cannot take now is owed and written by a lat
   w.runner.end("1", "succeeded", { done: false, summary: "Half the parser done.", decision: ASKED });
   await w.run();
   assert.deepEqual(Object.values(loadOutbox(w.store)).flatMap((each) => each.lines.map((line) => line.fields.wrapUp)), [true]);
-  // The claim is written again first (decision 163): the line is written under a claim that read the remote since it was owed.
+  // The claim is written again first (#337): the line is written under a claim that read the remote since it was owed.
   delete w.logFails;
   w.onClaim = () => {
     w.store.put({ ...w.store.get<WorkItem>(ref("1"))!, holder: { actor: mine, until: new Date(w.clock.ms + 120 * 60_000).toISOString() } }, "sync", new Date(w.clock.ms).toISOString());
@@ -5291,7 +5291,7 @@ const RESTRUCTURE = { reason: "Two changes; the second belongs to item 2.", ops:
 const opsOn = (two: WorkItem | null): RestructureOp[] => [CREATE, { op: "link", item: "new-1", type: "parent", to: "1" }, { op: "edit", item: "2", seen: two ? itemTextHash(two) : "", description: "Its own work, and the second half." }];
 const RESTRUCTURE_REASON = "Triage proposes to restructure the Item: 1 new Item, 1 edit, 1 link change. Two changes; the second belongs to item 2.";
 
-test("a restructuring that the log says was decided on another machine's board lets this machine's job go (decision 183)", async () => {
+test("a restructuring that the log says was decided on another machine's board lets this machine's job go (#418)", async () => {
   const w = world(config(), [item("1")]);
   const at = new Date(T0).toISOString();
   const proposal = { id: "abc12345", reason: RESTRUCTURE_REASON, ops: [{ op: "close" as const, item: "1" }] };
@@ -5740,7 +5740,7 @@ test("a triage's links are only proposed: the Item parks for a person and nothin
   assert.equal(questions[1]?.recommendation, "Accept");
   assert.equal(questions[1]?.context, "Needs the harbour list.");
   assert.deepEqual(questions[1]?.link, { type: "blockedBy", item: ref("2"), reason: "Needs the harbour list." });
-  // The links go in the triage's session line, for the next sessions' earlier rounds (decision 112).
+  // The links go in the triage's session line, for the next sessions' earlier rounds (#176).
   assert.match(w.lines.find((each) => each.startsWith("1 session")) ?? "", /"links":\["blockedBy #2: Needs the harbour list\.","related 2: Same screen\."\]/);
   // Accepted (the board writes the blocker), the Item waits in Blocked; once the blocker is done, the triage runs again.
   assert.deepEqual(acceptBlocker(w, "1", "2", ["Metric", "Accept", "Reject"]), { settled: "accepted" });
@@ -5885,7 +5885,7 @@ test("a triage that finds the Item blocked pushes the work only here before the 
   }
 });
 
-// Decision 139's invariant on three rarer paths where a job goes with its worktree (#288): what is only here is pushed first, or owed.
+// #271's invariant on three rarer paths where a job goes with its worktree (#288): what is only here is pushed first, or owed.
 const MINE = { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true };
 const heldHere = (w: World, id: string, over: Partial<WorkItem> = {}) =>
   w.store.put({ ...w.store.get<WorkItem>(ref(id))!, holder: { actor: MINE, until: new Date(w.clock.ms + 100 * 60_000).toISOString() }, ...over }, "sync", new Date(w.clock.ms).toISOString());
@@ -5924,7 +5924,7 @@ test("an Item closed by another Item's answer while its triage runs on built wor
     await w.run();
     assert.equal(w.job("2"), undefined, close);
     assert.match(w.reasons("orchestrator.result_dropped")[0] ?? "", when === "before" ? /^2 is abandoned: the result of its triage session \S+ is not taken/ : duplicate ? /^2 was closed as a duplicate of 1 while its triage ran/ : /^2 was abandoned while its triage ran/, close);
-    // Abandoned or a duplicate alike (decision 162): the work is pushed first, and its branch kept.
+    // Abandoned or a duplicate alike (#342): the work is pushed first, and its branch kept.
     assert.deepEqual(w.runner.deleted, [], `${close}: the branch is kept`);
     const asked = w.lines.filter((line) => line.startsWith("2 question ") && line.includes('"branch":"scopesoup/2"'));
     if (!fails) {
@@ -5986,7 +5986,7 @@ test("a settle of other Items' questions on an Item in Backlog carries the push 
   assert.deepEqual(readOwedPushes(w.store).map((each) => [each.item, each.branch]), [[refKey(ref("2")), "scopesoup/2"]]);
 });
 
-test("a triage's blockedBy link to an Item that already waits on this one is not proposed: no ring of waits (decision 106, #268)", async () => {
+test("a triage's blockedBy link to an Item that already waits on this one is not proposed: no ring of waits (#168, #268)", async () => {
   // Item 2 waits on item 1 already (a triage that ran meanwhile found it); item 2 is held by a person, so only item 1 gets a triage.
   const w = world(config(), [item("1"), item("2", { title: "Harbour list", blockedBy: [ref("1")], holder: { actor: { id: "p", name: "Pat" } } })]);
   w.store.addUsageSample(usage(0.1, 0.1));
@@ -6010,7 +6010,7 @@ async function githubWorld() {
   const w = world(config(), [ghItem("1"), ghItem("2", { title: "Harbour list", holder: { actor: { id: "p", name: "Pat" } } })]);
   w.store.addUsageSample(usage(0.1, 0.1));
   const fake = fakeIssues("harbour/tides", [1, 2, 3]);
-  // In To do on GitHub (decision 121), so the re-read keeps them there.
+  // In To do on GitHub (#221), so the re-read keeps them there.
   for (const issue of fake.issues.values()) issue.labels.push({ name: "scopesoup:todo" });
   const host = createGitHubHost({ token: "t", repo: "harbour/tides", apiUrl: ISSUES_API, fetchImpl: fake.fetch, allowWrites: true });
   const real = createHostActions({ host, git: async () => ({ code: 0, stdout: "", stderr: "" }), config: () => config(), store: w.store });
@@ -6194,7 +6194,7 @@ test("a waiting rewrite whose which-duplicate questions are all dropped is only 
   assert.equal(stepAt(w.job("2")!), "implement");
 });
 
-test("an implementor whose Item was closed as a duplicate is not taken from (decision 5); when done, everything it said is kept", async () => {
+test("an implementor whose Item was closed as a duplicate is not taken from (#211); when done, everything it said is kept", async () => {
   const draft = { title: "Tidy the parser", description: "Found it while reading.", verification: "It is done." };
   const answer = { done: true, summary: "Did it.", aboutOthers: [{ item: "2", questions: [ABOUT_Q] }, { item: "3", questions: [ABOUT_Q] }], drafts: [draft] };
   const run = async (closed: Partial<WorkItem>) => {
@@ -6259,7 +6259,7 @@ function answerRewriteOf(w: World, subject: Ref, answers: string[], textHash?: s
   });
 }
 
-test("a triage that names two Items this one duplicates: only the first is proposed, as an Item has one Duplicate of (decision 188)", async () => {
+test("a triage that names two Items this one duplicates: only the first is proposed, as an Item has one Duplicate of (#390)", async () => {
   const held = { holder: { actor: { id: "p", name: "Pat" } } };
   const w = world(config(), [item("1"), item("2", held), item("3", held)]);
   w.store.addUsageSample(usage(0.1, 0.1));
@@ -6358,7 +6358,7 @@ async function questionWorld(clocked = false, numbers: number[] = [1]) {
   return { w, fake, host, deps, sync };
 }
 
-/** Issue 1's labels, without `scopesoup:todo`, which the worlds put on so the Item is in To do (decision 121). */
+/** Issue 1's labels, without `scopesoup:todo`, which the worlds put on so the Item is in To do (#221). */
 const labelsOn = (fake: ReturnType<typeof fakeIssues>): string[] => fake.issues.get("1")!.labels.map((label) => (typeof label === "string" ? label : label.name)).filter((name) => name !== "scopesoup:todo");
 
 test("an Item parked on GitHub and moved to Backlog elsewhere answers its park's questions there, not another question open on the issue", async () => {
@@ -6417,7 +6417,7 @@ test("an Item parked on two questions posts two question comments and the label;
   assert.match(w.runner.requests[1]?.vars?.itemBody ?? "", /Asked: Which unit\?\n  Answered: feet/);
 });
 
-test("on GitHub an earlier person's review still open is withdrawn when the next one is asked, so its answer is not taken for the new revision; another open question stays (decision 221)", async () => {
+test("on GitHub an earlier person's review still open is withdrawn when the next one is asked, so its answer is not taken for the new revision; another open question stays (#482)", async () => {
   const cfg = config({ level: 4, ...MERGES, review: { personReviews: "always" } });
   const w = world(cfg, [ghItem("1")]);
   w.queue = fakeQueue();
@@ -6447,7 +6447,7 @@ test("on GitHub an earlier person's review still open is withdrawn when the next
   assert.equal(readMarker(fake.comments.get("1")!.find((each) => String(each.id) === old!.ids[0])!.body)?.data.withdrawn, true);
 });
 
-test("on GitHub the earlier person's review is not withdrawn while a reply to it may count but cannot be told: the new one is posted later, not beside it (decision 221)", async () => {
+test("on GitHub the earlier person's review is not withdrawn while a reply to it may count but cannot be told: the new one is posted later, not beside it (#482)", async () => {
   const cfg = config({ level: 4, ...MERGES, review: { personReviews: "always" } });
   const w = world(cfg, [ghItem("1")]);
   w.queue = fakeQueue();
@@ -6481,7 +6481,7 @@ test("on GitHub the earlier person's review is not withdrawn while a reply to it
   assert.equal(reviews().length, 2);
 });
 
-test("on GitHub a person's review is a question comment with the label; its answer is read from there, also once a failing push went through (decision 221)", async () => {
+test("on GitHub a person's review is a question comment with the label; its answer is read from there, also once a failing push went through (#482)", async () => {
   const cfg = config({ level: 4, ...MERGES, review: { personReviews: "always" } });
   const w = world(cfg, [ghItem("1")]);
   w.claimant = "scopesoup@laptop-a";
@@ -6856,7 +6856,7 @@ test("deleting Q1 while Q2 is open withdraws Q2: edited to say so, and no longer
   assert.equal(w.store.get<WorkItem>(ghRef("1"))?.answers, undefined);
 });
 
-test("deleting Q1 while a reply to Q2 may count but cannot be told keeps Q1 deleted, and leaves Q2 as it is (decision 221)", async () => {
+test("deleting Q1 while a reply to Q2 may count but cannot be told keeps Q1 deleted, and leaves Q2 as it is (#482)", async () => {
   const { w, fake, deps, sync } = await questionWorld(true);
   w.runner.end("1", "succeeded", TWO_QUESTIONS);
   await tick(deps);
@@ -7330,7 +7330,7 @@ test("a triage puts a question and a rewrite on another backlog Item, which park
   assert.match(w.reasons("orchestrator.step").find((reason) => reason.includes("asked about 2")) ?? "", /A person settled what triage of 1 asked about 2 \(the rewrite accepted\)\. Next: triage again/);
 });
 
-test("a triage's own rewrite that changes only whitespace, or only appends the Verification field again, goes on at once (decision 110)", async () => {
+test("a triage's own rewrite that changes only whitespace, or only appends the Verification field again, goes on at once (#171)", async () => {
   const w = world(config({ settings: { maxParallelSessions: { value: 2, reason: "test" } } }), [
     item("1", { body: "First part.\n\nSecond part." }),
     item("2", { body: "Show tides.", verification: "The table shows metres." }),
@@ -7346,7 +7346,7 @@ test("a triage's own rewrite that changes only whitespace, or only appends the V
   assert.equal(w.reasons("orchestrator.needs_decision").length + w.calls.filter((call) => call.startsWith("answerTurn")).length, 0);
 });
 
-test("a cross-Item rewrite that changes only whitespace is dropped, not written there (decision 110)", async () => {
+test("a cross-Item rewrite that changes only whitespace is dropped, not written there (#171)", async () => {
   const w = world(config(), [item("1", { body: "Tide table units." }), item("2", { body: "Wind units.\nShow them on the chart." })]);
   w.store.addUsageSample(usage(0.1, 0.1));
   await w.run();
@@ -7356,7 +7356,7 @@ test("a cross-Item rewrite that changes only whitespace is dropped, not written 
   assert.notEqual(parkedOf(w.job("2"))?.as, "needs-decision");
 });
 
-test("a cross-Item rewrite with no question is proposed on that Item and leaves its job exactly as it is (decision 110)", async () => {
+test("a cross-Item rewrite with no question is proposed on that Item and leaves its job exactly as it is (#171)", async () => {
   const w = world(config(), [item("1", { body: "Tide table units." }), item("2", { body: "Wind units." }), item("3", { body: "Gusts." })]);
   w.store.addUsageSample(usage(0.1, 0.1));
   const at = new Date(w.clock.ms).toISOString();
@@ -7442,7 +7442,7 @@ test("a question for an Item held by a person, or with a running session, waits 
   assert.equal(w.store.getValue("orchestrator.aboutOthers"), "{}");
 });
 
-test("a question for a draft waits until a person approves the draft: no claim and no job on it before (decision 187)", async () => {
+test("a question for a draft waits until a person approves the draft: no claim and no job on it before (#390)", async () => {
   const proposed = { backlog: true, draft: true, proposedBy: { item: ref("1"), role: "reviewer", id: "d1" } } as const;
   const w = world(config(), [item("1"), item("2", proposed)]);
   w.store.addUsageSample(usage(0.1, 0.1));
@@ -7634,7 +7634,7 @@ test("a job a person put back in To do on the board is dropped once its session 
   assert.ok(w.runner.released.includes(workspaceKey(ref("1"))));
 });
 
-// --- A person's picks on the board (decision 104): at any level, ending the running session at once ---
+// --- A person's picks on the board (#156): at any level, ending the running session at once ---
 
 /** A job at the review step with a revision, as a person's In review leaves it (src/server/moves.ts). */
 const pickedReview = (id: string, over: Record<string, unknown> = {}) => ({
@@ -7790,7 +7790,7 @@ test("a triage a person picked runs at level 0, and its settling clears the ask"
   assert.equal(roles(w).length, 1, "nothing more starts on its own at level 0");
 });
 
-test("Backlog (decision 121): nothing starts there; a person's triage runs and the Item stays; its implement step waits for To do", async () => {
+test("Backlog (#221): nothing starts there; a person's triage runs and the Item stays; its implement step waits for To do", async () => {
   const w = world(config(), [item("1", { backlog: true }), item("2", { backlog: true })]);
   w.store.addUsageSample(usage(0.1, 0.1));
   const report = await w.run();
@@ -7843,7 +7843,7 @@ test("Backlog read at a fetch (#243): a job no person put under way is dropped, 
   assert.deepEqual(w.runner.requests.map((request) => `${request.role} ${request.subject.id}`), ["triage 2"], "only the person's triage runs");
 });
 
-test("Backlog (decision 121): a question another Item's triage asked about an Item there, answered otherwise than recommended, runs no triage there (#264)", async () => {
+test("Backlog (#221): a question another Item's triage asked about an Item there, answered otherwise than recommended, runs no triage there (#264)", async () => {
   const w = world(config(), [item("1", { body: "Tide table units." }), item("2", { body: "Wind units.", backlog: true })]);
   w.store.addUsageSample(usage(0.1, 0.1));
   await w.run();
@@ -7859,7 +7859,7 @@ test("Backlog (decision 121): a question another Item's triage asked about an It
   assert.ok(!w.runner.requests.some((request) => request.subject.id === "2"), "no triage of 2 in Backlog");
 });
 
-// --- Implement anyway and the implementor's model per size (decision 105) ---
+// --- Implement anyway and the implementor's model per size (#159) ---
 
 /** A job parked by triage's verdict and overruled by a person (src/server/moves.ts): at the implement step, with Ada's ask. */
 const overruled = (id: string, over: Record<string, unknown> = {}) => ({
@@ -7886,7 +7886,7 @@ test("Implement anyway runs the implement step below level 2, even at level 0, w
   }
 });
 
-test("Backlog (decision 121): work a person put under way never stalls there; Implement anyway, then review findings, then the second implement runs", async () => {
+test("Backlog (#221): work a person put under way never stalls there; Implement anyway, then review findings, then the second implement runs", async () => {
   // The board moves the Item to To do at Implement anyway; this is the safety net if that edit has not been read back yet.
   const w = world(config({ level: 3 }), [item("1", { backlog: true })]);
   w.store.addUsageSample(usage(0.1, 0.1));
@@ -7901,7 +7901,7 @@ test("Backlog (decision 121): work a person put under way never stalls there; Im
   assert.deepEqual(roles(w), ["implement", "review", "implement"]);
 });
 
-test("Backlog (decision 121): a job with a revision (a person's hand-back sent back by review) goes on to implement", async () => {
+test("Backlog (#221): a job with a revision (a person's hand-back sent back by review) goes on to implement", async () => {
   const w = world(config({ level: 3 }), [item("1", { backlog: true })]);
   w.store.addUsageSample(usage(0.1, 0.1));
   saveJobs(w.store, { [refKey(ref("1"))]: overruled("1", { pick: undefined, head: "a".repeat(40), triage: { ...TRIAGE_OK } }) });
@@ -8275,7 +8275,7 @@ test("GitHub: a handed-over change a person merged is left to the host to close"
   assert.equal(w.closes.length, 0);
 });
 
-// --- Pacing and the waiting caps (decision 133) ---
+// --- Pacing and the waiting caps (#223) ---
 
 const CEILING_4 = { maxParallelSessions: { value: 4, reason: "test" } };
 
@@ -8308,7 +8308,7 @@ test("the pace: under the pace line up to the ceiling starts; close to it fewer 
   assert.equal((await fast.run()).started.length, 3);
 });
 
-test("one pace for the machine (decision 213): the tick tells the others what runs here, and counts what runs in the other projects", async () => {
+test("one pace for the machine (#384): the tick tells the others what runs here, and counts what runs in the other projects", async () => {
   const machine = memoryMachine();
   // Alone at 45 % of the 5-hour window, one session fits (the test above).
   const here = world(config({ settings: CEILING_4 }), [item("1"), item("2")]);
@@ -8455,7 +8455,7 @@ test("a closed Item keeps no job, claim or worktree: a failed push at close is o
     assert.ok(w.calls.some((call) => call.startsWith("release 1")), "the claim goes");
     assert.ok(w.runner.released.some((each) => each.startsWith(workspaceKey(ref("1")))), "the worktree goes");
     if (state === "abandoned") {
-      // Nothing of an abandoned Item's is pushed; its branch with work not on main is kept and asked about (decision 162).
+      // Nothing of an abandoned Item's is pushed; its branch with work not on main is kept and asked about (#342).
       assert.deepEqual(w.runner.deleted, [], "kept until a person answers");
       assert.deepEqual(readOwedPushes(w.store), []);
       assert.equal(w.lines.filter((line) => line.startsWith("1 question ")).length, 1);

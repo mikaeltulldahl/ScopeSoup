@@ -51,7 +51,7 @@ export interface SessionView {
   startedAt: string;
   lastEventAt?: string;
   finishedAt?: string;
-  /** What it used, in what its plan counts (decision 209); the windows' estimate is filled in by the server where it is asked for. */
+  /** What it used, in what its plan counts; the windows' estimate is filled in by the server where it is asked for. */
   use?: SessionUse;
   endReason?: string;
   /** A turn of a person's chat with the session, not a step. */
@@ -99,7 +99,7 @@ export interface RoundRow {
   /** The commits it made (full ids), oldest first. */
   commits: string[];
   durationMs?: number;
-  /** What the session used (decision 209): dollars from its log line when it ran on an API key, else from this machine's records. */
+  /** What the session used: dollars from its log line when it ran on an API key, else from this machine's records. */
   use?: SessionUse;
   /** The colour at the row's left, and the words say it too (`RoundTone`). A row that only lists commits has none. */
   tone?: RoundTone;
@@ -147,10 +147,10 @@ export interface CardView extends ItemLink {
   unblocks: number;
   priority?: Priority;
   needsDecision: boolean;
-  /** A draft an agent proposed (decision 173): the card has a dashed border. */
+  /** A draft an agent proposed (#339): the card has a dashed border. */
   draft?: true;
   /**
-   * A person asked for this Item's triage (decision 104) and it has not started: the card's triage button reads "Triage asked", and
+   * A person asked for this Item's triage (#156) and it has not started: the card's triage button reads "Triage asked", and
    * pressing it takes the ask back. `reason` says why it waits.
    */
   triageAsked?: true;
@@ -370,7 +370,7 @@ export interface BoardView {
   project?: ProjectView;
   /** Work of jobs that went (their Item closed, or another machine went on) that this machine could not push yet (#271), one notice each. Absent when none. */
   owedPushes?: { id: string; branch: string; error: string; since: string; advice: string; letGo?: true }[];
-  /** This machine has not shared its state with the remote for `UNSHARED_NOTICE_MS` (decision 160): one notice, on this machine's board only. */
+  /** This machine has not shared its state with the remote for `UNSHARED_NOTICE_MS` (#347): one notice, on this machine's board only. */
   unshared?: { machine: string; since: string; error: string; waiting: number };
 }
 
@@ -443,7 +443,7 @@ export interface ItemListRow {
   holder?: string;
   change?: { label: string; state: "open" | "merged" | "closed" };
   updatedAt: string;
-  /** A draft an agent proposed (decision 173): the row has a dashed border. */
+  /** A draft an agent proposed (#339): the row has a dashed border. */
   draft?: true;
 }
 
@@ -553,7 +553,7 @@ export interface ItemPage {
     url?: string;
     /** The link to `url` in words, naming the host: "Open on GitHub", "Open in Jira". */
     openWords?: string;
-    /** A draft an agent proposed (decision 173), waiting for a person's Approve or Deny: who proposed it, from which Item. */
+    /** A draft an agent proposed (#339), waiting for a person's Approve or Deny: who proposed it, from which Item. */
     draft?: { role: DraftRole; from: ItemLink | { ref: Ref; label: string } };
   };
   /** Null for an abandoned item. */
@@ -579,7 +579,7 @@ export interface ItemPage {
   /** Questions in the item's log with no answer yet, oldest first (meta branch). Answered with `to: at`. The text is data. */
   questions: OpenQuestion[];
   /**
-   * Triage's proposed restructuring (decision 179), waiting for a person (Accept, Edit, Reject). It comes from an open question line (meta
+   * Triage's proposed restructuring (#395), waiting for a person (Accept, Edit, Reject). It comes from an open question line (meta
    * branch; `at` and `by` name it) or from the orchestrator's parked state. The text is data.
    */
   proposal?: {
@@ -595,7 +595,7 @@ export interface ItemPage {
     problems: OpProblem[];
     /** Set by the server: the host can be written here. Otherwise accepting only records it, for a person to carry out by hand. */
     canCreate?: boolean;
-    /** Set by the server: another machine decides on it or carries it out now, so nothing can be decided here until it is done, or until then (decision 183). */
+    /** Set by the server: another machine decides on it or carries it out now, so nothing can be decided here until it is done, or until then (#418). */
     elsewhere?: { who: string; machine: string; until: string };
   };
   /** Set by the server when the item is in conflict: `item.md` as it stands and the versions put aside. The text is data. */
@@ -603,12 +603,12 @@ export interface ItemPage {
   /** Set when the orchestrator has put the item down. What it asks (`ask`) says what a person can do about it here. */
   parked?: Parked;
   /**
-   * A rewrite of the description another Item's triage proposed with no question (decision 110): Accept, Edit or Reject with
+   * A rewrite of the description another Item's triage proposed with no question (#171): Accept, Edit or Reject with
    * `POST /api/proposed-rewrite`, naming `at`. The Item's work goes on meanwhile. Text from an agent: data.
    */
   proposedRewrite?: { askedBy: string; original: string; text: string; at: string };
   /**
-   * The Item's links to other Items, from both sides (#368), its parent and children among them (decision 175): how each reads from here, the other Item where it stands, where the link is
+   * The Item's links to other Items, from both sides (#368), its parent and children among them (#386): how each reads from here, the other Item where it stands, where the link is
    * kept (on the host, or only in Scope Soup's record on this machine), and who made it, with triage's reason when it was a proposal a
    * person accepted. Text from an agent: data.
    */
@@ -618,7 +618,7 @@ export interface ItemPage {
    * Reject (`close`: the answer that also closes this Item as a duplicate). Only on the Item triage ran on. Text from an agent: data.
    */
   proposals: { index: number; type: LinkType; item: OtherItem; reason?: string; close?: string }[];
-  /** The open Item is in a ring of waits (decision 184): its Items, its links, and one to remove, in words. */
+  /** The open Item is in a ring of waits (#422): its Items, its links, and one to remove, in words. */
   ring?: string;
   /** Set by the server: links can be added, changed and removed here, and the parent set; `keeps` the link types the host keeps. */
   canLink?: { keeps: LinkType[] };
@@ -665,7 +665,7 @@ export interface ItemPage {
    */
   moves?: Partial<Record<"triage" | "todo" | "in-review" | "merge-queue" | "implement", HoldAction>>;
   /**
-   * Set by the server (decision 104): the machine whose agent runs the Item's work when it is another (a pick goes there as a
+   * Set by the server (#156): the machine whose agent runs the Item's work when it is another (a pick goes there as a
    * request), and the newest pick requested for the Item, with where it stands.
    */
   remote?: {
@@ -834,7 +834,7 @@ export interface AllowanceView extends AllowanceWords {
   allowance?: number;
   /** The share of the allowance kept for people's own use. */
   reserve: number;
-  /** Used this month on the machine (decision 213): this project's sessions by role, and `elsewhere`, the other projects'. */
+  /** Used this month on the machine (#384): this project's sessions by role, and `elsewhere`, the other projects'. */
   used: number;
   elsewhere?: number;
   byRole: AllowanceUse["byRole"];
@@ -854,9 +854,9 @@ export interface UsageView {
   withTokens: number;
   /** One per provider some role runs on that counts a monthly allowance instead of reporting windows; absent when none does. */
   allowances?: AllowanceView[];
-  /** What the orchestrator's last tick decided about how many run at once and why (decision 133); absent before the first tick. */
+  /** What the orchestrator's last tick decided about how many run at once and why (#223); absent before the first tick. */
   pacing?: PacingView;
-  /** This project's name (decision 215). */
+  /** This project's name (#384). */
   project?: string;
   /** The other projects on the machine that told their history, by name: their use is in the shares and the plot under `who`. */
   projects?: { who: string; name: string }[];

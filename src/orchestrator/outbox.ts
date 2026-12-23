@@ -58,29 +58,29 @@ const KINDS: Record<string, { replaces?: true; seen?: true; park?: true; job?: t
     replaces: true,
     stale: (line, work) => (blockedLines(work.log).some((each) => (each.fields.after as number) >= (line.fields.after as number)) ? "a newer blocked line came meanwhile" : undefined),
   },
-  // A session line ends a person's restart from before it (decision 140): owed, it counts as written. It goes once the Item went on
+  // A session line ends a person's restart from before it (#277): owed, it counts as written. It goes once the Item went on
   // without it (`wentOn`): the job then goes as out of date. A job's line is written only under a live claim written since it was owed
-  // (decision 163): that claim read the remote first, so the line never lands after a close or a restart made elsewhere that this machine
+  // (#337): that claim read the remote first, so the line never lands after a close or a restart made elsewhere that this machine
   // had not read. With no job here (or no claims) it waits only while this machine's own claim has run out (a laptop asleep, say).
   session: { seen: true, job: true, stale: wentOn, waits: (line, work, writer, at, held) => (held ? !claimedSince(line, work, writer, at) : ownClaimLapsed(work, writer, at)) },
   // A revision or review line is the job's word on its work, as its session line is (#337 step 3d): written under the job's claim, and
   // dropped once the Item went on without it. Landed late, a revision line would name work a person's restart set aside, and other
-  // machines would wait for it (decision 161).
+  // machines would wait for it (#344).
   revision: { seen: true, job: true, stale: wentOn, waits: (line, work, writer, at, held) => (held ? !claimedSince(line, work, writer, at) : ownClaimLapsed(work, writer, at)) },
   review: { seen: true, job: true, stale: wentOn, waits: (line, work, writer, at, held) => (held ? !claimedSince(line, work, writer, at) : ownClaimLapsed(work, writer, at)) },
   // A check's result on a commit and a merge into main happened, whatever a person or another machine did since: they are always written.
   check: { fact: true },
   merged: { fact: true },
-  // A park's question (decision 163): owed, it counts as asked, and is written only under the job's claim, as a session line. Where it
+  // A park's question (#337): owed, it counts as asked, and is written only under the job's claim, as a session line. Where it
   // would go stale, it waits instead, so it is never written late; the job that asked it is out of date then (`outOfDate`), and once
   // it is gone, or waits on another park, the line goes (`park`).
   question: { seen: true, park: true, job: true, waits: (line, work, writer, at, held) => (held ? !claimedSince(line, work, writer, at) : ownClaimLapsed(work, writer, at)) || wentOn(line, work, writer, at) !== undefined },
 };
 
 /**
- * Why the Item went on without a line owed since `line.seen` was counted (decision 159). Counts, not clocks: a person's restart that
+ * Why the Item went on without a line owed since `line.seen` was counted (#337). Counts, not clocks: a person's restart that
  * holds arrived after it was owed (the store has more restart lines than then), as that board could not have counted it; or another
- * machine went on with the Item (more of its session or blocked lines, decision 155), or, at the flush, holds it now by a live claim.
+ * machine went on with the Item (more of its session or blocked lines, #337), or, at the flush, holds it now by a live claim.
  */
 function wentOn(line: OwedLine, work: WorkItem, writer: string, at?: string): string | undefined {
   if (!line.seen) return undefined;
@@ -114,7 +114,7 @@ const wholeSecond = (since: string): number => Math.floor(Date.parse(since) / 10
 
 /**
  * The oldest of the job's session and question lines the outbox holds not written yet, by when it was owed: the job keeps its claim
- * while one is, and writes it again once it is owed, so the line is written under a claim that read the remote (decision 163).
+ * while one is, and writes it again once it is owed, so the line is written under a claim that read the remote (#337).
  */
 export function owedJobLine(store: Store, item: Ref): number | undefined {
   const lines = loadOutbox(store)[refKey(item)]?.lines ?? [];
@@ -127,7 +127,7 @@ export function owedJobLine(store: Store, item: Ref): number | undefined {
 const parksOn = (job: Job | undefined, line: OwedLine): boolean => !!job && !!parkedOf(job) && parkSet(job) === line.fields.set;
 
 /**
- * Whether an owed line counts: a park's line not written yet only while this machine's job waits on that park (decision 163). A job
+ * Whether an owed line counts: a park's line not written yet only while this machine's job waits on that park (#337). A job
  * that went (out of date, closed, a person's move or pick) or parks on another set takes it with it at once, for every reader; the flush
  * then drops it.
  */
@@ -158,7 +158,7 @@ export const blockedLines = (log: WorkItem["log"]) =>
 
 const stale = (line: OwedLine, work: WorkItem, writer: string, at?: string): string | undefined => (line.sent ? undefined : KINDS[line.kind]?.stale?.(line, work, writer, at));
 
-/** A person's restart lines in the store's copy of the log (To do, Triage, Start over; decision 140): only ever added. */
+/** A person's restart lines in the store's copy of the log (To do, Triage, Start over; #277): only ever added. */
 export const restartLines = (work: WorkItem): number => (work.log ?? []).filter((each) => each.kind === "edited" && !each.by.agent && (each.fields.restart === "todo" || each.fields.restart === "triage")).length;
 
 /** A line of the store's copy of the log is this machine's own: Scope Soup's, by `writer`. */

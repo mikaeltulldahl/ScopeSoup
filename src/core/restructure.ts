@@ -1,4 +1,4 @@
-// The check of a restructuring (decision 179): its operations against the Items as they are now and what the host allows. The list is
+// The check of a restructuring (#395): its operations against the Items as they are now and what the host allows. The list is
 // taken whole or refused whole, with every reason: its edits move text between Items, so leaving one out could lose a person's text. The
 // same check is made for the page and again before anything is written. Pure.
 
@@ -133,7 +133,7 @@ ${work.verification ?? ""}`.matchAll(MARKER)) {
 
 /**
  * The restructuring that waits on the Item, as it stands: `kept` by the job parked on it, else the newest open question's, with what its
- * log says was begun (decision 183): a person's own version wins, whichever machine it was made on.
+ * log says was begun (#418): a person's own version wins, whichever machine it was made on.
  */
 export function restructuringNow(item: Pick<WorkItem, "openQuestions" | "restructurings">, kept?: Restructuring): Restructuring | undefined {
   const base = kept ?? (item.openQuestions ?? []).filter((question) => question.proposal).at(-1)?.proposal;

@@ -11,7 +11,7 @@
 // and the image from the ref, here and on the remote; with sharing off since, the remote's ref only shrinks to what is still
 // here. A remote update that fails is kept pending and tried again every hour. `media.keepDaysAfterClose` deletes a closed
 // Item's images, folder and refs, that many days after this machine saw it closed.
-// Singleplayer (`multiplayer: false`, decision 93) touches no remote: with `media.push` on the images still go on the local ref,
+// Singleplayer (`multiplayer: false`, #125) touches no remote: with `media.push` on the images still go on the local ref,
 // kept pending, and the first retry in multiplayer pushes them; a delete or an expiry waits the same way. The remote is left alone.
 
 import { copyFileSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, closeSync, realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";

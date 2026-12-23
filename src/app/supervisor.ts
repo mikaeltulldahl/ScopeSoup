@@ -1,4 +1,4 @@
-// Runs one Scope Soup process per project for the app (decision 174). Each is `scopesoup start` with the project's config,
+// Runs one Scope Soup process per project for the app (#382). Each is `scopesoup start` with the project's config,
 // on a port the system picks (SCOPESOUP_PORT=0), read back from its "Scope Soup is listening on <url>" line. Its output goes to
 // `scopesoup.log` in the project's data folder. The app ends it with a line "quit" on its input (src/main.ts, SCOPESOUP_APP_CHILD):
 // it stops as Ctrl-C stops it (running sessions ended as Stop ends them). One that has not ended after `quitTimeoutMs` is

@@ -1,4 +1,4 @@
-// A person's Approve or Deny of a draft Item (decision 173): the answer to its one question (`src/core/draftQuestion.ts`), sent
+// A person's Approve or Deny of a draft Item (#339): the answer to its one question (`src/core/draftQuestion.ts`), sent
 // through `POST /api/answer(s)`. A draft is a meta branch Item; its text is edited with the Item page's normal edit before Approve.
 // Deny closes it as abandoned (an `edited` line, so History keeps it). Approve on a project whose Items are on the meta branch writes
 // an `approved` line, which clears the mark: it stays in Backlog for a person to move. On a GitHub or Jira project Approve first

@@ -62,7 +62,7 @@ export type Action =
   | { kind: "release"; item: string }
   /** `keen`: the person picks the review or the merge queue whenever the page offers one (#268). */
   | { kind: "move"; item: string; v: number; keen?: true }
-  /** A person decides the rewrite of the Item's description another Item's triage proposed (decision 110). */
+  /** A person decides the rewrite of the Item's description another Item's triage proposed (#171). */
   | { kind: "proposed"; item: string; v: number }
   | { kind: "lane"; item: string; to: "todo" | "backlog" }
   /** A person drags the Item to In progress, or picks it in the State menu: the state `doing`, no claim (#379). Pasted runs only. */
@@ -79,7 +79,7 @@ export type Action =
   | { kind: "host-down"; steps: number }
   | { kind: "foreign-claim"; item: string }
   | { kind: "usage"; reserve: boolean; pace?: true }
-  /** A person sets the caps on what waits for them (decision 133): new triage waits from `triage` things waiting, new work from `work`. */
+  /** A person sets the caps on what waits for them (#223): new triage waits from `triage` things waiting, new work from `work`. */
   | { kind: "caps"; triage: number; work: number }
   | { kind: "restart" }
   | { kind: "lose-store" }
@@ -91,7 +91,7 @@ export type Action =
   | { kind: "queue"; item: string; merge: boolean }
   | { kind: "person-merge"; item: string }
   /**
-   * A person acts on a draft Item an agent proposed (decision 173): `decide` approves or denies it; without, one of a lane change, a move,
+   * A person acts on a draft Item an agent proposed (#339): `decide` approves or denies it; without, one of a lane change, a move,
    * a claim, an assign, Approve or Deny, drawn from `v`. The N rules check that only Approve makes it work.
    */
   | { kind: "draft"; item: string; v: number; decide?: "approve" | "deny" }
@@ -121,7 +121,7 @@ export interface Request {
   landed?: true;
 }
 
-/** What an implementor says when it commits nothing and finds nothing left (decision 175). */
+/** What an implementor says when it commits nothing and finds nothing left (#386). */
 export const NOTHING_TO_CHANGE = "Nothing to change.";
 
 export interface Ledger {
@@ -136,7 +136,7 @@ export interface Ledger {
   ended: {
     step: number; item: string; role: string; session: string; status: SessionStatus; merged?: "told" | "untold";
     /** A well-formed result that settles the step (not a failure, a refusal or "not done"). */ settled: boolean;
-    /** An implementor's "done" that committed nothing in its session (decision 175). */ nothing?: true;
+    /** An implementor's "done" that committed nothing in its session (#386). */ nothing?: true;
     /** A review's verdict, with no `must` finding when it approves. */ approved?: boolean;
   }[];
   /** Answers the server accepted: item key and the text. */
@@ -147,7 +147,7 @@ export interface Ledger {
   skipped: number;
   /** Things the world saw happen, counted for the coverage guard. */
   seen: Map<string, number>;
-  /** The restructurings a person accepted, by their ids (decision 179). */
+  /** The restructurings a person accepted, by their ids (#395). */
   restructured?: Map<string, Restructured>;
 }
 
@@ -162,9 +162,9 @@ export interface WorldOptions {
   ageing?: true;
   /** Where the Items are: on the meta branch, or absent that; on a GitHub (src/sim/github.ts). */
   on?: "github";
-  /** Triage now and then proposes a restructuring (decision 179), and the person decides on it, with the connection breaking halfway. */
+  /** Triage now and then proposes a restructuring (#395), and the person decides on it, with the connection breaking halfway. */
   restructures?: true;
-  /** A person reviews every approved change before the merge queue (`review.personReviews: "always"`, decision 212). */
+  /** A person reviews every approved change before the merge queue (`review.personReviews: "always"`, #462). */
   personReviews?: true;
   /** Two review roles (`review.roles`, #463), run serial or parallel. */
   reviewers?: RoleMode;
@@ -214,7 +214,7 @@ export interface MachineOptions {
 }
 
 
-/** The waiting caps a run sets (decision 133); the defaults until a `caps` action. */
+/** The waiting caps a run sets (#223); the defaults until a `caps` action. */
 export interface SimCaps {
   triage: number;
   work: number;
@@ -328,7 +328,7 @@ export class SimWorld {
   /** When Fair began, and the rewrites proposed before it that the person decided on since. */
   private fairSince = Infinity;
   private fairOld = new Set<string>();
-  /** Items whose person's review (decision 212) was answered under Fair: the first is a step of its own, not one of the asks B7 counts. */
+  /** Items whose person's review (#462) was answered under Fair: the first is a step of its own, not one of the asks B7 counts. */
   private fairReviewed = new Set<string>();
   /** The Items whose implementor found nothing to change under Fair. */
   private fairNothing = new Set<string>();
@@ -337,7 +337,7 @@ export class SimWorld {
   lastTick: TickReport | null = null;
   readonly ageing: boolean;
   readonly restructures: boolean;
-  /** A person reviews every approved change before the merge queue (decision 212). */
+  /** A person reviews every approved change before the merge queue (#462). */
   readonly personReviews: boolean;
   /** The world's review roles run so (#463); none: one reviewer. */
   readonly reviewers: RoleMode | undefined;
@@ -406,7 +406,7 @@ export class SimWorld {
     }, options.items) : null;
     this.host = this.github?.host() ?? metaHost({ remote: this.remote, machine: this.machine, idPrefix: machine?.idPrefix ?? "A", now: () => this.now() });
     if (this.restructures) this.host = { ...this.host, write: this.restructureWrites(this.host.write!) };
-    // Agents' drafts (decision 173) on the same meta branch, under their own prefix, so the ids of the Items people file stay as they were.
+    // Agents' drafts (#339) on the same meta branch, under their own prefix, so the ids of the Items people file stay as they were.
     this.draftsHost = metaHost({ remote: this.remote, machine: this.machine, idPrefix: `D${machine?.idPrefix ?? "A"}`, now: () => this.now() });
     this.actions = this.makeActions();
     this.runner = this.makeRunner(1);
@@ -747,7 +747,7 @@ export class SimWorld {
           this.count(got.status === 200 ? "assign" : "assign-refused");
           return;
         }
-        // The parent is a link (decision 175): set as this Item's parent or child, taken away, or changed (a remove and an add).
+        // The parent is a link (#386): set as this Item's parent or child, taken away, or changed (a remove and an add).
         if (action.v % 16 === 11) {
           const had = item.parent?.id;
           const type = r.chance(0.3) ? "child" : "parent";
@@ -969,7 +969,7 @@ export class SimWorld {
         this.git.mergeToMain(head, "person", this.key(action.item));
         this.count("person-merge");
         // On GitHub the person merges a pull request that closes the issue ("Closes #N"): GitHub's close-on-merge, which Scope Soup leaves
-        // to GitHub there (decision 114, #486).
+        // to GitHub there (#184, #486).
         const issue = this.github?.issue(action.item);
         if (issue && issue.state !== "closed") {
           await this.github!.person("PATCH", `/${action.item}`, { state: "closed", state_reason: "completed" });
@@ -1238,7 +1238,7 @@ export class SimWorld {
         : roll < 9 ? { verdict: "changes", findings: [{ severity: "must", file: r.pick(PATHS), text: `Fix ${v % 97}.` }] }
           : { verdict: "approve", findings: [{ severity: "should", text: "Tidy the name." }] };
     }
-    // Now and then the agent proposes a new Item (decision 173), on every machine: often the same one again from this Item, which is
+    // Now and then the agent proposes a new Item (#339), on every machine: often the same one again from this Item, which is
     // not made twice. Drawn from its own generator, so the rest of the run plays as it did until a draft exists.
     if (!this.fair && status === "succeeded" && typeof output === "object" && output !== null && !(output as { nonsense?: boolean }).nonsense && live.request.message !== WRAP_UP) {
       const d = random(v * 13 + 5);
@@ -1274,7 +1274,7 @@ export class SimWorld {
     if (live.request.reviewer && status === "succeeded" && this.reviewers) this.count(`reviewer-${this.reviewers}`);
   }
 
-  /** A person's action on a draft Item (decision 173): see the `draft` action. What the server answered is counted. */
+  /** A person's action on a draft Item (#339): see the `draft` action. What the server answered is counted. */
   private async onDraft(id: string, v: number, decide?: "approve" | "deny"): Promise<void> {
     const item = this.store.get<WorkItem>(this.ref(id));
     if (!item?.draft || item.state === "done" || item.state === "abandoned") return this.skip();
@@ -1544,7 +1544,7 @@ export class SimWorld {
     let aboutOthers: { item: string; questions: { question: string; options: DecisionOption[]; recommendation: string }[]; rewrite?: string }[] | undefined = other && r.chance(0.05) ? [{ item: other, questions: [this.question(r, 90)] }] : undefined;
     // Drawn here, before the proposed rewrite below, so the results drawn before it was added stay as they were.
     const size = r.chance(0.9) ? "small" : "large";
-    // A rewrite of another Item's description with no question: proposed there for a person (decision 110). Single machine only.
+    // A rewrite of another Item's description with no question: proposed there for a person (#171). Single machine only.
     if (!this.shared && other && !aboutOthers && r.chance(0.15)) {
       const target = busyOthers.length > 0 && r.chance(0.6) ? r.pick(busyOthers)! : other;
       const title = this.store.get<WorkItem>(this.ref(target))?.title ?? target;
@@ -1565,7 +1565,7 @@ export class SimWorld {
     // Under Fair each Item's first implementor asks once (#5): the fair round answers it, within its hold or after its wrap-up.
     const askFair = this.fair && !this.fairAsked.has(id);
     if (askFair) this.fairAsked.add(id);
-    // And for every third Item one that has no work yet finds nothing to change, once (decision 175).
+    // And for every third Item one that has no work yet finds nothing to change, once (#386).
     const nothingFair = this.fair && !askFair && Number(id.split("-").pop()) % 3 === 1 && !this.fairNothing.has(id) && (() => { const head = this.git.branches.get(branch); return !head || this.git.contains(head, this.git.main) === true; })();
     if (nothingFair) this.fairNothing.add(id);
     const roll = askFair ? 11 : nothingFair ? 10 : this.fair ? 0 : r.int(20);
@@ -1732,7 +1732,7 @@ export class SimWorld {
       const labelOf = (q: { options?: DecisionOption[] }, text: string): string | undefined =>
         (q.options ?? []).map((o) => (typeof o === "string" ? o : o.label)).find((label) => text === label || text.startsWith(`${label}:`));
       const choices = ask.rewrite.questions.map((q) => (q.answer !== undefined ? { text: q.answer, label: labelOf(q, q.answer), given: true } : { ...choose(q), given: false }));
-      // Each answer at its question's place: one about an Item that is closed now is not asked, and has none (decision 184).
+      // Each answer at its question's place: one about an Item that is closed now is not asked, and has none (#422).
       const answers: string[] = [];
       const labels: (string | undefined)[] = [];
       ask.rewrite.questions.forEach((q, i) => {
@@ -1853,7 +1853,7 @@ export class SimWorld {
   }
 
   /**
-   * Counts an ask the fair person answered (B7). A person's review of the change (decision 212) is a step a level-4 project chose, not a
+   * Counts an ask the fair person answered (B7). A person's review of the change (#462) is a step a level-4 project chose, not a
    * repeat: the first one of an Item is not counted, and one asked again is (#486).
    */
   private fairAsk(key: string, review: boolean): void {

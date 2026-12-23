@@ -309,7 +309,7 @@ async function open(deps: CliDeps, setup: Setup, values: { as?: string; server?:
   return { doer: hostDoer(backend, host, undefined, beside), via: `GitHub ${github.repo} as ${login}`, kind: "github" };
 }
 
-/** The drafts of a GitHub or Jira project, on the meta branch beside its host (decision 173). A clone without one has none. */
+/** The drafts of a GitHub or Jira project, on the meta branch beside its host (#339). A clone without one has none. */
 const draftsOf = (meta: Host): WorkPort => ({
   async listWork() {
     try {
@@ -506,7 +506,7 @@ async function runImport(
     if (!token) throw new Refused("Set SCOPESOUP_GITHUB_TOKEN to a token that can read the repository's issues. The token is only read from the environment.");
     host = (deps.makeHosts ?? ((settings, env) => createHosts(settings, env, () => undefined)))({ from: setup.settings.from, meta, machine: setup.settings.machine, fetchOnly: preview, ...(setup.settings.shares ? { shares: setup.settings.shares } : {}) }, deps.env)[0] as MetaBranchHost | undefined;
     const writer = host && "writer" in host ? host.writer : null;
-    // Writes on, but this machine has no author yet (decision 99): say what to set, not that writes are off.
+    // Writes on, but this machine has no author yet (#134): say what to set, not that writes are off.
     if (!writer && meta.write && (!meta.authorName || !meta.authorEmail)) throw new Refused("This machine is not set up for the meta branch: set meta.authorName and meta.authorEmail (and meta.prefix) in its scopesoup.config.json, or use \"Set up this machine\" on the board. Meta commits are made as that person.");
     if (!writer) throw new Refused("Writes to the meta branch are off here (host.write in the configuration, or SCOPESOUP_META_WRITE=1), so nothing can be imported, not even as a preview.");
     const person = await personName(deps, setup, values.as);

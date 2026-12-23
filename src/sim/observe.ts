@@ -121,7 +121,7 @@ export interface Observation {
   at: string;
   level: number;
   slots: number;
-  /** A person reviews every approved change before the merge queue (decision 212). */
+  /** A person reviews every approved change before the merge queue (#462). */
   personReviews?: boolean;
   /** The world's two review roles run so (#463). */
   reviewers?: RoleMode;
@@ -129,12 +129,12 @@ export interface Observation {
   usageReserve: boolean;
   /**
    * Some window's use is over its pace line even at the end of the longest session (the session timeout from now): no session may
-   * start then but by the kick, one while nothing runs (decision 133).
+   * start then but by the kick, one while nothing runs (#223).
    */
   overPace: boolean;
   /**
    * Some window's use is over its pace line now and more than a fresh window's (about one session's worth): with nothing running, no
-   * session may start either (the kick is for a fresh window, decision 133).
+   * session may start either (the kick is for a fresh window, #223).
    */
   kickBlocked: boolean;
   /** What waits for a person, counted by the checker: Items parked for one (not in the queue's hands) or with decisions to look at, and drafts. */
@@ -248,7 +248,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
   const elsewhere = items.filter((item) => open.has(refKey(item.ref)) && !jobs[refKey(item.ref)] && item.holder?.actor.bot === true && item.holder.actor.id !== claimant && (!item.holder.until || item.holder.until > at)).flatMap((item) => {
     const log = recordOf(item);
     const t = newestTriage(log);
-    // Before any triage, a person's paths are the Item's, from when they were set (decision 170).
+    // Before any triage, a person's paths are the Item's, from when they were set (#369).
     if (t < 0) {
       const person = log.findLast((line) => line.kind === "scope" && ["small", "medium", "large"].includes(line.fields.size as string));
       return person ? [{ key: refKey(item.ref), paths: pathsInUse(item, undefined), conflicts: conflictsOf(refKey(item.ref)), triagedAt: person.at }] : [];
@@ -262,7 +262,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     }];
   });
   const openChildrenKeys = (key: string): Ref[] => [...open.values()].filter((each) => each.parent && refKey(each.parent) === key).map((each) => each.ref);
-  // Whether the Item `from` waits on `target` through the open Items' blockers and open children (decision 175).
+  // Whether the Item `from` waits on `target` through the open Items' blockers and open children (#386).
   const waitsOnKey = (from: string, target: string): boolean => {
     const seen = new Set<string>([from]);
     const queue = [from];
@@ -320,7 +320,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
       workCapped: waiting >= caps.work, paceHolds: live.length === 0 && kickBlocked, liveCount: live.length, slots: world.configNow.settings.maxParallelSessions.value, busy: busyFor(item), claimant,
       workElsewhere: workElsewhere(job, item), unreadChild: unreadChild(item, items),
     });
-    // Its open blockers and open children (decision 175), as the product reads what holds it.
+    // Its open blockers and open children (#386), as the product reads what holds it.
     const blockers = [...new Set([...item.blockedBy.map(refKey), ...openChildrenKeys(key).map(refKey)])].filter((each) => open.has(each)).concat(unreadChild(item, items) ? [unreadChildKey(key)] : []);
     const others = busyFor(item);
     const paths = job ? usedOf(job) : [];
@@ -407,7 +407,7 @@ export function uniqueLeftovers(git: FakeGit): Set<string> {
 }
 
 /**
- * The checker's own pace (decision 133): a live window whose use is over the line from 0 at its start to its budget at its reset, at
+ * The checker's own pace (#223): a live window whose use is over the line from 0 at its start to its budget at its reset, at
  * the latest moment a session started now could end (the session timeout from now, at most the reset).
  */
 /** A fresh window: at most about one session's worth used (the simulator's own copy of the product's floor). */

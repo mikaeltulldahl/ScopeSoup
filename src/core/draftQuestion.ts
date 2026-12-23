@@ -1,4 +1,4 @@
-// A draft's one question (decision 173): Approve or Deny, asked while the Item is a draft and answered like any other question, on its
+// A draft's one question (#339): Approve or Deny, asked while the Item is a draft and answered like any other question, on its
 // Item page and through `POST /api/answer(s)`, which runs the decision (`src/server/drafts.ts`). Edit is the page's normal edit before
 // answering. It is made from the draft mark, not written to the log: the question is open exactly while the Item is a draft.
 

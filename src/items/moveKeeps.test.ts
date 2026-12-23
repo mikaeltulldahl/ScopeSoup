@@ -1,4 +1,4 @@
-// What a move keeps of an Item's priority and labels, in every direction (decision 189): meta branch to GitHub and to Jira, and each back.
+// What a move keeps of an Item's priority and labels, in every direction (#430): meta branch to GitHub and to Jira, and each back.
 // Fakes only; names and texts are synthetic.
 
 import assert from "node:assert/strict";

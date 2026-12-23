@@ -85,7 +85,7 @@ test("a ready Item whose next step is implement says only \"ready\" when no impl
   assert.equal(turnWith(snap, 2, ["demo:work:1"]).reason, "ready; waiting for a free agent slot");
 });
 
-test("a parent waits in Blocked on its open children, named when the store has them, then is ready like any Item (decision 175)", () => {
+test("a parent waits in Blocked on its open children, named when the store has them, then is ready like any Item (#386)", () => {
   const children = [work(2, { parent: ref("work", 1) }), work(3, { parent: ref("work", 1), state: "done" }), work(4, { parent: ref("work", 1) })];
   const snap = snapshot({ works: [work(1, { openChildren: 2, children: 3 }), ...children] });
   const index = buildIndex(snap);
@@ -429,7 +429,7 @@ test("a close that waits for the remote says so, and asks nobody (#424)", () => 
   assert.match(waiting.reason, /nothing is left to do, and it is closed as done once the remote can be read.*origin could not be read/);
 });
 
-test("with a job, the lane and the reason follow what the Item waits for (decisions 2 and 3, #230)", () => {
+test("with a job, the lane and the reason follow what the Item waits for (#211, #230)", () => {
   const laneOf = (s: Snapshot, id: number) => situate(s.works.find((each) => each.ref.id === String(id))!, buildIndex(s)).lane;
   const subject = ref("work", 1);
   // A review runs before the store has read the change: In review.
@@ -449,7 +449,7 @@ test("with a job, the lane and the reason follow what the Item waits for (decisi
   // Past their moment they say nothing; nor does a text read back already.
   assert.equal(timed(timer(at(-1))), "ready; waiting for a free agent slot");
   assert.equal(timed({ text: { from: "another text", at: at(-10) } }), "ready; waiting for a free agent slot");
-  // A step a person picked runs whatever the switches below the level that shows its switch (decision 104): its timer is said, not
+  // A step a person picked runs whatever the switches below the level that shows its switch (#156): its timer is said, not
   // that agents are paused (#268). At the level that shows the switch, the switch holds it.
   const picked = (level: number) => turnOf({ ...snapshot({ works: [work(1)], jobs: [{ subject, stage: "start", step: "implement", picked: true, phase: { at: "implement", run: { is: "waiting", ...timer(at(1)) }, why: "first" } }] }), paused: true, implement: "paused", level }, 1).reason;
   assert.equal(picked(1), "its implement step starts in 1 min");
@@ -476,7 +476,7 @@ test("with a job, the lane and the reason follow what the Item waits for (decisi
   assert.match(backlogTriage, /read back from demo/);
 });
 
-// A person's Triage pick runs on a blocked Item (decision 104), also while it waits for its retry after a session that hit a limit: the
+// A person's Triage pick runs on a blocked Item (#156), also while it waits for its retry after a session that hit a limit: the
 // card is in To do with the retry's words, not in Blocked (the long simulator's seed 2, A1).
 test("a picked triage that waits for its retry is not held in Blocked by the Item's blockers", () => {
   const blocked = work(2, { blockedBy: [ref("work", 1)] });

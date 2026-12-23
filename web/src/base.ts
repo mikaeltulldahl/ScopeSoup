@@ -1,5 +1,5 @@
 // Where this board's server is: at the root when the board is opened on its own server, or under `/p/<slug>` when the app
-// (decision 174, src/app/server.ts) shows it in a project's tab. Every request and every key kept in this browser goes
+// (#382, src/app/server.ts) shows it in a project's tab. Every request and every key kept in this browser goes
 // through here, so boards of several projects on the app's one address never mix.
 
 /** `/p/<slug>` for a board in the app, "" for a board on its own server. */

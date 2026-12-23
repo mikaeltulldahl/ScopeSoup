@@ -79,7 +79,7 @@ export const mergeQueueOn = (store: Pick<Store, "getValue">): boolean => mergeQu
 export const SWITCH_LEVEL: Record<SwitchName, number> = { triage: 1, implement: 2, review: 3, mergeQueue: 4 };
 
 /**
- * Whether a step a person picked for a role (triage, review) may run now (decision 104). From the level that shows the
+ * Whether a step a person picked for a role (triage, review) may run now (#156). From the level that shows the
  * role's switch, the switch decides, as for Scope Soup's own work. Below it the board has no button for it, so the hidden switch
  * holds nothing: only Stop in force (all four switches stopped, not resumed since) does.
  */

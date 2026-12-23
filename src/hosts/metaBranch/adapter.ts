@@ -138,7 +138,7 @@ export function patched(current: ItemFields, patch: WorkPatch, idOf: (ref: Ref) 
     if (added) next.duplicateOf = idOf(added);
     else if (next.duplicateOf !== undefined && delta.duplicateOf.remove.some((ref) => idOf(ref) === next.duplicateOf)) delete next.duplicateOf;
   }
-  // Backlog is only before work starts (decision 121): an Item taken, done or abandoned leaves it, and comes back in To do.
+  // Backlog is only before work starts (#221): an Item taken, done or abandoned leaves it, and comes back in To do.
   if (next.state !== "todo") delete next.lane;
   return next;
 }
@@ -309,7 +309,7 @@ export function createMetaBranchHost(config: MetaBranchConfig): MetaBranchHost {
               title: input.title,
               ...(input.body === undefined ? {} : { body: input.body }),
               ...(input.state === undefined ? {} : { state: input.state }),
-              // New Items land in Backlog (decision 121); the lane means something only before work starts.
+              // New Items land in Backlog (#221); the lane means something only before work starts.
               ...(input.lane !== "todo" && (input.state ?? "todo") === "todo" ? { lane: "backlog" as const } : {}),
               ...(input.labels === undefined ? {} : { labels: input.labels }),
               ...(input.parent === undefined ? {} : { parent: idOf(input.parent) }),

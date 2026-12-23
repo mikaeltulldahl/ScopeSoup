@@ -100,7 +100,7 @@ describe("the log", () => {
 
 describe("recovery from GitHub", () => {
   test("after a store delete, an Item whose last session said next: review resumes at review", async () => {
-    // In To do (its label): work under way is never in Backlog (decision 121).
+    // In To do (its label): work under way is never in Backlog (#221).
     fake.issues.get("4")!.labels.push("scopesoup:todo");
     const actions = actionsOn(openStore(":memory:"));
     await actions.appendLog(ref("4"), "session", { role: "triage", outcome: "succeeded", summary: "Ready.", next: "implement", size: "small" });
@@ -196,7 +196,7 @@ describe("recovery from GitHub", () => {
     assert.match(parkedOf(job)?.reason ?? "", /The description the rewrite read is no longer known: the current one is shown as the original\.$/);
   });
 
-  test("a rebuilt rewrite's link proposal is a link again, so an accept writes it and a close of the other Item withdraws it (decision 184)", async () => {
+  test("a rebuilt rewrite's link proposal is a link again, so an accept writes it and a close of the other Item withdraws it (#422)", async () => {
     const actions = actionsOn(openStore(":memory:"));
     const rewrite = await actions.postRewrite!(ref("4"), { round: 1, text: "Show the tides by day." });
     const question = { question: linkQuestion("4", "blockedBy", "3", "Tide units"), options: [{ label: "Accept", description: "The link is kept." }, { label: "Reject", description: "No link." }], recommendation: "Accept", context: "Needs the units." };
@@ -238,7 +238,7 @@ describe("recovery from GitHub", () => {
     assert.equal(job.head, "d".repeat(40));
   });
 
-  test("a person's review is a question comment: after a store delete it waits again; answered, Approve hands that revision over and findings go to the implementor (decision 221)", async () => {
+  test("a person's review is a question comment: after a store delete it waits again; answered, Approve hands that revision over and findings go to the implementor (#482)", async () => {
     const sha = "e".repeat(40);
     // The question names the revision, as the cycle's does.
     const reviewed = async (id: string): Promise<string> => {
@@ -270,7 +270,7 @@ describe("recovery from GitHub", () => {
     assert.match(jobs[key("9")]?.resumeWith ?? "", /asks for these changes:\nRename the table\./);
   });
 
-  test("a person's review read back fails closed: not without an approving review of the newest revision, a board move is that move, and an answer about an older revision is not taken (decision 221)", async () => {
+  test("a person's review read back fails closed: not without an approving review of the newest revision, a board move is that move, and an answer about an older revision is not taken (#482)", async () => {
     const sha = "e".repeat(40);
     const newer = "f".repeat(40);
     const actions = actionsOn(openStore(":memory:"));

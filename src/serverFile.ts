@@ -1,5 +1,5 @@
 // Where a running project's server listens, for the commands that look for it (offboarding's guard, the item commands): its
-// port is one the system picks (decision 174), so the server writes `scopesoup.server.json` in its data folder when it listens
+// port is one the system picks (#382), so the server writes `scopesoup.server.json` in its data folder when it listens
 // and deletes it when it stops. A file whose process is gone, whose address refuses, or that is older than this boot of the
 // computer is as if it were not there; only a loopback address is taken from it. A server starting claims its data folder
 // first with `scopesoup.server.lock` (`claimDataDir`), so two servers never run on one data folder.

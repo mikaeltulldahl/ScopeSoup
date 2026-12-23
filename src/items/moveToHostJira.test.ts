@@ -1,4 +1,4 @@
-// What a move to Jira carries of the hierarchy and the links (decision 177), against the fake Jira: where the project's issue types allow
+// What a move to Jira carries of the hierarchy and the links (#394), against the fake Jira: where the project's issue types allow
 // no child (a Sub-task has nothing below it) the parent is kept in Scope Soup's record, with "relates to" beside it on the issue.
 
 import assert from "node:assert/strict";

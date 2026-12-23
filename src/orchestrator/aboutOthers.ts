@@ -1,6 +1,6 @@
 // Questions an agent asks about another Item than its own, and from triage a rewrite of that Item's description
 // (`aboutOthers` in its answer). Scope Soup, not the agent, writes them on that Item as triage's own rewrite and questions are
-// written (`writeAboutOthers` in cycle.ts), once no session runs on it, nobody holds it and it is not a draft (decision 187). Until then
+// written (`writeAboutOthers` in cycle.ts), once no session runs on it, nobody holds it and it is not a draft (#390). Until then
 // they wait here, in the store, by the other Item's ref key. Kept apart from the jobs, as overturns are, so the asker's job and the other Item's never race.
 
 import type { RecordedAnswer, Ref, WorkItem } from "../model/types.ts";
@@ -52,7 +52,7 @@ export function writeWaitingAbouts(store: Store, waiting: WaitingAbouts): void {
 }
 
 /**
- * A rewrite of an Item's description that another Item's triage gave with no question (decision 110). It never touches that Item's
+ * A rewrite of an Item's description that another Item's triage gave with no question (#171). It never touches that Item's
  * job: it waits here, by the Item's ref key, for a person's Accept, Edit or Reject (`POST /api/proposed-rewrite`). A newer one for the
  * same Item replaces it. Agent text: data.
  */
@@ -195,7 +195,7 @@ export function keepAboutOthers(ctx: Context, job: Job, role: "triage" | "implem
       ctx.commit("orchestrator.about_other_dropped", `The ${role === "triage" ? "triage" : "implementor"} of ${job.item.id} asked about ${JSON.stringify(entry.item.slice(0, 60))}, but ${why}: ${plural(entry.questions.length, "question")}${entry.rewrite ? " and a rewrite" : ""} dropped.`, subject, { item: entry.item.slice(0, 200) });
       continue;
     }
-    // Whitespace alone, or the Verification field appended again, is no change (decision 110); nor is a rewrite already proposed there.
+    // Whitespace alone, or the Verification field appended again, is no change (#171); nor is a rewrite already proposed there.
     let rewrite = changedRewrite(entry.rewrite, other.body, other.verification) || undefined;
     const repeated = rewrite !== undefined ? proposedThere(store, ctx.jobs[refKey(other.ref)], other, rewrite) : null;
     if (repeated) {
@@ -234,7 +234,7 @@ export function keepAboutOthers(ctx: Context, job: Job, role: "triage" | "implem
 
 /**
  * Only a rewrite of `other`'s description from another Item's triage: proposed there for a person, and its job is left as it is
- * (decision 110). Call it in a transaction.
+ * (#171). Call it in a transaction.
  */
 export function proposeRewrite(ctx: Context, other: WorkItem, askedBy: string, from: string, rewrite: string): void {
   const { store } = ctx.deps;
@@ -247,7 +247,7 @@ export function proposeRewrite(ctx: Context, other: WorkItem, askedBy: string, f
 
 /**
  * Why questions from other Items cannot be written on this Item now, or null when they can: no person has approved it yet (a draft,
- * decisions 173 and 187), a session or a person's chat runs on it, someone else holds it, it waits for an answer to questions of its own, or its change is in review, merged, queued or handed over.
+ * #339, #390), a session or a person's chat runs on it, someone else holds it, it waits for an answer to questions of its own, or its change is in review, merged, queued or handed over.
  * This machine's own claim does not count: its job holds it.
  */
 export function busyWhy(ctx: Context, item: WorkItem, job: Job | undefined): string | null {

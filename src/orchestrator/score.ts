@@ -1,4 +1,4 @@
-// The order of the backlog (decision 79): each Item gets a score from what is known of it, the vote is added, and
+// The order of the backlog: each Item gets a score from what is known of it, the vote is added, and
 // the Items go by score, highest first. Pure. The weights are the fixed defaults in `WEIGHTS`, documented in docs/RUNNING.md.
 //
 // What stays outside the score: Items that had a triage come before those that did not, and a `blocker` Item goes
@@ -106,7 +106,7 @@ export function scoreItems(items: WorkItem[], context: ScoreContext): Map<string
   const open = context.all.filter(OPEN).sort(older);
   const placeOf = new Map(open.map((item, place) => [refKey(item.ref), place]));
   const unblocked = new Map<string, number>();
-  // A parent waits on its children as on its blockers (decision 175).
+  // A parent waits on its children as on its blockers (#386).
   const waited = new Map(open.map((item) => [refKey(item.ref), new Set(item.blockedBy.map(refKey))]));
   for (const item of open) if (item.parent) waited.get(refKey(item.parent))?.add(refKey(item.ref));
   for (const others of waited.values()) for (const other of others) unblocked.set(other, (unblocked.get(other) ?? 0) + 1);
@@ -149,7 +149,7 @@ export function compareItems(bugLabels: string[], jobs: Jobs, all: WorkItem[]): 
 export type VoteMove = { ok: true; vote: number } | { ok: false; reason: string };
 
 /**
- * One press of Vote up or Vote down (decision 79): the vote that puts Item `index` of `order` (the Items in the places the
+ * One press of Vote up or Vote down: the vote that puts Item `index` of `order` (the Items in the places the
  * board shows them) exactly one place up or down, within its own group: the Items that had a triage, or those that did
  * not, and a blocker among blockers. The score merges halfway between the two Items on that side (a fixed margin beyond the
  * last one when there is only one), the vote is that score less the Item's other points, rounded to 2 decimals. Pure; nothing

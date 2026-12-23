@@ -74,7 +74,7 @@ export function stateOptions(page: MenuPage, theme: ThemeWords): StateOption[] {
   const edit = (state: "todo" | "doing" | "done" | "abandoned", before: Step[] = []): Pick<StateOption, "why" | "steps"> => (page.canEdit ? { steps: [...before, { kind: "state", state }] } : { why: NO_EDIT, steps: [] });
 
   const lane = (to: "backlog" | "todo"): Step => ({ kind: "lane", lane: to });
-  // To do: out of Backlog (a person's choice, decision 120), or back from work under way (dropped, so it starts again at triage).
+  // To do: out of Backlog (a person's choice, #211), or back from work under way (dropped, so it starts again at triage).
   const todo = ((): Pick<StateOption, "why" | "steps"> => {
     if (closed) return page.canEdit ? { steps: [{ kind: "state", state: "todo" }, lane("todo")] } : { why: NO_EDIT, steps: [] };
     if (page.lane === "backlog") return page.canEdit ? { steps: [...releasing, lane("todo")] } : { why: NO_EDIT, steps: [] };
@@ -104,7 +104,7 @@ export function stateOptions(page: MenuPage, theme: ThemeWords): StateOption[] {
     return { steps: [...before, lane("backlog")] };
   })();
 
-  // In progress (decision 169): "started", the Item's state and no claim: agents take it before anything in To do, unless someone holds it.
+  // In progress (#379): "started", the Item's state and no claim: agents take it before anything in To do, unless someone holds it.
   // A hold is separate from the column, so a hold stays as it is. GitHub keeps no such state without an assignee.
   const inProgress = ((): Pick<StateOption, "why" | "steps"> => {
     if (closed) return { why: "reopen it first", steps: [] };
@@ -124,12 +124,12 @@ export function stateOptions(page: MenuPage, theme: ThemeWords): StateOption[] {
     done: edit("done", releasing),
     abandoned: edit("abandoned", releasing),
   };
-  // Below level 4 the server offers no Merge queue (decision 104): the option is not shown, unless the Item is in the queue.
+  // Below level 4 the server offers no Merge queue (#156): the option is not shown, unless the Item is in the queue.
   const hidden = (key: StateKey): boolean => key === "merge-queue" && moves !== undefined && moves["merge-queue"] === undefined && currentState(page) !== "merge-queue";
   return STATE_KEYS.filter((key) => !hidden(key)).map((key) => ({ key, label: stateLabel(key, theme), ...options[key] }));
 }
 
-/** The picks that replace the step that runs, and so end its session at once (decision 104). Done lets it finish its step. */
+/** The picks that replace the step that runs, and so end its session at once (#156). Done lets it finish its step. */
 const INTERRUPTS: readonly StateKey[] = ["triage", "backlog", "todo", "in-review", "merge-queue", "abandoned"];
 
 /**
@@ -170,7 +170,7 @@ export function requestNote(page: MenuPage, theme: ThemeWords, now: number): str
 }
 
 /**
- * Implement anyway (decision 105): a button by triage's not-ready verdict, not a state of the menu (In progress is a person's
+ * Implement anyway (#159): a button by triage's not-ready verdict, not a state of the menu (In progress is a person's
  * mark that it is started). Undefined when the server offers it not (no verdict of triage to overrule); `why` when it cannot be pressed now. The
  * pick waits with the Undo toast like the menu's, shown as In progress meanwhile.
  */
@@ -181,7 +181,7 @@ export function implementAnyway(page: Pick<MenuPage, "moves">): (Pick<StateOptio
 }
 
 /**
- * Triage now on a Backlog card (decision 120, #321): one triage while the Item stays in Backlog, through the Undo wait like the
+ * Triage now on a Backlog card (#211, #321): one triage while the Item stays in Backlog, through the Undo wait like the
  * State menu's picks. `seen`: the stamp of the Item's page, read when pressed.
  */
 export const triageNow = (label: string, seen: string, theme: ThemeWords): { state: StateKey; seen: string; steps: Step[]; text: string } => ({ state: "triage", seen, steps: [{ kind: "move", to: "triage" }], text: toastText(label, "triage", "", theme) });

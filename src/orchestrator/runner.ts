@@ -790,7 +790,7 @@ export function createRunner(deps: RunnerDeps): Runner {
           // Pushed work that did not land: a done Item's (closed by hand, or pushed beyond what merged) stays where it can be found, and an
           // abandoned Item's is asked about first (#342).
           if (safe && there !== undefined && !(await landed(here[0]?.repo ?? repos[0]!, there))) safe = false;
-          // A person threw the work away (said Delete, decision 162): it goes, here and pushed, safe or not.
+          // A person threw the work away (said Delete, #342): it goes, here and pushed, safe or not.
           if (!safe && !discard) {
             kept.push(branch);
             if (!done) {

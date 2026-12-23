@@ -91,7 +91,7 @@ describe("the hold buttons over HTTP", { concurrency: 1 }, () => {
     const taken = await call(base, "/api/item/claim", "Ada", { id: "A-1" });
     assert.equal(taken.status, 200, JSON.stringify(taken.body));
     assert.match(String(taken.body.message), /Ada holds A-1 "Paint the fence"\. Scope Soup will not start it\. It moved from Backlog to To do\./);
-    // The claim, then the move out of Backlog (decision 121).
+    // The claim, then the move out of Backlog (#221).
     const lines = (await host.work.getWork(item("A-1")))!.log!.slice(-2);
     assert.deepEqual(lines.map((line) => [line.kind, line.by.who, line.by.agent]), [["claimed", "Ada", false], ["edited", "Ada", false]]);
     // The holder hands back or releases, and sees the Item's branch with the commands; another person sees why Claim is not for
@@ -160,7 +160,7 @@ describe("the hold buttons over HTTP", { concurrency: 1 }, () => {
     assert.match(String(given.body.message), /Bo gave A-2 "Oil the gate" to jonas\. Scope Soup will not start it\./);
     const after = (await host.work.getWork(item("A-2")))!;
     assert.equal(after.holder?.actor.id, "jonas");
-    // A hold never moves the card (decision 128): still in Backlog.
+    // A hold never moves the card (#230): still in Backlog.
     assert.equal(after.backlog, before.backlog);
     assert.deepEqual(after.log!.slice(-1).map((line) => [line.kind, line.by.who, line.fields.for]), [["claimed", "Bo", "jonas"]]);
     assert.deepEqual(store.eventsOfKinds(["person.assigned"], 10).map((event) => [event.actor, (event.data as { to?: string }).to]), [["Bo", "jonas"]]);

@@ -80,7 +80,7 @@ export function VoteButtons({ itemKey, off, small = false, board = false }: { it
 }
 
 /**
- * Triage now on a Backlog card (decision 120, #321): one triage, for its questions and a size, while the Item stays in Backlog.
+ * Triage now on a Backlog card (#211, #321): one triage, for its questions and a size, while the Item stays in Backlog.
  * It waits 5 s with Undo like the board's other picks, and reads "Triage asked" from the press on, unless it is undone or the
  * server refuses it (the toast then says why: the Item is held, a triage runs already). The board says so too while the ask waits
  * (`asked`, from the store, so a reload or a restart shows it), with why it has not started (`waits`). Pressed then, it takes the

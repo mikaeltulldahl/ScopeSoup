@@ -30,7 +30,7 @@ test("drag: a lane takes the card when the State menu offers it, with the same s
   assert.deepEqual(toTodo.option.steps, [{ kind: "lane", lane: "todo" }]);
   // Its own lane: only the place changes.
   assert.deepEqual(verdict(backlog, "backlog"), { ok: true });
-  // In progress is the state doing, no claim (decision 169).
+  // In progress is the state doing, no claim (#379).
   const started = verdict(page(), "in-progress");
   assert.ok(started.ok && started.option);
   assert.deepEqual(started.option.steps, [{ kind: "state", state: "doing" }]);

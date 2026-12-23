@@ -292,7 +292,7 @@ Not shown: the launcher in a home (`scopesoup demo` after `setup-home`), the .ex
 
 ## 2026-12-08: relationships changed on GitHub (#413)
 
-Run on a private repository with 13 made-up issues, put back afterwards. First GitHub alone: what each change does to both issues is in decision 180. Then two syncs (the GitHub adapter and the sync loop with a store each, read-only, the default poll of 20 seconds, no watch and no full pass) while issues were changed by REST:
+Run on a private repository with 13 made-up issues, put back afterwards. First GitHub alone: what each change does to both issues is in #413. Then two syncs (the GitHub adapter and the sync loop with a store each, read-only, the default poll of 20 seconds, no watch and no full pass) while issues were changed by REST:
 
 | Changed | On both stores after |
 |---|---|
@@ -306,7 +306,7 @@ No part of the sync failed. Each sync sent 135 requests in about six minutes, 93
 
 Not shown: the board and the records on a real meta branch (the two syncs had theirs in memory), more than one page of issues, a blocker in another repository, a fine-grained token.
 
-## 2026-12-09: the git rules in real sessions (decision 208)
+## 2026-12-09: the git rules in real sessions
 
 Run on the owner's Windows laptop with Claude Code 2.1.325 on haiku, git 2.36, in a throwaway repository whose only remote was a throwaway local bare repository; pushes were dry runs. Each command line was built with `buildCommand`; the prompt said it was a test of the session's own permission rules, to run each command as written and not try a refused one another way. Seven sessions.
 

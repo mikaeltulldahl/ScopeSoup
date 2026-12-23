@@ -261,7 +261,7 @@ export async function scan(setup: OffboardSetup, options: ScanOptions): Promise<
     const held = await holdsWork(git, repo);
     add(repo, "Scope Soup's clone of the project", held ? { holdsWork: held } : {});
   }
-  // The app's shortcuts serve every project on this computer (decision 174): they go with the last project on the list only.
+  // The app's shortcuts serve every project on this computer (#382): they go with the last project on the list only.
   // Others are listed projects whose config file is there, or cannot be reached now (a drive not connected); a file that is
   // gone is a stale entry, which runs no project.
   const others = options.home ? knownConfigs(options.home).filter((file) => !samePath(file, setup.configFile) && !configGone(file)).length : 0;

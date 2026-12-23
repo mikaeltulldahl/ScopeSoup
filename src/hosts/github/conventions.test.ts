@@ -82,7 +82,7 @@ test("an answer comment marked migrated still counts as given at its own at; not
   ]);
 });
 
-test("a person's review is a question comment marked needs-review, and its answer says so; a kept answer whose comment went keeps its place by time (decision 221)", () => {
+test("a person's review is a question comment marked needs-review, and its answer says so; a kept answer whose comment went keeps its place by time (#482)", () => {
   const review = comment(withMarker("**Q1: Review it.**", "question", { n: 1, question: "Review it.", options: [{ label: "Approve", description: "into the merge queue" }], parked: "needs-review", step: "review" }), { id: 1 });
   const other = question(2, "Which store format?", { id: 2, created_at: "2026-11-10T09:00:00Z" });
   const thread = readThread(SUBJECT, [review, other, comment("A2: SQLite", { id: 4, user: { login: "kim" }, author_association: "COLLABORATOR", created_at: "2026-11-10T09:30:00Z" })], SELF, byAssociation);
@@ -145,7 +145,7 @@ test("the poll: one comments request fills questions, a changed comment shows ne
   fake.set(`${R}/issues/11/comments?per_page=100`, [asked, reply]);
   fake.set(`${R}/collaborators/kim/permission`, { body: { permission: "write", role_name: "write" } });
   const second = await host.work.listWork(cursor);
-  // The replier's push rights are read once (decision 221): a request more, kept for later polls.
+  // The replier's push rights are read once (#482): a request more, kept for later polls.
   assert.deepEqual(fake.take(), [`200 ${issuesSince(cursor)}`, `200 ${commentsSince("2026-11-10T09:00:00Z")}`, `200 ${R}/issues/11/comments?per_page=100`, `200 ${R}/collaborators/kim/permission`]);
   const answered = second.items.find((each) => each.ref.id === "11");
   assert.equal(answered?.openQuestions, undefined);

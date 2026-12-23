@@ -1,6 +1,6 @@
-// Pacing and the waiting caps at dispatch (decision 133): reads the sessions, the readings and what waits for a person from the store,
+// Pacing and the waiting caps at dispatch (#223): reads the sessions, the readings and what waits for a person from the store,
 // and asks core (`core/forecast.ts`, `core/waitingCaps.ts`) whether one more session may start. What it decided is kept for the Usage
-// tab (`KEYS.pacing`). The readings, the budgets and the sessions running are the machine's (decision 213, `machineStore.ts`): an idle
+// tab (`KEYS.pacing`). The readings, the budgets and the sessions running are the machine's (#384, `machineStore.ts`): an idle
 // project paces on the newest reading of any project, and every project's running sessions count.
 
 import type { ProjectConfig } from "../config/types.ts";
@@ -35,7 +35,7 @@ const OVER: readonly Session["status"][] = ["succeeded", "failed", "cancelled", 
 const ALLOWANCE_MS = 32 * 24 * 3600_000;
 
 /**
- * What this project tells the other projects on the machine (decision 213): its newest reading, its sessions running now (and
+ * What this project tells the other projects on the machine (#384): its newest reading, its sessions running now (and
  * `pending`, a start the pace allowed that is on its way), and its sessions on a provider with a monthly allowance this last month.
  */
 export function ownShare(store: Store, at: string): ProjectShare {
@@ -56,8 +56,8 @@ export function ownShare(store: Store, at: string): ProjectShare {
 }
 
 /**
- * What this project tells the other projects' Usage tabs (decision 215): its name, and over the last `SHARED_HISTORY_MS` (38 days) its sessions'
- * times (those that draw on the windows, the ones a rise is split among, decision 220) and its readings, thinned.
+ * What this project tells the other projects' Usage tabs (#384): its name, and over the last `SHARED_HISTORY_MS` (38 days) its sessions'
+ * times (those that draw on the windows, the ones a rise is split among) and its readings, thinned.
  */
 export function ownHistory(store: Store, at: string, name: string): ProjectHistory {
   const from = Date.parse(at) - SHARED_HISTORY_MS;
@@ -136,7 +136,7 @@ export function runningElsewhere(view: MachineView): number {
 
 /**
  * Whether a session draws on the plan's usage windows: not one on an API key (its cost is dollars, `costUsd`) nor one on a provider
- * that counts a monthly allowance. Only these share a window's rise, in the pacing's estimate and in each session's (decision 209).
+ * that counts a monthly allowance. Only these share a window's rise, in the pacing's estimate and in each session's.
  */
 export function drawsOnWindows(session: Pick<Session, "costUsd" | "provider" | "setupFailed">): boolean {
   return !session.setupFailed && session.costUsd === undefined && !providerNamed(session.provider).allowance;
@@ -147,7 +147,7 @@ export function isLive(session: Session): boolean {
   return !session.finishedAt && !OVER.includes(session.status);
 }
 
-/** The other projects' histories as the machine's store reads them (decision 215). */
+/** The other projects' histories as the machine's store reads them (#384). */
 export type Histories = readonly (ProjectHistory & { key: string })[];
 
 /** The part another project's use counts under in the attribution (`who`). */
@@ -177,14 +177,14 @@ export interface WindowSplit {
   /** This project's sessions that draw on the windows, by role, and the other projects' sessions, each under its project. */
   sessions: UsageSession[];
   /**
-   * The agent sessions' tokens on this machine (decision 228), without this project's sessions that draw on no window; absent
+   * The agent sessions' tokens on this machine, without this project's sessions that draw on no window; absent
    * without the logs. A rise is split by them where they reach (`attributeUsage`, `sessionUse`, `usagePlot`).
    */
   local?: LocalTokens;
 }
 
 /**
- * The one split of the windows (decisions 209, 215, 220 and 228), for the Usage tab, each session's share and the pace's estimate:
+ * The one split of the windows (#384), for the Usage tab, each session's share and the pace's estimate:
  * every rise goes to the sessions that ran then, of this project (only those that draw on the windows) and of the other projects on
  * the machine (`histories`), by their tokens in the machine's logs (`local`) where those reach, else by run time. Without histories
  * (no machine store) it is this project's alone. `tokens` gives a finished session's count from its stream.
@@ -236,7 +236,7 @@ export interface Pacer {
 }
 
 /**
- * The pace for this tick, from the store's sessions and the machine's readings, budgets and running sessions (decision 213).
+ * The pace for this tick, from the store's sessions and the machine's readings, budgets and running sessions (#384).
  * Estimates are worked out once, on the first check; another project's running session counts at this project's estimate of its role.
  * A start the pace allows is told to the machine at once, so another project's tick counts it before it runs.
  */
@@ -249,7 +249,7 @@ export function pacer(store: Store, config: ProjectConfig, at: string, machine?:
     if (!estimates) {
       const from = now - HISTORY_MS;
       const recent = sessions.filter((session) => drawsOnWindows(session) && Date.parse(session.startedAt) >= from && Date.parse(session.startedAt) <= now);
-      // Split as the Usage tab splits it: a rise while another project ran is partly that project's (decision 220).
+      // Split as the Usage tab splits it: a rise while another project ran is partly that project's.
       const split = windowSplit(store, sessions, machine?.histories() ?? [], { from, to: now });
       const options = { from, to: now, ...(split.local ? { local: split.local } : {}) };
       const used = { five_hour: sessionUse(split.samples, split.sessions, "five_hour", options), seven_day: sessionUse(split.samples, split.sessions, "seven_day", options) };
@@ -266,7 +266,7 @@ export function pacer(store: Store, config: ProjectConfig, at: string, machine?:
     return estimates[role];
   };
   // A person's chat turn is not a step: the tick does not count it as running either.
-  // Nor one that draws on no window (a provider with an allowance): it is paced by its allowance (decision 220).
+  // Nor one that draws on no window (a provider with an allowance): it is paced by its allowance.
   const running = sessions.filter((session) => isLive(session) && !session.chat && drawsOnWindows(session)).map((session) => ({ role: usageRole(session.role), startedAt: Date.parse(session.startedAt) }));
   // The machine is read again for every check: the tick awaits git and the host between checks, and another project's tick may
   // start sessions or get a reading meanwhile. This project's own reading is the one the tick began with, as before.
@@ -313,7 +313,7 @@ export function pacer(store: Store, config: ProjectConfig, at: string, machine?:
   };
 }
 
-/** How many things wait for a person (decision 133): Items parked for one here or read as such from another machine, Items with decisions to look at, drafts. */
+/** How many things wait for a person (#223): Items parked for one here or read as such from another machine, Items with decisions to look at, drafts. */
 export function waitingForPerson(items: readonly WorkItem[], jobs: Jobs): number {
   const open = items.filter((item) => item.state !== "done" && item.state !== "abandoned");
   return countWaiting(open.map((item) => {

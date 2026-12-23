@@ -74,7 +74,7 @@ export function computeUnblocks(works: readonly WorkItem[]): Map<string, number>
   const dependents = new Map<string, string[]>();
   const children = childMap(open);
   for (const item of open) {
-    // A child holds its parent back as a blocker does (decision 175).
+    // A child holds its parent back as a blocker does (#386).
     for (const blocker of [...item.blockedBy, ...(children.get(refKey(item.ref)) ?? []).map((child) => child.ref)]) {
       const key = refKey(blocker);
       if (!keys.has(key)) continue;
@@ -141,7 +141,7 @@ function resetWords(ctx: TurnContext): string {
 }
 
 /**
- * Words for a step that waits for a session while usage pacing holds every start back (decision 133; the tick's own reading, kept in
+ * Words for a step that waits for a session while usage pacing holds every start back (#223; the tick's own reading, kept in
  * the snapshot), or undefined: the step waits for a slot then. A time that has passed is not told.
  */
 function pacedWords(ctx: TurnContext): string | undefined {
@@ -217,7 +217,7 @@ function sessionTurn(session: Session, ctx: TurnContext): Draft {
   return { actor: "agent", tone: "moving", since: session.startedAt, reason: `${session.role} session running for ${since(session.startedAt, ctx.now)}${who}${doing}` };
 }
 
-/** In Backlog (decision 121): nothing starts it; a session there is a triage a person asked for. */
+/** In Backlog (#221): nothing starts it; a session there is a triage a person asked for. */
 function waitsInBacklogTurn(situation: Situation, ctx: TurnContext): Draft {
   const { item, session } = situation;
   if (session && isLive(session)) return sessionTurn(session, ctx);
@@ -233,7 +233,7 @@ function waitsInBacklogTurn(situation: Situation, ctx: TurnContext): Draft {
 /** A triage a person asked for in Backlog that has not started: why not yet, as a To do card's triage says it (the card's "Triage asked"). */
 function askedTriageTurn(ctx: TurnContext): Draft {
   const { snapshot } = ctx.index;
-  // A pick runs whatever the switches below the level that shows the triage switch (decision 104).
+  // A pick runs whatever the switches below the level that shows the triage switch (#156).
   const switches = (snapshot.level ?? STEP_LEVEL.triage) >= STEP_LEVEL.triage;
   if (snapshot.paused && switches) return { actor: "nobody", tone: "blocked", reason: "triage asked; agents are paused (press Resume all)" };
   if (snapshot.usage?.status === "rejected") return { actor: "nobody", tone: "blocked", reason: `triage asked; the usage limit is reached${resetWords(ctx)}` };
@@ -246,7 +246,7 @@ function todoTurn(situation: Situation, ctx: TurnContext): Draft {
   if (session && isLive(session)) return sessionTurn(session, ctx);
   if (item.state === "waiting") return { actor: "nobody", tone: "blocked", reason: `waiting on the host (status "${item.hostState}")` };
   const job = ctx.index.jobByWork.get(refKey(item.ref));
-  // A step a person picked runs whatever the switches, below the level that shows its switch (decision 104): no switch words then. But
+  // A step a person picked runs whatever the switches, below the level that shows its switch (#156): no switch words then. But
   // not after Stop (every switch stopped), as the tick has it (`switchOnFor`, #482): it waits for Resume all.
   const level = ctx.index.snapshot.level;
   const { snapshot } = ctx.index;
@@ -285,7 +285,7 @@ function textWaitTurn(situation: Situation, ctx: TurnContext): Draft | null {
 }
 
 /**
- * The last three causes of decision 3, after the lane's own switch, level and usage words: the retry timer, a claim by an agent (another
+ * The last three causes of #211, after the lane's own switch, level and usage words: the retry timer, a claim by an agent (another
  * machine's, or Scope Soup's own left over), then `slot`, the words for a free agent slot.
  */
 function nextStepTurn(situation: Situation, ctx: TurnContext, slot: Draft): Draft {
@@ -433,7 +433,7 @@ function parkedTurn(parked: Parked, situation: Situation, now: Date): Draft {
     case "posting":
       return { actor: "nobody", tone: "waiting", since, reason };
     case "question": {
-      // A person's review of the approved change (decision 212): Approve, or findings in their own words.
+      // A person's review of the approved change (#462): Approve, or findings in their own words.
       if (as === "needs-review") return { ...base, waits: "a review", reason: `Review the change: ${reason}` };
       // An implementor holding the Item for a quick answer (#5, #338): how long its session still waits, warm, for the answer.
       const left = ask.holdUntil ? Date.parse(ask.holdUntil) - now.getTime() : undefined;
@@ -487,7 +487,7 @@ function openAsks(ask: ParkedAsk): string {
 }
 
 /**
- * The card's reason. Where several causes hold, the first wins (decision 3): a person's hold; a running session; parked for a person;
+ * The card's reason. Where several causes hold, the first wins (#211): a person's hold; a running session; parked for a person;
  * blocker; the written text; same files or conflict; then the lane's own words for its switch, level and usage, and `nextStepTurn` for the
  * retry timer, a claim and the slot.
  */
@@ -525,19 +525,19 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
   // An open question in the item's own record does not take the turn from a session that works on the Item, nor from a step that waits
   // for the description a person's answer wrote: the store reads the Item as it was before that answer, its question too (#268).
   if (item.needsDecision && !(situation.session && isLive(situation.session)) && !textWaitTurn(situation, ctx) && !settledAsks(situation, ctx)) return { actor: "anyone", tone: "yours", waits: "1 question", reason: "Answer the question: the item needs a decision" };
-  // Another Item's triage proposed a rewrite of the description (decision 110): a person's turn while nothing else runs on the Item.
+  // Another Item's triage proposed a rewrite of the description (#171): a person's turn while nothing else runs on the Item.
   const proposed = (lane === "backlog" || lane === "todo" || lane === "blocked") && !situation.session ? ctx.index.snapshot.proposedRewrites?.find((each) => refKey(each.subject) === refKey(item.ref)) : undefined;
   if (proposed) return { actor: "anyone", tone: "yours", since: proposed.at, waits: "a rewrite to accept", reason: `Accept, edit or reject the rewrite of the description by ${proposed.askedBy}` };
-  // A draft an agent proposed (decision 173): its question, Approve or Deny, is anyone's to answer; no agent starts it meanwhile.
+  // A draft an agent proposed (#339): its question, Approve or Deny, is anyone's to answer; no agent starts it meanwhile.
   const draftAsk = draftQuestion(item);
   if (draftAsk && !(session && isLive(session))) return { actor: "anyone", tone: "yours", since: draftAsk.at, waits: "1 question", reason: `Pick an option: ${draftAsk.question}` };
   if (lane === "backlog") return waitsInBacklogTurn(situation, ctx);
-  // Its open blockers and its open children hold it alike (decision 175); a person's Triage pick runs anyway (decision 104).
+  // Its open blockers and its open children hold it alike (#386); a person's Triage pick runs anyway (#156).
   const picked = pickedTriage(ctx.index.jobByWork.get(key));
   const blockers = picked ? [] : openBlockers(item, ctx.index);
   const children = picked ? { known: [], count: 0 } : openChildren(item, ctx.index);
   if ((blockers.length > 0 || children.count > 0) && (lane === "blocked" || lane === "todo" || (lane === "in-progress" && !change && !session))) {
-    // Opened again on the host, or linked on two machines at once, it can be in a ring of waits (decision 184): only a person ends that.
+    // Opened again on the host, or linked on two machines at once, it can be in a ring of waits (#422): only a person ends that.
     const ring = ringOf(item, ctx.index);
     if (ring) return { actor: "anyone", tone: "yours", waits: "a link to remove", reason: `${ringWords(ring, false, refLabel)}.` };
     const words = blockers.map((blocker) => `${refLabel(blocker.ref)}${blocker.needsDecision ? " (needs your decision)" : ""}`);

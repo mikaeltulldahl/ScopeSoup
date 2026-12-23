@@ -1,4 +1,4 @@
-// `scopesoup shortcut`: the app's shortcuts on Windows (decision 174). It writes "Start Scope Soup" (.lnk, through PowerShell's
+// `scopesoup shortcut`: the app's shortcuts on Windows (#382). It writes "Start Scope Soup" (.lnk, through PowerShell's
 // WScript.Shell, no admin) in the person's own Start menu Programs folder, with --desktop on the Desktop too: each runs
 // `scopesoup open` (src/open.ts), which starts the app if it is not running and opens it. --startup writes "Scope Soup at login"
 // in the Startup folder, which runs `scopesoup open --background` at login (the app starts, no window opens); --no-startup

@@ -97,7 +97,7 @@ It uses Settings' "Connect to Jira" checks and prints the `host` for the shared 
 
 ### 3b. Today GitHub Issues, from now on Items: the import
 
-Scope Soup can import the open issues once into Items (`pnpm item import github`, decision 67). Say what it does: every open issue becomes an Item with its title, text, labels, priority (from `priority:*` labels), parent and sub-issues, blockers, and its last 3 comments marked as imported; links between the issues are rewritten to the new Item ids; each Item says which issue it came from, so a second run never imports anything twice. Pull requests are never imported, and closed issues are left out (the person can ask for the last N, or all, in the summary). It is one commit on the meta ref `refs/scopesoup/meta`, by the person, so it can be read and undone. The import itself only reads GitHub.
+Scope Soup can import the open issues once into Items (`pnpm item import github`). Say what it does: every open issue becomes an Item with its title, text, labels, priority (from `priority:*` labels), parent and sub-issues, blockers, and its last 3 comments marked as imported; links between the issues are rewritten to the new Item ids; each Item says which issue it came from, so a second run never imports anything twice. Pull requests are never imported, and closed issues are left out (the person can ask for the last N, or all, in the summary). It is one commit on the meta ref `refs/scopesoup/meta`, by the person, so it can be read and undone. The import itself only reads GitHub.
 
 Then ask the last part of the backlog question: "What should happen to the issues on GitHub after the import?"
 

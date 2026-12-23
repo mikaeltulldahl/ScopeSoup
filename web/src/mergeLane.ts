@@ -16,7 +16,7 @@ export interface MergeLane {
 }
 
 /**
- * Whether the board shows the merge queue (its lane, its tab): it is Scope Soup's own, from level 4 (decision 104). Below, only
+ * Whether the board shows the merge queue (its lane, its tab): it is Scope Soup's own, from level 4 (#156). Below, only
  * while it still holds or checks changes (after the level was lowered), until it is empty. Board only (no level): shown.
  */
 export const queueShown = (level: number | undefined, count: number): boolean => level === undefined || level >= 4 || count > 0;

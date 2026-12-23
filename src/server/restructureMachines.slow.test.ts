@@ -1,4 +1,4 @@
-// One restructuring and several machines (decision 183), on each host: two persons accept it at once, the machine that carries it out dies,
+// One restructuring and several machines (#418), on each host: two persons accept it at once, the machine that carries it out dies,
 // sleeps or is offline, and one that has no job for it (its store was lost) finishes or stops it. The new Items are made once. Meta branch
 // machines are clones of one temporary repository; GitHub and Jira are the fakes, with their records in memory. Names are synthetic.
 

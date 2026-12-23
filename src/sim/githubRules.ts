@@ -101,7 +101,7 @@ const READINGS: Record<string, Reading> = {
     as: (o) => ({ ...o, items: o.items.map((i) => (o.github ? { ...i, item: { ...i.item, log: [...(i.item.log ?? []), ...o.github.mine(i.item.ref)] } } : i)) }),
   },
   C2: {
-    why: "the close goes to GitHub, and waits while GitHub cannot be reached or refuses after a rate limit; and a change a person merged there closes its issue on GitHub (decision 114), which the board reads at its next poll (#486)",
+    why: "the close goes to GitHub, and waits while GitHub cannot be reached or refuses after a rate limit; and a change a person merged there closes its issue on GitHub (#184), which the board reads at its next poll (#486)",
     as: (o, memo) => unreachedTicks("").as({ ...o, items: o.items.map((i) => (o.github?.closed.has(i.item.ref.id) && !closed(i) ? { ...i, item: { ...i.item, state: "done" } } : i)) }, memo),
   },
   H1: {
@@ -407,13 +407,13 @@ const P: Rule[] = [
   },
   {
     id: "P8",
-    why: "To do is a lane of open issues (decision 121): an issue Scope Soup itself closed has no `scopesoup:todo` label, unless a request of the close failed (#459).",
+    why: "To do is a lane of open issues (#221): an issue Scope Soup itself closed has no `scopesoup:todo` label, unless a request of the close failed (#459).",
     check: (o) => first(o.github?.soupClosed ?? [], ([id, troubles]) =>
       o.github!.closed.has(id) && troubles === o.github!.troubles && (o.github!.labels.get(id) ?? []).includes(TODO) ? `issue ${id} was closed by Scope Soup and keeps the label ${TODO}` : null),
   },
   {
     id: "P9",
-    why: "Only a person with push rights answers on GitHub (decision 221): no answer in the store is by a passer-by, a read-only member or an app's account.",
+    why: "Only a person with push rights answers on GitHub (#482): no answer in the store is by a passer-by, a read-only member or an app's account.",
     check: (o) => first(o.items, (i) => {
       const answer = (i.item.answers ?? []).find((each) => each.by === STRANGER || each.by === READER || each.by === BOT);
       return answer ? `${i.id} has the answer "${answer.answer}" by ${answer.by}, who has no push rights` : null;

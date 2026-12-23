@@ -465,7 +465,7 @@ export async function deleteBranch(git: Git, repoPath: string, branch: string): 
 
 /**
  * Paths that differ between the branch and where it left the base (see `baseRef`). A moved file counts at both its paths, and a name is
- * read as it is, not quoted: a person's review matches path patterns on them (decision 212).
+ * read as it is, not quoted: a person's review matches path patterns on them (#462).
  */
 export async function changedPaths(git: Git, repoPath: string, mainBranch: string, remote: string, branch: string): Promise<string[]> {
   const base = await baseRef(git, repoPath, mainBranch, remote);

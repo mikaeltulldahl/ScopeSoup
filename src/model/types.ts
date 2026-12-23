@@ -29,7 +29,7 @@ export interface Actor {
 export type WorkState = "todo" | "doing" | "waiting" | "done" | "abandoned";
 
 /**
- * Where an open Item waits before work starts (decision 121): `backlog` (a person has not chosen it yet; nothing picks it up) or
+ * Where an open Item waits before work starts (#221): `backlog` (a person has not chosen it yet; nothing picks it up) or
  * `todo` (agents may start it). New Items land in Backlog; a person moves them to To do.
  */
 export type ItemLane = "backlog" | "todo";
@@ -49,7 +49,7 @@ export interface WorkItem {
   /** The header's own blockers (a person's), when `blockedBy` also has Scope Soup's from the log (meta branch). */
   headerBlockedBy?: Ref[];
   parent?: Ref;
-  /** The parent is only in Scope Soup's records of the Item: the host cannot keep it (decision 175): the host does not count it as a child. */
+  /** The parent is only in Scope Soup's records of the Item: the host cannot keep it (#386): the host does not count it as a child. */
   parentInLog?: true;
   /**
    * The links to other Items the host keeps besides `blockedBy` and the parent (#368): on the meta branch the header's `related`,
@@ -73,7 +73,7 @@ export interface WorkItem {
   /** True when the item waits for a decision by a person. */
   needsDecision?: boolean;
   /**
-   * In Backlog (decision 121): a person has not moved it to To do, so no agent triages or starts it on its own. Only on an Item in
+   * In Backlog (#221): a person has not moved it to To do, so no agent triages or starts it on its own. Only on an Item in
    * state `todo`; absent means To do.
    */
   backlog?: true;
@@ -84,7 +84,7 @@ export interface WorkItem {
   log?: LogRecord[];
   /** Questions in the item's log with no answer yet, oldest first (meta branch). An answer names one by its `at` and `by`. */
   openQuestions?: OpenQuestion[];
-  /** The restructurings of the item a person began to decide on (decision 183), from its log or its record. */
+  /** The restructurings of the item a person began to decide on (#418), from its log or its record. */
   restructurings?: BegunRestructuring[];
   /** Answers kept on the host, oldest first (GitHub: answer comments and `A1:` replies). */
   answers?: RecordedAnswer[];
@@ -115,11 +115,11 @@ export interface WorkItem {
    */
   assumptions?: Assumption[];
   /**
-   * The Item an agent's work proposed this one from, as a draft (decision 173): the meta branch `created` line's `proposedBy` (the
+   * The Item an agent's work proposed this one from, as a draft (#339): the meta branch `created` line's `proposedBy` (the
    * source's ref key, on any host), the agent's role and the draft's id (`draftId`). Kept after Approve: the link to the source.
    */
   proposedBy?: { item: Ref; role: DraftRole; id: string };
-  /** Still a draft (decision 173): proposed by an agent and not approved yet. No agent starts it; only on an open Item. */
+  /** Still a draft (#339): proposed by an agent and not approved yet. No agent starts it; only on an open Item. */
   draft?: true;
 }
 
@@ -239,7 +239,7 @@ export interface OpenQuestion {
   context?: string;
   /** Several options may be picked. */
   multiSelect?: true;
-  /** Only the options answer it: no answer in a person's own words is offered (a draft's Approve or Deny, decision 173). */
+  /** Only the options answer it: no answer in a person's own words is offered (a draft's Approve or Deny, #339). */
   fixed?: true;
   /** Set when the question is a proposed restructuring of the item. */
   proposal?: Restructuring;
@@ -247,7 +247,7 @@ export interface OpenQuestion {
   rewrite?: { round: number; questions: string[] };
   /** The park that asked it (a meta-branch log's `set`): an answer names it too, as two parks of one instant may ask the same text. */
   set?: string;
-  /** It is a person's review of the approved change (decision 212; a question comment's `parked`, GitHub and Jira). */
+  /** It is a person's review of the approved change (#462; a question comment's `parked`, GitHub and Jira). */
   review?: true;
 }
 
@@ -519,7 +519,7 @@ export type Parked = {
   | { as: "queued" | "handed-over"; ask?: undefined }
   | { as: "not-ready" | "escalated"; ask: Extract<ParkedAsk, { is: "text" | "answered-elsewhere" }> }
   | { as: "needs-decision"; ask: ParkedAsk }
-  /** A person reviews the change the agent reviewer approved (decision 212): one question, Approve or findings in their own words. */
+  /** A person reviews the change the agent reviewer approved (#462): one question, Approve or findings in their own words. */
   | { as: "needs-review"; ask: Extract<ParkedAsk, { is: "question" | "answered-elsewhere" }> }
 );
 
@@ -567,7 +567,7 @@ export interface ParkedRewrite {
   /** Round of the rewrite loop, from 1; there is no cap. */
   round: number;
   /**
-   * `index`: its place among the answers `POST /api/rewrite` takes; one that asks nothing any more is left out here (decision 184).
+   * `index`: its place among the answers `POST /api/rewrite` takes; one that asks nothing any more is left out here (#422).
    * `stopsOn`: an answer that stops the Item (close it as a duplicate, hold for a conflict) and still keeps the rewrite.
    */
   questions: { index: number; question: string; options: DecisionOption[]; recommendation: string; context?: string; multiSelect?: true; stopsOn?: string; /** A link the triage proposed (#368): answered Accept or Reject. */ link?: { type: LinkType; item: Ref; reason?: string }; /** Answered by its index before the decision (#444): the decision takes it. */ answer?: string }[];
@@ -620,7 +620,7 @@ export interface RecordedAnswer {
   at: string;
   /** A person's decision on a triage rewrite (GitHub, Jira): which one, when this answers the rewrite's own comment. */
   proposal?: "accepted" | "edited" | "rejected";
-  /** It answers a person's review of the approved change (GitHub, Jira; decision 221): a lost store reads it back as that review's answer. */
+  /** It answers a person's review of the approved change (GitHub, Jira; #482): a lost store reads it back as that review's answer. */
   review?: true;
 }
 
@@ -666,5 +666,5 @@ export type AgentsState = "started" | "paused" | "stopped";
 /** The people's switch over mergeQueue: Resume, Pause (a merge under way finishes), or Stop (it is cut off). */
 export type MergeQueueState = "started" | "paused" | "stopped";
 
-/** Whether anyone may read a repository. "unknown": it could not be read, or the host is not GitHub (decision 178). */
+/** Whether anyone may read a repository. "unknown": it could not be read, or the host is not GitHub (#410). */
 export type Visibility = "public" | "private" | "unknown";
