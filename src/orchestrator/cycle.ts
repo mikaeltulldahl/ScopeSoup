@@ -42,8 +42,6 @@ import { setupFailedText } from "./setup.ts";
 import { triagedNow, triagedText } from "./recheck.ts";
 import type { PendingOverturn } from "./overturns.ts";
 import { dropOverturns, overturnMessage, overturnsFor } from "./overturns.ts";
-import type { ChangedFile } from "../core/fence.ts";
-import { FENCE_OUTSIDE_FILES, fenceBreach, proposedSplit } from "../core/fence.ts";
 import { restructuringId, restructuringOf } from "./restructure.ts";
 import { findingKey, noProgress, shouldDraft } from "./progress.ts";
 import type { ProposedDraft, ProposedResult } from "./drafts.ts";
@@ -1093,62 +1091,9 @@ async function workHeld(ctx: Context, job: Job): Promise<string | null> {
 export async function afterBuild(ctx: Context, job: Job, item: WorkItem | null): Promise<void> {
   if (ctx.config.level >= 3) {
     dropMark(job, "merge");
-    if (await fenced(ctx, job)) return;
     return next(ctx, job, "review", "Built. Next: review by another model.");
   }
   return handOver(ctx, job, item);
-}
-
-/** A list of paths for a sentence: the first `max`, then how many more. */
-function pathList(paths: readonly string[], max: number): string {
-  return paths.length > max ? `${paths.slice(0, max).join(", ")} and ${paths.length - max} more` : paths.join(", ");
-}
-
-const FENCE_CUT = "Cut it back";
-const FENCE_GO = "Go on as it is";
-
-/**
- * The fence, before review. The program compares the branch's real change (its paths and changed lines) with the first
- * look's `paths` and `size` (`core/fence.ts`). A change well beyond them parked for a person with a report and a proposed split;
- * the answer resumes the implementor with it, and what that person saw widens the fence. True when it was parked. No triage, or
- * one that named no paths: the fence does not apply. A change that cannot be read is an event, and the change goes on.
- */
-async function fenced(ctx: Context, job: Job): Promise<boolean> {
-  // The size and paths in use: a person's, else the triage's (#369).
-  const used = jobScope(job, logOf(ctx.deps.store.get<WorkItem>(job.item)));
-  const look = used.size ? { size: used.size, paths: used.paths } : undefined;
-  if (!look || look.paths.length === 0) return false;
-  const { runner } = ctx.deps;
-  const key = refKey(job.item);
-  let change: ChangedFile[];
-  try {
-    change = runner.changeStat ? await runner.changeStat(job.branch) : (await runner.changedPaths(job.branch)).map((path) => ({ path }));
-  } catch (error) {
-    ctx.say("orchestrator.fence_unread", `The fence could not read what ${job.branch} changes (${errorText(error)}); it goes on to review unchecked.`, key);
-    return false;
-  }
-  const breach = fenceBreach(look.size, look.paths, change, job.fence);
-  if (!breach) return false;
-  const beyond = [
-    ...(breach.tooWide ? [`${breach.outside.length} changed files are outside the paths ${used.by ? `${used.by} set` : "its triage named"} (${FENCE_OUTSIDE_FILES} are allowed): ${pathList(breach.outside, 10)}.`] : []),
-    ...(breach.tooLarge ? [`It changes ${breach.lines} lines, ${(breach.lines! / breach.limit).toFixed(1)} times the ${breach.limit} a ${look.size} Item is held to.`] : []),
-  ];
-  const report = `This grew beyond the Item. ${beyond.join(" ")} ${used.by ? `${used.by} set the size to` : "The triage said"} ${look.size} and named: ${pathList(look.paths, 8)}.`;
-  const split = proposedSplit(breach, change).map((part, index) => `${index + 1}. ${part.label}: ${pathList(part.files, 6)}${part.lines !== undefined ? ` (${part.lines} lines)` : ""}.`).join(" ");
-  job.fence = { paths: change.map((file) => file.path), ...(breach.lines !== undefined ? { lines: breach.lines } : {}) };
-  const decision: Decision = {
-    question: "This change grew beyond the Item: cut it back to what its triage named, or let it go on to review as it is?",
-    options: [
-      { label: FENCE_CUT, description: "The implementor takes the changes beyond the triage's paths and size out of this branch and says what they were; a person files them as a new Item, as the proposed split says." },
-      { label: FENCE_GO, description: "The change goes on to review as it is; the fence takes its present extent as the Item's." },
-    ],
-    recommendation: FENCE_CUT,
-    context: `${report} Proposed split: ${split}`,
-  };
-  job.resumeWith = `Scope Soup stopped the change before review. ${report} Proposed split: ${split} A person was asked whether to cut it back or let it go on; do as their answer below says, commit, and answer done.`;
-  ctx.commit("orchestrator.fenced", report, key, { outside: breach.outside.length, ...(breach.lines !== undefined ? { lines: breach.lines } : {}), limit: breach.limit });
-  await parkByStep(ctx, job, "needs-decision", `${report} Proposed split: ${split} Options: ${FENCE_CUT} | ${FENCE_GO}. Recommended: ${FENCE_CUT}.`, { is: "question", decision });
-  return true;
 }
 
 /**

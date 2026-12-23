@@ -32,10 +32,9 @@ An Item is one piece of work: a title, a description, a state. This one is from 
 3. **Your turn.** The Item appears in the "Your turn" list at the top of the board. You answer; nothing else on the board waits for you.
 4. **In progress.** An implementor session works in its own git worktree, on the branch `scopesoup/L-1`, never in your checkout. Another Item that triage says will touch the same files waits until this one is done.
 5. **Decisions.** The implementor lists the cheap choices it made without asking ("exactly 1000 L stays in litres"), each with Accept or Overturn. An expensive or irreversible choice stops the session with a question instead.
-6. **The fence.** Before review, the real change is compared with triage's size and paths. Here it is 2 files and 20 lines, so it passes. A change far beyond the estimate stops and asks you whether to cut it back or go on.
-7. **In review.** A second session reads the change. Findings marked `must` go back to the implementor. Separate work the reviewer found becomes draft Items, which nobody starts until you approve them.
-8. **Merge queue.** Scope Soup merges the newest main into the change, runs your check command on that exact commit, and pushes it fast-forward only if the check passed.
-9. **Done.**
+6. **In review.** A second session reads the change. Findings marked `must` go back to the implementor. Separate work the reviewer found becomes draft Items, which nobody starts until you approve them.
+7. **Merge queue.** Scope Soup merges the newest main into the change, runs your check command on that exact commit, and pushes it fast-forward only if the check passed.
+8. **Done.**
 
 ![An Item page](docs/images/item.png)
 

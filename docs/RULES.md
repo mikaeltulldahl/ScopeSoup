@@ -47,10 +47,6 @@ At level 4 only the merge queue pushes to the main branch for Scope Soup:
 - Without a check nothing merges; the Item goes to a person.
 - After Stop nothing is pushed.
 
-## Two guards against wandering
-
-An agent can fail by running far on a wrong guess. The program checks both of these; the session is not asked to judge itself.
-
-**The fence** (from level 3, before review) compares the change with the triage's paths and size. It stops a change with more than 5 files outside those paths, or more than 300, 1,000 or 3,000 changed lines for a small, medium or large Item (`src/core/fence.ts`). A person then picks "Cut it back" or "Go on as it is". An Item whose triage named no paths is not fenced.
+## When review rounds get nowhere
 
 **Progress.** A review round must leave fewer `must` findings than the one before, and the same failure may not come twice in a row. Otherwise the Item goes to a person, also before the round limit (`persistence`).

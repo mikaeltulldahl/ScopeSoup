@@ -1836,7 +1836,7 @@ test("review rounds are bounded", async () => {
   assert.deepEqual(w.runner.requests.map((request) => request.role), ["triage", "implement", "review", "implement", "review"]);
 });
 
-// --- the fence and the progress guards ---
+// --- review rounds ---
 
 /** Level 3 with fix rounds to spare (persistence 4: four rounds), up to the first review's start. */
 async function toReview(paths: string[], triage: Record<string, unknown> = TRIAGE_OK, extra: Record<string, unknown> = {}): Promise<World> {
@@ -1849,46 +1849,7 @@ async function toReview(paths: string[], triage: Record<string, unknown> = TRIAG
   return w;
 }
 
-const OUTSIDE = ["lib/one/a.ts", "lib/one/b.ts", "lib/two/c.ts", "tools/d.ts", "web/e/f.ts", "web/e/g.ts"];
 const musts = (...texts: string[]) => ({ verdict: "changes", findings: texts.map((text) => ({ severity: "must", text })) });
-
-test("the fence: a change with files far outside the triage's paths parked with the report and a proposed split, not review", async () => {
-  const w = await toReview(["src/a.ts", "src/a.test.ts", ...OUTSIDE]);
-  const job = w.job("1");
-  assert.deepEqual([parkedOf(job)?.as, parkedOf(job)?.byStep, stepAt(job!), roles(w)], ["needs-decision", true, "implement", ["triage", "implement"]]);
-  const reason = parkedOf(job)?.reason ?? "";
-  assert.match(reason, /^This grew beyond the Item\. 6 changed files are outside the paths its triage named \(5 are allowed\): lib\/one\/a\.ts, lib\/one\/b\.ts, lib\/two\/c\.ts, tools\/d\.ts, web\/e\/f\.ts, web\/e\/g\.ts\. The triage said small and named: src\/a\.ts\./);
-  assert.match(reason, /Proposed split: 1\. the triage's paths: src\/a\.ts, src\/a\.test\.ts\. 2\. lib\/one: lib\/one\/a\.ts, lib\/one\/b\.ts\. 3\. web\/e: web\/e\/f\.ts, web\/e\/g\.ts\. 4. the rest: lib\/two\/c\.ts, tools\/d\.ts\./);
-  assert.match(reason, /Recommended: Cut it back\.$/);
-  assert.deepEqual(decisionAsked(job)?.options.map((option) => (typeof option === "string" ? option : option.label)), ["Cut it back", "Go on as it is"]);
-  assert.equal(w.events("orchestrator.fenced").length, 1);
-  // A person's answer resumes the implementor's own session with the report; what they saw widens the fence, so it goes to review.
-  assert.ok(releaseJob(w.store, ref("1"), "Ada", new Date(w.clock.ms).toISOString(), "Go on as it is."));
-  await w.run();
-  const resumed = w.runner.requests.at(-1);
-  assert.deepEqual([resumed?.role, resumed?.resume], ["implement", "agent-s2"]);
-  assert.match(resumed?.message ?? "", /^Scope Soup stopped the change before review\. This grew beyond the Item\./);
-  await step(w, "1", "succeeded", IMPLEMENT_OK);
-  assert.equal(roles(w).at(-1), "review");
-});
-
-test("the fence: a change well beyond its size parked with how much larger it is", async () => {
-  const w = world(config({ rules: STAGE1 }), [item("1")]);
-  w.store.addUsageSample(usage(0.1, 0.1));
-  w.runner.changeStat = async () => [{ path: "src/a.ts", lines: 520 }, { path: "src/a.test.ts", lines: 230 }];
-  await w.run();
-  await step(w, "1", "succeeded", TRIAGE_OK);
-  await step(w, "1", "succeeded", IMPLEMENT_OK);
-  assert.equal(parkedOf(w.job("1"))?.as, "needs-decision");
-  assert.match(parkedOf(w.job("1"))?.reason ?? "", /^This grew beyond the Item\. It changes 750 lines, 2\.5 times the 300 a small Item is held to\. .*Proposed split: 1\. src: src\/a\.ts, src\/a\.test\.ts \(750 lines\)\./);
-});
-
-test("the fence: a change inside the paths and size goes on to review; with no paths named the fence does not apply", async () => {
-  const inside = await toReview(["src/a.ts", "src/a.test.ts", "docs/A.md", "docs/B.md", "README.md", "lib/x.ts", "tools/y.ts"]);
-  assert.deepEqual([parkedOf(inside.job("1")), roles(inside).at(-1)], [undefined, "review"]);
-  const unnamed = await toReview(["src/a.ts", ...OUTSIDE, "more/1.ts", "more/2.ts"], { ...TRIAGE_OK, paths: [] });
-  assert.deepEqual([parkedOf(unnamed.job("1")), roles(unnamed).at(-1), unnamed.events("orchestrator.fenced").length], [undefined, "review", 0]);
-});
 
 test("progress: a review round that does not lower the must findings escalates before the round limit", async () => {
   const w = await toReview(["src/a.ts"]);
@@ -8015,7 +7976,7 @@ test("another change to the job while its session starts (an answer, not a pick)
   w.runner.start = async (request) => {
     const session = await start(request);
     const jobs = loadJobs(w.store);
-    jobs[key]!.fence = { paths: ["src/b.ts"] };
+    jobs[key]!.reviewSendBacks = 1;
     saveJobs(w.store, jobs);
     return session;
   };
@@ -8024,7 +7985,7 @@ test("another change to the job while its session starts (an answer, not a pick)
   assert.deepEqual(roles(w), ["triage", "implement"]);
   assert.deepEqual(w.runner.stops, []);
   assert.equal(sessionIdOf(w.job("1")), "s2");
-  assert.deepEqual(w.job("1")?.fence, { paths: ["src/b.ts"] });
+  assert.equal(w.job("1")?.reviewSendBacks, 1);
 });
 
 test("a pick made while the tick prepares a session's start wins: nothing starts, and the pick is carried out", async () => {

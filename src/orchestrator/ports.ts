@@ -141,8 +141,6 @@ export interface AgentRunner {
   instance?: string;
   /** Paths the branch changes against the main branch. */
   changedPaths(branch: string): Promise<string[]>;
-  /** Each path the branch changes against the main branch with its changed lines, for the fence. Without it the fence compares only the paths. */
-  changeStat?(branch: string): Promise<{ path: string; lines: number }[]>;
   /** How many commits the branch has over the main branch (where it left it). Throws when the branch is not there. Without it the check is skipped. */
   commitsAhead?(branch: string): Promise<number>;
   /**

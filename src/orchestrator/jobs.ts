@@ -1,7 +1,6 @@
 // The job: where one work item stands in the cycle triage -> implement -> review -> (implement
 // resumed with the findings -> review)* -> hand over. Kept in the store so a restart resumes instead of forgetting.
 
-import type { FenceSeen } from "../core/fence.ts";
 import type { DecisionOption, ItemLinkAnswer, LabelChange, LinkType, LogRecord, OpenQuestion, Ref, WorkItem } from "../model/types.ts";
 import type { Restructuring, RestructureOp } from "../model/restructure.ts";
 import { asOps } from "../model/restructure.ts";
@@ -129,7 +128,7 @@ export type Answered = { index: number; answer: string; at: string };
  * earlier ask cannot count for this one. Parked on a decision without one, the parked reason is the question.
  */
 export type Ask =
-  /** One question: a triage's only one, an implementor's, the fence's split. */
+  /** One question: a triage's only one, or an implementor's. */
   | { is: "question"; decision: Decision }
   /** Triage's questions, two or more, each answered on its own (`answered` so far); the last answer releases the job. */
   | { is: "questions"; list: Decision[]; answered?: Answered[] }
@@ -468,8 +467,6 @@ export interface Job {
    * the next tick tries again, and the board shows it.
    */
   nothingLeft?: { summary: string; approved?: true; waits?: string };
-  /** The change a person saw at the fence and let go on (its paths and lines): the fence is widened to it. */
-  fence?: FenceSeen;
   /** The branch's head as last written to the item's log in a `revision` line. */
   head?: string;
   /** Level 4: the head of the branch that was handed to the queue. */

@@ -1,5 +1,5 @@
 // A job's size and paths in use (#369): a person's newest `scope` line in the Item's log, else its own triage's answer. What reads
-// triage's size or paths (the "too large" verdict, the same-files wait, the fence, the model by size, the score) reads them here. Pure.
+// triage's size or paths (the "too large" verdict, the same-files wait, the model by size, the score) reads them here. Pure.
 
 import type { LogRecord, WorkItem } from "../model/types.ts";
 import type { Size } from "../core/scope.ts";

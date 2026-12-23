@@ -52,7 +52,6 @@ Names below are the Default theme's; the theme picker changes board words.
 - **Implement anyway**: overrules a "not ready" triage at any level; History records who.
 - **Proposed restructuring**: triage may propose new Items, edits, links and closes as one list; you Accept, Edit, Reject or stop it, and nothing is written before.
 - **Triage: rewrite of the description**: shown as a diff to Accept, Edit or Reject.
-- **The fence**: before review, the change is compared with triage's paths and size (300, 1000 or 3000 changed lines; 5 files outside the paths); one well beyond stops and asks. People's changes are not fenced.
 - **Decided by the implementor**: cheap decisions the implementor took are listed to Accept or Overturn.
 - **Triage again**: redone when what it read changed, within a share of usage (default 5 %) and before work starts.
 - **Models: Triage, Implement, Review** (Settings): a model per role (defaults opus, sonnet, opus), "Effort", and "By size" implementor models that step up one model after two send-backs.
