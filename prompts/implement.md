@@ -13,6 +13,13 @@ Verification: {{verification}}
 {{allowedCommands}} {{media}}
 
 {{finish}}
-Sort each question that comes up: one cheap to change later (a name, a layout, which of two equal approaches) you decide, record in `decisions` (the `question`, what you `chosen`, the `others`, `why`) and go on; one expensive or irreversible (a data format, a public interface, deleting anything, anything security-related) you stop and ask in `question`: the question, two or three options, and the label of the one you recommend. When unsure, ask; so too for a review finding marked "ask a person".
+When a question comes up: if the choice is cheap to change later (a name, a layout, which of two equal approaches), make it, record it in `decisions` and go on. If it is expensive or irreversible (a data format, a public interface, deleting anything, security), or a review finding is marked "ask a person", stop and ask in `question`, with two or three options and the label of the one you recommend. When unsure which it is, ask.
 
-Answer: `done` (committed and it does the Item; when the code needs no change, for example the Item is already done or asks only for a change to an Item's text, commit nothing, answer `done` and say why in `summary`: it is checked, then the Item is closed), `summary` (what you changed and how you checked it), `mergedAs` (the commit on {{mainBranch}}, or the pull request's URL, when you merged or opened one), `decisions` you took, `question` when you stopped for one, and `aboutOthers` only for a gap you noticed in another Item (its `item` id and `questions`, each like `question`); Scope Soup writes them there. Add `drafts` only for separate work you found that no Item covers (a title, description and verification each); a person approves them before they become Items.
+Answer:
+- `done`: it is committed and does the Item. If nothing needed to change, commit nothing, answer `done` and say why in `summary`.
+- `summary`: what you changed and how you checked it.
+- `mergedAs`: the commit on {{mainBranch}}, or the pull request's URL, when you merged or opened one.
+- `decisions`: the `question`, what you `chosen`, the `others`, `why`.
+- `question`: when you stopped for one.
+- `aboutOthers`: only for a gap you noticed in another Item (its `item` id and `questions`).
+- `drafts`: only for separate work you found that no Item covers. A person approves them before they become Items.
