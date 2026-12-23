@@ -138,8 +138,7 @@ Version 0.10. The core loop (triage, implement, review, merge queue on the meta 
 - [docs/FEATURES.md](docs/FEATURES.md): what it does and does not do, grouped by the problem it addresses.
 - [docs/ONBOARDING.md](docs/ONBOARDING.md): what the onboarding skill asks and does, joining a project, raising the level, and offboarding.
 - [docs/RUNNING.md](docs/RUNNING.md): install, upgrade, configuration keys, running, Item commands and releases.
-- [docs/RULES.md](docs/RULES.md): the rules that always hold, and the levels in full.
-- [docs/PEOPLE.md](docs/PEOPLE.md): people taking Items by hand: claiming, handing back, and the same road to main.
-- [docs/DESIGN.md](docs/DESIGN.md): how it is built. Why something is as it is: the issue or pull request that made it.
+- [docs/RULES.md](docs/RULES.md): what Scope Soup never does on its own, and the levels.
+- [docs/DESIGN.md](docs/DESIGN.md): how it is built, and [docs/META_BRANCH.md](docs/META_BRANCH.md): the format of the shared data. Why something is as it is: the issue or pull request that made it.
 
 MIT licence.
