@@ -174,8 +174,6 @@ export interface Observation {
   owing?: string[];
   /** The host's Items as read at a version of the remote, so an unchanged remote is not read again; the last read while it is down. */
   hostRead?: { version: number; items: Map<string, WorkItem> };
-  /** The board's lanes, in order (the Backlog and To do rules of #221 turn on when a To do lane is there). */
-  lanes: string[];
   /** Items in the queue's hands. */
   queued: string[];
   /** A drain of this machine's queue runs. */
@@ -375,7 +373,6 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     owing: Object.keys(loadOutbox(store)),
     // While the host does not answer, the last read stands: Items are never removed from it, so what it had still exists (I1).
     ...(hostItems ? { hostRead: { version: world.hostVersion(), items: hostItems } } : previous?.hostRead ? { hostRead: previous.hostRead } : {}),
-    lanes: board.lanes.map((lane) => lane.lane),
     draining: world.queue.draining,
     queued: [...world.queue.waiting.keys(), ...world.queue.notices.flatMap((n) => (n.kind === "mark-merged" ? n.members.map((m) => refKey(m.change)) : n.kind === "send-back" ? [refKey(n.change)] : []))],
     ...(world.github ? { github: {

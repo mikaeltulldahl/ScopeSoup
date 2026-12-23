@@ -17,8 +17,8 @@ async function holdsOn(id: string, options: Shrunk, actions: Action[]): Promise<
 }
 
 describe("runs on GitHub that the simulator shrank", { concurrency: 1 }, () => {
-  test("G4: seed 2, shrunk: a claim renewal while GitHub cannot be reached is a host error, not a thrown one", async () => {
-    await holdsOn("G4", { items: 6, level: 4, slots: 2, steps: 80, profile: "normal", on: "github" }, [
+  test("G2: seed 2, shrunk: a claim renewal while GitHub cannot be reached is a host error, not a thrown one", async () => {
+    await holdsOn("G2", { items: 6, level: 4, slots: 2, steps: 80, profile: "normal", on: "github" }, [
       { kind: "tick" },
       { kind: "host-down", steps: 3 },
       { kind: "clock", ms: 10800000 },

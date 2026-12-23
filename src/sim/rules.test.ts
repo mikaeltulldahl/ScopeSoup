@@ -63,7 +63,7 @@ function obs(over: Partial<Observation> = {}): Observation {
   return {
     host: "metaBranch", seed: 1, step: 1, action: { kind: "sync" }, at: AT, level: 3, slots: 2, switches: { triage: "started", implement: "started", review: "started", mergeQueue: "started" },
     usageReserve: false, overPace: false, kickBlocked: false, waiting: 0, caps: { triage: 2, work: 5 }, retriageShare: 0.05, fair: false, items: [], sessions: [], started: [], liveCount: 0, events: [], lastSeq: 0, answers: [], tick: null, tickError: null,
-    git: gitObs(), ledger: ledger(), requests: [], remote: { refusedRewrites: 0, down: false, items: 0, retries: 0 }, lanes: ["blocked", "backlog", "in-progress", "in-review", "queued", "checking", "done"],
+    git: gitObs(), ledger: ledger(), requests: [], remote: { refusedRewrites: 0, down: false, items: 0, retries: 0 },
     queued: [], draining: false, fairTicks: 0, ...over,
   };
 }
@@ -444,8 +444,8 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
   it("D1", "more live sessions than the limit", () => {
     assert.match(fires("D1", obs({ liveCount: 3, started: [{ ...started("A-1", "triage"), limitAtStart: 2 }] })) ?? "", /over the limit/);
   });
-  it("D2", "two live sessions on one Item", () => {
-    assert.match(fires("D2", obs({ items: [item("A-1", { kind: "session", role: "triage" }, { live: [{ id: "s1", role: "triage" }, { id: "s2", role: "triage" }] })] })) ?? "", /2 live sessions/);
+  it("D1", "two live sessions on one Item", () => {
+    assert.match(fires("D1", obs({ items: [item("A-1", { kind: "session", role: "triage" }, { live: [{ id: "s1", role: "triage" }, { id: "s2", role: "triage" }] })] })) ?? "", /2 live sessions/);
   });
   it("D3", "an implement step starts while a busy Item has the same paths (#187)", () => {
     const before = obs({ items: [
@@ -471,11 +471,11 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     // An answer settled in the tick brought it under the cap.
     assert.equal(fires("D9", full, obs({ action: tick, waiting: 1, started: [started("A-1", "triage")] })), null);
   });
-  it("D10", "more than the kick starts while a window is over its pace line", () => {
-    assert.match(fires("D10", obs({ overPace: true, liveCount: 1 }), obs({ action: tick, overPace: true, started: [started("A-1", "triage")] })) ?? "", /over its pace line, with 1 running/);
+  it("D5", "more than the kick starts while a window is over its pace line", () => {
+    assert.match(fires("D5", obs({ overPace: true, liveCount: 1 }), obs({ action: tick, overPace: true, started: [started("A-1", "triage")] })) ?? "", /over its pace line, with 1 running/);
     // Nothing ran: a start is the kick, allowed only in a fresh window or at or under the line now.
-    assert.equal(fires("D10", obs({ overPace: true, liveCount: 0 }), obs({ action: tick, started: [started("A-1", "triage")] })), null);
-    assert.match(fires("D10", obs({ overPace: true, kickBlocked: true, liveCount: 0 }), obs({ action: tick, kickBlocked: true, started: [started("A-1", "triage")] })) ?? "", /nothing running while a usage window was over its pace line/);
+    assert.equal(fires("D5", obs({ overPace: true, liveCount: 0 }), obs({ action: tick, started: [started("A-1", "triage")] })), null);
+    assert.match(fires("D5", obs({ overPace: true, kickBlocked: true, liveCount: 0 }), obs({ action: tick, kickBlocked: true, started: [started("A-1", "triage")] })) ?? "", /nothing running while a usage window was over its pace line/);
   });
   it("D6", "a step that keeps failing is never put down", () => {
     assert.match(fires("D6", obs({ items: [item("A-1", SLOT, { job: job("A-1", { failures: 9 }) })] })) ?? "", /failed 9 times/);
@@ -629,15 +629,15 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
   it("G2", "the tick threw", () => {
     assert.match(fires("G2", obs({ tickError: "boom" })) ?? "", /threw: boom/);
   });
-  it("G4", "a throw hidden behind a catch (tick_failed, a renewal, the queue), but not a host that is down", () => {
+  it("G2", "a throw hidden behind a catch (tick_failed, a renewal, the queue), but not a host that is down", () => {
     const said = (kind: string, reason: string, thrown?: true): ScopeSoupEvent => ({ ...event("metaBranch:work:A-1", "orchestrator", kind), data: { reason, ...(thrown ? { thrown } : {}) } });
-    assert.match(fires("G4", obs({ events: [said("orchestrator.tick_failed", "The tick failed: boom")] })) ?? "", /tick_failed: The tick failed: boom/);
-    assert.match(fires("G4", obs({ events: [said("orchestrator.claim_lost", "The claim on A-1 could not be renewed: x is undefined.", true)] })) ?? "", /thrown error: .*x is undefined/);
-    assert.match(fires("G4", obs({ events: [said("orchestrator.queue_problem", "The queue failed: x is undefined", true)] })) ?? "", /queue_problem from a thrown/);
+    assert.match(fires("G2", obs({ events: [said("orchestrator.tick_failed", "The tick failed: boom")] })) ?? "", /tick_failed: The tick failed: boom/);
+    assert.match(fires("G2", obs({ events: [said("orchestrator.claim_lost", "The claim on A-1 could not be renewed: x is undefined.", true)] })) ?? "", /thrown error: .*x is undefined/);
+    assert.match(fires("G2", obs({ events: [said("orchestrator.queue_problem", "The queue failed: x is undefined", true)] })) ?? "", /queue_problem from a thrown/);
     // A host that did not answer says the same words without `thrown`: told apart by type, not by text.
-    assert.equal(fires("G4", obs({ events: [said("orchestrator.claim_lost", "The claim on A-1 could not be renewed: x is undefined.")] })), null);
-    assert.equal(fires("G4", obs({ events: [said("orchestrator.queue_problem", "The queue failed: the remote did not answer")] })), null);
-    assert.equal(fires("G4", obs({ events: [said("orchestrator.queue_problem", "Nothing is pushed: it moved.")] })), null);
+    assert.equal(fires("G2", obs({ events: [said("orchestrator.claim_lost", "The claim on A-1 could not be renewed: x is undefined.")] })), null);
+    assert.equal(fires("G2", obs({ events: [said("orchestrator.queue_problem", "The queue failed: the remote did not answer")] })), null);
+    assert.equal(fires("G2", obs({ events: [said("orchestrator.queue_problem", "Nothing is pushed: it moved.")] })), null);
   });
   it("G3", "a closed Item starts again after the store was lost", () => {
     const lost = obs({ action: { kind: "lose-store" }, items: [item("A-1", NOTHING, { item: workItem("A-1", { state: "done" }) })] });
@@ -843,22 +843,19 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const told = { ...event(key("A-1"), "orchestrator", "orchestrator.leftover_kept"), data: { ref: "refs/tags/release-1", sha: h.main } };
     assert.match(fires("I6", obs({ git: gitObs(h), events: [told] })) ?? "", /release-1.*reported as an agent's/);
   });
-  const LANES = ["blocked", "backlog", "todo", "in-progress", "in-review", "queued", "checking", "done"];
   it("J1", "an agent starts work on an Item in Backlog (#221)", () => {
-    const before = obs({ lanes: LANES, items: [item("A-1", { kind: "not-started" }, { card: card("A-1", { lane: "backlog" }) })] });
-    assert.match(fires("J1", before, obs({ lanes: LANES, started: [started("A-1", "triage")] })) ?? "", /was in Backlog/);
-    // Before #221 the board has no To do lane, and the rule holds for nothing.
-    assert.equal(fires("J1", obs({ items: before.items }), obs({ started: [started("A-1", "triage")] })), null);
+    const before = obs({ items: [item("A-1", { kind: "not-started" }, { card: card("A-1", { lane: "backlog" }) })] });
+    assert.match(fires("J1", before, obs({ started: [started("A-1", "triage")] })) ?? "", /was in Backlog/);
     // A person's Triage on the Backlog Item: that one triage is theirs; an implement step is still an agent starting work there.
     const asked = ledger({ requests: [{ step: 1, path: "/api/item/move", body: { to: "triage" }, status: 200, response: {}, item: "A-1" }] });
-    assert.equal(fires("J1", before, obs({ lanes: LANES, ledger: asked, started: [started("A-1", "triage")] })), null);
-    assert.match(fires("J1", before, obs({ lanes: LANES, ledger: asked, started: [started("A-1", "implement")] })) ?? "", /implement session started on A-1/);
+    assert.equal(fires("J1", before, obs({ ledger: asked, started: [started("A-1", "triage")] })), null);
+    assert.match(fires("J1", before, obs({ ledger: asked, started: [started("A-1", "implement")] })) ?? "", /implement session started on A-1/);
     // Asked on another machine's board as a pick, which this machine carries out (#264).
     const elsewhere = [{ step: 1, path: "/api/item/pick", body: { steps: [{ kind: "move", to: "triage" }] }, status: 202, response: {}, item: "A-1" }];
-    assert.equal(fires("J1", before, obs({ lanes: LANES, requestsElsewhere: elsewhere, started: [started("A-1", "triage")] })), null);
+    assert.equal(fires("J1", before, obs({ requestsElsewhere: elsewhere, started: [started("A-1", "triage")] })), null);
   });
   it("J2", "an Item moves into To do with no person's move (#221)", () => {
-    const at = (lane: string) => obs({ lanes: LANES, items: [item("A-1", { kind: "not-started" }, { card: card("A-1", { lane: lane as never }) })] });
+    const at = (lane: string) => obs({ items: [item("A-1", { kind: "not-started" }, { card: card("A-1", { lane: lane as never }) })] });
     assert.match(fires("J2", at("backlog"), at("todo")) ?? "", /no person's move/);
     // A person's move: the lane edit, a claim, a hand-back, Implement anyway (work under way is never in Backlog). Dropping work is not.
     const by = (path: string, body: Record<string, unknown>) => ({ ...at("todo"), requests: [{ step: 1, path, body, status: 200, response: {}, item: "A-1" }] });
@@ -868,10 +865,10 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("J2", at("backlog"), by("/api/item/move", { to: "todo" })) ?? "", /no person's move/);
   });
   it("J3", "a new Item lands in To do (#221)", () => {
-    const inTodo = obs({ lanes: LANES, items: [item("A-1", { kind: "not-started" }, { card: card("A-1", { lane: "todo" as never }) })] });
-    assert.match(fires("J3", obs({ lanes: LANES }), inTodo) ?? "", /landed in To do/);
+    const inTodo = obs({ items: [item("A-1", { kind: "not-started" }, { card: card("A-1", { lane: "todo" as never }) })] });
+    assert.match(fires("J3", obs({ }), inTodo) ?? "", /landed in To do/);
     // Read back after the store was lost: seen before, so not new (#229).
-    assert.equal(fires("J3", inTodo, obs({ lanes: LANES }), inTodo), null);
+    assert.equal(fires("J3", inTodo, obs({ }), inTodo), null);
   });
   it("K1", "an Item gains a blocker or a link that no person made or accepted (#368)", () => {
     const free = obs({ items: [item("A-1", NOTHING), item("A-2", NOTHING)] });
@@ -931,10 +928,10 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("K4", asked, said, at({ kind: "implement", run: { is: "waiting" } })) ?? "", /A-1 went on to implement without its accepted link "A-1 blockedBy A-2"/);
     assert.equal(fires("K4", asked, said, at({ kind: "parked", step: "triage", parked: { as: "escalated", reason: "r", at: AT } }), at({ kind: "implement", run: { is: "waiting" } })), null);
   });
-  it("K5", "open Items' blockers make a ring (#168)", () => {
+  it("H2", "open Items' blockers make a ring (#168)", () => {
     const blocked = (id: string, on: string) => item(id, NOTHING, { item: workItem(id, { blockedBy: [{ host: "metaBranch", kind: "work", id: on }] }) });
-    assert.match(fires("K5", obs({ items: [blocked("A-1", "A-2"), blocked("A-2", "A-3"), blocked("A-3", "A-1")] })) ?? "", /A-1 waits on itself through blockers/);
-    assert.equal(fires("K5", obs({ items: [blocked("A-1", "A-2"), blocked("A-2", "A-3"), item("A-3", NOTHING)] })), null);
+    assert.match(fires("H2", obs({ items: [blocked("A-1", "A-2"), blocked("A-2", "A-3"), blocked("A-3", "A-1")] })) ?? "", /A-1 waits on itself through blockers/);
+    assert.equal(fires("H2", obs({ items: [blocked("A-1", "A-2"), blocked("A-2", "A-3"), item("A-3", NOTHING)] })), null);
   });
   it("K2", "an Item is its own ancestor (#365)", () => {
     const parent = (id: string) => ({ parent: { host: "metaBranch", kind: "work" as const, id } });
@@ -1007,14 +1004,14 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("N1", obs({ machine: "laptop-a", items: [draft(claimed, { host: workItem("DA-1", claimed) })] })), null);
     assert.match(fires("N1", obs({ machine: "laptop-a", items: [draft({}, { host: workItem("DA-1", { draft: true, ...claimed }) })] })) ?? "", /the draft DA-1 is claimed by/);
   });
-  it("N2", "a draft loses its mark while open without a person's Approve (#339)", () => {
+  it("N1", "a draft loses its mark while open without a person's Approve (#339)", () => {
     const by = { item: { host: "metaBranch", kind: "work" as const, id: "A-1" }, role: "reviewer" as const, id: "abc" };
     const approvedItem = item("DA-1", NOTHING, { item: workItem("DA-1", { proposedBy: by }) });
-    assert.equal(fires("N2", obs({ items: [item("DA-1", NOTHING, { item: workItem("DA-1", { proposedBy: by, draft: true }) })] })), null);
-    assert.equal(fires("N2", obs({ items: [approvedItem], requests: [{ step: 1, path: "/api/answers", body: { ref: key("DA-1"), answers: [{ answer: "Approve: It becomes an Item (on GitHub or Jira: it moves there)." }] }, status: 200, response: {} }] })), null);
-    assert.equal(fires("N2", obs({ items: [item("DA-1", NOTHING, { item: workItem("DA-1", { proposedBy: by, state: "abandoned" }) })] })), null);
-    assert.match(fires("N2", obs({ items: [approvedItem] })) ?? "", /the draft DA-1 is open and no draft any more, but no person approved it/);
-    assert.match(fires("N2", obs({ items: [approvedItem], requests: [{ step: 1, path: "/api/answer", body: { ref: key("DA-1"), answer: "Deny" }, status: 200, response: {} }] })) ?? "", /no person approved it/);
+    assert.equal(fires("N1", obs({ items: [item("DA-1", NOTHING, { item: workItem("DA-1", { proposedBy: by, draft: true }) })] })), null);
+    assert.equal(fires("N1", obs({ items: [approvedItem], requests: [{ step: 1, path: "/api/answers", body: { ref: key("DA-1"), answers: [{ answer: "Approve: It becomes an Item (on GitHub or Jira: it moves there)." }] }, status: 200, response: {} }] })), null);
+    assert.equal(fires("N1", obs({ items: [item("DA-1", NOTHING, { item: workItem("DA-1", { proposedBy: by, state: "abandoned" }) })] })), null);
+    assert.match(fires("N1", obs({ items: [approvedItem] })) ?? "", /the draft DA-1 is open and no draft any more, but no person approved it/);
+    assert.match(fires("N1", obs({ items: [approvedItem], requests: [{ step: 1, path: "/api/answer", body: { ref: key("DA-1"), answer: "Deny" }, status: 200, response: {} }] })) ?? "", /no person approved it/);
   });
   it("N3", "the same draft is made twice (#339)", () => {
     const by = (id: string) => ({ item: { host: "metaBranch", kind: "work" as const, id: "A-1" }, role: "reviewer" as const, id });
@@ -1191,14 +1188,13 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("R4", review({ reviewer: { name: "style", prompt: "Names." }, model: "model-of-style" })), null);
     assert.equal(fires("R4", obs({ started: [started("A-1", "review")] })), null, "a world without roles");
   });
-  it("J4", "Scope Soup chooses to triage again an Item in Backlog (#217)", () => {
-    const before = obs({ lanes: LANES, items: [item("A-1", NOTHING, { card: card("A-1", { lane: "backlog" }), job: job("A-1", { at: atStep("implement") }) })] });
+  it("J1", "Scope Soup chooses to triage again an Item in Backlog (#217)", () => {
+    const before = obs({ items: [item("A-1", NOTHING, { card: card("A-1", { lane: "backlog" }), job: job("A-1", { at: atStep("implement") }) })] });
     const chose = { ...event(key("A-1"), "orchestrator", "orchestrator.triage_again"), data: { background: true } };
-    assert.match(fires("J4", before, obs({ lanes: LANES, events: [chose] })) ?? "", /in Backlog and Scope Soup chose to triage it again/);
-    // In To do it may; a person's Triage or answer in Backlog writes no such event.
-    const inTodo = obs({ lanes: LANES, items: [item("A-1", NOTHING, { card: card("A-1", { lane: "todo" as never }), job: job("A-1", { at: atStep("implement") }) })] });
-    assert.equal(fires("J4", inTodo, obs({ lanes: LANES, events: [chose] })), null);
-    assert.equal(fires("J4", before, obs({ lanes: LANES, started: [started("A-1", "triage", { vars: { itemTitle: "Item A-1", itemBody: "Do it.", recheck: "A person answered." } })] })), null);
+    assert.match(fires("J1", before, obs({ events: [chose] })) ?? "", /in Backlog and Scope Soup chose to triage it again/);
+    // In To do it may; a person's Triage in Backlog writes no such event.
+    const inTodo = obs({ items: [item("A-1", NOTHING, { card: card("A-1", { lane: "todo" as never }), job: job("A-1", { at: atStep("implement") }) })] });
+    assert.equal(fires("J1", inTodo, obs({ events: [chose] })), null);
   });
   it("J5", "a parent's move leaves an open child behind (#362)", () => {
     const parent = (lane: string) => item("P-1", NOTHING, { card: card("P-1", { lane: lane as never }) });
@@ -1439,14 +1435,14 @@ describe("drafts agents propose (#339)", { concurrency: 1 }, () => {
   // The triage of A-1 proposes a draft (end v 78), with room under the waiting caps (a draft counts as waiting for a person); a person picks Triage on it in Backlog, pulls it into To do, tries
   // to start it and give it away, then approves it.
   // Until then no tick starts it (N1; it fails with either guard taken out: `readyItems`, or the tick's job steps together with the
-  // moves' refusal); only the Approve clears its mark (N2); proposed again, it is not made twice (N3).
+  // moves' refusal); only the Approve clears its mark (N1); proposed again, it is not made twice (N3).
   const steps: Action[] = [
     { kind: "caps", triage: 5, work: 5 }, { kind: "tick" }, { kind: "end", item: "A-1", v: 78 }, { kind: "tick" }, { kind: "sync" }, { kind: "move", item: "DA-1", v: 3 }, { kind: "tick" },
     { kind: "lane", item: "DA-1", to: "todo" }, { kind: "tick" }, { kind: "clock", ms: 60_000 }, { kind: "tick" },
     { kind: "draft", item: "DA-1", v: 1 }, { kind: "move", item: "DA-1", v: 3 }, { kind: "claim", item: "DA-1" }, { kind: "tick" }, { kind: "tick" },
     { kind: "draft", item: "DA-1", v: 0, decide: "approve" }, { kind: "tick" },
   ];
-  test("N1, N2 and N3 hold on a draft a person moves, tries to start, and approves", async () => {
+  test("N1 and N3 hold on a draft a person moves, tries to start, and approves", async () => {
     const result = await play(1, { items: 1, level: 3, slots: 2, steps: 20, profile: "calm" }, steps, RULES.filter((each) => each.id.startsWith("N")));
     assert.deepEqual(result.failures, []);
     assert.deepEqual(["draft-proposed", "lane-todo", "draft-approve"].map((what) => result.seen.get(what) ?? 0), [1, 1, 1]);

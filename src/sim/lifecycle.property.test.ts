@@ -95,7 +95,7 @@ it("random runs keep the lifecycle rules, apart from the known failures, and rea
     const wanted = ["not-started", "session", "nothing", "queue", "person(answer)", "person(rewrite)", "person(not-ready)", "person(holds)", "start(slot)", "start(timer)", "start(same-files)", "start(switch)", "start(level)", "start(usage)", "start(pace)", "tick(paced)"];
     // Seen in the long run only: the normal run's few seeds do not reach an escalation, and reach a blocked Item only by chance (a
     // blockedBy link from a triage that settles while the other Item is open; since #229 none of the 8 seeds does).
-    // B9, B10 and J4 must not hold over nothing: the long run reaches triages taken again within the share.
+    // B9, B10 and J1 must not hold over nothing: the long run reaches triages taken again within the share.
     if (LONG) assert.ok(totals.retriagedInShare > 0, "no triage was taken again within the share");
     // A person's review before the merge queue (#462) is reached in the long run, where a third of the seeds have it.
     if (LONG) wanted.push("person(escalated)", "blocker", "start(cap)", "tick(triage-capped)", "tick(work-capped)", "person(review)");

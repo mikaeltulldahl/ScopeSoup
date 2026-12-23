@@ -81,7 +81,6 @@ const READINGS: Record<string, Reading> = {
     why: "a rewrite decided on GitHub is settled by the board that decided it; when that board's request broke after its comment landed, this machine goes on once DECIDED_WAIT_MS is over (#432); and going on takes a claim, which waits while the records' remote cannot be reached (#486)",
     as: (o) => ({ ...o, ...(isTick(o) && o.github?.recordsDown ? { action: { kind: "sync" } } : {}), items: o.items.filter((i) => !decidedLately(i, o.at)) }),
   },
-  H2: shownRing("GitHub takes a ring of blockers, or a child blocked by its parent (with Scope Soup's parents waiting for their children, a ring too), made there by a person or with a link of the board's before the next read of the relationships: the board shows it as a person's to end"),
   B7: {
     why: "an Accept whose connection broke after the description was written leaves the rewrite waiting over the new text; pressed again it posts only the decision",
     as: (o) => ({ ...o, items: o.items.filter((i) => { const ask = askOf(i.job); return !(ask?.is === "rewrite" && ask.posted && squash(ask.rewrite.original) !== squash(ask.rewrite.text) && squash(i.item.body ?? "") === squash(ask.rewrite.text)); }) }),
@@ -116,8 +115,8 @@ const READINGS: Record<string, Reading> = {
     },
   },
   A6: tickTime("each write to GitHub takes time, and a timer may run out while the tick writes"),
-  K5: {
-    why: "as H2; and GitHub lets people link two issues to block each other, which Scope Soup cannot stop: a ring through a link a person made on GitHub is theirs (shown to them, H1)",
+  H2: {
+    why: "GitHub takes a ring of blockers, or a child blocked by its parent (with Scope Soup's parents waiting for their children, a ring too), made there by a person or with a link of the board's before the next read of the relationships: the board shows it as a person's to end; and GitHub lets people link two issues to block each other, which Scope Soup cannot stop: a ring through a link a person made on GitHub is theirs (shown to them, H1)",
     as: (o, memo) => {
       const made = (memo.made ??= {}) as Record<string, true>;
       for (const r of o.requests) {
@@ -183,7 +182,7 @@ const READINGS: Record<string, Reading> = {
 /** What a rule needs no GitHub reading of, and cannot hold here. */
 const LEFT_OUT: Record<string, string> = {
   L2: "there is no assign on the board for an issue: its assignee is set on GitHub",
-  N1: "no drafts are played here: they are on the meta branch beside GitHub", N2: "as N1", N3: "as N1",
+  N1: "no drafts are played here: they are on the meta branch beside GitHub", N3: "as N1",
   O1: "no restructurings are played here", O2: "as O1", O3: "as O1", O4: "as O1",
 };
 

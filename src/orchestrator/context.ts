@@ -103,7 +103,7 @@ export function createLog(store: Store, at: string, jobs: () => Jobs | null): Pi
 /**
  * Event data for a catch that reports a caught error: `thrown: true` unless it is an error a host gives on purpose (down, refused,
  * gone, already answered, not ours), so that a programming error hiding behind a catch can be told from a host that did not answer
- * (the simulator's rule G4 reads it).
+ * (the simulator's rule G2 reads it).
  */
 export function thrownData(error: unknown): { thrown: true } | Record<string, never> {
   const host = error instanceof WriteLater || error instanceof WorkGone || error instanceof AlreadyAnswered || error instanceof BodyChanged || error instanceof NotScopeSoups || error instanceof TooLarge;

@@ -151,7 +151,7 @@ it("seed 161: a question answered on another machine's board is not asked again 
 
 // Two machines each wrote one link of a ring of waits, the second before it had read the first (#390). H2 failed on seed 120.
 it("seed 120: a link is planned on what the other machines shared, so two machines make no ring of waits (#390)", async () => {
-  await holds150([120], ["H2", "K5", "H1"]);
+  await holds150([120], ["H2", "H1"]);
 });
 
 // A smaller size set on a board without the parked job left the question open (seed 16), an answered question of the implement step

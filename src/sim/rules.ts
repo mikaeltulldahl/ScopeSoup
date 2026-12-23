@@ -72,6 +72,22 @@ function toRebuild(o: Observation, prev: Observation | undefined, memo: Record<s
   return rebuild;
 }
 
+/** An Item that following `edges` from it comes back to, if there is one. */
+function ringIn(edges: ReadonlyMap<string, readonly string[]>): string | undefined {
+  return [...edges.keys()].find((start) => {
+    const seen = new Set<string>();
+    const todo = [...edges.get(start)!];
+    while (todo.length > 0) {
+      const at = todo.pop()!;
+      if (at === start) return true;
+      if (seen.has(at)) continue;
+      seen.add(at);
+      todo.push(...(edges.get(at) ?? []));
+    }
+    return false;
+  });
+}
+
 /** The action is a tick with a person acting at one of its awaits other than a session start (#451). */
 const meanwhile = (o: Observation): boolean => o.action.kind === "inside-tick" && o.action.after !== undefined;
 /**
@@ -815,16 +831,10 @@ export const RULES: Rule[] = [
   // --- D. Limits ---
   {
     id: "D1",
-    why: "Live sessions never exceed maxParallelSessions as it was when the newest started.",
+    why: "Live sessions are counted and known: never more than maxParallelSessions as it was when the newest started, at most one per Item, and the job names it.",
     check(o) {
       const newest = o.started.at(-1);
-      return newest && o.liveCount > newest.limitAtStart ? `${o.liveCount} sessions live, over the limit of ${newest.limitAtStart}` : null;
-    },
-  },
-  {
-    id: "D2",
-    why: "At most one live session per Item, and the job names it.",
-    check(o) {
+      if (newest && o.liveCount > newest.limitAtStart) return `${o.liveCount} sessions live, over the limit of ${newest.limitAtStart}`;
       return first(o.items, (i) => {
         if (i.live.length > 1) return `${i.id} has ${i.live.length} live sessions`;
         if (i.live.length === 1 && sessionIdOf(i.job) && sessionIdOf(i.job) !== i.live[0]!.id) return `${i.id}'s job names session ${sessionIdOf(i.job)}, but ${i.live[0]!.id} runs`;
@@ -870,9 +880,15 @@ export const RULES: Rule[] = [
   },
   {
     id: "D5",
-    why: "No session starts while usage is inside the reserve.",
+    why: "Usage is paced (#223): no session starts once a window is at its budget; with sessions running none starts while a window is over its pace line even at the end of the longest session; with none running none starts while a window is over its line now and not fresh.",
     check(o, prev) {
-      return prev?.usageReserve && o.started.length > 0 ? `a ${o.started[0]!.role} session started while usage was in the reserve` : null;
+      if (prev?.usageReserve && o.started.length > 0) return `a ${o.started[0]!.role} session started while usage was in the reserve`;
+      if (!prev || !isTick(o) || o.started.length === 0) return null;
+      // Read at the tick's own time (its reading is not changed by the tick; with several machines the clock may have moved since this
+      // machine's step before), with what ran before it.
+      if (prev.liveCount === 0 && o.kickBlocked) return `${o.started.length} session(s) started with nothing running while a usage window was over its pace line and not fresh`;
+      if (prev.liveCount > 0 && o.overPace) return `${o.started.length} session(s) started while a usage window was over its pace line, with ${prev.liveCount} running before`;
+      return null;
     },
   },
   {
@@ -895,18 +911,6 @@ export const RULES: Rule[] = [
         if (fresh && waiting >= prev.caps.work) return `new work started on ${s.item.split(":").pop()} while ${waiting} things waited for a person (the cap on new work is ${prev.caps.work})`;
         return null;
       });
-    },
-  },
-  {
-    id: "D10",
-    why: "Pace by the pace line (#223): with sessions running none starts while a window is over its line even at the end of the longest session; with none running none starts while a window is over its line now and not fresh, so one session at a time waits too.",
-    check(o, prev) {
-      if (!prev || !isTick(o) || o.started.length === 0) return null;
-      // Read at the tick's own time (its reading is not changed by the tick; with several machines the clock may have moved since this
-      // machine's step before), with what ran before it.
-      if (prev.liveCount === 0 && o.kickBlocked) return `${o.started.length} session(s) started with nothing running while a usage window was over its pace line and not fresh`;
-      if (prev.liveCount > 0 && o.overPace) return `${o.started.length} session(s) started while a usage window was over its pace line, with ${prev.liveCount} running before`;
-      return null;
     },
   },
   {
@@ -1233,15 +1237,9 @@ export const RULES: Rule[] = [
   },
   {
     id: "G2",
-    why: "A failure in the middle of a tick loses nothing: the tick never throws, and the next one goes on.",
+    why: "No error is swallowed: the tick never throws, and what a catch took in a tick (the loop's tick_failed), a claim renewal or the merge queue was the host being down or refusing, not a move that threw.",
     check(o) {
-      return o.tickError ? `the tick threw: ${o.tickError.slice(0, 120)}` : null;
-    },
-  },
-  {
-    id: "G4",
-    why: "No move throws behind a catch: a thrown error in a tick (the loop's tick_failed), a claim renewal, or the merge queue is a bug; the host being down or refusing is not (those are typed host errors).",
-    check(o) {
+      if (o.tickError) return `the tick threw: ${o.tickError.slice(0, 120)}`;
       // The catches mark a caught error that is not a typed host error with `thrown: true` (`thrownData`, `src/orchestrator/context.ts`).
       for (const e of o.events) {
         const data = e.data as { reason?: unknown; thrown?: unknown };
@@ -1272,21 +1270,13 @@ export const RULES: Rule[] = [
   },
   {
     id: "H2",
-    why: "No ring of waits: following blockers from any Item never comes back to it (#168).",
+    why: "No ring of waits: following blockers from any open Item never comes back to it, neither as W has them (a parent waits on its children too) nor as the host has the links (#168, #368).",
     check(o) {
-      const edges = new Map(o.items.filter((i) => !isClosed(i)).map((i) => [i.key, i.w.kind === "blocker" ? i.w.on : []]));
-      for (const start of edges.keys()) {
-        const seen = new Set<string>();
-        const todo = [...(edges.get(start) ?? [])];
-        while (todo.length > 0) {
-          const next = todo.pop()!;
-          if (next === start) return `${start.split(":").pop()} waits for itself through its blockers`;
-          if (seen.has(next)) continue;
-          seen.add(next);
-          todo.push(...(edges.get(next) ?? []));
-        }
-      }
-      return null;
+      const open = o.items.filter((i) => !isClosed(i));
+      const waiting = ringIn(new Map(open.map((i) => [i.id, i.w.kind === "blocker" ? i.w.on.map((key) => key.split(":").pop()!) : []])));
+      if (waiting) return `${waiting} waits for itself through its blockers`;
+      const linked = ringIn(new Map(open.map((i) => [i.id, (i.host ?? i.item).blockedBy.map((each) => each.id)])));
+      return linked ? `${linked} waits on itself through blockers` : null;
     },
   },
   {
@@ -1338,7 +1328,7 @@ export const RULES: Rule[] = [
       if (prev.remote.down || o.remote.down) return null;
       // Nor while other machines' pushes kept getting in first: a claim gives up after 5 refused swaps, and the next tick tries again.
       if (o.remote.retries - prev.remote.retries >= 5) return null;
-      // The pace held the next start (#223): the room was the window's, not the slot's. D10 checks the pace from outside.
+      // The pace held the next start (#223): the room was the window's, not the slot's. D5 checks the pace from outside.
       if (o.tick.paced) return null;
       // So did the usage check: at the budget, or one session at a time while every window of the last reading has reset (a day
       // passing in the fake world, #217): the room was the usage check's, not the slot's.
@@ -1581,12 +1571,15 @@ export const RULES: Rule[] = [
     },
   },
   // --- J. Backlog and To do (#221) ---
-  // These turn on by themselves once the board has a To do lane in front of the agents' lanes (#221); until then they hold for nothing.
   {
     id: "J1",
-    why: "An agent never starts work on an Item in Backlog: agents start only from To do (#221). A person's Triage there is theirs: one triage runs, and the Item stays.",
+    why: "Agents start only from To do (#221): no session starts on an Item in Backlog, and Scope Soup never chooses to triage one there again (#217). A person's Triage there is theirs: one triage runs, and the Item stays.",
     check(o, prev) {
-      if (!todoLane(o) || !prev) return null;
+      if (!prev) return null;
+      for (const e of o.events) {
+        const before = e.kind === "orchestrator.triage_again" && e.subject ? prevOf(prev, e.subject) : undefined;
+        if (before && (before.card?.lane === "backlog" || before.item.backlog === true)) return `${before.id} is in Backlog and Scope Soup chose to triage it again`;
+      }
       return first(o.started, (s) => {
         const id = s.item.split(":").pop();
         // In Backlog before the step, or read in Backlog during it (a claim reads the Item from the host before the start, #243) with
@@ -1604,11 +1597,10 @@ export const RULES: Rule[] = [
     id: "J2",
     why: "Only a person moves an Item into To do (#221): the lane itself, or what puts work under way, which is never in Backlog (a claim, a hand-back, Implement anyway).",
     check(o, prev) {
-      const todo = todoLane(o);
-      if (!todo || !prev) return null;
+      if (!prev) return null;
       return first(o.items, (i) => {
         const before = prevOf(prev, i.key)?.card?.lane;
-        if (i.card?.lane !== todo || before !== "backlog") return null;
+        if (i.card?.lane !== "todo" || before !== "backlog") return null;
         // Or a person moved its parent, and the answer says it came along (#362).
         const cameAlong = (r: { response?: unknown }): boolean => ((r.response as { children?: { moved?: string[] } } | null | undefined)?.children?.moved ?? []).includes(i.id);
         const moved = o.requests.some((r) => r.status === 200 && (r.item === i.id ? personIntoTodo(r) : movedTo(r) === "todo" && cameAlong(r)));
@@ -1624,26 +1616,13 @@ export const RULES: Rule[] = [
       const seen = (memo.seen ??= {}) as Record<string, true>;
       const before = { ...seen };
       for (const i of o.items) seen[i.key] = true;
-      const todo = todoLane(o);
-      if (!todo || !prev) return null;
+      if (!prev) return null;
       return first(o.items, (i) => {
-        if (before[i.key] || prevOf(prev, i.key) || i.card?.lane !== todo) return null;
+        if (before[i.key] || prevOf(prev, i.key) || i.card?.lane !== "todo") return null;
         const filed = o.requests.some((r) => r.status === 200 && r.path === "/api/items" && r.body.todo === true)
           // A new Item of a restructuring a person accepted, on any machine's board, lands where the Item they restructured is.
           || [...(o.ledger.restructured?.values() ?? [])].some((each) => each.writes.some((write) => write.id === i.id && !write.before));
         return filed ? null : `${i.id} is new and landed in To do`;
-      });
-    },
-  },
-  {
-    id: "J4",
-    why: "Backlog is never triaged again on its own: Scope Soup chooses no triage again (its triage_again event) for an Item in Backlog; a person's Triage there, or their answer, is theirs (#217, #221).",
-    check(o, prev) {
-      if (!todoLane(o) || !prev) return null;
-      return first(o.events.filter((e) => e.kind === "orchestrator.triage_again" && e.subject), (e) => {
-        const before = prevOf(prev, e.subject!);
-        const inBacklog = before?.card?.lane === "backlog" || before?.item.backlog === true;
-        return inBacklog ? `${before!.id} is in Backlog and Scope Soup chose to triage it again` : null;
       });
     },
   },
@@ -1760,25 +1739,6 @@ export const RULES: Rule[] = [
     },
   },
   {
-    id: "K5",
-    why: "Blockers never make a ring: no open Item waits, through the open Items' blockers, on itself (#168, #368).",
-    check(o) {
-      const open = new Map(o.items.filter((i) => !isClosed(i)).map((i) => [i.id, (i.host ?? i.item).blockedBy.map((each) => each.id)]));
-      return first([...open.keys()], (start) => {
-        const seen = new Set<string>();
-        const queue = [...(open.get(start) ?? [])];
-        while (queue.length > 0) {
-          const at = queue.shift()!;
-          if (at === start) return `${start} waits on itself through blockers`;
-          if (seen.has(at) || !open.has(at)) continue;
-          seen.add(at);
-          queue.push(...open.get(at)!);
-        }
-        return null;
-      });
-    },
-  },
-  {
     id: "K6",
     why: "A parent waits on its open children as on its blockers (#386): no session of its starts while a child of it is open, before and after the step; only a person's Triage pick runs anyway (#156). Its work starts like any Item's once they are done.",
     check(o, prev) {
@@ -1798,15 +1758,8 @@ export const RULES: Rule[] = [
     id: "K2",
     why: "No Item is ever its own parent or ancestor: a parent that would make a loop is refused before anything is written (#365).",
     check(o) {
-      const parents = new Map(o.items.map((i) => [i.id, (i.host ?? i.item).parent?.id]));
-      return first(o.items, (i) => {
-        const seen = new Set<string>([i.id]);
-        for (let at = parents.get(i.id); at !== undefined; at = parents.get(at)) {
-          if (seen.has(at)) return `${i.id} is in a loop of parents (${[...seen].join(" < ")} < ${at})`;
-          seen.add(at);
-        }
-        return null;
-      });
+      const loop = ringIn(new Map(o.items.map((i) => { const parent = (i.host ?? i.item).parent?.id; return [i.id, parent === undefined ? [] : [parent]]; })));
+      return loop ? `${loop} is in a loop of parents` : null;
     },
   },
   // --- L. A person's size and paths, and assigning (#369, #370) ---
@@ -1858,9 +1811,15 @@ export const RULES: Rule[] = [
   // --- N. Drafts agents propose (#339) ---
   {
     id: "N1",
-    why: "A draft Item an agent proposed never gets a session or an agent's claim until a person approves it, whatever lane a person moved it to (#339).",
-    check(o) {
-      return first(o.items, (i) => {
+    why: "A draft an agent proposed is no work until a person approves it (#339): it gets no session and no agent's claim, whatever lane it is in, and its mark goes only by an Approve the server accepted (or its close).",
+    check(o, _prev, memo) {
+      const approved = (memo.approved ??= {}) as Record<string, true>;
+      for (const r of [...o.requests, ...(o.requestsElsewhere ?? [])]) {
+        // An Approve is the answer to the draft's question (`/api/answer` or `/api/answers`) the server accepted.
+        const said = r.path === "/api/answer" ? [r.body.answer] : r.path === "/api/answers" && Array.isArray(r.body.answers) ? (r.body.answers as { answer?: unknown }[]).map((each) => each?.answer) : [];
+        if (r.status === 200 && typeof r.body.ref === "string" && said.some((answer) => typeof answer === "string" && draftAction(answer) === "approve")) approved[r.body.ref] = true;
+      }
+      const worked = first(o.items, (i) => {
         if (!i.item.draft && !i.host?.draft) return null;
         if (i.live.length > 0) return `the draft ${i.id} has a ${i.live[0]!.role} session`;
         // The claim is read on the host, and so is the mark it is judged by: a draft approved and claimed on another machine's board is
@@ -1869,18 +1828,7 @@ export const RULES: Rule[] = [
         if (on.draft && on.holder?.actor.bot) return `the draft ${i.id} is claimed by ${on.holder.actor.name}`;
         return null;
       });
-    },
-  },
-  {
-    id: "N2",
-    why: "A draft becomes an Item (its mark gone while it is open) only by a person's Approve the server accepted: nothing makes it work before (#339; on GitHub or Jira, nothing is written there before).",
-    check(o, _prev, memo) {
-      const approved = (memo.approved ??= {}) as Record<string, true>;
-      for (const r of [...o.requests, ...(o.requestsElsewhere ?? [])]) {
-        // An Approve is the answer to the draft's question (`/api/answer` or `/api/answers`) the server accepted.
-        const said = r.path === "/api/answer" ? [r.body.answer] : r.path === "/api/answers" && Array.isArray(r.body.answers) ? (r.body.answers as { answer?: unknown }[]).map((each) => each?.answer) : [];
-        if (r.status === 200 && typeof r.body.ref === "string" && said.some((answer) => typeof answer === "string" && draftAction(answer) === "approve")) approved[r.body.ref] = true;
-      }
+      if (worked) return worked;
       return first(o.items, (i) => (i.item.proposedBy && !i.item.draft && !isClosed(i) && !approved[i.key] ? `the draft ${i.id} is open and no draft any more, but no person approved it` : null));
     },
   },
@@ -2354,11 +2302,6 @@ function personTriage(r: { path: string; status: number; body: Record<string, un
   if (r.path !== "/api/item/pick" || (r.status !== 200 && r.status !== 202)) return false;
   const steps = Array.isArray(r.body.steps) ? (r.body.steps as Record<string, unknown>[]) : [];
   return steps.some((step) => step.kind === "move" && step.to === "triage");
-}
-
-/** The To do lane's id, once the board has one (#221); undefined before. */
-function todoLane(o: Observation): string | undefined {
-  return o.lanes.find((lane) => lane === "todo" || lane === "to-do");
 }
 
 export const RULE_IDS = RULES.map((rule) => rule.id);
