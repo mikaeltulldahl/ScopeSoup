@@ -22,6 +22,7 @@ import { loadSnapshot } from "../server/snapshot.ts";
 import { openStore } from "../store/store.ts";
 import { AlreadyAnswered } from "../ports/host.ts";
 import { overturnItem, splitAssumptionId } from "./assumptions.ts";
+import { waitingForPerson } from "./pacing.ts";
 import { createHostActions } from "./hostActions.ts";
 import { keepOverturn, overturnsFor } from "./overturns.ts";
 import type { Actions } from "./ports.ts";
@@ -148,7 +149,7 @@ test("an overturn's new Item carries the answer as the decision: rework before t
   assert.match(revert.body, /A-3's change has merged\. Change the code to follow a person's decision, or revert/);
 });
 
-test("the board shows how many decisions an Item has open, and none is your turn; POST /api/decisions sends the picks of an Item together", async () => {
+test("the board shows how many decisions an Item has open, and Your turn lists the Item; POST /api/decisions sends the picks of an Item together", async () => {
   const store = openStore(":memory:");
   const now = new Date("2026-11-22T12:00:00Z");
   const decision = (id: string, at: string, settled?: Assumption["settled"]): Assumption => ({ id, at, question: `Q ${id}?`, chosen: "x", others: [], why: "", ...(settled ? { settled } : {}) });
@@ -156,9 +157,11 @@ test("the board shows how many decisions an Item has open, and none is your turn
   store.put(item("1", [decision("a", "2026-11-22T09:00:00Z"), decision("old", "2026-11-01T09:00:00Z", { verdict: "accepted", at: "2026-11-02T09:00:00Z", by: "robin" })]), "sync", now.toISOString());
   store.put(item("2", [decision("b", "2026-11-22T11:00:00Z"), decision("c", "2026-11-21T09:00:00Z", { verdict: "accepted", at: "2026-11-21T10:00:00Z", by: "robin" })]), "sync", now.toISOString());
   const board = buildBoard(loadSnapshot(store, new Date().toISOString()), now);
-  // The cards count the open ones only; none is your turn.
+  // The cards count the open ones only, and each Item is in Your turn once.
   assert.deepEqual(board.lanes.flatMap((lane) => lane.cards).map((card) => [card.label, card.openDecisions]).sort(), [["#1", 1], ["#2", 1]]);
-  assert.deepEqual(board.yourTurn, []);
+  assert.deepEqual(board.yourTurn.map((card) => [card.label, card.waits]), [["#1", "1 decision to look at"], ["#2", "1 decision to look at"]]);
+  // The limits on new work count what the list has: two Items here, so by default no new triage starts, and the board says why.
+  assert.equal(waitingForPerson(store.list<WorkItem>("work"), {}), board.yourTurn.length);
   assert.deepEqual(buildItemPage(loadSnapshot(store, new Date().toISOString()), "fake:work:2", now)?.assumptions.map((each) => each.id), ["c", "b"]);
 
   // A third Item with three open decisions, sent together; its change is under way, so an overturn goes into the work.

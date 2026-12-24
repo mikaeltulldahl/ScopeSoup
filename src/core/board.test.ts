@@ -288,6 +288,29 @@ test("a person's turn on the board: theirs is yours, another person's names them
   assert.deepEqual(planned.lanes.find((lane) => lane.lane === "todo")!.cards.map((card) => [card.label, card.position]), [["#2", 1], ["#1", 2]]);
 });
 
+test("an open Item with decisions to look at is in Your turn, after what waits for an answer, once, until each is settled or it is closed", () => {
+  const decision = (id: string, minutes: number, settled = false) => ({ id, at: at(minutes), question: "Which name?", chosen: "a", others: ["b"], why: "", ...(settled ? { settled: { verdict: "accepted" as const, at: at(0), by: "mira" } } : {}) });
+  const works = [
+    work(1, { state: "doing", assumptions: [decision("a", -9), decision("b", -30), decision("c", -99, true)] }),
+    work(2, { state: "doing", assumptions: [decision("d", -40)] }),
+    work(3, { state: "doing", assumptions: [decision("e", -5, true)] }),
+    work(4, { state: "done", hostState: "closed", assumptions: [decision("f", -5)] }),
+    work(5, { needsDecision: true, assumptions: [decision("g", -5)] }),
+    work(6, { needsDecision: true }),
+    work(7),
+  ];
+  const snap = { ...snapshot({ works, sessions: [session("s1", ref("work", 1), { startedAt: at(-3) })] }), level: 4 };
+  const board = buildBoard(snap, now, undefined, { person: "mira", machine: "laptop-a" });
+  assert.deepEqual(board.yourTurn.map((card) => [card.label, card.waits, card.tone, card.since]), [
+    ["#5", "1 question", "yours", T0], ["#6", "1 question", "yours", T0],
+    ["#2", "1 decision to look at", "yours", at(-40)], ["#1", "2 decisions to look at", "yours", at(-30)],
+  ]);
+  assert.equal(board.yourTurn.at(-1)!.reason, "Accept or overturn 2 decisions its implementor made without asking; the work goes on meanwhile");
+  // Its card in the lane still says what the work does.
+  const lane = board.lanes.flatMap((each) => each.cards).find((card) => card.label === "#1")!;
+  assert.deepEqual([lane.actor, lane.tone, lane.openDecisions, lane.waits], ["agent", "moving", 2, undefined]);
+});
+
 test("the item page names whose turn it is", () => {
   const snap = snapshot({ works: [work(1, { holder: { actor: { id: "bob@b", name: "bob on b" } } })] });
   assert.deepEqual(buildItemPage(snap, ref("work", 1), now, undefined, { person: "alice", machine: "a" })?.person, { name: "bob", mine: false });

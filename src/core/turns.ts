@@ -67,6 +67,11 @@ function isOpen(item: WorkItem): boolean {
   return item.state !== "done" && item.state !== "abandoned";
 }
 
+/** How many decisions the item's implementor made itself that no person has accepted or overturned yet. */
+export function openDecisions(item: Pick<WorkItem, "assumptions">): number {
+  return (item.assumptions ?? []).filter((each) => !each.settled).length;
+}
+
 /** For each open item: how many open items are transitively blocked behind it. */
 export function computeUnblocks(works: readonly WorkItem[]): Map<string, number> {
   const open = works.filter(isOpen);
@@ -593,9 +598,27 @@ export function isMyTurn(turn: Pick<Turn, "actor" | "person">, self?: Self): boo
   return !self?.person || isSelfPerson(turn.person, self);
 }
 
-/** The viewer's list: everyone's turns and the viewer's own, most unblocking first, then longest waiting. */
-export function yourTurn<T extends { turn: Turn }>(assessments: readonly T[], self?: Self): T[] {
-  return assessments
-    .filter((assessment) => isMyTurn(assessment.turn, self))
-    .sort((a, b) => (b.turn.unblocks ?? 0) - (a.turn.unblocks ?? 0) || (a.turn.since ?? "").localeCompare(b.turn.since ?? ""));
+/**
+ * The decisions to look at on an open Item, as an entry of Your turn. Its card in the lane keeps its own turn: the work goes on meanwhile.
+ * They are listed because they count as waiting for a person (`countWaiting`), and stop doing so once the Item is closed.
+ */
+function decisionsEntry(assessment: Assessment): Assessment | null {
+  const { item } = assessment.situation;
+  const open = isOpen(item) ? openDecisions(item) : 0;
+  if (open === 0) return null;
+  const { person: _person, ...turn } = assessment.turn;
+  const since = (item.assumptions ?? []).filter((each) => !each.settled).map((each) => each.at).sort()[0]!;
+  const count = `${open} decision${open === 1 ? "" : "s"}`;
+  return { ...assessment, tone: "yours", turn: { ...turn, actor: "anyone", since, waits: `${count} to look at`, reason: `Accept or overturn ${count} its implementor made without asking; the work goes on meanwhile` } };
+}
+
+/**
+ * The viewer's list: everyone's turns and the viewer's own, most unblocking first, then longest waiting; after them, in the same order,
+ * the other Items with decisions to look at.
+ */
+export function yourTurn(assessments: readonly Assessment[], self?: Self): Assessment[] {
+  const order = (a: Assessment, b: Assessment): number => (b.turn.unblocks ?? 0) - (a.turn.unblocks ?? 0) || (a.turn.since ?? "").localeCompare(b.turn.since ?? "");
+  const mine = assessments.filter((assessment) => isMyTurn(assessment.turn, self));
+  const decisions = assessments.filter((assessment) => !isMyTurn(assessment.turn, self)).map(decisionsEntry).filter((entry) => entry !== null);
+  return [...mine.sort(order), ...decisions.sort(order)];
 }

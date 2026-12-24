@@ -31,7 +31,7 @@ An Item is one piece of work: a title, a description, a state. This one is from 
 2. **Triage.** You move it to To do. A read-only session reads the Item and the code and reports: ready, size small, three files it expects to touch, and two questions (how to show a negative volume; round before or after picking the unit). Each question comes with options and a recommendation. It also proposes a clearer description, shown as a diff to accept, edit or reject.
 3. **Your turn.** The Item appears in the "Your turn" list at the top of the board. You answer; nothing else on the board waits for you.
 4. **In progress.** An implementor session works in its own git worktree, on the branch `scopesoup/L-1`, never in your checkout. Another Item that triage says will touch the same files waits until this one is done.
-5. **Decisions.** The implementor lists the cheap choices it made without asking ("exactly 1000 L stays in litres"), each with Accept or Overturn. An expensive or irreversible choice stops the session with a question instead.
+5. **Decisions.** The implementor lists the cheap choices it made without asking ("exactly 1000 L stays in litres"), each with Accept or Overturn. They wait in Your turn while the work goes on. An expensive or irreversible choice stops the session with a question instead.
 6. **In review.** A second session reads the change. Findings marked `must` go back to the implementor. Separate work the reviewer found becomes draft Items, which nobody starts until you approve them.
 7. **Merge queue.** Scope Soup merges the newest main into the change, runs your check command on that exact commit, and pushes it fast-forward only if the check passed.
 8. **Done.**

@@ -122,7 +122,7 @@ From a release, `scopesoup start` in the project's repository does the same with
 
 ## Reading the board
 
-The overview starts with **Your turn**: everything that waits for a person (questions, decisions, escalations, rewrites to accept, drafts, your own holds). A question is in every person's Your turn until someone answers it; there is no login: pick who you are at the top of the board (kept in that browser only). Below it, the lanes, left to right:
+The overview starts with **Your turn**: everything that waits for a person (questions, escalations, rewrites to accept, drafts, your own holds), then the Items with decisions their implementor made and nobody has looked at. A question is in every person's Your turn until someone answers it; there is no login: pick who you are at the top of the board (kept in that browser only). Below it, the lanes, left to right:
 
 | Lane | What is in it |
 |---|---|
@@ -341,7 +341,7 @@ Numbers under `settings` are `{ "value": n }`, with an optional `"reason"` when 
 
 **Items that change the same files** (#97, #187). A triaged Item whose implement step is next does not start while a busy Item names an overlapping path in its triage, nor while a busy Item is linked to it with a `conflictsWith` link a person made or accepted (#368). The next Item in line starts instead, and the waiting card says why. Busy is an implement step that has started, a review step, or a change not yet on main.
 
-**Decisions the implementor took.** The implementor records decisions it judged cheap to change later, shown on the Item's page for Accept or Overturn. An Overturn while the change has not merged goes into the running work; after merging it files a new Item.
+**Decisions the implementor took.** The implementor records decisions it judged cheap to change later, shown on the Item's page for Accept or Overturn. Until each has one, or the Item is done, it is in Your turn and counts as waiting for you (`waitingCapTriage`); the work goes on meanwhile. An Overturn while the change has not merged goes into the running work; after merging it files a new Item.
 
 **Usage.** The status line forecasts when each window is used up. The Usage tab shows the account, the same on every project's board: the meters, the budgets and the history, split into what was used outside Scope Soup, by this project and by each other project on the machine; below it, this project's sessions by role.
 

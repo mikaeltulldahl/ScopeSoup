@@ -15,6 +15,7 @@ import { RETRIAGE_WINDOW_MS, retriageBudget } from "../core/retriage.ts";
 import type { RetriageBudget } from "../core/retriage.ts";
 import { countWaiting } from "../core/waitingCaps.ts";
 import type { WaitingCaps } from "../core/waitingCaps.ts";
+import { openDecisions } from "../core/turns.ts";
 import type { Session, SessionRole, UsageSample, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
 import { KEYS } from "../store/keys.ts";
@@ -320,7 +321,7 @@ export function waitingForPerson(items: readonly WorkItem[], jobs: Jobs): number
     const job = jobs[refKey(item.ref)];
     return {
       asks: job ? parkedForPerson(phaseOf(job)) : item.needsDecision === true,
-      openDecisions: (item.assumptions ?? []).filter((each) => !each.settled).length,
+      openDecisions: openDecisions(item),
     };
   }), open.filter((item) => item.draft).length);
 }
