@@ -7,7 +7,7 @@ import { batchProgress } from "./estimates.ts";
 import type { Self } from "./holdings.ts";
 import { actorParts, holdDetails, isSelfPerson } from "./holdings.ts";
 import type { Situation } from "./lanes.ts";
-import { currentVerdicts, isApproved, isLive, openBlockers, openChildren, owesQueue, parkedForPerson, pickedTriage, situate } from "./lanes.ts";
+import { currentVerdicts, isApproved, isLive, laneOf, openBlockers, openChildren, owesQueue, pickedTriage, situate } from "./lanes.ts";
 import { childMap, openChildrenWords, ringOf, ringWords } from "./links.ts";
 import type { Index, JobStage } from "./snapshot.ts";
 import { durationWords, ms, refLabel } from "./snapshot.ts";
@@ -104,12 +104,19 @@ export function computeUnblocks(works: readonly WorkItem[]): Map<string, number>
   return result;
 }
 
-/** Approved changes that are in no batch yet, longest-waiting first. */
+/**
+ * Approved changes that wait in the merge queue and are in no batch yet, longest-waiting first: those of the Items in the Queued lane. An
+ * approval alone is not enough: with `should` findings the change goes back to its implementor and is reviewed again first (#530).
+ */
 export function waitingQueue(index: Index): Change[] {
+  const queued = (work: Ref): boolean => {
+    const item = index.work.get(refKey(work));
+    return !item || laneOf(item, index) === "queued";
+  };
   return index.snapshot.changes
     .filter((change) => {
       if (!isApproved(change, index)) return false;
-      if (change.works.some((work) => parkedForPerson(work, index))) return false;
+      if (change.works.length > 0 && !change.works.some(queued)) return false;
       const sha = change.revisions[change.revisions.length - 1]?.sha;
       // The merge queue names a member by its Item, a host's queue by its change: either is this change's.
       const keys = new Set([refKey(change.ref), ...change.works.map(refKey)]);

@@ -176,6 +176,8 @@ export interface Observation {
   hostRead?: { version: number; items: Map<string, WorkItem> };
   /** Items in the queue's hands. */
   queued: string[];
+  /** Items the board lists as waiting in the merge queue. */
+  listed?: string[];
   /** A drain of this machine's queue runs. */
   draining: boolean;
   /** Where the Items are on GitHub: what it holds beyond the Items read from it, and whether this step's polls all came through. */
@@ -374,6 +376,7 @@ export async function observe(world: SimWorld, seed: number, action: Action, pre
     // While the host does not answer, the last read stands: Items are never removed from it, so what it had still exists (I1).
     ...(hostItems ? { hostRead: { version: world.hostVersion(), items: hostItems } } : previous?.hostRead ? { hostRead: previous.hostRead } : {}),
     draining: world.queue.draining,
+    listed: board.queue.waiting.flatMap((each) => each.items.map((link) => link.key)),
     queued: [...world.queue.waiting.keys(), ...world.queue.notices.flatMap((n) => (n.kind === "mark-merged" ? n.members.map((m) => refKey(m.change)) : n.kind === "send-back" ? [refKey(n.change)] : []))],
     ...(world.github ? { github: {
       mine: (await world.github.records.read("none")).of,

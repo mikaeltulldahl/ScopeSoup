@@ -125,6 +125,12 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("A1", owed("in-review", 3)), null);
     assert.match(fires("A1", owed("queued", 3)) ?? "", /queued lane/);
   });
+  it("A1", "an Item the merge queue's list has while its card is in another lane (#530)", () => {
+    const fixing = item("A-1", { kind: "session", role: "implement" }, { job: job("A-1", { at: atStep("implement") }), card: card("A-1", { lane: "in-progress", actor: "agent" }) });
+    assert.match(fires("A1", obs({ listed: [key("A-1")], items: [fixing] })) ?? "", /listed as waiting in the merge queue, but its card is in in-progress/);
+    assert.equal(fires("A1", obs({ listed: [], items: [fixing] })), null);
+    assert.equal(fires("A1", obs({ listed: [key("A-1")], items: [item("A-1", { kind: "queue" }, { card: card("A-1", { lane: "queued", actor: "queue" }) })] })), null);
+  });
   it("A1", "a blocker in To do, unless another machine's Scope Soup asks a person about it and this one has no job, or one the next tick drops (#282, #390)", () => {
     const blocked = (by: string, over: Partial<Observation> = {}, mine?: Job) => {
       const work = workItem("A-1", { needsDecision: true, openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true, machine: by }, question: "Which one?", options: [] }] });

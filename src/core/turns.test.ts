@@ -228,6 +228,29 @@ test("a pull request Scope Soup will not review says who it waits for", () => {
   assert.equal(turnOf(snap, 4).reason, "waiting for a reviewer session");
 });
 
+test("an approved change its implementor still works on, or that is reviewed again, is not in the queue; the next one is first in line (#530)", () => {
+  const approved = { verdicts: [verdict("review", "pass")] };
+  const running = { is: "running" as const, session: "s1" };
+  const base = snapshot({ works: [work(1, { state: "doing" }), work(2, { state: "doing" })], changes: [change(10, [1], { ...approved, updatedAt: at(-9) }), change(20, [2], { ...approved, updatedAt: at(-5) })] });
+  const queued = { subject: ref("work", 2), stage: "queue" as const, step: "review" as const, phase: { at: "queued" as const } };
+  const listed = (phase: NonNullable<typeof base.jobs>[number]["phase"]) => {
+    const snap = { ...base, level: 4, mergeQueue: "started" as const, jobs: [{ subject: ref("work", 1), stage: phase.at === "queued" ? "queue" as const : "review" as const, step: "implement" as const, phase }, queued] };
+    return [waitingQueue(buildIndex(snap)).map((each) => each.ref.id), turnOf(snap, 2).reason];
+  };
+  const alone = [["20"], "approved; waiting in the queue (position 1 of 1)"];
+  assert.deepEqual(listed({ at: "implement", why: "again", run: running }), alone);
+  assert.deepEqual(listed({ at: "implement", why: "again", run: { is: "waiting" } }), alone);
+  assert.deepEqual(listed({ at: "review", run: running }), alone);
+  // Owed to the queue, it is next in line; given to it, it is in it.
+  assert.deepEqual(listed({ at: "hand-over" })[0], ["10", "20"]);
+  assert.deepEqual(listed({ at: "queued" }), [["10", "20"], "approved; waiting in the queue (position 2 of 2)"]);
+  // Closed by a person while the queue has it: its card is in Done until the next tick drops the job.
+  const closed = { ...base, level: 4, works: [work(1, { state: "done", hostState: "closed" }), base.works[1]!], jobs: [{ ...queued, subject: ref("work", 1) }, queued] };
+  assert.deepEqual(waitingQueue(buildIndex(closed)).map((each) => each.ref.id), ["20"]);
+  // Another machine's work, with no job here: its card is not in the queue's lane, and it is not in the list either.
+  assert.deepEqual(waitingQueue(buildIndex({ ...base, level: 4, jobs: [queued] })).map((each) => each.ref.id), ["20"]);
+});
+
 test("queue reasons: position, paused, forming, cannot merge", () => {
   const approved = { verdicts: [verdict("review", "pass")] };
   const snap = snapshot({

@@ -230,6 +230,7 @@ export const RULES: Rule[] = [
           if (i.w.kind !== "queue" && i.w.kind !== "nothing" && !heldInQueue && !owedToQueue) return `${i.id} is in the ${lane} lane, but W is ${wText(i.w)}`;
         }
         if (!card) return null;
+        if (o.listed?.includes(i.key) && lane !== "queued") return `${i.id} is listed as waiting in the merge queue, but its card is in ${lane} (#530)`;
         // An owed hand-over (no person's hold, no session) waits for the merge queue in its lane from level 4, where there is one, and
         // never there below it (#507).
         if (i.job?.at.kind === "hand-over" && i.w.kind === "start" && !(rebuild[i.key] && !i.job)) {
