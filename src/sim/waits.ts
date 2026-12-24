@@ -193,7 +193,8 @@ export function waitsFor(input: WaitInput): W {
   // In Backlog after a person's one-off triage, the implement step waits for a person to move it to To do (#221); work begun
   // (a revision, an implementor's result or session, something to resume, a failed attempt, an approval to merge) is never held there.
   if (item.backlog && role === "implement" && !pickedFor(job, "implement") && newWork(job)) return start("backlog");
-  const writing = writingOf(job);
+  // An owed hand-over is made without a session and reads no description: only the step after it waits for the text.
+  const writing = job.at.kind === "hand-over" ? undefined : writingOf(job);
   if (writing && writing.from === itemTextHash(item) && Date.parse(input.now) - Date.parse(writing.at) < 30 * 60_000) return start("text");
   const begun = implementBegun(job);
   if (role === "implement" && !begun) {

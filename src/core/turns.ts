@@ -368,11 +368,26 @@ function reviewTurn(situation: Situation, change: Change, ctx: TurnContext): Dra
   return nextStepTurn(situation, ctx, { actor: "agent", tone: "waiting", since: change.updatedAt, reason: slotWords(ctx, "waiting for a reviewer session") });
 }
 
+/** Below level 2 nothing is built or merged: a change made before waits for the level. */
+const belowBuildTurn = (level: number, since: string): Draft => ({ actor: "nobody", tone: "blocked", since, reason: `its change is not merged, and at level ${level} nothing is built or merged (raise the level to go on)` });
+
 /** A change not merged below level 3, where nobody reviews: at level 2 its implementor merges it; below that nothing is built or merged. */
 function belowReviewTurn(change: Change, level: number, ctx: TurnContext): Draft {
-  if (level < 2) return { actor: "nobody", tone: "blocked", since: change.updatedAt, reason: `its change is not merged, and at level ${level} nothing is built or merged (raise the level to go on)` };
+  if (level < 2) return belowBuildTurn(level, change.updatedAt);
   const paused = ctx.index.snapshot.implement !== "started" ? ", but implementors are paused (Resume on In progress)" : "";
   return { actor: "agent", tone: paused ? "blocked" : "waiting", since: change.updatedAt, reason: `its change is not merged; nobody reviews at level 2: its implementor merges it${paused}` };
+}
+
+/**
+ * An owed hand-over below level 4, where there is no merge queue: a tick looks whether the change is merged, and resumes its implementor
+ * if not. It waits for the level or the implementors' switch, as the tick has it, and for no description to be read back.
+ */
+function owedTurn(situation: Situation, ctx: TurnContext): Draft {
+  const { snapshot } = ctx.index;
+  const since = situation.change?.updatedAt ?? situation.item.updatedAt;
+  if (snapshot.level !== undefined && snapshot.level < 2) return belowBuildTurn(snapshot.level, since);
+  if (snapshot.implement !== "started") return { actor: "agent", tone: "blocked", since, reason: "its change is not merged, and implementors are paused (Resume on In progress)" };
+  return nextStepTurn(situation, ctx, { actor: "agent", tone: "waiting", since, reason: "Scope Soup looks next whether its change is merged" });
 }
 
 function queueTurn(situation: Situation, change: Change | undefined, ctx: TurnContext): Draft {
@@ -556,6 +571,8 @@ function draft(situation: Situation, ctx: TurnContext): Draft {
     const waits = [...(words.length > 0 ? [`blocked by ${list(words)}`] : []), ...(children.count > 0 ? [`waits for its ${openChildrenWords(children, refLabel)}`] : [])];
     return { actor: "nobody", tone: "blocked", reason: waits.join("; ") };
   }
+  const job = ctx.index.jobByWork.get(key);
+  if (job?.phase.at === "hand-over" && !owesQueue(job, ctx.index)) return elsewhereTurn(job) ?? owedTurn(situation, ctx);
   const textWait = textWaitTurn(situation, ctx);
   if (textWait) return textWait;
   // Triaged, and its paths overlap those of a busy Item, or it may conflict with one: it waits for that one, not for a slot.

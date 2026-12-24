@@ -131,6 +131,16 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("A1", obs({ listed: [], items: [fixing] })), null);
     assert.equal(fires("A1", obs({ listed: [key("A-1")], items: [item("A-1", { kind: "queue" }, { card: card("A-1", { lane: "queued", actor: "queue" }) })] })), null);
   });
+  it("A1", "an owed hand-over below level 4 whose card does not say it waits for the level or the implementors, whatever text is written", () => {
+    const writing = { from: "0".repeat(16), at: AT };
+    const owed = (level: number, implement: "started" | "paused", reason: string) =>
+      obs({ action: { kind: "tick" }, level, switches: { ...obs().switches, implement }, items: [item("A-1", { kind: "start", role: "review", cause: "level" }, { job: job("A-1", { at: { kind: "hand-over", step: "review", writing } }), card: card("A-1", { lane: "in-review", actor: "nobody", reason }) })] });
+    const claimed = "held by scopesoup on laptop-a; no session is running here";
+    assert.match(fires("A1", owed(1, "started", claimed)) ?? "", /owes a hand-over at level 1/);
+    assert.equal(fires("A1", owed(1, "started", "its change is not merged, and at level 1 nothing is built or merged (raise the level to go on)")), null);
+    assert.match(fires("A1", owed(2, "paused", claimed)) ?? "", /owes a hand-over at level 2 \(implementors paused\)/);
+    assert.equal(fires("A1", owed(2, "paused", "its change is not merged, and implementors are paused (Resume on In progress)")), null);
+  });
   it("A1", "a blocker in To do, unless another machine's Scope Soup asks a person about it and this one has no job, or one the next tick drops (#282, #390)", () => {
     const blocked = (by: string, over: Partial<Observation> = {}, mine?: Job) => {
       const work = workItem("A-1", { needsDecision: true, openQuestions: [{ at: AT, by: { who: "scopesoup", agent: true, machine: by }, question: "Which one?", options: [] }] });

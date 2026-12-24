@@ -211,6 +211,25 @@ test("an approved change whose hand-over to the paused merge queue is owed waits
   assert.equal(laneOf(owed.works[0]!, buildIndex({ ...owed, level: 3 })), "in-review");
 });
 
+test("an owed hand-over below level 4 says it waits for the level or the implementors, not for a claim or a written description", () => {
+  const holder = { actor: { id: "scopesoup@laptop-a", name: "scopesoup on laptop-a", bot: true }, until: at(60) };
+  const item = work(2, { holder, body: "Old text." });
+  const text = { from: itemTextHash(item), at: at(-1) };
+  const owed = snapshot({
+    works: [item],
+    changes: [change(20, [2], { verdicts: [verdict("review", "pass")] })],
+    jobs: [{ subject: ref("work", 2), stage: "review", step: "review", phase: { at: "hand-over" } }],
+  });
+  assert.deepEqual([turnOf({ ...owed, level: 1 }, 2).actor, turnOf({ ...owed, level: 1 }, 2).reason], ["nobody", "its change is not merged, and at level 1 nothing is built or merged (raise the level to go on)"]);
+  for (const level of [2, 3]) assert.equal(turnOf({ ...owed, level, implement: "paused" }, 2).reason, "its change is not merged, and implementors are paused (Resume on In progress)");
+  assert.equal(turnOf({ ...owed, works: [{ ...item, holder: undefined }], level: 3 }, 2).reason, "Scope Soup looks next whether its change is merged");
+  const away = { ...owed, level: 1, jobs: [{ ...owed.jobs![0]!, elsewhere: { head: "1234567890", since: at(-9) } }] };
+  assert.match(turnOf(away, 2).reason, /^its work \(revision 1234567\) is on another machine and not pushed yet/);
+  // The step that follows it does wait for the text.
+  const next = { ...owed, level: 3, jobs: [{ ...owed.jobs![0]!, phase: { at: "review" as const, run: { is: "waiting" as const, text } } }] };
+  assert.match(turnOf(next, 2).reason, /^waits until the description written at a person's Accept is read back/);
+});
+
 test("a pull request Scope Soup will not review says who it waits for", () => {
   const person = { id: "ada", name: "ada" };
   const snap = snapshot({
