@@ -128,6 +128,11 @@ export interface AgentRunner {
    */
   unpushed?(branch: string, workspace?: string): Promise<boolean>;
   /**
+   * The head of the remote's branch of that name when it has commits the local branch lacks (#612), else null. Throws when the remote
+   * cannot be read. Absent where nothing is pushed.
+   */
+  pushedAhead?(branch: string): Promise<string | null>;
+  /**
    * The local and pushed Item branches of closed Items with no job here go, unless that loses work (#271): one read of the remote's
    * Item branches for all of them, and only branches that exist are touched. A done Item's branch is kept while its local commits are not
    * on the remote's branch or main, or its pushed work is not on main. An abandoned Item's is kept while any of its heads, here or pushed,

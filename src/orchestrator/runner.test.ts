@@ -161,6 +161,42 @@ test("a model in place of the role's (the implementor's by size, #159) goes to t
   await w.runner.releaseWorkspace(workspaceKey(ITEM));
 });
 
+test("a review session records the revision it started on, and one that resumes it keeps that revision (#612)", async () => {
+  const w = world("ok", { env: { FAKE_CLAUDE_OUTPUT: '{"verdict":"approve","findings":[]}' } });
+  const first = await w.runner.finished((await w.runner.start(request({ role: "review" }))).ref.id);
+  const read = await w.runner.head(workBranch(ITEM));
+  assert.equal(first.headAtStart, read);
+  assert.equal(w.store.get<Session>(first.ref)?.headAtStart, read);
+  gitIn(first.cwd!, "commit", "-q", "--allow-empty", "-m", "during the review");
+  const now = await w.runner.head(workBranch(ITEM));
+  assert.notEqual(now, read);
+  const resumed = await w.runner.finished((await w.runner.start(request({ role: "review", resume: first.agentSessionId!, message: "Go on." }))).ref.id);
+  assert.equal(resumed.headAtStart, read);
+  const fresh = await w.runner.finished((await w.runner.start(request({ role: "review" }))).ref.id);
+  assert.equal(fresh.headAtStart, now);
+  await w.runner.releaseWorkspace(workspaceKey(ITEM));
+});
+
+test("commits pushed to the Item's branch that the branch here lacks are found (#612)", async () => {
+  const w = world("ok", { env: { FAKE_CLAUDE_OUTPUT: '{"verdict":"approve","findings":[]}' } });
+  const repo = join(w.dir, "repo");
+  const remote = join(w.dir, "remote.git");
+  gitIn(w.dir, "init", "-q", "--bare", "-b", "main", remote);
+  gitIn(repo, "remote", "add", "origin", remote);
+  gitIn(repo, "push", "-q", "origin", "main");
+  const branch = workBranch(ITEM);
+  const session = await w.runner.finished((await w.runner.start(request({ role: "review" }))).ref.id);
+  assert.equal(await w.runner.pushedAhead!(branch), null, "nothing pushed");
+  gitIn(repo, "push", "-q", "origin", branch);
+  assert.equal(await w.runner.pushedAhead!(branch), null, "pushed as it is here");
+  gitIn(session.cwd!, "commit", "-q", "--allow-empty", "-m", "elsewhere");
+  const theirs = await w.runner.head(branch);
+  gitIn(repo, "push", "-q", "origin", branch);
+  gitIn(session.cwd!, "reset", "-q", "--hard", "HEAD~1");
+  assert.equal(await w.runner.pushedAhead!(branch), theirs);
+  await w.runner.releaseWorkspace(workspaceKey(ITEM));
+});
+
 test("a review role's session carries its name, and its focus goes into the prompt (#463)", async () => {
   const w = world("ok", { env: { FAKE_CLAUDE_OUTPUT: '{"verdict":"approve","findings":[]}' }, raw: { review: { roles: [{ name: "security", prompt: "Look for injection." }, { name: "style", prompt: "Names." }] } } });
   const session = await w.runner.finished((await w.runner.start(request({ role: "review", reviewer: { name: "security", prompt: "Look for injection." } }))).ref.id);

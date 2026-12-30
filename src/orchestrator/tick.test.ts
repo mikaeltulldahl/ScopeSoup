@@ -131,6 +131,8 @@ interface FakeRunner extends AgentRunner {
   main: string;
   /** The branch head the fake reports, when a test moves it (a commit); HEAD otherwise. */
   headSha?: string;
+  /** What the next review's start brings the branch to (its catch-up with another machine's pushed work, #282). */
+  catchUp?: string;
   /** Ends the newest session of an item. */
   end(itemId: string, status: SessionStatus, output?: unknown, extra?: { resumeAt?: string; endReason?: string; denied?: string[]; costUsd?: number; setupFailed?: true; setupOutcome?: string; cwd?: string; orphaned?: true }): void;
 }
@@ -230,6 +232,11 @@ function world(cfg: ProjectConfig | ConfigSource, items: WorkItem[] = []): World
         attempt: request.attempt, startedAt: now(), pid: 1000 + count, model: request.model ?? `model-of-${request.role}`, mainAtStart: runner.main,
         ...(request.reviewer ? { reviewer: request.reviewer.name, reviewerKey: roleKey(request.reviewer) } : {}),
       };
+      if (request.role === "review") {
+        if (runner.catchUp !== undefined) runner.headSha = runner.catchUp;
+        delete runner.catchUp;
+        session.headAtStart = runner.headSha ?? HEAD;
+      }
       runner.requests.push(request);
       sessions.set(request.subject.id, session);
       store.put(session, "orchestrator", now());
@@ -819,10 +826,10 @@ test("review roles: a verdict on an earlier revision does not count; that role r
   await w.run();
   await step(w, "1", "succeeded", TRIAGE_OK);
   await step(w, "1", "succeeded", IMPLEMENT_OK);
+  // The style review's start brings in another machine's work: security reads that too.
+  w.runner.catchUp = "7".repeat(40);
   await step(w, "1", "succeeded", REVIEW_OK);
   assert.deepEqual(w.job("1")!.reviewers?.map((each) => each.role), ["security"]);
-  // The branch moved before the style review ended (another machine's work it caught up with): security reads it again.
-  w.runner.headSha = "7".repeat(40);
   await step(w, "1", "succeeded", REVIEW_OK);
   assert.equal(stepAt(w.job("1")!), "review");
   assert.deepEqual(w.job("1")!.reviewers?.map((each) => each.role), ["style"]);
@@ -903,15 +910,74 @@ test("a review that started on a branch its catch-up moved (another machine's pu
   w.store.addUsageSample(usage(0.1, 0.1));
   await w.run();
   await step(w, "1", "succeeded", TRIAGE_OK);
+  // The review's start merges in work pushed elsewhere: the branch is at a new head before the reviewer reads it.
+  const merged = "4".repeat(40);
+  w.runner.catchUp = merged;
   await step(w, "1", "succeeded", IMPLEMENT_OK);
   assert.equal(w.job("1")?.head, HEAD);
-  // The review's start merged in work pushed elsewhere: the branch is at a new head when it ends.
-  const merged = "4".repeat(40);
-  w.runner.headSha = merged;
   await step(w, "1", "succeeded", REVIEW_OK);
   assert.equal(w.job("1")?.head, merged);
   assert.equal(w.job("1")?.reviewedHead, merged);
 });
+
+for (const level of [3, 4] as const) {
+  test(`level ${level}: a commit made while the reviewer works is reviewed before the change goes on (#612)`, async () => {
+    const w = world(config({ level, ...(level === 4 ? MERGES : {}) }), [item("1")]);
+    if (level === 4) w.queue = Object.assign(fakeQueue(), { sha: () => w.runner.headSha ?? HEAD });
+    w.store.addUsageSample(usage(0.1, 0.1));
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    await step(w, "1", "succeeded", IMPLEMENT_OK);
+    const later = "7".repeat(40);
+    w.runner.headSha = later;
+    await step(w, "1", "succeeded", REVIEW_OK);
+    assert.equal(w.job("1")?.reviewedHead, HEAD, "the approval is for what the reviewer read");
+    assert.equal(w.job("1")?.queued, undefined);
+    assert.deepEqual(roles(w), ["triage", "implement", "review", "review"]);
+    await step(w, "1", "succeeded", REVIEW_OK);
+    assert.equal(w.job("1")?.reviewedHead, later);
+    assert.equal(w.job("1")?.movedInReview, undefined);
+    if (level === 4) assert.equal(w.job("1")?.queued, later);
+    else assert.deepEqual(roles(w), ["triage", "implement", "review", "review", "implement"]);
+  });
+}
+
+test("review roles: a commit made while one role works has it review again (#612)", async () => {
+  const w = world(config({ level: 4, ...MERGES, review: { roles: ROLES_463 } }), [item("1")]);
+  w.queue = Object.assign(fakeQueue(), { sha: () => w.runner.headSha ?? HEAD });
+  w.store.addUsageSample(usage(0.1, 0.1));
+  await w.run();
+  await step(w, "1", "succeeded", TRIAGE_OK);
+  await step(w, "1", "succeeded", IMPLEMENT_OK);
+  await step(w, "1", "succeeded", REVIEW_OK);
+  w.runner.headSha = "7".repeat(40);
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.equal(w.job("1")?.queued, undefined);
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.equal(w.job("1")?.queued, undefined, "both roles read the new revision");
+  await step(w, "1", "succeeded", REVIEW_OK);
+  assert.equal(w.job("1")?.queued, "7".repeat(40));
+  assert.deepEqual(w.runner.requests.filter((each) => each.role === "review").map((each) => each.reviewer?.name), ["security", "style", "security", "style"]);
+});
+
+for (const byRoles of [false, true]) {
+  test(`a branch that moves during every review${byRoles ? " of the second role" : ""} goes to a person, not round and round (#612)`, async () => {
+    const w = world(config({ level: 4, ...MERGES, ...(byRoles ? { review: { roles: ROLES_463 } } : {}) }), [item("1")]);
+    w.queue = fakeQueue();
+    w.store.addUsageSample(usage(0.1, 0.1));
+    await w.run();
+    await step(w, "1", "succeeded", TRIAGE_OK);
+    await step(w, "1", "succeeded", IMPLEMENT_OK);
+    for (let n = 1; n <= 4; n++) {
+      if (byRoles) await step(w, "1", "succeeded", REVIEW_OK);
+      w.runner.headSha = String(n).repeat(40);
+      await step(w, "1", "succeeded", REVIEW_OK);
+      assert.equal(w.job("1")?.queued, undefined);
+      assert.equal(parkedOf(w.job("1"))?.as, n < 4 ? undefined : "escalated");
+    }
+    assert.match(parkedOf(w.job("1"))?.reason ?? "", /during 4 reviews in a row/);
+  });
+}
 
 test("a level change is an event, and a change built after the level went below 3 goes to the session-merge check without review", async () => {
   let state: ReturnType<ConfigSource["load"]> = { config: config({ level: 3 }), changed: true };
