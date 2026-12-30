@@ -256,6 +256,10 @@ test("a change not merged below level 3 waits for its implementor, and no reason
   const approved = snapshot({ works: [work(2)], changes: [change(20, [2], { verdicts: [verdict("review", "pass")] })] });
   assert.equal(turnOf({ ...approved, ...paused, paused: true, level: 3 }, 2).reason, "approved; at level 3 Scope Soup merges nothing itself: its implementor or a person merges it");
   assert.doesNotMatch(turnOf({ ...approved, ...paused, paused: true, level: 3 }, 2).reason, /queue/);
+  // A step of its job that waits for a timer is still to come, also while pacing or usage, which come first, hold it (#542).
+  const retry = { ...approved, level: 3, jobs: [{ subject: ref("work", 2), stage: "review" as const, step: "review" as const, phase: { at: "review" as const, run: { is: "waiting" as const, timer: { time: at(30), failures: 1, limit: false } } } }] };
+  assert.equal(turnOf(retry, 2).reason, "the review step failed once; it tries again in 30 min");
+  assert.match(turnOf({ ...retry, paced: { window: "five_hour" } } as Snapshot, 2).reason, /held back by usage pacing/);
   // At level 4 it is in the queue once its job is (#230).
   const queued = { ...approved, jobs: [{ subject: ref("work", 2), stage: "queue" as const, step: "review" as const, phase: { at: "queued" as const } }], parked: [{ subject: ref("work", 2), as: "queued" as const, reason: "Reviewed.", at: T0 }] };
   assert.equal(turnOf({ ...queued, ...paused, paused: true, level: 4 }, 2).reason, "approved, but the merge queue is paused (Resume on Merge queue)");
