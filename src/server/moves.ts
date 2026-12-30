@@ -64,6 +64,10 @@ const QUEUE_OFF = "the merge queue runs from level 4";
 
 export const ROLE_WORDS: Record<string, string> = { triage: "the triage", implement: "the implementor", review: "the reviewer" };
 
+/** Why a move to To do is refused on an Item with nothing under way; one in Backlog changes its lane in another way (#529). */
+const nothingToDrop = (lane: Lane | null): string =>
+  lane === "backlog" ? 'it is in Backlog with nothing under way, and this move only drops work under way; to put it in To do, give POST /api/item/pick the step { "kind": "lane", "lane": "todo" }' : "nothing under way to drop";
+
 /** The role of the step session that runs on the Item here, if one does. */
 export const runningRole = (input: Pick<MoveInput, "job" | "liveRole">): string | undefined => {
   const phase = input.job ? phaseOf(input.job) : undefined;
@@ -182,7 +186,7 @@ export function moveWhys(input: MoveInput): MoveWhys {
  */
 export function applyMove(jobs: Jobs, key: string, move: Move, input: MoveInput, by: string, at: string): { ok: true; reason: string } | { ok: false; why: string } {
   const said = moveWhys(input)[move];
-  if (!said) return { ok: false, why: move === "merge-queue" ? QUEUE_OFF : move === "implement" ? "only triage's not-ready verdict can be overruled" : "nothing under way to drop" };
+  if (!said) return { ok: false, why: move === "merge-queue" ? QUEUE_OFF : move === "implement" ? "only triage's not-ready verdict can be overruled" : nothingToDrop(input.lane) };
   if (said.why) return { ok: false, why: said.why };
   const id = input.item.ref.id;
   if (!jobs[key] && move === "triage" && !input.elsewhere) {

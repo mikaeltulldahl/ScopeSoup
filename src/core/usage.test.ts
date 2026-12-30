@@ -298,6 +298,9 @@ test("useWords and totalUse: dollars, an allowance's unit, the windows as an est
   assert.equal(useWords({ kind: "allowance", used: 2.25, unit: "premium requests" }), "2.3 premium requests");
   assert.equal(useWords({ kind: "windows", five_hour: 0.12, seven_day: 0.004 }), "≈ 12 % of 5 h · 0.4 % of week");
   assert.equal(useWords({ kind: "windows", seven_day: 0.0001 }), "≈ under 0.1 % of week");
+  // The readings showed no rise while it ran: it still did work (#518).
+  assert.equal(useWords({ kind: "windows", five_hour: 0, seven_day: 0 }), "≈ under 0.1 % of 5 h · under 0.1 % of week");
+  assert.equal(useShort({ kind: "windows", five_hour: 0 }), "5 h: <0.1 %");
   assert.equal(useWords({ kind: "windows" }), "");
   assert.equal(useShort({ kind: "windows", five_hour: 0.01, seven_day: 0.0001 }), "5 h: 1.0 % · week: <0.1 %");
   assert.equal(useShort({ kind: "usd", usd: 1.418 }), "$1.42");

@@ -25,7 +25,7 @@ import { isCrossSite, isLoopback, isLoopbackHost, sameOrigin } from "./local.ts"
 import { knownPeople, peopleNames, PERSON_HEADER, readPersonHeader } from "./person.ts";
 import { buildItemList, parseListQuery } from "../core/item-list.ts";
 import { buildItemPage, busyWords, itemStamp } from "../core/item-page.ts";
-import { buildIndex, emptySnapshot } from "../core/snapshot.ts";
+import { buildIndex } from "../core/snapshot.ts";
 import type { Snapshot } from "../core/snapshot.ts";
 import type { ShareState } from "../core/snapshot.ts";
 import type { SharingReport } from "../hosts/metaBranch/writer.ts";
@@ -107,7 +107,7 @@ import { countWithoutTriage, withoutTriageKeys } from "./triage.ts";
 import type { ControlAction } from "../store/control.ts";
 import { itemTextHash, optionTexts } from "../core/answerReuse.ts";
 import type { Store } from "../store/store.ts";
-import { loadSnapshot } from "./snapshot.ts";
+import { loadSnapshot, pastSnapshot } from "./snapshot.ts";
 import { budgetProblem, newestReading } from "../orchestrator/machineStore.ts";
 import type { Budgets, MachineStore } from "../orchestrator/machineStore.ts";
 import { inertText } from "../orchestrator/hostText.ts";
@@ -573,9 +573,10 @@ function sameParked(job: Job | undefined, parkedAt: string): boolean {
 const WORK_LEFT_MS = 60_000;
 
 export function sharedSavedText(saved: SharedSaved, by: string): string {
-  const at = `Saved for every machine${saved.commit ? ` as ${saved.commit.slice(0, 7)}` : ""} by ${by}, and in effect now; the other machines take it at their next fetch.`;
+  const as = `${saved.commit ? ` as ${saved.commit.slice(0, 7)}` : ""} by ${by}, and in effect now`;
+  if (saved.sharing.state === "local") return `Saved${as}. ${saved.multiplayer ? "The repository has no remote, so it stays on this machine." : "Singleplayer: it stays in this clone."}`;
+  const at = `Saved for every machine${as}; the other machines take it at their next fetch.`;
   if (saved.sharing.state === "pending") return `${at} It is not on the remote yet, and goes with the next push: ${saved.sharing.problem ?? "the remote kept moving"}`;
-  if (saved.sharing.state === "local") return `${at} The repository has no remote, so it stays on this machine.`;
   return at;
 }
 
@@ -4474,7 +4475,7 @@ export function createServer(options: ServerOptions): ScopeSoupServer {
       if (path === "/api/replay/board" && options.replay) {
         const past = await options.replay.at(url.searchParams.get("commit") ?? "");
         if (!past) return sendError(response, 404, "NO_SUCH_STEP", "That step is not in the meta branch's history.");
-        return sendJson(response, 200, withPastSessions(buildBoard({ ...emptySnapshot(), works: past.works, changes: past.changes }, new Date(past.at)), past.works, past.lines));
+        return sendJson(response, 200, withPastSessions(buildBoard(pastSnapshot(past.works, past.changes, past.at), new Date(past.at)), past.works, past.lines));
       }
       if (path === "/api/activity") {
         let settings: SettingsLogEntry[] = [];
