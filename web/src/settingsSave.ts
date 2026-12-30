@@ -38,9 +38,24 @@ export function levelFourFilled(asks: readonly string[], fields: Readonly<Record
   return asks.length > 0 && asks.every((name) => (fields[name] ?? "").trim() !== "");
 }
 
+/** The button that saves level 4 with the fields as shown. Nothing else saves it: a field may be filled in by the page, not the person. */
+export const SAVE_FOUR = "Turn on level 4";
+
+/**
+ * What the button sends: level 4 and the values of the fields on the page, or null while one it asks for is empty. The check
+ * command goes along only when its field is shown (`checkShown`) and it is asked for or was changed.
+ */
+export function levelFourChange(asks: readonly string[], fields: { checkCommand: string; remoteUrl: string }, savedCheck: string, checkShown: boolean): Record<string, unknown> | null {
+  if (!levelFourFilled(asks, fields)) return null;
+  const change: Record<string, unknown> = { level: 4 };
+  if (checkShown && (asks.includes("checkCommand") || fields.checkCommand.trim() !== savedCheck.trim())) change.checkCommand = commandChange(fields.checkCommand);
+  if (asks.includes("remoteUrl")) change.remoteUrl = fields.remoteUrl.trim();
+  return change;
+}
+
 /** What the level 4 row says while the level is picked but not saved: the old level stays in effect. */
 export function pendingFourText(from: number, asks: readonly string[], filled: boolean): string {
-  if (filled) return "Saving…";
+  if (filled) return `Still level ${from} until you press "${SAVE_FOUR}" below.`;
   return `Still level ${from} until ${asks.length > 1 ? "these are" : "this is"} filled in.`;
 }
 
