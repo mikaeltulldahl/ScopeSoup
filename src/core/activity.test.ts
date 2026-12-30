@@ -220,6 +220,12 @@ test("a leftover ref kept in Scope Soup's clone shows on its Item, with the sha"
   assert.deepEqual(rows.map((row) => [row.items[0]?.id, row.text, row.tone]), [["3", "Kept wip-3 at 3333333 in Scope Soup's clone: an agent left it, and it holds work found nowhere else", "bad"]]);
 });
 
+test("a dropped rewrite of another Item shows on both Items (#543)", () => {
+  const events = [event(-5, "orchestrator.other_rewrite_dropped", "orchestrator", { from: "demo:work:4", reason: "The description of 3 was changed." }, "demo:work:3")];
+  const rows = buildActivity(input({ works: [work(3), work(4)], events }), T0).rows;
+  assert.deepEqual(rows.map((row) => [row.items.map((each) => each.id), row.text, row.detail]), [[["3", "4"], "Dropped another Item's rewrite of the description, which was changed meanwhile", "The description of 3 was changed."]]);
+});
+
 test("a rewrite's question row tells its questions from the links it proposes, so it does not contradict its session's row (#538)", () => {
   const asks = ["Which datum?", "Which unit?", linkQuestion("1", "conflictsWith", "2", "Tide units"), linkQuestion("1", "conflictsWith", "3", "Tide weeks")];
   const item = work(1, {

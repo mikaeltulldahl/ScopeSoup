@@ -12,8 +12,9 @@ import { overturnsFor, takesOverturn } from "./overturns.ts";
 import { holdStands } from "../model/people.ts";
 import { KEPT_LINK_TYPES, refKey } from "../model/types.ts";
 import type { AnswerWrite, AssumptionWrite, LinkDelta, RewriteWrite, Host, QuestionWrite, WorkPatch, WritePort } from "../ports/host.ts";
-import { AlreadyAnswered, isOlderRead, WriteLater } from "../ports/host.ts";
+import { AlreadyAnswered, WriteLater } from "../ports/host.ts";
 import type { Store } from "../store/store.ts";
+import { storeRead } from "../sync/storeRead.ts";
 import type { Actions } from "./ports.ts";
 import { inertText } from "./hostText.ts";
 import { mapTexts } from "../model/restructure.ts";
@@ -26,6 +27,8 @@ export interface HostActionsDeps {
   git: Git;
   config: () => ProjectConfig;
   store: Store;
+  /** The time an Item read from the host is stored at; the real clock without it. */
+  now?: () => string;
 }
 
 /** The writer of the orchestrator's lines in an item's log. `recover.ts` reads back only these. */
@@ -86,14 +89,13 @@ const ASK_TITLES: Record<Parameters<Actions["answerTurn"]>[1], string> = {
  */
 export function createHostActions(deps: HostActionsDeps): Actions {
   const { host } = deps;
+  const now = deps.now ?? ((): string => new Date().toISOString());
   const write = host.write;
   const mine = (ref: Ref): boolean => ref.host === host.info.id;
-  /** The item as the host has it now, into the store. False when the read is older than what the store has (`isOlderRead`), and so not stored. */
+  /** The item as the host has it now, into the store. False when the read is older than what the store has (`storeRead`), and so not stored. */
   const reread = async (item: Ref): Promise<boolean> => {
     const after = await host.work?.getWork(item);
-    if (after && isOlderRead(deps.store.get<WorkItem>(item), after)) return false;
-    if (after) deps.store.put(after, "sync", new Date().toISOString());
-    return true;
+    return !after || storeRead(deps.store, after, now(), host.info.machine !== undefined);
   };
   /**
    * The read-back after a write (#377): a read that fails is an event and nothing more, so it never hides how the write went (the

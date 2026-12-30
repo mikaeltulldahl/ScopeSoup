@@ -5,7 +5,7 @@
 
 import type { ItemLinkAnswer, WorkItem } from "../model/types.ts";
 import { refKey } from "../model/types.ts";
-import { itemTextHash } from "../core/answerReuse.ts";
+import { descriptionHash, itemTextHash } from "../core/answerReuse.ts";
 import { firstImplement } from "../core/phase.ts";
 import { phaseOf } from "./phase.ts";
 import type { Context } from "./context.ts";
@@ -38,7 +38,7 @@ export function triagedText(item: Pick<WorkItem, "title" | "body" | "verificatio
 /** The texts as a triage of `item` that starts now finds them (`Job.triaging`). */
 export function triagingOn(item: WorkItem, items: readonly WorkItem[]): NonNullable<Job["triaging"]> {
   const others = items.filter((each) => each.ref.host === item.ref.host && each.ref.id !== item.ref.id && isOpen(each));
-  return { text: triagedText(item), others: Object.fromEntries(others.map((each) => [each.ref.id, itemTextHash(each)])), blockers: openBlockers(item, items) };
+  return { text: triagedText(item), others: Object.fromEntries(others.map((each) => [each.ref.id, itemTextHash(each)])), descriptions: Object.fromEntries(others.map((each) => [each.ref.id, descriptionHash(each)])), blockers: openBlockers(item, items) };
 }
 
 const isOpen = (item: WorkItem | undefined): boolean => item === undefined || (item.state !== "done" && item.state !== "abandoned");

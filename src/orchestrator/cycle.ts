@@ -22,6 +22,7 @@ import { answersText, knownAnswers } from "../store/answers.ts";
 import { CHECKED_OUT, COMMIT_REFUSED, MERGE_CONFLICTS, pushStuck } from "../core/turns.ts";
 import { CheckedOutElsewhere, CommitRefused, MergeConflict, RemoteUnread } from "./worktree.ts";
 import { readOwedPushes, writeOwedPushes } from "./owedPushes.ts";
+import { READ_BEHIND_MS } from "../sync/storeRead.ts";
 import type { OwedPush } from "./owedPushes.ts";
 import { persistenceLimits } from "../config/persistence.ts";
 import type { Context } from "./context.ts";
@@ -782,9 +783,6 @@ export async function followRewrite(ctx: Context, job: Job, item: WorkItem): Pro
   if (settle) await ctx.act("remove the needs-decision label", key, () => settle(job.item));
   return true;
 }
-
-/** How old what a read of the host shows can be: its copies follow each other within seconds. */
-export const READ_BEHIND_MS = 10_000;
 
 /** The rewrite's questions whose comments were deleted on the host before an answer to them was kept: neither open nor answered there. */
 function goneQuestions(posted: RewritePosted, rewrite: Rewrite, item: WorkItem): AskedText[] {
