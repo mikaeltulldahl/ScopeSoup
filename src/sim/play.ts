@@ -30,6 +30,8 @@ export interface RunOptions extends WorldOptions {
   long?: boolean;
   /** Print every step (SCOPESOUP_SIM_TRACE=1). */
   trace?: boolean;
+  /** Called after every step of a run on one machine, to look into it while it plays (`inspect` of `multi.ts` for several). */
+  look?: (world: SimWorld, action: Action) => void;
 }
 
 export interface Failure {
@@ -320,6 +322,7 @@ export async function play(seed: number, options: RunOptions, given?: Action[], 
     recent.push(`${o.step} ${actionText(action)}`);
     if (recent.length > 8) recent.shift();
     if (options.trace) console.log(`seed ${seed} step ${o.step}: ${actionText(action)} | ${o.items.map((i) => `${i.id} ${wText(i.w)}`).join(" · ")}`);
+    options.look?.(world, action);
     check(o);
     prev = o;
   };
