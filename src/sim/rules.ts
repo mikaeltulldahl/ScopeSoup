@@ -15,7 +15,7 @@ import type { Restructured } from "./world.ts";
 import { SIM_REVIEWERS } from "./world.ts";
 import type { ItemObs, Observation } from "./observe.ts";
 import type { W } from "./waits.ts";
-import { implementBegun, isBusy, newWork, personHolds, stageLane, wText } from "./waits.ts";
+import { implementBegun, isBusy, newWork, personHolds, stageLane, unreadChildKey, wText } from "./waits.ts";
 import { CHECKED_OUT, MERGE_CONFLICTS } from "../core/turns.ts";
 import { actorParts } from "../core/holdings.ts";
 import { personScope } from "../core/scope.ts";
@@ -86,6 +86,16 @@ function ringIn(edges: ReadonlyMap<string, readonly string[]>): string | undefin
     }
     return false;
   });
+}
+
+/** Whether the only change of a wait for blockers since `before` is that a child not read here yet is now read, and is waited for by its id. */
+function becameKnown(before: string, i: ItemObs, o: Observation): boolean {
+  if (i.w.kind !== "blocker") return false;
+  const unread = unreadChildKey(i.id);
+  const was = (/^blocker\((.*)\)$/.exec(before)?.[1] ?? "").split(",");
+  const now = i.w.on.map((key) => key.split(":").pop()!);
+  const kids = o.items.filter((each) => each.item.parent && refKey(each.item.parent) === i.key && now.includes(each.id)).map((each) => each.id);
+  return was.includes(unread) && !now.includes(unread) && kids.length > 0 && was.every((id) => id === unread || now.includes(id)) && now.every((id) => was.includes(id) || kids.includes(id));
 }
 
 /** The action is a tick with a person acting at one of its awaits other than a session start (#451). */
@@ -1071,6 +1081,8 @@ export const RULES: Rule[] = [
       const last = ((memo.last ??= {}) as Record<string, string>);
       // What each Item was at the last tick.
       const ticked = ((memo.ticked ??= {}) as Record<string, string>);
+      // How many open children each Item had then.
+      const children = ((memo.children ??= {}) as Record<string, number | undefined>);
       const state = (i: ItemObs): string => `${wText(i.w)}|${i.job ? stepAt(i.job) : "none"}`;
       let found: string | null = null;
       for (const i of o.items) {
@@ -1081,11 +1093,15 @@ export const RULES: Rule[] = [
         // so: the comparison waits for that tick (#255), unless something was said about the Item already.
         if (!isTick(o) && was !== undefined && was !== now && (w0!.startsWith("blocker(") || now.startsWith("blocker(")) && !subjects[i.key]) continue;
         last[i.key] = now;
+        const count = children[i.key];
+        children[i.key] = i.item.openChildren;
         // A wait for a blocker that began and ended between two ticks (a sync read it, a person closed the blocker) is no change to the
         // tick, which finds the Item as it last saw it, and says nothing (#304).
         const sawBefore = ticked[i.key];
         if (isTick(o)) ticked[i.key] = now;
         if (isTick(o) && w0!.startsWith("blocker(") && sawBefore === now) continue;
+        // A child known only by the parent's count is now read under its own name: the same wait, on the same number of children.
+        if (was !== undefined && count === i.item.openChildren && was.split("|")[1] === now.split("|")[1] && becameKnown(w0!, i, o)) continue;
         if (found || was === undefined || was === now) continue;
         // Changes that follow from the world alone (the clock, a switch, usage, a slot) are said once on the status line.
         if (w0!.startsWith(`start(`) && now.startsWith("start(") && w0!.split(",")[0] === now.split(",")[0]) continue;

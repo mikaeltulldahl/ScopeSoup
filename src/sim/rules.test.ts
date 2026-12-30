@@ -15,7 +15,7 @@ import { play } from "./play.ts";
 import type { Rule } from "./rules.ts";
 import { RULE_IDS, RULES } from "./rules.ts";
 import type { W } from "./waits.ts";
-import { waitsFor, wText } from "./waits.ts";
+import { unreadChildKey, waitsFor, wText } from "./waits.ts";
 import type { Action, Ledger, Restructured } from "./world.ts";
 import type { ItemFields } from "../hosts/metaBranch/item.ts";
 import type { RestructureOp } from "../model/restructure.ts";
@@ -961,6 +961,16 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.equal(fires("B4", asks("Should it do part 9? (asked by triage of A-2)")), null);
     assert.match(fires("B4", asks("Should it wait for A-2? (asked by triage of A-2)")) ?? "", /A-1 still asks "Should it wait for A-2/);
     assert.match(fires("B4", asks("Is A-2 (asked by triage of A-3) the same?")) ?? "", /about A-2, which is closed/);
+  });
+  it("F1", "a child waited for before it was read here is the same wait once it is, and a child that is gone is not (#543)", () => {
+    const child = (parent: string) => item("A-2", { kind: "not-started" }, { item: workItem("A-2", { parent: { host: "metaBranch", kind: "work", id: parent } }) });
+    const waits = (on: string[], openChildren: number, parent = "A-1") => obs({ action: tick, items: [item("A-1", { kind: "blocker", on: on.map((id) => (id.startsWith("A-") && !id.includes(" ") ? key(id) : id)) }, { item: workItem("A-1", { openChildren }) }), child(parent)] });
+    const unread = unreadChildKey("A-1");
+    assert.equal(fires("F1", waits([unread], 1), waits(["A-2"], 1)), null);
+    assert.equal(fires("F1", waits(["A-2", unread], 1), waits(["A-2"], 1)), null, "it blocks its parent too");
+    assert.match(fires("F1", waits(["A-2", unread], 2), waits(["A-2"], 1)) ?? "", /A-1 went from blocker\(A-2,A-1's unread child\).* with no event about it/, "one child fewer");
+    assert.match(fires("F1", waits([unread], 1, "A-9"), waits(["A-2"], 1, "A-9")) ?? "", /with no event about it/, "A-2 is no child of it");
+    assert.match(fires("F1", waits(["A-3", unread], 1), waits(["A-2"], 1)) ?? "", /with no event about it/, "A-3 left the wait too");
   });
   it("K3", "a link change answered with OK is not on the host as answered (#368)", () => {
     const ref = (id: string) => ({ host: "metaBranch", kind: "work" as const, id });
