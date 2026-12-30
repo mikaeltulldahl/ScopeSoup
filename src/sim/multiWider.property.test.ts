@@ -30,3 +30,9 @@ it("seed 243: an Item a claim finds waiting for a person counts against the cap 
 it("seed 321: a question answered under a park whose link proposal is withdrawn is not asked again (#489)", async () => {
   await holds150([321], ["Q1"]);
 });
+
+// A renewal that could not be shared, the remote moving at each push, was taken for a claim lost to another machine: the work here stopped
+// and a person was asked, though nobody else had the Item (#565). A2 failed on seed 332, and M9 on seed 335.
+it("seeds 332 and 335: a claim that could not be shared is tried again, not given up (#565)", async () => {
+  await holds150([332, 335], ["A2", "M9"]);
+});

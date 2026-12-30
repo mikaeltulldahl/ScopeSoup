@@ -12,6 +12,7 @@ import type { Ref, WorkItem } from "../model/types.ts";
 import { createHostActions } from "../orchestrator/hostActions.ts";
 import type { Decision, Job } from "../orchestrator/jobs.ts";
 import { loadJobs, postingReason, saveJobs, parkedOf, questionsSettled, releaseIn } from "../orchestrator/jobs.ts";
+import { readOwedLabels } from "../orchestrator/owedLabels.ts";
 import { reviewQuestion } from "../core/personReview.ts";
 import type { ItemPage } from "../core/views.ts";
 import { knownAnswers } from "../store/answers.ts";
@@ -121,18 +122,22 @@ describe("questions and answers as comments", () => {
     assert.equal(reusableAnswer(knownAnswers(store), item("2"), { question: "Should the amounts round down or up?", options: DECISIONS[0]!.options })?.answer, "down");
   });
 
-  test("an answer GitHub does not show fails, writes orchestrator.host_write_failed and leaves the Item parked", async () => {
+  test("an answer GitHub has counts though the label stays: the Item goes on, and the label's failure is an event (#588)", async () => {
     await parkedJob("3");
     fake.dropsLabels = true;
     const response = await answer({ ref: key("3"), answer: "down", question: 0, parkedAt: at });
-    // The first answer posts; the label stays because GitHub keeps it, so only the last answer could fail on it. Answer the last.
+    // The label goes with the last answer only.
     assert.equal(response.status, 200);
     const last = await answer({ ref: key("3"), answer: "metres", question: 1, parkedAt: at });
     fake.dropsLabels = false;
-    assert.equal(last.status, 400);
-    assert.match(((await last.json()) as { error: { message: string } }).error.message, /label scopesoup:needs-decision not removed/);
-    assert.equal(store.eventsAfter(0, 10_000).filter((event) => event.kind === "orchestrator.host_write_failed" && event.subject === key("3")).length, 1);
-    assert.equal(parkedOf(loadJobs(store)[key("3")])?.as, "needs-decision");
+    assert.deepEqual(await last.json(), { recorded: true, released: true, open: 0 });
+    const failed = store.eventsAfter(0, 10_000).filter((event) => event.kind === "orchestrator.host_write_failed" && event.subject === key("3"));
+    assert.equal(failed.length, 1);
+    assert.match((failed[0]!.data as { reason: string }).reason, /is on github and counts, .*label scopesoup:needs-decision not removed/);
+    assert.equal(loadJobs(store)[key("3")], undefined);
+    // The job went with the answer, so a later tick takes the label off (`retryOwedLabels`).
+    assert.deepEqual(readOwedLabels(store).map((each) => each.item.id), ["3"]);
+    assert.deepEqual(knownAnswers(store).filter((each) => each.subject.id === "3").map((each) => each.answer), ["down", "metres"]);
   });
 
   test("questions not posted yet (the host failed for a reason that can change) are nobody's turn, and an answer to one is refused as before (#452)", async () => {
