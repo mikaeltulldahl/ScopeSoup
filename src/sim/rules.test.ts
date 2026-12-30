@@ -166,6 +166,21 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     assert.match(fires("A1", waits("ready; waiting for a free agent slot", { job: job("A-1") }, work)) ?? "", /its implement step waits until fewer things wait for a person/);
     assert.equal(fires("A1", waits("ready; new work waits: 5 things wait for you (it starts below 5)", { job: job("A-1") }, work)), null);
   });
+  it("A1", "a card in any lane that waits for a slot or a session while something else holds its step (#542)", () => {
+    const at = (cause: Extract<W, { kind: "start" }>["cause"], reason: string) => obs({ action: { kind: "tick" }, items: [item("A-1", { kind: "start", role: "implement", cause }, { job: job("A-1", { at: atStep("implement"), head: "1".repeat(40) }), card: card("A-1", { lane: "in-progress", reason }) })] });
+    for (const cause of ["switch", "level", "usage", "pace", "claim", "elsewhere", "same-files"] as const) {
+      assert.match(fires("A1", at(cause, "its implement step waits for a free agent slot")) ?? "", new RegExp(`its implement step waits \\(${cause}\\), but the card says`));
+      assert.match(fires("A1", at(cause, "the checks failed on the current revision; waiting for an implementor session")) ?? "", /but the card says/);
+    }
+    assert.equal(fires("A1", at("slot", "its implement step waits for a free agent slot")), null);
+    assert.equal(fires("A1", at("switch", "its implement step is next, but implementors are paused (Resume on In progress)")), null);
+    // Words of pacing stand for a timer or a cap only while the product has such a hold.
+    for (const cause of ["timer", "cap"] as const) {
+      const held = at(cause, "its implement step is next; held back by usage pacing");
+      assert.match(fires("A1", held) ?? "", /but the card says/);
+      assert.equal(fires("A1", { ...held, paced: true }), null);
+    }
+  });
   it("A1", "the product's W of an Item with no job differs from the first step the checker reads (#542)", () => {
     const fresh = (product: ItemObs["product"]) => obs({ items: [item("A-1", { kind: "not-started" }, { next: { role: "triage", cause: "cap" }, product })] });
     assert.match(fires("A1", fresh({ kind: "start", role: "triage", cause: "slot" })) ?? "", /the product's waitsFor says start\(triage, slot\), the checker's W is not-started, with triage \(cap\) as its first step/);
@@ -282,12 +297,23 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const idle = obs({ action: tick, tick: report({ idle: "Nothing to do." }), items: [owed] });
     assert.equal(fires("A6", obs({ items: [item("A-1", { kind: "person", why: "answer", n: 1 }, { job: job("A-1", { at: atStep("implement") }) })] }), idle), null);
     assert.match(fires("A6", obs({ items: [owed] }), idle) ?? "", /waits only for a slot/);
+    // It names the slots only for an Item that waits for one (#542).
+    const says = (idle: string, w: W): string | null => fires("A6", obs({ action: tick, tick: report({ idle }), liveCount: 1, items: [item("A-1", w)] }));
+    const used = "Nothing was started because 1 session is running; the 1 session slot is in use.";
+    const kept = "Nothing was started because the free slot is kept for the next step of work under way.";
+    assert.match(says(used, { kind: "start", role: "implement", cause: "cap" }) ?? "", /no Item waits for a slot/);
+    assert.equal(says(used, SLOT), null);
+    assert.match(says(kept, { kind: "start", role: "implement", cause: "same-files" }) ?? "", /no step of work under way starts in a moment/);
+    assert.equal(says(kept, { kind: "start", role: "review", cause: "timer" }), null);
   });
   it("A7", "everything asked is answered, but the card or the page still asks, or the tick does not go on (#447, #450)", () => {
     const parkedAt = (as: string): JobAt => ({ kind: "parked", step: "triage", parked: { as, reason: "Which?", at: AT } }) as JobAt;
     const done = (over: Partial<ItemObs> = {}): ItemObs => item("A-1", { kind: "answered" }, { job: job("A-1", { at: parkedAt("not-ready") }), card: card("A-1", { actor: "nobody" }), ...over });
     assert.equal(fires("A7", obs({ items: [done()] })), null);
     assert.match(fires("A7", obs({ items: [done({ card: card("A-1", { actor: "anyone", reason: "Answer it" }) })] })) ?? "", /it is a person's turn/);
+    const refuses = (why: string) => fires("A7", obs({ items: [done({ served: { moves: { "in-review": { why } } } as unknown as NonNullable<ItemObs["served"]> })] }));
+    assert.match(refuses("it waits for an answer on this page") ?? "", /its page refuses in-review/);
+    assert.equal(refuses("everything it asked is answered, and its work goes on by itself"), null);
     assert.equal(fires("A7", obs({ items: [done({ card: card("A-1", { actor: "anyone", waits: "a push that fails" }) })] })), null);
     // The first tick that starts so goes on, unless the push is owed.
     assert.match(fires("A7", obs({ items: [done()] }), obs({ action: tick, items: [done()] })) ?? "", /did not go on from it/);
@@ -354,6 +380,16 @@ describe("each rule fires on a bad state built by hand", { concurrency: 1 }, () 
     const inside = (events: ScopeSoupEvent[]): Observation => obs({ action: { kind: "inside-tick", inner: { kind: "lane", item: "A-1", to: "backlog" }, after: 2 }, events });
     assert.match(fires("B5", inside([moved, step])) ?? "", /still went on from its old job/);
     assert.equal(fires("B5", inside([step, moved])), null);
+  });
+  it("B5", "a decision on a rewrite is refused after it was written (#525)", () => {
+    const refused = (code: string, wrote?: number): Observation => obs({
+      action: { kind: "inside-tick", inner: { kind: "answer", item: "A-1", v: 1 }, after: 0, request: true }, items: [item("A-1", SLOT)],
+      requests: [{ step: 1, path: "/api/rewrite", body: { ref: key("A-1"), action: "accept" }, status: 409, response: { error: { code } }, item: "A-1", ...(wrote ? { wrote } : {}) }],
+    });
+    assert.match(fires("B5", refused("NO_REWRITE", 2)) ?? "", /written to the host and then refused \(NO_REWRITE\)/);
+    // Refused before anything was written, or because the host refused a later write, which the reply says.
+    assert.equal(fires("B5", refused("NO_REWRITE")), null);
+    assert.equal(fires("B5", refused("WRITE_REFUSED", 1)), null);
   });
   it("B6", "a session starts on an Item a person holds", () => {
     const held = workItem("A-1", { holder: { actor: { id: "Ada@laptop-a", name: "Ada on laptop-a" } } });

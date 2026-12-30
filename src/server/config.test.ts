@@ -15,7 +15,7 @@ import { git, isolateGitConfig } from "../orchestrator/fixtures/git-env.ts";
 import type { Store } from "../store/store.ts";
 import { openStore } from "../store/store.ts";
 import type { ScopeSoupServer } from "./server.ts";
-import { createServer } from "./server.ts";
+import { createServer, sharedSavedText } from "./server.ts";
 import { memoryMachine } from "../orchestrator/machineStore.ts";
 
 const restore = isolateGitConfig();
@@ -251,4 +251,16 @@ test("a switch of Players answers with a line of what it did (#157)", async () =
   assert.equal(second.playersNote, "Nothing new to share: the remote is up to date.");
   // Each share started here is recorded as a round is, so a good one clears the notice at once.
   assert.deepEqual(recorded.slice(-2), [{ state: "shared", machine: "laptop-a" }, { state: "shared", machine: "laptop-a" }]);
+});
+
+test("a shared setting saved in singleplayer stays in this clone, and the answer says so though there is a remote (#514)", async () => {
+  await post({ multiplayer: false });
+  try {
+    const body = (await (await post({ roles: { implement: { model: "haiku" } } })).json()) as { shared?: string };
+    assert.match(body.shared ?? "", /^Saved as [0-9a-f]{7} by Ada, and in effect now\. Singleplayer: it stays in this clone\.$/);
+  } finally {
+    await post({ multiplayer: true });
+  }
+  const local = { commit: "8976f46aaaa", changes: [], sharing: { state: "local" as const } };
+  assert.equal(sharedSavedText({ ...local, multiplayer: true }, "Ada"), "Saved as 8976f46 by Ada, and in effect now. The repository has no remote, so it stays on this machine.");
 });

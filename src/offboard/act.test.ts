@@ -1,7 +1,7 @@
 // Offboarding never removes a path that is the person's, Scope Soup's installation or the export folder.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -28,6 +28,22 @@ test("a path is refused when it overlaps the person's checkout, a local remote, 
   assert.match(pathRefusal(join(root, "pool"), setup, install, out) ?? "", /pool clone/);
   assert.match(pathRefusal(install, setup, install, out) ?? "", /installation/);
   assert.match(pathRefusal(join(root, "shop-scopesoup"), setup, install, join(root, "shop-scopesoup", "export")) ?? "", /export folder/);
+});
+
+test("a path is refused when it is the person's checkout under another spelling: a link to it, or one to the folder it is in (#568)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "soup-offboard-link-"));
+  try {
+    mkdirSync(join(dir, "projects", "shop"), { recursive: true });
+    symlinkSync(join(dir, "projects"), join(dir, "drive"), "junction");
+    const linked = { ...setup, protectedPaths: [join(dir, "projects", "shop")] };
+    const [install, out] = [join(dir, "install"), join(dir, "out")];
+    assert.match(pathRefusal(join(dir, "drive", "shop"), linked, install, out) ?? "", /your own/);
+    assert.match(pathRefusal(join(dir, "projects"), { ...linked, protectedPaths: [join(dir, "drive", "shop")] }, install, out) ?? "", /your own/);
+    assert.match(pathRefusal(join(dir, "drive", "soup"), linked, install, join(dir, "projects", "soup", "out")) ?? "", /export folder/);
+    assert.equal(pathRefusal(join(dir, "drive", "soup"), linked, install, out), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("singleplayer exports the Items from the meta ref in Scope Soup's clone, fetching nothing: a stale remote one is not read", async () => {

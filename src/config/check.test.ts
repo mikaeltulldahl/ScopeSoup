@@ -81,6 +81,18 @@ test("config:check: a file naming removed rule switches is valid and prints a no
   });
 });
 
+test("config:check: an older file that needs no change but its number says so, with no empty list (#534)", () => {
+  inTemp((dir) => {
+    const file = join(dir, "scopesoup.config.json");
+    writeBoth(file, { version: 1, project: "shop", machineName: "laptop-a", repoPath: "./clone" });
+    const result = checkConfigFile(file, undefined, fileSettings(sharedOf(file)));
+    assert.equal(result.ok, true);
+    const text = result.lines.join("\n");
+    assert.match(text, /The file is format 1: .* Only the format's number changes\.$/m);
+    assert.doesNotMatch(text, /It changes:/);
+  });
+});
+
 test("config:check: an invalid file lists every problem", () => {
   inTemp((dir) => {
     const file = join(dir, "scopesoup.config.json");

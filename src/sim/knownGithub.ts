@@ -9,6 +9,7 @@ export const KNOWN_GITHUB: Known[] = [
   { rule: "A1", seed: 4, long: false, what: "a blocked Item stays In progress after another machine's claim on it ran out, until the next read" },
   { rule: "A1", seed: 4, long: true, what: "a blocked Item stays In progress after another machine's claim on it ran out, until the next read" },
   { rule: "A1", seed: 12, long: true, what: "as seed 4" },
+  { rule: "A1", seed: 15, long: true, what: "as seed 4" },
   { rule: "A1", seed: 25, long: true, what: "as seed 4" },
   { rule: "A1", seed: 31, long: true, what: "as seed 4" },
   { rule: "A1", seed: 51, long: true, what: "as seed 4" },

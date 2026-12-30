@@ -30,6 +30,18 @@ describe("waitsFor: one W from the phase, the Item and the world", { concurrency
     assert.deepEqual(w({ at: "hand-over" }), { kind: "start", role: "hand-over", cause: "next" });
   });
 
+  it("a chat and a draft hold a step not started, after a person's hold; with no job a question or someone else's change holds it", () => {
+    assert.deepEqual(w(waiting(), { chat: true, blockers: ["b"] }), { kind: "person", why: "chat" });
+    assert.deepEqual(w(waiting(), { chat: true, heldByPerson: true }), { kind: "person", why: "holds" });
+    assert.deepEqual(w(waiting(), { draft: true }), { kind: "person", why: "draft" });
+    assert.deepEqual(w({ at: "queued" }, { draft: true }), { kind: "queue" });
+    const none = (more: Partial<WaitFacts>) => waitsFor({ facts: { ...facts, ...more }, world });
+    assert.deepEqual(none({ draft: true, backlog: true }), { kind: "person", why: "draft" });
+    assert.deepEqual(none({ asks: true, change: "open" }), { kind: "person", why: "answer" });
+    assert.deepEqual(none({ change: "open", blockers: ["b"] }), { kind: "change" });
+    assert.deepEqual(none({ change: "merged" }), { kind: "nothing" });
+  });
+
   it("a step not started: blockers, a drop, Backlog, text, same files, switch, level, usage, pace, timer, claim, cap, slot", () => {
     assert.deepEqual(w(waiting(), { blockers: ["b"] }), { kind: "blocker", on: ["b"] });
     assert.deepEqual(w({ at: "triage", run: { is: "waiting" }, why: "first" }, { blockers: ["b"] }, {}, { by: "p", to: "triage" }), { kind: "start", role: "triage", cause: "slot" });
@@ -48,8 +60,8 @@ describe("waitsFor: one W from the phase, the Item and the world", { concurrency
     // Below the switch's level a pick runs while a switch is paused, but not after Stop, as the tick does (\`switchOnFor\`, #482).
     assert.deepEqual(w(waiting(), {}, { level: 1, switches: { triage: "started", implement: "paused", review: "stopped" } }, { by: "p", to: "implement" }), { kind: "start", role: "implement", cause: "slot" });
     assert.deepEqual(w(waiting(), {}, { level: 1, switches: { triage: "stopped", implement: "stopped", review: "stopped" } }, { by: "p", to: "implement" }), { kind: "start", role: "implement", cause: "switch" });
-    assert.deepEqual(w(waiting(), {}, { usageReserve: true }), { kind: "start", role: "implement", cause: "usage" });
-    assert.deepEqual(w(waiting(), {}, { paceHolds: true }), { kind: "start", role: "implement", cause: "pace" });
+    assert.deepEqual(w(waiting(), {}, { usageHolds: () => true }), { kind: "start", role: "implement", cause: "usage" });
+    assert.deepEqual(w(waiting(), {}, { paceHolds: () => true }), { kind: "start", role: "implement", cause: "pace" });
     const timer: Phase = { at: "review", run: { is: "waiting", timer: { time: "2026-01-01T13:00:00.000Z", failures: 1, limit: false } } };
     assert.deepEqual(w(timer), { kind: "start", role: "review", cause: "timer" });
     assert.deepEqual(w(waiting(), {}, { claimedElsewhere: true }), { kind: "start", role: "implement", cause: "claim" });
@@ -85,6 +97,6 @@ describe("waitsFor: one W from the phase, the Item and the world", { concurrency
     assert.deepEqual(waitsFor({ facts: { ...facts, skipsTriage: true }, world: { ...world, level: 2, ...capped } }), { kind: "start", role: "implement", cause: "slot" });
     assert.deepEqual(waitsFor({ facts: { ...facts, skipsTriage: true }, world: { ...world, level: 2, waiting: { count: 5, caps: { triage: 9, work: 5 } } } }), { kind: "start", role: "implement", cause: "cap" });
     // The causes before it in #211's order come first.
-    assert.deepEqual(waitsFor({ facts, world: { ...world, ...capped, usageReserve: true } }), { kind: "start", role: "triage", cause: "usage" });
+    assert.deepEqual(waitsFor({ facts, world: { ...world, ...capped, usageHolds: () => true } }), { kind: "start", role: "triage", cause: "usage" });
   });
 });

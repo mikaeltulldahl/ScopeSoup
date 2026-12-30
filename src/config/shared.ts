@@ -148,6 +148,8 @@ export interface SaveRequest {
   machine: string;
   /** The person at the board: the line's writer and the commit's author. */
   by: string;
+  /** Their email in the commit; without it a placeholder that is no one's address. */
+  email?: string;
   /** The settings as they stand, to the settings to write; throws `SaveRefused` when the result is not valid. */
   update(current: Obj): Obj;
 }
