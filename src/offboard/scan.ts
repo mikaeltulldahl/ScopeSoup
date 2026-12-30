@@ -14,6 +14,7 @@ import { overlaps } from "../config/validate.ts";
 import { backupsOf } from "../config/write.ts";
 import { META_REF, SETTINGS_FILE } from "../hosts/metaBranch/settings.ts";
 import { pathKey } from "../hosts/platform.ts";
+import { overlapsReally } from "../orchestrator/paths.ts";
 import type { Git } from "../orchestrator/process.ts";
 import type { Found, FoundBranch, FoundFolder, FoundLocalBranch, FoundPull } from "./plan.ts";
 import { CLAUDE_MD, PLUGIN_SETTINGS, README, SECTION_HEADING, SETUP_SCRIPT, withoutPluginLines, withoutReadmePart } from "./projectFiles.ts";
@@ -234,7 +235,7 @@ export async function scan(setup: OffboardSetup, options: ScanOptions): Promise<
   const folders: FoundFolder[] = [];
   const add = (path: string, what: string, extra: Partial<FoundFolder> = {}) => {
     if (folders.some((each) => samePath(each.path, path))) return;
-    const yours = setup.protectedPaths.some((each) => overlaps(each, path)) || overlaps(options.install, path);
+    const yours = setup.protectedPaths.some((each) => overlapsReally(each, path)) || overlapsReally(options.install, path);
     folders.push({ path, what, exists: existsSync(path), ...extra, ...(yours ? { yours: true } : {}) });
   };
   if (setup.workspacesDir && isDir(setup.workspacesDir)) {
@@ -278,7 +279,7 @@ export async function scan(setup: OffboardSetup, options: ScanOptions): Promise<
     }
   }
   for (const each of setup.pool) folders.push({ path: each.clone, what: "a clone of the pool", exists: existsSync(each.clone), yours: true });
-  folders.push({ path: setup.configFolder, what: `the config folder (this machine's settings, the manifest${dataDirs.some((dir) => overlaps(setup.configFolder, dir)) ? ", the data folder" : ""})`, exists: true, ...(setup.protectedPaths.some((each) => overlaps(each, setup.configFolder)) ? { yours: true } : {}) });
+  folders.push({ path: setup.configFolder, what: `the config folder (this machine's settings, the manifest${dataDirs.some((dir) => overlaps(setup.configFolder, dir)) ? ", the data folder" : ""})`, exists: true, ...(setup.protectedPaths.some((each) => overlapsReally(each, setup.configFolder)) ? { yours: true } : {}) });
 
   return {
     configFolder: setup.configFolder,
