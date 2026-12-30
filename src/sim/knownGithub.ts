@@ -1,13 +1,65 @@
-// The GitHub profile's known failures (`github.property.test.ts`): a rule of `githubRules.ts` on one seed of the long or the normal
-// run, and one line. Matched as in `known.ts`, the rule and the seed together; an entry that no longer fails comes off.
+// The GitHub profile's known failures (`github.property.test.ts`, two machines): a rule of `githubRules.ts` or `multiRules.ts` on one
+// seed of the long or the normal run, and one line. Matched as in `known.ts`, the rule and the seed together; an entry that no longer
+// fails comes off. Found when the second machine became a real one (#543); its next step sorts them.
 
 import type { Known } from "./known.ts";
 
 export const KNOWN_GITHUB: Known[] = [
-  // Another machine's Scope Soup claims a blocked Item: GitHub reads an agent's claim as under way, so the board shows it In progress,
-  // while W puts the blocker first (#211). Which one is right is a choice to make (#486: also on seeds 22 and 40 at level 4).
-  { rule: "A1", seed: 4, long: false, what: "a blocked Item another machine claimed shows In progress while W says blocked" },
-  { rule: "A1", seed: 4, long: true, what: "as in the normal run" },
+  // Blocked is only for work not begun on any machine, but GitHub reads any claim as under way (#542 moves the lanes).
+  { rule: "A1", seed: 4, long: false, what: "a blocked Item another machine triages shows In progress, though no work on it has begun" },
+  { rule: "A1", seed: 5, long: false, what: "as seed 4" },
+  { rule: "A1", seed: 4, long: true, what: "a blocked Item another machine triages shows In progress, though no work on it has begun" },
+  { rule: "A1", seed: 5, long: true, what: "as seed 4" },
+  { rule: "A1", seed: 9, long: true, what: "as seed 4" },
+  { rule: "A1", seed: 10, long: true, what: "as seed 4" },
+  { rule: "A1", seed: 12, long: true, what: "as seed 4" },
+  { rule: "A1", seed: 13, long: true, what: "as seed 4" },
+  { rule: "A1", seed: 15, long: true, what: "as seed 4" },
+  { rule: "A1", seed: 16, long: true, what: "as seed 4" },
+  { rule: "A1", seed: 18, long: true, what: "as seed 4" },
+  { rule: "A1", seed: 21, long: true, what: "as seed 4" },
+  { rule: "A1", seed: 25, long: true, what: "as seed 4" },
+  { rule: "A1", seed: 26, long: true, what: "as seed 4" },
   { rule: "A1", seed: 31, long: true, what: "as seed 4" },
-  { rule: "A1", seed: 60, long: true, what: "as seed 4, at level 4 with 120 steps" },
+  { rule: "A1", seed: 33, long: true, what: "as seed 4" },
+  { rule: "A1", seed: 35, long: true, what: "as seed 4" },
+  { rule: "A1", seed: 41, long: true, what: "as seed 4" },
+  { rule: "A1", seed: 44, long: true, what: "as seed 4" },
+  { rule: "A1", seed: 45, long: true, what: "as seed 4" },
+  { rule: "A1", seed: 51, long: true, what: "as seed 4" },
+  { rule: "A1", seed: 57, long: true, what: "as seed 4" },
+  { rule: "A1", seed: 58, long: true, what: "as seed 4" },
+  { rule: "A1", seed: 60, long: true, what: "as seed 4" },
+  // A question another machine's triage asks about an Item does not stop a job between two steps here.
+  { rule: "A1", seed: 20, long: true, what: "the job here goes on to its next step beside another machine's open question on the Item, and the card asks for the answer" },
+  { rule: "A1", seed: 53, long: true, what: "as seed 20" },
+  // A park that is not a question is only a comment in words there: no other machine reads from it that the Item waits for a person.
+  { rule: "M9", seed: 6, long: false, what: "an implementor's escalation on one machine lets its claim go, and the other machine starts the Item again from triage" },
+  { rule: "M9", seed: 6, long: true, what: "an implementor's escalation on one machine lets its claim go, and the other machine starts the Item again from triage" },
+  { rule: "M9", seed: 14, long: true, what: "as seed 6" },
+  { rule: "M9", seed: 22, long: true, what: "as seed 6" },
+  { rule: "M9", seed: 33, long: true, what: "as seed 6" },
+  { rule: "M9", seed: 42, long: true, what: "as seed 6" },
+  { rule: "M9", seed: 48, long: true, what: "as seed 6" },
+  { rule: "M9", seed: 53, long: true, what: "as seed 6" },
+  { rule: "M9", seed: 59, long: true, what: "as seed 6" },
+  { rule: "M9", seed: 12, long: true, what: "as seed 6, with a triage that said not ready" },
+  { rule: "M9", seed: 60, long: true, what: "as seed 12" },
+  { rule: "M9", seed: 21, long: true, what: "as seed 6, with a question whose needs-decision label GitHub did not take" },
+  { rule: "M9", seed: 13, long: true, what: "a rewrite is rejected on one board, and before that machine's next tick the other machine triages the Item again" },
+  { rule: "M9", seed: 15, long: true, what: "a person assigned on GitHub during a triage: the machine's own claim stays in the record while the Item waits for answers" },
+  // A job that another machine's work or answer has overtaken stays where it was.
+  { rule: "A7", seed: 2, long: false, what: "the job stays parked though everything it asked is answered or deleted, while the other machine holds the Item" },
+  { rule: "A7", seed: 2, long: true, what: "the job stays parked though everything it asked is answered or deleted, while the other machine holds the Item" },
+  { rule: "A7", seed: 14, long: true, what: "as seed 2" },
+  { rule: "P7", seed: 38, long: true, what: "the job stays parked on a rewrite that a newer question or rewrite of the other machine has replaced" },
+  { rule: "P7", seed: 42, long: true, what: "as seed 38" },
+  { rule: "P7", seed: 11, long: true, what: "a triage taken again on one machine says not ready, and its older rewrite stays on the issue with no job to decide it" },
+  { rule: "H1", seed: 11, long: true, what: "the rewrite of P7 on this seed keeps the Item waiting for ever" },
+  { rule: "J2", seed: 14, long: true, what: "a machine's claim takes an Item in Backlog out of that lane on the board: here the step after an accepted rewrite" },
+  { rule: "J2", seed: 21, long: true, what: "as seed 14" },
+  { rule: "J2", seed: 39, long: true, what: "as seed 14, with a triage a person picked, which says that the Item stays in Backlog" },
+  { rule: "M11", seed: 7, long: true, what: "a person's move back to To do is not in the record: another machine rebuilds the job and implements with no new triage" },
+  { rule: "M13", seed: 53, long: true, what: "a rewrite made from the old description is posted after a person changed it on GitHub, and Accept writes over the change" },
+  { rule: "A6", seed: 35, long: true, what: "the tick that settles a rewrite accepted on the other board says that nothing is ready; the next tick starts the Item" },
 ];
