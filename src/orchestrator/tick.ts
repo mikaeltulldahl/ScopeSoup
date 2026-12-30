@@ -51,6 +51,7 @@ import { driveQueue, settleQueueBelowLevel4 } from "./queueMerge.ts";
 import { checkHoldings, readHoldings, WorkNotFound } from "./workspaces.ts";
 import { awaitsImplement, retriageCandidate, triagingOn, recheckPromptText, staleTriage, startRecheck } from "./recheck.ts";
 import { itemTextHash } from "../core/answerReuse.ts";
+import { clock } from "../core/forecast.ts";
 import { loadSlots } from "./slots.ts";
 import { dropOverturns, readOverturns } from "./overturns.ts";
 import { setupPromptLine } from "./setup.ts";
@@ -1457,7 +1458,7 @@ export async function tick(deps: TickDeps): Promise<TickReport> {
     }
     const notBefore = waitingOf(job)?.notBefore;
     if (notBefore && Date.parse(notBefore) > Date.parse(at)) {
-      reasons.push(`${item.ref.id} waits until ${notBefore} before its ${stepAt(job)} step`);
+      reasons.push(`${item.ref.id} waits until ${clock(new Date(notBefore), new Date(at))} before its ${stepAt(job)} step`);
       // A step that follows within a moment keeps its slot, so work under way is finished before new work starts.
       if (Date.parse(notBefore) - Date.parse(at) <= KEEP_SLOT_MS) reserved++;
       if (!report.wakeAt || notBefore < report.wakeAt) report.wakeAt = notBefore;
