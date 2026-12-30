@@ -141,6 +141,8 @@ export interface Ledger {
     /** A well-formed result that settles the step (not a failure, a refusal or "not done"). */ settled: boolean;
     /** An implementor's "done" that committed nothing in its session (#386). */ nothing?: true;
     /** A review's verdict, with no `must` finding when it approves. */ approved?: boolean;
+    /** The revision that review read: its branch's head. */ head?: string;
+    /** Which review role it was (#463). */ reviewer?: string;
   }[];
   /** Answers the server accepted: item key and the text. */
   answers: { step: number; item: string; text: string }[];
@@ -171,6 +173,11 @@ export interface WorldOptions {
   personReviews?: true;
   /** Two review roles (`review.roles`, #463), run serial or parallel. */
   reviewers?: RoleMode;
+  /**
+   * The implementor mostly leaves its change unmerged; the person raises the level to 4 while such a change waits on its failed hand-over,
+   * answers it or picks a move for it, and lowers the level again later (#591). A profile of its own, as `meanwhile`.
+   */
+  raises?: true;
 }
 
 /** The review roles of a world that has them (#463). */
@@ -273,7 +280,7 @@ function simQueue(paused: () => boolean): SimQueue {
       woken = null;
       w?.();
     },
-    async enqueue(item, _branch, _repo, _paths) {
+    async enqueue() {
       return { ok: false, reason: "not wired" } as never;
     },
     reconcile(keep) {
@@ -346,6 +353,8 @@ export class SimWorld {
   readonly restructures: boolean;
   /** A person reviews every approved change before the merge queue (#462). */
   readonly personReviews: boolean;
+  /** Its implementor mostly leaves its change unmerged (`raises`, #591). */
+  readonly raises: boolean;
   /** The world's review roles run so (#463); none: one reviewer. */
   readonly reviewers: RoleMode | undefined;
   /** An Item the person closed and opens again soon (`restructuring`). */
@@ -417,6 +426,7 @@ export class SimWorld {
     this.requests = machine?.requests;
     this.personReviews = options.personReviews === true;
     this.reviewers = options.reviewers;
+    this.raises = options.raises === true;
     this.configNow = makeConfig(options.level, options.slots, this.machine, undefined, this.personReviews, this.reviewers);
     this.source = { load: () => ({ config: this.configNow, changed: false }) };
     this.github = options.on === "github" ? new SimGithub({
@@ -541,9 +551,10 @@ export class SimWorld {
 
   private makeQueue(): SimQueue {
     const q = simQueue(() => this.configNow.level < 4 || !mergeQueueOn(this.store));
-    q.enqueue = async (item, branch) => {
+    q.enqueue = async (item, branch, _repo, _paths, approved) => {
       const sha = this.git.branches.get(branch);
       if (!sha) return { ok: false, reason: `no branch ${branch}` };
+      if (sha !== approved) return { ok: false, reason: `${branch} is not at the approved revision`, moved: sha };
       q.waiting.set(refKey(item), { ref: item, sha });
       return { ok: true, sha };
     };
@@ -1315,7 +1326,7 @@ export class SimWorld {
     const settled = status === "succeeded" && !!out && !out.nonsense && (role !== "implement" || out.done === true);
     const nothing = settled && role === "implement" && out?.summary === NOTHING_TO_CHANGE;
     const approved = settled && role === "review" ? out?.verdict === "approve" && !(out.findings ?? []).some((f) => f.severity === "must") : undefined;
-    this.ledger.ended.push({ step: this.step, item: this.key(id), role, session: sessionId, status, ...(merged ? { merged } : {}), settled, ...(nothing ? { nothing: true as const } : {}), ...(approved !== undefined ? { approved } : {}) });
+    this.ledger.ended.push({ step: this.step, item: this.key(id), role, session: sessionId, status, ...(merged ? { merged } : {}), settled, ...(nothing ? { nothing: true as const } : {}), ...(approved !== undefined ? { approved, head: this.git.branches.get(live.request.branch), ...(live.request.reviewer ? { reviewer: live.request.reviewer.name } : {}) } : {}) });
     this.count(`ended-${role}`);
     // A review role's session (#463), as the world runs them.
     if (live.request.reviewer && status === "succeeded" && this.reviewers) this.count(`reviewer-${this.reviewers}`);
@@ -1652,7 +1663,7 @@ export class SimWorld {
       const head = commit();
       if (stashed) stashed.same = head;
       let merged: "told" | "untold" | undefined;
-      if ((told && (this.fair || r.chance(0.75))) || (!told && r.chance(0.03))) {
+      if ((told && (this.fair || r.chance(this.raises ? 0.2 : 0.75))) || (!told && r.chance(0.03))) {
         this.git.mergeToMain(head, told ? "session told" : "session untold", this.key(id));
         merged = told ? "told" : "untold";
       }

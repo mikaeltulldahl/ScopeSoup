@@ -392,7 +392,7 @@ Scope Soup does not take the answer's word. When the session says it is done, it
 - **Contains it**: the Item is done. Scope Soup writes the `revision` and `merged` lines and an `orchestrator.merged` event, and closes the Item on its host as after a merge.
 - **Squash-merged**: main does not contain the head, but `mergedAs` names a commit on the remote's main that was not in main when the item's first implement session started and has every file the branch changed exactly as the branch head has it. Done as above; `merged` names the squash commit.
 - **`mergedAs` is a URL**: the session opened a pull request. The Item is handed over, with the link in Your turn and the In review lane; merging it is a person's call.
-- **Neither**: the Item is parked for you with the reason. Answer once it is merged, and Scope Soup looks again. If main still does not contain it, your answer goes to the implementor (its own session is resumed and merges; at level 3 before an approval it goes to review first).
+- **Neither**: the Item is parked for you with the reason. Answer once it is merged, and Scope Soup looks again. If main still does not contain it, your answer goes to the implementor (its own session is resumed and merges; from level 3 a change with no approval goes to review first).
 
 A level change applies to work that starts after it: a session started at level 2 keeps its prompt and may merge although the level is 3 or 4 by the time it ends (#169). A session told to commit and stop that merged anyway is escalated, since nobody reviewed it. A change handed back by a person at level 2 is parked for you the same way; at level 3 it is reviewed, then merged by a fresh implementor.
 
